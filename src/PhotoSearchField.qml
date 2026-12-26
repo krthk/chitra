@@ -31,6 +31,8 @@ FocusScope {
     property var shelf: null // SearchShelf, once the field has been used
     // Esc or Enter closed the shelf: it opens again with a keystroke, a click or Down, or the next time the field is used.
     property bool shelfDismissed: false
+    // What is about to close the shelf, for the usage recording: "" until something is.
+    property string shelfClosedBy: ""
     // The search running is a pick from the shelf, or what is left after a chip's ×: its answer leaves the keyboard
     // where it is, even if the shelf has closed since. Enter's answer takes it to the photos.
     property bool keepsKeyboard: false
@@ -144,7 +146,9 @@ FocusScope {
     }
 
     function submit() {
+        shelfClosedBy = "search"
         shelfDismissed = true
+        shelfClosedBy = "" // already closed: nothing to say
         keepsKeyboard = false
         if (!ended(0)) {
             edited = false
@@ -488,7 +492,9 @@ FocusScope {
                 if (activeFocus)
                     root.search.prepare()
                 else if (root.Window.window && root.Window.window.active) // not for another window: it comes back as it was
-                    root.shelfDismissed = false // the next time it is used
+                    // The next time it is used. Later: the window hasn't heard that the keyboard left, and would
+                    // open the shelf for a moment.
+                    Qt.callLater(() => { if (!input.activeFocus) root.shelfDismissed = false })
             }
             onPressed: root.shelfDismissed = false
             onAccepted: root.submit()

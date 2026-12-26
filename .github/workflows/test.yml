@@ -200,6 +200,9 @@ jobs:
           CHITRA_BENCH_BASE: ${{ steps.base.outputs.sha }}
           CHITRA_BENCH_MODE: ${{ steps.base.outputs.mode }}
           CHITRA_BENCH_CONTEXT: ${{ env.IS_BENCH == 'true' && format('{0}/build/bench-context.json', github.workspace) || '' }}
+          # The sanitizer job repeats the test functions the PR changes (scripts/qa_hunt.py). CI
+          # checks out the PR merged into master, so HEAD^1 is master.
+          CHITRA_HUNT_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: su tester -c './bin/qa ${{ matrix.profile }}'
 
       # The owner's dogfood installer (chitra-update) installs master from this instead of

@@ -913,5 +913,24 @@
   "Go back, close suggestions, or clear the search": "返回、關閉建議或結束搜尋",
   "%Ln photos without a location match too.": { "other": "另有 %Ln 張無位置資訊的照片也符合。" },
   "Show": "顯示",
-  "No location": "無位置資訊"
+  "No location": "無位置資訊",
+  "%Ln photos will be added to “%1” later.": {
+    "other": "%Ln 張照片將稍後加入「%1」。"
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "other": "已加入「%1」；%Ln 張照片將稍後加入。"
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "other": "已建立「%1」；%Ln 個項目將稍後加入。"
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "other": "%Ln 張照片等待加入「%1」"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "other": "%Ln 張照片等待加入相簿"
+  },
+  "Cancel Adding": "取消加入",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "other": "%Ln 張照片將稍後加入「%1」；其他照片未加入。"
+  }
 }

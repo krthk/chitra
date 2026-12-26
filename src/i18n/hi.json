@@ -1001,5 +1001,30 @@
   "Go back, close suggestions, or clear the search": "वापस जाएँ, सुझाव बंद करें, या खोज समाप्त करें",
   "%Ln photos without a location match too.": { "one": "बिना लोकेशन वाली %Ln फ़ोटो भी मेल खाती है।", "other": "बिना लोकेशन वाली %Ln फ़ोटो भी मेल खाती हैं।" },
   "Show": "दिखाएँ",
-  "No location": "कोई लोकेशन नहीं"
+  "No location": "कोई लोकेशन नहीं",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln फ़ोटो बाद में “%1” में जोड़ी जाएगी।",
+    "other": "%Ln फ़ोटो बाद में “%1” में जोड़ी जाएंगी।"
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "“%1” में जोड़ा गया; %Ln फ़ोटो बाद में जोड़ी जाएगी।",
+    "other": "“%1” में जोड़ा गया; %Ln फ़ोटो बाद में जोड़ी जाएंगी।"
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "“%1” बन गया; %Ln आइटम बाद में जोड़ा जाएगा।",
+    "other": "“%1” बन गया; %Ln आइटम बाद में जोड़े जाएंगे।"
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln फ़ोटो “%1” में जोड़े जाने की प्रतीक्षा में",
+    "other": "%Ln फ़ोटो “%1” में जोड़े जाने की प्रतीक्षा में"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln फ़ोटो एल्बम में जोड़े जाने की प्रतीक्षा में",
+    "other": "%Ln फ़ोटो एल्बमों में जोड़े जाने की प्रतीक्षा में"
+  },
+  "Cancel Adding": "जोड़ना रद्द करें",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln फ़ोटो बाद में “%1” में जोड़ी जाएगी; बाकी फ़ोटो छोड़ दी गईं।",
+    "other": "%Ln फ़ोटो बाद में “%1” में जोड़ी जाएंगी; बाकी फ़ोटो छोड़ दी गईं।"
+  }
 }

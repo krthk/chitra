@@ -1,5 +1,6 @@
 #include "syncserver.h"
 
+#include "buildinfo.h"
 #include "processlock.h"
 
 #include <QFile>
@@ -112,6 +113,13 @@ Stop stop(const QString &dataDir, bool insist) {
         return Stop::Failed;
     ::syscall(SYS_pidfd_send_signal, process.fd, SIGTERM, nullptr, 0);
     return ready(process.fd, kStopMs) ? Stop::Stopped : Stop::Failed;
+}
+
+QProcessEnvironment environment() {
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    if (const QString commit = buildCommit(); !commit.isEmpty())
+        env.insert(QStringLiteral("CHITRA_COMMIT"), commit);
+    return env;
 }
 
 } // namespace chitra::syncserver

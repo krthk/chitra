@@ -32,11 +32,12 @@ def start(data_dir: Path, server_args: list[str]) -> int:
 
 
 def ask_for_sync(data_dir: Path, server_args: list[str], paths: dict[str, str], unless_within: float,
-                 work_after_close: bool = False) -> int:
+                 work_after_close: bool = False, record: bool = False) -> int:
     """Have the library synced unless that was done less than ``unless_within`` seconds ago; not waited for.
-    ``work_after_close``: with the passes after it, if Chitra's window isn't open."""
+    ``work_after_close``: with the passes after it, if Chitra's window isn't open. ``record``: the server
+    records what it does (diagnostics.record)."""
     first_line = json.dumps({"role": "sync", "unless_within": unless_within, "work_after_close": work_after_close,
-                             **paths}).encode() + b"\n"
+                             **paths, **({"record": True} if record else {})}).encode() + b"\n"
     for _ in range(3):  # a server of another build, or on its way out, answers nobody
         answer = _find_or_start(data_dir, server_args, lambda: _ask(data_dir, first_line))
         if not isinstance(answer, bytes) or answer:

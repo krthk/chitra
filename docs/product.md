@@ -682,7 +682,14 @@ move down; nothing covers them.
 - **Not built:** anything for pets (the word "dog" describes the picture), suggestions of things in the
   photos (later), leaving someone out.
 
-**Q67. What does the window show of the photos without a location that a place leaves out of a search (#664)?**
+**Q67. Can the app add a Shared Library photo that iCloud isn't ready to put in an album yet (#686)?**
+✅ **Decided (2026-12-26):** Yes, later. The record Photos needs for that is made by an Apple device some
+hours after the photo is taken, and an album relation without it is deleted again (#684). Chitra keeps
+such a photo waiting and adds it at a later sync, through the same guarded write as any add. The iCloud
+menu shows what waits and lets the user cancel. Waiting keeps nothing running and starts no sync, and
+Chitra never makes that record itself.
+
+**Q68. What does the window show of the photos without a location that a place leaves out of a search (#664)?**
 ✅ **Decided (2026-12-26):** A line over the results. With a description and a place, it says how many photos
 without a location match too ("3 photos without a location match too.") and offers **Show**, which lists them:
 a "No location" chip takes the place chips' stead, so the field says what is searched, and its × widens the

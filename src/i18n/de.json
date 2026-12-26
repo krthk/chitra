@@ -1001,5 +1001,30 @@
   "Go back, close suggestions, or clear the search": "Zurück, Vorschläge schließen oder Suche beenden",
   "%Ln photos without a location match too.": { "one": "%Ln Foto ohne Standort passt auch.", "other": "%Ln Fotos ohne Standort passen auch." },
   "Show": "Anzeigen",
-  "No location": "Kein Standort"
+  "No location": "Kein Standort",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln Foto wird später zu „%1“ hinzugefügt.",
+    "other": "%Ln Fotos werden später zu „%1“ hinzugefügt."
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "Zu „%1“ hinzugefügt; %Ln Foto wird später hinzugefügt.",
+    "other": "Zu „%1“ hinzugefügt; %Ln Fotos werden später hinzugefügt."
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "„%1“ wurde erstellt; %Ln Objekt wird später hinzugefügt.",
+    "other": "„%1“ wurde erstellt; %Ln Objekte werden später hinzugefügt."
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln Foto wartet darauf, zu „%1“ hinzugefügt zu werden",
+    "other": "%Ln Fotos warten darauf, zu „%1“ hinzugefügt zu werden"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln Foto wartet darauf, zu Alben hinzugefügt zu werden",
+    "other": "%Ln Fotos warten darauf, zu Alben hinzugefügt zu werden"
+  },
+  "Cancel Adding": "Hinzufügen abbrechen",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln Foto wird später zu „%1“ hinzugefügt; die anderen wurden ausgelassen.",
+    "other": "%Ln Fotos werden später zu „%1“ hinzugefügt; die anderen wurden ausgelassen."
+  }
 }

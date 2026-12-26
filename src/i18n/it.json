@@ -1089,5 +1089,36 @@
   "Go back, close suggestions, or clear the search": "Torna indietro, chiudi i suggerimenti o termina la ricerca",
   "%Ln photos without a location match too.": { "one": "Corrisponde anche %Ln foto senza luogo.", "many": "Corrispondono anche %Ln foto senza luogo.", "other": "Corrispondono anche %Ln foto senza luogo." },
   "Show": "Mostra",
-  "No location": "Senza luogo"
+  "No location": "Senza luogo",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln foto verrà aggiunta a “%1” più tardi.",
+    "many": "%Ln foto verranno aggiunte a “%1” più tardi.",
+    "other": "%Ln foto verranno aggiunte a “%1” più tardi."
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "Aggiunte a “%1”; %Ln foto verrà aggiunta più tardi.",
+    "many": "Aggiunte a “%1”; %Ln foto verranno aggiunte più tardi.",
+    "other": "Aggiunte a “%1”; %Ln foto verranno aggiunte più tardi."
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "“%1” è stato creato; %Ln elemento verrà aggiunto più tardi.",
+    "many": "“%1” è stato creato; %Ln elementi verranno aggiunti più tardi.",
+    "other": "“%1” è stato creato; %Ln elementi verranno aggiunti più tardi."
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln foto in attesa di essere aggiunta a “%1”",
+    "many": "%Ln foto in attesa di essere aggiunte a “%1”",
+    "other": "%Ln foto in attesa di essere aggiunte a “%1”"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln foto in attesa di essere aggiunta ad album",
+    "many": "%Ln foto in attesa di essere aggiunte ad album",
+    "other": "%Ln foto in attesa di essere aggiunte ad album"
+  },
+  "Cancel Adding": "Annulla aggiunta",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln foto verrà aggiunta a “%1” più tardi; le altre sono state escluse.",
+    "many": "%Ln foto verranno aggiunte a “%1” più tardi; le altre sono state escluse.",
+    "other": "%Ln foto verranno aggiunte a “%1” più tardi; le altre sono state escluse."
+  }
 }

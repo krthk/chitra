@@ -100,6 +100,7 @@ void ICloudSource::start(bool autoResume) {
         {QStringLiteral("icloud_writes"), m_icloudWrites},
         {QStringLiteral("sync_paused"), m_syncPaused},
         {QStringLiteral("work_after_close"), m_workAfterClose},
+        {QStringLiteral("record"), m_record},
     });
     if (autoResume) {
         m_authState = QStringLiteral("resuming");
@@ -145,6 +146,7 @@ void ICloudSource::startServer() {
     m_link = Link::Starting;
     m_starterOut[0].clear();
     m_starterOut[1].clear();
+    m_starter.setProcessEnvironment(syncserver::environment());
     m_starter.start(m_syncExecutable, {
         QStringLiteral("start"),
         QStringLiteral("--db"), m_db->dbPath(),
@@ -363,6 +365,10 @@ int ICloudSource::postToSharedAlbum(const QString &albumId, const QStringList &a
 
 void ICloudSource::cancelSharedAlbumPost(int requestId) {
     sendCommand(QStringLiteral("shared_album_cancel"), {{QStringLiteral("id"), requestId}});
+}
+
+void ICloudSource::cancelWaitingAlbumAdds() {
+    sendCommand(QStringLiteral("album_waiting_cancel"));
 }
 
 void ICloudSource::sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds) {
@@ -634,6 +640,7 @@ void ICloudSource::ended(int status) {
     // A sidecar that isn't there can't perform any write.
     setCapabilities({});
     emit deletionsHeld(0, 0, false); // nor apply deletions; the next one says what it holds
+    emit albumWaiting(0, {}); // nor cancel the photos waiting for albums; the next one's hello says them again
 
     if (m_stopping)
         return;
@@ -707,15 +714,25 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     }
 
     if (event == QLatin1String("album_added") || event == QLatin1String("shared_album_added")) {
-        QStringList added;
+        QStringList added, waiting;
         for (const QJsonValue &id : obj.value(QStringLiteral("added")).toArray())
             added << id.toString();
+        for (const QJsonValue &id : obj.value(QStringLiteral("waiting")).toArray())
+            waiting << id.toString();
         QMap<QString, QString> failed;
         for (const QJsonValue &value : obj.value(QStringLiteral("failed")).toArray())
             failed.insert(value.toObject().value(QStringLiteral("asset_id")).toString(),
                           value.toObject().value(QStringLiteral("code")).toString());
-        emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, failed,
+        emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failed,
                         obj.value(QStringLiteral("code")).toString());
+        return;
+    }
+
+    if (event == QLatin1String("album_waiting")) {
+        QStringList albums;
+        for (const QJsonValue &album : obj.value(QStringLiteral("albums")).toArray())
+            albums << album.toObject().value(QStringLiteral("album_id")).toString();
+        emit albumWaiting(qMax(0, obj.value(QStringLiteral("count")).toInt()), albums);
         return;
     }
 

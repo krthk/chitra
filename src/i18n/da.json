@@ -1001,5 +1001,30 @@
   "Go back, close suggestions, or clear the search": "Gå tilbage, luk forslag, eller afslut søgningen",
   "%Ln photos without a location match too.": { "one": "%Ln foto uden placering passer også.", "other": "%Ln fotos uden placering passer også." },
   "Show": "Vis",
-  "No location": "Ingen placering"
+  "No location": "Ingen placering",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln billede føjes til “%1” senere.",
+    "other": "%Ln billeder føjes til “%1” senere."
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "Tilføjet til “%1”; %Ln billede tilføjes senere.",
+    "other": "Tilføjet til “%1”; %Ln billeder tilføjes senere."
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "“%1” blev oprettet; %Ln emne tilføjes senere.",
+    "other": "“%1” blev oprettet; %Ln emner tilføjes senere."
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln billede venter på at blive føjet til “%1”",
+    "other": "%Ln billeder venter på at blive føjet til “%1”"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln billede venter på at blive føjet til album",
+    "other": "%Ln billeder venter på at blive føjet til album"
+  },
+  "Cancel Adding": "Annuller tilføjelse",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln billede føjes til “%1” senere; de andre blev udeladt.",
+    "other": "%Ln billeder føjes til “%1” senere; de andre blev udeladt."
+  }
 }

@@ -94,12 +94,12 @@ void AlbumWrite::onCreated(int requestId, bool ok, const QString &albumId, const
         notSent();
 }
 
-void AlbumWrite::onAdded(int requestId, const QStringList &added, const QMap<QString, QString> &failed,
-                         const QString &code) {
+void AlbumWrite::onAdded(int requestId, const QStringList &added, const QStringList &waiting,
+                         const QMap<QString, QString> &failed, const QString &code) {
     if (m_state != State::Adding || requestId != m_request)
         return;
     // Turned down before anything went to iCloud: these come without a word on any photo.
-    if (added.isEmpty() && failed.isEmpty()
+    if (added.isEmpty() && waiting.isEmpty() && failed.isEmpty()
         && (code == QLatin1String("write_busy") || code == QLatin1String("album_unavailable")
             || code == QLatin1String("writes_unavailable") || code == QLatin1String("invalid_request"))) {
         notSent(code);
@@ -113,9 +113,14 @@ void AlbumWrite::onAdded(int requestId, const QStringList &added, const QMap<QSt
     result.code = code;
     result.added = int(added.size());
     const QSet<QString> in(added.begin(), added.end());
+    const QSet<QString> later(waiting.begin(), waiting.end());
     for (const QString &id : std::as_const(m_ids)) {
         if (in.contains(id))
             continue;
+        if (later.contains(id)) {
+            result.waiting << id;
+            continue;
+        }
         QString why = failed.value(id);
         if (!notAdded.contains(why)) // or no word on it
             why = QStringLiteral("not_confirmed");
@@ -139,7 +144,7 @@ void AlbumWrite::interrupted() {
         result.createProblem = QStringLiteral("interrupted");
         finish(result);
     } else if (m_state == State::Adding) {
-        onAdded(m_request, {}, {}, {});
+        onAdded(m_request, {}, {}, {}, {});
     }
 }
 

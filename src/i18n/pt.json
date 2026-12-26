@@ -1089,5 +1089,36 @@
   "Go back, close suggestions, or clear the search": "Voltar, fechar as sugestões ou terminar a pesquisa",
   "%Ln photos without a location match too.": { "one": "%Ln fotografia sem localização também corresponde.", "many": "%Ln fotografias sem localização também correspondem.", "other": "%Ln fotografias sem localização também correspondem." },
   "Show": "Mostrar",
-  "No location": "Sem localização"
+  "No location": "Sem localização",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln fotografia será adicionada a “%1” mais tarde.",
+    "many": "%Ln fotografias serão adicionadas a “%1” mais tarde.",
+    "other": "%Ln fotografias serão adicionadas a “%1” mais tarde."
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "Adicionado a “%1”; %Ln fotografia será adicionada mais tarde.",
+    "many": "Adicionado a “%1”; %Ln fotografias serão adicionadas mais tarde.",
+    "other": "Adicionado a “%1”; %Ln fotografias serão adicionadas mais tarde."
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "“%1” foi criado; %Ln elemento será adicionado mais tarde.",
+    "many": "“%1” foi criado; %Ln elementos serão adicionados mais tarde.",
+    "other": "“%1” foi criado; %Ln elementos serão adicionados mais tarde."
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln fotografia à espera de ser adicionada a “%1”",
+    "many": "%Ln fotografias à espera de serem adicionadas a “%1”",
+    "other": "%Ln fotografias à espera de serem adicionadas a “%1”"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln fotografia à espera de ser adicionada a álbuns",
+    "many": "%Ln fotografias à espera de serem adicionadas a álbuns",
+    "other": "%Ln fotografias à espera de serem adicionadas a álbuns"
+  },
+  "Cancel Adding": "Cancelar adição",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln fotografia será adicionada a “%1” mais tarde; as outras ficaram de fora.",
+    "many": "%Ln fotografias serão adicionadas a “%1” mais tarde; as outras ficaram de fora.",
+    "other": "%Ln fotografias serão adicionadas a “%1” mais tarde; as outras ficaram de fora."
+  }
 }

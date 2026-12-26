@@ -767,6 +767,41 @@ class SharedAlbumAddTests(unittest.TestCase):
                 names = [e["event"] for e in self.events()]  # the UI gives a write up when the session ends
                 self.assertLess(names.index("shared_album_added"), names.index("auth_state"))
 
+    def test_a_lookup_icloud_fails_is_not_a_photo_without_a_file(self) -> None:
+        """#720: an outage ends the run with what is left not sent; one failed lookup is asked again."""
+        for name, failures, codes, added in (
+                ("outage", 9, {"P1": "not_sent", "P2": "not_sent", "P3": "not_sent"}, []),
+                ("once", 1, {}, ["P1", "P2", "P3"])):
+            with self.subTest(name):
+                self.doCleanups()
+                self.setUp()
+                for photo in ("P1", "P2", "P3"):
+                    self.photo(photo, cached=False)
+                self.hosts.failures["records/lookup"] = [(500, {"serverErrorCode": "INTERNAL_ERROR"})] * failures
+                reply = self.add("P1", "P2", "P3")
+                self.assertEqual((reply["added"], self.codes(reply)), (added, codes))
+                if failures > 1:  # the first photo's two tries, then nothing more is asked
+                    self.assertEqual(len(self.hosts.failures["records/lookup"]), failures - 2)
+                    self.assertEqual(self.hosts.posts(), [])
+                self.assertEqual(self.events("auth_state"), [])
+
+    def test_a_lookup_that_fails_after_one_that_answered_leaves_the_run_going(self) -> None:
+        """The second lookup of a photo whose file couldn't be had: iCloud answered the first."""
+        self.photo("P1", cached=False)
+        self.photo("P2", cached=False)
+        del self.hosts.files["P1"]
+        real, asked = self.srv._lookup_live_asset, []
+
+        def lookup(asset_id: str, **options: Any) -> Any:
+            asked.append(asset_id)
+            if asked == ["P1", "P1"]:
+                raise requests.ConnectionError("gone")
+            return real(asset_id, **options)
+        with patch.object(self.srv, "_lookup_live_asset", side_effect=lookup):
+            reply = self.add("P1", "P2")
+        self.assertEqual((reply["added"], self.codes(reply)), (["P2"], {"P1": "no_file"}))
+        self.assertEqual(asked[:3], ["P1", "P1", "P2"])  # then the post, read back
+
     def test_a_session_refused_by_the_listing_or_a_download_sends_nothing(self) -> None:
         for where in ("listing", "download"):
             with self.subTest(where):

@@ -1,0 +1,1 @@
+../../../../share/migrations/022_album_adds_waiting.sql

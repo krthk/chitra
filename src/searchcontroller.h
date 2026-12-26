@@ -115,6 +115,8 @@ public:
     Q_INVOKABLE bool pickRecent(int index);
     // The photos that unlocated counts: the search shown, with "No location" in place of its places.
     Q_INVOKABLE void showUnlocated();
+    // The shelf opened, closed or had something picked: for the usage recording (rec::shelf), while one runs.
+    Q_INVOKABLE void recordShelf(const QString &action, const QString &detail = {}) const;
 
     // The photos of one person in People, whose name others may share.
     void openPerson(const QString &personId, const QString &name);

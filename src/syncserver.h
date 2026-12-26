@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QProcessEnvironment>
 #include <QString>
 
 #include <optional>
@@ -30,6 +31,10 @@ bool isRunning(const QString &dataDir);
 
 // Whether one answers, has the library or is being started: of any version, also one from before an update.
 bool isAtWork(const QString &dataDir);
+
+// What `chitra-sync start` and `sync` run with: this one's, and CHITRA_COMMIT, the commit of this build,
+// which the server's recording names it by (the app and the server it starts are of one build).
+QProcessEnvironment environment();
 
 enum class Stop {
     NotRunning,

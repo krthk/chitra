@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from scale_harness import EventSink, make_server
 
 from chitra_sync import db as db_mod
 from chitra_sync import server as server_mod
+from chitra_sync.db import AssetRow
 
 
 class Sink(EventSink):
@@ -157,6 +159,59 @@ class ThresholdTests(GuardCase):
         self.assertEqual(self.sink.held(), [(600, True)])
 
 
+class ZoneTests(GuardCase):
+    def test_a_deletion_removes_only_the_photo_of_its_own_zone(self) -> None:
+        """#699: the Personal zone holds a private record, named like the photo, for many
+        Shared Library photos. Its deletion must not delete the shared photo."""
+        personal = FakeZone(count=20)
+        shared = FakeZone("SharedSync-1", count=20, prefix="S")
+        self.start(personal, shared)
+        self.sync()
+        with personal.lock:  # the private records of two shared photos go, by tombstone and by type
+            personal.changes.append((shared.asset_name(3), None, True))
+            personal.changes.append((shared.master_name(3), None, True))
+            personal.changes.append((shared.master_name(4), "CPLMaster", True))
+        personal.remove_permanently([5])
+        personal.remove_permanently([6], typed_masters=True)
+        shared.remove_permanently([7])
+        self.sync()
+        gone = self.names(personal, [5, 6]) | self.names(shared, [7])
+        self.assertEqual(self.live(), (self.names(personal, range(20)) | self.names(shared, range(20))) - gone)
+        self.assertEqual(self.pending(0) | self.pending(1), set())
+
+    def test_a_record_deleted_in_another_zone_leaves_the_photo_as_it_was(self) -> None:
+        """The same for a private record that a lookup returns deleted (Recently Deleted)."""
+        self.library(0)
+        db = self.srv.db
+        photo = AssetRow(
+            source_id="icloud", asset_id="S1", zone_name="SharedSync-1", master_id="m1",
+            filename="IMG.JPG", item_type="image", width=10, height=10,
+            capture_epoch_ms=1_700_000_000_000, tz_offset_sec=0, local_day=20231114,
+            added_epoch_ms=1_700_000_000_000, is_favorite=False, is_hidden=False,
+            is_deleted=False, is_live_photo=False, has_adjustments=False,
+            original_checksum="o", thumb_checksum="t", medium_checksum="m",
+            edited_checksum="", resources_meta={},
+        )
+        db.upsert_asset_batch([photo])
+        stored = ("SELECT a.zone_name, a.is_deleted, a.in_recently_deleted, m.original_checksum, m.thumb_checksum "
+                  "FROM assets a JOIN masters m USING (source_id, master_id) WHERE a.asset_id = 'S1'")
+        before = self.rows(stored)
+        private = replace(photo, zone_name="PrimarySync", is_deleted=True, in_recently_deleted=True,
+                          original_checksum="o2", thumb_checksum="t2")
+        self.assertEqual(db.upsert_asset_batch([private]), (0, 0))
+        self.assertEqual(self.rows(stored), before)
+        self.assertEqual(self.pending(0), set())
+        # In its own zone the deletion is recorded as before,
+        db.upsert_asset_batch([replace(photo, is_deleted=True, in_recently_deleted=True)])
+        self.assertEqual(self.pending(0), {"S1"})
+        self.assertEqual(db.settle_deletions(), (1, 0))
+        # and once the photo is deleted, the private record's deletion still leaves it where it is.
+        deleted = self.rows(stored)
+        self.assertEqual(deleted[0][:3], ("SharedSync-1", 1, 1))
+        self.assertEqual(db.upsert_asset_batch([private]), (0, 0))
+        self.assertEqual(self.rows(stored), deleted)
+
+
 class CostTests(GuardCase):
     def test_following_a_few_deletions_does_not_read_the_whole_library(self) -> None:
         """SQLite's own steps, not time: a query by a list of names walked every live photo."""
@@ -171,7 +226,7 @@ class CostTests(GuardCase):
         with self.srv.db._lock:
             self.srv.db._conn.set_progress_handler(count, 100)
         victims = [zone.asset_name(k) for k in (10, 2000, 4990)]
-        self.srv.db.record_deletions(victims)
+        self.srv.db.record_deletions(zone.name, victims)
         self.assertEqual(self.srv.db.settle_deletions(), (3, 0))
         self.assertGreater(steps, 0)
         self.assertLess(steps, 5000)
@@ -228,7 +283,7 @@ class InterruptedTests(GuardCase):
 
     def test_a_sync_that_finds_no_zones_decides_nothing(self) -> None:
         zone = self.library(200)
-        self.srv.db.record_deletions([zone.asset_name(5)])  # left by a sync that was cut short
+        self.srv.db.record_deletions(zone.name, [zone.asset_name(5)])  # left by a sync that was cut short
         with patch.object(self.srv, "_session_libraries", return_value=({}, None, (None, None))):
             self.sync()
         self.assertEqual(len(self.live()), 200)
@@ -282,7 +337,7 @@ class DecisionTests(GuardCase):
     def test_apply_follows_exactly_the_held_set_and_keeps_rows(self) -> None:
         zone = self.held_library()
         # Another sync has read more deletions and has not decided on them yet.
-        self.srv.db.record_deletions([zone.asset_name(700)])
+        self.srv.db.record_deletions(zone.name, [zone.asset_name(700)])
         self.apply()
         self.assertEqual(self.live(), self.names(zone, range(600, 1200)))
         self.assertEqual(self.pending(0), self.names(zone, [700]))
@@ -500,7 +555,7 @@ class NothingIsLostTests(GuardCase):
         self.assert_kept()
 
     def test_clearing_the_library_for_another_account_forgets_the_held_deletions(self) -> None:
-        self.srv.db.record_deletions([self.zone.asset_name(1)])
+        self.srv.db.record_deletions(self.zone.name, [self.zone.asset_name(1)])
         self.srv.db.clear_icloud_library()
         self.assertEqual(self.rows("SELECT * FROM pending_deletions"), [])
 

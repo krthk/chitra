@@ -118,6 +118,28 @@ def suite_timeout(profile: str) -> int:
     return {"release": 600, "sanitizer": 360}.get(profile, 180)
 
 
+# A suite over this share of its timeout is warned about, before a slow runner turns it red.
+SUITE_BUDGET_WARNING = 0.6
+
+
+def record_suite_times(step: dict, junit: Path, suite_limit: int) -> None:
+    """Add the slowest suites in ctest's JUnit file to the tests step, and a warning for each
+    one close to its timeout. It never changes the verdict: without a readable file, nothing."""
+    try:
+        times = sorted(((case.get("name", ""), float(case.get("time", 0)))
+                        for case in ET.parse(junit).getroot().iter("testcase")),
+                       key=lambda suite: suite[1], reverse=True)
+    except (OSError, ET.ParseError, ValueError):
+        return
+    step["slowest_suites"] = [{"name": name, "seconds": round(seconds, 1),
+                               "percent_of_timeout": round(100 * seconds / suite_limit)}
+                              for name, seconds in times[:5]]
+    step["warnings"] = [
+        f"{name} took {seconds:.0f} s of its {suite_limit} s timeout: split the class with "
+        "CHITRA_TEST_CLASS_IN_PARTS(Name, n) (see CMakeLists.txt) or slim it."
+        for name, seconds in times if seconds > SUITE_BUDGET_WARNING * suite_limit]
+
+
 def step_timeout(name: str, suite_limit: int) -> int:
     """Seconds a whole step may run. Every suite has its own hang guard (suite_timeout), but
     on a machine with few cores they queue: run one after another, the `pr` suites together
@@ -126,8 +148,23 @@ def step_timeout(name: str, suite_limit: int) -> int:
         return 1500  # the upload probe stops itself after 15 minutes to clean up; a kill would skip that
     if name == "tests":
         return 4 * suite_limit
+    if name == "flake-hunt":
+        return 900  # it starts no run after its 240 s budget, and ends one run after 300 s
     # Cold ASan/UBSan -O1 builds on 4-vCPU runners can take ~10-12 min when ccache is cold.
     return {"build": max(600, 3 * suite_limit), "desktop-ui-tests": 2 * suite_limit}.get(name, 180)
+
+
+def flake_hunt_steps(root: Path, build: Path, env: dict) -> list:
+    """With CHITRA_HUNT_BASE set (CI, on a PR): the test functions changed since that revision,
+    run many times on a starved CPU (scripts/qa_hunt.py)."""
+    base = env.get("CHITRA_HUNT_BASE")
+    if not base:
+        return []
+    return [("flake-hunt", [sys.executable, root / "scripts/qa_hunt.py", "--build", build,
+                            "--changed-against", base])]
+
+
+FORWARDED_TO_CONTAINER = ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS", "CHITRA_HUNT_BASE")
 
 
 def ctest_parallelism(cpus: int) -> int:
@@ -255,8 +292,7 @@ def run_in_container(root: Path, profile: str, args) -> int:
     if args.output:
         qa_args += ["--output", str(args.output.resolve())]
     inner = container_inner_command(qa_args)
-    extra_env = {k: v for k, v in os.environ.items()
-                 if k in ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS")}
+    extra_env = {k: v for k, v in os.environ.items() if k in FORWARDED_TO_CONTAINER}
     if profile in BENCH_PARTS:
         extra_env.update(bench_context_on_host(root, container_build))
     return subprocess.run(container_run_command(runtime, image, root, git_common_dir, inner,
@@ -380,6 +416,9 @@ def write_report(artifacts, report):
     for step in report["steps"]:
         evidence = f"[log]({step['log']})" if step["log"] else "—"
         lines.append(f"| {step['name']} | {step['status']} | {evidence} |")
+    warnings = [warning for step in report["steps"] for warning in step.get("warnings", [])]
+    if warnings:
+        lines += ["", *(f"Warning: {warning}  " for warning in warnings)]
 
     if profile == "desktop":
         lines += [
@@ -595,6 +634,7 @@ def main():
                            "--no-tests=error", "--timeout", str(suite_limit), "--output-junit", artifacts / "ctest.xml",
                            "--label-exclude", "pure-python|hidpi",
                            "--parallel", str(ctest_parallelism(os.cpu_count() or 1))]),
+                *flake_hunt_steps(root, build, os.environ),
                 ("install", ["cmake", "--install", build, "--prefix", stage]),
                 ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
             ]
@@ -633,6 +673,10 @@ def main():
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
                 result = execute_step(name, command, root, env, artifacts, timeout=step_timeout(name, suite_limit))
+                if name == "tests":
+                    record_suite_times(result, artifacts / "ctest.xml", suite_limit)
+                    for warning in result.get("warnings", []):
+                        print(f"WARN: {warning}", flush=True)
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"
             check_unexpected_skips(report, artifacts, test_reports)

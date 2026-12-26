@@ -206,6 +206,7 @@ FocusScope {
         } else if (activeFocus) {
             focusField()
         } else if (field) {
+            field.shelfClosedBy = "escape"
             field.shelfDismissed = true
         }
         return true
@@ -346,6 +347,7 @@ FocusScope {
         if (!tile || !search)
             return
         if (tile.kind === "dates") {
+            search.recordShelf("pick", "dates")
             const date = chips.find(chip => chip.kind === "date")
             openDates(date ? date.firstDay : 0, date ? date.lastDay : 0, byKeyboard)
             return
@@ -371,6 +373,8 @@ FocusScope {
             picked = search.pickPlace(tile.data.id, rest)
         else if (tile.kind === "year")
             picked = search.pickDates(tile.data.firstDay, tile.data.lastDay, rest)
+        if (picked)
+            search.recordShelf("pick", tile.kind)
         if (picked && field)
             field.pickedFrom(typed)
     }
@@ -539,7 +543,10 @@ FocusScope {
             return
         if (field)
             field.keepsKeyboard = true
-        if (search.pickDates(Math.min(first, last), Math.max(first, last), field ? field.typedBefore(-1) : undefined) && field)
+        if (!search.pickDates(Math.min(first, last), Math.max(first, last), field ? field.typedBefore(-1) : undefined))
+            return
+        search.recordShelf("pick", "stretch")
+        if (field)
             field.pickedFrom(-1)
     }
 

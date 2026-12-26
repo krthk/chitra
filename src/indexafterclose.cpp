@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSocketNotifier>
 
@@ -16,11 +17,13 @@
 #include <unistd.h>
 
 #include "autoindex.h"
+#include "buildinfo.h"
 #include "cachepass.h"
 #include "detached.h"
 #include "indexjob.h"
 #include "processfd.h"
 #include "processlock.h"
+#include "recorder.h"
 #include "singleinstance.h"
 #include "syncserver.h"
 #include "thumbnailcap.h"
@@ -100,6 +103,21 @@ int run() {
     sayStarted(); // to start()
     const auto say = [](const QString &line) { std::fprintf(stderr, "%s\n", qPrintable(line)); };
 
+    // diagnostics.record: this run is in the recording too, as a session of its own ("proc": "index").
+    // The window has gone, so it usually takes the ring; else it records in memory (recorder.h).
+    const char *why = "done";
+    const int64_t began = rec::now();
+    if (config->value(QStringLiteral("diagnostics.record")).toBool()
+        && rec::start(rec::defaultDirectory(), {{QStringLiteral("proc"), QStringLiteral("index")},
+                                                {QStringLiteral("version"), QStringLiteral(CHITRA_VERSION)},
+                                                {QStringLiteral("commit"), buildCommit()},
+                                                {QStringLiteral("exe"), QCoreApplication::applicationFilePath()}}))
+        rec::indexRun(0, nullptr);
+    const auto recorded = qScopeGuard([&] {
+        rec::indexRun(began, why);
+        rec::stop();
+    });
+
     const QDir data(options.dataDir);
     const IndexQuestion::Paths paths{options.dataDir, options.cacheDir, false};
     // Nobody signs in here. One download that finds no session ends them all: AutoIndex asks for none after it.
@@ -136,17 +154,26 @@ int run() {
     QObject::connect(index.get(), &AutoIndex::logged, index.get(), say);
 
     QSocketNotifier stopped(g_stopPipe[0], QSocketNotifier::Read);
-    QObject::connect(&stopped, &QSocketNotifier::activated, app, &QCoreApplication::quit);
+    QObject::connect(&stopped, &QSocketNotifier::activated, app, [&why] {
+        why = "asked_to_stop"; // the app opened, or `chitra stop`
+        QCoreApplication::quit();
+    });
     index->setMode(config->value(QStringLiteral("search.index")).toString());
-    if (!index->isBusy())
+    if (!index->isBusy()) {
+        why = "nothing_to_do";
         return 0;
+    }
     QObject::connect(index.get(), &AutoIndex::changed, app, [&index] {
         if (!index->isBusy())
             QCoreApplication::quit();
     });
     QCoreApplication::exec();
-    if (!index->failure().isEmpty())
-        say(index->failure());
+    if (index->state() == QLatin1String("failed")) { // not its text: there is none when uv is missing
+        why = "failed";
+        if (!index->failure().isEmpty())
+            say(index->failure());
+        rec::error(index->failure().isEmpty() ? QStringLiteral("no-uv") : index->failure());
+    }
     index.reset();
     job.reset(); // stops what still runs
     return 0;

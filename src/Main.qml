@@ -154,6 +154,31 @@ ApplicationWindow {
     onSearchShelfOpenChanged: {
         if (!searchShelfOpen && searchShelf && photosPressing)
             searchShelf.linger()
+        if (searchField) {
+            searchField.search.recordShelf(searchShelfOpen ? "open" : "close",
+                                           searchShelfOpen ? "" : searchField.shelfClosedBy || (searchFocused ? "view" : "focus"))
+            searchField.shelfClosedBy = ""
+        }
+    }
+    // A press that isn't on the field, how it is read or the shelf closes the shelf (#745). The press still does what
+    // it does there, so this is noted before that and done after: by then the keyboard may have gone elsewhere, which
+    // closes the shelf by itself.
+    function pressedForShelf(at) {
+        const inside = item => Boolean(item) && item.visible && item.contains(item.mapFromItem(null, at.x, at.y))
+        if (!searchField || inside(searchBox) || inside(searchShelfLoader) || (searchField.reading && inside(searchReadingRoom)))
+            return
+        searchField.shelfClosedBy = "outside"
+        Qt.callLater(win.dismissShelf)
+    }
+    function dismissShelf() {
+        if (!searchField)
+            return
+        if (searchShelfWanted) {
+            if (searchShelf && searchShelf.holdsKeyboard)
+                searchField.focusInput() // not left on a shelf that isn't there
+            searchField.shelfDismissed = true
+        }
+        searchField.shelfClosedBy = ""
     }
     // Typed in, and not searched for yet: the bar says how it is read (#566).
     readonly property bool searchReading: Boolean(searchField && searchField.showsReading)
@@ -1939,6 +1964,7 @@ ApplicationWindow {
                                 // How what is typed is read, in the count's place (#566). The room for it is there as long as
                                 // the field is typed in, so that neither the field nor the photos move with a keystroke.
                                 Item {
+                                    id: searchReadingRoom
                                     objectName: "searchReadingRoom"
                                     visible: barRow.typing
                                     Layout.fillWidth: true
@@ -7247,6 +7273,21 @@ ApplicationWindow {
                 deleteAlbumDialog.albumTitle = albumTitle
                 deleteAlbumDialog.open()
             }
+        }
+    }
+
+    // Every press in the window, seen over what it is on and taken from none of it, while the shelf is open. Not those
+    // on a menu or a dialog, which are above this.
+    Item {
+        readonly property bool watchesOnly: true // the recording looks past it for what was pressed
+        anchors.fill: parent
+        z: 10001
+        PointHandler {
+            target: null
+            enabled: win.searchShelfOpen
+            acceptedButtons: Qt.AllButtons
+            grabPermissions: PointerHandler.ApprovesTakeOverByAnything
+            onActiveChanged: if (active) win.pressedForShelf(point.scenePosition)
         }
     }
 

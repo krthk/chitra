@@ -59,17 +59,17 @@ class FacesTest(WorkerTest):
         self.assertEqual(self.build()["faces"]["found"], 1)
         self.assertEqual((self.with_face(ANA), self.status()["faces"]["crops"]), (["p"], 0))
 
-    def test_what_is_left_counts_photos_of_an_older_model_and_those_with_only_a_preview(self):
+    def test_what_is_left_counts_photos_of_an_older_model_and_those_without_a_thumbnail(self):
         for i in range(3):
             self.add_photo(f"p{i}", ANA)
         self.library.add("small", b"1 0 0 0\n" + ANA, tier="preview")
         self.library.add("none", None)
         self.build()
-        self.assertEqual(self.face_status(), {"found": 3, "read": 3, "failed": 0, "crops": 0, "waiting": 1, "needs_larger": 1, "no_image": 1})
+        self.assertEqual(self.face_status(), {"found": 3, "read": 3, "failed": 0, "crops": 0, "waiting": 2, "needs_larger": 2})
         self.faces.name = "fake-faces-2"
         done = self.build("--limit", "1")["faces"]
-        self.assertEqual((done["read"], done["waiting"], done["needs_larger"]), (1, 3, 1))
-        self.assertEqual(self.face_status(), {"found": 1, "read": 1, "failed": 0, "crops": 0, "waiting": 3, "needs_larger": 1, "no_image": 1})
+        self.assertEqual((done["read"], done["waiting"], done["needs_larger"]), (1, 4, 2))
+        self.assertEqual(self.face_status(), {"found": 1, "read": 1, "failed": 0, "crops": 0, "waiting": 4, "needs_larger": 2})
 
     def test_status_counts_the_faces_of_the_photos_it_counts(self):
         for asset in ("kept", "hidden", "deleted", "edited"):
@@ -78,7 +78,7 @@ class FacesTest(WorkerTest):
         self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
         self.library.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'deleted'")
         self.library.sql("UPDATE masters SET thumb_checksum = 'new' WHERE master_id = 'm-edited'")
-        self.assertEqual(self.face_status(), {"found": 2, "read": 1, "failed": 0, "crops": 0, "waiting": 0, "needs_larger": 0, "no_image": 1})
+        self.assertEqual(self.face_status(), {"found": 2, "read": 1, "failed": 0, "crops": 0, "waiting": 1, "needs_larger": 1})  # edited: no thumbnail of it
 
     def test_only_pictures_of_people_with_a_name_count(self):
         def crops() -> list[str]:
@@ -149,7 +149,7 @@ class FacesTest(WorkerTest):
         self.add_photo("hidden", ANA, is_hidden=1)
         self.build()
         self.assertEqual(self.index("SELECT asset_id FROM face_photos"), [("p",)])
-        self.assertEqual(self.face_status(), {"found": 1, "read": 1, "failed": 0, "crops": 0, "waiting": 0, "needs_larger": 0, "no_image": 0})
+        self.assertEqual(self.face_status(), {"found": 1, "read": 1, "failed": 0, "crops": 0, "waiting": 0, "needs_larger": 0})
 
     def test_faces_of_hidden_deleted_and_edited_photos_leave_even_when_the_build_then_fails(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
@@ -185,24 +185,38 @@ class FacesTest(WorkerTest):
                          [("p", "original"), ("q", "thumb")])
         self.assertIsNone(self.build()["faces"]["provider"])  # neither again
 
-    def test_photos_with_only_a_preview_are_listed_and_looked_at_once_they_have_a_thumbnail(self):
+    def test_photos_without_a_thumbnail_are_listed_and_looked_at_for_everything_once_they_have_one(self):
+        """#650: with only a preview, or with no image at all, as a sync without the window leaves new photos."""
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)
         for day, name in enumerate(("old", "new")):
             self.library.add(name, b"1 0 0 0", tier="preview", capture_epoch_ms=day)
+        self.library.add("nothing", None, capture_epoch_ms=2)
         self.add_photo("done", ANA)
-        self.library.add("nothing", None)
         self.library.add("video", b"1 0 0 0", tier="preview", media_kinds=chitra_index.VIDEO)
         self.build()
-        self.assertEqual(self.larger("thumb"), ["new", "old"])
-        for name in ("new", "old"):
+        self.assertEqual((self.status()["no_image"], self.library.indexed() >= {"nothing"}), (1, False))
+        self.assertEqual(self.larger("thumb"), ["nothing", "new", "old"])
+        for name in ("nothing", "new"):
             self.library.cache_image(f"ck-{name}", "thumb", b"1 0 0 0\n" + ANA)
         self.faces.looked_at.clear()
-        done = self.build("--photo", "new")["faces"]
-        self.assertEqual((done["read"], done["found"], done["waiting"], done["needs_larger"]), (1, 1, 1, 0))
-        self.assertEqual((self.with_face(ANA), self.larger("thumb")), (["done", "new"], []))
+        done = self.build("--photo", "nothing", "--photo", "new")
+        self.assertEqual((done["indexed"], done["sharpened"], done["skipped_no_image"]), (1, 1, 0))
+        faces = done["faces"]
+        self.assertEqual((faces["read"], faces["found"], faces["waiting"], faces["needs_larger"]), (2, 2, 1, 1))
+        self.assertIn("nothing", self.library.indexed())
+        self.assertEqual(self.status()["no_image"], 0)
+        self.assertEqual((self.with_face(ANA), self.larger("thumb")), (["done", "new", "nothing"], ["old"]))
         # Its thumbnail may leave the cache again: it was looked at.
         self.library.sql("DELETE FROM cache_entries WHERE tier = 'thumb'")
-        self.assertNotIn("new", self.larger("thumb"))
+        self.assertNotIn("nothing", self.larger("thumb"))
+
+    def test_a_build_of_some_photos_without_the_model_indexes_none_that_are_new(self):
+        self.library.add("nothing", None)
+        self.build()
+        self.library.cache_image("ck-nothing", "thumb", b"1 0 0 0\n" + ANA)
+        self.patch(type(self.model), "downloaded", return_value=False)
+        self.assertEqual(self.build("--photo", "nothing")["indexed"], 0)
+        self.assertNotIn("nothing", self.library.indexed())
 
     def test_a_damaged_picture_is_tried_once_and_one_that_fails_just_now_again(self):
         self.library.add("bad", b"1 0 0 0\ndamaged")
@@ -213,7 +227,7 @@ class FacesTest(WorkerTest):
         FakeFaceReader.read.side_effect = lambda image: []
         done = self.build()["faces"]
         self.assertEqual((done["read"], done["failed"], done["waiting"]), (1, 0, 0))
-        self.assertEqual(self.face_status(), {"found": 0, "read": 1, "failed": 1, "crops": 0, "waiting": 0, "needs_larger": 0, "no_image": 0})
+        self.assertEqual(self.face_status(), {"found": 0, "read": 1, "failed": 1, "crops": 0, "waiting": 0, "needs_larger": 0})
 
     def test_looking_stops_and_resumes(self):
         self.library.add_person("a", "Ana", b"1 1 1 1\n" + ANA)

@@ -366,12 +366,14 @@ private slots:
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(dialog->property("opened").toBool());
         QTRY_VERIFY(named(ui.root, "keepLibraryChoice")->hasActiveFocus());
+        ui.notices.clear();
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
         QTRY_COMPARE(sentToSignOutSidecar(script, "sign_out"), 1);
         QCOMPARE(ui.backend->totalCount(), 648);
         QTRY_VERIFY(ui.visibleTile("icloud|2026-12-0"));
-        QVERIFY(!ui.backend->noticeMessage().isEmpty());
+        QCOMPARE(ui.notices, QStringList{QCoreApplication::translate(
+                                 "chitra::Backend", "Signed out. Your library is still here to browse offline.")});
 
         // Later: Remove Library…, with Cancel as the default.
         for (const bool remove : {false, true}) {
@@ -565,13 +567,14 @@ private slots:
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
             return;
         }
+        ui.notices.clear();
         QVERIFY(finishSignOutRemoval(script));
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
         QTRY_VERIFY(named(ui.root, "emptySignInButton")->isVisible());
         QVERIFY(!progress->isVisible());
+        QCOMPARE(ui.notices.size(), 1);
         if (language == "en")
-            QCOMPARE(ui.backend->noticeMessage(), QString("Library removed. 3.5 MB freed.")); // and its thumbnails
-        QVERIFY(!ui.backend->noticeMessage().isEmpty());
+            QCOMPARE(ui.notices.constLast(), QString("Library removed. 3.5 MB freed.")); // and its thumbnails
         QVERIFY(ui.backend->errorMessage().isEmpty());
         QVERIFY(ui.snapshot("removed"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
@@ -953,10 +956,11 @@ private slots:
         QTRY_VERIFY(status->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(popup->property("opened").toBool());
+        ui.notices.clear();
         pressKey(ui.window, Qt::Key_R);
         QVERIFY(ui.backend->syncPaused());
         QTRY_VERIFY(!popup->property("visible").toBool());
-        QVERIFY(!ui.backend->noticeMessage().isEmpty());
+        QCOMPARE(ui.notices.size(), 1); // Shift+R resumes
         QTRY_VERIFY(status->hasActiveFocus());
     }
 
