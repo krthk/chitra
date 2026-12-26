@@ -253,7 +253,8 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.status()["sharper"], 1)
         self.assertEqual(self.build("--limit", "2")["sharpened"], 1)
 
-    def test_a_build_of_some_photos_embeds_only_those_again(self):
+    def test_a_build_of_some_photos_embeds_only_those(self):
+        """Again from a thumbnail; and those new or edited, which have an image now (#650)."""
         for name in ("fetched", "other", "edited"):
             self.library.add(name, b"1 0 0 0", tier="preview")
         self.build()
@@ -264,13 +265,13 @@ class IndexTest(WorkerTest):
         self.library.add("new", b"0 1 0 0")
         code, lines = self.run_worker("build", "--json-progress", *(f"--photo={name}" for name in ("fetched", "edited", "new")))
         self.assertEqual(code, 0, lines)
-        self.assertEqual([(e["event"], e["total"], e.get("again")) for e in lines if e.get("stage") == "images"],
-                         [("start", 1, 1), ("progress", 1, None)])
+        self.assertEqual([(e["total"], e["again"]) for e in lines if e.get("stage") == "images" and e["event"] == "start"],
+                         [(3, 1)])
         self.assertEqual({key: lines[-1][key] for key in ("indexed", "sharpened", "failed", "pending", "skipped_no_image")},
-                         {"indexed": 0, "sharpened": 1, "failed": 0, "pending": 0, "skipped_no_image": 0})
+                         {"indexed": 2, "sharpened": 1, "failed": 0, "pending": 0, "skipped_no_image": 0})
         self.assertEqual(self.embedded_from(), {"fetched": ("thumb", vector("0 1 0 0")), "other": ("preview", vector("1 0 0 0")),
-                                                "edited": ("preview", vector("1 0 0 0"))})
-        self.assertEqual((self.status()["sharper"], self.status()["pending"]), (1, 2))  # for a build of the whole library
+                                                "edited": ("thumb", vector("0 1 0 0")), "new": ("thumb", vector("0 1 0 0"))})
+        self.assertEqual((self.status()["sharper"], self.status()["pending"]), (1, 0))  # for a build of the whole library
 
     def test_a_build_of_some_photos_considers_only_those_for_their_text_again(self):
         for name in ("fetched", "other"):
@@ -976,7 +977,7 @@ class IndexTest(WorkerTest):
         status = self.status()
         self.assertEqual((status["text"]["no_image"], status["no_image"]), (1, 2))
 
-    def test_a_build_of_some_photos_reads_what_was_fetched_and_indexes_nothing_new(self):
+    def test_a_build_of_some_photos_reads_what_was_fetched_and_indexes_what_is_new(self):
         self.add_text("fetched", "blurry")
         self.add_text("not", "blurry")
         self.build()
@@ -985,9 +986,9 @@ class IndexTest(WorkerTest):
         self.library.cache_image("icloud|later", "display", b"0 0 0 1\nwords")
         self.model.embedded.clear()
         done = self.build("--photo", "fetched", "--photo", "later")
-        self.assertEqual((done["indexed"], done["text"]["read"], done["text"]["thumbnail_only"]), (0, 1, 1))
-        self.assertEqual((self.with_word("sharp"), self.text("later")[0]["state"], self.model.embedded),
-                         (["fetched"], None, []))
+        self.assertEqual((done["indexed"], done["text"]["read"], done["text"]["thumbnail_only"]), (1, 2, 1))
+        self.assertEqual((self.with_word("sharp"), self.with_word("words"), self.library.indexed() >= {"later"}),
+                         (["fetched"], ["later"], True))
         self.library.cache_image("icloud|not", "display", b"0 0 0 1\nsharper")
         self.assertEqual(self.build("--photo", "fetched")["text"]["read"], 0)  # only what is named
 

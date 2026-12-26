@@ -1032,7 +1032,8 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
                 ("newest", str(newest)), ("lacking", str(sum(not embedded(known.get(p.id), p) for p in photos)))])
 
-        # With --photo the model isn't downloaded, and photos that aren't indexed yet wait for a build of all.
+        # With --photo the model isn't downloaded. Those named that aren't indexed yet are, with the model here: a
+        # thumbnail downloaded for its faces is the first image of a photo synced without the window (#650).
         may_embed = not args.photo or model.downloaded(models)
         todo, again, named, skipped = [], [], [], 0
         for photo in photos:
@@ -1041,7 +1042,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
                     named.append(photo)
                 if may_embed and chosen(args, photo) and (path := sharper_image(args.cache_dir, photo, row)):
                     again.append((photo, "thumb", path))
-            elif args.photo:
+            elif args.photo and not (may_embed and chosen(args, photo)):
                 continue
             elif path := cached_image(args.cache_dir, photo.thumbs):
                 todo.append((photo, "thumb", path))
@@ -1072,7 +1073,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             choose_for_text(db, model, models, photos)
         elif may_embed and has_ocr(db):  # else a build of all has yet to choose
             # Not only those embedded again just now: a run stopped after that left theirs undecided.
-            choose_for_text(db, model, models, named)
+            choose_for_text(db, model, models, named + [photo for photo, *_ in todo])
         done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
         # Not in a build of some photos: that comes again and again as larger images are fetched.
@@ -1206,6 +1207,7 @@ def chosen(args: argparse.Namespace, photo: Photo) -> bool:
 # Photos not looked at yet; those of them that need something larger than the preview they have; and,
 # not among those waiting, the ones without any image.
 WAITING = ("waiting", "needs_larger", "no_image")
+FACES_WAITING = WAITING[:2]  # a thumbnail can always be downloaded for a photo (#650)
 
 
 def count_waiting(counts: Counter, cache: Path, photo: Photo, row: ReadRow | None) -> None:
@@ -1381,7 +1383,7 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
             report(progress("faces", counts["read"] + counts["failed"], len(todo), started, provider))
     left = faces_known(face_rows(db), faces, photos, args.cache_dir)
     return {"read": counts["read"], "failed": counts["failed"], "found": counts["found"],
-            **{key: left[key] for key in WAITING}, "provider": provider,
+            **{key: left[key] for key in FACES_WAITING}, "provider": provider,
             "seconds": round(time.monotonic() - started, 1)}
 
 
@@ -1391,7 +1393,8 @@ def current(row: ReadRow | None, faces, photo: Photo) -> bool:
 
 
 def faces_known(rows: dict[tuple[str, str], ReadRow], faces, photos: list[Photo], cache: Path) -> Counter:
-    """How many photos are read, failed or waiting."""
+    """How many photos are read, failed or waiting. One with only a preview or no image at all needs a thumbnail
+    (#650: a sync without the window brings none), and none has no image for good."""
     counts = Counter()
     for photo in photos:
         if photo.video:
@@ -1400,7 +1403,8 @@ def faces_known(rows: dict[tuple[str, str], ReadRow], faces, photos: list[Photo]
         if current(row, faces, photo):
             counts[row.state] += 1
         else:
-            count_waiting(counts, cache, photo, row)
+            counts["waiting"] += 1
+            counts["needs_larger"] += not files_to_read(cache, photo, row, True)
     return counts
 
 
@@ -1908,7 +1912,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         "text": {key: text[key] for key in ("read", "skipped", "failed", *WAITING, "thumbnail_only", "larger_here")},
         "text_model": ocr.name,
         "faces": {"found": sum(found.get(row.id, 0) for p in photos if current(row := seen.get(p.id), faces, p)),
-                  "crops": len(crops), "names_due": unnamed, **{key: looked_at[key] for key in ("read", "failed", *WAITING)}},
+                  "crops": len(crops), "names_due": unnamed, **{key: looked_at[key] for key in ("read", "failed", *FACES_WAITING)}},
         "face_model": faces.name,
     }
 
@@ -1971,7 +1975,8 @@ def serve(load: Callable[[], Callable[[str], dict]], idle: float) -> None:
 
 def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
     """The photos that a file of this size would help, newest first. medium: to read their text, before all
-    those whose text hasn't been read. thumb: to look for faces in, when there is only a preview."""
+    those whose text hasn't been read. thumb: to look for faces in, when there is only a preview or no image at
+    all; a build looks at such a photo for everything once its thumbnail is here."""
     photos, cache = live_photos(args.data_dir / "catalog.db"), args.cache_dir
 
     def only_preview(photo: Photo, row: ReadRow | None) -> bool:
@@ -1983,7 +1988,7 @@ def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
             need_faces(db)
             rows = face_rows(db)
             found = [photo for photo in photos if not photo.video and not current(row := rows.get(photo.id), faces, photo)
-                     and only_preview(photo, row)]
+                     and not files_to_read(cache, photo, row, True)]
         else:
             need_ocr(db)
             rows = ocr_rows(db)
