@@ -1995,8 +1995,8 @@ def serve(load: Callable[[], Callable[[str], dict]], idle: float) -> None:
 
 def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
     """The photos that a file of this size would help, newest first. medium: to read their text, before all
-    those whose text hasn't been read. thumb: to look for faces in, when there is only a preview or no image at
-    all; a build looks at such a photo for everything once its thumbnail is here."""
+    those whose text hasn't been read. thumb: first photos waiting on a thumbnail for faces, then preview-embedded
+    photos and videos that lack a cached thumbnail (#644); a build looks at each for everything once it arrives."""
     photos, cache = live_photos(args.data_dir / "catalog.db"), args.cache_dir
 
     def only_preview(photo: Photo, row: ReadRow | None) -> bool:

@@ -1483,7 +1483,7 @@ private slots:
         QVERIFY(index({}));
         QCOMPARE(asked(), QStringList());
         QVERIFY2(output.contains("2 seem to hold text but have only a small preview here: `chitra index --fetch`"), output.constData());
-        QVERIFY2(output.contains("7 have no thumbnail on this computer to find faces in: `chitra index --fetch-thumbnails`"), output.constData());
+        QVERIFY2(output.contains("7 have no thumbnail on this computer for faces or sharper search: `chitra index --fetch-thumbnails`"), output.constData());
         QVERIFY2(output.contains("1 have no thumbnail or preview") && !output.contains("are left"), output.constData());
 
         // Those that can't be read at all come before "read", which is newer.

@@ -3253,6 +3253,12 @@ private slots:
                                {"faces", QJsonObject{{"waiting", 9000}, {"needs_larger", 9000}}}};
         QTest::newRow("faces") << "faces" << true << status("ok", 0, 0, "cuda", left)
                                << QVariantMap{{"gpu", "yes"}, {"gpuDownload", gpu}, {"fetch", 5000}, {"fetchBytes", 500'000'000}, {"left", 4000}};
+        // #644: preview-embedded photos/videos with faces already read still plan thumbnail downloads.
+        const QJsonObject previewOnly{{"needs_thumbnail", 6200}, {"faces", QJsonObject{{"waiting", 0}, {"needs_larger", 0}}}};
+        QTest::newRow("sharpen thumbnails only") << "faces" << true << status("ok", 0, 0, "cpu", previewOnly)
+                                                 << QVariantMap{{"gpu", "no"}, {"fetch", 5000}, {"fetchBytes", 500'000'000}, {"left", 1200}};
+        QTest::newRow("all with sharpen thumbnails") << "all" << true << status("ok", 0, 0, "cpu", previewOnly)
+                                                     << QVariantMap{{"gpu", "no"}, {"faces", 6200}};
         QTest::newRow("text") << "text" << true << status("ok", 0, 0, "cpu", left)
                               << QVariantMap{{"gpu", "no"}, {"fetch", 500}, {"left", 220}};
         QTest::newRow("here already") << "faces" << true
@@ -3389,6 +3395,8 @@ private slots:
         };
         const auto error = [](const char *code) { return QJsonArray{QJsonObject{{"error", QJsonObject{{"code", code}, {"message", "m"}}}}}; };
         QTest::newRow("done") << fetched("done", 0) << 0 << "Finished indexing" << false;
+        QTest::newRow("sharpened progress") << QJsonArray{QJsonObject{{"event", "fetch_done"}, {"outcome", "done"}, {"remaining", 10}, {"sharpened", 4}, {"read", 0}, {"faces_read", 0}}}
+                                            << 0 << "Done. 10 photos are left for another time." << false;
         QTest::newRow("some left") << fetched("done", 1200) << 0 << "Done. 1,200 photos are left for another time." << false;
         QTest::newRow("some failed") << QJsonArray{QJsonObject{{"event", "fetch_done"}, {"outcome", "done"}, {"remaining", 5}, {"failed", 2}}}
                                      << 0 << "Done, but 2 photos couldn’t be downloaded. You can try again later." << false;
@@ -3438,6 +3446,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ended.size(), 1, kWorkerMs);
         QCOMPARE(ended[0][0].toString(), message);
         QCOMPARE(ended[0][1].toBool(), failed);
+        if (QString::fromLatin1(QTest::currentDataTag()) == QLatin1String("sharpened progress"))
+            QCOMPARE(job.photosRead(), 4);
         QVERIFY(!job.isRunning());
         QCOMPARE(job.statusText(), QString());
     }

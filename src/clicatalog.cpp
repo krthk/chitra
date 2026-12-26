@@ -262,6 +262,9 @@ void printHelp(const QString &command) {
             "  --radius <km>                       Around a city or --near (default 25)\n"
             "  --no-location                       Only photos without a location, which --place and --near\n"
             "                                      never find\n"
+            "  --around <id>                       Only photos taken within --window-minutes of this photo\n"
+            "                                      (excludes it; closest in time first unless ranked or --oldest)\n"
+            "  --window-minutes <N>                Minutes before and after --around (1 to 10080, default 30)\n"
             "  --library personal|shared|all       Default: all")
             .arg(query::kindNames().join(QLatin1Char('|'))));
 }

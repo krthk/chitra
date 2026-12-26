@@ -703,7 +703,7 @@ class CliIndexTest(unittest.TestCase):
     def test_a_photo_with_only_a_preview_is_reported_as_waiting_for_a_thumbnail(self):
         self.library.add("small", b"1 0 0 0\nface 1 0 0 0", tier="preview")
         run = self.run_cli("index")
-        self.assertIn("1 have no thumbnail on this computer to find faces in: `chitra index --fetch-thumbnails`", run.stdout)
+        self.assertIn("1 have no thumbnail on this computer for faces or sharper search: `chitra index --fetch-thumbnails`", run.stdout)
         self.assertNotIn("left to look at for faces", run.stdout)
         status = self.run_cli("index", "status").stdout
         self.assertIn("1 left to look at (1 of them for a thumbnail)", status)
@@ -715,7 +715,7 @@ class CliIndexTest(unittest.TestCase):
         self.library.add("nothing", None, media_kinds=1 << 7)  # a screenshot
         run = self.run_cli("index")
         self.assertIn("1 have no thumbnail or preview on this computer", run.stdout)
-        self.assertIn("1 have no thumbnail on this computer to find faces in: `chitra index --fetch-thumbnails`", run.stdout)
+        self.assertIn("1 have no thumbnail on this computer for faces or sharper search: `chitra index --fetch-thumbnails`", run.stdout)
         status = self.run_cli("index", "status").stdout
         self.assertIn("No image:  1", status)
         self.assertIn("1 left to look at (1 of them for a thumbnail)", status)

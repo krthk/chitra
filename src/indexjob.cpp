@@ -297,7 +297,9 @@ void IndexJob::show(const QJsonObject &event) {
         m_outcome = event.value(QStringLiteral("outcome")).toString();
         m_left = event.value(QStringLiteral("remaining")).toInteger();
         m_failed = int(event.value(QStringLiteral("failed")).toInteger());
-        m_read = int(event.value(QStringLiteral("read")).toInteger() + event.value(QStringLiteral("faces_read")).toInteger());
+        m_read = int(event.value(QStringLiteral("read")).toInteger()
+                     + event.value(QStringLiteral("faces_read")).toInteger()
+                     + event.value(QStringLiteral("sharpened")).toInteger());
         if (const QString reason = event.value(QStringLiteral("reason")).toString(); !reason.isEmpty())
             emit logged(QStringLiteral("Larger images can't be downloaded: %1").arg(reason));
         if (m_failed > 0)

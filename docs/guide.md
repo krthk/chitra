@@ -381,7 +381,7 @@ to include them.
 | Command | What it prints |
 |---|---|
 | `chitra search [filters]` | Photos and videos, newest first (`--oldest`: oldest first): 50 at a time (`--limit`, up to 500; `--offset`), and how many match. `--text` and `--like` [search by what a photo shows](#search-by-what-a-photo-shows), `--ocr` [by the text in it](#search-by-the-text-in-photos), `--person` [by who is in it](#search-by-who-is-in-photos) |
-| `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`). `--ocr` adds [the text in it](#search-by-the-text-in-photos) |
+| `chitra info <id>...` | Everything known about each photo: albums, camera and exposure, keywords, matched named `people` (with scores, when indexed), view and share counts, `burst_flags` (iCloud's own burst bits), and the files cached on this computer (`preview`, the grid's 192-pixel image; `thumb`, `medium`, `original` and `video`). `--ocr` adds [the text in it](#search-by-the-text-in-photos) |
 | `chitra albums` | Albums, folders and Shared Albums, with their ids and counts (`--json`: `{"albums": [...]}`) |
 | `chitra people` | The people you named in iCloud Photos, with the number of reference face pictures iCloud keeps of each (`crops`) and how many are on this computer (`cached_crops`). Someone merged into another person counts as that person. `--all` adds the people without a name, `--photos` how many photos [`search --person`](#search-by-who-is-in-photos) finds of each. Pets are marked `(pet)` (`pet` in the JSON) |
 | `chitra stats --by camera\|lens\|year\|month\|day\|kind\|country\|state\|place\|person [filters]` | How many match per group, and how many of those are favorites. The largest group comes first, except months (`YYYY-MM`) and days (`YYYY-MM-DD`), which are in date order, oldest first. `state` names the country too (`Punjab, India`), `place` is the nearest named place, as `search` prints it (places that share a name are one group), and `person` is [who is in them](#search-by-who-is-in-photos). What isn't known is `(unknown)`, `null` in the JSON |
@@ -398,6 +398,8 @@ Filters all have to match:
 | `--place <name>` | Anywhere in a country, state or province (English names), or in a park, island, lake or coast; the photos named after a town, exactly as the search field finds them; or within `--radius` km (default 25) of a city. Repeat it for a photo in any of several places |
 | `--near <lat>,<lon>` | Within `--radius` km of a point |
 | `--no-location` | Only photos without a location, which `--place` and `--near` never find; not together with them |
+| `--around <id>` | Only photos taken within `--window-minutes` before or after this photo (excludes it; closest in time first unless `--text`, `--like`, `--ocr`, `--person` or `--oldest` sets the order) |
+| `--window-minutes <N>` | Minutes before and after `--around` (1 to 10,080; default 30) |
 | `--library personal\|shared\|all` | One library, or both (the default, whatever the window shows) |
 
 `search` covers your iCloud library; Shared Albums are searched only when you name one
@@ -578,7 +580,7 @@ this computer**. The app does [the same by itself](#getting-search-ready) while 
 |---|---|
 | `chitra index` | Indexes the photos that aren't yet, newest first, drops hidden and deleted ones, then [reads text](#search-by-the-text-in-photos) and [finds faces](#search-by-who-is-in-photos). Run it again after new photos arrive. `--limit <n>` stops each of the three after that many, `--cpu` leaves the GPU alone |
 | `chitra index --fetch` | The same, then downloads [screen-size images of photos with text](#search-by-the-text-in-photos), a few MB each, at most 500 in one run (`--fetch-limit <n>`, up to 5,000) |
-| `chitra index --fetch-thumbnails` | The same, then downloads [thumbnails to find faces in](#search-by-who-is-in-photos), about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
+| `chitra index --fetch-thumbnails` | The same, then downloads thumbnails for [faces](#search-by-who-is-in-photos) and sharper search embeddings, about 100 kB each (10,000 are about 1 GB), at most 5,000 in one run (`--fetch-limit <n>`, up to 100,000) |
 | `chitra index status` | Shows how many are indexed and left, how many will be indexed again now that their thumbnail is here, how many had their text read, how many faces were found, how many wait for a larger image and which command gets it, and whether it would use the GPU or the CPU |
 
 Chitra keeps a small preview of every photo on this computer, but a thumbnail only of those you
@@ -604,14 +606,14 @@ takes about 1.7 kB per photo.
   with quoted text: then every photo holding the text is ranked by the description, none hidden.
 - **Rare words count in the text of photos too.** When a photo's [text](#search-by-the-text-in-photos) has
   several words of the `--text` description that few other photos have, its `score` goes up, also above what the picture alone
-  would get. A word of four letters or more may be the beginning of a longer one. Common words never
+  would get, and the JSON result includes a matching `ocr` snippet. A word of four letters or more may be the beginning of a longer one. Common words never
   count, nor does one word alone, nor any in an index of fewer than about 400 photos: use `--ocr` for those.
 - **Near-duplicates come a little later** with `--text`: a photo moves down for each better one that looks alike
   and was taken within two minutes of it. Its `score` stays as it is, so the scores listed don't
   always go down. With `--like` the order is by score alone.
 - **`total` counts the photos ranked**: every indexed photo the filters allow, with at least
-  `--min-score`. The filters come first, so a narrow one finds its best matches however low they rank
-  in the whole library.
+  `--min-score`, and for `--text` the JSON also reports `above_floor_total` (how many score at least 0.09).
+  The filters come first, so a narrow one finds its best matches however low they rank in the whole library.
 - **A place and the dates leave out photos you may want.** A photo without a location is in no place, and one saved from a
   message or exported from a camera may carry the day it was saved, not taken. So the first page of a `--text` search says
   what they left out, on standard error and in the JSON, with how many photos (`total`) and the score of the best
@@ -642,7 +644,7 @@ $ chitra info AbC123 --ocr
 - **All words must be there**, in any order and case, with or without accents. Each matches
   the start of a word (`invoice` finds "invoices"); words in double quotes must stand
   together exactly.
-- **Newest first**, or best match first together with `--text` or `--like`. All filters work.
+- **Best text match first** (FTS5 `bm25()` relevance, ties newest first; `--oldest` for chronological order, or in the order of `--text`, `--like` or `--person`). All filters work.
   Each photo comes with the text around the match (`ocr` in the JSON), and `chitra info <id>
   --ocr` prints all of it (`ocr`, `ocr_state`, `ocr_read_from`).
 - **Not every photo is read**: only screenshots and photos that look like they hold text. A few
