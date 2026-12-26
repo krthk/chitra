@@ -134,7 +134,7 @@ ColumnLayout {
         themeObj: root.themeObj
     }
 
-    // A button: the keyboard is in the search field, where D is a letter.
+    // A button, which Tab reaches from the search field too, where D is a letter.
     AbstractButton {
         id: diagnosticsButton
         objectName: "searchStateDiagnostics"
