@@ -120,7 +120,7 @@ class UploadPostTests(SharedAlbumRig):
         self.assertEqual({p["albumguid"] for p in self.hosts.posts()}, {"MINE"})
         self.assertEqual(self.answers(), [{"event": "shared_album_added", "id": None, "album_id": "MINE",
                                            "from_upload": True, "ok": True, "added": ["A_IMG1", "A_IMG2"],
-                                           "failed": []}])
+                                           "failed": [], "waiting": [], "last": True}])
         self.assertEqual(self.events("shared_album_progress"), [
             {"event": "shared_album_progress", "id": None, "album_id": "MINE", "total": 2, "done": n,
              "from_upload": True} for n in range(3)])
@@ -279,7 +279,10 @@ class UploadPostTests(SharedAlbumRig):
                 self.upload("IMG1.JPG", "IMG2.JPG")
                 self.assertEqual(self.hosts.posts(), [])
                 self.assertEqual(self.waiting(), [("MINE", "A_IMG1"), ("MINE", "A_IMG2")])
-                self.assertEqual(self.answers()[0]["failed"], [])
+                (answer,) = self.answers()
+                # Not failures, but not posted either: the app says that they will be.
+                self.assertEqual((answer["ok"], answer["added"], answer["failed"]), (True, [], []))
+                self.assertEqual((answer["waiting"], answer["last"]), (["A_IMG1", "A_IMG2"], True))
                 self.assertEqual(self.syncs_asked.call_count, 0)
                 self.assertEqual(self.hosts.endpoints("webgetalbumslist"), ["webgetalbumslist"])  # not read again
                 self.forget()
@@ -503,7 +506,8 @@ class UploadPostTests(SharedAlbumRig):
             "event": "shared_album_added", "id": None, "album_id": "MINE", "from_upload": True, "ok": False,
             "code": "album_unavailable", "added": [],
             "failed": [{"asset_id": "A_IMG1", "code": "not_sent", "filename": "IMG1.JPG"},
-                       {"asset_id": "A_IMG2", "code": "not_sent", "filename": "IMG2.JPG"}]}])
+                       {"asset_id": "A_IMG2", "code": "not_sent", "filename": "IMG2.JPG"}],
+            "waiting": [], "last": True}])
         self.assertEqual((self.hosts.posts(), self.waiting()), ([], []))
 
     def test_a_closed_album_reports_the_photos_beyond_the_batch_too(self) -> None:
@@ -538,10 +542,41 @@ class UploadPostTests(SharedAlbumRig):
         with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 1):
             self.again()
             self.assertEqual(self.sent_names(), ["IMG1.jpg"])
-            self.assertEqual(self.codes(self.answers()[0]), {"A_IMG1": "not_confirmed"})
+            (answer,) = self.answers()
+            self.assertEqual(self.codes(answer), {"A_IMG1": "not_confirmed"})
+            self.assertEqual((answer["waiting"], answer["last"]), (["A_IMG2"], True))  # the album's last this pass
             self.assertEqual(self.waiting(), [("MINE", "A_IMG2")])
             self.again()
         self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])
+
+    def test_only_an_albums_last_answer_in_a_pass_says_so(self) -> None:
+        """The app adds up an album's answers until the one marked last: then a later pass's are its own."""
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG", "IMG2.JPG", "IMG3.JPG")
+        with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 2):
+            self.again()
+        self.assertEqual([(a["added"], a["waiting"], a["last"]) for a in self.answers()],
+                         [(["A_IMG1", "A_IMG2"], [], False), (["A_IMG3"], [], True)])
+
+    def test_an_album_whose_pass_stops_between_batches_ends_with_a_last_answer(self) -> None:
+        """The pass may stop before an album's next batch (the app left, or more files dropped on it are
+        to be uploaded): one more answer ends the album's part, with the photos it didn't get to."""
+        def app_leaves(_: Any) -> None:
+            self.srv._app_here = False  # with nothing to go on: the next batch isn't posted
+        for name, stop in (("app left", lambda: self.hosts.on.update(webputasset=app_leaves)),
+                           ("uploads to come", lambda: self.hosts.on.update(
+                               webputasset=lambda _: self.send_upload("IMG9.JPG", hold=True)))):
+            with self.subTest(name):
+                self.doCleanups()
+                self.setUp()
+                with patch.object(self.srv, "_start_post_waiting"):
+                    self.upload("IMG1.JPG", "IMG2.JPG")
+                stop()
+                with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 1):
+                    self.again()
+                self.assertEqual(self.sent_names(), ["IMG1.jpg"])
+                self.assertEqual([(a["added"], a["failed"], a["waiting"], a["last"]) for a in self.answers()],
+                                 [(["A_IMG1"], [], [], False), ([], [], ["A_IMG2"], True)])
 
     # --- What ends a pass ---------------------------------------------------------------------------
 
@@ -552,7 +587,8 @@ class UploadPostTests(SharedAlbumRig):
         self.assertEqual(self.answers(), [{  # IMG3 waits: it was never taken
             "event": "shared_album_added", "id": None, "album_id": "MINE", "from_upload": True, "ok": False,
             "code": "shared_album_add_failed", "added": ["A_IMG1"],
-            "failed": [{"asset_id": "A_IMG2", "code": "not_confirmed", "filename": "IMG2.JPG"}]}])
+            "failed": [{"asset_id": "A_IMG2", "code": "not_confirmed", "filename": "IMG2.JPG"}],
+            "waiting": ["A_IMG3"], "last": True}])
         self.assertEqual(self.waiting(), [("MINE", "A_IMG3")])
 
     def test_a_sync_that_could_not_list_every_library_drops_no_photo_the_catalog_lacks(self) -> None:

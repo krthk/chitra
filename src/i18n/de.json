@@ -1055,6 +1055,10 @@
     "one": "%Ln Foto wird später zu „%1“ hinzugefügt.",
     "other": "%Ln Fotos werden später zu „%1“ hinzugefügt."
   },
+  "%Ln photos will be posted to “%1” later.": {
+    "one": "%Ln Foto wird später in „%1“ gepostet.",
+    "other": "%Ln Fotos werden später in „%1“ gepostet."
+  },
   "Added to “%1”; %Ln photos will be added later.": {
     "one": "Zu „%1“ hinzugefügt; %Ln Foto wird später hinzugefügt.",
     "other": "Zu „%1“ hinzugefügt; %Ln Fotos werden später hinzugefügt."

@@ -956,6 +956,9 @@
   "%Ln photos will be added to “%1” later.": {
     "other": "%Ln 张照片将稍后添加到“%1”。"
   },
+  "%Ln photos will be posted to “%1” later.": {
+    "other": "%Ln 张照片将稍后发布到“%1”。"
+  },
   "Added to “%1”; %Ln photos will be added later.": {
     "other": "已添加到“%1”；%Ln 张照片将稍后添加。"
   },

@@ -956,6 +956,9 @@
   "%Ln photos will be added to “%1” later.": {
     "other": "사진 %Ln장은 나중에 “%1” 앨범에 추가됩니다."
   },
+  "%Ln photos will be posted to “%1” later.": {
+    "other": "사진 %Ln장은 나중에 “%1” 앨범에 게시됩니다."
+  },
   "Added to “%1”; %Ln photos will be added later.": {
     "other": "“%1”에 추가했습니다. 사진 %Ln장은 나중에 추가됩니다."
   },

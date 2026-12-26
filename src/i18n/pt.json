@@ -1154,6 +1154,11 @@
     "many": "%Ln fotografias serão adicionadas a “%1” mais tarde.",
     "other": "%Ln fotografias serão adicionadas a “%1” mais tarde."
   },
+  "%Ln photos will be posted to “%1” later.": {
+    "one": "%Ln fotografia será publicada em “%1” mais tarde.",
+    "many": "%Ln fotografias serão publicadas em “%1” mais tarde.",
+    "other": "%Ln fotografias serão publicadas em “%1” mais tarde."
+  },
   "Added to “%1”; %Ln photos will be added later.": {
     "one": "Adicionado a “%1”; %Ln fotografia será adicionada mais tarde.",
     "many": "Adicionado a “%1”; %Ln fotografias serão adicionadas mais tarde.",

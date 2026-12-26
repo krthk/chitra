@@ -1154,6 +1154,11 @@
     "many": "%Ln de photos seront ajoutées à « %1 » plus tard.",
     "other": "%Ln photos seront ajoutées à « %1 » plus tard."
   },
+  "%Ln photos will be posted to “%1” later.": {
+    "one": "%Ln photo sera publiée dans « %1 » plus tard.",
+    "many": "%Ln de photos seront publiées dans « %1 » plus tard.",
+    "other": "%Ln photos seront publiées dans « %1 » plus tard."
+  },
   "Added to “%1”; %Ln photos will be added later.": {
     "one": "Ajout à « %1 » effectué ; %Ln photo sera ajoutée plus tard.",
     "many": "Ajout à « %1 » effectué ; %Ln de photos seront ajoutées plus tard.",

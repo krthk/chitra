@@ -3475,6 +3475,52 @@ exit 1
         QTRY_COMPARE(backend.noticeMessage(), QString("Posted 1 photos to “Party”."));
     }
 
+    // A later pass for the same album, which no new drop asked for (a sync's), is said on its own: the
+    // first pass's last answer ended what the app adds up, so its refusal isn't said again.
+    void uploadPostLaterPassIsSaidOnItsOwn() {
+        AlbumRig rig;
+        QVERIFY(rig.start("post_again"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        const QString files = rig.dir.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        for (const char *name : {"a.jpg", "b.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg"}, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        const QString refused("a.jpg couldn’t be posted to “Party”.");
+        QTRY_COMPARE(backend.errorMessage(), refused);
+        QVERIFY(!rig.picker()->posting());
+
+        backend.refreshNow(); // the sync's pass posts b.jpg
+        QTRY_VERIFY2(rig.said.contains("Posted 1 photos to “Party”."), qPrintable(rig.said.join('|')));
+        QCOMPARE(rig.said.count(refused), 1);
+    }
+
+    // Photos whose post failed before it was sent wait for the next pass: the user is told that they
+    // will be posted, not that they were.
+    void uploadPostsLeftWaitingAreSaidToComeLater() {
+        AlbumRig rig;
+        QVERIFY(rig.start("post_waits"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        const QString files = rig.dir.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        for (const char *name : {"a.jpg", "b.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg"}, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        QTRY_VERIFY2(rig.said.contains("1 photos will be posted to “Party” later."), qPrintable(rig.said.join('|')));
+        QVERIFY2(!rig.said.filter("Posted").size(), qPrintable(rig.said.join('|')));
+        QVERIFY(backend.errorMessage().isEmpty());
+        QVERIFY(!rig.picker()->posting());
+
+        backend.refreshNow(); // the sync's pass posts it
+        QTRY_COMPARE(backend.noticeMessage(), QString("Posted 1 photos to “Party”."));
+    }
+
     // A pass's progress that comes after the user signed out gets no answer: the iCloud menu doesn't go
     // back to posting.
     void uploadPostProgressAfterSignOutShowsNoPosting() {

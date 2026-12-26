@@ -24,6 +24,7 @@ held_cancelled = False
 held_removal = None  # "remove_holds"
 waiting = {}  # "add_waits": photos waiting to be added, by album (v27)
 held_upload_post = None  # "post_holds": the posts of uploaded photos, waiting for a sync_start (v30)
+posts_later = None  # "post_waits", "post_again": photos a pass left waiting, which a sync_start posts
 
 
 def emit(event):
@@ -83,25 +84,36 @@ def end_held_post():
     held_post, held_cancelled = None, False
 
 
-def end_upload_post(album_id, ids, codes, names):
-    """Answer the posts of uploaded photos: `codes` for the last ones, one each, with their file `names`."""
+def end_upload_post(album_id, ids, codes, names, *, waiting=(), last=True):
+    """Answer the posts of uploaded photos: `codes` for the last ones, one each, with their file `names`;
+    `waiting` go on waiting."""
+    ids = [i for i in ids if i not in waiting]
     added = ids[:len(ids) - len(codes)]
     emit({"event": "shared_album_added", "id": None, "album_id": album_id, "from_upload": True, "ok": not codes,
           **({"code": "shared_album_add_failed"} if codes else {}), "added": added,
-          "failed": [{"asset_id": i, "code": c, "filename": names[i]} for i, c in zip(ids[len(added):], codes)]})
+          "failed": [{"asset_id": i, "code": c, "filename": names[i]} for i, c in zip(ids[len(added):], codes)],
+          "waiting": list(waiting), "last": last})
 
 
 def post_uploads(posts, names, mode):
     """Once the queue is empty, the photos dropped on a Shared Album are posted to it (v30). Modes:
     "post_fails:<code>,...": the last ones fail with these codes; "post_holds": the first is posted,
-    and the answer waits for a sync_start; "post_batches": two batches, the first's last photo refused."""
-    global held_upload_post
+    and the answer waits for a sync_start; "post_batches": two batches, the first's last photo refused;
+    "post_waits": the last photo goes on waiting, and a sync_start posts it; "post_again": the same, with
+    the first photo refused."""
+    global held_upload_post, posts_later
     for album_id, ids in posts.items():
         if mode == "post_batches":
-            for batch, codes in ((ids[:-1], ["refused"]), (ids[-1:], [])):
+            for batch, codes, last in ((ids[:-1], ["refused"], False), (ids[-1:], [], True)):
                 emit({"event": "shared_album_progress", "id": None, "album_id": album_id, "total": len(batch),
                       "done": len(batch), "from_upload": True})
-                end_upload_post(album_id, batch, codes, names)
+                end_upload_post(album_id, batch, codes, names, last=last)
+            continue
+        if mode in ("post_waits", "post_again"):
+            emit({"event": "shared_album_progress", "id": None, "album_id": album_id, "total": len(ids),
+                  "done": len(ids), "from_upload": True})
+            end_upload_post(album_id, ids, ["refused"] if mode == "post_again" else [], names, waiting=ids[-1:])
+            posts_later = (album_id, ids[-1:])
             continue
         codes = [c for c in mode.partition(":")[2].split(",") if c] if mode.startswith("post_fails:") else []
         progress = {"event": "shared_album_progress", "id": None, "album_id": album_id, "total": len(ids),
@@ -363,6 +375,9 @@ for line in sys.stdin:
         if held_upload_post and mode not in ("post_holds", "exit"):  # a crash answers nothing
             end_upload_post(*held_upload_post, [], {})
             held_upload_post = None
+        if posts_later:  # the sync's own pass, which no new drop asked for
+            end_upload_post(*posts_later, [], {})
+            posts_later = None
         if mode == "clear":
             mode_file.unlink()
             db.clear_icloud_library()
