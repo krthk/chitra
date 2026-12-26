@@ -726,23 +726,57 @@ class LifecycleTables(unittest.TestCase):
         self.srv._api = self.srv._api_guard = None
 
     def test_a_paused_hello_never_shows_neither_pause(self) -> None:
-        """The app's hello sets both pauses at once under _state_lock, where a sync after an upload and
-        a rerun read them: a paused app that comes back after _rest() is never seen unpaused between."""
+        """The app's hello sets both pauses in one hold of _state_lock, where a sync after an upload and
+        a rerun read them: a paused app that comes back after _rest() is never seen unpaused between.
+        Each write of either pause is recorded with the hold of the lock it happened in, if any."""
         self.replace(self.srv._uploader, "announce", lambda: None)
         self.replace(self.srv._uploader, "kick", lambda: None)
         self.srv._swept = True  # no sweep thread
         self.pauses(False, True)
-        hello = threading.Thread(target=self.app_says, args=("hello",), kwargs={"protocol": 15, "sync_paused": True})
-        with self.srv._state_lock:
-            hello.start()
-            hello.join(timeout=0.5)  # it can't get past the lock, however long it is given
-            self.assertTrue(hello.is_alive())
-            self.assertEqual(self.pause_flags(), (False, True))
-        hello.join(timeout=10)
-        self.assertFalse(hello.is_alive())
+        lock, writes = HoldCountingLock(), []
+
+        class Recording(type(self.srv)):
+            def __setattr__(self, name: str, value: Any) -> None:
+                if name in ("_user_paused", "_resting"):
+                    writes.append((name, value, lock.hold))
+                super().__setattr__(name, value)
+        self.replace(self.srv, "_state_lock", lock)
+        self.srv.__class__ = Recording
+        self.addCleanup(setattr, self.srv, "__class__", SyncServer)
+        self.app_says("hello", protocol=15, sync_paused=True)
+        self.assertEqual({(name, value) for name, value, _hold in writes}, {("_user_paused", True), ("_resting", False)})
+        holds = {hold for *_write, hold in writes}
+        self.assertEqual(len(holds), 1, writes)  # one hold for both, so no reader comes in between
+        self.assertIsNotNone(holds.pop(), writes)  # and under the lock
         self.assertEqual(self.pause_flags(), (True, False))
         self.assertIs(self.srv._app_here, True)
 
+
+class HoldCountingLock:
+    """A lock that says which of its holds is under way: ``hold`` is its number, or None while free."""
+
+    def __init__(self) -> None:
+        self._lock, self._holds, self.hold = threading.Lock(), 0, None
+
+    def acquire(self, *args: Any, **kwargs: Any) -> bool:
+        got = self._lock.acquire(*args, **kwargs)
+        if got:
+            self._holds += 1
+            self.hold = self._holds
+        return got
+
+    def release(self) -> None:
+        self.hold = None
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.release()
 
 if __name__ == "__main__":
     unittest.main()
