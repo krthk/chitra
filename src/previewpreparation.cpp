@@ -131,7 +131,10 @@ void PreviewPreparation::advance() {
             sqlite3_busy_timeout(reader, 100);
             const char *sql =
                 "SELECT a.rowid, a.source_id, a.asset_id, "
-                "COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS k "
+                "COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS k, "
+                // iCloud listed no picture to make a preview of: asking would fail after every
+                // sync. A sync that brings one fills these in. Shared Albums may list none.
+                "a.source_id='icloud' AND m.thumb_checksum='' AND m.medium_checksum='' "
                 "FROM assets a JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "
                 "WHERE a.rowid > ?1 AND a.is_deleted=0 AND a.source_id IN ('icloud','icloud_shared') "
                 "AND NOT EXISTS (SELECT 1 FROM cache_entries p WHERE p.cache_key=k AND p.tier='preview') "
@@ -163,7 +166,7 @@ void PreviewPreparation::advance() {
                         exhausted = true;
                         requests.clear();
                         break;
-                    } else
+                    } else if (!sqlite3_column_int(scan, 4))
                         requests << item;
                 }
                 exhausted = exhausted || (rc == SQLITE_DONE && cursor == after);
