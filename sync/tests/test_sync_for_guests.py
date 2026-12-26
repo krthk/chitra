@@ -776,7 +776,7 @@ class WhatASyncReadTests(unittest.TestCase):
                 self.forget_last_sync()
                 self.zone.add_album(f"AL{n}", [1, 2])
                 self.srv._app_here, self.srv._work_after_close = closes, work_after_close
-                self.srv._sync_paused = False  # as the app's hello says
+                self.srv._user_paused = self.srv._resting = False  # as the app's hello says
                 release = self.hold("members")
                 self.ask()
                 self.assert_synced()
@@ -788,15 +788,15 @@ class WhatASyncReadTests(unittest.TestCase):
                 self.srv._sync_thread.join(GUARD_SEC)
                 self.assertEqual(self.members(f"AL{n}"), self.names(1, 2))
                 self.assertEqual(self.passes_done(), work_after_close)
-                self.assertFalse(self.srv.works_alone() or self.srv._working_on)
+                self.assertFalse(self.srv.works_alone() or self.srv._app_work_goes_on)
 
     def test_a_guests_sync_after_an_idle_app_has_left_has_its_passes(self) -> None:
         """#707: an app that leaves with nothing to do pauses what it left, not a guest's sync to come."""
         self.app_syncs()
-        self.srv._app_here, self.srv._work_after_close, self.srv._sync_paused = True, True, False  # its hello
+        self.srv._app_here, self.srv._work_after_close, self.srv._resting = True, True, False  # its hello
         self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send
         self.srv.client_left(None)
-        self.assertTrue(self.srv._sync_paused)
+        self.assertTrue(self.srv._resting)
         self.write("UPDATE sync_zones SET media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0, "
                    "details_backfilled = 0, details_backfill_rowid = 0")
         self.forget_last_sync()
@@ -805,7 +805,7 @@ class WhatASyncReadTests(unittest.TestCase):
         self.srv.client_left("guest")
         self.srv._sync_thread.join(GUARD_SEC)
         self.assertTrue(self.passes_done())
-        self.assertFalse(self.srv.works_alone() or self.srv._working_on)
+        self.assertFalse(self.srv.works_alone() or self.srv._app_work_goes_on)
 
     def test_the_server_has_work_throughout_the_handover_to_the_passes(self) -> None:
         """#707: the hub asks works_alone() without the server's lock, whenever a client has left."""
@@ -855,7 +855,7 @@ class WhatASyncReadTests(unittest.TestCase):
         """#707: what the handover to the passes reads, and what it decides, belong together."""
         self.app_syncs()
         self.owe_passes()
-        self.srv._app_here, self.srv._work_after_close, self.srv._sync_paused = True, True, False  # its hello
+        self.srv._app_here, self.srv._work_after_close, self.srv._resting = True, True, False  # its hello
         snapshot = self.srv._may_go_on_without_app
         leaving: list[threading.Thread] = []
 
@@ -876,13 +876,13 @@ class WhatASyncReadTests(unittest.TestCase):
             leaving[0].join(GUARD_SEC)
         self.assertFalse(self.srv._app_here)
         self.assertFalse(self.passes_done())
-        self.assertFalse(self.srv.works_alone() or self.srv._working_on)
+        self.assertFalse(self.srv.works_alone() or self.srv._app_work_goes_on)
 
     def test_an_app_that_leaves_nothing_to_do_leaves_no_mark(self) -> None:
         self.srv._work_after_close = True
         self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send
         self.srv.client_left(None)
-        self.assertFalse(self.srv._working_on or self.srv.works_alone())
+        self.assertFalse(self.srv._app_work_goes_on or self.srv.works_alone())
 
     def test_what_the_albums_bring_is_in_no_answer(self) -> None:
         self.app_syncs()

@@ -2905,7 +2905,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
             self._discovered()
         start_sync.assert_not_called()
         self.assertEqual(_parse_events(self.out)[before:], [{**self._all(True), "canHide": False}])
-        self.assertTrue(self.srv._sync_paused)
+        self.assertTrue(self.srv._user_paused)
         self.assertFalse(self.srv._sync_running)
         with self.srv.db._lock:  # no zone was synced, so no position was saved
             self.assertEqual(self.srv.db._conn.execute("SELECT COUNT(*) FROM sync_zones").fetchone()[0], 0)
@@ -3000,7 +3000,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         report.assert_called_once()
         self.assertEqual(self._events("auth_state")[-1]["state"], "session_expired")
         self.assertEqual(self._last_caps(), self._all(False))
-        self.assertTrue(self.srv._sync_paused)
+        self.assertTrue(self.srv._user_paused)
 
     def test_resuming_while_the_libraries_open_syncs_with_them(self) -> None:
         self._paused_after_a_failed_discovery()
@@ -3015,7 +3015,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
         sync.join(timeout=10)
         self.assertFalse(sync.is_alive())
         self.assertEqual(len(calls), 2)  # the sync waited its turn, then looked again as every sync does
-        self.assertFalse(self.srv._sync_paused)
+        self.assertFalse(self.srv._user_paused)
         self.assertEqual(self._events("sync_progress")[-1]["phase"], "idle")
         self.assertTrue(self._last_caps()["canAlbums"])
 
