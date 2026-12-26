@@ -880,8 +880,11 @@ invalidates the cross-zone relation cursor, so relations skipped before that alb
 was known can be replayed even after interruption/restart. Unchanged albums and
 renames retain the cursor. This recovery may require a full relation scan for the
 newly discovered album set; ordinary incremental refreshes keep their cursor.
-Steady incremental sync still lists user albums only when dirty or unfinished and
-processes photo-zone deltas before listing Shared Albums. Shared Albums retain
+Steady incremental sync still lists user albums only when dirty or unfinished, on a
+crawled catalog only after the photo-zone deltas (also when album members are still
+owed, #640), and processes photo-zone deltas before listing Shared Albums. That
+listing (`webgetalbumslist`) can take iCloud half a minute to answer even when
+nothing changed; it comes after the sync has reported the photos read. Shared Albums retain
 their change-tag skip, but a reactivated album clears its stored tag atomically so
 its deleted memberships are fetched again even if the remote tag is unchanged.
 

@@ -3356,14 +3356,11 @@ class SyncServer:
 
             # On first/full/interrupted sync, publish navigation before the first
             # photo request. Reuse the listing unless a zone delta invalidates it.
-            members_state = self.db.get_zone_state(USER_ALBUMS_SYNC_SENTINEL)
+            # Members owed on a crawled catalog wait until after the photos (#640).
             initial_sync = mode == "full" or any(
                 state is None or not state.initial_crawl_done for _, _, state in zones
             )
-            discover_user_first = (
-                initial_sync or members_state is None or not members_state.initial_crawl_done
-                or self.db.count_active_albums("icloud") == 0
-            )
+            discover_user_first = initial_sync or self.db.count_active_albums("icloud") == 0
             user_albums = None
             if discover_user_first and primary_zone_lib is not None:
                 user_albums = self._zone_step("albums_listed", primary_zone_lib[0], self._discover_user_albums,
