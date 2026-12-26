@@ -1,10 +1,12 @@
 """Check the gate itself cannot turn failures, blank renders, or stale evidence into PASS."""
 import importlib.util
+import io
 import os
 from pathlib import Path
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import zlib
@@ -250,6 +252,20 @@ class QaGateTests(unittest.TestCase):
     def test_no_test_overrides_the_profile_time_limit(self):
         # A TIMEOUT property beats ctest --timeout: it capped the release matrix at 180 s, not 600 (#95).
         self.assertNotRegex((ROOT / "CMakeLists.txt").read_text(), r"TIMEOUT \d")
+
+    def test_a_source_export_carries_its_commit(self):
+        # A build from `git archive` has no .git; without the commit the usage recording
+        # couldn't tell one build from the next (#773).
+        if subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True).returncode:
+            self.skipTest("not a git checkout")
+        exported = subprocess.run(["git", "archive", "HEAD", "share/commit"], cwd=ROOT, capture_output=True,
+                                  check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(exported)) as tar:
+            commit = tar.extractfile("share/commit").read().decode().strip()
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.assertRegex(commit, r"^[0-9a-f]{7,}$")
+        self.assertTrue(head.startswith(commit), (commit, head))
 
     def test_unexpected_skips_fail_in_pinned_environment_and_on_unreadable_xml(self):
         reports = self.root / "reports"
