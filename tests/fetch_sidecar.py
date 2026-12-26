@@ -209,4 +209,7 @@ os.dup2(nowhere, 1)
 os.dup2(nowhere, 2)
 hub.run(server)
 hub.say_goodbye(0)
+# The real server still records and ends its threads after its last client's goodbye: that client
+# must wait for the connection to end, not stop at `=0`, or it ends before its server (#771).
+time.sleep(0.3)
 os._exit(0)  # not waiting for the threads

@@ -10,6 +10,7 @@
 #include <QUrl>
 
 #include <cerrno>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 
@@ -444,6 +445,7 @@ void ICloudSource::stop() {
         m_starter.kill(); // a server it started goes on, and ends when nobody comes
         m_starter.waitForFinished(1000);
     } else if (m_link == Link::Open) {
+        const Fd connection(::fcntl(m_socket.fd, F_DUPFD_CLOEXEC, 0)); // open after the end, which closes m_socket
         sendCommand(QStringLiteral("shutdown"));
         while (!m_unsent.isEmpty() && m_link == Link::Open) {
             pollfd p{m_socket.fd, POLLOUT, 0};
@@ -455,6 +457,11 @@ void ICloudSource::stop() {
         // Its answers to the last commands, and the end.
         while (m_link == Link::Open && ready(m_socket.fd, int(deadline.remainingTime())))
             onReadable();
+        // The server closes the connection after the end: at once, or for its last client by exiting.
+        // So a command doesn't end before the server it leaves alone (#771).
+        for (char rest[64]; connection.fd >= 0 && ready(connection.fd, int(deadline.remainingTime()))
+                            && ::recv(connection.fd, rest, sizeof rest, 0) > 0;) {
+        }
     }
     if (m_link != Link::Off)
         ended(0);
