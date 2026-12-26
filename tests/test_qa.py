@@ -344,10 +344,6 @@ class QaGateTests(unittest.TestCase):
         self.assertGreaterEqual(colors, 3)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SuiteBudgetTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -597,3 +593,7 @@ class PerfDebtTests(TempRepoTestCase):
     def test_small_drift_or_pr_results_do_nothing(self):
         self.assertIn("no metric drifted", self.run_dry(self.evidence("drift", 4.0)))
         self.assertIn("no drift-mode bench results", self.run_dry(self.evidence("pr", 13.0)))
+
+
+if __name__ == "__main__":
+    unittest.main()
