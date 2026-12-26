@@ -1,0 +1,2 @@
+# `git archive` writes the commit's hash into this file: an exported tree has no .git to ask.
+/cmake/commit.txt export-subst

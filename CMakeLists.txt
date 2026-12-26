@@ -21,17 +21,8 @@ find_package(SQLite3 REQUIRED)
 # there): a build dependency only, with no library for users to install.
 find_package(tomlplusplus 3 REQUIRED)
 
-set(CHITRA_GIT_COMMIT "")
-find_package(Git QUIET)
-if(Git_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
-  execute_process(
-    COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    OUTPUT_VARIABLE CHITRA_GIT_COMMIT
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
-  )
-endif()
+include(cmake/BuildCommit.cmake)
+chitra_build_commit(CHITRA_GIT_COMMIT "${CMAKE_SOURCE_DIR}")
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
