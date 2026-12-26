@@ -2970,12 +2970,11 @@ class SyncServer:
 
     @contextlib.contextmanager
     def _posting_folder(self) -> Iterator[Path]:
-        """A folder for the files of one shared_album_add, gone with it. What a run that was cut
-        short left goes first."""
+        """A folder for the files of one shared_album_add, gone with it. Only its own: after a
+        sign-out, the run of the instance it retired may still be on its way out beside the next
+        one. What a process that was cut short left, the start's sweep of partial files takes."""
         parent = self.cache_dir / POSTING_DIR
-        shutil.rmtree(parent, ignore_errors=True)
         parent.mkdir(mode=0o700, exist_ok=True)
-        # Its own, because a run that a sign-out ended may still be on its way out.
         with tempfile.TemporaryDirectory(dir=parent, ignore_cleanup_errors=True) as folder:
             yield Path(folder)
 

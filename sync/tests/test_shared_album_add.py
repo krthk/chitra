@@ -350,13 +350,22 @@ class SharedAlbumAddTests(unittest.TestCase):
         self.assertEqual(self.codes(self.add("P1")), {"P1": "cancelled"})
         self.assertEqual(self.posting_files(), [])
 
-    def test_what_a_run_cut_short_left_goes_with_the_next(self) -> None:
-        left = self.root / "cache" / server_mod.POSTING_DIR / "old" / "file.mov"
-        left.parent.mkdir(parents=True)
-        left.write_bytes(MOVIE)
+    def test_a_run_leaves_the_folder_of_another_alone(self) -> None:
+        """Such as that of a run whose instance a sign-out retired, which may still be using it."""
+        other = self.root / "cache" / server_mod.POSTING_DIR / "other" / f"{server_mod.PARTIAL_PREFIX}post.mov"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(MOVIE)
         self.photo("P1")
         self.assertTrue(self.add("P1")["ok"])
-        self.assertFalse(left.parent.exists())
+        self.assertEqual(other.read_bytes(), MOVIE)
+        self.assertEqual(sorted(p.name for p in other.parent.parent.iterdir()), ["other"])  # its own is gone
+
+    def test_what_a_process_cut_short_left_is_swept_at_the_start(self) -> None:
+        left = self.root / "cache" / server_mod.POSTING_DIR / "old" / f"{server_mod.PARTIAL_MARK}0badf00d_post.mov"
+        left.parent.mkdir(parents=True)
+        left.write_bytes(MOVIE)
+        self.srv._sweep_partials()
+        self.assertFalse(left.exists())
 
     # --- Which file ------------------------------------------------------------------------
 
