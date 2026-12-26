@@ -7,6 +7,7 @@ import sys
 import tempfile
 from datetime import datetime
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "scripts" / "recording_report.py"
@@ -222,6 +223,40 @@ class RecordingReportTests(unittest.TestCase):
                                   {"ev": "mark", "s": "bbbb0011", "t": 60_000}])
         marks = self.section(self.run_report(), "## Around each mark")
         self.assertLess(marks.index("### 2026-12-11 11:00:00"), marks.index("### 2026-12-11 10:31:00"))
+
+    def test_relative_state_home_is_ignored(self):
+        rr = report_module()
+        env = {"HOME": str(self.dir), "XDG_STATE_HOME": "relative/state"}
+        with unittest.mock.patch.dict("os.environ", env, clear=True):
+            self.assertEqual(rr.default_dir(), self.dir / ".local/state/chitra/recording")
+        env["XDG_STATE_HOME"] = str(self.dir / "state")
+        with unittest.mock.patch.dict("os.environ", env, clear=True):
+            self.assertEqual(rr.default_dir(), self.dir / "state/chitra/recording")
+
+    def test_only_the_reported_sessions_are_read(self):
+        # Two sessions of this computer's installed build, one per day; one of another
+        # computer and one of a checkout on the same days; one begun before --since.
+        self.write("2026-12-01", [session("aaaa0012", "1111111", "2026-12-01T10:00:00+05:30"),
+                                  session("eeee0012", "1111111", "2026-12-01T23:00:00+05:30")]
+                   + clicks("aaaa0012", "a", [10.0] * 3) + clicks("eeee0012", "e", [10.0] * 2))
+        self.write("2026-12-02", [session("bbbb0012", "1111111", "2026-12-02T10:00:00+05:30"),
+                                  session("cccc0012", "1111111", "2026-12-02T10:00:00+05:30", host="elsewhere"),
+                                  session("dddd0012", "1111111", "2026-12-02T10:00:00+05:30", installed=False)]
+                   + clicks("bbbb0012", "b", [10.0] * 2) + clicks("cccc0012", "c", [10.0] * 4)
+                   + clicks("dddd0012", "d", [10.0] * 5) + clicks("eeee0012", "e", [10.0] * 1, start=9e7))
+        rr = report_module()
+        keep = lambda info: rr.wanted(info, HOST, False)
+        loaded = rr.load(self.dir, None, keep)
+        self.assertEqual(sorted(loaded), ["aaaa0012", "bbbb0012", "eeee0012"])
+        self.assertEqual(len(loaded["aaaa0012"].events), 3)
+        self.assertEqual(loaded["eeee0012"].info["wall"], "2026-12-01T23:00:00+05:30")
+        loaded = rr.load(self.dir, datetime.fromisoformat("2026-12-02").date(), keep)
+        self.assertEqual(sorted(loaded), ["bbbb0012", "eeee0012"])
+        self.assertEqual(len(loaded["eeee0012"].events), 1)  # only what was written since
+        self.assertTrue(loaded["eeee0012"].trimmed)
+        self.assertFalse(loaded["bbbb0012"].trimmed)
+        everything = rr.load(self.dir, None, lambda info: rr.wanted(info, "elsewhere", True))
+        self.assertEqual(sorted(everything), ["cccc0012"])
 
     def test_inputs_that_stop_drawing_are_worse(self):
         # The newest build stopped drawing after a third of the clicks on navRecent.

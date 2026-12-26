@@ -711,6 +711,8 @@ Recovered recoverFile(const QString &path, QByteArray &out) {
 // Not while a text there may still be read: one write-out must have passed since the last
 // move, the ring been written out past where it was then, and no input waiting refer to it.
 void maybeSwitchHalves(State *s, uint64_t processedTo) {
+    // The old half's ids are freed after the lock is let go: the GUI thread waits for it.
+    decltype(s->ids) oldIds;
     std::lock_guard<std::mutex> lock(s->internMutex);
     ++s->flushesSinceSwitch;
     const uint32_t other = 1 - s->half;
@@ -723,7 +725,7 @@ void maybeSwitchHalves(State *s, uint64_t processedTo) {
     }
     s->half = other;
     s->used[other] = 0;
-    s->ids.clear();
+    oldIds.swap(s->ids);
     s->headAtSwitch = s->hdr->head.load(std::memory_order_relaxed);
     s->flushesSinceSwitch = 0;
     s->stringsWakeSent = false;

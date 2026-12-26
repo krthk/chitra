@@ -85,41 +85,69 @@ class Session:
 def default_dir() -> Path:
     if os.environ.get("CHITRA_RECORD_DIR"):
         return Path(os.environ["CHITRA_RECORD_DIR"])
-    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    state = os.environ.get("XDG_STATE_HOME", "")
+    if not os.path.isabs(state):  # as the app does: a relative one is ignored
+        state = str(Path.home() / ".local/state")
     return Path(state) / "chitra/recording"
 
 
-def load(directory: Path, since: date | None) -> dict[str, Session]:
-    """The sessions with events written on or after since; a session that began earlier
-    still gets its session line, from whichever file holds it."""
-    sessions: dict[str, Session] = {}
-    infos: dict[str, dict] = {}
-    early_sids: set[str] = set()  # sessions with lines before since
+def wanted(info: dict, host: str, all_builds: bool) -> bool:
+    """Whether the report covers a session, by its session line ({} when it has none)."""
+    return info.get("host", host) == host and (all_builds or info.get("installed") is True)
+
+
+def load(directory: Path, since: date | None, keep=lambda info: True) -> dict[str, Session]:
+    """The sessions keep(session line) wants with events written on or after since; a session
+    that began earlier still gets its session line, from whichever file holds it. Read in two
+    passes, a line at a time, so only the kept sessions' events are ever held."""
+    files = []
     for path in sorted(directory.glob("*.jsonl")):
         try:
-            day = date.fromisoformat(path.stem)
+            files.append((path, since is not None and date.fromisoformat(path.stem) < since))
         except ValueError:
             continue
-        early = since is not None and day < since
+
+    def events(path: Path):
         with path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
-                if early and '"session"' not in line:
-                    sid = re.search(r'"s":\s*"([0-9a-f]+)"', line)
-                    if sid:
-                        early_sids.add(sid.group(1))
-                    continue
                 try:
                     event = json.loads(line)
                 except ValueError:
                     continue  # torn: the app stopped mid-write
-                if not isinstance(event, dict) or not isinstance(event.get("s"), str):
-                    continue
-                if event.get("ev") == "session":
-                    infos[event["s"]] = event
-                    if not early:
-                        sessions.setdefault(event["s"], Session(event["s"]))
-                elif not early:
-                    sessions.setdefault(event["s"], Session(event["s"])).events.append(event)
+                if isinstance(event, dict) and isinstance(event.get("s"), str):
+                    yield event
+
+    # First the session lines, and which sessions have lines before since.
+    infos: dict[str, dict] = {}
+    early_sids: set[str] = set()
+    for path, early in files:
+        with path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"session"' in line:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        event = None
+                    if isinstance(event, dict) and event.get("ev") == "session" and isinstance(event.get("s"), str):
+                        infos[event["s"]] = event
+                        continue
+                if early and (sid := re.search(r'"s":\s*"([0-9a-f]+)"', line)):
+                    early_sids.add(sid.group(1))
+    kept = {sid for sid, info in infos.items() if keep(info)}
+    keep_unknown = keep({})
+
+    # Then the events of the sessions kept.
+    sessions: dict[str, Session] = {}
+    for path, early in files:
+        if early:
+            continue
+        for event in events(path):
+            sid = event["s"]
+            if sid not in kept and (sid in infos or not keep_unknown):
+                continue
+            session = sessions.setdefault(sid, Session(sid))
+            if event.get("ev") != "session":
+                session.events.append(event)
     for sid, session in sessions.items():
         session.info = infos.get(sid, session.info)
         session.trimmed = sid in early_sids
@@ -128,13 +156,7 @@ def load(directory: Path, since: date | None) -> dict[str, Session]:
 
 
 def chosen(sessions: dict[str, Session], host: str, all_builds: bool) -> list[Session]:
-    out = []
-    for s in sessions.values():
-        if s.info.get("host", host) != host:
-            continue
-        if not all_builds and s.info.get("installed") is not True:
-            continue
-        out.append(s)
+    out = [s for s in sessions.values() if wanted(s.info, host, all_builds)]
     return sorted(out, key=lambda s: s.wall.timestamp() if s.wall else 0)
 
 
@@ -528,7 +550,7 @@ def section_qt(sessions: list[Session]) -> str:
 
 
 def report(directory: Path, since: date | None, host: str, all_builds: bool, with_coredumps: bool) -> str:
-    sessions = chosen(load(directory, since), host, all_builds)
+    sessions = chosen(load(directory, since, lambda info: wanted(info, host, all_builds)), host, all_builds)
     head = f"# Chitra recording: {directory}\n\n"
     if not sessions:
         return head + (f"No sessions of {'any' if all_builds else 'the installed'} build on {host}"
