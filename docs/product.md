@@ -681,6 +681,10 @@ move down; nothing covers them.
   between people and "or" between places, and nothing between chips of different kinds.
 - **Not built:** anything for pets (the word "dog" describes the picture), suggestions of things in the
   photos (later), leaving someone out.
+- **When it counts (#738, 2026-12-26):** when it opens, and when you pick something. A sync or search
+  preparation finishing while it is open changes nothing on screen; the next time it opens it shows the old
+  tiles at once and updates when the new count is there. A tile may now and then offer a photo a sync just
+  hid or removed. Search results don't change with this.
 
 **Q67. Can the app add a Shared Library photo that iCloud isn't ready to put in an album yet (#686)?**
 ✅ **Decided (2026-12-26):** Yes, later. The record Photos needs for that is made by an Apple device some

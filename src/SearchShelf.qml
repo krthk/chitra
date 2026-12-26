@@ -423,8 +423,8 @@ FocusScope {
         daysJson = json
         keepPlace("days", () => { root.daysModel = root.suggestions.days })
     }
-    // The row shown gets another list (a sync counted again): the dates in sight stay there, and the keyboard on its
-    // date, rather than both going back to the start of the row.
+    // The row shown gets another list (a count that came after the shelf opened): the dates in sight stay there, and
+    // the keyboard on its date, rather than both going back to the start of the row.
     function keepPlace(row, replace) {
         const shown = mode === row && pictures.count > 0
         const current = shown ? pictureModel[pictures.currentIndex] : undefined
@@ -444,7 +444,7 @@ FocusScope {
     // Shift and the arrows begin again in another row, or one opened again.
     onPictureModelChanged: {
         pictureKeys.anchorIndex = -1
-        picturesMouse.cancel() // a sync brought other pictures: those a drag went over aren't where they were
+        picturesMouse.cancel() // a count brought other pictures: those a drag went over aren't where they were
     }
     onBarsModelChanged: timelineMouse.cancel()
     onModeChanged: pictureKeys.anchorIndex = -1

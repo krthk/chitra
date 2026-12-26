@@ -1,8 +1,9 @@
 // The shelf under the search field (#697): people, places, years and recent searches to pick from, and the
 // months and days of the date picker, for the chips in the field. Counted from the catalog and the image index
-// on a thread of its own while the shelf is open (`active`), again whenever the chips or the catalog change, and
-// otherwise once it opens again; until new lists are there the old ones stay. SearchController makes it when
-// the shelf first asks for it, and picking from it is SearchController's (pickPerson() and the like). Main thread.
+// on a thread of its own when the shelf opens (`active`) and while it is open whenever the chips change. A change to the
+// catalog or the index only marks the lists old: they are counted again when it next opens (#738), and until new lists
+// are there the old ones stay. SearchController makes it when the shelf first asks for it, and picking from it is
+// SearchController's (pickPerson() and the like). Main thread.
 //
 // Every "cover" and "face" is an image URL for an Image's source, or "" when there is none. Days are local days
 // as numbers, yyyymmdd (20251231), as SearchController.pickDates() takes them.
@@ -30,11 +31,11 @@ namespace chitra {
 
 class SearchSuggestions : public QObject {
     Q_OBJECT
-    // Set while the shelf or the date picker is on screen: only then do the lists follow the chips and the catalog.
+    // Set while the shelf or the date picker is on screen: only then do the lists follow the chips.
     Q_PROPERTY(bool active READ isActive WRITE setActive NOTIFY activeChanged)
-    // The lists are those of the chips in the field now, with the places named (setNames()). While false they are
-    // still those of before (empty at first), and new ones are on their way: show the old ones, or nothing at first,
-    // rather than half of either.
+    // The lists are those of the chips in the field now, with the places named (setNames()), though maybe of the
+    // catalog before a change. While false they are still those of other chips (empty at first), and new ones are on
+    // their way: show the old ones, or nothing at first, rather than half of either.
     Q_PROPERTY(bool ready READ isReady NOTIFY readyChanged)
     // [{"name", "face", "photos", "together"}]. Without a person chip: everyone named in some of the photos of the
     // chips, in the order of the whole library (those in most of its photos first), whatever the chips. With person
@@ -74,8 +75,6 @@ class SearchSuggestions : public QObject {
     // "label" lists their chips (and the description, if there was one); "chips" is how many there were. Each count
     // checks the pictures: one hidden or deleted since goes (""). One in the other library than that chosen shows none
     // until it is chosen again, and is kept.
-    // Once the catalog changes, every "cover" of these lists is "" until a count since has checked them: a photo hidden
-    // or deleted in the meantime is never shown, while the lists keep their places.
     Q_PROPERTY(QVariantList recents READ recents NOTIFY recentsChanged)
 
 public:
@@ -108,9 +107,8 @@ public:
     // For places by their region; null: not read yet, and the lists aren't ready until they are. None could be read:
     // empty names, and no place is offered.
     void setNames(std::shared_ptr<const SearchNames> names);
-    // The catalog or the image index changed. A count under way finishes, and one more follows it for all the
-    // changes it may have missed; while the shelf is closed, the lists are only marked old. After a change to the
-    // catalog, SearchController reads the names again: the lists stay as they were until both are here.
+    // The catalog changed (a sync's batch): the lists are only marked old, and nothing on screen changes. The shelf
+    // counts again when it next opens, as SearchController reads the names again: the old lists stay until both are here.
     void catalogChanged();
     // The same for the index, which may count the people of the whole library otherwise: their order too.
     void indexChanged();
@@ -165,11 +163,10 @@ private:
     static std::shared_ptr<Answer> count(const QVector<SearchChip> &chips, Library library, const IndexQuestion::Paths &paths,
                                          const std::function<bool()> &stop, QString *error);
     void refresh(); // the chips or the library changed: what is counted now is for nothing
-    void countAgain(); // the catalog or the index changed: what is counted now finishes first
+    void outdate(); // the catalog or the index changed
     void stopCount();
     void startCount();
-    // current: counted, and its covers checked, since the catalog last changed.
-    void take(std::shared_ptr<const Answer> answer, bool current = true);
+    void take(std::shared_ptr<const Answer> answer);
     void rebuild();
     void findChosenFace();
     void rebuildDays();
@@ -177,24 +174,24 @@ private:
     void loadRecents();
     void addRecent(const Recent &recent);
     void saveRecents();
-    QString cover(const QString &key) const; // its URL, or "" while they are held
 
     const IndexQuestion::Paths m_paths;
     Library m_library = Library::Both;
     QVector<SearchChip> m_chips;
     QVector<NamedPerson> m_named;
     std::shared_ptr<const SearchNames> m_names;
-    bool m_namesOld = false; // the catalog changed since they came, and they are read again
+    bool m_namesOld = false;      // the catalog changed since they came
+    bool m_waitsForNames = false; // and the shelf opened since, which has them read again: the lists wait for them
     bool m_active = false;
     bool m_ready = false;
-    bool m_outdated = true; // the lists aren't those of the chips and the catalog now
+    bool m_outdated = true; // the lists aren't those of the chips and the library now
+    bool m_old = false;     // the catalog or the index changed since they were counted, or the count failed
     std::shared_ptr<const Answer> m_answer;
-    std::shared_ptr<const Answer> m_unchosen; // the answer without chips, kept until the catalog changes
+    std::shared_ptr<const Answer> m_unchosen; // the answer without chips, kept until the catalog or the index changes
     // The last answer without chips, also of an older catalog: the order people and places keep (Q63).
     std::shared_ptr<const Answer> m_order;
     int m_indexEpoch = 0, m_orderEpoch = 0; // one more for each change to the index; that of m_order's count
     bool m_counting = false; // a count of these chips runs
-    bool m_again = false;    // and the catalog changed since it began: one more follows it
     QVariantList m_people, m_places, m_years, m_months, m_bars, m_days;
     QString m_chosenFace;
     int m_firstDay = 0, m_lastDay = -1; // of `days`
@@ -204,7 +201,6 @@ private:
     std::optional<SearchQuery> m_saved; // remembered by the search under way
     int m_recentsEpoch = 0; // a read of settings.ini begun before forgetLibrary() is for nothing
     int m_catalogEpoch = 0; // one more for each change to the catalog
-    bool m_coversHeld = false; // it changed, and no count since has checked the covers
     QSet<QString> m_libraryCovers; // the recent searches' covers known to be in the library chosen, when it is one
     std::atomic<int> m_generation = 0; // changed on the main thread only
     int m_countsBegun = 0;

@@ -1271,14 +1271,15 @@ go by date like any view.
 **The shelf under the field** (#697, `SearchSuggestions`, made when the QML first reads `search.suggestions`) offers
 people, places, years, the months and days of the date picker, and recent searches. `Catalog::shelf` counts them for the
 chips in the field on a thread of its own, in one read of the photos (and one of the index for people), with the newest
-photo of each group for its picture; other chips, or the shelf closing, stop it. It counts only while the shelf is open,
-again when the chips, the catalog or the image index change, and keeps the answer without chips until they do. A change
-while it counts lets that count finish and brings one more for all changes meanwhile, so a sync's batches can't keep
-the shelf from an answer; Backend tells it once for each batch. People and places keep the order of the last answer
+photo of each group for its picture; other chips, or the shelf closing, stop it. It counts when the shelf opens and when
+the chips change while it is open, and keeps the answer without chips until the catalog or the index changes. Such a
+change (Backend tells it once for each sync batch) only marks the answer old: the open shelf keeps its lists, and the
+next open shows them at once, counts once and reads the names of places again, and swaps in the new lists when both
+are there (#738). People and places keep the order of the last answer
 without chips (Q63); the first count with chips counts that too. The count also makes the date picker's timeline: months,
 but a year or more without photos is one bar, and never more than `kMaxBars`, however far apart the dates are. The main
-thread only builds the lists from the answer. Once the catalog changes, no picture of the lists shows until a count since
-has checked it, so that a photo hidden or deleted meanwhile is never offered. Searches of two chips or more are kept in
+thread only builds the lists from the answer. Each count checks the pictures of the recent searches, dropping one hidden
+or deleted since. Searches of two chips or more are kept in
 `settings.ini` (`search/recents`), read and written on a thread of their own; a place in one is kept by its name
 (`Regions::key`), as its id in the regions file may change when the file is built again.
 

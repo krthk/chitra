@@ -126,7 +126,7 @@ SearchSuggestions *SearchController::suggestions() {
         connect(m_suggestions.get(), &SearchSuggestions::logged, this, &SearchController::logged);
         connect(m_suggestions.get(), &SearchSuggestions::activeChanged, this, [this] {
             if (m_suggestions->isActive())
-                prepare(); // the names of its places, should the catalog have changed while it was closed
+                prepare(); // the names of its places, should the catalog have changed since they were read
         });
         QQmlEngine::setObjectOwnership(m_suggestions.get(), QQmlEngine::CppOwnership);
         prepare(); // the names of places
@@ -204,14 +204,14 @@ void SearchController::setLibrary(Library library) {
 void SearchController::catalogChanged() {
     m_namesOutdated = true;
     if (m_suggestions)
-        m_suggestions->catalogChanged();
-    if (wantsNames())
-        prepare(); // what is on the line may be read another way now, and the shelf have other places
+        m_suggestions->catalogChanged(); // the shelf has its names read again when it next opens
+    if (m_typed)
+        prepare(); // what is on the line may be read another way now
 }
 
 void SearchController::indexChanged() {
     if (m_suggestions)
-        m_suggestions->indexChanged(); // the people's numbers, and their order
+        m_suggestions->indexChanged(); // the people's numbers, and their order, when it next opens
 }
 
 bool SearchController::wantsNames() const {
@@ -291,9 +291,9 @@ void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, con
     if (m_typed && m_names)
         setReading(readNow(*m_typed, m_query.chips));
     // The catalog changed while these were read. A search waits for one more reading only, or a
-    // sync that brings batch after batch would hold it up.
+    // sync that brings batch after batch would hold it up; the open shelf waits for none (#738).
     const bool again = m_waiting && m_namesOutdated && error.isEmpty() && !std::exchange(m_waiting->again, true);
-    if (error.isEmpty() && (wantsNames() || again))
+    if (error.isEmpty() && (m_typed || again))
         prepare();
     if (again && m_loadingNames)
         return;
