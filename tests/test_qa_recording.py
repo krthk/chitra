@@ -223,6 +223,17 @@ class RecordingReportTests(unittest.TestCase):
         self.assertEqual(cells[3], "4")  # no frame
         self.assertEqual(cells[6], "no frame")  # the worst
 
+    def test_frameless_targets_rank_by_how_often(self):
+        # navAlbums missed one frame and comes first; navPeople, which missed five, must still come before it.
+        sid = "cafe0010"
+        self.write("2026-12-01", [session(sid, "1111111", "2026-12-01T10:00:00+05:30")]
+                   + clicks(sid, "sidebar/navAlbums", [None] + [20.0] * 5)
+                   + clicks(sid, "sidebar/navPeople", [None] * 5 + [20.0])
+                   + [{"ev": "quit", "s": sid, "t": 99999}])
+        slowest = self.section(self.run_report(), "## Slowest interactions")
+        order = [t for line in slowest.splitlines() for t in ("navPeople", "navAlbums") if t in line]
+        self.assertEqual(order, ["navPeople", "navAlbums"])
+
     def test_sessions_that_did_not_quit_newest_first(self):
         # The newer build's 10 sessions are all newer than the older build's 10.
         for i in range(20):

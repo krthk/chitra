@@ -420,12 +420,12 @@ def section_slowest(sessions: list[Session]) -> str:
             continue
         p90 = percentile(times, 0.9)
         worst, s, e = max(values, key=lambda v: v[0])
-        rows.append(((len(slow) + none) * (NO_FRAME_MS if none else p90),
+        rows.append(((none, len(slow) * (p90 or 0)),  # frameless first, the most of them first
                      [key, str(len(values)), str(len(slow)), str(none), fmt(percentile(times, 0.5)), fmt(p90),
                       "no frame" if worst == NO_FRAME_MS else fmt(worst), f"{s.when(e.get('t', 0))} `{s.sid}`"]))
-    rows.sort(key=lambda r: -r[0])
+    rows.sort(key=lambda r: r[0], reverse=True)
     return (f"## Slowest interactions\n\nInputs whose next frame took over {SLOW_MS:.0f} ms, or didn't come within "
-            f"1 s (no frame), by count × p90.\n\n"
+            f"1 s (no frame): those with the most frameless inputs first, then by count × p90.\n\n"
             + table(["target", "samples", "slow", "no frame", "p50 ms", "p90 ms", "worst ms", "worst at"],
                     [r[1] for r in rows[:ROWS]], len(rows) - ROWS))
 
