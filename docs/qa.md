@@ -393,6 +393,11 @@ in `CMakeLists.txt`) names its screenshots `…@2x.png`. Tests that replay wheel
 real time and assert on the speed the app measured need a quiet CPU: put them in `GestureUiTests`,
 which runs alone.
 
+A test or fake that asks whether another process still runs reads `/proc/<pid>/stat` of a process
+that may be exiting at that moment: the file can vanish between two reads, a read can fail with
+`ESRCH`, and the state can be `Z` or `X`. All of those mean gone. Use `SearchWorker::lives()`, or
+in Python treat any `OSError` and the states `Z` and `X` as gone (#705).
+
 ## Shipping a Release
 
 Pull requests and pushes to main/master run the standard QA, sanitizer and bench profiles on Arch Linux ([.github/workflows/test.yml](../.github/workflows/test.yml)). CI saves logs, JUnit results and screenshots even on failure. Tagged releases run the automated release profile before packaging; complete the additional [release checks](../.agents/skills/chitra-qa/checklists/release.md) before tagging.
