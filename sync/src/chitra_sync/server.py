@@ -131,7 +131,7 @@ GC_COLLECT_EVERY_PAGES = 20
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 24
+PROTOCOL_VERSION = 25
 # All that a guest (a command's connection, docs/sync-protocol.md) may do. No sign-in and no code: what needs the user
 # waits for the app. No write to iCloud either, and a sync only when _refuse_sync has nothing against it.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link",
@@ -970,7 +970,8 @@ class SyncServer:
                        (client,))
             return
         if cmd == "sync_start" and client is not None:
-            self._sync_for_guest((client, req_id), float(msg.get("unless_within") or 0))
+            self._sync_for_guest((client, req_id), float(msg.get("unless_within") or 0),
+                                 msg.get("work_after_close") is True)
             return
         if cmd == "hello":
             with self._session_lock:  # a session opens either before this or for the app
@@ -1945,13 +1946,17 @@ class SyncServer:
             return ""
         return "recent" if self.db.synced_within(unless_within) else ""
 
-    def _sync_for_guest(self, asker: tuple[Hashable, Any] | None, unless_within: float) -> None:
+    def _sync_for_guest(self, asker: tuple[Hashable, Any] | None, unless_within: float,
+                        work_after_close: bool = False) -> None:
         """One incremental sync, or the one that is running, with its albums whoever leaves meanwhile.
 
         ``asker`` gets one answer, sync_ended: when the photos' changes are read, or why they aren't.
         None is a read that waits for nothing (hub.py): the saved session is resumed for it.
+        ``work_after_close``: the setting as the guest read it, which counts while the app isn't here.
         """
         with self._session_lock, self._auth_lock, self._state_lock:  # or the sync could read everything in between, and leave this one out
+            if not self._app_here:  # whose hello says
+                self._work_after_close = work_after_close
             reason = self._refuse_sync(unless_within)
             resume = (asker is None and reason == "offline" and not self._sign_in_marker.exists()
                       and not self.db.synced_within(unless_within))
@@ -1979,13 +1984,20 @@ class SyncServer:
         self._on_settled()
 
     def _albums_read(self) -> None:
-        """The running sync has done what a guest can ask for. The passes to come are the app's, which
-        may have closed with work to go on."""
+        """The running sync has done what a guest can ask for. The passes to come go on without the
+        app as they would once it has closed (#707): else one asked for by an agent every few minutes
+        would keep them from ever ending."""
+        goes_on = self._goes_on_without_app()
         with self._state_lock:
             if self._sync_next_mode is None:  # else a guest may wait for that one
                 self._sync_owed = False
-            if not self._app_here and not self._working_on:
+            if self._app_here or self._working_on:
+                return
+            self._working_on = goes_on
+            if not goes_on:
                 self._sync_cancel.set()
+        if goes_on:
+            self._log("Chitra is closed; the passes after this sync go on")
 
     def _note_attempt(self, came_to: str) -> None:
         """Leave word for reads, which start no other sync for a while after one that came to nothing.

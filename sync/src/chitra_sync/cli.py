@@ -110,6 +110,8 @@ def build_parser() -> argparse.ArgumentParser:
     server_cmd.add_argument("--lock-fd", type=int, required=True)
     sync_cmd = sub.add_parser("sync")  # what a command that read an old catalog starts: see starter.py
     sync_cmd.add_argument("--unless-within", type=float, default=0, help="Not if the last sync was less than this many seconds ago")
+    sync_cmd.add_argument("--work-after-close", action="store_true",
+                          help="Without Chitra's window, the passes after the sync go on too (icloud.work_after_close)")
     for cmd in (start_cmd, server_cmd, sync_cmd):
         cmd.add_argument("--db", type=Path, required=True, help="Path to SQLite WAL catalog.db")
         cmd.add_argument("--cache-dir", type=Path, required=True, help="Path to two-tier disk cache root")
@@ -151,7 +153,8 @@ def _connect(args: argparse.Namespace) -> int:
     args.session_dir = args.session_dir or default_session_dir()
     server_args = ["--db", str(args.db), "--cache-dir", str(args.cache_dir), "--session-dir", str(args.session_dir)]
     if args.command == "sync":
-        return starter.ask_for_sync(args.db.parent, server_args, _paths(args), args.unless_within)
+        return starter.ask_for_sync(args.db.parent, server_args, _paths(args), args.unless_within,
+                                    args.work_after_close)
     return starter.start(args.db.parent, server_args)
 
 

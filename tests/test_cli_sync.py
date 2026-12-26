@@ -239,6 +239,28 @@ class CliSyncTests(WorkCase):
         self.assertEqual(self.read("sync")["outcome"], "recent")
         self.assertEqual(self.journal("sync"), ["incremental"])
 
+    def test_the_passes_after_a_commands_sync_end_as_after_the_windows(self) -> None:
+        """#707: an agent may be all that syncs the library, every few minutes."""
+        self.owe("people", "faces")
+        self.assertEqual(self.read("sync")["outcome"], "synced")
+        self.all_end()
+        self.assertEqual(self.finished("people", "faces"), [(1, 1)])
+        self.owe("people", "faces")
+        self.synced(ago=OLD)
+        self.assertEqual(self.read()["catalog"]["sync"], "started")
+        self.wait_until(lambda: len(self.journal("sync")) == 2, "the read's sync")
+        self.all_end()
+        self.assertEqual(self.finished("people", "faces"), [(1, 1)])
+
+    def test_with_work_after_close_off_they_wait_for_the_window(self) -> None:
+        self.owe("people", "faces")
+        self.assertEqual(self.read("sync", CHITRA_WORK_AFTER_CLOSE="0")["outcome"], "synced")
+        self.synced(ago=OLD)
+        self.assertEqual(self.read(CHITRA_WORK_AFTER_CLOSE="0")["catalog"]["sync"], "started")
+        self.wait_until(lambda: len(self.journal("sync")) == 2, "the read's sync")
+        self.all_end()
+        self.assertEqual(self.finished("people", "faces"), [(0, 0)])
+
     def ids_without_a_sync(self) -> set[str]:
         self.synced(ago=RECENT)
         ids = self.ids()

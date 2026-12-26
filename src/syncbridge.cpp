@@ -390,7 +390,8 @@ void ICloudSource::cancelVideoStream() {
 }
 
 void ICloudSource::requestSync(int unlessWithinSec) {
-    sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("unless_within"), unlessWithinSec}});
+    sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("unless_within"), unlessWithinSec},
+                                               {QStringLiteral("work_after_close"), m_workAfterClose}});
 }
 
 int ICloudSource::requestLink(const QString &assetId) {
