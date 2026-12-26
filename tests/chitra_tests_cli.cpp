@@ -1181,6 +1181,22 @@ private slots:
         QCOMPARE(version(), current - 2);
         QCOMPARE(chitra::SchemaMigrations::listBackups(dbPath).size(), 2);
 
+        // `chitra index` run by hand from before the update, whose worker holds index.lock: nothing is changed.
+        QVERIFY(older());
+        {
+            const int lock = ::open(qPrintable(dataDir + "/index.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+            QCOMPARE(::flock(lock, LOCK_EX | LOCK_NB), 0);
+            process = start({"search", "--json"});
+            QCOMPARE(finish(*process, &json), 1);
+            QVERIFY2(err.contains("Getting search ready from before the update is at work"), err.constData());
+            ::close(lock);
+        }
+        QCOMPARE(version(), current - 1);
+        QVERIFY(!QDir(dataDir + "/backups").exists());
+        process = start({"search", "--json"}); // and once it has finished, it is upgraded
+        QCOMPARE(finish(*process, &json), 0);
+        QVERIFY(upgradedOnce());
+
         // MCP started while chitra-sync from before the update still held the library: the first tool after it
         // let go upgrades, and when that fails, every later call says so without trying again.
         QVERIFY(older());

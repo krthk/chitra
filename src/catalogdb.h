@@ -31,7 +31,7 @@ QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix);
 
 // What else uses the library in dataDir, which a command must not upgrade under (#704): a Chitra window
 // (of this login's data directory, SingleInstance; without a session bus one can't be ruled out), chitra-sync's
-// server, also one being started, or getting search ready after the window closed. With the catalog older than this build, each is from before the
+// server, also one being started, or getting search ready: after the window closed, or a build's worker. With the catalog older than this build, each is from before the
 // update. One line in English to refuse with; empty when nothing does. Stops nothing.
 QString whatElseUsesTheLibrary(const QString &dataDir);
 

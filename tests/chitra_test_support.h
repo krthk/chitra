@@ -1421,10 +1421,11 @@ inline QStringList cliGroups(const QJsonObject &result) {
 struct PrivateBus {
     QProcess daemon;
     bool start(const QString &runtimeDir) {
+        if (!QDir().mkpath(runtimeDir)) // first: the daemon binds its socket there
+            return false;
         daemon.start("dbus-daemon", {"--config-file=" CHITRA_SOURCE_DIR "/tests/session-bus.conf", "--nofork",
                                      "--address=unix:path=" + runtimeDir + "/bus", "--print-address=1"});
-        return QDir().mkpath(runtimeDir) && daemon.waitForStarted() && daemon.waitForReadyRead(10000)
-            && daemon.readLine().startsWith("unix:");
+        return daemon.waitForStarted() && daemon.waitForReadyRead(10000) && daemon.readLine().startsWith("unix:");
     }
     ~PrivateBus() {
         daemon.terminate();

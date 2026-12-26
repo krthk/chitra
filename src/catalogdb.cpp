@@ -1,6 +1,7 @@
 #include "catalogdb.h"
 
 #include "indexafterclose.h"
+#include "processlock.h"
 #include "singleinstance.h"
 #include "syncserver.h"
 
@@ -180,7 +181,8 @@ QString whatElseUsesTheLibrary(const QString &dataDir) {
                               "you have opened and closed the Chitra window.");
     if (SingleInstance::isRunning())
         return busy("A Chitra window", "you have quit Chitra and opened it again");
-    if (indexafterclose::report(dataDir))
+    // Also `chitra index` run by hand, whose worker holds index.lock while it builds.
+    if (indexafterclose::report(dataDir) || flockHeld(QFile::encodeName(QDir(dataDir).filePath(QStringLiteral("index.lock"))).constData()))
         return busy("Getting search ready", "that has finished, or once you have opened and closed the Chitra window");
     if (syncserver::isAtWork(dataDir))
         return busy("chitra-sync", "that has finished, or once you have opened and closed the Chitra window");

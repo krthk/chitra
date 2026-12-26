@@ -1,5 +1,7 @@
 #include "syncserver.h"
 
+#include "processlock.h"
+
 #include <QFile>
 #include <QJsonDocument>
 
@@ -43,8 +45,7 @@ QJsonObject ask(int sock, const QByteArray &role, int answerMs = kAnswerMs) {
 
 // Of chitra-sync, which locks with flock().
 bool isHeld(const QString &dataDir, const char *name) {
-    const Fd lock(::open(QFile::encodeName(dataDir + QLatin1Char('/') + QLatin1String(name)).constData(), O_RDWR | O_CLOEXEC));
-    return lock.fd >= 0 && ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    return flockHeld(QFile::encodeName(dataDir + QLatin1Char('/') + QLatin1String(name)).constData());
 }
 
 } // namespace
