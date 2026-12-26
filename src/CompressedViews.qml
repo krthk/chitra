@@ -546,7 +546,7 @@ Item {
                         objectName: "yearCard_" + yearValue
                         width: Math.floor((yearRowDel.width - root.yearGap * (root.yearColumns - 1)) / root.yearColumns)
                         height: root.yearCardHeight
-                        radius: Math.min(12, root.cornerRadius + 4)
+                        radius: Math.min(12, root.cornerRadius)
                         clip: true
                         color: root.surfaceColor
                         border.width: yearMouse.containsMouse ? 2 : 1
@@ -806,7 +806,7 @@ Item {
                         objectName: "monthCard_" + modelData.year + "_" + modelData.month
                         width: Math.floor((monthRowDel.width - root.monthGap * (cardCols - 1)) / cardCols)
                         height: root.monthCardHeight
-                        radius: Math.min(8, root.cornerRadius + 2)
+                        radius: Math.min(8, root.cornerRadius)
                         clip: true
                         color: root.surfaceColor
                         border.width: monthMouse.containsMouse ? 2 : 1

@@ -30,6 +30,7 @@ Rectangle {
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
     readonly property color line: themeObj ? themeObj.colors.selection : "#333"
+    readonly property int cornerRadius: themeObj ? themeObj.radius : 6
 
     function follow() {
         const partial = !!details && details.multi === false && !details.ready
@@ -278,7 +279,7 @@ Rectangle {
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: 6
+                        radius: Math.min(6, root.cornerRadius)
                         color: root.line
                     }
                     MapTiles {
@@ -337,7 +338,7 @@ Rectangle {
                         bottomPadding: 0
                         font.pixelSize: 11
                         background: Rectangle {
-                            radius: 4
+                            radius: Math.min(4, root.cornerRadius)
                             color: copyGps.down ? root.line : "transparent"
                             border.color: root.line
                         }
@@ -390,7 +391,7 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.topMargin: 4
                     implicitHeight: 28
-                    radius: 6
+                    radius: Math.min(6, root.cornerRadius)
                     color: "transparent"
                     border.color: root.line
                     RowLayout {

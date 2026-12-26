@@ -229,7 +229,7 @@ Item {
                             root.controller.openVisiblePhotosDrawer()
                     }
                     background: Rectangle {
-                        radius: Math.min(14, root.cornerRadius + 6)
+                        radius: Math.min(14, root.cornerRadius)
                         color: visiblePhotosBtn.hovered ? root.selectionColor : root.surfaceColor
                         border.color: root.selectionColor
                         border.width: 1
@@ -706,7 +706,7 @@ Item {
                                 y: 8
                                 width: pinRoot.framePx
                                 height: pinRoot.framePx
-                                radius: Math.min(10, root.cornerRadius + 3)
+                                radius: Math.min(10, root.cornerRadius)
                                 color: "#4D000000"
                             }
 
@@ -717,7 +717,7 @@ Item {
                                 y: 1
                                 width: pinRoot.framePx - 2
                                 height: pinRoot.framePx - 2
-                                radius: Math.min(10, root.cornerRadius + 3)
+                                radius: Math.min(10, root.cornerRadius)
                                 color: root.surfaceColor
                                 border.color: "#B3FFFFFF"
                                 border.width: 1.5
@@ -744,7 +744,7 @@ Item {
                                 y: 4
                                 width: pinRoot.framePx
                                 height: pinRoot.framePx
-                                radius: Math.min(10, root.cornerRadius + 3)
+                                radius: Math.min(10, root.cornerRadius)
                                 color: root.surfaceColor
                                 border.color: pinRoot.isSelected ? root.accentColor : "#FFFFFF"
                                 border.width: pinRoot.isSelected ? 3 : 2.5
@@ -844,7 +844,7 @@ Item {
                     z: 30
                     width: buttonSize + 2
                     height: zoomColumn.implicitHeight + 2
-                    radius: Math.min(10, root.cornerRadius + 2)
+                    radius: Math.min(10, root.cornerRadius)
                     color: root.hudBg
                     border.color: root.hudBorder
                     border.width: 1
@@ -975,7 +975,7 @@ Item {
                     // Metric scale bar
                     Rectangle {
                         objectName: "mapScaleBar"
-                        radius: 5
+                        radius: Math.min(5, root.cornerRadius)
                         color: root.hudBg
                         border.color: root.hudBorder
                         border.width: 1
@@ -1025,7 +1025,7 @@ Item {
 
                     // Attribution pill
                     Rectangle {
-                        radius: 5
+                        radius: Math.min(5, root.cornerRadius)
                         color: root.hudBg
                         border.color: root.hudBorder
                         border.width: 1
@@ -1085,7 +1085,7 @@ Item {
                     z: 30
                     width: Math.min(380, parent.width - 48)
                     height: emptyCol.implicitHeight + 36
-                    radius: Math.min(12, root.cornerRadius + 4)
+                    radius: Math.min(12, root.cornerRadius)
                     color: root.hudBg
                     border.color: root.hudBorder
                     border.width: 1
@@ -1133,7 +1133,7 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.margins: 12
                 height: Math.min(220, Math.max(162, parent.height * 0.34))
-                radius: Math.min(14, root.cornerRadius + 6)
+                radius: Math.min(14, root.cornerRadius)
                 color: root.drawerBg
                 border.color: root.hudBorder
                 border.width: 1
@@ -1322,7 +1322,7 @@ Item {
                                 anchors.top: parent.top
                                 anchors.left: parent.left
                                 anchors.margins: 5
-                                radius: 4
+                                radius: Math.min(4, root.cornerRadius)
                                 color: "#B3000000"
                                 width: vidLbl.implicitWidth + 8
                                 height: 16
@@ -1365,7 +1365,7 @@ Item {
         y: toolbarRow.y + searchContainer.y + searchContainer.height + 6
         width: 320
         height: searchResultsCol.implicitHeight + 8
-        radius: Math.min(10, root.cornerRadius + 2)
+        radius: Math.min(10, root.cornerRadius)
         color: Qt.alpha(root.hudBg, 1) // or the map's own names show between these
         border.color: root.hudBorder
         border.width: 1
@@ -1388,7 +1388,7 @@ Item {
                     objectName: "mapSearchResult_" + index
                     width: searchResultsCol.width
                     height: 30
-                    radius: 6
+                    radius: Math.min(6, root.cornerRadius)
                     Accessible.role: Accessible.ListItem
                     Accessible.name: modelData.name
                     Accessible.description: {

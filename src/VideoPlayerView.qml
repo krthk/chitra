@@ -193,7 +193,7 @@ Item {
         anchors.bottomMargin: 16
         width: Math.min(parent.width - 32, 620)
         height: 46
-        radius: Math.max(8, Math.min(14, root.cornerRadius + 4))
+        radius: Math.min(14, root.cornerRadius)
         color: root.surfaceColor
         opacity: 0.94
         border.color: root.borderColor
