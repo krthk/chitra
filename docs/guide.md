@@ -150,7 +150,8 @@ restarts nothing. Whatever needs you waits until you open it: signing in, deleti
 files added within the last seconds, which you could still undo, and photos that couldn't be put in their album,
 which you can retry. While syncing is paused,
 nothing goes on. New photos in iCloud are only looked for while Chitra is open, or when
-[a command or an agent](#how-current-the-answers-are) asks about your library.
+[a command or an agent](#how-current-the-answers-are) asks about your library. Such a sync also finishes
+what Chitra reads after the photos, such as the people and the faces you confirmed in Apple Photos.
 
 ```console
 $ chitra status

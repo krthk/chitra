@@ -25,7 +25,7 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 24;
+inline constexpr int kSyncProtocolVersion = 25;
 // Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
@@ -79,7 +79,7 @@ public:
     // (#621). It never signs in or writes to iCloud.
     void setDownloadsOnly();
     // For the commands, once signed in: one sync, unless the last one ended less than unlessWithinSec ago.
-    // syncEnded answers.
+    // syncEnded answers. Without the app, the passes after it go on if setWorkAfterClose(true) (#707).
     void requestSync(int unlessWithinSec);
     void start(bool autoResume = true);
     void stop();

@@ -7,6 +7,8 @@ import json
 import os
 import signal
 import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,6 +77,16 @@ class WorkCase(SharedServerCase):
         path = self.db.with_name(hub.LOG_NAME)
         return path.read_text() if path.exists() else ""
 
+    def owe(self, *passes: str) -> None:
+        """The people or the faces confirmed in photos are to be read from the start."""
+        self.zone()
+        for name in passes:
+            self.change(f"UPDATE sync_zones SET {name}_backfilled = 0, {name}_sync_token = NULL")
+
+    def finished(self, *passes: str) -> list[tuple]:
+        return self.rows(f"SELECT {', '.join(name + '_backfilled' for name in passes)} FROM sync_zones "
+                         "WHERE zone_name = 'PrimarySync'")
+
     def count(self) -> int:
         return self.rows("SELECT COUNT(*) FROM assets WHERE is_deleted = 0 AND asset_id LIKE 'alice%'")[0][0]
 
@@ -110,6 +122,92 @@ class AfterCloseTests(WorkCase):
         self.assert_gone(server)
         self.assertEqual(self.rows("SELECT media_kinds_backfilled, details_backfilled FROM sync_zones "
                                    "WHERE zone_name = 'PrimarySync'"), [(1, 1)])
+
+    def guest_syncs(self, then: Callable[[], None] = lambda: None, **fields: Any) -> None:
+        """As `chitra sync` and the agent's `sync` tool do: they wait for the photos' changes only.
+        ``then`` runs once the server has the request."""
+        guest = self.guest().sign_in()
+        guest.send("sync_start", id=7, unless_within=0, **fields)
+        guest.settle()
+        then()
+        guest.wait("sync_ended", id=7, ok=True)
+        guest.end()
+
+    def test_a_pass_that_a_commands_sync_interrupts_goes_on_after_it(self) -> None:
+        """#707: an agent that syncs every few minutes doesn't keep the window's passes from ending."""
+        for name in ("people", "faces"):
+            with self.subTest(name):
+                self.owe(name)
+                before = len(self.journal("server"))
+                app = self.syncing(name)
+                app.wait("background_progress", phase=name)
+                server = self.servers()[-1]
+                app.end()
+                syncs = len(self.journal("sync"))
+                self.guest_syncs(self.hold_sync.unlink, work_after_close=True)  # the pass gives way to it
+                self.assert_gone(server)
+                self.assertEqual(len(self.journal("server")), before + 1)
+                self.assertEqual(len(self.journal("sync")), syncs + 1)
+                self.assertEqual(self.finished(name), [(1,)])
+
+    def test_a_commands_sync_finishes_the_passes_owed_without_the_window(self) -> None:
+        """#707: the window that started them has gone, and with it its server: by an update, say."""
+        self.owe("people", "faces")
+        self.hold_sync.write_text("faces")
+        guest = self.guest().sign_in()
+        guest.send("sync_start", id=7, unless_within=0, work_after_close=True)
+        guest.wait("sync_ended", id=7, ok=True)
+        server, = self.servers()
+        guest.end()
+        self.wait_until(lambda: any(r.startswith("faces") for r in self.journal("request")), "the faces pass")
+        report = self.ask("status")
+        self.assertEqual((report["app"], report["sync"]["running"], report["background"]["phase"]),
+                         (False, True, "faces"))
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+        self.assertEqual(self.finished("people", "faces"), [(1, 1)])
+
+    def test_a_read_finishes_the_passes_owed_without_the_window(self) -> None:
+        """The sync that a command's read of an old catalog starts (starter.py), and waits for nobody."""
+        self.owe("people", "faces")
+        read = subprocess.run(
+            [sys.executable, "-m", "chitra_sync.cli", "sync", "--db", str(self.db), "--cache-dir",
+             str(self.root / "cache"), "--session-dir", str(self.sessions), "--work-after-close"],
+            stdin=subprocess.DEVNULL, capture_output=True, env=self.env, timeout=GUARD_SEC)
+        self.assertEqual((read.returncode, read.stdout + read.stderr), (0, b""))
+        for server in self.servers():
+            self.assert_gone(server)
+        self.assertEqual(self.finished("people", "faces"), [(1, 1)])
+
+    def test_without_work_after_close_a_commands_sync_leaves_the_passes(self) -> None:
+        self.owe("people", "faces")
+        self.guest_syncs()
+        server, = self.servers()
+        self.assert_gone(server)
+        self.assertEqual(self.finished("people", "faces"), [(0, 0)])
+
+    def test_a_commands_sync_starts_no_upload_that_the_window_left_waiting(self) -> None:
+        """#707: uploads are writes to iCloud, which the window's setting, not a command's, lets go on."""
+        self.owe("faces")
+        guest = self.guest().sign_in()
+        self.hold_upload.touch()
+        app = self.open(work_after_close=False)
+        self.upload(app, "one", "two")
+        self.wait_journal("upload", "one")
+        app.end()  # the one under way finishes, the other waits
+        self.hold_sync.write_text("faces")
+        guest.send("sync_start", id=7, unless_within=0, work_after_close=True)
+        guest.wait("sync_ended", id=7, ok=True)
+        self.wait_until(lambda: any(r.startswith("faces") for r in self.journal("request")), "the faces pass")
+        self.hold_upload.unlink()
+        self.wait_until(lambda: not self.ask("status")["uploading"], "the upload under way")
+        self.hold_sync.unlink()
+        server, = self.servers()
+        guest.end()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("upload"), ["one"])
+        self.assertEqual(len(self.rows("SELECT * FROM upload_queue")), 1)
+        self.assertEqual(self.finished("faces"), [(1,)])
 
     def test_uploads_finish_with_the_sync_they_ask_for(self) -> None:
         self.hold_upload.touch()
@@ -267,6 +365,26 @@ class AfterCloseTests(WorkCase):
         self.hold_sync.unlink()  # iCloud would answer the sync's next request
         self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
         self.assertEqual(self.journal("request"), requests)
+        guest.end()
+        self.assert_gone(server)
+
+    def test_a_guests_refused_download_ends_a_commands_passes_too(self) -> None:
+        """#707: without the window, the passes after a command's sync end as the window's do."""
+        self.owe("people", "faces")
+        guest = self.guest().sign_in()
+        self.hold_sync.write_text("people")
+        guest.send("sync_start", id=7, unless_within=0, work_after_close=True)
+        guest.wait("sync_ended", id=7, ok=True)
+        self.wait_until(lambda: any(r.startswith("people") for r in self.journal("request")), "the people pass")
+        server, = self.servers()
+        (self.root / "refuse_downloads").touch()
+        guest.fetch(self.a)
+        guest.wait("auth_state", state="session_expired")
+        requests = self.journal("request")
+        self.hold_sync.unlink()  # iCloud would answer the faces pass's requests
+        self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
+        self.assertEqual(self.journal("request"), requests)
+        self.assertEqual(self.finished("faces"), [(0,)])
         guest.end()
         self.assert_gone(server)
 

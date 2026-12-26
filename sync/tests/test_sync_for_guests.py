@@ -759,6 +759,94 @@ class WhatASyncReadTests(unittest.TestCase):
                 self.assertEqual(self.passes_done(), work_after_close)
                 self.assertFalse(self.srv.works_alone() or self.srv._working_on)
 
+    def test_a_guests_sync_after_an_idle_app_has_left_has_its_passes(self) -> None:
+        """#707: an app that leaves with nothing to do pauses what it left, not a guest's sync to come."""
+        self.app_syncs()
+        self.srv._app_here, self.srv._work_after_close, self.srv._sync_paused = True, True, False  # its hello
+        self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send
+        self.srv.client_left(None)
+        self.assertTrue(self.srv._sync_paused)
+        self.write("UPDATE sync_zones SET media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0, "
+                   "details_backfilled = 0, details_backfill_rowid = 0")
+        self.forget_last_sync()
+        self.srv._sync_for_guest(("guest", 1), INTERVAL, True)
+        self.assert_synced()
+        self.srv.client_left("guest")
+        self.srv._sync_thread.join(GUARD_SEC)
+        self.assertTrue(self.passes_done())
+        self.assertFalse(self.srv.works_alone() or self.srv._working_on)
+
+    def test_the_server_has_work_throughout_the_handover_to_the_passes(self) -> None:
+        """#707: the hub asks works_alone() without the server's lock, whenever a client has left."""
+        seen: list[bool] = []
+
+        def owed(srv: server_mod.SyncServer, value: bool) -> None:
+            srv.__dict__["_owed"] = value
+            if not value and srv._sync_running:  # a sync that goes on: not the one that ends
+                seen.append(srv.works_alone())
+
+        self.app_syncs()
+        self.write("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0")
+        self.forget_last_sync()
+        self.srv._app_here = False
+        with patch.object(server_mod.SyncServer, "_sync_owed",
+                          property(lambda srv: srv.__dict__.get("_owed", False), owed), create=True):
+            self.srv._sync_for_guest(("guest", 1), INTERVAL, True)
+            self.assert_synced()
+            self.srv.client_left("guest")
+            self.srv._sync_thread.join(GUARD_SEC)
+        self.assertTrue(self.passes_done())
+        self.assertEqual(seen, [True])
+
+    def owe_passes(self) -> None:
+        self.write("UPDATE sync_zones SET media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0, "
+                   "details_backfilled = 0, details_backfill_rowid = 0")
+        self.forget_last_sync()
+
+    def test_a_guest_turned_away_has_no_say_in_the_running_syncs_passes(self) -> None:
+        """#707: one asking during the albums is told the sync was recent, and changes nothing."""
+        self.app_syncs()
+        self.owe_passes()
+        self.zone.add_album("AL9", [1, 2])
+        self.srv._app_here = False
+        release = self.hold("members")
+        self.srv._sync_for_guest(("guest", 1), INTERVAL, True)
+        self.assert_synced()
+        self.ask(2)  # work_after_close: false
+        answer = self.answer()
+        self.assertEqual((answer["id"], answer["reason"]), (2, "recent"))
+        release.set()
+        self.srv._sync_thread.join(GUARD_SEC)
+        self.assertEqual(self.members("AL9"), self.names(1, 2))
+        self.assertTrue(self.passes_done())
+
+    def test_an_app_that_switches_off_and_leaves_as_the_albums_end_stops_the_passes(self) -> None:
+        """#707: what the handover to the passes reads, and what it decides, belong together."""
+        self.app_syncs()
+        self.owe_passes()
+        self.srv._app_here, self.srv._work_after_close, self.srv._sync_paused = True, True, False  # its hello
+        snapshot = self.srv._may_go_on_without_app
+        leaving: list[threading.Thread] = []
+
+        def leaves_meanwhile() -> bool:
+            seen = snapshot()
+            if not leaving and self.srv._sync_owed:  # the handover after the guest's albums
+                leaving.append(threading.Thread(target=lambda: (
+                    self.srv.handle_command({"cmd": "work_after_close", "on": False}),
+                    self.srv.client_left(None))))
+                leaving[0].start()
+                leaving[0].join(0.5)  # it can't, while the handover holds the session
+            return seen
+
+        with patch.object(self.srv, "_may_go_on_without_app", leaves_meanwhile):
+            self.ask()
+            self.assert_synced()
+            self.srv._sync_thread.join(GUARD_SEC)
+            leaving[0].join(GUARD_SEC)
+        self.assertFalse(self.srv._app_here)
+        self.assertFalse(self.passes_done())
+        self.assertFalse(self.srv.works_alone() or self.srv._working_on)
+
     def test_an_app_that_leaves_nothing_to_do_leaves_no_mark(self) -> None:
         self.srv._work_after_close = True
         self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send

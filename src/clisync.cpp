@@ -18,6 +18,7 @@
 #include "catalogquery.h"
 #include "clicatalog.h"
 #include "clifetch.h"
+#include "config.h"
 #include "indexafterclose.h"
 #include "syncbridge.h"
 #include "syncserver.h"
@@ -57,13 +58,24 @@ QString failedLately(const QString &dataDir) {
     return QString::fromLatin1(note.read(16));
 }
 
+// Whether the passes after a sync go on without the window, as they do once it has closed (#707). Not
+// when the settings can't be read: they may say no.
+bool workAfterClose(const Backend::Options &paths) {
+    QString error;
+    const chitra::config::Values config = chitra::config::resolve(chitra::config::readText(paths.configPath, &error));
+    return error.isEmpty() && !config.readFailed && config.value(QStringLiteral("icloud.work_after_close")).toBool();
+}
+
 // Has chitra-sync sync the library, whoever leaves. Waits for nothing.
 bool startSync(const Backend::Options &paths) {
     QProcess sidecar;
     sidecar.setProgram(paths.syncExecutable);
-    sidecar.setArguments({QStringLiteral("sync"), QStringLiteral("--db"), QDir(paths.dataDir).filePath(QStringLiteral("catalog.db")),
+    QStringList arguments{QStringLiteral("sync"), QStringLiteral("--db"), QDir(paths.dataDir).filePath(QStringLiteral("catalog.db")),
                           QStringLiteral("--cache-dir"), paths.cacheDir, QStringLiteral("--session-dir"), paths.sessionDir,
-                          QStringLiteral("--unless-within"), QString::number(kSyncEverySec)});
+                          QStringLiteral("--unless-within"), QString::number(kSyncEverySec)};
+    if (workAfterClose(paths))
+        arguments << QStringLiteral("--work-after-close");
+    sidecar.setArguments(arguments);
     sidecar.setWorkingDirectory(QDir::rootPath());
     sidecar.setStandardInputFile(QProcess::nullDevice());
     sidecar.setStandardOutputFile(QProcess::nullDevice());
@@ -119,7 +131,9 @@ class SyncGuest {
 public:
     explicit SyncGuest(const Backend::Options &paths)
         : m_db(QDir(paths.dataDir).filePath(QStringLiteral("catalog.db"))), m_cache(&m_db, paths.cacheDir),
-          m_source(&m_db, &m_cache, paths.sessionDir, paths.syncExecutable) {}
+          m_source(&m_db, &m_cache, paths.sessionDir, paths.syncExecutable) {
+        m_source.setWorkAfterClose(workAfterClose(paths));
+    }
 
     Outcome sync(int timeoutSec) {
         QEventLoop loop;

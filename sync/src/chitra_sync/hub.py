@@ -210,7 +210,8 @@ class Hub:
                     if conn.known:
                         server = self._server = server.handle_command(msg, conn.client) or server
                     else:
-                        server._sync_for_guest(None, float(msg.get("unless_within") or 0))
+                        server._sync_for_guest(None, float(msg.get("unless_within") or 0),
+                                               msg.get("work_after_close") is True)
                 except Exception as exc:  # e.g. a field of the wrong type: the sender's problem only
                     if server._retired:
                         raise  # a sign-out that got no successor: nothing here works any more
