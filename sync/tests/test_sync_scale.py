@@ -14,16 +14,19 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import requests
-from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
+from pyicloud.exceptions import PyiCloudAPIResponseException
+from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosRateLimited
 
-from fake_cloudkit import Fault, FakeZone, build_zone_at_epoch
+from fake_cloudkit import FakeAlbum, Fault, FakeZone, build_zone_at_epoch
 from scale_harness import EventSink, db_active_names, make_server, tuning_constants
 
 from chitra_sync import db as db_mod
@@ -135,6 +138,31 @@ class CrawlResumeTests(_Tmp):
         # 49 new ranks per page (one overlap rank), plus the final probe; no gap rewinds.
         self.assertLessEqual(zone.rpc_counts["query"], -(-900 // 49) + 2)
 
+    def test_dropped_crawl_page_is_read_again(self) -> None:
+        """One blinked page is asked for again; the crawl still finishes with every photo."""
+        zone = FakeZone(count=400)
+        dropped = {"n": 0, "queries": 0}
+
+        def drop_once(kind: str, offset: int) -> None:
+            if kind != "query":
+                return
+            dropped["queries"] += 1
+            # The third page, whichever offset the walk asks for. Once only.
+            if dropped["queries"] == 3 and dropped["n"] == 0:
+                dropped["n"] += 1
+                raise requests.ConnectionError("dropped")
+
+        zone.fault_hook = drop_once
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50):
+            self.sync_once(zone)
+        self.assertEqual(dropped["n"], 1)
+        self.assert_matches_remote(zone)
+        state = _query_one(
+            self.db,
+            "SELECT initial_crawl_done FROM sync_zones WHERE source_id = 'icloud' AND zone_name = 'PrimarySync'",
+        )
+        self.assertEqual(state[0], 1)
+
     def test_crawl_continues_past_stale_total_when_photos_arrive_mid_crawl(self) -> None:
         zone = FakeZone(count=600)
         added = []
@@ -174,6 +202,304 @@ class CrawlResumeTests(_Tmp):
             )
             self.assertEqual(rc, 0)
         self.assert_matches_remote(build_zone_at_epoch(n, 3, churn_pct=churn_pct))
+
+
+def _crawl_thread() -> bool:
+    return threading.current_thread().name.startswith("chitra-crawl")
+
+
+class _Queries:
+    """The crawl's page queries against a fake on a slow link: what started, ended or was
+    throttled, in order, with how many ran at once; and every wait the crawl asked for,
+    recorded instead of slept."""
+
+    def __init__(self, hold: float = 0.03) -> None:
+        self.hold = hold
+        self.lock = threading.Lock()
+        self.running = 0
+        # ("start", offset, running, on_crawl_thread), ("end", offset, ...), ("429", offset, ...),
+        # ("wait", seconds, running, False)
+        self.log: list[tuple[str, float, int, bool]] = []
+        self.before: Any = None  # called with the offset as a query starts; may raise
+        self.shape: Any = None  # offset, assets -> the assets the query answers
+        self.ended: dict[int, threading.Event] = {}
+        queries = self
+        original = FakeAlbum._get_photos_at
+
+        def get_at(album: FakeAlbum, offset: int, direction: Any, page_size: int) -> Any:
+            queries._note("start", offset, +1)
+            try:
+                if queries.before is not None:
+                    queries.before(offset)
+                time.sleep(queries.hold)
+                assets = list(original(album, offset, direction, page_size))
+                return iter(queries.shape(offset, assets) if queries.shape else assets)
+            finally:
+                queries._note("end", offset, -1)
+                queries.ended.setdefault(offset, threading.Event()).set()
+
+        def wait(stopping: Any, seconds: float) -> bool:
+            queries._note("wait", seconds, 0)
+            return True
+
+        self._patches = (patch.object(FakeAlbum, "_get_photos_at", get_at),
+                         patch.object(reading_mod, "_wait_unless", wait))
+
+    def __enter__(self) -> "_Queries":
+        for p in self._patches:
+            p.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        for p in self._patches:
+            p.stop()
+
+    def _note(self, kind: str, value: float, delta: int) -> None:
+        with self.lock:
+            self.running += delta
+            self.log.append((kind, value, self.running, _crawl_thread()))
+
+    def throttled(self, offset: int) -> None:
+        with self.lock:
+            self.log.append(("429", offset, self.running, _crawl_thread()))
+
+    def peak(self, since: int = 0) -> int:
+        return max((n for kind, _, n, _ in self.log[since:] if kind == "start"), default=0)
+
+    def index(self, kind: str) -> int:
+        return next(i for i, entry in enumerate(self.log) if entry[0] == kind)
+
+    def waits(self) -> list[float]:
+        return [v for kind, v, _, _ in self.log if kind == "wait"]
+
+
+class CrawlPipelineTests(_Tmp):
+    """A slow link overlaps at most CRAWL_IN_FLIGHT page queries; a throttle waits and goes serial."""
+
+    def _done(self) -> int:
+        return _query_one(
+            self.db,
+            "SELECT initial_crawl_done FROM sync_zones WHERE source_id = 'icloud' AND zone_name = 'PrimarySync'",
+        )[0]
+
+    def test_at_most_four_page_queries_in_flight(self) -> None:
+        zone = FakeZone(count=800)
+        with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50):
+            self.sync_once(zone)
+        self.assert_matches_remote(zone)
+        # The owner's limit: more at once risks iCloud throttling or blocking the account.
+        self.assertLessEqual(q.peak(), 4)
+        self.assertGreater(q.peak(), 1, "pages did not overlap")
+
+    def _throttle_once(self, zone: FakeZone, q: _Queries, exc: Exception, *, again: bool = False) -> list[int]:
+        """Throttle the first page fetched ahead at rank 147 or later; with ``again`` also the next query."""
+        hit: list[int] = []
+
+        def before(offset: int) -> None:
+            if not hit and offset >= 147 and (_crawl_thread() or reading_mod.CRAWL_IN_FLIGHT == 1):
+                hit.append(offset)
+                q.throttled(offset)
+                raise exc
+            if again and hit and len(hit) == 1 and q.waits():
+                hit.append(offset)
+                q.throttled(offset)
+                raise PhotosRateLimited("slow down again", retry_after=None)
+
+        q.before = before
+        return hit
+
+    def test_a_throttled_crawl_waits_as_asked_then_goes_one_page_at_a_time(self) -> None:
+        cases = (
+            ("retry-after", PhotosRateLimited("slow down", retry_after=7.0), 7.0, 4),
+            ("no retry-after", PyiCloudAPIResponseException("Too Many Requests", 429), 30.0, 4),
+            ("serial", PhotosRateLimited("slow down", retry_after=7.0), 7.0, 1),
+        )
+        for name, exc, wait_s, in_flight in cases:
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                zone = FakeZone(count=800)
+                with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), \
+                        patch.object(reading_mod, "CRAWL_IN_FLIGHT", in_flight):
+                    hit = self._throttle_once(zone, q, exc)
+                    sink = self.sync_once(zone)
+                self.assertEqual(len(hit), 1)
+                self.assertEqual(q.waits(), [wait_s])
+                at_429, at_wait = q.index("429"), q.index("wait")
+                # Nothing was being asked while the crawl waited.
+                self.assertEqual(q.log[at_wait][2], 0)
+                # Only queries already let through when the 429 came may start before the wait.
+                between = [e for e in q.log[at_429:at_wait] if e[0] == "start"]
+                self.assertLessEqual(len(between), reading_mod.CRAWL_IN_FLIGHT - 1)
+                # After it: the throttled page again, then one page at a time, never on the pipeline.
+                after = q.log[at_wait:]
+                self.assertEqual(next(e for e in after if e[0] == "start")[1], hit[0])
+                self.assertEqual(q.peak(at_wait), 1)
+                self.assertFalse(any(e[3] for e in after if e[0] == "start"))
+                self.assertFalse(any(n == "error" for n, _ in sink.order))
+                self.assert_matches_remote(zone)
+                self.assertEqual(self._done(), 1)
+
+    def test_a_second_throttle_stops_the_crawl_and_the_next_sync_finishes_it(self) -> None:
+        zone = FakeZone(count=800)
+        with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50):
+            hit = self._throttle_once(zone, q, PhotosRateLimited("slow down", retry_after=7.0), again=True)
+            sink = self.sync_once(zone)
+            self.assertEqual(len(hit), 2)
+            self.assertEqual(q.waits(), [7.0], "a second throttle is not waited out in this sync")
+            codes = [e.get("code") for n, e in sink.order if n == "error"]
+            self.assertEqual(codes, ["rate_limited"])
+            self.assertEqual(self._done(), 0)
+            q.before = None
+            self.sync_once(zone)
+        self.assert_matches_remote(zone)
+        self.assertEqual(self._done(), 1)
+
+    def test_a_failed_page_write_stops_the_crawl_workers(self) -> None:
+        zone = FakeZone(count=800)
+        srv, _, service = make_server(self.tmp, [zone])
+        lib = service.library("PrimarySync")
+        writes = {"n": 0}
+        original = reading_mod.CloudKitReading._upsert_asset_batch
+
+        def fail_second(self_: Any, *args: Any, **kwargs: Any) -> Any:
+            writes["n"] += 1
+            if writes["n"] == 2:
+                raise sqlite3.OperationalError("disk I/O error")
+            return original(self_, *args, **kwargs)
+
+        try:
+            with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), \
+                    patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 50), \
+                    patch.object(reading_mod.CloudKitReading, "_upsert_asset_batch", fail_second):
+                with self.assertRaises(sqlite3.OperationalError):
+                    srv._crawl_zone_newest_first("PrimarySync", lib)
+                self.assertGreater(q.peak(), 1, "the pipeline was not running")
+            self.assertEqual([t.name for t in threading.enumerate() if t.name.startswith("chitra-crawl")], [])
+            self.assertEqual(q.running, 0)
+        finally:
+            srv.shutdown()
+
+    def test_a_page_of_odd_size_keeps_the_pipeline_and_every_photo(self) -> None:
+        # A page holds a few more or fewer assets than asked for (a master two assets
+        # share, an asset left out): the walk leaves the offsets it fetched ahead.
+        for extra in (1, -1):
+            with self.subTest(extra=extra):
+                self.tearDown()
+                self.setUp()
+                zone = FakeZone(count=800)
+                odd: list[int] = []
+
+                def shape(offset: int, assets: list, extra: int = extra) -> list:
+                    if odd or offset < 147 or not _crawl_thread():
+                        return assets
+                    odd.append(offset)
+                    if extra > 0:
+                        with zone.lock:
+                            key = zone.live[offset + len(assets)]
+                        return assets + [type(assets[0])(zone, key)]
+                    return assets[:-1]
+
+                with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50):
+                    q.shape = shape
+                    self.sync_once(zone)
+                self.assertEqual(len(odd), 1)
+                self.assert_matches_remote(zone)
+                odd_end = next(i for i, e in enumerate(q.log) if e[0] == "end" and e[1] == odd[0])
+                # Past the pages already in flight when the odd page came, the overlap goes on.
+                later = [i for i, e in enumerate(q.log) if i > odd_end and e[0] == "start"]
+                self.assertGreater(len(later), 8)
+                self.assertGreater(q.peak(later[4]), 1, "the crawl went serial after the odd page")
+                self.assertLessEqual(q.peak(), 4)
+
+    def test_a_rewind_mid_pipeline_keeps_every_photo(self) -> None:
+        # Photos already stored are deleted in iCloud while pages are fetched ahead: every
+        # later rank moves up, the walk rewinds, and the pages in flight are dropped.
+        zone = FakeZone(count=800)
+        removed: list[int] = []
+        rewound: list[int] = []
+        furthest = {"rank": 0}
+
+        def before(offset: int) -> None:
+            if not _crawl_thread() and removed and offset < furthest["rank"]:
+                rewound.append(offset)
+            furthest["rank"] = max(furthest["rank"], offset)
+            if not removed and offset >= 245 and _crawl_thread():
+                with zone.lock:
+                    keys = list(zone.live[10:20])
+                removed.extend(keys)
+                zone.remove_permanently(keys)
+
+        with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50):
+            q.before = before
+            self.sync_once(zone)
+        self.assertEqual(len(removed), 10)
+        self.assertTrue(rewound, "the walk did not rewind")
+        self.assertEqual(sorted(zone.live_names() - db_active_names(self.db)), [])
+        self.assertLessEqual(q.peak(), 4)
+        self.sync_once(zone)  # the deletions come with the changes since the crawl began
+        self.assert_matches_remote(zone)
+
+    def test_a_page_fetched_ahead_from_an_older_snapshot_is_fetched_again(self) -> None:
+        # Equal capture times: the frontier check cannot see a gap, only the overlap asset can.
+        zone = FakeZone(count=800, step_sec=0)
+        before_ids = zone.live_names()
+        added: list[int] = []
+        with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50):
+            ended = q.ended.setdefault(147, threading.Event())
+
+            def before(offset: int) -> None:
+                # Page 98 is answered after page 147 and after three new photos moved every
+                # rank down: 147 is from the older snapshot.
+                if offset == 98 and not added and _crawl_thread():
+                    ended.wait(10)
+                    added.extend(zone.add_new(3))
+
+            q.before = before
+            self.sync_once(zone)
+        self.assertEqual(len(added), 3, "the pipeline did not fetch pages 98 and 147 together")
+        missing = before_ids - db_active_names(self.db)
+        self.assertEqual(sorted(missing), [])
+        self.assertLessEqual(q.peak(), 4)
+        self.sync_once(zone)  # the new photos come with the changes since the crawl began
+        self.assert_matches_remote(zone)
+
+
+class PageAheadTests(unittest.TestCase):
+    """Pages dropped from the pipeline are never asked for once they are dropped."""
+
+    def test_dropped_and_missed_pages_never_start(self) -> None:
+        release = threading.Event()
+        began = threading.Semaphore(0)
+        started: list[int] = []
+        lock = threading.Lock()
+
+        def fetch(offset: int) -> list:
+            with lock:
+                started.append(offset)
+            began.release()
+            release.wait(10)
+            return [offset]
+
+        for how in ("drop", "miss"):
+            with self.subTest(how):
+                release.clear()
+                started.clear()
+                ahead = reading_mod._PageAhead(fetch, stop=lambda: False, limit=2)
+                try:
+                    ahead.schedule_from(0, 10, 1000)  # 0 and 10: both workers busy
+                    self.assertTrue(began.acquire(timeout=10) and began.acquire(timeout=10))
+                    ahead.drop()  # running: they finish, unread
+                    ahead.schedule_from(100, 10, 1000)  # 100 and 110 queue behind them
+                    if how == "drop":
+                        ahead.drop()
+                    else:
+                        self.assertIsNone(ahead.take(500))
+                    release.set()
+                    ahead._pool.shutdown(wait=True)  # whatever is still queued runs now
+                finally:
+                    ahead.close()
+                self.assertEqual(sorted(started), [0, 10])
 
 
 class DeltaTests(_Tmp):
@@ -397,7 +723,10 @@ class DeltaTests(_Tmp):
         # A re-crawl where only the two newest pages hold changes: the second page's
         # change must not wait for the end of a long run of unchanged pages.
         zone = FakeZone(count=600)
-        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 50):
+        # Serial pages: the tail's delay is what gives the coalesce interval time to fire.
+        # Overlapped fetches would sleep together and finish the tail inside one interval.
+        with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 50), \
+                patch.object(reading_mod, "CRAWL_IN_FLIGHT", 1):
             self.sync_once(zone)
             zone.edit([539, 349])  # ranks 60 and 250: two separate early flushes
             seen_at_slow_page: list[int] = []

@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import collections
 import gc
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Iterable, Iterator, TypeVar
 from urllib.parse import urlencode
 
 import requests
-from pyicloud.common.cloudkit.errors import status_of
+from pyicloud.common.cloudkit.errors import retry_after_of, status_of
 from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord, CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.exceptions import (
     PyiCloudAPIResponseException,
@@ -92,6 +95,18 @@ CRAWL_SEEN_WINDOW = 1000
 # Gap rewinds allowed per crawl before alignment checks stop (guards against a
 # remote ordering that isn't by capture date causing endless re-fetches).
 CRAWL_MAX_REWINDS = 64
+# Page queries in flight during a crawl, once a page has been slow enough that the
+# link is the wait (CRAWL_PIPELINE_AFTER_MS). Kept low so iCloud sees no burst; the
+# first throttle (429) ends the overlap for the rest of the crawl. 1 is the serial crawl.
+CRAWL_IN_FLIGHT = 4
+CRAWL_PIPELINE_AFTER_MS = 20
+# A dropped connection is asked for again, after 0.5 s and then 1 s, up to this many
+# tries in all. A throttle or an auth failure is never asked again at once.
+CRAWL_PAGE_TRIES = 3
+# A throttled crawl waits as long as iCloud asks (capped), or the default when it
+# doesn't say, then asks for that page once more. A second throttle stops the crawl.
+CRAWL_THROTTLE_WAIT_S = 30.0
+CRAWL_THROTTLE_MAX_WAIT_S = 300.0
 # changes/zone: changed assets resolved, converted and upserted per step, and
 # tombstones per write transaction. Memory and lock hold stay flat for any delta size.
 CHANGES_APPLY_CHUNK = 500
@@ -263,6 +278,126 @@ def _is_transient_error(exc: Exception) -> bool:
         # pyicloud reports "no answer at all" as a PhotosApiError without a status.
         or isinstance(exc.__cause__, (requests.ConnectionError, requests.Timeout))
     )
+
+
+def _page_retryable(exc: Exception) -> bool:
+    """A crawl page the connection dropped. A throttle waits (_throttle_wait_s), and a
+    409 or 500 is the server's answer and stops the crawl, the same as before: the
+    user is told, and the next sync asks again."""
+    if _is_refusal(exc):
+        return False
+    return isinstance(
+        exc, (requests.ConnectionError, requests.Timeout, TimeoutError, ConnectionError)
+    ) or isinstance(getattr(exc, "__cause__", None), (requests.ConnectionError, requests.Timeout))
+
+
+def _throttle_wait_s(exc: Exception) -> float | None:
+    """How long iCloud asked a throttled (429) request to wait, or None when ``exc`` is no throttle."""
+    if isinstance(exc, PhotosRateLimited):
+        after = exc.retry_after
+    elif isinstance(exc, PyiCloudAPIResponseException) and status_of(exc) == 429:
+        after = retry_after_of(exc)
+    else:
+        return None
+    return CRAWL_THROTTLE_WAIT_S if after is None else min(CRAWL_THROTTLE_MAX_WAIT_S, max(0.0, after))
+
+
+def _wait_unless(stopping: Callable[[], bool], seconds: float) -> bool:
+    """Sleep ``seconds`` in short slices. False, at once, when ``stopping()`` says the sync is stopping."""
+    end = time.monotonic() + seconds
+    while not stopping():
+        left = end - time.monotonic()
+        if left <= 0:
+            return True
+        time.sleep(min(0.25, left))
+    return False
+
+
+class _PageAhead:
+    """Fetch later pages of one index while the crawl parses and stores the current one.
+
+    A page is only ever returned for the offset it was fetched at. Each page is asked
+    for once; the crawl decides what a failed page means. Once a page is throttled,
+    no worker asks iCloud for another.
+    """
+
+    def __init__(self, fetch: Callable[[int], list], *, stop: Callable[[], bool], limit: int) -> None:
+        self._fetch = fetch
+        self._stop = stop
+        self._limit = max(1, limit)
+        self._pool = ThreadPoolExecutor(max_workers=self._limit, thread_name_prefix="chitra-crawl")
+        self._lock = threading.Lock()
+        self._futs: dict[int, Future[list]] = {}
+        self._closed = False
+        self._throttle: Exception | None = None
+
+    def take(self, offset: int) -> Future[list] | None:
+        """The fetch started for ``offset``. None when there is none: the walk left the
+        scheduled offsets, so the other pages in flight are dropped too. Raises the
+        throttle a dropped page met, so the crawl still waits for it."""
+        with self._lock:
+            fut = self._futs.pop(offset, None)
+            throttle = self._throttle
+        if fut is None:
+            self.drop()
+            if throttle is not None:
+                raise throttle
+        return fut
+
+    def schedule_from(self, start: int, step: int, total: int) -> None:
+        """Keep up to ``limit`` pages in flight along ``start, start+step, ...``, never at or past ``total``.
+
+        A total of 0 is unknown: don't guess a run of offsets that the crawl may never ask for.
+        """
+        if self._limit <= 1 or step <= 0 or total <= 0 or self._stop():
+            return
+        with self._lock:
+            if self._closed or self._throttle is not None:
+                return
+            if self._futs and start not in self._futs:
+                # The walk left the offsets fetched ahead (a page of odd size): they would
+                # never be taken, and would hold the places in flight.
+                for fut in self._futs.values():
+                    fut.cancel()
+                self._futs.clear()
+            off = start
+            while len(self._futs) < self._limit and off < total:
+                if off not in self._futs:
+                    self._futs[off] = self._pool.submit(self._fetch_once, off)
+                off += step
+
+    def drop(self) -> None:
+        """Forget pages in flight. Queued ones never start; running ones finish unread."""
+        with self._lock:
+            futs = list(self._futs.values())
+            self._futs.clear()
+        for fut in futs:
+            fut.cancel()
+
+    def close(self) -> None:
+        """Cancel queued pages and wait for running ones (at most ``limit`` queries)."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._futs.clear()
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+    def _fetch_once(self, offset: int) -> list:
+        with self._lock:
+            if self._throttle is not None:
+                raise self._throttle
+            if self._closed:
+                raise InterruptedError("crawl pipeline closed")
+        if self._stop():
+            raise InterruptedError("crawl stopping")
+        try:
+            return self._fetch(offset)
+        except Exception as exc:
+            if _throttle_wait_s(exc) is not None:
+                with self._lock:
+                    self._throttle = self._throttle or exc
+            raise
 
 
 class CloudKitReading:
@@ -973,6 +1108,14 @@ class CloudKitReading:
     # ------------------------------------------------------------------
     # Initial newest-first crawl
     # ------------------------------------------------------------------
+    def _session_replaced(self) -> bool:
+        """Whether a newer sign-in owns the session. Does not report or end anything."""
+        session = self._sync_session
+        if session is None:
+            return False
+        with self._state_lock:
+            return self._replaced_locked(session)
+
     def _crawl_zone_newest_first(
         self,
         zone_name: str,
@@ -1037,6 +1180,24 @@ class CloudKitReading:
         )
 
         get_at = getattr(all_album, "_get_photos_at", None)
+        # Created after the first slow page, so a fast link stays the serial crawl.
+        ahead: _PageAhead | None = None
+        # After a 429 the rest of this crawl asks one page at a time.
+        throttled = False
+        # Every page query, the pipeline's and the crawl's own: never more than CRAWL_IN_FLIGHT at once.
+        slots = threading.BoundedSemaphore(max(1, CRAWL_IN_FLIGHT))
+        # The last asset of the page stored last. A page fetched ahead must start with it
+        # (CRAWL_OVERLAP), or it came from an older snapshot than the page before it.
+        last_id: str | None = None
+
+        def _close_ahead() -> None:
+            # Waits for running pages: each moves lib.current_sync_token, as a serial
+            # crawl's pages do, and none may move it after the crawl reads it.
+            nonlocal ahead
+            if ahead is not None:
+                ahead.close()
+                ahead = None
+
         seen = _RecentIds(CRAWL_SEEN_WINDOW)
         eager_queued = 0
         pinned_count = 0
@@ -1065,18 +1226,95 @@ class CloudKitReading:
                 )
                 pending_eager.clear()
 
-        def _fetch_page(page_offset: int) -> list[tuple[AssetRow, Any]] | None:
+        def _query(page_offset: int) -> list:
+            assert get_at is not None
+            with slots:
+                return list(get_at(page_offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
+
+        def _read_page(page_offset: int) -> list:
+            """One page, asked for again when the connection drops. Not a throttle or an auth failure."""
+            tries = 0
+            while True:
+                try:
+                    return _query(page_offset)
+                except Exception as exc:
+                    tries += 1
+                    # A replaced session is not asked again. Reporting stays with _fetch_page,
+                    # so a refusal is told once.
+                    if (tries >= CRAWL_PAGE_TRIES or not _page_retryable(exc)
+                            or self._session_replaced() or self._sync_stopping()):
+                        raise
+                if not _wait_unless(self._sync_stopping, 0.5 * tries):
+                    raise InterruptedError("crawl stopping")
+
+        def _enable_ahead() -> None:
+            nonlocal ahead
+            if ahead is not None or throttled or CRAWL_IN_FLIGHT <= 1 or total <= 0 or not callable(get_at):
+                return
+            ahead = _PageAhead(_query, stop=self._sync_stopping, limit=CRAWL_IN_FLIGHT)
+
+        def _fetch_raw(page_offset: int, fresh: bool) -> tuple[list, bool]:
+            """The page's assets, and whether they were fetched ahead rather than just now."""
+            fut = None
+            if ahead is not None:
+                if fresh:
+                    ahead.drop()
+                else:
+                    fut = ahead.take(page_offset)  # a miss drops every other page in flight
+            if fut is not None:
+                try:
+                    return fut.result(), True
+                except Exception as exc:
+                    if not _page_retryable(exc):
+                        raise
+                    # A dropped connection: the crawl reads the page again itself.
+            started = time.perf_counter()
+            raw = _read_page(page_offset)
+            if (time.perf_counter() - started) * 1000 >= CRAWL_PIPELINE_AFTER_MS:
+                _enable_ahead()
+            return raw, False
+
+        def _fetch_or_wait(page_offset: int, fresh: bool) -> tuple[list, bool]:
+            """The first throttle waits as long as iCloud asks, ends the pipeline and asks for
+            the page once more. Any later throttle stops the crawl; the next sync continues."""
+            nonlocal throttled
+            try:
+                return _fetch_raw(page_offset, fresh)
+            except Exception as exc:
+                wait_s = _throttle_wait_s(exc)
+                if wait_s is None or throttled or self._session_replaced():
+                    raise
+                throttled = True
+                _close_ahead()
+                self._log(f"iCloud throttled the crawl of {zone_name}; waiting {wait_s:g} s, then one page at a time")
+                if not _wait_unless(self._sync_stopping, wait_s):
+                    raise InterruptedError("crawl stopping") from exc
+                return _read_page(page_offset), False
+
+        def _schedule_ahead(start: int, page_len: int) -> None:
+            """Later pages of a stable walk, so their round trips overlap this page's write."""
+            if ahead is None or page_len < CRAWL_PAGE_SIZE:
+                return
+            step = CRAWL_PAGE_SIZE - CRAWL_OVERLAP
+            # A full page has set the frontier, so the next fetch starts CRAWL_OVERLAP ranks early.
+            ahead.schedule_from(start + page_len - CRAWL_OVERLAP, step, total)
+
+        def _fetch_page(page_offset: int, fresh: bool = False) -> list[tuple[AssetRow, Any]] | None:
+            ahead_page = False
             try:
                 if callable(get_at):
                     # Rank 0 is newest in CloudKit's CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted.
-                    raw = list(get_at(page_offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
+                    raw, ahead_page = _fetch_or_wait(page_offset, fresh)
                 elif page_offset > 0:
                     raw = []
                 else:
                     raw = list(all_album.photos)
+            except InterruptedError:
+                return None  # stopping between retries: not a failed sync
             except Exception as exc:
                 if not self._sync_lost_session(exc):
-                    code = "rate_limited" if isinstance(exc, PyiCloudAPIResponseException) else "network"
+                    throttle = isinstance(exc, PyiCloudAPIResponseException) or _throttle_wait_s(exc) is not None
+                    code = "rate_limited" if throttle else "network"
                     self._sync_failed(code, f"Crawl error: {_sync_error_text(exc)}")
                 return None
             self._run_seen += len(raw)
@@ -1088,6 +1326,10 @@ class CloudKitReading:
                     self._log(f"Skipping malformed asset in {zone_name}: {exc}")
                     recording.skipped(self._run_skips, "CPLAsset", type(exc).__name__,
                                       str(getattr(asset, "id", "") or ""), str(exc))
+            if ahead_page and last_id is not None and (not page or page[0][0].asset_id != last_id):
+                # Fetched before the page it follows was: an older snapshot. Ask for it now.
+                self._log(f"Crawl page of {zone_name} at rank {page_offset} is out of date; fetching it again")
+                return _fetch_page(page_offset, fresh=True)
             return page
 
         def _fetch_aligned(want: int) -> tuple[list[tuple[AssetRow, Any]] | None, int]:
@@ -1103,6 +1345,9 @@ class CloudKitReading:
                 if page and (first_ms <= 0 or first_ms >= frontier):
                     return page, start
                 # The page starts below the frontier (or past the end): rows moved up.
+                # Pages already in flight were fetched at offsets that shift has invalidated.
+                if ahead is not None:
+                    ahead.drop()
                 rewinds += 1
                 self._log(f"Crawl gap in {zone_name} at rank {start}; rewinding {back}")
                 start = max(0, start - back)
@@ -1132,71 +1377,82 @@ class CloudKitReading:
         offset = 0
         skip_backfill = False
 
-        # On resume (or upgraded DB bootstrap): fetch page 0 first (newest items) so fresh
-        # phone photos appear immediately, then continue just before the stored position.
-        if is_resuming:
-            self._emit_sync_progress(
-                zone_name,
-                max(resume_base_offset, existing_zone_count),
-                total,
-                "crawl",
-                force=True,
-            )
-            page0 = _fetch_page(0)
-            if page0 is None:
-                return
-            pages_fetched += 1
-            if page0:
-                _ingest_page(page0, pin_head=True)
-                _flush_pending(commit_offset=None)
-            if not page0 or not callable(get_at) or len(page0) < max(1, CRAWL_PAGE_SIZE // 2):
-                offset = len(page0)
-                skip_backfill = True
-            else:
-                # Page 0 already fetched [0, len(page0)); never re-fetch page 0 twice.
-                offset = max(len(page0), resume_base_offset)
+        try:
+            # On resume (or upgraded DB bootstrap): fetch page 0 first (newest items) so fresh
+            # phone photos appear immediately, then continue just before the stored position.
+            if is_resuming:
+                self._emit_sync_progress(
+                    zone_name,
+                    max(resume_base_offset, existing_zone_count),
+                    total,
+                    "crawl",
+                    force=True,
+                )
+                page0 = _fetch_page(0)
+                if page0 is None:
+                    return
+                pages_fetched += 1
+                if page0:
+                    _ingest_page(page0, pin_head=True)
+                    _flush_pending(commit_offset=None)
+                if not page0 or not callable(get_at) or len(page0) < max(1, CRAWL_PAGE_SIZE // 2):
+                    offset = len(page0)
+                    skip_backfill = True
+                else:
+                    # Page 0 already fetched [0, len(page0)); never re-fetch page 0 twice.
+                    offset = max(len(page0), resume_base_offset)
+                    if ahead is not None:
+                        # Followers of page 0 are not where a resumed crawl continues.
+                        ahead.drop()
+                        resume_start = max(0, offset - CRAWL_OVERLAP) if frontier is not None else offset
+                        ahead.schedule_from(resume_start, CRAWL_PAGE_SIZE - CRAWL_OVERLAP, total)
 
-        while not skip_backfill and not self._sync_stopping():
-            synced = max(offset, existing_zone_count)
-            self._emit_sync_progress(zone_name, min(synced, total) if total > 0 else synced, total, "crawl")
+            while not skip_backfill and not self._sync_stopping():
+                synced = max(offset, existing_zone_count)
+                self._emit_sync_progress(zone_name, min(synced, total) if total > 0 else synced, total, "crawl")
 
-            page, start = _fetch_aligned(offset)
-            if page is None:
-                if pending_rows or pending_commit_offset is not None:
+                page, start = _fetch_aligned(offset)
+                if page is None:
+                    if pending_rows or pending_commit_offset is not None:
+                        _flush_pending(commit_offset=pending_commit_offset)
+                    return
+
+                if not page:
+                    break
+
+                pages_fetched += 1
+                is_first_page = start == 0
+                _ingest_page(page, pin_head=start < PINNED_HEAD_ASSET_LIMIT)
+                page_len = len(page)
+                last_id = page[-1][0].asset_id
+                _schedule_ahead(start, page_len)
+                page = []
+                wanted = offset
+                offset = start + page_len
+                if page_len < CRAWL_PAGE_SIZE and offset <= wanted:
+                    # A short page that didn't get past the overlap: nothing exists past the
+                    # frontier. (A full page that ends before `wanted` follows a rewind.)
+                    offset = max(offset, wanted)
+                    break
+                pending_commit_offset = offset
+
+                if is_first_page or len(pending_rows) >= DB_COMMIT_BATCH_SIZE:
                     _flush_pending(commit_offset=pending_commit_offset)
-                return
+                    pending_commit_offset = None
 
-            if not page:
-                break
+                if pages_fetched % GC_COLLECT_EVERY_PAGES == 0:
+                    gc.collect()
+                self._note_catalog_change(0)  # send held-back changes once they are due
 
-            pages_fetched += 1
-            is_first_page = start == 0
-            _ingest_page(page, pin_head=start < PINNED_HEAD_ASSET_LIMIT)
-            page_len = len(page)
-            page = []
-            wanted = offset
-            offset = start + page_len
-            if page_len < CRAWL_PAGE_SIZE and offset <= wanted:
-                # A short page that didn't get past the overlap: nothing exists past the
-                # frontier. (A full page that ends before `wanted` follows a rewind.)
-                offset = max(offset, wanted)
-                break
-            pending_commit_offset = offset
-
-            if is_first_page or len(pending_rows) >= DB_COMMIT_BATCH_SIZE:
-                _flush_pending(commit_offset=pending_commit_offset)
-                pending_commit_offset = None
-
-            if pages_fetched % GC_COLLECT_EVERY_PAGES == 0:
-                gc.collect()
-            self._note_catalog_change(0)  # send held-back changes once they are due
-
-            if not callable(get_at):
-                break
-            # A short page is the end unless the album still reports more assets; then
-            # one more (empty or not) page decides.
-            if page_len < max(1, CRAWL_PAGE_SIZE // 2) and (total <= 0 or offset >= total):
-                break
+                if not callable(get_at):
+                    break
+                # A short page is the end unless the album still reports more assets; then
+                # one more (empty or not) page decides.
+                if page_len < max(1, CRAWL_PAGE_SIZE // 2) and (total <= 0 or offset >= total):
+                    break
+        finally:
+            # No page query runs past here.
+            _close_ahead()
 
         if pending_rows or pending_commit_offset is not None:
             _flush_pending(commit_offset=pending_commit_offset)
