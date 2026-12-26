@@ -93,6 +93,7 @@ void SearchSuggestions::setChips(const QVector<SearchChip> &chips) {
     if (same(chips, m_chips))
         return;
     m_chips = chips;
+    findChosenFace();
     refresh();
 }
 
@@ -108,12 +109,33 @@ void SearchSuggestions::setNamed(const QVector<NamedPerson> &named) {
     if (m_named == named)
         return;
     m_named = named;
+    findChosenFace();
     rebuild();
+}
+
+void SearchSuggestions::findChosenFace() {
+    QString face;
+    const auto last = std::find_if(m_chips.crbegin(), m_chips.crend(), [](const SearchChip &chip) { return chip.kind == SearchChip::Person; });
+    if (last != m_chips.crend()) {
+        // A chip has the names it stands for, or from People the person's id.
+        for (const NamedPerson &person : std::as_const(m_named)) {
+            if ((last->names.contains(person.name, Qt::CaseInsensitive) || last->names.contains(person.id))
+                && !(face = FaceImageProvider::urlFor(person)).isEmpty())
+                break;
+        }
+    }
+    if (std::exchange(m_chosenFace, face) != face)
+        emit chosenFaceChanged();
 }
 
 void SearchSuggestions::setNames(std::shared_ptr<const SearchNames> names) {
     m_names = std::move(names);
     rebuild();
+}
+
+void SearchSuggestions::indexChanged() {
+    ++m_indexEpoch;
+    catalogChanged();
 }
 
 void SearchSuggestions::catalogChanged() {
@@ -204,9 +226,11 @@ void SearchSuggestions::startCount() {
     }
     m_counting = true;
     ++m_countsBegun;
-    // The order of people and places is that of the whole library: counted too, the first time there are chips.
-    const bool ordered = !m_chips.isEmpty() && !m_order;
-    m_pool.start([this, generation = m_generation.load(), chips = m_chips, library = m_library, paths = m_paths, ordered] {
+    // The order of people and places is that of the whole library: counted too, the first time there are chips, and
+    // again once the index has changed.
+    const bool ordered = !m_chips.isEmpty() && (!m_order || m_orderEpoch != m_indexEpoch);
+    m_pool.start([this, generation = m_generation.load(), chips = m_chips, library = m_library, paths = m_paths, ordered,
+                  epoch = m_indexEpoch] {
         const auto stop = [this, generation] { return generation != m_generation; };
         if (stop())
             return;
@@ -221,7 +245,7 @@ void SearchSuggestions::startCount() {
         }
         if (stop())
             return;
-        QMetaObject::invokeMethod(this, [this, generation, answer, unchosen, error] {
+        QMetaObject::invokeMethod(this, [this, generation, answer, unchosen, error, epoch] {
             if (generation != m_generation)
                 return;
             m_counting = false;
@@ -229,6 +253,7 @@ void SearchSuggestions::startCount() {
                 emit logged(QStringLiteral("Counting what to offer under the search field failed: %1").arg(error));
             if (unchosen) {
                 m_order = unchosen;
+                m_orderEpoch = epoch;
                 if (!m_again) // else of an older catalog
                     m_unchosen = unchosen;
             }

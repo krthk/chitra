@@ -67,10 +67,16 @@ FocusScope {
         onTriggered: root.lingering = false
     }
 
-    // After a pick by mouse, the tiles or pictures move under the pointer: the second click of a double-click
-    // would pick what came there.
-    function pauseClicks() {
+    // After a pick by mouse, the tiles or pictures move under the pointer: the second click of a double-click there
+    // would pick what came there. A click elsewhere is one of its own. `at`: where in the window.
+    property point clickedAt
+    function pauseClicks(at) {
+        clickedAt = at
         clickPause.restart()
+    }
+    function secondClick(at) {
+        const near = Qt.styleHints.startDragDistance
+        return clickPause.running && Math.abs(at.x - clickedAt.x) <= near && Math.abs(at.y - clickedAt.y) <= near
     }
     Timer {
         id: clickPause
@@ -139,7 +145,6 @@ FocusScope {
         }
         function onChanged() { root.syncMonths() }
         function onDaysChanged() { root.syncDays() }
-        function onForgotten() { root.faces = ({}) } // the library went, and its faces
     }
     Connections {
         target: root.field
@@ -286,26 +291,9 @@ FocusScope {
     property int currentTile: 0
     onTilesChanged: currentTile = Math.max(0, Math.min(currentTile, tiles.length - 1))
 
-    // Who is chosen already, and how they look: the tiles of those in photos with them show the last one.
+    // Who is chosen already, and how the last one looks: the tiles of those in photos with them show it.
     readonly property var chosenPeople: chips.filter(chip => chip.kind === "person").map(chip => chip.label)
-    property var faces: ({})
-    readonly property var allPeople: suggestions ? suggestions.people : []
-    onAllPeopleChanged: {
-        const known = faces
-        for (const person of allPeople) {
-            if (person.face !== "")
-                known[person.name] = person.face
-        }
-        faces = known
-    }
-    // A chip can have the first name that was typed.
-    readonly property string chosenFace: {
-        const chosen = chosenPeople[chosenPeople.length - 1]
-        if (chosen === undefined)
-            return ""
-        const name = chosen in faces ? chosen : Object.keys(faces).find(known => known.split(/\s+/).includes(chosen))
-        return name ? faces[name] : ""
-    }
+    readonly property string chosenFace: suggestions ? suggestions.chosenFace : ""
 
     function count(photos) {
         return Number(photos).toLocaleString(Qt.locale(), 'f', 0)
@@ -337,8 +325,6 @@ FocusScope {
     function pickTile(tile, byKeyboard) {
         if (!tile || !search)
             return
-        if (!byKeyboard)
-            pauseClicks()
         if (tile.kind === "dates") {
             const date = chips.find(chip => chip.kind === "date")
             openDates(date ? date.firstDay : 0, date ? date.lastDay : 0, byKeyboard)
@@ -355,17 +341,18 @@ FocusScope {
         }
         if (field)
             field.keepsKeyboard = true
+        const rest = field ? field.typedBefore(typed) : undefined // in place of the description
         let picked = false
         if (tile.kind === "recent")
             picked = search.pickRecent(tile.index)
         else if (tile.kind === "person")
-            picked = search.pickPerson(tile.data.name)
+            picked = search.pickPerson(tile.data.name, rest)
         else if (tile.kind === "place")
-            picked = search.pickPlace(tile.data.id)
+            picked = search.pickPlace(tile.data.id, rest)
         else if (tile.kind === "year")
-            picked = search.pickDates(tile.data.firstDay, tile.data.lastDay)
-        if (picked && typed >= 0 && field)
-            field.takeTypedFrom(typed)
+            picked = search.pickDates(tile.data.firstDay, tile.data.lastDay, rest)
+        if (picked && field)
+            field.pickedFrom(typed)
     }
 
     function forgetRecent(index, focusAfter) {
@@ -410,6 +397,9 @@ FocusScope {
     }
 
     readonly property var pictureModel: mode === "days" ? daysModel : monthsModel
+    // Shift and the arrows begin again in another row, or one opened again.
+    onPictureModelChanged: pictureKeys.anchorIndex = -1
+    onModeChanged: pictureKeys.anchorIndex = -1
     // The days shown, of the months from one to another.
     property int daysFirst: 0
     property int daysLast: 0
@@ -493,10 +483,12 @@ FocusScope {
     }
 
     function pickStretch(first, last) {
+        if (!search)
+            return
         if (field)
             field.keepsKeyboard = true
-        if (search)
-            search.pickDates(Math.min(first, last), Math.max(first, last))
+        if (search.pickDates(Math.min(first, last), Math.max(first, last), field ? field.typedBefore(-1) : undefined) && field)
+            field.pickedFrom(-1)
     }
 
     // A click on a picture: a month shows its days, a day is chosen.
@@ -761,9 +753,13 @@ FocusScope {
                             }
                         }
 
-                        ToolTip.text: label.name
-                        ToolTip.visible: hover.hovered && nameText.truncated
-                        ToolTip.delay: 500
+                        PlainToolTip {
+                            objectName: "tileTip"
+                            themeObj: root.themeObj
+                            text: label.name
+                            visible: hover.hovered && nameText.truncated
+                            delay: 500
+                        }
 
                         HoverHandler {
                             id: hover
@@ -773,13 +769,14 @@ FocusScope {
                             anchors.fill: parent
                             acceptedButtons: tile.modelData.kind === "recent" ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
                             onClicked: mouse => {
-                                if (root.clicksPaused && mouse.button === Qt.LeftButton)
+                                const at = mapToItem(null, mouse.x, mouse.y)
+                                if (mouse.button === Qt.LeftButton && root.secondClick(at))
                                     return // the second click of a double-click, on what came under it
                                 root.currentTile = tile.index
                                 if (mouse.button === Qt.RightButton) {
-                                    const at = mapToItem(null, mouse.x, mouse.y)
                                     root.openMenu(tile.modelData, at.x, at.y, false)
                                 } else {
+                                    root.pauseClicks(at)
                                     root.pickTile(tile.modelData, false)
                                 }
                             }
@@ -1052,7 +1049,7 @@ FocusScope {
                 if (to !== from || extending)
                     pend()
             }
-            onReleased: {
+            onReleased: mouse => {
                 const first = from, last = to
                 const wasExtending = extending
                 from = to = -1
@@ -1066,10 +1063,11 @@ FocusScope {
                     root.pickStretch(Math.min(root.dateChip.firstDay, a.firstDay), Math.max(root.dateChip.lastDay, b.lastDay))
                 else if (first === last) {
                     // A month opens its days under the pointer: the second click of a double-click isn't one of them.
-                    if (root.clicksPaused)
+                    const at = mapToItem(null, mouse.x, mouse.y)
+                    if (root.secondClick(at))
                         return
                     if (root.mode === "months")
-                        root.pauseClicks()
+                        root.pauseClicks(at)
                     root.choose(first)
                 } else
                     root.pickStretch(a.firstDay, b.lastDay)

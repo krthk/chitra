@@ -96,12 +96,13 @@ public:
     Q_INVOKABLE QString takeLastChipAsText();
 
     // From the shelf: the chips there are, and the description searched for, with one more, searched for at once
-    // as Enter would. What is typed and not searched for yet stays where it is, read after the new chips: the
-    // field keeps it, or clears it and calls stopReading(). False when there was nothing to add.
-    Q_INVOKABLE bool pickPerson(const QString &name); // a name of suggestions.people
-    Q_INVOKABLE bool pickPlace(int id);               // an id of suggestions.places
+    // as Enter would. `typed`, when the field was typed in since its search: what it has, without the words the pick
+    // took; read after the chips, it takes the description's place (the field then shows what is searched for, and
+    // calls stopReading()). Left out, the description stays. False when there was nothing to add.
+    Q_INVOKABLE bool pickPerson(const QString &name, const QVariant &typed = {}); // a name of suggestions.people
+    Q_INVOKABLE bool pickPlace(int id, const QVariant &typed = {});               // an id of suggestions.places
     // These days, from one local day (yyyymmdd) to another, in place of the date there is.
-    Q_INVOKABLE bool pickDates(int firstDay, int lastDay);
+    Q_INVOKABLE bool pickDates(int firstDay, int lastDay, const QVariant &typed = {});
     // A recent search of suggestions.recents, again: its chips and description in place of those there are.
     Q_INVOKABLE bool pickRecent(int index);
 
@@ -119,6 +120,8 @@ public:
     static query::Filters filtersFor(const QVector<SearchChip> &chips, Library library);
     static query::IndexSearch lookedFor(const QVector<SearchChip> &chips);
 
+    // For tests: whether names are being read on their thread now.
+    bool isLoadingNames() const { return m_namesPool.activeThreadCount() > 0; }
     // Names may have come or gone, or (kinds) be in another language.
     void catalogChanged();
     // A build of the image index ended: the shelf's people may be counted otherwise.
@@ -163,7 +166,7 @@ private:
     void findInCatalog();
     void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error);
     query::Filters filters() const { return filtersFor(m_query.chips, m_library); }
-    bool pick(SearchQuery query); // searches for it, if it is another
+    bool pick(SearchQuery query, const QVariant &typed); // searches for it, if it is another
     const SearchQuery &picked() const; // what the shelf's picks add to
     void end(IndexProblem problem, const QString &detail = {});
     void endWith(SearchResult result);
@@ -178,6 +181,7 @@ private:
     std::shared_ptr<const SearchNames> m_names; // null: not here yet
     bool m_namesOutdated = true;
     bool m_loadingNames = false;
+    int m_namesEpoch = 0; // one more each time the library is removed
     struct Waiting {
         QString text;
         QVector<SearchChip> chips;

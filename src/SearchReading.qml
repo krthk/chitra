@@ -108,30 +108,17 @@ FocusScope { // the window asks it whether the keyboard is here
     Accessible.name: spoken
 
     HoverHandler { id: hover }
-    ToolTip { // its own, as the attached one shows names as HTML
+    PlainToolTip { // the attached one shows names as HTML
         id: tip
         objectName: "searchReadingTip"
+        themeObj: root.themeObj
         visible: hover.hovered && !root.showsLead
         delay: 500
         text: root.spoken
         // Below the line and from where it begins, in as many lines as it takes. The margins keep it in the window.
         x: root.LayoutMirroring.enabled ? root.width - width : 0
         y: root.height + 8
-        contentWidth: Math.min(tipText.implicitWidth, 400, root.windowWidth - 2 * tip.margins - tip.leftPadding - tip.rightPadding)
-        contentItem: Text {
-            id: tipText
-            text: tip.text
-            textFormat: Text.PlainText
-            font: tip.font
-            wrapMode: Text.Wrap
-            color: root.fg
-        }
-        background: Rectangle { // as the app's menus
-            radius: Math.min(6, root.themeObj ? root.themeObj.radius : 6)
-            color: root.themeObj ? (root.themeObj.colors.lighter_background || root.themeObj.background) : "#222"
-            border.width: 1
-            border.color: root.themeObj ? (root.themeObj.colors.selection || root.fg) : root.muted
-        }
+        maxWidth: Math.min(400, root.windowWidth - 2 * tip.margins - tip.leftPadding - tip.rightPadding)
     }
 
     Text {

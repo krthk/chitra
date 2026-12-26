@@ -89,11 +89,12 @@ opens Chitra's sign-in.
   your recent searches of two chips or more (one for each search, as you last left it with photos found), the
   people you named (those in most photos first), places, years and **Dates…**. As many fit as the window is wide, and while you type only the names that start
   with the last word you typed are left. A click adds the chip, in place of the words that found it, and searches at
-  once, and the shelf stays for the next one. People and places keep their places whatever you choose; after someone,
+  once, with the rest of what you typed, and the shelf stays for the next one. People and places keep their places whatever you choose; after someone,
   the people shown are those in photos with them. **Dates…** shows the
   months as pictures in one row across the years (the wheel scrolls it), with a timeline of the whole
   library under it: click a month for its days, or drag across pictures or along the timeline to choose
-  a stretch, also over New Year (`Shift`+click extends it). Click a date chip to choose again. Remove a
+  a stretch, also over New Year (`Shift`+click extends it). Click a date chip to choose again, or reach it with
+  `Shift`+`Tab` and press `Enter`. Remove a
   recent search with `Del` or its right-click menu. Typing while the keyboard is in the shelf goes on in the
   field. `Enter`, `Esc` or a click in the photos closes it; a double-click there opens the photo the first click
   was on. Signing out and removing the library forgets your recent searches too.

@@ -110,25 +110,28 @@ FocusScope {
             next.forceActiveFocus(Qt.TabFocusReason)
     }
 
-    // A tile of the shelf took the words typed from this place in the text: the chip is there now. The rest is still read.
-    function takeTypedFrom(at) {
-        const rest = input.text.slice(0, at).replace(/\s+$/, "")
-        if (rest === "") {
-            edited = false
-            search.stopReading()
-            input.text = search.text
-        } else {
-            input.text = rest
-            search.read(rest)
-        }
+    // What a pick from the shelf searches for in place of the description: what is typed, but for the words it took
+    // from this place in the text (-1: none). Undefined when nothing was typed since the search: the description stays.
+    function typedBefore(at) {
+        return edited ? (at >= 0 ? input.text.slice(0, at) : input.text) : undefined
+    }
+    // The pick searches for that: the field shows it, and then what is searched for.
+    function pickedFrom(at) {
+        if (!edited)
+            return
+        const rest = typedBefore(at).replace(/\s+$/, "")
+        edited = false
+        search.stopReading()
+        input.text = rest
     }
 
-    // A click on a date chip: the date picker, on its days.
-    function openDates(chip) {
+    // A date chip's name, clicked or pressed: the date picker, on its days, with the keyboard if it was pressed.
+    function openDates(chip, byKeyboard) {
         shelfDismissed = false
-        input.forceActiveFocus(Qt.MouseFocusReason)
+        if (!byKeyboard)
+            input.forceActiveFocus(Qt.MouseFocusReason)
         if (shelf)
-            shelf.openDates(chip.firstDay, chip.lastDay, false)
+            shelf.openDates(chip.firstDay, chip.lastDay, byKeyboard)
     }
 
     // The next reading of a part of what is typed; -1: of the last one with others.
@@ -368,7 +371,7 @@ FocusScope {
                     height: 22
                     radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
                     color: root.themeObj ? root.themeObj.colors.selection : "#333"
-                    border.width: chipRemove.activeFocus ? 1 : 0
+                    border.width: chipRemove.activeFocus || chipOpen.activeFocus ? 1 : 0
                     border.color: root.accent
                     Accessible.role: Accessible.ListItem
                     Accessible.name: root.spokenChip(index)
@@ -378,30 +381,51 @@ FocusScope {
                         anchors.centerIn: parent
                         spacing: 5
 
-                        Text {
-                            id: chipLabel
-                            objectName: "searchChipLabel"
+                        // A date's name opens the date picker on its days, by keyboard too.
+                        T.Button {
+                            id: chipOpen
+                            readonly property bool date: chip.modelData.kind === "date"
+                            objectName: "searchChipOpen" + chip.index
                             // The "×" after it fits too.
-                            width: Math.min(implicitWidth, root.chipLabelMax(chip.modelData.kind), Math.max(0, root.chipRoom - 29))
-                            textFormat: Text.PlainText
-                            // Quoted as typed: that is what tells words in a photo from a name.
-                            text: root.chipText(chip.modelData)
-                            elide: Text.ElideRight
-                            font.pixelSize: 12
-                            color: root.fg
-                            Accessible.ignored: true
-                            ToolTip.text: text
-                            ToolTip.visible: chipHover.hovered && truncated
-                            ToolTip.delay: 500
-
-                            // A date opens the date picker on its days; a name cut short is there in a tooltip.
-                            HoverHandler {
-                                id: chipHover
-                                cursorShape: chip.modelData.kind === "date" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            implicitWidth: Math.min(chipLabel.implicitWidth, root.chipLabelMax(chip.modelData.kind), Math.max(0, root.chipRoom - 29))
+                            implicitHeight: chipLabel.implicitHeight
+                            padding: 0
+                            focusPolicy: date ? Qt.TabFocus : Qt.NoFocus
+                            Accessible.ignored: !date
+                            Accessible.role: Accessible.Button
+                            Accessible.name: root.chipName(chip.modelData)
+                            onActiveFocusChanged: chipList.focused = activeFocus ? chip.index : -1
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                            onClicked: {
+                                if (date)
+                                    root.openDates(chip.modelData, activeFocus)
                             }
-                            TapHandler {
-                                enabled: chip.modelData.kind === "date"
-                                onTapped: root.openDates(chip.modelData)
+                            background: null
+                            contentItem: Text {
+                                id: chipLabel
+                                objectName: "searchChipLabel"
+                                textFormat: Text.PlainText
+                                // Quoted as typed: that is what tells words in a photo from a name.
+                                text: root.chipText(chip.modelData)
+                                elide: Text.ElideRight
+                                font.pixelSize: 12
+                                font.underline: chipOpen.activeFocus
+                                color: root.fg
+                                Accessible.ignored: true
+
+                                PlainToolTip {
+                                    objectName: "searchChipTip"
+                                    themeObj: root.themeObj
+                                    text: chipLabel.text
+                                    visible: chipHover.hovered && chipLabel.truncated
+                                    delay: 500
+                                }
+                                // A name cut short is there in a tooltip.
+                                HoverHandler {
+                                    id: chipHover
+                                    cursorShape: chipOpen.date ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                }
                             }
                         }
                         T.Button {
@@ -458,7 +482,7 @@ FocusScope {
             onActiveFocusChanged: {
                 if (activeFocus)
                     root.search.prepare()
-                else
+                else if (root.Window.window && root.Window.window.active) // not for another window: it comes back as it was
                     root.shelfDismissed = false // the next time it is used
             }
             onPressed: root.shelfDismissed = false

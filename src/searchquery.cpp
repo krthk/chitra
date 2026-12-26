@@ -97,6 +97,11 @@ DateQuery readDate(QString text, const QLocale &locale, int thisYear) {
             if (word == QLatin1String("de") || word == QLatin1String("of") || word == QLatin1String("del"))
                 words.removeAt(i);
         }
+        // What the language writes after a year, as the app shows dates: Russian's "2025 г.".
+        static const QRegularExpression afterYear(QStringLiteral("y+\\s*'([^']+)'(\\.?)"), QRegularExpression::UseUnicodePropertiesOption);
+        if (const auto after = afterYear.match(locale.dateFormat(QLocale::LongFormat)); after.hasMatch() && words.size() > 1
+            && fold(words.last()) == fold(after.captured(1) + after.captured(2)))
+            words.removeLast();
         text = words.join(QLatin1Char(' '));
         while (text.endsWith(QLatin1Char(',')) || text.endsWith(QLatin1Char('.')) || text.endsWith(QLatin1Char(';')))
             text.chop(1);
@@ -135,17 +140,28 @@ std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, 
     }
     if (at <= 0)
         return std::nullopt;
-    const QString left = text.left(at).trimmed();
-    const DateQuery end = readDate(text.mid(at + length).trimmed(), locale, thisYear);
-    if (!end.isValid() || left.isEmpty())
+    const QString left = text.left(at).trimmed(), right = text.mid(at + length).trimmed();
+    if (left.isEmpty() || right.isEmpty())
         return std::nullopt;
-    DateQuery start = readDate(left, locale, thisYear);
-    if (!start.isValid()) { // the first end has the year of the second: "sep – nov 2025", or "dec – jan 2026" the one before
+    DateQuery start = readDate(left, locale, thisYear), end = readDate(right, locale, thisYear);
+    if (!start.isValid() && end.isValid()) { // the first end has the year of the second: "sep – nov 2025", or "dec – jan 2026" the one before
         start = readDate(left + QLatin1Char(' ') + QString::number(end.year), locale, thisYear);
         if (start.isValid() && start.firstLocalDay() > end.lastLocalDay())
             start = readDate(left + QLatin1Char(' ') + QString::number(end.year - 1), locale, thisYear);
+    } else if (start.isValid() && !end.isValid()) {
+        // The second has the year of the first, where the year comes first: "2025年9月 – 11月", "2025 sep – nov"; or else
+        // "sep 2025 – nov". "2025年12月 – 1月" ends in the year after.
+        static const QRegularExpression leadingYear(QStringLiteral("^\\d{4}(\\s*[\u5e74\ub144]?\\s*)"), QRegularExpression::UseUnicodePropertiesOption);
+        const auto lead = leadingYear.match(left);
+        const auto inYear = [&](int year) {
+            return readDate(lead.hasMatch() ? QString::number(year) + lead.captured(1) + right : right + QLatin1Char(' ') + QString::number(year),
+                            locale, thisYear);
+        };
+        end = inYear(start.year);
+        if (end.isValid() && end.lastLocalDay() < start.firstLocalDay())
+            end = inYear(start.year + 1);
     }
-    if (!start.isValid())
+    if (!start.isValid() || !end.isValid())
         return std::nullopt;
     // Either way round.
     return dateChip(std::min(start.firstLocalDay(), end.firstLocalDay()), std::max(start.lastLocalDay(), end.lastLocalDay()), locale);

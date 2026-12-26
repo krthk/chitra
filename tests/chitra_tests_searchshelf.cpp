@@ -201,6 +201,14 @@ private slots:
         row("with a name", "Ben Ode 2019 to 2021 beach", "date(20190101-20211231) person(Ben Ode) text(beach)");
         row("not dates", "back to school", "text(back to school)");
         row("one end", "trip to 2019", "date(20190101-20191231) text(trip to)");
+        // The year once, on the first end (#710).
+        row("year first", QStringLiteral("2025\u5e749\u6708 \u2013 11\u6708"), "date(20250901-20251130)", "ja_JP");
+        row("year first, days", QStringLiteral("2025\u5e749\u670812\u65e5 \u2013 11\u67088\u65e5"), "date(20250912-20251108)", "ja_JP");
+        row("year first, january after", QStringLiteral("2025\u5e7412\u6708 \u2013 1\u6708"), "date(20251201-20260131)", "zh_CN");
+        row("year first, korean", QStringLiteral("2025\ub144 9\uc6d4 \u2013 11\uc6d4"), "date(20250901-20251130)", "ko_KR");
+        row("year on the first end", QStringLiteral("sep 2025 \u2013 nov"), "date(20250901-20251130)");
+        row("year before the month", "2025 sep to nov", "date(20250901-20251130)");
+        row("russian year", QStringLiteral("2 \u044f\u043d\u0432. 2025 \u0433."), "date(20250102-20250102)", "ru_RU");
         row("german months", QStringLiteral("September \u2013 November 2025"), "date(20250901-20251130)", "de_DE");
         row("english word in german", QStringLiteral("M\u00e4rz to Mai 2020"), "date(20200301-20200531)", "de_DE");
     }
@@ -231,6 +239,33 @@ private slots:
         const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&spanish); });
         QCOMPARE(described(parseSearch("12 de septiembre de 2025 a 8 de noviembre de 2025", {}, {}, QLocale("es_ES"), 2026)),
                  QString("date(20250912-20251108)"));
+    }
+
+    // What a date chip says, typed as it shows it, searches for the same days, in every language Chitra speaks:
+    // Backspace turns it back into words, and someone may type what they saw (#710).
+    void dateChipsReadBackInEveryLanguage_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<int>("first");
+        QTest::addColumn<int>("last");
+        for (const QString &file : QDir(":/i18n").entryList({"*.json"})) {
+            const QString code = file.chopped(5);
+            for (const auto &[name, first, last] : {std::tuple{"months", 20250901, 20251130}, std::tuple{"days", 20250912, 20251108},
+                                                    std::tuple{"new year", 20241230, 20250102}, std::tuple{"months, new year", 20251201, 20260131}})
+                QTest::newRow(qPrintable(code + ", " + name)) << code << first << last;
+        }
+    }
+    void dateChipsReadBackInEveryLanguage() {
+        QFETCH(QString, language);
+        QFETCH(int, first);
+        QFETCH(int, last);
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("language"), language.toUtf8() + "\n"));
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        const QLocale locale = Translator::formatLocale(language);
+        const QString label = chitra::dateChip(first, last, locale).label;
+        QCOMPARE(described(parseSearch(label, {}, {}, locale, 2026)) + " | " + label, QStringLiteral("date(%1-%2) | %3").arg(first).arg(last).arg(label));
     }
 
     void dateChipsSayWhatTheyCover() {
@@ -824,6 +859,62 @@ private slots:
         QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 1, Japan 1, Chile 1"));
         QCOMPARE(ShelfLibrary::listed(shelf->years(), {"year", "photos"}), QString("2026 1, 2025 2"));
         QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Anna -1, Ben -1, Cy -1"));
+    }
+
+    // A build of the index that finds more of someone puts them where their photos in the whole library say, also
+    // when the shelf was first counted for a search: not only the numbers change (#710).
+    void indexBuildsReorderThePeople() {
+        ShelfLibrary library;
+        library.opts.program = SearchWorker::program(library.opts.dataDir);
+        QVERIFY(library.make());
+        library.worker->status({{"index", "ok"}, {"provider", "cpu"}, {"pending", 3}});
+        library.worker->build({});
+        library.worker->holdBuild(true);
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        search->run("japan");
+        QVERIFY(searchEnds(search));
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QCOMPARE(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Anna 3, Ben 3, Cy 1")); // 5, 4 and 2 in all
+        backend.indexJob()->check("faces");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.indexJob()->plan().value("ready").toBool(), kWorkerMs);
+        QVERIFY(backend.indexJob()->start());
+        const auto &rows = library.rows;
+        library.worker->faces("p3", {rows[2].id, rows[20].id, rows[21].id, rows[22].id, rows[23].id, rows[24].id}); // 6
+        library.worker->holdBuild(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.isIndexRunning(), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->people(), {"name", "photos"}), QString("Cy 1, Anna 3, Ben 3"), kWorkerMs);
+    }
+
+    // Names read while the library is removed are of the library that went: nothing typed afterwards is read by
+    // them (#710).
+    void namesOfARemovedLibraryAreDropped() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        const auto reading = [&] { return ShelfLibrary::listed(search->reading(), {"kind", "label"}); };
+        search->read("anna");
+        QTRY_COMPARE_WITH_TIMEOUT(reading(), QString("person Anna"), kWorkerMs);
+        search->stopReading();
+        // The field has the keyboard as the library changes: its names are read again. They have been read, and
+        // are on their way to this thread, when the library is removed.
+        search->catalogChanged();
+        search->prepare();
+        QDeadlineTimer deadline(kWorkerMs);
+        while (search->isLoadingNames() && !deadline.hasExpired())
+            QTest::qSleep(5); // no events: what they bring waits
+        QVERIFY(!search->isLoadingNames());
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"), "DELETE FROM people;"));
+        search->forgetLibrary();
+        QCoreApplication::processEvents(); // they come
+        search->read("anna");
+        QCOMPARE(reading(), QString()); // until the names of what is there now are read
+        QTRY_COMPARE_WITH_TIMEOUT(reading(), QString("text anna"), kWorkerMs);
     }
 
     // People and places stay where they are when something is picked (Q63): by their photos in the whole library,

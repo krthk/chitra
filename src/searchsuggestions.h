@@ -42,6 +42,8 @@ class SearchSuggestions : public QObject {
     // listed, by name; or for one with no reference picture to go by, who is listed but with person chips. Pets are
     // never listed: their names are words.
     Q_PROPERTY(QVariantList people READ people NOTIFY changed)
+    // The face of the person chosen last, for the tiles of those in photos with them (`together`); "" without one.
+    Q_PROPERTY(QString chosenFace READ chosenFace NOTIFY chosenFaceChanged)
     // [{"id", "label", "photos", "cover"}]: countries and states, those with most photos in the whole library first
     // whatever the chips (Q63: they stay put), at most 40; "id" is for pickPlace(). A place that has every photo of the chips narrows nothing and is left out, and so is a
     // state that has all of its country's. Empty when a place is chosen: the shelf offers one, though two can be typed.
@@ -77,6 +79,7 @@ public:
     void setActive(bool active);
     bool isReady() const { return m_ready; }
     QVariantList people() const { return m_people; }
+    QString chosenFace() const { return m_chosenFace; }
     QVariantList places() const { return m_places; }
     QVariantList years() const { return m_years; }
     QVariantList months() const { return m_months; }
@@ -96,6 +99,8 @@ public:
     // The catalog or the image index changed. A count under way finishes, and one more follows it for all the
     // changes it may have missed; while the shelf is closed, the lists are only marked old.
     void catalogChanged();
+    // The same for the index, which may count the people of the whole library otherwise: their order too.
+    void indexChanged();
     // What a search found photos for, kept if it has two chips or more. `cover`: a photo it found, as "source|id".
     // One search keeps one recent search, its last state: from a field without chips to one without again
     // (endSearch()), what it remembers takes the place of what it remembered before.
@@ -116,6 +121,7 @@ public:
 
 signals:
     void activeChanged();
+    void chosenFaceChanged();
     void readyChanged();
     void changed();
     void daysChanged();
@@ -139,6 +145,7 @@ private:
     void startCount();
     void take(std::shared_ptr<const Answer> answer);
     void rebuild();
+    void findChosenFace();
     void rebuildDays();
     void setReady(bool ready);
     void loadRecents();
@@ -157,9 +164,11 @@ private:
     std::shared_ptr<const Answer> m_unchosen; // the answer without chips, kept until the catalog changes
     // The last answer without chips, also of an older catalog: the order people and places keep (Q63).
     std::shared_ptr<const Answer> m_order;
+    int m_indexEpoch = 0, m_orderEpoch = 0; // one more for each change to the index; that of m_order's count
     bool m_counting = false; // a count of these chips runs
     bool m_again = false;    // and the catalog changed since it began: one more follows it
     QVariantList m_people, m_places, m_years, m_months, m_bars, m_days;
+    QString m_chosenFace;
     int m_firstDay = 0, m_lastDay = -1; // of `days`
     QVector<Recent> m_recents;
     bool m_recentsLoaded = false;

@@ -149,6 +149,7 @@ bool SearchController::forgetLibrary() {
     m_named.clear();
     m_names.reset();
     m_namesOutdated = true;
+    ++m_namesEpoch; // names still being read are of the library that went
     if (!m_suggestions)
         return false; // nothing to make now: making it would read the library being removed
     m_suggestions->setNamed({});
@@ -217,7 +218,7 @@ void SearchController::catalogChanged() {
 
 void SearchController::indexChanged() {
     if (m_suggestions)
-        m_suggestions->catalogChanged(); // the people's numbers
+        m_suggestions->indexChanged(); // the people's numbers, and their order
 }
 
 bool SearchController::wantsNames() const {
@@ -266,14 +267,22 @@ void SearchController::loadNames() {
     if (std::exchange(m_loadingNames, true))
         return;
     m_namesOutdated = false;
-    m_namesPool.start([this, paths = m_paths] {
+    m_namesPool.start([this, paths = m_paths, epoch = m_namesEpoch] {
         QString error;
         query::Names found;
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
         if (catalog.open(&error))
             found = catalog.names(&error);
         auto names = error.isEmpty() ? std::make_shared<const SearchNames>(searchNames(found)) : nullptr;
-        QMetaObject::invokeMethod(this, [this, names = std::move(names), error] { namesLoaded(names, error); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, names = std::move(names), error, epoch] {
+            if (epoch == m_namesEpoch) {
+                namesLoaded(names, error);
+                return;
+            }
+            m_loadingNames = false; // read before the library was removed: read again, if they are wanted
+            if (wantsNames() || m_waiting)
+                prepare();
+        }, Qt::QueuedConnection);
     });
 }
 
@@ -339,7 +348,12 @@ const SearchQuery &SearchController::picked() const {
     return m_picked ? *m_picked : m_query;
 }
 
-bool SearchController::pick(SearchQuery query) {
+bool SearchController::pick(SearchQuery query, const QVariant &typed) {
+    if (typed.typeId() == QMetaType::QString) {
+        // Typed in place of the description: read with the chips, as Enter would read it.
+        const QString text = typed.toString();
+        query = m_names ? readNow(text, query.chips).query : SearchQuery{query.chips, text.simplified()};
+    }
     groupChips(&query.chips);
     const SearchQuery &before = picked();
     if (query.text == before.text && query.chips.size() == before.chips.size()
@@ -350,34 +364,34 @@ bool SearchController::pick(SearchQuery query) {
     return true;
 }
 
-bool SearchController::pickPerson(const QString &name) {
+bool SearchController::pickPerson(const QString &name, const QVariant &typed) {
     SearchQuery query = picked();
     query.chips << SearchChip{SearchChip::Person, name, name, {name}};
-    return !people(picked()).contains(QStringList{name}) && pick(query);
+    return !people(picked()).contains(QStringList{name}) && pick(query, typed);
 }
 
-bool SearchController::pickPlace(int id) {
+bool SearchController::pickPlace(int id, const QVariant &typed) {
     std::optional<SearchChip> place = m_names ? m_names->place(id) : std::nullopt;
     if (!place || std::any_of(picked().chips.cbegin(), picked().chips.cend(), [&](const SearchChip &chip) { return chip.sameAs(*place); }))
         return false;
     place->typed = place->label; // what Backspace turns it back into
     SearchQuery query = picked();
     query.chips << *place;
-    return pick(query);
+    return pick(query, typed);
 }
 
-bool SearchController::pickDates(int firstDay, int lastDay) {
+bool SearchController::pickDates(int firstDay, int lastDay, const QVariant &typed) {
     if (!dateOf(firstDay).isValid() || !dateOf(lastDay).isValid())
         return false;
     SearchQuery query = picked();
     query.chips.removeIf([](const SearchChip &chip) { return chip.kind == SearchChip::Date; });
     query.chips << dateChip(firstDay, lastDay, QLocale());
-    return pick(query);
+    return pick(query, typed);
 }
 
 bool SearchController::pickRecent(int index) {
     const SearchSuggestions::Recent *recent = m_suggestions ? m_suggestions->recent(index) : nullptr;
-    return recent && pick(recent->query);
+    return recent && pick(recent->query, {});
 }
 
 void SearchController::openPerson(const QString &personId, const QString &name) {

@@ -119,7 +119,9 @@ QString Translator::formatShortDay(const QLocale &locale, const QDate &date, boo
     format = format.trimmed().remove(leading).replace(QStringLiteral("MMMM"), QStringLiteral("MMM"));
     if (!withYear) {
         // The year, with what joins it: ", yyyy", " 'de' yyyy", "yyyy年", " yyyy 'г'.".
-        static const QRegularExpression year(QStringLiteral("(\\s*'[^']*')?[\\s,\u060c]*y+[\u5e74\ub144]?(\\s*'[^']*'\\.?)?\\s*"));
+        // (Russian's " 'г'." follows the year after a narrow no-break space: a space too.)
+        static const QRegularExpression year(QStringLiteral("(\\s*'[^']*')?[\\s,\u060c]*y+[\u5e74\ub144]?(\\s*'[^']*'\\.?)?\\s*"),
+                                             QRegularExpression::UseUnicodePropertiesOption);
         format.replace(year, QStringLiteral(" "));
         format = format.trimmed();
     }
