@@ -204,6 +204,7 @@ public:
         if (backend) {
             m_connections << connect(backend, &Backend::viewChanged, this, [this] { recordView(); });
             m_connections << connect(backend, &Backend::viewerChanged, this, [this] { recordView(); });
+            m_connections << connect(backend, &Backend::searchCreated, this, [this] { recordView(); });
             m_connections << connect(backend, &Backend::noticeChanged, this, [this] { recordNotice(); });
             m_connections << connect(backend, &Backend::debugLogChanged, this, [this] {
                 const QStringList lines = m_backend->debugLogs();

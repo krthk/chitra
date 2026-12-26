@@ -40,6 +40,7 @@ class Session:
     sid: str
     info: dict = field(default_factory=dict)
     events: list = field(default_factory=list)
+    trimmed: bool = False  # some of its events were before --since and left out
 
     @property
     def commit(self) -> str:
@@ -65,8 +66,11 @@ class Session:
 
     @property
     def hours(self) -> float:
+        """How long the events read cover: from the start, or from the first kept one when
+        --since left earlier ones out."""
         times = [e["t"] for e in self.events if isinstance(e.get("t"), (int, float))]
-        return max(0.0, max(times, default=0.0)) / 3_600_000
+        start = min(times, default=0.0) if self.trimmed else 0.0
+        return max(0.0, max(times, default=0.0) - start) / 3_600_000
 
     def when(self, t: float) -> str:
         """The wall time of an event at t, or t itself when the session's start is unknown."""
@@ -88,6 +92,7 @@ def load(directory: Path, since: date | None) -> dict[str, Session]:
     still gets its session line, from whichever file holds it."""
     sessions: dict[str, Session] = {}
     infos: dict[str, dict] = {}
+    early_sids: set[str] = set()  # sessions with lines before since
     for path in sorted(directory.glob("*.jsonl")):
         try:
             day = date.fromisoformat(path.stem)
@@ -97,6 +102,9 @@ def load(directory: Path, since: date | None) -> dict[str, Session]:
         with path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
                 if early and '"session"' not in line:
+                    sid = re.search(r'"s":\s*"([0-9a-f]+)"', line)
+                    if sid:
+                        early_sids.add(sid.group(1))
                     continue
                 try:
                     event = json.loads(line)
@@ -112,6 +120,7 @@ def load(directory: Path, since: date | None) -> dict[str, Session]:
                     sessions.setdefault(event["s"], Session(event["s"])).events.append(event)
     for sid, session in sessions.items():
         session.info = infos.get(sid, session.info)
+        session.trimmed = sid in early_sids
         session.events.sort(key=lambda e: e.get("t") if isinstance(e.get("t"), (int, float)) else 0)
     return sessions
 
@@ -158,13 +167,37 @@ def input_key(e: dict) -> str:
     return f"{kind} {target}"
 
 
-def coredumps() -> dict[int, dict]:
+def coredumps() -> dict[int, list[dict]]:
+    """This computer's core dumps by pid (several: pids are reused)."""
     try:
         out = subprocess.run(["coredumpctl", "list", "--json=short", "--no-pager"], capture_output=True,
                              text=True, timeout=20).stdout
-        return {int(d["pid"]): d for d in json.loads(out or "[]") if "pid" in d}
+        dumps: dict[int, list[dict]] = defaultdict(list)
+        for d in json.loads(out or "[]"):
+            if isinstance(d, dict) and "pid" in d:
+                dumps[int(d["pid"])].append(d)
+        return dumps
     except (OSError, ValueError, subprocess.SubprocessError, TypeError, KeyError):
         return {}
+
+
+def dump_of(session: Session, dumps: dict[int, list[dict]]) -> dict | None:
+    """The core dump of the session's own process: its pid, a chitra executable, and dumped
+    after the session began."""
+    try:
+        pid = int(session.info.get("pid", -1))
+    except (TypeError, ValueError):
+        return None
+    wall = session.wall
+    if wall is None:
+        return None
+    started_us = wall.timestamp() * 1e6
+    for d in dumps.get(pid, []):
+        exe = str(d.get("exe") or d.get("comm") or "")
+        when = d.get("time")
+        if os.path.basename(exe) == "chitra" and isinstance(when, (int, float)) and when >= started_us:
+            return d
+    return None
 
 
 def builds(sessions: list[Session]) -> list[tuple[str, list[Session]]]:
@@ -175,7 +208,7 @@ def builds(sessions: list[Session]) -> list[tuple[str, list[Session]]]:
     return sorted(groups.items(), key=lambda kv: max((s.wall.timestamp() if s.wall else 0) for s in kv[1]))
 
 
-def section_sessions(sessions: list[Session], dumps: dict[int, dict] | None) -> str:
+def section_sessions(sessions: list[Session], dumps: dict[int, list[dict]] | None) -> str:
     rows = []
     unquit = []
     for commit, group in reversed(builds(sessions)):
@@ -195,7 +228,7 @@ def section_sessions(sessions: list[Session], dumps: dict[int, dict] | None) -> 
             how = "ended without quitting" if s.ended else "still open, or not read back yet"
             line = f"- `{s.sid}` {s.when(0)} ({s.commit}): {how}"
             if dumps is not None:
-                dump = dumps.get(int(s.info.get("pid", -1)))
+                dump = dump_of(s, dumps)
                 if dump:
                     line += f"; core dump: {dump.get('exe') or dump.get('comm', '?')} signal {dump.get('sig', '?')}"
             lines.append(line)
@@ -436,10 +469,16 @@ def report(directory: Path, since: date | None, host: str, all_builds: bool, wit
     if not sessions:
         return head + (f"No sessions of {'any' if all_builds else 'the installed'} build on {host}"
                        + (f" since {since}" if since else "") + ".\n")
-    parts = [section_sessions(sessions, coredumps() if with_coredumps else None), section_health(sessions),
+    # Core dumps are this computer's: of no use for another's sessions.
+    dumps = coredumps() if with_coredumps and host == local_host() else None
+    parts = [section_sessions(sessions, dumps), section_health(sessions),
              section_worse(sessions),
              section_slowest(sessions), section_marks(sessions), section_texts(sessions), section_qt(sessions)]
     return head + "\n".join(parts)
+
+
+def local_host() -> str:
+    return socket.gethostname()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -447,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dir", type=Path, default=default_dir(), help="where the recording is")
     parser.add_argument("--since", type=date.fromisoformat, help="only days from this one (YYYY-MM-DD)")
     parser.add_argument("--all-builds", action="store_true", help="also builds run from a checkout")
-    parser.add_argument("--host", default=socket.gethostname(), help="sessions of this computer")
+    parser.add_argument("--host", default=local_host(), help="sessions of this computer")
     parser.add_argument("--no-coredumps", action="store_true", help="don't look for core dumps")
     args = parser.parse_args(argv)
     sys.stdout.write(report(args.dir, args.since, args.host, args.all_builds, not args.no_coredumps))

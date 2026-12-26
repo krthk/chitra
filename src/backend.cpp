@@ -2673,6 +2673,7 @@ SearchController *Backend::search() {
         connect(m_search.get(), &SearchController::resultChanged, this, [this] { doubtIndex(m_search->problem()); });
         connect(m_search.get(), &SearchController::logged, this, &Backend::appendDebugLog);
         QQmlEngine::setObjectOwnership(m_search.get(), QQmlEngine::CppOwnership);
+        emit searchCreated();
     }
     return m_search.get();
 }

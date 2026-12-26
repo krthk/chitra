@@ -510,6 +510,7 @@ private slots:
     // Texts that find no room say so, once.
     void fullStringsSaySoOnce() {
         QTemporaryDir dir;
+        rec::holdWriterForTest(true); // nothing wakes the writer to move the texts on
         QVERIFY(rec::start(dir.path(), {}));
         const QString pad(1900, u'y');
         for (int i = 0; i < 400; ++i) // 800 KB with no write-out between: past a half
@@ -710,19 +711,162 @@ private slots:
 
     // Another process records into the ring: this one keeps its events in memory, and says so.
     void heldRingRecordsInMemory() {
+        // A session that crashed leaves its ring to recover.
         QTemporaryDir dir;
-        const QByteArray ring = QFile::encodeName(QDir(dir.path()).filePath("ring"));
-        const int fd = ::open(ring.constData(), O_RDWR | O_CREAT, 0600);
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::notice("Left in the ring");
+        rec::abandonForTest();
+        const QString ring = QDir(dir.path()).filePath("ring");
+        const QByteArray before = readFile(ring);
+
+        // Another Chitra records here: this one keeps its events in memory, and says so, and
+        // leaves every ring file as it is.
+        const int fd = ::open(QFile::encodeName(QDir(dir.path()).filePath("lock")).constData(), O_RDWR | O_CREAT, 0600);
         QVERIFY(fd >= 0);
-        const auto closeFd = qScopeGuard([fd] { ::close(fd); });
+        auto closeFd = qScopeGuard([fd] { ::close(fd); });
         QCOMPARE(::flock(fd, LOCK_EX | LOCK_NB), 0);
         QVERIFY(rec::start(dir.path(), {}));
         rec::mark();
         rec::stop();
-        const auto lines = recordedLines(dir.path());
-        QCOMPARE(lines.first().value("ring").toString(), QString("memory"));
+        auto lines = recordedLines(dir.path());
+        QCOMPARE(withEv(lines, "session").last().value("ring").toString(), QString("memory"));
         QCOMPARE(withEv(lines, "mark").size(), 1);
-        QCOMPARE(QFileInfo(QString::fromLocal8Bit(ring)).size(), 0); // untouched
+        QVERIFY(withEv(lines, "notice").isEmpty());
+        QVERIFY(readFile(ring) == before); // untouched
+        QCOMPARE(QDir(dir.path()).entryList({"ring*"}, QDir::Files), QStringList({"ring"}));
+
+        // Once it's gone, the next start recovers the ring.
+        closeFd.dismiss();
+        ::close(fd);
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        lines = recordedLines(dir.path());
+        QCOMPARE(withEv(lines, "notice").value(0).value("text").toString(), QString("Left in the ring"));
+        QCOMPARE(withEv(lines, "session").last().value("ring").toString(), QString("file"));
+    }
+
+    // The texts' half fills before anything else wakes the writer (unique asset keys, a ring
+    // far from half full): the writer is woken to move on to the other half, and nothing is
+    // lost to "(full)".
+    void fillingTextsWakeTheWriter() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const QString pad(900, u'z');
+        int k = 0;
+        for (int round = 0; round < 3; ++round) {
+            const uint64_t n = rec::flushesForTest();
+            for (int i = 0; i < 450; ++i, ++k) // about 410 KB: past three quarters of a half
+                rec::notice(QString::number(k) + pad);
+            QTRY_VERIFY(rec::flushesForTest() > n); // woken by the texts alone
+        }
+        rec::stop();
+        const auto lines = recordedLines(dir.path());
+        QVERIFY(withEv(lines, "strings_full").isEmpty());
+        const auto notices = withEv(lines, "notice");
+        QCOMPARE(notices.size(), k);
+        for (int i = 0; i < k; ++i)
+            QCOMPARE(notices.at(i).value("text").toString(), QString::number(i) + pad);
+    }
+
+    // A write that fails part way (the file may grow only so far) is cut back off, so the
+    // lines written again later appear once.
+    void partialWritesAreCutBack() {
+        QTemporaryDir dir;
+        const auto flushed = [] {
+            const uint64_t n = rec::flushesForTest();
+            rec::flushSoon("test");
+            QTRY_VERIFY(rec::flushesForTest() > n);
+        };
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::notice("first");
+        flushed();
+        const qint64 size = QFileInfo(todayFile(dir.path())).size();
+        QVERIFY(size > 0);
+        rlimit before{};
+        QCOMPARE(::getrlimit(RLIMIT_FSIZE, &before), 0);
+        const auto oldSignal = std::signal(SIGXFSZ, SIG_IGN);
+        const auto restore = qScopeGuard([&] {
+            ::setrlimit(RLIMIT_FSIZE, &before);
+            std::signal(SIGXFSZ, oldSignal);
+        });
+        rlimit small = before;
+        small.rlim_cur = rlim_t(size + 500); // room for some of the next lines, not all
+        QCOMPARE(::setrlimit(RLIMIT_FSIZE, &small), 0);
+        for (int i = 0; i < 20; ++i)
+            rec::notice(QStringLiteral("line %1 ").arg(i) + QString(100, u'w'));
+        flushed();
+        QCOMPARE(QFileInfo(todayFile(dir.path())).size(), size); // cut back
+        ::setrlimit(RLIMIT_FSIZE, &before);
+        rec::stop();
+        const auto notices = withEv(recordedLines(dir.path()), "notice");
+        QCOMPARE(notices.size(), 21);
+        for (int i = 0; i < 20; ++i)
+            QCOMPARE(notices.at(i + 1).value("text").toString(), QStringLiteral("line %1 ").arg(i) + QString(100, u'w'));
+    }
+
+    // Writes that keep failing give their lines up past 8 MiB: the session line stays, and
+    // the next write that works says how many were given up.
+    void givenUpLinesAreCounted() {
+        QTemporaryDir dir;
+        const auto flushed = [] {
+            const uint64_t n = rec::flushesForTest();
+            rec::flushSoon("test");
+            QTRY_VERIFY(rec::flushesForTest() > n);
+        };
+        QVERIFY(QDir().mkpath(todayFile(dir.path())));
+        QVERIFY(rec::start(dir.path(), {{"version", "given-up"}}));
+        const QString text = QString(1900, u'v'); // one text: the lines are long, the strings few
+        for (int round = 0; round < 2; ++round) { // about 6 MB a round
+            for (int i = 0; i < 3000; ++i)
+                rec::notice(text);
+            flushed();
+        }
+        QVERIFY(QDir(todayFile(dir.path())).removeRecursively());
+        rec::notice("after");
+        flushed();
+        rec::stop();
+        const auto lines = recordedLines(dir.path());
+        QCOMPARE(lines.value(0).value("ev").toString(), QString("session"));
+        QCOMPARE(lines.value(0).value("version").toString(), QString("given-up"));
+        const auto dropped = withEv(lines, "dropped");
+        QCOMPARE(dropped.size(), 1);
+        QCOMPARE(dropped.first().value("reason").toString(), QString("write"));
+        QCOMPARE(dropped.first().value("n").toInt(), 6000 + 2); // the notices and two mem lines
+        QCOMPARE(lines.indexOf(dropped.first()), 1);
+        const auto notices = withEv(lines, "notice");
+        QCOMPARE(notices.size(), 1);
+        QCOMPARE(notices.first().value("text").toString(), QString("after"));
+    }
+
+    // A ring left to recover that can't be read now stays for a later start; a file that
+    // isn't a ring goes.
+    void unreadableRecoverFilesStay() {
+        if (::geteuid() == 0)
+            QSKIP("root reads any file");
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::notice("In the ring");
+        rec::abandonForTest();
+        rec::skipRecoveryForTest(true);
+        QVERIFY(rec::start(dir.path(), {})); // moves the ring aside, and crashes before reading it
+        rec::abandonForTest();
+        rec::skipRecoveryForTest(false);
+        const QStringList left = recoverFiles(dir.path());
+        QCOMPARE(left.size(), 1);
+        const QString recover = QDir(dir.path()).filePath(left.first());
+        QVERIFY(QFile::setPermissions(recover, QFileDevice::Permissions()));
+        QVERIFY(writeText(QDir(dir.path()).filePath("ring.recover.junk"), "not a ring"));
+
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        QCOMPARE(recoverFiles(dir.path()), left);
+        QVERIFY(withEv(recordedLines(dir.path()), "notice").isEmpty());
+
+        QVERIFY(QFile::setPermissions(recover, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        QVERIFY(recoverFiles(dir.path()).isEmpty());
+        QCOMPARE(withEv(recordedLines(dir.path()), "notice").value(0).value("text").toString(), QString("In the ring"));
     }
 };
 

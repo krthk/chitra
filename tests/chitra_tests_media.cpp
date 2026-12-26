@@ -4,6 +4,7 @@
 #include "mapcontroller.h"
 #include "maptileprovider.h"
 #include "previewpreparation.h"
+#include "recorder.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
@@ -198,8 +199,28 @@ private slots:
         int networkRequests = 0;
         chitra::ThumbImageProvider provider(&db, &cache,
             [&](const QString &, const QString &, chitra::CacheTier, bool) { ++networkRequests; }, {});
+        // The recording counts a corrupt preview as a placeholder, a missing one not.
+        const QString recDir = dir.filePath("recording");
+        QVERIFY(chitra::rec::start(recDir, {}));
+        const auto stopRecording = qScopeGuard([] { chitra::rec::stop(); });
         const auto response = requestImage(&provider, "preview/icloud|photo", QSize(192, 192));
         QVERIFY(response->errorString().isEmpty());
+        // No preview to read (none made yet, here none to make): nothing wrong.
+        QVERIFY(requestImage(&provider, "preview/icloud|plain", QSize(192, 192))->errorString().isEmpty());
+        chitra::rec::stop();
+        QMap<QString, QJsonObject> images;
+        for (const QString &name : QDir(recDir).entryList({"*.jsonl"}, QDir::Files)) {
+            for (const QByteArray &line : readFile(QDir(recDir).filePath(name)).split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("ev").toString() == "image")
+                    images.insert(o.value("asset").toString(), o);
+            }
+        }
+        if (corrupt) {
+            QCOMPARE(images.value("icloud|photo").value("placeholder").toBool(), true);
+            QCOMPARE(images.value("icloud|photo").value("ok").toBool(), false);
+        }
+        QVERIFY(!images.value("icloud|plain").value("placeholder").toBool());
         QCOMPARE(networkRequests, 0); // the preview layer never downloads
         QVERIFY(!db.hasCacheEntry("thumb-photo", chitra::CacheTier::Preview));
         chitra::PreviewPreparation prep(dbPath, root);

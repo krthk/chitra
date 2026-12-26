@@ -662,6 +662,8 @@ public:
     Q_INVOKABLE void reformatDates();
 
 signals:
+    // search() made the search controller (C++ only: the recording hooks its query).
+    void searchCreated();
     void viewChanged();
     void libraryChanged();
     void sourcesChanged();

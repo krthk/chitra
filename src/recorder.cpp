@@ -107,6 +107,7 @@ struct Copy {
 
 struct State {
     QString dir;
+    int lockFd = -1; // <dir>/lock, held while recording into the ring file
     int fd = -1;
     bool fileBacked = false;
     char *map = nullptr;
@@ -120,6 +121,7 @@ struct State {
     uint32_t half = 0;
     uint32_t used[2] = {0, 0};
     std::atomic<bool> stringsFullSent{false};
+    bool stringsWakeSent = false; // the current half passed 3/4: the writer was woken to move on
 
     std::thread writer;
     std::mutex wakeMutex;
@@ -136,6 +138,8 @@ struct State {
     uint64_t processed = 0;
     std::vector<Copy> pending; // inputs waiting for their frame
     QByteArray unwritten; // lines a failed write left
+    qsizetype recoveredBytes = 0; // at the front of unwritten: lines recovered from earlier rings
+    uint64_t droppedWrite = 0; // lines given up after writes kept failing, still to be said
     QStringList written; // rings recovered into unwritten: deleted once it is on disk
     bool sessionOnDisk = false;
     uint64_t headAtSwitch = 0; // where the ring was when the strings last changed half
@@ -219,23 +223,30 @@ uint32_t internLocked(State *s, QStringView text) {
     if (text.isEmpty())
         return 0;
     const QString key = text.left(kMaxTextChars).toString();
-    {
-        std::lock_guard<std::mutex> lock(s->internMutex);
-        if (const auto it = s->ids.constFind(key); it != s->ids.constEnd())
-            return *it;
-        const QByteArray utf8 = key.toUtf8();
-        const uint32_t len = uint32_t(utf8.size());
-        const uint32_t need = 4 + ((len + 3) & ~3u);
-        const uint32_t used = s->used[s->half];
-        if (used + need <= kHalfBytes) {
-            const uint32_t offset = s->half * kHalfBytes + used;
-            std::memcpy(s->arena + offset, &len, 4);
-            std::memcpy(s->arena + offset + 4, utf8.constData(), len);
-            s->used[s->half] = used + need;
-            s->ids.insert(key, offset + 1);
-            return offset + 1;
-        }
+    std::unique_lock<std::mutex> lock(s->internMutex);
+    if (const auto it = s->ids.constFind(key); it != s->ids.constEnd())
+        return *it;
+    const QByteArray utf8 = key.toUtf8();
+    const uint32_t len = uint32_t(utf8.size());
+    const uint32_t need = 4 + ((len + 3) & ~3u);
+    const uint32_t used = s->used[s->half];
+    if (used + need <= kHalfBytes) {
+        const uint32_t offset = s->half * kHalfBytes + used;
+        std::memcpy(s->arena + offset, &len, 4);
+        std::memcpy(s->arena + offset + 4, utf8.constData(), len);
+        s->used[s->half] = used + need;
+        s->ids.insert(key, offset + 1);
+        // Three quarters full: a write-out moves new texts to the other half.
+        const bool wake = s->used[s->half] > kHalfBytes / 4 * 3 && !s->stringsWakeSent
+            && !g_holdWriter.load(std::memory_order_relaxed);
+        if (wake)
+            s->stringsWakeSent = true;
+        lock.unlock();
+        if (wake)
+            wakeWriter(s, "strings");
+        return offset + 1;
     }
+    lock.unlock();
     // No room until a write-out moves the strings to the other half: said once a session.
     if (!s->stringsFullSent.exchange(true))
         put(s, kStringsFull, now());
@@ -509,6 +520,8 @@ struct Converter {
 };
 
 // Appends bytes to today's file. False when they couldn't all be written.
+// Appends bytes to today's file, all of them or none: a write that fails part way is cut
+// back off, so writing them again later doesn't repeat lines. False when they weren't written.
 bool appendToFile(const QString &dir, const QByteArray &bytes) {
     if (bytes.isEmpty())
         return true;
@@ -516,11 +529,18 @@ bool appendToFile(const QString &dir, const QByteArray &bytes) {
     const int fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd < 0)
         return false;
+    // A Chitra recording in memory beside this one appends to the same file: one at a time.
+    while (::flock(fd, LOCK_EX) != 0 && errno == EINTR) {
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) {
+        ::close(fd);
+        return false;
+    }
     // A crash mid-write leaves a torn line: end it, so the next line stays whole.
     QByteArray buffer;
-    struct stat st{};
     char last = '\n';
-    if (::fstat(fd, &st) == 0 && st.st_size > 0 && ::pread(fd, &last, 1, st.st_size - 1) == 1 && last != '\n')
+    if (st.st_size > 0 && ::pread(fd, &last, 1, st.st_size - 1) == 1 && last != '\n')
         buffer = '\n' + bytes;
     const QByteArray &out = buffer.isEmpty() ? bytes : buffer;
     const char *p = out.constData();
@@ -534,6 +554,11 @@ bool appendToFile(const QString &dir, const QByteArray &bytes) {
         }
         p += n;
         left -= n;
+    }
+    if (left != 0 && ::ftruncate(fd, st.st_size) != 0) {
+        // Couldn't cut it back: what got there stays, ended so the next line starts whole.
+        if (::write(fd, "\n", 1) != 1) {
+        }
     }
     ::close(fd);
     return left == 0;
@@ -663,24 +688,28 @@ void recoverRing(const char *map, QByteArray &out) {
 }
 
 // Lines for a ring an earlier start left to recover; false when it isn't one.
-bool recoverFile(const QString &path, QByteArray &out) {
+enum class Recovered { Read, NotARing, Unreadable };
+
+// Lines for a ring an earlier start left to recover. Unreadable: try again at a later start.
+Recovered recoverFile(const QString &path, QByteArray &out) {
     const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC);
     if (fd < 0)
-        return false;
+        return Recovered::Unreadable;
     struct stat st{};
-    bool ok = false;
-    if (::fstat(fd, &st) == 0 && size_t(st.st_size) == kTotalBytes) {
-        void *m = mmap(nullptr, kTotalBytes, PROT_READ, MAP_SHARED, fd, 0);
-        if (m != MAP_FAILED) {
+    Recovered result = Recovered::Unreadable;
+    if (::fstat(fd, &st) == 0) {
+        if (size_t(st.st_size) != kTotalBytes) {
+            result = Recovered::NotARing;
+        } else if (void *m = mmap(nullptr, kTotalBytes, PROT_READ, MAP_SHARED, fd, 0); m != MAP_FAILED) {
             const char *map = static_cast<const char *>(m);
-            ok = validHeader(reinterpret_cast<const Header *>(map));
-            if (ok)
+            result = validHeader(reinterpret_cast<const Header *>(map)) ? Recovered::Read : Recovered::NotARing;
+            if (result == Recovered::Read)
                 recoverRing(map, out);
             munmap(m, kTotalBytes);
         }
     }
     ::close(fd);
-    return ok;
+    return result;
 }
 
 // Moves the strings to the other half, clearing it, once this one is three quarters full.
@@ -702,22 +731,44 @@ void maybeSwitchHalves(State *s, uint64_t processedTo) {
     s->ids.clear();
     s->headAtSwitch = s->hdr->head.load(std::memory_order_relaxed);
     s->flushesSinceSwitch = 0;
+    s->stringsWakeSent = false;
 }
 
 // Writes out s->unwritten plus out; on success the ring's header says so, and recovered rings
 // go. On failure the lines wait in memory for the next write, and the header keeps what was
 // last written, so a crash recovers them from the ring.
+// Writes out s->unwritten plus out; on success the ring's header says so, and recovered rings
+// go. On failure the lines wait in memory for the next write, and the header keeps what was
+// last written, so a crash recovers them from the ring. Past kUnwrittenMax they are given up
+// (but not the session line, nor the rings they were recovered from, which stay for the next
+// start), and the next write that works says how many with a dropped line.
 bool writeOut(State *s, const QByteArray &out) {
     s->unwritten += out;
-    if (!appendToFile(s->dir, s->unwritten)) {
+    // The session line follows the recovered lines while it isn't on disk.
+    const qsizetype sessionEnd = s->recoveredBytes + (s->sessionOnDisk ? 0 : s->hdr->sessionLength);
+    QByteArray attempt = s->unwritten;
+    if (s->droppedWrite) {
+        QByteArray line;
+        const Converter c{s->hdr->session, s->hdr->startNs, s->arena, &line, nullptr};
+        c.begin("dropped", now());
+        c.num("n", double(s->droppedWrite));
+        c.word("reason", "write");
+        c.end();
+        attempt.insert(sessionEnd, line);
+    }
+    if (!appendToFile(s->dir, attempt)) {
         if (s->unwritten.size() > kUnwrittenMax) {
-            // A disk that stays full: give up these lines, but not the rings they came from.
-            s->unwritten.clear();
+            const QByteArray given = s->unwritten.mid(sessionEnd);
+            s->droppedWrite += uint64_t(given.count('\n'));
+            s->unwritten = s->unwritten.mid(s->recoveredBytes, sessionEnd - s->recoveredBytes);
+            s->recoveredBytes = 0;
             s->written.clear();
         }
         return false;
     }
     s->unwritten.clear();
+    s->recoveredBytes = 0;
+    s->droppedWrite = 0;
     for (const QString &path : std::as_const(s->written))
         QFile::remove(path);
     s->written.clear();
@@ -787,10 +838,11 @@ void writerMain(State *s) {
     QByteArray out;
     if (!g_skipRecovery.load()) {
         for (const QString &path : std::as_const(s->recoverFiles)) {
-            recoverFile(path, out);
-            s->written << path; // a ring that isn't one goes too
+            if (recoverFile(path, out) != Recovered::Unreadable)
+                s->written << path; // a file that isn't a ring goes too
         }
     }
+    s->recoveredBytes = out.size();
     out.append(s->map + kSessionOffset, s->hdr->sessionLength);
     writeOut(s, out);
     for (;;) {
@@ -812,58 +864,49 @@ void writerMain(State *s) {
     }
 }
 
-// Opens and locks <dir>/ring, the file now at that path (another start may have replaced it
-// between the open and the lock). -1 when another process holds it.
-int lockRing(const QByteArray &path) {
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        const int fd = ::open(path.constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-        if (fd < 0)
-            return -1;
-        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
-            ::close(fd);
-            return -1;
-        }
-        struct stat opened{}, named{};
-        if (::fstat(fd, &opened) == 0 && ::stat(path.constData(), &named) == 0 && opened.st_ino == named.st_ino
-            && opened.st_dev == named.st_dev)
-            return fd;
-        ::close(fd);
-    }
-    return -1;
-}
-
 // A fresh ring at <dir>/ring, made whole first (allocated, so that a full disk can't fault
-// the mapping later, and locked) and then moved into place. An unfinished ring there becomes
-// ring.recover.<session>; s->recoverFiles lists those, oldest first. False: no ring file.
+// the mapping later) and then moved into place. An unfinished ring there becomes
+// ring.recover.<session>; s->recoverFiles lists those, oldest first. All of it under
+// <dir>/lock, held for as long as this process records: another Chitra that finds it held
+// records in memory and leaves the ring files alone. False: no ring file.
 bool openRing(State *s) {
     const QDir dir(s->dir);
-    const QByteArray path = QFile::encodeName(dir.filePath(QStringLiteral("ring")));
-    const int old = lockRing(path);
-    if (old < 0)
-        return false; // another Chitra records here: leave its files alone
+    s->lockFd = ::open(QFile::encodeName(dir.filePath(QStringLiteral("lock"))).constData(),
+                       O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (s->lockFd < 0)
+        return false;
+    if (::flock(s->lockFd, LOCK_EX | LOCK_NB) != 0) {
+        ::close(s->lockFd);
+        s->lockFd = -1;
+        return false; // another Chitra records here
+    }
     for (const QString &stale : dir.entryList({QStringLiteral("ring.new.*")}, QDir::Files))
         QFile::remove(dir.filePath(stale)); // a start that died before its ring was in place
-    const QByteArray fresh = QFile::encodeName(dir.filePath(QStringLiteral("ring.new.%1").arg(::getpid())));
+    const QByteArray path = QFile::encodeName(dir.filePath(QStringLiteral("ring")));
+    const QByteArray fresh = QFile::encodeName(dir.filePath(QStringLiteral("ring.new")));
     const int fd = ::open(fresh.constData(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     void *m = MAP_FAILED;
-    if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0 && ::posix_fallocate(fd, 0, off_t(kTotalBytes)) == 0)
+    if (fd >= 0 && ::posix_fallocate(fd, 0, off_t(kTotalBytes)) == 0)
         m = mmap(nullptr, kTotalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (m == MAP_FAILED) {
         ::unlink(fresh.constData());
         if (fd >= 0)
             ::close(fd);
-        ::close(old);
-        return false; // a full disk: the ring there, if any, waits for a later start
+        ::close(s->lockFd); // a full disk: the ring there, if any, waits for a later start
+        s->lockFd = -1;
+        return false;
     }
     Header h{};
-    struct stat st{};
-    if (::fstat(old, &st) == 0 && size_t(st.st_size) == kTotalBytes
-        && ::pread(old, &h, sizeof h, 0) == ssize_t(sizeof h) && validHeader(&h) && !h.clean) {
-        const QString name = QStringLiteral("ring.recover.%1").arg(h.session, 8, 16, QLatin1Char('0'));
-        ::rename(path.constData(), QFile::encodeName(dir.filePath(name)).constData());
+    if (const int old = ::open(path.constData(), O_RDONLY | O_CLOEXEC); old >= 0) {
+        struct stat st{};
+        if (::fstat(old, &st) == 0 && size_t(st.st_size) == kTotalBytes
+            && ::pread(old, &h, sizeof h, 0) == ssize_t(sizeof h) && validHeader(&h) && !h.clean) {
+            const QString name = QStringLiteral("ring.recover.%1").arg(h.session, 8, 16, QLatin1Char('0'));
+            ::rename(path.constData(), QFile::encodeName(dir.filePath(name)).constData());
+        }
+        ::close(old);
     }
     ::rename(fresh.constData(), path.constData());
-    ::close(old);
     const QFileInfoList recover =
         dir.entryInfoList({QStringLiteral("ring.recover.*")}, QDir::Files, QDir::Time | QDir::Reversed);
     for (const QFileInfo &info : recover)
@@ -890,7 +933,9 @@ void end(bool abandon) {
         s->writer.join();
     munmap(s->map, kTotalBytes);
     if (s->fd >= 0)
-        ::close(s->fd); // and the lock with it
+        ::close(s->fd);
+    if (s->lockFd >= 0)
+        ::close(s->lockFd); // and the lock with it
     g_state = nullptr;
     delete s;
 }

@@ -1,6 +1,7 @@
 // Click-through UI tests: app. Run with `chitra_ui_tests AppUiTests [testFunction...]`.
 #include "ui_test_support.h"
 
+#include "recorder.h"
 #include "recordprobe.h"
 
 class AppUiTests : public UiTestBase {
@@ -2520,6 +2521,134 @@ for line in sys.stdin:
         QCOMPARE(count("notice"), 1);
         QCOMPARE(count("quit"), 1);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // ! marks with a dialog open (Preferences here), and types itself into a text field.
+    void recordingMarksInDialogsButNotInFields() {
+        QTemporaryDir recording;
+        const QString dir = QDir(recording.path()).filePath("rec");
+        qputenv("CHITRA_RECORD", "1");
+        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
+        const auto unset = qScopeGuard([] {
+            qunsetenv("CHITRA_RECORD");
+            qunsetenv("CHITRA_RECORD_DIR");
+        });
+        UiHarness ui;
+        QVERIFY(ui.init("recording-dialogs", "en", false,
+                        [](const QString &data, const QString &root) { return seedSelectable(data, root, 3); }));
+        QVERIFY(ui.backend->recording());
+        const auto marks = [&] {
+            int n = 0;
+            QDir d(dir);
+            for (const QString &name : d.entryList({"*.jsonl"}, QDir::Files)) {
+                QFile f(d.filePath(name));
+                if (f.open(QIODevice::ReadOnly))
+                    n += f.readAll().count("\"ev\":\"mark\"");
+            }
+            return n;
+        };
+
+        auto *preferences = ui.window->findChild<QObject *>("preferencesDialog");
+        QVERIFY(preferences && QMetaObject::invokeMethod(preferences, "open"));
+        QTRY_VERIFY(preferences->property("opened").toBool());
+        settle(ui.window);
+        pressChar(ui.window, '!');
+        QTRY_COMPARE(marks(), 1); // a mark writes the record out
+        QVERIFY(preferences->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(preferences, "close"));
+        QTRY_VERIFY(!preferences->property("visible").toBool());
+
+        pressChar(ui.window, '/');
+        auto *search = named(ui.root, "searchInput");
+        QTRY_VERIFY(search && search->hasActiveFocus());
+        typeText(ui.window, "a!");
+        QCOMPARE(search->property("text").toString(), QString("a!"));
+        chitra::rec::finish(); // writes out everything
+        QCOMPARE(marks(), 1);
+    }
+
+    // The real probe: a slow pass of the event loop is a busy line, and a scroll's frames a
+    // frames line, from the window's own frameSwapped.
+    void recordingHearsBusyLoopsAndFrames() {
+        QTemporaryDir recording;
+        const QString dir = QDir(recording.path()).filePath("rec");
+        qputenv("CHITRA_RECORD", "1");
+        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
+        const auto unset = qScopeGuard([] {
+            qunsetenv("CHITRA_RECORD");
+            qunsetenv("CHITRA_RECORD_DIR");
+        });
+        UiHarness ui;
+        QVERIFY(ui.init("recording-probe", "en", false, seedMultiYearCatalog));
+        QVERIFY(ui.backend->recording());
+        const auto lines = [&](const QString &ev) {
+            QList<QJsonObject> out;
+            QDir d(dir);
+            for (const QString &name : d.entryList({"*.jsonl"}, QDir::Files)) {
+                QFile f(d.filePath(name));
+                if (!f.open(QIODevice::ReadOnly))
+                    continue;
+                for (const QByteArray &line : f.readAll().split('\n')) {
+                    const QJsonObject o = QJsonDocument::fromJson(line).object();
+                    if (o.value("ev").toString() == ev)
+                        out << o;
+                }
+            }
+            return out;
+        };
+
+        // A callback that holds the GUI thread for 40 ms, in a loop that waits between passes
+        // as the app's does (qWait() never waits, so a pass never ends there).
+        const auto spin = [](int ms) {
+            QEventLoop loop;
+            QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+            loop.exec();
+        };
+        spin(100); // the passes before end
+        bool ran = false;
+        QMetaObject::invokeMethod(qApp, [&ran] {
+            QElapsedTimer held;
+            held.start();
+            while (held.elapsed() < 40) {
+            }
+            ran = true;
+        }, Qt::QueuedConnection);
+        spin(100);
+        QVERIFY(ran);
+        chitra::rec::flushSoon("test");
+        const auto slow = [&] {
+            for (const QJsonObject &o : lines("busy")) {
+                if (o.value("ms").toDouble() >= 30)
+                    return true;
+            }
+            return false;
+        };
+        QTRY_VERIFY(slow());
+
+        // A scroll: its frames are a burst, written once the next frame after a pause ends it.
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        QSignalSpy swapped(ui.window, &QQuickWindow::frameSwapped);
+        QElapsedTimer clock;
+        clock.start();
+        std::atomic<qint64> lastFrame{0};
+        connect(ui.window, &QQuickWindow::frameSwapped, this, [&] { lastFrame = clock.elapsed(); },
+                Qt::DirectConnection);
+        for (int i = 0; i < 4; ++i) {
+            wheel(ui.window, grid, -360);
+            QTest::qWait(30);
+        }
+        QTRY_VERIFY(!grid->property("moving").toBool());
+        QVERIFY2(swapped.size() >= 3, qPrintable(QString::number(swapped.size())));
+        // The pause: no frame for 300 ms (thumbnails fade in after a scroll). Then one more.
+        QTRY_VERIFY_WITH_TIMEOUT(clock.elapsed() - lastFrame > 300, 10000);
+        ui.window->update();
+        QVERIFY(swapped.wait(2000));
+        chitra::rec::finish();
+        const auto frames = lines("frames");
+        QVERIFY(!frames.isEmpty());
+        QVERIFY2(frames.last().value("n").toInt() >= 3, qPrintable(QJsonDocument(frames.last()).toJson()));
+        QVERIFY(frames.last().value("hz").toDouble() > 0);
     }
 
     // Off (the default): ! does nothing and nothing is written.

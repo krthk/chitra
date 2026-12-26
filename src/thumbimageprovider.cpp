@@ -695,6 +695,8 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
             QImage pixels = path.isEmpty() ? QImage() : CacheManager::decodeImage(path, state->requestedSize);
             if (decodeStart)
                 state->recDecode = rec::now() - decodeStart;
+            // A preview on disk that doesn't decode is a failure; one not made yet isn't.
+            const bool broken = !path.isEmpty() && pixels.isNull();
             if (pixels.isNull()) {
                 // A stale row must not exclude this photo from later preparation.
                 // Only invalidate metadata here; never remove another worker's file.
@@ -715,8 +717,8 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
                 const int cost = qMin<qint64>(pixels.sizeInBytes(), INT_MAX);
                 m_memCache.insert(memKey, new QImage(pixels), cost);
             }
-            postToResponse(state, [pixels = std::move(pixels)](AsyncPhotoResponse *resp) mutable {
-                resp->deliver(std::move(pixels));
+            postToResponse(state, [pixels = std::move(pixels), broken](AsyncPhotoResponse *resp) mutable {
+                resp->deliver(std::move(pixels), broken);
             });
         });
         return response;

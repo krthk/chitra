@@ -1,14 +1,24 @@
 """scripts/recording_report.py: what the recording's report flags, from synthetic sessions."""
 from pathlib import Path
+import importlib.util
 import json
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "scripts" / "recording_report.py"
 HOST = "testhost"
+
+
+def report_module():
+    spec = importlib.util.spec_from_file_location("recording_report", REPORT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["recording_report"] = module  # dataclasses look their module up
+    spec.loader.exec_module(module)
+    return module
 
 
 def session(sid, commit, wall, installed=True, host=HOST, pid=100):
@@ -137,6 +147,47 @@ class RecordingReportTests(unittest.TestCase):
         marks = self.section(text, "## Around each mark")
         self.assertIn("GUI thread busy 40 ms", marks)
         self.assertNotIn("12 ms", marks)  # before the cutoff
+
+    def test_since_counts_hours_over_what_it_kept(self):
+        # Ten hours on the 1st, then one more on the 3rd, with two long passes of the loop.
+        sid = "abcd0001"
+        hour = 3_600_000
+        self.write("2026-12-01", [session(sid, "1111111", "2026-12-01T09:00:00+05:30"),
+                                  {"ev": "busy", "s": sid, "t": 10 * hour - 1000, "ms": 9.0}])
+        self.write("2026-12-03", [{"ev": "busy", "s": sid, "t": 10 * hour, "ms": 20.0},
+                                  {"ev": "busy", "s": sid, "t": 11 * hour, "ms": 30.0},
+                                  {"ev": "quit", "s": sid, "t": 11 * hour}])
+        health = self.section(self.run_report("--since", "2026-12-02"), "## How the newest build does")
+        self.assertIn("1 sessions, 1.0 hours", health)
+        self.assertIn("2.0 an hour", health)
+        # Without --since it counts from the start.
+        self.assertIn("1 sessions, 11.0 hours", self.section(self.run_report(), "## How the newest build does"))
+
+    def test_core_dumps_match_the_sessions_own_process(self):
+        rr = report_module()
+        s = rr.Session("abcd0002", info={"pid": 4242, "wall": "2026-12-11T10:00:00+05:30"})
+        started_us = s.wall.timestamp() * 1e6
+        dumps = {4242: [{"pid": 4242, "exe": "/usr/bin/bash", "time": started_us + 5e6, "sig": 11},
+                        {"pid": 4242, "exe": "/usr/bin/chitra", "time": started_us - 5e6, "sig": 6},
+                        {"pid": 4242, "exe": "/usr/bin/chitra", "time": started_us + 9e6, "sig": 11}],
+                 7: [{"pid": 7, "exe": "/usr/bin/chitra", "time": started_us + 1e6, "sig": 11}]}
+        self.assertEqual(rr.dump_of(s, dumps)["time"], started_us + 9e6)
+        self.assertIsNone(rr.dump_of(s, {4242: dumps[4242][:2]}))  # another program; an earlier chitra
+        self.assertIsNone(rr.dump_of(rr.Session("x", info={"pid": 7}), dumps))  # no start to compare
+
+    def test_core_dumps_only_for_this_computer(self):
+        self.seed()
+        rr = report_module()
+        asked = []
+        rr.coredumps = lambda: asked.append(1) or {}
+        rr.local_host = lambda: "thiscomputer"
+        rr.report(self.dir, None, HOST, False, True)
+        self.assertEqual(asked, [])  # testhost's sessions, read elsewhere
+        rr.local_host = lambda: HOST
+        wall = datetime.fromisoformat("2026-12-11T10:00:00+05:30").timestamp() * 1e6
+        rr.coredumps = lambda: {4242: [{"pid": 4242, "exe": "/opt/x/chitra", "time": wall + 60e6, "sig": 11}]}
+        sessions = self.section(rr.report(self.dir, None, HOST, False, True), "## Sessions")
+        self.assertIn("core dump: /opt/x/chitra signal 11", sessions)
 
     def test_sessions_that_did_not_quit_newest_first(self):
         # The newer build's 10 sessions are all newer than the older build's 10.

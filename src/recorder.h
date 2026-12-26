@@ -6,11 +6,15 @@
 // costs on(), one relaxed atomic load. On, recording an event is a fixed-size write into a
 // ring of memory: no lock, allocation or disk I/O. A writer thread at the lowest priority
 // turns the ring into JSON lines when the window loses focus or hides, the ring is half
-// full, the user marks a moment (!) or Chitra quits; it never wakes for anything else. The
+// full, its texts fill three quarters of their half, the user marks a moment (!) or Chitra
+// quits; it never wakes for anything else. The
 // ring is a shared mapping of <dir>/ring, so the next start writes out what a crash left:
 // it renames an unfinished ring to ring.recover.<session> and writes that out from a fresh
 // ring, deleting it once the lines are on disk. A line that couldn't be written stays in
-// memory for the next write, and the ring isn't marked written until it is.
+// memory for the next write (up to 8 MiB), and the ring isn't marked written until it is. A
+// write is all or nothing: one that fails part way is cut back off. <dir>/lock is held while
+// a process records into the ring; another Chitra records in memory meanwhile and touches no
+// ring file.
 //
 // JSONL, <dir>/YYYY-MM-DD.jsonl (the local date of the write), files older than 90 days
 // removed at start. The report reads this; keep it stable. Every line has "ev" (the kind),
@@ -47,7 +51,8 @@
 //   sync       phase            focus   state: active | inactive | hidden | shown
 //   mark       the user pressed ! to keep what just happened
 //   mem        rss_mb, hwm_mb, user_s, sys_s, reason: written with each flush
-//   dropped    n: events lost because the ring filled faster than it was written out
+//   dropped    n: events lost because the ring filled faster than it was written out; with
+//              reason "write", lines given up because writing kept failing
 //   strings_full  the session's texts no longer fit: later ones read "(full)"
 //   quit       the session ended normally
 //   ended      clean: false; the session's events were recovered after it didn't quit
