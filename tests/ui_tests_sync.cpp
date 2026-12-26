@@ -927,9 +927,10 @@ private slots:
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
         click(ui.window, named(ui.root, "syncStatusButton"));
         QTRY_VERIFY(popup->property("opened").toBool());
+        settle(ui.window); // laid out
         auto *bar = named(ui.root, "syncMenuBar");
         auto *fill = named(ui.root, "syncMenuBarFill");
-        QVERIFY(bar && bar->isVisible() && fill);
+        QVERIFY(bar && bar->isVisible() && bar->width() > 100 && fill);
         QCOMPARE(bar->property("fraction").toDouble(), 125'480 / 300'000.0);
         QCOMPARE(fill->width(), bar->width() * 125'480 / 300'000.0);
         // It fills from the leading side.

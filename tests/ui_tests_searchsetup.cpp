@@ -609,6 +609,7 @@ private slots:
         auto *menu = popup->property("contentItem").value<QQuickItem *>();
         click(ui.window, named(ui.root, "syncStatusButton"));
         QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), kWorkerMs);
+        settle(ui.window); // laid out
         QCOMPARE(named(menu, "indexHeldLabel")->property("text").toString(), detail);
         QCOMPARE(named(menu, "indexResumeAction")->property("text").toString(), button);
         QCOMPARE(tabbed(ui.window, menu), shownActions(menu));
@@ -669,6 +670,7 @@ private slots:
         auto *menu = popup->property("contentItem").value<QQuickItem *>();
         click(ui.window, named(ui.root, "syncStatusButton"));
         QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), kWorkerMs);
+        settle(ui.window); // laid out
         QCOMPARE(named(menu, "indexHeldLabel")->property("text").toString(), QString("Indexing paused, cache is full"));
         QVERIFY(!named(menu, "indexResumeAction")->isVisible());
         QCOMPARE(tabbed(ui.window, menu), shownActions(menu));
