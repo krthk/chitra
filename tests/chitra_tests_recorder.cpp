@@ -261,10 +261,6 @@ private slots:
         QVERIFY(mem.value("hwm_mb").toDouble() >= mem.value("rss_mb").toDouble());
         QVERIFY(mem.value("user_s").isDouble());
         QCOMPARE(mem.value("reason").toString(), QString("quit"));
-        // The wall clock beside the session's own (which stops while the computer sleeps).
-        const qint64 wall = mem.value("wall").toInteger();
-        QVERIFY2(std::abs(wall - QDateTime::currentMSecsSinceEpoch()) < 86400000, qPrintable(QString::number(wall)));
-        QVERIFY(lines.last().value("wall").toInteger() >= wall);
         QVERIFY(withEv(lines, "ended").isEmpty());
         QVERIFY(withEv(lines, "dropped").isEmpty());
     }

@@ -18,8 +18,9 @@
 //
 // JSONL, <dir>/YYYY-MM-DD.jsonl (the local date of the write), files older than 90 days
 // removed at start. The report reads this; keep it stable. Every line has "ev" (the kind),
-// "s" (the session, 8 hex digits) and "t" (ms since the session started, 3 decimals; a
-// line's t is when its event began, so lines can come slightly out of order):
+// "s" (the session, 8 hex digits) and "t" (ms since the session started, 3 decimals, counting
+// on while the computer sleeps, so wall + t is when it happened; a line's t is when its event
+// began, so lines can come slightly out of order):
 //   session    first line of a session: wall (local ISO-8601 with offset), pid, version,
 //              commit, exe, installed (exe under ~/.local/lib/chitra/ or /usr/), host, qt,
 //              platform, screens [{w,h,hz,dpr}], cpus, mem_mb, process_start_ms (negative:
@@ -51,12 +52,11 @@
 //              one qt_capped line)
 //   sync       phase            focus   state: active | inactive | hidden | shown
 //   mark       the user pressed ! to keep what just happened
-//   mem        rss_mb, hwm_mb, user_s, sys_s, reason, wall (ms since the epoch, now: t stops
-//              while the computer sleeps, so wall places the events around it): with each flush
+//   mem        rss_mb, hwm_mb, user_s, sys_s, reason: written with each flush
 //   dropped    n: events lost because the ring filled faster than it was written out; with
 //              reason "write", lines given up because writing kept failing
 //   strings_full  the session's texts no longer fit: later ones read "(full)"
-//   quit       the session ended normally; wall as in mem
+//   quit       the session ended normally
 //   ended      clean: false; the session's events were recovered after it didn't quit
 
 #pragma once
@@ -78,10 +78,12 @@ inline std::atomic<bool> g_on{false};
 // Whether a recording runs. The only cost hooks pay while it doesn't.
 inline bool on() { return detail::g_on.load(std::memory_order_relaxed); }
 
-// CLOCK_MONOTONIC in ns, the clock every event is stamped with.
+// CLOCK_BOOTTIME in ns, the clock every event is stamped with. Unlike CLOCK_MONOTONIC (and
+// Qt's timers and event timestamps, which aren't comparable with it) it counts on while the
+// computer sleeps, so an event's time after a sleep is still the session's start plus t.
 inline int64_t now() {
     timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(CLOCK_BOOTTIME, &ts);
     return int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
 }
 

@@ -2454,6 +2454,10 @@ for line in sys.stdin:
         ui.backend->openViewerForKeys({"icloud|sel-001"});
         QTRY_VERIFY(ui.backend->viewerOpen());
         QTRY_COMPARE(named(ui.root, "viewerImage")->property("status").toInt(), 1); // Ready
+        // An ordinary photo: the Live Photo's press-and-hold area is there, but disabled.
+        QVERIFY(!named(ui.root, "viewerLiveHoldArea")->property("enabled").toBool()); // MouseArea's own
+        click(ui.window, named(ui.root, "viewerImage"));
+        QVERIFY(ui.backend->viewerOpen());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!ui.backend->viewerOpen());
 
@@ -2491,12 +2495,18 @@ for line in sys.stdin:
         QTRY_COMPARE(count("mark"), 1);
 
         chitra::rec::finish();
-        bool clicked = false, imaged = false, keyed = false;
+        bool clicked = false, imaged = false, keyed = false, viewerClicked = false;
         QStringList milestones, inputs;
         for (const QJsonObject &o : lines()) {
             const QString ev = o.value("ev").toString();
             if (ev == "input")
                 inputs << o.value("kind").toString() + " " + o.value("target").toString();
+            if (ev == "input" && o.value("kind").toString() == "click"
+                && !o.value("target").toString().endsWith("navRecent")) { // the click in the viewer
+                QVERIFY2(!o.value("target").toString().endsWith("viewerLiveHoldArea"),
+                         qPrintable(o.value("target").toString()));
+                viewerClicked = true;
+            }
             if (ev == "input" && o.value("kind").toString() == "click"
                 && o.value("target").toString().endsWith("navRecent")) {
                 QVERIFY2(o.value("frame_ms").isDouble(), qPrintable(QJsonDocument(o).toJson()));
@@ -2513,7 +2523,7 @@ for line in sys.stdin:
                 milestones << o.value("name").toString();
             }
         }
-        QVERIFY2(clicked && keyed, qPrintable(inputs.join(", ")));
+        QVERIFY2(clicked && keyed && viewerClicked, qPrintable(inputs.join(", ")));
         QVERIFY(imaged);
         QVERIFY2(milestones.contains("qml_loaded") && milestones.contains("first_frame")
                      && milestones.contains("catalog_ready"),

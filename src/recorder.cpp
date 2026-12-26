@@ -80,7 +80,7 @@ struct Header {
     uint32_t arenaSize;
     uint32_t session;
     uint32_t clean; // 1 once a session stopped and everything was written out
-    int64_t startNs; // CLOCK_MONOTONIC at t = 0
+    int64_t startNs; // now() (CLOCK_BOOTTIME) at t = 0
     uint32_t sessionLength; // bytes of the session line at kSessionOffset
     uint32_t sessionWritten; // 1 once the session line is on disk
     // Lines for every event before done are written, except the inputs listed here, which
@@ -588,12 +588,6 @@ QByteArray procField(const char *path, const char *field) {
 
 double kbToMb(const QByteArray &value) { return value.split(' ').value(0).toDouble() / 1024.0; }
 
-int64_t bootNow() {
-    timespec ts;
-    clock_gettime(CLOCK_BOOTTIME, &ts);
-    return int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
-}
-
 void memLine(const Converter &c, const char *reason) {
     rusage ru{};
     getrusage(RUSAGE_SELF, &ru);
@@ -603,7 +597,6 @@ void memLine(const Converter &c, const char *reason) {
     c.num("user_s", ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6, 2);
     c.num("sys_s", ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6, 2);
     c.word("reason", reason);
-    c.num("wall", double(QDateTime::currentMSecsSinceEpoch()));
     c.end();
 }
 
@@ -629,7 +622,7 @@ QByteArray sessionLine(const State *s, QJsonObject o, const QDateTime &wall) {
         const QByteArray text = stat.readAll();
         const QList<QByteArray> fields = text.mid(text.lastIndexOf(')') + 2).split(' ');
         const double startMs = fields.value(19).toDouble() * 1000.0 / double(sysconf(_SC_CLK_TCK));
-        const double bootAtZeroMs = double(bootNow() - (now() - s->hdr->startNs)) / 1e6;
+        const double bootAtZeroMs = double(s->hdr->startNs) / 1e6; // now() counts from boot too
         o.insert(QStringLiteral("process_start_ms"), qRound64(startMs - bootAtZeroMs));
     }
     o.insert(QStringLiteral("crash_recovery"), !s->recoverFiles.isEmpty());
@@ -816,7 +809,6 @@ void flush(State *s, const char *reason, bool final) {
     memLine(c, reason);
     if (final) {
         c.begin("quit", now());
-        c.num("wall", double(QDateTime::currentMSecsSinceEpoch()));
         c.end();
     }
     if (writeOut(s, out)) {

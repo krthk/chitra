@@ -115,6 +115,11 @@ class RecordingReportTests(unittest.TestCase):
                                   {"ev": "milestone", "s": sid, "t": 250, "name": "first_frame"},
                                   {"ev": "image", "s": sid, "t": 400, "tier": "display", "from": "disk", "ms": 18.0},
                                   {"ev": "image", "s": sid, "t": 900, "tier": "display", "from": "disk", "ms": 42.0},
+                                  # Not shown: counted, not timed.
+                                  {"ev": "image", "s": sid, "t": 950, "tier": "display", "from": "disk", "ms": 900.0,
+                                   "ok": False},
+                                  {"ev": "image", "s": sid, "t": 960, "tier": "display", "from": "disk", "ms": 700.0,
+                                   "ok": False, "placeholder": True},
                                   {"ev": "busy", "s": sid, "t": 1000, "ms": 25.0},
                                   {"ev": "frames", "s": sid, "t": 1100, "n": 11, "ms": 180, "late": 1,
                                    "worst_ms": 33.0, "hz": 60},
@@ -125,8 +130,9 @@ class RecordingReportTests(unittest.TestCase):
         rows = {line.split("|")[1].strip(): [c.strip() for c in line.split("|")[2:6]]
                 for line in self.section(text, "## How the newest build does").splitlines() if line.startswith("| ")}
         self.assertEqual(rows["start to first frame (ms)"], ["1", "300", "300", "300"])
-        self.assertEqual(rows["image: display from disk (ms)"][0], "2")
-        self.assertEqual(rows["image: display from disk (ms)"][3], "42")
+        image = rows["image: display from disk (ms; failed 1, placeholders 1)"]
+        self.assertEqual(image[0], "2")
+        self.assertEqual(image[3], "42")
         self.assertEqual(rows["peak memory per session (MB)"][3], "151")
         self.assertIn("1.0 an hour", " ".join(rows))
         self.assertIn("10.0% of frames late", " ".join(rows))
@@ -189,21 +195,33 @@ class RecordingReportTests(unittest.TestCase):
         sessions = self.section(rr.report(self.dir, None, HOST, False, True), "## Sessions")
         self.assertIn("core dump: /opt/x/chitra signal 11", sessions)
 
-    def test_times_after_a_sleep_follow_the_wall_clock(self):
-        # The computer slept for an hour after the first write-out: t stood still meanwhile.
-        sid = "abcd0003"
-        start = datetime.fromisoformat("2026-12-11T10:00:00+05:30")
-        ms = start.timestamp() * 1000
-        self.write("2026-12-11", [session(sid, "1111111", start.isoformat(), pid=77),
-                                  {"ev": "mark", "s": sid, "t": 500},
-                                  {"ev": "mem", "s": sid, "t": 1000, "wall": ms + 1000, "hwm_mb": 1},
-                                  {"ev": "mark", "s": sid, "t": 2000},
-                                  {"ev": "mem", "s": sid, "t": 3000, "wall": ms + 3000 + 3_600_000, "hwm_mb": 1}])
+    def test_failed_images_are_counted_not_timed(self):
+        # Six 80 ms loads before; six 80 ms loads and six quick failures now: no faster, two failures more.
+        def images(sid, ok_ms, failed_ms, placeholders=0):
+            return ([{"ev": "image", "s": sid, "t": 100 + i, "tier": "thumb", "from": "disk", "ms": ms, "ok": True}
+                     for i, ms in enumerate(ok_ms)]
+                    + [{"ev": "image", "s": sid, "t": 200 + i, "tier": "thumb", "from": "disk", "ms": ms, "ok": False,
+                        "placeholder": i < placeholders} for i, ms in enumerate(failed_ms)])
+        self.write("2026-12-01", [session("aaaa0010", "1111111", "2026-12-01T10:00:00+05:30")]
+                   + images("aaaa0010", [80.0] * 6, []) + [{"ev": "quit", "s": "aaaa0010", "t": 9999}])
+        self.write("2026-12-10", [session("bbbb0010", "2222222", "2026-12-10T10:00:00+05:30")]
+                   + images("bbbb0010", [80.0] * 6, [10.0] * 6, placeholders=4)
+                   + [{"ev": "quit", "s": "bbbb0010", "t": 9999}])
+        worse = self.section(self.run_report(), "### Images")
+        row = next(line for line in worse.splitlines() if "thumb from disk" in line)
+        cells = [c.strip() for c in row.split("|")[1:-1]]
+        self.assertEqual(cells[2], "6/6")  # only the images shown are timed
+        self.assertEqual(cells[3], "80 → 80")
+        self.assertEqual(cells[6:8], ["0 → 2", "0 → 4"])
+
+    def test_marks_newest_first_across_sessions(self):
+        # Two sessions at once: the older one's mark came last.
+        self.write("2026-12-11", [session("aaaa0011", "1111111", "2026-12-11T10:00:00+05:30"),
+                                  {"ev": "mark", "s": "aaaa0011", "t": 3_600_000},
+                                  session("bbbb0011", "1111111", "2026-12-11T10:30:00+05:30", pid=101),
+                                  {"ev": "mark", "s": "bbbb0011", "t": 60_000}])
         marks = self.section(self.run_report(), "## Around each mark")
-        self.assertIn("### 2026-12-11 10:00:00", marks)  # before the sleep
-        self.assertIn("### 2026-12-11 11:00:02", marks)  # after it
-        # Without an anchor, from the session's start.
-        self.assertIn("2026-12-11 10:00:00 (1111111)", self.section(self.run_report(), "## Sessions"))
+        self.assertLess(marks.index("### 2026-12-11 11:00:00"), marks.index("### 2026-12-11 10:31:00"))
 
     def test_inputs_that_stop_drawing_are_worse(self):
         # The newest build stopped drawing after a third of the clicks on navRecent.

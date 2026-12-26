@@ -75,22 +75,11 @@ class Session:
         return max(0.0, max(times, default=0.0) - start) / 3_600_000
 
     def when(self, t: float) -> str:
-        """The wall time of an event at t, or t itself when the session's start is unknown.
-        t stops while the computer sleeps, so it is placed by the wall time written with the
-        nearest write-out at or after it (mem and quit lines; a sleep usually follows the
-        write-out of the window going inactive), else the last one before, else the start."""
+        """The wall time of an event at t, or t itself when the session's start is unknown."""
         wall = self.wall
         if wall is None:
             return f"t={t / 1000:.1f}s"
-        anchors = sorted((float(e["t"]), float(e["wall"])) for e in self.events
-                         if e.get("ev") in ("mem", "quit") and isinstance(e.get("t"), (int, float))
-                         and isinstance(e.get("wall"), (int, float)))
-        anchor = next((a for a in anchors if a[0] >= t), anchors[-1] if anchors else None)
-        if anchor is not None:
-            at = datetime.fromtimestamp((anchor[1] + t - anchor[0]) / 1000, tz=wall.tzinfo)
-        else:
-            at = wall + timedelta(milliseconds=t)
-        return at.strftime("%Y-%m-%d %H:%M:%S")
+        return (wall + timedelta(milliseconds=t)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def default_dir() -> Path:
@@ -253,6 +242,28 @@ def worse(old: float, new: float, min_delta: float) -> bool:
     return old == old and new == new and new >= WORSE_RATIO * old and new - old >= min_delta
 
 
+def image_times(group: list[Session]) -> dict[str, list[float]]:
+    """Per tier and source: how long images that were shown took (not failures or placeholders)."""
+    d: dict[str, list[float]] = defaultdict(list)
+    for s in group:
+        for e in s.of("image"):
+            if isinstance(e.get("ms"), (int, float)) and e.get("ok", True) and not e.get("placeholder"):
+                d[f"{e.get('tier', '?')} from {e.get('from', '?')}"].append(float(e["ms"]))
+    return d
+
+
+def image_misses(group: list[Session]) -> dict[str, tuple[int, int]]:
+    """Per tier and source: images that failed, and those shown as a placeholder."""
+    d: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for s in group:
+        for e in s.of("image"):
+            if e.get("placeholder"):
+                d[f"{e.get('tier', '?')} from {e.get('from', '?')}"][1] += 1
+            elif not e.get("ok", True):
+                d[f"{e.get('tier', '?')} from {e.get('from', '?')}"][0] += 1
+    return {k: (v[0], v[1]) for k, v in d.items()}
+
+
 def compare_rows(old: dict[str, list[float]], new: dict[str, list[float]], min_delta: float) -> list[list[str]]:
     rows = []
     for key in set(old) & set(new):
@@ -301,14 +312,12 @@ def section_health(sessions: list[Session]) -> str:
         if times:
             rows.append([f"start to {name.replace('_', ' ')} (ms)", str(len(times)), fmt(percentile(times, 0.5)),
                          fmt(percentile(times, 0.9)), fmt(max(times))])
-    by_image: dict[str, list[float]] = defaultdict(list)
-    for s in group:
-        for e in s.of("image"):
-            if isinstance(e.get("ms"), (int, float)):
-                by_image[f"image: {e.get('tier', '?')} from {e.get('from', '?')} (ms)"].append(float(e["ms"]))
-    for key in sorted(by_image):
-        v = by_image[key]
-        rows.append([key, str(len(v)), fmt(percentile(v, 0.5)), fmt(percentile(v, 0.9)), fmt(max(v))])
+    by_image, missed = image_times(group), image_misses(group)
+    for key in sorted(set(by_image) | set(missed)):
+        v = by_image.get(key, [])
+        failed, placeholders = missed.get(key, (0, 0))
+        rows.append([f"image: {key} (ms; failed {failed}, placeholders {placeholders})", str(len(v)),
+                     fmt(percentile(v, 0.5)), fmt(percentile(v, 0.9)), fmt(max(v, default=float("nan")))])
     busy = [float(e["ms"]) for s in group for e in s.of("busy") if isinstance(e.get("ms"), (int, float))]
     if busy:
         rows.append([f"GUI thread busy over 8 ms (ms; {fmt(len(busy) / hours if hours else 0, 1)} an hour)",
@@ -364,16 +373,18 @@ def section_worse(sessions: list[Session]) -> str:
             f"with {MIN_FRAMELESS} samples each.\n\n"
             + table(["", "target", "samples", "no frame"], [r[2] for r in rows[:ROWS]], len(rows) - ROWS))
 
-    def images(group: list[Session]) -> dict[str, list[float]]:
-        d: dict[str, list[float]] = defaultdict(list)
-        for s in group:
-            for e in s.of("image"):
-                if isinstance(e.get("ms"), (int, float)):
-                    d[f"{e.get('tier', '?')} from {e.get('from', '?')}"].append(float(e["ms"]))
-        return d
-
-    rows = compare_rows(images(old), images(new), WORSE_MS)
-    out += "\n### Images (ms, asked to shown)\n\n" + table(["", "tier", "samples", "p50", "p90", "p90 ×"], rows)
+    # Times of images shown; failures and placeholders counted beside them.
+    rows = compare_rows(image_times(old), image_times(new), WORSE_MS)
+    ma, mb = image_misses(old), image_misses(new)
+    for row in rows:
+        (fa, pa), (fb, pb) = ma.get(row[1], (0, 0)), mb.get(row[1], (0, 0))
+        row += [f"{fa} → {fb}", f"{pa} → {pb}"]
+    shown = {row[1] for row in rows}
+    for key in sorted((set(ma) | set(mb)) - shown):
+        (fa, pa), (fb, pb) = ma.get(key, (0, 0)), mb.get(key, (0, 0))
+        rows.append(["", key, "", "", "", "", f"{fa} → {fb}", f"{pa} → {pb}"])
+    out += "\n### Images (ms, asked to shown)\n\n" + table(
+        ["", "tier", "samples", "p50", "p90", "p90 ×", "failed", "placeholders"], rows)
 
     def overall(group: list[Session]) -> tuple[float, float, float]:
         hours = sum(s.hours for s in group)
@@ -471,7 +482,12 @@ def section_marks(sessions: list[Session]) -> str:
     out = "## Around each mark\n\n"
     if not marks:
         return out + "_No marks._\n"
-    for s, mark in list(reversed(marks))[:ROWS]:
+
+    def at(m: tuple[Session, dict]) -> float:  # when it was pressed; a session without a start goes last
+        wall = m[0].wall
+        return wall.timestamp() + float(m[1].get("t", 0)) / 1000 if wall else float("-inf")
+
+    for s, mark in sorted(marks, key=at, reverse=True)[:ROWS]:
         t = mark.get("t", 0)
         out += f"### {s.when(t)} (`{s.sid}`, {s.commit})\n\n"
         lines = []

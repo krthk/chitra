@@ -108,14 +108,18 @@ QList<QQuickItem *> childrenAt(QQuickItem *item, const QPointF &scene) {
     return children;
 }
 
-// What a press of button at a point reaches: the innermost item on top that takes that
-// button (a MouseArea, a button), else the innermost item drawn there.
+// What a press of button at a point reaches: the innermost enabled item on top that takes
+// that button (a MouseArea, a button), else the innermost item drawn there. A disabled item
+// (and all in it) takes no press: it goes to what is under it. MouseArea has an enabled of
+// its own, which keeps the area from taking presses but not what is in it.
 QQuickItem *itemAt(QQuickItem *item, const QPointF &scene, Qt::MouseButton button, bool taking) {
     for (QQuickItem *child : childrenAt(item, scene)) {
+        if (taking && !child->isEnabled())
+            continue;
         if (QQuickItem *inner = itemAt(child, scene, button, taking))
             return inner;
         const bool sized = child->width() > 0 && child->height() > 0;
-        if (sized && (taking ? bool(child->acceptedMouseButtons() & button) : true))
+        if (sized && (taking ? bool(child->acceptedMouseButtons() & button) && child->property("enabled").toBool() : true))
             return child;
     }
     return nullptr;
