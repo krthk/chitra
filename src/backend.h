@@ -599,6 +599,9 @@ public:
     // that are missing, stages them under their real names and starts the system drag once
     // all are on disk, if the button is still held. endDragGesture reports the release.
     // Nothing is fetched on a bare press: clicks would download originals nobody drags.
+    // The album open in the grid, while what is shown is its photos: not a viewer opened on others
+    // (Places, `chitra show`).
+    QString albumShown() const;
     Q_INVOKABLE void beginDragOut(int flatIndex, const QColor &accent = QColor(),
                                   const QColor &accentText = QColor());
     Q_INVOKABLE void endDragGesture();

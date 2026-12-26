@@ -498,7 +498,7 @@ void Backend::initialize(bool autoStartICloud) {
                 QVariantList rows;
                 for (const AlbumRow &a : std::as_const(m_ownAlbums)) {
                     // Its photos are in it already.
-                    if (m_activeView == QLatin1String("album") && m_activeAlbumId == a.albumId)
+                    if (albumShown() == a.albumId)
                         continue;
                     rows << QVariantMap{{QStringLiteral("albumId"), a.albumId},
                                         {QStringLiteral("title"), a.title.isEmpty() ? tr("Untitled Album") : a.title},
@@ -5671,6 +5671,12 @@ void Backend::cancelDragDownloads() {
     }
 }
 
+QString Backend::albumShown() const {
+    if (m_activeView != QLatin1String("album") || (m_viewerOpen && !m_mapViewerAssets.isEmpty()))
+        return {};
+    return m_activeAlbumId;
+}
+
 int Backend::dragAlbumCount() const {
     return m_dragAlbum ? int(m_dragAlbum->ids.size()) : 0;
 }
@@ -5688,7 +5694,7 @@ QString Backend::dragAlbumProblem(const QString &albumId) const {
         return tr("This album can’t take photos. Choose an album of your own.");
     if (!m_icloudWrites || !canAlbums())
         return tr("Can’t add to albums right now");
-    if (m_activeView == QLatin1String("album") && m_activeAlbumId == albumId)
+    if (albumShown() == albumId)
         return tr("Already in “%1”.").arg(album->title.isEmpty() ? tr("Untitled Album") : album->title);
     if (m_dragAlbum->tooMany)
         return tr("Select up to %Ln photos at a time", "", kMaxAssetWrite);

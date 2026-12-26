@@ -2642,6 +2642,49 @@ private slots:
         QVERIFY(rig.backend->viewerMediaLoading());
     }
 
+    // #574: what a drop couldn't add counts the photos left out before it was sent, too.
+    void albumDropThatFailsCountsWhatWasLeftOut() {
+        AlbumRig rig;
+        QVERIFY(rig.start("add_fails:refused"));
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty() && rig.backend->totalCount() == 7);
+        rig.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        rig.select({"P1", "P3", "HID"});
+        QVERIFY(execSql(rig.dbPath(), "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'HID';"));
+        rig.backend->beginDragOut(rig.index("P1"));
+        QVERIFY(rig.backend->dropDragOnAlbum("TRIP"));
+        QTRY_COMPARE(rig.backend->errorMessage(), QString("2 photos couldn’t be added to “Trip”."));
+        QCOMPARE(rig.commands().size(), 1);
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), (QStringList{"P1", "P3"}));
+    }
+
+    // #574: a photo shown over the open album from elsewhere (`chitra show`, Places) isn't one of
+    // its photos, so the album takes it; one of its own is already in it.
+    void albumDropOnTheOpenAlbumTakesAPhotoShownFromElsewhere() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty() && rig.backend->totalCount() == 7);
+        rig.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown(), QStringList{"P4"});
+        rig.backend->openViewer(0);
+        rig.backend->beginDragOut(-1);
+        QCOMPARE(rig.backend->dragAlbumProblem("TRIP"), QString("Already in “Trip”."));
+        rig.backend->endDragGesture();
+        rig.backend->closeViewer();
+
+        rig.backend->openViewerForKeys({"icloud|P1"});
+        QVERIFY(rig.backend->viewerOpen());
+        QCOMPARE(rig.backend->viewerAsset().value("assetId").toString(), QString("P1"));
+        rig.backend->beginDragOut(-1);
+        QCOMPARE(rig.backend->dragAlbumProblem("TRIP"), QString());
+        QVERIFY(rig.backend->dropDragOnAlbum("TRIP"));
+        QTRY_COMPARE(rig.commands().size(), 1);
+        QCOMPARE(rig.commands().first().value("album_id").toString(), QString("TRIP"));
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), QStringList{"P1"});
+        QTRY_VERIFY(rig.picker()->idle());
+        QVERIFY(rig.backend->errorMessage().isEmpty());
+    }
+
     // #574: a drop while the last one's photos are still looked up says so, and sends nothing.
     void secondDropWhileTheFirstIsLookedUpSaysSo() {
         AlbumRig rig;

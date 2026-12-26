@@ -186,8 +186,9 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
                             : tr("iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.",
                                  "", missing)).arg(title);
     } else if (missing > 0) {
+        // A drop's photos that were left out before it was sent weren't added either.
         problem = (creating ? tr("Created “%1”, but %Ln items couldn’t be added.", "", missing)
-                            : tr("%Ln photos couldn’t be added to “%1”.", "", missing)).arg(title);
+                            : tr("%Ln photos couldn’t be added to “%1”.", "", missing + leftOut)).arg(title);
     }
     if (!problem.isEmpty()) {
         // After what else is said about a sidecar that stopped, which would replace it.
