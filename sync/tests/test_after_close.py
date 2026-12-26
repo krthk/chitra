@@ -634,11 +634,12 @@ class BuildIdTests(unittest.TestCase):
             server._commands = Commands()
             # No exit timer: it would end this test process.
             with patch.object(hub.threading, "Thread") as timer:
+                # stop_syncing() may hang: the exit timer has started before it.
+                timer_started: list[bool] = []
+                server._server.stop_syncing.side_effect = lambda: timer_started.append(timer.return_value.start.called)
                 server._report(hub._Conn(mine), stop=True)
-            self.assertEqual(answered, [True])
+            self.assertEqual((timer_started, answered), ([True], [True]))
             timer.return_value.start.assert_called_once()
-            self.assertEqual(answered, [True])
-            server._server.stop_syncing.assert_called_once()
 
     def test_files_that_go_as_they_are_read_are_an_update(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
