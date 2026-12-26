@@ -21,6 +21,7 @@ db = SyncDatabase(Path(sys.argv[sys.argv.index("--db") + 1]))
 enabled = False
 held_post = None  # "add_holds": the shared_album_add that waits for its shared_album_cancel
 held_cancelled = False
+waiting = {}  # "add_waits": photos waiting to be added, by album (v27)
 
 
 def emit(event):
@@ -44,6 +45,11 @@ def end_post(message, added, codes, code="shared_album_add_failed"):
     emit({"event": "shared_album_added", "id": message["id"], "album_id": message["album_id"], "ok": added == ids,
           **({} if added == ids else {"code": code}), "added": added,
           "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
+
+
+def announce_waiting():
+    emit({"event": "album_waiting", "count": sum(len(ids) for ids in waiting.values()),
+          "albums": [{"album_id": album, "count": len(ids)} for album, ids in waiting.items()]})
 
 
 def end_held_post():
@@ -141,7 +147,7 @@ for line in sys.stdin:
     elif command == "album_add":
         # "add_partly" leaves the last photo out; "add_exits" crashes before the answer;
         # "add_turned_down:<code>" refuses the whole command; "add_fails:<code>,<code>..." fails the
-        # last photos with these codes, one each.
+        # last photos with these codes, one each; "add_waits:<n>": the last n photos wait (v27).
         log(message)
         mode_file = script.with_suffix(".mode")
         mode = mode_file.read_text().strip() if mode_file.exists() else ""
@@ -156,12 +162,17 @@ for line in sys.stdin:
         codes = ["refused"] if mode == "add_partly" else []
         if mode.startswith("add_fails:"):
             codes = mode.partition(":")[2].split(",")
-        added = ids[:len(ids) - len(codes)]
+        later = ids[len(ids) - int(mode.partition(":")[2]):] if mode.startswith("add_waits:") else []
+        added = ids[:len(ids) - len(codes) - len(later)]
         db.add_album_members(message["album_id"], added)
         db.refresh_album_summaries("icloud", [message["album_id"]])
         emit({"event": "albums_updated"})
-        emit({"event": "album_added", "id": message["id"], "album_id": message["album_id"], "ok": added == ids,
-              "added": added, "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
+        if later:
+            waiting.setdefault(message["album_id"], []).extend(later)
+            announce_waiting()
+        emit({"event": "album_added", "id": message["id"], "album_id": message["album_id"], "ok": not codes,
+              "added": added, "waiting": later,
+              "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
     elif command == "album_delete":
         # Like the real one: gone from the catalog (and announced) before the answer. "delete_exits"
         # crashes before it; "delete_fails:<code>" turns it down; "delete_raises" fails as a command;
@@ -217,6 +228,10 @@ for line in sys.stdin:
             emit({**progress, "done": done})
         end_post(message, added, codes,
                  "album_unavailable" if mode.startswith("add_closed:") else "shared_album_add_failed")
+    elif command == "album_waiting_cancel":
+        log(message)
+        waiting.clear()
+        announce_waiting()
     elif command == "shared_album_cancel":
         log(message)
         if held_post and message["id"] == held_post["id"]:

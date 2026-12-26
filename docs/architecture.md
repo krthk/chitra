@@ -815,11 +815,18 @@ of a Personal photo's, so the sidecar writes the one record for both. Read on a 
 2026-12-24. Such a member never awaits a listing (below): no listing shows it, and the relation
 feed alone adds and removes it.
 
-Other Shared Library photos, recent ones above all, have no record in `PrimarySync`. iCloud takes a
-relation to one, but Apple's devices then mark it deleted, and the photo leaves the album (#684).
-So the sidecar looks the photos up in `PrimarySync` before it writes, sends nothing for those
-without a live record, and answers `not_addable` for them. The app counts them as not added. How
-Photos stores such a membership isn't known yet.
+Other Shared Library photos, recent ones above all, have no record in `PrimarySync` yet: an Apple
+device makes it some hours after the photo is taken. iCloud takes a relation to one without it, but
+Apple's devices then mark it deleted, and the photo leaves the album (#684). So the sidecar looks the
+photos up in `PrimarySync` before it writes and sends nothing for those without a live record. Such a
+Shared Library photo waits (#686, Q67): the reply lists it in `waiting`, it is kept in
+`album_adds_waiting` (migration 022), and at the end of each sync that read every photo, one pass sends
+the waiting photos the same way, with the same guards. One with its record by then is added; one still
+without waits for the next sync; one that can't be added any more, or that iCloud refused or may have
+taken, waits no more and is never sent twice. Waiting keeps no process running and starts no sync: it
+rides along with syncs that run anyway. `album_waiting` tells the app what waits, which the iCloud menu
+shows with a Cancel (`album_waiting_cancel`). A Personal Library photo without a record was deleted:
+`not_addable`, as before. Chitra never makes the record itself.
 
 `AlbumWrite` (`src/albumwrite.*`) sends those commands for both the picker and the proposal, and
 sorts the reply into added, not added and not confirmed. It never sends anything again: a sidecar that exits, or a create

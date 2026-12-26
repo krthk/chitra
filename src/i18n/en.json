@@ -998,5 +998,26 @@
   "Choose a suggestion": "Choose a suggestion",
   "Remove a recent search": "Remove a recent search",
   "Stretch the chosen dates": "Stretch the chosen dates",
-  "Go back, close suggestions, or clear the search": "Go back, close suggestions, or clear the search"
+  "Go back, close suggestions, or clear the search": "Go back, close suggestions, or clear the search",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln photo will be added to “%1” later.",
+    "other": "%Ln photos will be added to “%1” later."
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "Added to “%1”; %Ln photo will be added later.",
+    "other": "Added to “%1”; %Ln photos will be added later."
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "Created “%1”; %Ln item will be added later.",
+    "other": "Created “%1”; %Ln items will be added later."
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln photo waiting to be added to “%1”",
+    "other": "%Ln photos waiting to be added to “%1”"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln photo waiting to be added to albums",
+    "other": "%Ln photos waiting to be added to albums"
+  },
+  "Cancel Adding": "Cancel Adding"
 }

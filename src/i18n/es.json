@@ -1086,5 +1086,31 @@
   "Choose a suggestion": "Elegir una sugerencia",
   "Remove a recent search": "Quitar una búsqueda reciente",
   "Stretch the chosen dates": "Ampliar las fechas elegidas",
-  "Go back, close suggestions, or clear the search": "Volver, cerrar las sugerencias o terminar la búsqueda"
+  "Go back, close suggestions, or clear the search": "Volver, cerrar las sugerencias o terminar la búsqueda",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln foto se añadirá a «%1» más tarde.",
+    "many": "%Ln de fotos se añadirán a «%1» más tarde.",
+    "other": "%Ln fotos se añadirán a «%1» más tarde."
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "Añadido a «%1»; %Ln foto se añadirá más tarde.",
+    "many": "Añadido a «%1»; %Ln de fotos se añadirán más tarde.",
+    "other": "Añadido a «%1»; %Ln fotos se añadirán más tarde."
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "Se creó «%1»; %Ln elemento se añadirá más tarde.",
+    "many": "Se creó «%1»; %Ln de elementos se añadirán más tarde.",
+    "other": "Se creó «%1»; %Ln elementos se añadirán más tarde."
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln foto pendiente de añadir a «%1»",
+    "many": "%Ln de fotos pendientes de añadir a «%1»",
+    "other": "%Ln fotos pendientes de añadir a «%1»"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln foto pendiente de añadir a álbumes",
+    "many": "%Ln de fotos pendientes de añadir a álbumes",
+    "other": "%Ln fotos pendientes de añadir a álbumes"
+  },
+  "Cancel Adding": "Cancelar la adición"
 }

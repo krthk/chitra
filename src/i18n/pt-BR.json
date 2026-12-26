@@ -1086,5 +1086,31 @@
   "Choose a suggestion": "Escolher uma sugestão",
   "Remove a recent search": "Remover uma busca recente",
   "Stretch the chosen dates": "Ampliar as datas escolhidas",
-  "Go back, close suggestions, or clear the search": "Voltar, fechar as sugestões ou encerrar a busca"
+  "Go back, close suggestions, or clear the search": "Voltar, fechar as sugestões ou encerrar a busca",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln foto será adicionada a “%1” mais tarde.",
+    "many": "%Ln fotos serão adicionadas a “%1” mais tarde.",
+    "other": "%Ln fotos serão adicionadas a “%1” mais tarde."
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "Adicionado a “%1”; %Ln foto será adicionada mais tarde.",
+    "many": "Adicionado a “%1”; %Ln fotos serão adicionadas mais tarde.",
+    "other": "Adicionado a “%1”; %Ln fotos serão adicionadas mais tarde."
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "“%1” foi criado; %Ln item será adicionado mais tarde.",
+    "many": "“%1” foi criado; %Ln itens serão adicionados mais tarde.",
+    "other": "“%1” foi criado; %Ln itens serão adicionados mais tarde."
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln foto aguardando para ser adicionada a “%1”",
+    "many": "%Ln fotos aguardando para serem adicionadas a “%1”",
+    "other": "%Ln fotos aguardando para serem adicionadas a “%1”"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln foto aguardando para ser adicionada a álbuns",
+    "many": "%Ln fotos aguardando para serem adicionadas a álbuns",
+    "other": "%Ln fotos aguardando para serem adicionadas a álbuns"
+  },
+  "Cancel Adding": "Cancelar adição"
 }

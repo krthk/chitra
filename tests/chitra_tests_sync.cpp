@@ -1779,6 +1779,28 @@ private slots:
         QVERIFY2(said.size() >= 2, qPrintable(said.join('|'))); // the sidecar's own notice came too
     }
 
+    // #686: Shared Library photos that iCloud isn't ready to put in an album wait for a later sync.
+    // The answer says so, and the photos are neither skipped nor "couldn't be added".
+    void albumProposalSaysWhichPhotosWait() {
+        ProposalRig rig;
+        QVERIFY(rig.start("add_waits:1"));
+        QTRY_VERIFY(rig.backend->canAlbums());
+        rig.propose();
+        QTRY_VERIFY(rig.backend->albumProposal()->asking());
+        rig.backend->albumProposal()->create();
+        QTRY_COMPARE(rig.answers.size(), 1);
+        QCOMPARE(rig.last("outcome"), QString("created"));
+        QCOMPARE(rig.last("reason"), QString("waiting"));
+        QCOMPARE(rig.answers.last().value("added").toInt(), 1);
+        const QJsonArray skipped = rig.answers.last().value("skipped").toArray();
+        QCOMPARE(skipped.size(), 1);
+        QCOMPARE(skipped.at(0).toObject().value("id").toString(), QString("P2"));
+        QCOMPARE(skipped.at(0).toObject().value("reason").toString(), QString("will be added later, once iCloud is ready for it"));
+        QCOMPARE(rig.backend->noticeMessage(), QString("Created “Trip”; 1 items will be added later."));
+        QCOMPARE(rig.backend->errorMessage(), QString());
+        QTRY_COMPARE(rig.backend->waitingAlbumAdds(), 1);
+    }
+
     // #573: the user adds photos to one of their albums. Nothing is sent before addTo(), then one
     // album_add with exactly the photos that were chosen when the sheet opened.
     void pickedAlbumGetsExactlyTheChosenPhotos() {
@@ -2036,6 +2058,64 @@ private slots:
         QCOMPARE(rig.commands().size(), 1);
         rig.backend->openAlbum("icloud", "TRIP");
         QTRY_COMPARE(rig.shown(), inAlbum);
+    }
+
+    // #686: photos iCloud isn't ready for yet wait, and one line says so; the iCloud menu counts them
+    // until a sync adds them or the user cancels.
+    void pickedAlbumSaysWhichPhotosWait() {
+        AlbumRig rig;
+        QVERIFY(rig.start("add_waits:1"));
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty());
+        chitra::AlbumPicker *picker = rig.picker();
+        QCOMPARE(rig.backend->waitingAlbumAdds(), 0);
+        QSignalSpy told(rig.backend.get(), &chitra::Backend::albumWaitingChanged);
+
+        // Some added, the last one waits.
+        rig.select({"P1", "P2", "SLIB"});
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        picker->addTo("TRIP");
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Added to “Trip”; 1 photos will be added later."));
+        QVERIFY(picker->idle());
+        QCOMPARE(rig.backend->errorMessage(), QString());
+        QCOMPARE(rig.backend->waitingAlbumAdds(), 1);
+        QCOMPARE(rig.backend->waitingAlbumTitle(), QString("Trip"));
+        QVERIFY(!told.isEmpty());
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown(), (QStringList{"P1", "P2", "P4"})); // SLIB isn't in it yet
+        rig.backend->setView("all");
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+
+        // All of them wait.
+        QVERIFY(rig.setMode("add_waits:2"));
+        rig.select({"P3", "SLIB"});
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        picker->addTo("INNER");
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("2 photos will be added to “Inner” later."));
+        QCOMPARE(rig.backend->waitingAlbumAdds(), 3);
+        QCOMPARE(rig.backend->waitingAlbumTitle(), QString()); // two albums
+
+        // A new album whose photos wait.
+        rig.select({"SLIB"});
+        QVERIFY(rig.setMode("add_waits:1"));
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        picker->create("Beach");
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Created “Beach”; 1 items will be added later."));
+        QCOMPARE(rig.backend->activeView(), QString("all")); // it isn't opened as an empty album
+        QCOMPARE(rig.backend->waitingAlbumAdds(), 4);
+
+        // Cancel: one command, and nothing waits.
+        const int before = rig.commands().size();
+        rig.backend->cancelWaitingAlbumAdds();
+        QTRY_COMPARE(rig.backend->waitingAlbumAdds(), 0);
+        QCOMPARE(rig.commands().size(), before + 1);
+        QCOMPARE(rig.commands().last().value("cmd").toString(), QString("album_waiting_cancel"));
+        rig.backend->cancelWaitingAlbumAdds(); // nothing waits: nothing is sent
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), before + 1);
     }
 
     // #632: photos are posted to a Shared Album. Only postTo() sends, once: the album and the photos

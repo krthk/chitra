@@ -682,4 +682,11 @@ move down; nothing covers them.
 - **Not built:** anything for pets (the word "dog" describes the picture), suggestions of things in the
   photos (later), leaving someone out.
 
+**Q67. Can the app add a Shared Library photo that iCloud isn't ready to put in an album yet (#686)?**
+✅ **Decided (2026-12-26):** Yes, later. The record Photos needs for that is made by an Apple device some
+hours after the photo is taken, and an album relation without it is deleted again (#684). Chitra keeps
+such a photo waiting and adds it at a later sync, through the same guarded write as any add. The iCloud
+menu shows what waits and lets the user cancel. Waiting keeps nothing running and starts no sync, and
+Chitra never makes that record itself.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

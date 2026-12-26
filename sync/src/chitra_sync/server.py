@@ -537,6 +537,9 @@ class SyncServer:
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False
         self._album_delete_busy = False
+        # The photos waiting to be added (#686) that the UI knows of, by album. Under _waiting_lock.
+        self._waiting_lock = threading.Lock()
+        self._waiting_announced: list[dict[str, Any]] | None = None
         # The running shared_album_add, by its request's id, and whether the user stopped it.
         self._shared_album_add: tuple[Any, threading.Event] | None = None
         self._uploader = Uploader(self)
@@ -1056,6 +1059,7 @@ class SyncServer:
                 threading.Thread(target=self._sweep_partials, daemon=True, name="chitra-sweep").start()
             self._uploader.announce()
             self._uploader.kick()
+            self._announce_waiting(again=True)
             if self._removal_marker.exists():  # Chitra closed before it was done
                 self._start_removing_library(self._delete_session())
             elif self.db.held_deletions()[0]:
@@ -1122,6 +1126,10 @@ class SyncServer:
             return
         if cmd == "album_delete":
             self._start_album_delete(msg)
+            return
+        if cmd == "album_waiting_cancel":
+            self.db.clear_waiting_adds()  # a pass under way sends none of them any more
+            self._announce_waiting(again=True)
             return
         if cmd == "shared_album_add":
             self._start_shared_album_add(msg)
@@ -2696,14 +2704,16 @@ class SyncServer:
     def _write_album_add(self, reply: dict[str, Any], ids: list[str]) -> None:
         """Put photos of the Personal or the Shared Library in an album of the Personal library, a
         batch at a time. The relation goes to the Personal zone for both, and only for photos that
-        have a record there: a Shared Library photo may have none (#684).
+        have a record there: a Shared Library photo may have none yet (#684). Such a photo waits,
+        and a later sync adds it (#686, ``_add_waiting``).
 
-        Every photo ends in ``added`` (iCloud confirmed it, and it is in the catalog) or in
-        ``failed``. The first request that fails as a whole, or whose answer leaves a photo out,
+        Every photo ends in ``added`` (iCloud confirmed it, and it is in the catalog), ``waiting``
+        or ``failed``. The first request that fails as a whole, or whose answer leaves a photo out,
         ends the run: nothing that iCloud may have taken is sent again, and the rest is left out.
         """
         album_id = reply["album_id"]
         added: list[str] = []
+        waiting: list[str] = []
         failed: dict[str, str] = {}
         session = self._current_session()  # before any request
         api = session[0]
@@ -2715,8 +2725,15 @@ class SyncServer:
                 self.db.add_album_members(album_id, confirmed)
 
         def leave_out(unavailable: list[str]) -> None:
-            failed.update(dict.fromkeys(unavailable, "not_addable"))
-            self._log(f"Album add: {len(unavailable)} photos have no live record in the Personal zone; not sent")
+            if not unavailable:
+                return
+            later = self.db.in_shared_library(unavailable)  # else it was deleted
+            if later and not self._retired:
+                self.db.wait_to_add(album_id, [i for i in unavailable if i in later])
+            waiting.extend(i for i in unavailable if i in later)
+            failed.update({i: "not_addable" for i in unavailable if i not in later})
+            self._log(f"Album add: {len(unavailable)} photos have no live record in the Personal zone; not sent,"
+                      f" {len(later)} of them wait for one")
 
         try:
             mine = self.db.album_candidates(ids)
@@ -2743,19 +2760,130 @@ class SyncServer:
             self._log(f"Album add stopped: {exc}")
         finally:
             for asset_id in ids:
-                if asset_id not in failed and asset_id not in added:
+                if asset_id not in failed and asset_id not in added and asset_id not in waiting:
                     failed[asset_id] = "not_confirmed"
             with self._favorite_lock:
                 self._album_add_busy = False
             recording.timed("icloud_write", began, kind="album_add", n=len(ids), done=len(added), failed=len(failed))
             try:
+                if not self._retired:
+                    # This add decides for a photo that waited already: one sent now is never sent again.
+                    self.db.stop_waiting(album_id, [i for i in ids if i not in waiting])
                 if added and not self._retired:
                     self.db.refresh_album_summaries("icloud", [album_id])
                     self._emit({"event": "albums_updated"})
             except Exception as exc:  # the photos are in the album either way: still answer
                 self._log(f"Album add: could not refresh the album: {exc}")
+            self._announce_waiting()
             self._emit({**reply, "ok": not failed, **({"code": "album_add_failed"} if failed else {}),
-                        "added": added, "failed": [{"asset_id": i, "code": c} for i, c in failed.items()]})
+                        "added": added, "waiting": waiting,
+                        "failed": [{"asset_id": i, "code": c} for i, c in failed.items()]})
+
+    def _add_waiting(self) -> None:
+        """Once a sync has read every photo: add the photos that wait for a record in the Personal
+        zone (#686), through the same requests as ``album_add``. Those still without one go on
+        waiting for the next sync. Those that can't be added any more (deleted, hidden, the album
+        gone), and those iCloud refused or may have taken without saying so, wait no more: nothing
+        is ever sent twice. Takes turns with ``album_add`` and ``album_delete``; if one runs, the
+        next sync tries again. Nothing else starts this: a photo may wait for hours, and that keeps
+        no process running."""
+        try:
+            waiting = self.db.waiting_adds()
+        except sqlite3.Error as exc:  # the next sync tries again
+            self._log(f"Could not read the photos waiting to be added: {exc}")
+            return
+        if not waiting or not self.capabilities()["canAlbums"]:
+            return
+        with self._favorite_lock:
+            if self._album_add_busy or self._album_delete_busy or self._stop_event.is_set():
+                return
+            self._album_add_busy = True
+        session = self._current_session()  # before any request
+        api = session[0]
+        changed: set[str] = set()
+        try:
+            lib = self._uploader._personal_library()
+            if lib is None:
+                return
+            for album_id, ids in waiting.items():
+                if not self.db.upload_album(album_id):
+                    self.db.stop_waiting(album_id, ids)
+                    self._log(f"Album add: {len(ids)} waiting photos dropped, their album takes none any more")
+                    continue
+                mine = self.db.album_candidates(ids)
+                if gone := [i for i in ids if i not in mine]:
+                    self.db.stop_waiting(album_id, gone)
+                    self._log(f"Album add: {len(gone)} waiting photos dropped, they can't be added any more")
+                wanted = [i for i in ids if i in mine]
+                for start in range(0, len(wanted), ALBUM_ADD_BATCH):
+                    if self._sync_stopping():
+                        return
+                    still = set(self.db.waiting_adds().get(album_id, ()))  # the user may have cancelled
+                    batch = [i for i in wanted[start:start + ALBUM_ADD_BATCH] if i in still]
+                    if batch and not self._add_waiting_batch(lib, album_id, batch, api, changed):
+                        return
+        except Exception as exc:
+            self._report_refused(session, exc)
+            self._log(f"Adding the waiting photos stopped: {exc}")
+        finally:
+            with self._favorite_lock:
+                self._album_add_busy = False
+            try:
+                if changed and not self._retired:
+                    self.db.refresh_album_summaries("icloud", sorted(changed))
+                    self._emit({"event": "albums_updated"})
+            except Exception as exc:  # the photos are in the albums either way
+                self._log(f"Album add: could not refresh the albums: {exc}")
+            self._announce_waiting()
+
+    def _add_waiting_batch(self, lib: Any, album_id: str, batch: list[str], api: Any, changed: set[str]) -> bool:
+        """One request of ``_add_waiting``; False when the pass ends: iCloud may have taken photos
+        that its answer left out."""
+        settled: set[str] = set()  # added, or still without a record
+        looked_up = False
+
+        def record(confirmed: list[str]) -> None:
+            settled.update(confirmed)
+            changed.add(album_id)
+            if not self._retired:  # signed out meanwhile: this catalog is someone else's now
+                self.db.add_album_members(album_id, confirmed)
+                self.db.stop_waiting(album_id, confirmed)
+
+        def found(unavailable: list[str]) -> None:
+            nonlocal looked_up
+            looked_up = True  # the others are sent next
+            settled.update(unavailable)  # they go on waiting
+
+        try:
+            refused = add_batch_to_album(
+                lib, batch, album_id, on_added=record, on_unavailable=found,
+                authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
+                and not self._stop_event.is_set(),
+                on_busy=lambda code: self._log(f"Album add: iCloud was busy ({code}); sending again shortly"))
+        except Exception:
+            if looked_up and not self._retired:  # iCloud may have taken them
+                self.db.stop_waiting(album_id, [i for i in batch if i not in settled])
+            raise
+        if refused and not self._retired:
+            self.db.stop_waiting(album_id, list(refused))
+            self._log(f"Album add: iCloud didn't take {len(refused)} waiting photos:"
+                      f" {', '.join(sorted(set(refused.values())))}")
+        return NOT_ACKNOWLEDGED not in refused.values()
+
+    def _announce_waiting(self, *, again: bool = False) -> None:
+        """Tell the UI which photos wait to be added (#686) when that changed, or ``again``."""
+        if self._retired:
+            return
+        with self._waiting_lock:
+            try:
+                albums = [{"album_id": album_id, "count": len(ids)} for album_id, ids in self.db.waiting_adds().items()]
+            except sqlite3.Error as exc:
+                self._log(f"Could not read the photos waiting to be added: {exc}")
+                return
+            if albums == self._waiting_announced and not again:
+                return
+            self._waiting_announced = albums
+            self._emit({"event": "album_waiting", "count": sum(a["count"] for a in albums), "albums": albums})
 
     def _start_album_delete(self, msg: dict[str, Any]) -> None:
         album_id = msg.get("album_id")
@@ -3283,6 +3411,9 @@ class SyncServer:
             if not self._sync_stopping():
                 self._queue_missing_album_covers()
             self._albums_read()
+            # Shared Library photos whose add waits for iCloud (#686): the photos and albums are current.
+            if every_zone_read and not self._sync_failure and not self._sync_stopping():
+                self._add_waiting()
 
             # Media types, then details, for zones crawled before they were stored
             # (migrations 008 and 017). Media types first: the sidebar counts them.

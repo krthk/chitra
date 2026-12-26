@@ -6,6 +6,7 @@ there and a zone id pyicloud refuses went unnoticed. These run them.
 """
 
 import base64
+import copy
 import datetime as dt
 import io
 import json
@@ -927,7 +928,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         album = self.new_album()
         reply = self.add(album, "P2", "P1", "P2")
         self.assertEqual(reply, {"event": "album_added", "id": 4, "album_id": album, "ok": True,
-                                 "added": ["P2", "P1"], "failed": []})
+                                 "added": ["P2", "P1"], "waiting": [], "failed": []})
         ((database, body),) = self.hosts.sent("/records/modify")
         self.assertEqual((database, body["zoneID"], body["atomic"]), ("private", PERSONAL, False))
         lib = self.srv._libraries["root"]
@@ -995,30 +996,252 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.album_sync()
         self.assertEqual(self.live_albums()[album], ["mine"])
 
-    def test_a_photo_without_a_live_personal_record_is_left_out_and_the_others_join(self) -> None:
-        """iCloud takes a relation to such a photo, and Apple's devices then delete it (#684)."""
-        self.seed_photos("mine", "deleted-elsewhere")
+    def test_a_photo_without_a_live_personal_record_is_not_sent_and_the_others_join(self) -> None:
+        """iCloud takes a relation to such a photo, and Apple's devices then delete it (#684). A
+        Shared Library photo waits for its record (#686); a Personal one without it was deleted."""
+        self.seed_photos("mine", "deleted-elsewhere", "gone-elsewhere")
         self.seed_photos("ours", "ours-only", zone="SharedSync-A")
         self.hosts.asset("ours")
         self.hosts.asset("deleted-elsewhere", deleted=True)  # no sync has told the catalog yet
+        del self.hosts.assets_in["PrimarySync"]["gone-elsewhere"]
         album = self.new_album()
-        reply = self.add(album, "ours-only", "mine", "deleted-elsewhere", "ours")
+        reply = self.add(album, "ours-only", "mine", "deleted-elsewhere", "ours", "gone-elsewhere")
         self.assertEqual(self.added_requests(), [["mine", "ours"]])
-        self.assertEqual((reply["ok"], reply["code"], reply["added"]), (False, "album_add_failed", ["mine", "ours"]))
-        self.assertEqual(reply["failed"], [{"asset_id": "ours-only", "code": "not_addable"},
-                                           {"asset_id": "deleted-elsewhere", "code": "not_addable"}])
+        self.assertEqual((reply["ok"], reply["code"], reply["added"], reply["waiting"]),
+                         (False, "album_add_failed", ["mine", "ours"], ["ours-only"]))
+        self.assertEqual(reply["failed"], [{"asset_id": "deleted-elsewhere", "code": "not_addable"},
+                                           {"asset_id": "gone-elsewhere", "code": "not_addable"}])
         self.assertEqual(self.members(album), ["mine", "ours"])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["ours-only"]})
         ((database, body),) = self.hosts.sent("/records/lookup")  # in the zone the relation goes to
         self.assertEqual((database, body["zoneID"]), ("private", PERSONAL))
 
-    def test_nothing_is_sent_when_no_photo_has_a_personal_record(self) -> None:
+    def test_shared_library_photos_without_a_personal_record_wait_and_nothing_is_sent(self) -> None:
         self.seed_photos("S1", "S2", zone="SharedSync-A")
         album = self.new_album()
-        reply = self.add(album, "S1", "S2")
+        reply = self.add(album, "S2", "S1")
         self.assertEqual(self.added_requests(), [])
-        self.assertEqual((reply["ok"], reply["added"]), (False, []))
-        self.assertEqual(reply["failed"], [{"asset_id": name, "code": "not_addable"} for name in ("S1", "S2")])
+        self.assertEqual(reply, {"event": "album_added", "id": 4, "album_id": album, "ok": True,
+                                 "added": [], "waiting": ["S2", "S1"], "failed": []})
         self.assertEqual(self.members(album), [])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S2", "S1"]})
+        names = [e["event"] for e in _parse_events(self.out)]
+        self.assertLess(names.index("album_waiting"), names.index("album_added"))
+        self.assertEqual(self.events("album_waiting")[-1],
+                         {"event": "album_waiting", "count": 2, "albums": [{"album_id": album, "count": 2}]})
+        # Adding them again, while they wait, changes nothing.
+        self.fresh()
+        self.assertEqual(self.add(album, "S1")["waiting"], ["S1"])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S2", "S1"]})
+        self.assertEqual(self.events("album_waiting"), [])  # nothing new to tell
+
+    # Photos that wait for their record in the Personal zone (#686).
+
+    def synced(self) -> None:
+        """A sync of the whole library in which iCloud reports no change, as each focus starts one."""
+        db = self.srv.db
+        for zone in ("PrimarySync", "SharedSync-A", "SharedSync-B"):
+            db.upsert_zone_state(zone, sync_token="tok-stored", total_remote_count=0, initial_crawl_done=True,
+                                 media_kinds_backfilled=True, details_backfilled=True)
+        with db._write() as cur:
+            cur.execute("UPDATE sync_zones SET people_backfilled = 1, faces_backfilled = 1")
+        self.srv._run_sync("incremental")
+
+    def waiting_album(self, *names: str) -> str:
+        """A new album, with these Shared Library photos waiting for it."""
+        self.seed_photos(*names, zone="SharedSync-A")
+        album = self.new_album()
+        self.assertEqual(self.add(album, *names)["waiting"], list(names))
+        self.fresh()
+        return album
+
+    def stored(self) -> dict[str, Any]:
+        """All that the fake iCloud holds of the Personal zone but its album relations."""
+        return copy.deepcopy({"albums": self.hosts.albums, "assets": self.hosts.assets_in})
+
+    def test_a_waiting_photo_is_added_by_the_first_sync_after_its_record_appears(self) -> None:
+        album = self.waiting_album("S1", "S2")
+        self.synced()  # no record yet: asked about, nothing sent
+        self.assertEqual(self.added_requests(), [])
+        self.assertEqual([r["recordName"] for _, b in self.hosts.sent("/records/lookup") for r in b["records"]
+                          if r["recordName"] in ("S1", "S2")], ["S1", "S2"])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S1", "S2"]})
+        self.assertEqual(self.events("album_waiting"), [])  # nothing changed
+
+        self.fresh()
+        self.hosts.asset("S1")  # an Apple device made it
+        before = self.stored()
+        relations = dict(self.hosts.members)
+        self.synced()
+        self.assertEqual(self.added_requests(), [["S1"]])
+        ((database, body),) = self.hosts.sent("/records/modify")
+        self.assertEqual((database, body["zoneID"], body["atomic"]), ("private", PERSONAL, False))
+        lib = self.srv._libraries["root"]
+        self.assertEqual(body["operations"],
+                         [writes_mod.album_relation(lib, "S1", album).model_dump(mode="json", exclude_none=True)])
+        self.assertEqual(self.stored(), before)  # nothing else in the zone changed
+        self.assertEqual(set(self.hosts.members) - set(relations), {f"S1-IN-{album}"})
+        self.assertEqual(self.members(album), ["S1"])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S2"]})
+        names = [e["event"] for e in _parse_events(self.out)]
+        self.assertIn("albums_updated", names)
+        self.assertEqual(self.events("album_waiting")[-1],
+                         {"event": "album_waiting", "count": 1, "albums": [{"album_id": album, "count": 1}]})
+        with self.srv.db._lock:
+            count = self.srv.db._conn.execute("SELECT item_count FROM albums WHERE album_id = ?", (album,)).fetchone()[0]
+        self.assertEqual(count, 1)
+
+        self.fresh()
+        self.hosts.asset("S2")
+        self.synced()
+        self.assertEqual(self.added_requests(), [["S2"]])  # S1 isn't sent again
+        self.assertEqual(self.srv.db.waiting_adds(), {})
+        self.assertEqual(self.events("album_waiting")[-1], {"event": "album_waiting", "count": 0, "albums": []})
+
+    def test_adding_a_waiting_photo_again_decides_for_it(self) -> None:
+        album = self.waiting_album("S1", "S2", "S3")
+        for name in ("S1", "S2"):
+            self.hosts.asset(name)
+        self.hosts.left_out_of_answers = {f"S2-IN-{album}"}  # iCloud may have taken it
+        reply = self.add(album, "S1", "S2", "S3")
+        self.assertEqual((reply["added"], reply["waiting"]), (["S1"], ["S3"]))
+        self.assertEqual(reply["failed"], [{"asset_id": "S2", "code": "not_confirmed"}])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S3"]})
+        self.assertEqual(self.events("album_waiting")[-1],
+                         {"event": "album_waiting", "count": 1, "albums": [{"album_id": album, "count": 1}]})
+        self.fresh()
+        self.srv._add_waiting()  # S3 still has no record, and S2 is never sent again
+        self.assertEqual(self.added_requests(), [])
+
+    def test_a_sync_that_did_not_read_every_photo_adds_none(self) -> None:
+        album = self.waiting_album("S1")
+        self.hosts.asset("S1")
+        self.hosts.failures["changes/zone"] = [(500, {"serverErrorCode": "INTERNAL_ERROR"})]
+        self.synced()
+        self.assertEqual(self.added_requests(), [])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S1"]})
+        self.synced()  # iCloud is back
+        self.assertEqual(self.added_requests(), [["S1"]])
+
+    def test_waiting_photos_that_cannot_be_added_any_more_wait_no_more_and_are_not_sent(self) -> None:
+        album = self.waiting_album("deleted", "hidden", "fine")
+        other = self.new_album()
+        self.assertEqual(self.add(other, "fine")["waiting"], ["fine"])
+        for name in ("deleted", "hidden", "fine"):
+            self.hosts.asset(name)
+        with self.srv.db._write() as cur:
+            cur.execute("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'deleted'")
+            cur.execute("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden'")
+        self.srv.db.delete_album(other)  # deleted here: its photos wait no more at once
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["deleted", "hidden", "fine"]})
+        with self.srv.db._write() as cur:  # deleted elsewhere, as a listing found
+            cur.execute("UPDATE albums SET is_deleted = 1 WHERE album_id = ?", (album,))
+        self.fresh()
+        self.srv._add_waiting()
+        self.assertEqual(self.added_requests(), [])
+        self.assertEqual(self.srv.db.waiting_adds(), {})
+        self.assertEqual(self.events("album_waiting")[-1], {"event": "album_waiting", "count": 0, "albums": []})
+
+        album = self.waiting_album("deleted2", "hidden2", "fine2")  # the album takes photos, two of them don't
+        for name in ("deleted2", "hidden2", "fine2"):
+            self.hosts.asset(name)
+        with self.srv.db._write() as cur:
+            cur.execute("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'deleted2'")
+            cur.execute("UPDATE assets SET is_hidden = 1 WHERE asset_id = 'hidden2'")
+        self.srv._add_waiting()
+        self.assertEqual(self.added_requests(), [["fine2"]])
+        self.assertEqual(self.members(album), ["fine2"])
+        self.assertEqual(self.srv.db.waiting_adds(), {})
+
+    def test_a_waiting_photo_that_icloud_refuses_or_may_have_taken_is_never_sent_again(self) -> None:
+        album = self.waiting_album("refused", "unanswered", "busy", "fine")
+        for name in ("refused", "unanswered", "busy", "fine"):
+            self.hosts.asset(name)
+        self.hosts.record_errors = {f"refused-IN-{album}": ["BAD_REQUEST"], f"busy-IN-{album}": ["THROTTLED"]}
+        self.hosts.left_out_of_answers = {f"unanswered-IN-{album}"}
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.srv._add_waiting()
+        self.assertEqual(self.added_requests(), [["refused", "unanswered", "busy", "fine"], ["busy"]])
+        self.assertEqual(self.members(album), ["busy", "fine"])
+        self.assertEqual(self.srv.db.waiting_adds(), {})
+        self.fresh()
+        self.srv._add_waiting()
+        self.assertEqual(self.hosts.requests, [])
+
+    def test_a_request_that_fails_ends_the_pass_and_only_what_was_sent_waits_no_more(self) -> None:
+        album = self.waiting_album(*[f"S{n:03}" for n in range(150)])
+        names = [f"S{n:03}" for n in range(150)]
+        for name in names[1:]:
+            self.hosts.asset(name)
+        lib = self.srv._libraries["root"]
+
+        def timeout(**kwargs: Any) -> Any:
+            raise server_mod.requests.Timeout("read timed out")
+
+        with patch.object(lib._client, "modify", timeout):
+            self.srv._add_waiting()
+        # The first batch was sent: iCloud may have taken it. The one without a record and the
+        # second batch, never sent, wait.
+        self.assertEqual(self.srv.db.waiting_adds(), {album: [names[0], *names[100:]]})
+        self.assertFalse(self.srv._album_add_busy)
+        self.hosts.lookup_answers = [(400, {"serverErrorCode": "BAD_REQUEST"})]  # nothing is sent then
+        self.srv._add_waiting()
+        self.assertEqual(self.srv.db.waiting_adds(), {album: [names[0], *names[100:]]})
+        self.srv._add_waiting()
+        self.assertEqual(self.added_requests(), [names[100:]])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: [names[0]]})
+
+    def test_waiting_photos_take_turns_with_adds_and_deletes(self) -> None:
+        album = self.waiting_album("S1")
+        self.hosts.asset("S1")
+        for busy in ("_album_add_busy", "_album_delete_busy"):
+            with self.subTest(busy), patch.object(self.srv, busy, True):
+                self.srv._add_waiting()
+                self.assertEqual(self.hosts.requests, [])  # the next sync tries again
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S1"]})
+        # While the pass runs, an add is turned down.
+        ready, go = self.held_at("records/lookup")
+        worker = threading.Thread(target=self.srv._add_waiting)
+        worker.start()
+        self.assertTrue(ready.wait(10))
+        self.srv.handle_command({"cmd": "album_add", "id": 8, "album_id": album, "asset_ids": ["S1"]})
+        self.assertEqual(self.events("album_added")[-1]["code"], "write_busy")
+        go.set()
+        worker.join(10)
+        self.assertEqual(self.members(album), ["S1"])
+        self.assertFalse(self.srv._album_add_busy)
+
+    def test_cancelling_clears_what_waits_and_says_so(self) -> None:
+        album = self.waiting_album("S1", "S2")
+        other = self.new_album()
+        self.add(other, "S1")
+        self.fresh()
+        self.srv.handle_command({"cmd": "album_waiting_cancel", "id": 9})
+        self.assertEqual(self.srv.db.waiting_adds(), {})
+        self.assertEqual(self.events("album_waiting"), [{"event": "album_waiting", "count": 0, "albums": []}])
+        self.hosts.asset("S1")
+        self.srv._add_waiting()
+        self.assertEqual(self.hosts.requests, [])
+        self.assertEqual(self.members(album), [])
+
+    def test_what_waits_is_told_at_hello_and_kept_over_a_restart(self) -> None:
+        album = self.waiting_album("S2", "S1")
+        self.srv.shutdown()
+        self.start_sidecar()
+        self.assertEqual(self.events("album_waiting"),
+                         [{"event": "album_waiting", "count": 2, "albums": [{"album_id": album, "count": 2}]}])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S2", "S1"]})
+        self.srv._ensure_libraries()
+        self.hosts.asset("S1")
+        self.hosts.asset("S2")
+        self.srv._add_waiting()
+        self.assertEqual(self.added_requests(), [["S2", "S1"]])
+        self.assertEqual(self.members(album), ["S1", "S2"])
+
+    def test_removing_the_library_clears_what_waits(self) -> None:
+        self.waiting_album("S1")
+        self.srv.db.clear_icloud_library()
+        self.assertEqual(self.srv.db.waiting_adds(), {})
 
     def test_photos_left_out_in_one_batch_do_not_end_the_next(self) -> None:
         names = [f"S{n:03}" for n in range(250)]
@@ -1030,8 +1253,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         album = self.new_album()
         reply = self.add(album, *names)
         self.assertEqual(self.added_requests(), [there[:99], there[99:]])
-        self.assertEqual(reply["added"], there)
-        self.assertEqual(reply["failed"], [{"asset_id": name, "code": "not_addable"} for name in missing])
+        self.assertEqual((reply["added"], reply["waiting"], reply["failed"]), (there, missing, []))
         self.assertEqual(self.members(album), there)
 
     def test_writes_turned_off_before_the_lookup_send_nothing(self) -> None:
@@ -1048,7 +1270,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.hosts.requests, [])
         self.assertEqual((reply["added"], reply["failed"]), ([], [{"asset_id": "P1", "code": "not_confirmed"}]))
 
-    def test_a_photo_the_lookup_ruled_out_stays_not_addable_when_the_write_fails(self) -> None:
+    def test_a_photo_the_lookup_ruled_out_still_waits_when_the_write_fails(self) -> None:
         """Nothing was sent for it, so it can't be in the album; the other one may be."""
         self.seed_photos("P1")
         self.seed_photos("S1", zone="SharedSync-A")
@@ -1063,19 +1285,22 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         with patch.object(lib._client, "modify", timeout):
             reply = self.add(album, "P1", "S1")
         self.assertEqual(sent, [[f"P1-IN-{album}"]])
-        self.assertEqual(reply["added"], [])
-        self.assertEqual({f["asset_id"]: f["code"] for f in reply["failed"]},
-                         {"P1": "not_confirmed", "S1": "not_addable"})
+        self.assertEqual((reply["added"], reply["waiting"]), ([], ["S1"]))
+        self.assertEqual({f["asset_id"]: f["code"] for f in reply["failed"]}, {"P1": "not_confirmed"})
         self.assertEqual(self.members(album), [])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S1"]})
 
-    def test_a_failed_lookup_sends_no_photo(self) -> None:
+    def test_a_failed_lookup_sends_no_photo_and_none_waits(self) -> None:
         self.seed_photos("P1")
+        self.seed_photos("S1", zone="SharedSync-A")
         album = self.new_album()
         self.hosts.lookup_answers = [(400, {"serverErrorCode": "BAD_REQUEST"})]
-        reply = self.add(album, "P1")
+        reply = self.add(album, "P1", "S1")
         self.assertEqual(self.added_requests(), [])
-        self.assertEqual((reply["added"], reply["failed"]), ([], [{"asset_id": "P1", "code": "not_confirmed"}]))
+        self.assertEqual((reply["added"], reply["waiting"], reply["failed"]),
+                         ([], [], [{"asset_id": "P1", "code": "not_confirmed"}, {"asset_id": "S1", "code": "not_confirmed"}]))
         self.assertEqual(self.members(album), [])
+        self.assertEqual(self.srv.db.waiting_adds(), {})
 
     def test_a_refused_photo_leaves_the_others_in_and_only_busy_ones_are_sent_again(self) -> None:
         self.seed_photos("P1", "P2", "P3", "P4")

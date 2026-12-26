@@ -139,6 +139,8 @@ public:
     int postToSharedAlbum(const QString &albumId, const QStringList &assetIds);
     // Has that request stop before its next post. Its albumAdded still comes.
     void cancelSharedAlbumPost(int requestId);
+    // Forgets the Shared Library photos waiting to be added to albums (v27); albumWaiting answers.
+    void cancelWaitingAlbumAdds();
     void releaseUploads(const QList<qint64> &uploadIds);
     void retryUploads(const QList<qint64> &uploadIds);
     void discardUploads(const QList<qint64> &uploadIds);
@@ -172,10 +174,13 @@ signals:
     // Empty URL requests the existing complete-download fallback.
     void uploadQueued(int requestId, bool ok, const QString &code, const QList<qint64> &uploadIds);
     void albumCreated(int requestId, bool ok, const QString &albumId, const QString &code);
-    // Every photo asked for is in one of the two: added, or failed (asset id -> code). Neither has
-    // any when the sidecar turned the whole command down (code) and sent nothing. Answers
-    // addToAlbum and postToSharedAlbum.
-    void albumAdded(int requestId, const QStringList &added, const QMap<QString, QString> &failed, const QString &code);
+    // Every photo asked for is in one of the three: added, waiting (Shared Library photos that a
+    // later sync adds, v27), or failed (asset id -> code). None has any when the sidecar turned the
+    // whole command down (code) and sent nothing. Answers addToAlbum and postToSharedAlbum.
+    void albumAdded(int requestId, const QStringList &added, const QStringList &waiting,
+                    const QMap<QString, QString> &failed, const QString &code);
+    // How many photos wait to be added to albums, and to which albums (v27).
+    void albumWaiting(int count, const QStringList &albumIds);
     // code when not ok: not_confirmed if iCloud may have deleted it all the same.
     void albumDeleted(int requestId, const QString &albumId, bool ok, const QString &code);
     void sharedAlbumProgress(int requestId, int done, int total);
