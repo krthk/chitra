@@ -1344,7 +1344,9 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.start_delete(album_id)
                 self.assertEqual(self.events("album_deleted")[-1], {"event": "album_deleted", "id": 6,
                                                                     "album_id": album_id, "ok": False, "code": code})
-        self.assertEqual(self.hosts.requests, [])
+        # The photos' own lookups (for thumbnails) may run beside these; nothing else goes out.
+        self.assertEqual([ep for _, ep, _ in self.hosts.requests if ep != "/records/lookup"], [])
+        self.assertEqual([self.album_lookups(a) for a in (album, "FOLD", "OLD", "UNKNOWN")], [[]] * 4)
         self.assertEqual(self.live_albums(), before)
 
     def held_at(self, endpoint: str) -> tuple[threading.Event, threading.Event]:

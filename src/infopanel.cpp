@@ -222,7 +222,9 @@ void InfoPanel::mergeFetched(QVariantMap &d, const Fetched &f) {
     }
     if (!f.place.isEmpty())
         d.insert(QStringLiteral("place"), f.place);
-    if (!f.albums.isEmpty())
+    if (f.albums.isEmpty())
+        d.remove(QStringLiteral("albums")); // a read after the albums changed may find none
+    else
         d.insert(QStringLiteral("albums"), f.albums.join(QStringLiteral(", ")));
     d.insert(f.exif);
 }

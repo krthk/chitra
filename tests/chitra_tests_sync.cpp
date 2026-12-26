@@ -2234,6 +2234,24 @@ private slots:
     }
 
     // #672: the album goes once iCloud has it deleted, its photos stay, and no way back leads to it.
+    // #672: a photo that stays open in All Photos stops naming its album once that is deleted.
+    void deletedAlbumLeavesTheInfoOfAPhotoStillShown() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums() && !rig.backend->userAlbums().isEmpty());
+        rig.backend->openViewer(rig.index("P4"));
+        chitra::InfoPanel *info = rig.backend->info();
+        info->setOpen(true);
+        QTRY_COMPARE(info->details().value("albums").toString(), QString("Trip"));
+        rig.backend->deleteAlbum("TRIP");
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Deleted “Trip”."));
+        QVERIFY(rig.backend->viewerOpen());
+        QCOMPARE(rig.backend->viewerAsset().value("assetId").toString(), QString("P4"));
+        QTRY_VERIFY(!info->details().contains("albums"));
+        QVERIFY(info->details().value("ready").toBool());
+    }
+
     void deletedAlbumLeavesTheListItsViewAndTheHistory() {
         AlbumRig rig;
         QVERIFY(rig.start());
