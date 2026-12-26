@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -35,19 +36,32 @@ EXPECTED_SKIPS = {
 
 
 
+def class_reports(source: Path, stem: str) -> set[str]:
+    """The reports of one test class: <stem>.xml, or <stem>_<k>.xml for each part of a class
+    declared with CHITRA_TEST_CLASS_IN_PARTS (chitra_add_class_tests in CMakeLists.txt)."""
+    declared = re.search(r"^CHITRA_TEST_CLASS_IN_PARTS\(\w+, (\d)\)", source.read_text(), re.MULTILINE)
+    if not declared:
+        return {f"{stem}.xml"}
+    return {f"{stem}_{part}.xml" for part in range(1, int(declared[1]) + 1)}
+
+
 def domain_reports(root: Path) -> set[str]:
-    """One report per class of the two split suites (chitra_test_suite in CMakeLists.txt):
-    tests/<prefix>_<domain>.cpp writes <suite>__<domain>.xml."""
-    return {f"{suite}__{source.stem.removeprefix(prefix + '_')}.xml"
+    """The reports of the two suites with a class per domain (chitra_test_suite in
+    CMakeLists.txt): tests/<prefix>_<domain>.cpp writes <suite>__<domain>[_<part>].xml."""
+    return {report
             for suite, prefix in (("chitra_tests", "chitra_tests"), ("chitra_ui_tests", "ui_tests"))
-            for source in (root / "tests").glob(f"{prefix}_*.cpp") if source.stem != f"{prefix}_main"}
+            for source in (root / "tests").glob(f"{prefix}_*.cpp") if source.stem != f"{prefix}_main"
+            for report in class_reports(source, f"{suite}__{source.stem.removeprefix(prefix + '_')}")}
 
 
 # Qt JUnit reports every test profile must produce so a missing bus or broken registration
 # cannot silently omit a suite from the unexpected-skip check.
-REQUIRED_QT_REPORTS = frozenset(domain_reports(Path(__file__).resolve().parents[1])) | frozenset({
+_ROOT = Path(__file__).resolve().parents[1]
+REQUIRED_QT_REPORTS = frozenset(
+    domain_reports(_ROOT)
+    | class_reports(_ROOT / "tests/single_instance_tests.cpp", "chitra_single_instance_tests")
+) | frozenset({
     "chitra_migration_tests.xml",
-    "chitra_single_instance_tests.xml",
     "chitra_test_runner_tests.xml",
     "chitra_bench_tests.xml",
 })

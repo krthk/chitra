@@ -51,6 +51,23 @@ QByteArray reportFor(const QByteArray &argument, const char *className) {
     return path.left(dot) + "__" + className + path.mid(dot) + (comma < 0 ? QByteArray() : argument.mid(comma));
 }
 
+// "k/n" of --part, adding that part's functions to the arguments: every n-th, from the k-th.
+// False when that is no part of the class: qExec without any function would run them all.
+bool addPart(const TestClass &testClass, const QByteArray &spec, QList<QByteArray> &arguments) {
+    const QList<QByteArray> numbers = spec.split('/');
+    if (numbers.size() != 2)
+        return false;
+    bool isPart = false, isCount = false;
+    const int part = numbers[0].toInt(&isPart), parts = numbers[1].toInt(&isCount);
+    const std::unique_ptr<QObject> object(testClass.create());
+    const QList<QByteArray> functions = testFunctions(*object);
+    if (!isPart || !isCount || part < 1 || part > parts || part > functions.size())
+        return false;
+    for (int i = part - 1; i < functions.size(); i += parts)
+        arguments << functions[i];
+    return true;
+}
+
 int exec(const TestClass &testClass, QList<QByteArray> arguments) {
     QList<char *> argv;
     for (QByteArray &argument : arguments)
@@ -73,9 +90,14 @@ int run(int argc, char *argv[]) {
         for (const TestClass &testClass : std::as_const(classes)) {
             if (qstrcmp(argv[1], testClass.name) != 0)
                 continue;
+            const bool inParts = argc > 2 && qstrcmp(argv[2], "--part") == 0;
             QList<QByteArray> arguments{program};
-            for (int i = 2; i < argc; ++i)
+            for (int i = inParts ? 4 : 2; i < argc; ++i)
                 arguments << argv[i];
+            if (inParts && (argc < 4 || !addPart(testClass, argv[3], arguments))) {
+                std::fprintf(stderr, "%s has no part %s\n", testClass.name, argc < 4 ? "" : argv[3]);
+                return 1;
+            }
             return exec(testClass, arguments);
         }
     }

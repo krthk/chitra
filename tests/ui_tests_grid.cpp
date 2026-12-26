@@ -4684,6 +4684,6 @@ private slots:
     }
 };
 
-CHITRA_TEST_CLASS(GridUiTests)
+CHITRA_TEST_CLASS_IN_PARTS(GridUiTests, 2)
 
 #include "ui_tests_grid.moc"

@@ -2683,6 +2683,6 @@ for line in sys.stdin:
     }
 };
 
-CHITRA_TEST_CLASS(AppUiTests)
+CHITRA_TEST_CLASS_IN_PARTS(AppUiTests, 2)
 
 #include "ui_tests_app.moc"

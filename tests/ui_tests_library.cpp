@@ -4759,6 +4759,6 @@ private slots:
     }
 };
 
-CHITRA_TEST_CLASS(LibraryUiTests)
+CHITRA_TEST_CLASS_IN_PARTS(LibraryUiTests, 2)
 
 #include "ui_tests_library.moc"

@@ -33,6 +33,7 @@
 #include "processfd.h"
 #include "schemamigrations.h"
 #include "search_worker.h"
+#include "test_runner.h"
 #include "singleinstance.h"
 #include "syncserver.h"
 
@@ -2404,6 +2405,8 @@ private slots:
     }
 };
 
+CHITRA_TEST_CLASS_IN_PARTS(SingleInstanceTests, 2)
+
 int main(int argc, char *argv[]) {
     const QByteArray mode = argc > 1 ? argv[1] : "";
     if (mode == "--claim" || mode == "--forward" || mode == "--stall") {
@@ -2411,8 +2414,7 @@ int main(int argc, char *argv[]) {
         return runChild(app.arguments());
     }
     QGuiApplication app(argc, argv); // for Backend
-    SingleInstanceTests tests;
-    return QTest::qExec(&tests, argc, argv);
+    return chitra_test_runner::run(argc, argv);
 }
 
 #include "single_instance_tests.moc"

@@ -1326,6 +1326,6 @@ private slots:
     }
 };
 
-CHITRA_TEST_CLASS(TimelineUiTests)
+CHITRA_TEST_CLASS_IN_PARTS(TimelineUiTests, 2)
 
 #include "ui_tests_timeline.moc"

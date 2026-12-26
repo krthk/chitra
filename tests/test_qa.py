@@ -254,10 +254,15 @@ class QaGateTests(unittest.TestCase):
     def test_unexpected_skips_fail_in_pinned_environment_and_on_unreadable_xml(self):
         reports = self.root / "reports"
         reports.mkdir()
-        self.assertLessEqual({"chitra_tests__catalog.xml", "chitra_ui_tests__gestures.xml"}, qa.REQUIRED_QT_REPORTS)
+        self.assertLessEqual({"chitra_tests__catalog.xml", "chitra_ui_tests__gestures.xml",
+                              # a class in parts writes one report per part
+                              "chitra_ui_tests__grid_1.xml", "chitra_ui_tests__grid_2.xml",
+                              "chitra_single_instance_tests_1.xml", "chitra_single_instance_tests_2.xml"},
+                             qa.REQUIRED_QT_REPORTS)
+        self.assertNotIn("chitra_ui_tests__grid.xml", qa.REQUIRED_QT_REPORTS)
         for name in (*qa.REQUIRED_QT_REPORTS, "chitra_ui_tests_hidpi__GridUiTests.xml"):
             (reports / name).write_text('<testsuite><testcase name="okTest"/></testsuite>')
-        (reports / "chitra_ui_tests__grid.xml").write_text(
+        (reports / "chitra_ui_tests__grid_1.xml").write_text(
             '<testsuite><testcase name="largeLibraryScrubberScale"><skipped message="minimal"/></testcase>'
             '<testcase name="okTest"/></testsuite>'
         )
@@ -282,16 +287,16 @@ class QaGateTests(unittest.TestCase):
         self.assertIn("unexpected QSKIP in chitra_tests__catalog::localeTest(ar)",
                       (artifacts_partial / "skips.log").read_text())
 
-        # A missing required suite report (e.g. chitra_single_instance_tests) fails in pinned CI.
+        # A missing required suite report (e.g. a part of chitra_single_instance_tests) fails in pinned CI.
         (reports / "chitra_tests__catalog.xml").write_text('<testsuite><testcase name="okTest"/></testsuite>')
-        (reports / "chitra_single_instance_tests.xml").unlink()
+        (reports / "chitra_single_instance_tests_2.xml").unlink()
         artifacts_missing = self.root / "out-missing"
         artifacts_missing.mkdir()
         report_missing = {"profile": "pr", "environment": {"pinned": True},
                           "steps": [{"name": "tests", "status": "PASS", "log": "tests.log"}]}
         qa.check_unexpected_skips(report_missing, artifacts_missing, reports)
         self.assertEqual(report_missing["steps"][-1]["status"], "FAIL")
-        self.assertIn("missing JUnit report chitra_single_instance_tests.xml",
+        self.assertIn("missing JUnit report chitra_single_instance_tests_2.xml",
                       (artifacts_missing / "skips.log").read_text())
 
         # Unreadable XML (crashed suite) fails even on an unpinned host.
