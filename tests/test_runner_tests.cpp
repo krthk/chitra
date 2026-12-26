@@ -99,6 +99,26 @@ private slots:
         QCOMPARE(suite({"passes", "works"}).exitCode, 0);
     }
 
+    void thePartsOfAClassRunEveryFunctionOnce() {
+        const Run first = suite({"AlphaFixture", "--part", "1/2"});
+        QCOMPARE(first.exitCode, 0);
+        QCOMPARE(first.ran(), QStringList{"AlphaFixture::passes()"});
+        const Run second = suite({"AlphaFixture", "--part", "2/2"});
+        QCOMPARE(second.exitCode, 0);
+        QCOMPARE(second.ran(), QStringList({"AlphaFixture::rows(one)", "AlphaFixture::rows(two)"}));
+        QVERIFY(suite({"BetaFixture", "--part", "2/2"}).exitCode > 0); // fails() is its second
+    }
+
+    void aPartThatIsNoneRunsNothing() {
+        // The third of three parts of two functions is empty: that must not run the whole class.
+        for (const char *spec : {"3/3", "0/2", "3/2", "1", "a/b", ""}) {
+            const Run run = suite({"AlphaFixture", "--part", spec});
+            QCOMPARE(run.exitCode, 1);
+            QCOMPARE(run.ran(), QStringList());
+        }
+        QCOMPARE(suite({"AlphaFixture", "--part"}).exitCode, 1);
+    }
+
     void anUnknownFunctionRunsNothing() {
         const Run run = suite({"passes", "noSuchTest"});
         QCOMPARE(run.exitCode, 1);

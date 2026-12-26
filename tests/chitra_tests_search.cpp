@@ -4582,6 +4582,6 @@ private slots:
     }
 };
 
-CHITRA_TEST_CLASS(SearchTests)
+CHITRA_TEST_CLASS_IN_PARTS(SearchTests, 2)
 
 #include "chitra_tests_search.moc"

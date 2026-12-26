@@ -138,7 +138,38 @@ endfunction()
 # chitra_tests and chitra_ui_tests: one executable per suite, holding a test class per
 # domain (tests/<prefix>_<domain>.cpp) and one CTest entry per class, so the classes run side
 # by side and editing a test recompiles one domain. A new domain file needs no line here:
-# its CHITRA_TEST_CLASS(Name) line is what gives it an entry.
+# its CHITRA_TEST_CLASS(Name) line is what gives it an entry. A class that takes long on CI is
+# declared with CHITRA_TEST_CLASS_IN_PARTS(Name, n) and gets n entries (test_runner.h).
+function(chitra_test_class file class_var parts_var)
+  set(declaration "^CHITRA_TEST_CLASS(\\(([A-Za-z0-9_]+)\\)|_IN_PARTS\\(([A-Za-z0-9_]+), ([2-9])\\))$")
+  file(STRINGS "${file}" registration REGEX "^CHITRA_TEST_CLASS(_IN_PARTS)?\\(")
+  if(NOT registration MATCHES "${declaration}")
+    message(FATAL_ERROR "${file} needs exactly one CHITRA_TEST_CLASS(Name) or "
+                        "CHITRA_TEST_CLASS_IN_PARTS(Name, n) line")
+  endif()
+  set(${class_var} "${CMAKE_MATCH_2}${CMAKE_MATCH_3}" PARENT_SCOPE)
+  set(parts 1)
+  if(CMAKE_MATCH_4)
+    set(parts ${CMAKE_MATCH_4})
+  endif()
+  set(${parts_var} ${parts} PARENT_SCOPE)
+endfunction()
+# One CTest entry for the class, or one per part: ${name}_${k}, reporting to ${report}_${k}.xml.
+# COMMAND starts with the binary and ends before the class name.
+function(chitra_add_class_tests name report class parts)
+  foreach(part RANGE 1 ${parts})
+    set(suffix "")
+    set(selection "")
+    if(parts GREATER 1)
+      set(suffix "_${part}")
+      set(selection --part ${part}/${parts})
+    endif()
+    add_test(NAME ${name}${suffix}
+      COMMAND ${ARGN} ${class} ${selection} -o -,txt
+              -o "${CHITRA_TEST_REPORTS}/${report}${suffix}.xml,junitxml")
+    set_tests_properties(${name}${suffix} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+  endforeach()
+endfunction()
 function(chitra_test_suite name prefix support)
   file(GLOB domain_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/${prefix}_*.cpp")
   list(REMOVE_ITEM domain_files "${CMAKE_SOURCE_DIR}/tests/${prefix}_main.cpp")
@@ -153,17 +184,11 @@ function(chitra_test_suite name prefix support)
   # chitra_core is fully built; nothing here needs anything it generates.
   set_target_properties(${name} PROPERTIES AUTOGEN_ORIGIN_DEPENDS OFF)
   foreach(file IN LISTS domain_files)
-    file(STRINGS "${file}" registration REGEX "^CHITRA_TEST_CLASS\\([A-Za-z0-9_]+\\)")
-    if(NOT registration MATCHES "^CHITRA_TEST_CLASS\\(([A-Za-z0-9_]+)\\)$")
-      message(FATAL_ERROR "${file} needs exactly one CHITRA_TEST_CLASS(Name) line")
-    endif()
-    set(class "${CMAKE_MATCH_1}")
+    chitra_test_class("${file}" class parts)
     get_filename_component(stem "${file}" NAME_WE)
     string(REPLACE "${prefix}_" "" domain "${stem}")
-    # scripts/qa.py expects one report per domain file, under this name (domain_reports).
-    add_test(NAME ${name}_${domain}
-      COMMAND ${name} ${class} -o -,txt -o "${CHITRA_TEST_REPORTS}/${name}__${domain}.xml,junitxml")
-    set_tests_properties(${name}_${domain} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+    # scripts/qa.py expects one report per entry, under this name (domain_reports).
+    chitra_add_class_tests(${name}_${domain} ${name}__${domain} ${class} ${parts} ${name})
   endforeach()
 endfunction()
 
@@ -205,21 +230,25 @@ target_link_libraries(chitra_test_runner_tests PRIVATE Qt6::Test)
 chitra_qt_test(chitra_test_runner_tests)
 
 # Single instance (F0.5): real second processes on a private session bus.
-add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp)
+add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp tests/test_runner.cpp
+               tests/test_runner.h)
 target_link_libraries(chitra_single_instance_tests PRIVATE chitra_core Qt6::Test)
 target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(chitra_single_instance_tests chitra) # `chitra export`, `show`, `propose` and `index --fetch` against a running app
 find_program(DBUS_RUN_SESSION dbus-run-session)
+set(chitra_single_instance_command chitra_single_instance_tests)
 if(DBUS_RUN_SESSION)
-  add_test(NAME chitra_single_instance_tests
-    COMMAND "${DBUS_RUN_SESSION}" --config-file "${CMAKE_SOURCE_DIR}/tests/session-bus.conf"
-            -- $<TARGET_FILE:chitra_single_instance_tests>
-            -o -,txt -o "${CHITRA_TEST_REPORTS}/chitra_single_instance_tests.xml,junitxml")
-else()
-  chitra_qt_test(chitra_single_instance_tests)
+  set(chitra_single_instance_command "${DBUS_RUN_SESSION}" --config-file "${CMAKE_SOURCE_DIR}/tests/session-bus.conf"
+      -- $<TARGET_FILE:chitra_single_instance_tests>)
 endif()
-set_tests_properties(chitra_single_instance_tests PROPERTIES ENVIRONMENT
-  "QT_QPA_PLATFORM=offscreen$<$<BOOL:${DBUS_RUN_SESSION}>:;CHITRA_TEST_PRIVATE_BUS=1>")
+chitra_test_class("${CMAKE_SOURCE_DIR}/tests/single_instance_tests.cpp" class parts)
+chitra_add_class_tests(chitra_single_instance_tests chitra_single_instance_tests ${class} ${parts}
+                       ${chitra_single_instance_command})
+if(DBUS_RUN_SESSION)
+  foreach(part RANGE 1 ${parts})
+    set_property(TEST chitra_single_instance_tests_${part} APPEND PROPERTY ENVIRONMENT CHITRA_TEST_PRIVATE_BUS=1)
+  endforeach()
+endif()
 
 # Bench harness (F0.1): the synthetic-library generator, the callgrind hot paths and tests. Not installed.
 add_library(chitra_bench_fixture_lib STATIC bench/fixture.cpp bench/fixture.h)

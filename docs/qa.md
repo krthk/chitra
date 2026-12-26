@@ -307,7 +307,8 @@ run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the 
 hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
 suite rather than raising it again (#247). Suites queue when there
 are more of them than CPUs, so the whole `tests` step gets four times the guard (`step_timeout`).
-The two C++ suites run as one CTest entry per domain class ([Qt test suites](#qt-test-suites)).
+The two C++ suites run as one CTest entry per domain class, long classes as several
+([Qt test suites](#qt-test-suites)).
 The sanitizer profile does not substitute for a leak investigation or a thread sanitizer. Run it separately from performance
 measurements. Debug builds (including `sanitizer`) also enable
 the >16 ms GUI-thread watchdog (F0.2), which logs a symbolized backtrace on
@@ -366,13 +367,21 @@ build/chitra_ui_tests goToDateBox                 # a function, in whichever cla
 build/chitra_ui_tests goToDateBox:escape          # one data row
 build/chitra_ui_tests AppUiTests                  # a class; Qt Test arguments follow it
 build/chitra_ui_tests -functions                  # every function
-ctest --test-dir build -R chitra_ui_tests_app     # a class as CTest runs it
+ctest --test-dir build -R chitra_ui_tests_app     # a class as CTest runs it (all its parts)
 ```
 
 CTest has one entry per class (`chitra_tests_<domain>`, `chitra_ui_tests_<domain>`), so they run
 side by side and each gets the whole hang guard; their JUnit reports
 (`build/test-reports/chitra_tests__<domain>.xml`) are what the unexpected-skip check reads; in the
-pinned environment it fails when a domain file's report is missing. When one run of a
+pinned environment it fails when a domain file's report is missing.
+
+A class that takes more than about half the hang guard on a slow CI runner (90 s in `pr`, 180 s
+under `sanitizer`) is declared with `CHITRA_TEST_CLASS_IN_PARTS(Name, n)` instead, and so is
+`SingleInstanceTests`. It gets `n` entries (`chitra_ui_tests_grid_1`, `_2`, …) with a report each
+(`chitra_ui_tests__grid_1.xml`), and entry `k` runs every `n`-th function starting at the `k`-th
+(`build/chitra_ui_tests GridUiTests --part 1/2`). A new function needs no list: it is in one part
+by its place in the class. So functions of a class must not depend on each other, and, as the parts
+run side by side, must not write a file that another one writes. When one run of a
 binary covers several classes, each writes its own report (`-o r.xml,junitxml` becomes
 `r__<Class>.xml`). A new domain is a new `tests/<prefix>_<domain>.cpp` with a
 `CHITRA_TEST_CLASS(Name)` line: CMake finds it. Because classes run side by side, a test must not
