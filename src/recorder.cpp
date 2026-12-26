@@ -406,8 +406,12 @@ struct Converter {
                 str("text", c.s2);
         }
         flag("repeat", c.b != 0);
+        // n0: a click's press to its frame, µs, 0 for none; the longer half is kept.
+        int64_t took = c.n0 ? int64_t(c.n0) * 1000 : -1;
         if (frameAt >= c.t && frameAt - c.t <= kFrameWithinNs)
-            num("frame_ms", double(frameAt - c.t) / 1e6, 3);
+            took = std::max(took, frameAt - c.t);
+        if (took >= 0)
+            num("frame_ms", double(took) / 1e6, 3);
         else
             *out += ",\"frame_ms\":null";
         end();
@@ -428,7 +432,10 @@ struct Converter {
     void handle(const Copy &c, bool others) const {
         switch (c.kind) {
         case kInput:
-            pending->push_back(c);
+            if (c.n1) // a press without a release: it waits for no frame
+                inputLine(c, -1);
+            else
+                pending->push_back(c);
             return;
         case kInputFrame: {
             auto keep = pending->begin();
@@ -1093,11 +1100,12 @@ void milestone(Milestone name, int64_t t) {
         put(u.s, kMilestone, t, uint8_t(name));
 }
 
-void input(InputKind kind, uint32_t target, uint32_t key, uint32_t text, bool repeat, int64_t t) {
+void input(InputKind kind, uint32_t target, uint32_t key, uint32_t text, bool repeat, int64_t t,
+           uint32_t pressMicros, bool released) {
     if (!on())
         return;
     if (Use u; u)
-        put(u.s, kInput, t, uint8_t(kind), repeat ? 1 : 0, target, key, text);
+        put(u.s, kInput, t, uint8_t(kind), repeat ? 1 : 0, target, key, text, pressMicros, released ? 0 : 1);
 }
 
 void inputFrame(int64_t t) {
