@@ -759,6 +759,23 @@ class WhatASyncReadTests(unittest.TestCase):
                 self.assertEqual(self.passes_done(), work_after_close)
                 self.assertFalse(self.srv.works_alone() or self.srv._working_on)
 
+    def test_a_guests_sync_after_an_idle_app_has_left_has_its_passes(self) -> None:
+        """#707: an app that leaves with nothing to do pauses what it left, not a guest's sync to come."""
+        self.app_syncs()
+        self.srv._app_here, self.srv._work_after_close, self.srv._sync_paused = True, True, False  # its hello
+        self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send
+        self.srv.client_left(None)
+        self.assertTrue(self.srv._sync_paused)
+        self.write("UPDATE sync_zones SET media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0, "
+                   "details_backfilled = 0, details_backfill_rowid = 0")
+        self.forget_last_sync()
+        self.srv._sync_for_guest(("guest", 1), INTERVAL, True)
+        self.assert_synced()
+        self.srv.client_left("guest")
+        self.srv._sync_thread.join(GUARD_SEC)
+        self.assertTrue(self.passes_done())
+        self.assertFalse(self.srv.works_alone() or self.srv._working_on)
+
     def test_an_app_that_leaves_nothing_to_do_leaves_no_mark(self) -> None:
         self.srv._work_after_close = True
         self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send

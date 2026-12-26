@@ -925,7 +925,8 @@ class SyncServer:
                                    else self._working_on and self._has_work())
 
     def _goes_on_without_app(self) -> bool:
-        return (self._work_after_close and not self._sync_paused and not self._clearing
+        # The user's pause: the one _rest() adds once the app has left stops no guest's sync (#707).
+        return (self._work_after_close and not self._user_paused and not self._clearing
                 and self._auth_ready.is_set() and self._has_work())
 
     def _has_work(self) -> bool:
