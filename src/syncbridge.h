@@ -82,6 +82,8 @@ public:
     // Before start(): chitra-sync only resumes the saved session, downloads (#500) and syncs when asked to
     // (#621). It never signs in or writes to iCloud.
     void setDownloadsOnly();
+    // Before start(): only a server that runs is joined. Where none listens, it ends as one that ended (#759).
+    void setStartsNoServer() { m_startsNoServer = true; }
     // For the commands, once signed in: one sync, unless the last one ended less than unlessWithinSec ago.
     // syncEnded answers. Without the app, the passes after it go on if setWorkAfterClose(true) (#707).
     void requestSync(int unlessWithinSec);
@@ -273,6 +275,7 @@ private:
     bool m_workAfterClose = false;
     bool m_record = false;
     bool m_downloadsOnly = false;
+    bool m_startsNoServer = false;
     SyncCapabilities m_capabilities;
     bool m_librariesOpening = false;
 };

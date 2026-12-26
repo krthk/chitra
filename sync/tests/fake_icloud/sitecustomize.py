@@ -3,6 +3,7 @@ their PYTHONPATH, where Python imports a module of this name at start-up.
 
 In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these files steer it:
   hold     while it exists, downloads and links don't end (a download notices being cancelled)
+  images/<asset id>  if it exists, what a download of that photo holds; else "the file"
   hang     while it exists, iCloud answers no request about the session
   down     if it exists, iCloud can't be reached with one
   expired  if it exists, iCloud refuses the saved session
@@ -81,6 +82,10 @@ if "server" in sys.orig_argv:
 
         def iter_content(self, _size: int):
             journal("download", self.asset_id)
+            image = home / "images" / self.asset_id
+            if image.exists():
+                yield image.read_bytes()
+                return
             yield b"the "
             while (home / "hold").exists():
                 yield b"."

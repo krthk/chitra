@@ -9,9 +9,16 @@
 #include <QJsonDocument>
 #include <QProcess>
 #include <QSettings>
+#include <QSocketNotifier>
 #include <QTimer>
 
 #include <ctime>
+#include <limits>
+#include <memory>
+
+#include <poll.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include "cachemanager.h"
 #include "catalogdb.h"
@@ -20,6 +27,7 @@
 #include "clifetch.h"
 #include "config.h"
 #include "indexafterclose.h"
+#include "processfd.h"
 #include "recorder.h"
 #include "syncbridge.h"
 #include "syncserver.h"
@@ -67,8 +75,9 @@ bool workAfterClose(const Backend::Options &paths) {
     return error.isEmpty() && !config.readFailed && config.value(QStringLiteral("icloud.work_after_close")).toBool();
 }
 
-// Has chitra-sync sync the library, whoever leaves. Waits for nothing.
-bool startSync(const Backend::Options &paths) {
+// Has chitra-sync sync the library, whoever leaves. Waits for nothing. The process id of what asks for it; 0 if
+// it couldn't be started.
+qint64 startSync(const Backend::Options &paths) {
     QProcess sidecar;
     sidecar.setProgram(paths.syncExecutable);
     QStringList arguments{QStringLiteral("sync"), QStringLiteral("--db"), QDir(paths.dataDir).filePath(QStringLiteral("catalog.db")),
@@ -84,10 +93,11 @@ bool startSync(const Backend::Options &paths) {
     sidecar.setStandardInputFile(QProcess::nullDevice());
     sidecar.setStandardOutputFile(QProcess::nullDevice());
     sidecar.setStandardErrorFile(QProcess::nullDevice());
-    return !paths.syncExecutable.isEmpty() && sidecar.startDetached();
+    qint64 pid = 0;
+    return !paths.syncExecutable.isEmpty() && sidecar.startDetached(&pid) ? pid : 0;
 }
 
-QString startIfDue(const Backend::Options &paths, std::optional<qint64> syncedMs) {
+QString startIfDue(const Backend::Options &paths, std::optional<qint64> syncedMs, qint64 *starter) {
     if (syncedMs && isRecent(*syncedMs / 1000))
         return QStringLiteral("current");
     if (const QString why = whyNoSync(paths); !why.isEmpty())
@@ -96,7 +106,8 @@ QString startIfDue(const Backend::Options &paths, std::optional<qint64> syncedMs
         return QStringLiteral("running");
     if (const QString why = failedLately(paths.dataDir); !why.isEmpty()) // after that: `chitra sync` may be trying again
         return why;
-    return startSync(paths) ? QStringLiteral("started") : QStringLiteral("failed");
+    *starter = startSync(paths);
+    return *starter ? QStringLiteral("started") : QStringLiteral("failed");
 }
 
 QString ago(qint64 seconds) {
@@ -124,23 +135,27 @@ QString explain(const QString &reason) {
 }
 
 struct Outcome {
-    QString name = QStringLiteral("running"); // or "synced", "recent", or why not
+    QString name = QStringLiteral("running"); // or "synced", "recent", or why not; "stopped" also by the stop fd
     QString message;
     qint64 changed = 0, deleted = 0;
     bool asked = false; // chitra-sync was
 };
 
-// Asks chitra-sync for one, and waits until it has ended or for timeoutSec (0: as long as it takes).
+// Asks chitra-sync for one, and waits until it has ended or for timeoutSec (0: as long as it takes). joinOnly: of
+// a server that runs; none is started.
 class SyncGuest {
 public:
-    explicit SyncGuest(const Backend::Options &paths)
+    explicit SyncGuest(const Backend::Options &paths, bool joinOnly = false)
         : m_db(QDir(paths.dataDir).filePath(QStringLiteral("catalog.db"))), m_cache(&m_db, paths.cacheDir),
           m_source(&m_db, &m_cache, paths.sessionDir, paths.syncExecutable),
           m_record(chitra::rec::configured(paths.configPath)) {
         m_source.setWorkAfterClose(workAfterClose(paths));
+        if (joinOnly)
+            m_source.setStartsNoServer();
     }
 
-    Outcome sync(int timeoutSec) {
+    // unlessWithinSec: as ICloudSource::requestSync(). stopFd, if given: readable ends the wait, as "stopped".
+    Outcome sync(int timeoutSec, int unlessWithinSec = kSyncEverySec, int stopFd = -1) {
         QEventLoop loop;
         Outcome outcome;
         bool ended = false;
@@ -156,7 +171,7 @@ public:
                 return;
             if (state == QLatin1String("authenticated")) {
                 if (!std::exchange(asked, true))
-                    m_source.requestSync(kSyncEverySec);
+                    m_source.requestSync(unlessWithinSec);
                 return;
             }
             const bool cantRun = state == QLatin1String("sidecar_missing") || state == QLatin1String("library_not_lockable");
@@ -175,6 +190,11 @@ public:
             end({reason.isEmpty() ? QStringLiteral("synced") : reason, answer.value(QStringLiteral("message")).toString(),
                  answer.value(QStringLiteral("changed")).toInteger(), answer.value(QStringLiteral("deleted")).toInteger()});
         });
+        std::unique_ptr<QSocketNotifier> stop;
+        if (stopFd >= 0) {
+            stop = std::make_unique<QSocketNotifier>(stopFd, QSocketNotifier::Read);
+            QObject::connect(stop.get(), &QSocketNotifier::activated, &loop, [&] { end({QStringLiteral("stopped"), QString()}); });
+        }
         m_source.setDownloadsOnly();
         m_source.setRecord(m_record);
         m_source.start();
@@ -202,7 +222,38 @@ QJsonValue isoTime(std::optional<qint64> epochMs) {
 
 QJsonObject freshness(const Backend::Options &paths, chitra::query::Catalog &catalog) {
     const std::optional<qint64> synced = catalog.lastSyncMs();
-    return {{QStringLiteral("synced_at"), isoTime(synced)}, {QStringLiteral("sync"), startIfDue(paths, synced)}};
+    qint64 starter = 0;
+    const QString sync = startIfDue(paths, synced, &starter);
+    if (starter) // the new photos are indexed once it has ended (#759)
+        chitra::indexafterclose::startWhenSynced(paths, starter);
+    return {{QStringLiteral("synced_at"), isoTime(synced)}, {QStringLiteral("sync"), sync}};
+}
+
+bool waitForSync(const Backend::Options &paths, qint64 starter, int stopFd) {
+    // It ends once the server has taken the request or turned it down, which then shows.
+    if (starter > 0) {
+        if (const chitra::Fd process(int(::syscall(SYS_pidfd_open, pid_t(starter), 0))); process.fd >= 0) {
+            pollfd fds[] = {{process.fd, POLLIN, 0}, {stopFd, POLLIN, 0}};
+            while (::poll(fds, 2, -1) < 0 && errno == EINTR) {
+            }
+            if (fds[1].revents != 0)
+                return false;
+        }
+    }
+    const auto lastSync = [&paths]() -> std::optional<qint64> {
+        chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
+        QString error;
+        return catalog.open(&error) ? catalog.lastSyncMs() : std::nullopt;
+    };
+    // As every sync before counts as recent, the request joins one that reads the photos' changes, and starts none.
+    // Not when there was none: then it would.
+    if (!whyNoSync(paths).isEmpty() || !lastSync())
+        return false;
+    if (chitra::syncserver::isSyncing(paths.dataDir)
+        && SyncGuest(paths, /*joinOnly=*/true).sync(0, std::numeric_limits<int>::max(), stopFd).name == QLatin1String("stopped"))
+        return false;
+    const std::optional<qint64> last = lastSync(); // also of a sync that ended before it could be joined
+    return last && isRecent(*last / 1000);
 }
 
 void noteAge(const QJsonObject &freshness) {
@@ -265,6 +316,7 @@ int runSync(const QStringList &args) {
         return runtimeError(error);
 
     Outcome outcome;
+    qint64 starter = 0;
     if (const QString why = whyNoSync(paths); !why.isEmpty()) {
         outcome.name = why;
     } else if (const std::optional<qint64> last = catalog.lastSyncMs();
@@ -273,7 +325,7 @@ int runSync(const QStringList &args) {
     } else {
         outcome = SyncGuest(paths).sync(timeoutSec);
         // Else it goes on by itself. This one had yet to start chitra-sync, or to have the session resumed.
-        if (outcome.name == QLatin1String("running") && !outcome.asked && !startSync(paths))
+        if (outcome.name == QLatin1String("running") && !outcome.asked && !(starter = startSync(paths)))
             outcome.name = QStringLiteral("failed");
     }
 
@@ -300,6 +352,8 @@ int runSync(const QStringList &args) {
     }
     if (outcome.name == QLatin1String("synced"))
         chitra::indexafterclose::startAfterSync(paths);
+    else if (outcome.name == QLatin1String("running")) // once that has ended (#759)
+        chitra::indexafterclose::startWhenSynced(paths, starter);
     return upToDate || outcome.name == QLatin1String("running") ? 0 : 1;
 }
 

@@ -171,7 +171,7 @@ int run(int argc, char *argv[]) {
         return runMcp(args);
 
     if (cmd == "index-after-close") // the app's own, as it quits
-        return chitra::indexafterclose::run();
+        return chitra::indexafterclose::run(args);
 
     if (cmd == "config") {
         if (args.size() == 3 && args.at(2) == "--print-defaults") {

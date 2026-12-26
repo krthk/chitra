@@ -19,6 +19,7 @@
 #include "autoindex.h"
 #include "buildinfo.h"
 #include "cachepass.h"
+#include "clisync.h"
 #include "detached.h"
 #include "indexjob.h"
 #include "processfd.h"
@@ -50,6 +51,17 @@ void askedToStop(int) {
     errno = savedErrno;
 }
 
+// Whether a run after a sync has something to do now, that it may.
+bool due(const Backend::Options &options) {
+    // The app looks for itself after a sync. Either may be missing: the session bus, or the app's connection.
+    if (SingleInstance::isRunning()
+        || syncserver::report(options.dataDir).value_or(QJsonObject()).value(QStringLiteral("app")).toBool())
+        return false;
+    const AutoIndex::Look look = AutoIndex::look({options.dataDir, options.cacheDir, false}, options.powerSupplies);
+    // Never before the user was told what the first run downloads: the notice is the window's.
+    return look.photos && look.introduced && !look.battery && !(look.settled && look.waitingFor.isEmpty());
+}
+
 } // namespace
 
 std::optional<config::Values> allowed(const Backend::Options &options) {
@@ -71,22 +83,22 @@ void start(const QStringList &program) {
 }
 
 void startAfterSync(const Backend::Options &options) {
-    const std::optional<config::Values> config = allowed(options);
-    if (!config || !options.startIndexAfterClose)
-        return;
-    // The app looks for itself after a sync. Either may be missing: the session bus, or the app's connection.
-    if (SingleInstance::isRunning() || syncserver::report(options.dataDir).value_or(QJsonObject()).value(QStringLiteral("app")).toBool())
-        return;
-    const AutoIndex::Look look = AutoIndex::look({options.dataDir, options.cacheDir, false}, options.powerSupplies);
-    // Never before the user was told what the first run downloads: the notice is the window's.
-    if (look.photos && look.introduced && !look.battery && !(look.settled && look.waitingFor.isEmpty()))
+    if (options.startIndexAfterClose && allowed(options) && due(options))
         options.startIndexAfterClose();
 }
 
-int run() {
+void startWhenSynced(const Backend::Options &options, qint64 starter) {
+    // The rest once it has ended: not here, where the server may take seconds to answer whether the app is open.
+    if (options.startIndexAfterClose && allowed(options))
+        startDetached(QStringList(options.program) << QStringLiteral("index-after-close") << QStringLiteral("--after-sync")
+                                                   << QString::number(starter),
+                      0);
+}
+
+int run(const QStringList &args) {
     QCoreApplication *const app = QCoreApplication::instance(); // qApp says it is a QGuiApplication
     const Backend::Options options = Backend::defaultOptions();
-    const std::optional<config::Values> config = allowed(options);
+    std::optional<config::Values> config = allowed(options);
     if (!config || ::pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
         return 0;
     // Before the lock: whoever sees that may send the signal.
@@ -96,6 +108,14 @@ int run() {
     const int lock = ::open(lockPath(options.dataDir).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (!takeLock(lock) || ::ftruncate(lock, 0) != 0)
         return 0;
+    // Before the log, which is of the last run: this one may come to none.
+    if (args.value(2) == QLatin1String("--after-sync")) {
+        const QByteArray line = QByteArray(R"({"phase":"sync"})").leftJustified(kReportBytes);
+        if (::pwrite(lock, line.constData(), size_t(line.size()), 0) != line.size()
+            || !cli::waitForSync(options, args.value(3).toLongLong(), g_stopPipe[0]) || !(config = allowed(options))
+            || !due(options) || ::ftruncate(lock, 0) != 0)
+            return 0;
+    }
     // Of this run only: a few lines.
     if (const Fd log(::open(inData(options.dataDir, "index-after-close.log").constData(),
                             O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)); log.fd >= 0)

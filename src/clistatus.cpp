@@ -86,6 +86,8 @@ void print(const QJsonObject &status) {
                                                         : phase == QLatin1String("faces") ? QStringLiteral(": finding faces")
                                                         : phase == QLatin1String("fetch") ? QStringLiteral(": downloading photos")
                                                                                           : QString()) + progress(index));
+    } else if (indexWaits == QLatin1String("sync")) {
+        out(QStringLiteral("  Indexing waits for the sync to end."));
     } else if (indexWaits == QLatin1String("battery")) {
         out(QStringLiteral("  Indexing paused on battery. Plug in, and open Chitra."));
     } else if (indexWaits == QLatin1String("app")) {
@@ -113,11 +115,15 @@ void print(const QJsonObject &status) {
 
 // What goes on without the window. While it is open, its own index is in its iCloud menu.
 QJsonObject indexStatus(const chitra::Backend::Options &paths, const chitra::config::Values &config, bool window, bool readable) {
-    const std::optional<QJsonObject> running = chitra::indexafterclose::report(paths.dataDir);
+    std::optional<QJsonObject> running = chitra::indexafterclose::report(paths.dataDir);
+    QString waiting;
+    if (running && running->value(QStringLiteral("phase")).toString() == QLatin1String("sync")) { // it only waits (#759)
+        running.reset();
+        waiting = QStringLiteral("sync");
+    }
     QJsonObject index = step(running.value_or(QJsonObject()));
     index.insert(QStringLiteral("running"), running.has_value());
-    QString waiting;
-    if (!running && !window && readable)
+    if (!running && waiting.isEmpty() && !window && readable)
         waiting = chitra::AutoIndex::waitingFor(chitra::AutoIndex::look({paths.dataDir, paths.cacheDir, false}, paths.powerSupplies),
                                                 config.value(QStringLiteral("search.index")).toString());
     index.insert(QStringLiteral("waiting_for"), waiting);
