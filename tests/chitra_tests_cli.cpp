@@ -497,7 +497,8 @@ private slots:
             {"salinas", 36.65, -121.70},    // 18 km from Monterey, named after Salinas
             {"santa cruz", 36.97, -122.02}, // a town with the name of an island, and of states elsewhere
             {"yosemite", 37.7459, -119.5936},
-            {"cordoba", 37.888, -4.779}, // in Spain: --place reads Córdoba as the state in Argentina first
+            {"cordoba", 37.888, -4.779}, // in Spain, whose province of that name comes after Argentina's
+            {"san jose", 37.3382, -121.8863}, // resolvePlace() reads San Jose as this city, before the province
         };
         QString sql;
         int minute = 60;
@@ -540,11 +541,21 @@ private slots:
         QCOMPARE(cliIds(find({"Santa Cruz"})), QStringList{"santa cruz"});
         const QJsonObject cordoba = find({"Cordoba"});
         QCOMPARE(cliIds(cordoba), QStringList{"cordoba"});
-        QCOMPARE(cordoba.value("area").toArray(), (QJsonArray{QJsonObject{{"kind", "town"}, {"name", QString::fromUtf8("Córdoba")}}}));
+        QCOMPARE(cordoba.value("area")[0].toObject().value("country").toString(), QString("Spain"));
         QVERIFY(execSql(dbPath, "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, latitude, "
                                 "longitude) VALUES ('icloud','cordoba argentina','PrimarySync','m-ca',1735600000000,20241231,-31.42,-64.18);"));
         QVERIFY(chitra::townnames::fill(dbPath, basemap, [] { return false; }).error.isEmpty());
         QCOMPARE(cliIds(find({"Cordoba"})), QStringList{"cordoba argentina"});
+        // San Jose is a major city before it is a province elsewhere; but the search field reads a province with a photo
+        // before a town, as --place does then.
+        QCOMPARE(cliIds(find({"San Jose"})), QStringList{"san jose"});
+        QVERIFY(execSql(dbPath, "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, latitude, "
+                                "longitude) VALUES ('icloud','costa rica','PrimarySync','m-cr',1735500000000,20241230,9.9333,-84.0833);"));
+        QVERIFY(chitra::townnames::fill(dbPath, basemap, [] { return false; }).error.isEmpty());
+        const QJsonObject sanJose = find({"San Jose"});
+        QCOMPARE(cliIds(sanJose), QStringList{"costa rica"});
+        QCOMPARE(sanJose.value("area").toArray(),
+                 (QJsonArray{QJsonObject{{"kind", "state"}, {"name", QString::fromUtf8("San José")}, {"country", "Costa Rica"}}}));
         // Several places: a photo in any of them, a town, a park, a state or a city.
         QCOMPARE(cliIds(find({"Monterey", "Salinas"})), (QStringList{"monterey", "big sur", "salinas"}));
         const QJsonObject either = find({"Monterey", "Yosemite"});

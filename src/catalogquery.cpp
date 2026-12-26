@@ -578,17 +578,41 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
     for (const QString &name : f.places) {
         ResolvedPlace place;
         QJsonObject area;
-        const bool known = resolvePlace(name, &place, &area);
+        bool known = resolvePlace(name, &place, &area);
         QStringList named;
         if (!townsCalled(name, &named, error))
             return false;
-        const int inRegion = place.region >= 0 && !named.isEmpty() ? hasPhotos(place.region) : 1;
-        if (inRegion < 0)
-            return false;
-        if (!named.isEmpty() && (place.region < 0 || inRegion == 0)) {
-            towns << named;
-            scope->area << QJsonObject{{QStringLiteral("kind"), QStringLiteral("town")}, {QStringLiteral("name"), named.first()}};
-            continue;
+        if (!named.isEmpty()) {
+            // Any country or state of that name with a photo comes first, the first that find() lists, even where
+            // resolvePlace() prefers a major city (San Jose); else the town.
+            QVector<int> candidates = m_regions->find(name);
+            if (place.region >= 0 && !candidates.contains(place.region))
+                candidates << place.region;
+            int region = -1;
+            for (const int id : std::as_const(candidates)) {
+                const int has = hasPhotos(id);
+                if (has < 0)
+                    return false;
+                if (has > 0) {
+                    region = id;
+                    break;
+                }
+            }
+            if (region < 0) {
+                towns << named;
+                scope->area << QJsonObject{{QStringLiteral("kind"), QStringLiteral("town")}, {QStringLiteral("name"), named.first()}};
+                continue;
+            }
+            if (region != place.region) {
+                const Regions::Region match = m_regions->region(region);
+                place = {};
+                place.region = region;
+                known = true;
+                area = {{QStringLiteral("kind"), match.isCountry() ? QStringLiteral("country") : QStringLiteral("state")},
+                        {QStringLiteral("name"), match.name}};
+                if (!match.isCountry())
+                    area.insert(QStringLiteral("country"), m_regions->region(match.country).name);
+            }
         }
         if (!known) {
             *error = QStringLiteral("no place called \"%1\" in the offline map").arg(name);
@@ -613,7 +637,9 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         anyPlace << outline(m_regions->boxes(id), QLatin1String("chitra_in_region"), id, &scope->values, &south, &north);
     for (const int id : std::as_const(features))
         anyPlace << outline(m_places->boxes(id), QLatin1String("chitra_in_feature"), id, &scope->values, &south, &north);
-    const bool located = south <= north || !circles.isEmpty(); // idx_assets_geo narrows the search
+    // idx_assets_geo narrows the search, but not with towns, which can be anywhere: no band bounds them, so forcing
+    // it would walk every photo with a location for each page too. SQLite plans such a query itself.
+    const bool located = (south <= north || !circles.isEmpty()) && towns.isEmpty();
     for (const LatLon &center : std::as_const(circles)) {
         // A bounding box for idx_assets_geo, then the exact distance.
         // A hair wider than the circle, so that rounding can't leave its edge out.
