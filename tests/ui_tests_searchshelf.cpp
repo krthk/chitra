@@ -1611,6 +1611,44 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Esc on a word's reading, which goes with what was typed: the photos have the keyboard, and Tab goes on from there.
+    // So does going back to another view.
+    void escFromAReadingGoesToThePhotos() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-esc-reading", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        typeText(ui.window, "john adams");
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchReadingPiece0"), kWorkerMs);
+        settle(ui.window);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(ui.window->activeFocusItem()->objectName(), QString("searchReadingPiece0"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY2(ui.hasVisibleLibraryFocus(), qPrintable(ui.window->activeFocusItem()->objectName()));
+        settle(ui.window);
+        QVERIFY2(ui.hasVisibleLibraryFocus(), qPrintable(ui.window->activeFocusItem()->objectName()));
+        QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString());
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY2(ui.window->activeFocusItem()->objectName().startsWith("timeline"), qPrintable(ui.window->activeFocusItem()->objectName()));
+
+        click(ui.window, named(ui.root, "navFavorites"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("favorites"));
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        typeText(ui.window, "john adams");
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchReadingPiece0"), kWorkerMs);
+        settle(ui.window);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(ui.window->activeFocusItem()->objectName(), QString("searchReadingPiece0"));
+        ui.backend->goBack();
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Tab leaves the date picker for the photos as it does the tiles, from its months and its days: not to its Back.
     void tabLeavesTheDatePicker() {
         UiHarness ui;

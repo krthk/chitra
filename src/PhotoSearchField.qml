@@ -168,8 +168,7 @@ FocusScope {
         if (!edited)
             return
         const rest = typedBefore(at).replace(/\s+$/, "")
-        edited = false
-        search.stopReading()
+        dropReading()
         input.text = rest
     }
 
@@ -204,8 +203,7 @@ FocusScope {
     function revert() {
         if (!edited)
             return
-        edited = false
-        search.stopReading()
+        dropReading()
         if (!search.running)
             backendRef.revertSearch()
         input.text = search.text
@@ -274,9 +272,16 @@ FocusScope {
             input.text = search.text
     }
 
-    function clear() {
+    // What is typed isn't being edited any more, and how it is read goes. The keyboard first: it would be left nowhere.
+    function dropReading() {
+        if (reading !== null && reading.activeFocus)
+            focusInput()
         edited = false
         search.stopReading()
+    }
+
+    function clear() {
+        dropReading()
         input.text = ""
         clearing = true // whoever clears it says where the keyboard goes
         backendRef.endSearch()
@@ -327,8 +332,7 @@ FocusScope {
             root.arriving = root.backendRef.activeView === "search"
             if (root.arriving)
                 return
-            root.edited = false
-            root.search.stopReading()
+            root.dropReading()
             root.showQuery()
             if (!root.clearing)
                 root.departed()
