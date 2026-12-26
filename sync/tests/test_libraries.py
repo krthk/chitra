@@ -9,6 +9,7 @@ import base64
 import copy
 import datetime as dt
 import io
+import itertools
 import json
 from pathlib import Path
 import plistlib
@@ -172,6 +173,9 @@ class CloudKitHosts:
                 if self.record_errors.get(record["recordName"]):
                     record = {"recordName": record["recordName"],
                               "serverErrorCode": self.record_errors[record["recordName"]].pop(0)}
+                elif op["operationType"] == "forceDelete":  # answered alike if there was none (2026-12-26)
+                    self.members.pop(record["recordName"], None)
+                    record = {"recordName": record["recordName"], "deleted": True}
                 elif op["operationType"] == "update" and record["recordType"] == "CPLAlbum":
                     stored = self.albums[record["recordName"]]
                     if op["record"].get("recordChangeTag") != stored["recordChangeTag"]:
@@ -2019,12 +2023,11 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.on_answered = on_answered
         return ready, go
 
-    def test_an_add_and_a_delete_take_turns(self) -> None:
+    def test_adds_removals_and_deletes_take_turns(self) -> None:
         album = self.album_with_photos()
         self.seed_photos("P3")
-        for first, second, event in (("album_delete", "album_add", "album_added"),
-                                     ("album_add", "album_delete", "album_deleted"),
-                                     ("album_delete", "album_delete", "album_deleted")):
+        answers = {"album_add": "album_added", "album_remove": "album_removed", "album_delete": "album_deleted"}
+        for first, second in itertools.product(answers, answers):
             with self.subTest(first=first, second=second):
                 self.fresh()
                 self.hosts.modify_answers = [(200, {"records": [{"recordName": album, "serverErrorCode": "BAD_REQUEST"}]})]
@@ -2032,10 +2035,10 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.srv.handle_command({"cmd": first, "id": 1, "album_id": album, "asset_ids": ["P3"]})
                 self.assertTrue(ready.wait(10))
                 self.srv.handle_command({"cmd": second, "id": 2, "album_id": album, "asset_ids": ["P3"]})
-                refused = self.events(event)[-1]
+                refused = self.events(answers[second])[-1]
                 self.assertEqual((refused["id"], refused["code"]), (2, "write_busy"))
                 go.set()
-                answer = "album_added" if first == "album_add" else "album_deleted"
+                answer = answers[first]
                 deadline = time.monotonic() + 10
                 while not any(e["id"] == 1 for e in self.events(answer)) and time.monotonic() < deadline:
                     time.sleep(0.01)
@@ -2185,7 +2188,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def test_a_write_whose_worker_cannot_start_leaves_the_next_one_free(self) -> None:
         album = self.album_with_photos()
         self.seed_photos("P3")
-        for cmd in ("album_add", "album_delete", "album_create"):
+        for cmd in ("album_add", "album_remove", "album_delete", "album_create"):
             with self.subTest(cmd), patch.object(server_mod.threading.Thread, "start",
                                                  side_effect=RuntimeError("can't start new thread")):
                 with self.assertRaises(RuntimeError):  # the hub answers it as command_failed
@@ -2248,6 +2251,317 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.events("upload_state")[-1]["state"], "done")  # the photo is in iCloud
         self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")  # nothing more under it
 
+    # album_remove: photos leave a user album and stay in the library (#33).
+
+    def start_remove(self, album_id: Any, *names: Any) -> None:
+        self.srv.handle_command({"cmd": "album_remove", "id": 5, "album_id": album_id, "asset_ids": list(names)})
+
+    def remove(self, album_id: str, *names: str) -> dict[str, Any]:
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.start_remove(album_id, *names)
+            self.srv._album_remove_thread.join(10)
+        return self.events("album_removed")[-1]
+
+    def removed_requests(self) -> list[list[str]]:
+        """The photos of each request that deleted relations, and of no other write."""
+        for body in self.deletes():
+            self.assertEqual({op["operationType"] for op in body["operations"]}, {"forceDelete"})
+        return self.added_requests()
+
+    def shared_library_member(self, name: str, album_id: str) -> str:
+        """A Shared Library photo in an album: only the relation feed tells of it. Returns its relation's name."""
+        self.seed_photos(name, zone="SharedSync-A")
+        self.hosts.member(name, album_id)
+        relation = f"{name}-IN-{album_id}"
+        self.hosts.unlisted_members.add(relation)
+        self.hosts.relations = [self.hosts.members[relation]]
+        self.album_sync()
+        self.hosts.relations = []
+        self.assertIn(name, self.live_albums()[album_id])
+        return relation
+
+    def test_removing_photos_deletes_only_their_relations(self) -> None:
+        album = self.album_with_photos()
+        self.hosts.album("OTHER", "Other")
+        self.hosts.member("P2", "OTHER")
+        self.shared_library_member("ours", album)
+        photos, assets = self.rows("SELECT * FROM assets ORDER BY asset_id"), copy.deepcopy(self.hosts.assets_in)
+        self.assertEqual(self.live_albums(), {album: ["P1", "P2", "ours"], "OTHER": ["P2"]})
+        self.fresh()
+
+        reply = self.remove(album, "P2", "ours", "P2")
+        self.assertEqual(reply, {"event": "album_removed", "id": 5, "album_id": album, "ok": True,
+                                 "removed": ["P2", "ours"], "failed": []})
+        ((database, body),) = self.hosts.sent("/records/modify")
+        self.assertEqual((database, body["zoneID"], body["atomic"]), ("private", PERSONAL, False))
+        self.assertEqual(body["operations"], [{"operationType": "forceDelete", "record": {
+            "recordName": f"{name}-IN-{album}", "recordType": "CPLContainerRelation", "zoneID": PERSONAL,
+            "fields": {}, "pluginFields": {}}} for name in ("P2", "ours")])
+        self.assertEqual(sorted(self.hosts.members), [f"P1-IN-{album}", "P2-IN-OTHER"])
+        self.assertEqual(self.hosts.assets_in, assets)
+        self.assertEqual(self.live_albums(), {album: ["P1"], "OTHER": ["P2"]})
+        self.assertEqual(self.rows("SELECT * FROM assets ORDER BY asset_id"), photos)
+        self.assertEqual(self.rows("SELECT * FROM pending_deletions"), [])
+        self.assertEqual(self.rows(f"SELECT item_count, cover_asset_id FROM albums WHERE album_id = '{album}'"),
+                         [(1, "P1")])
+        names = [e["event"] for e in _parse_events(self.out) if e["event"] != "asset_failed"]  # the sync's covers
+        self.assertEqual(names, ["albums_updated", "album_removed"])
+
+        self.assertTrue(self.remove(album, "P1")["ok"])
+        self.assertEqual(self.rows(f"SELECT item_count, cover_asset_id FROM albums WHERE album_id = '{album}'"),
+                         [(0, "")])
+
+    def test_a_photo_no_longer_in_the_album_counts_as_removed(self) -> None:
+        album = self.album_with_photos()
+        del self.hosts.members[f"P1-IN-{album}"]  # another device was first
+        self.hosts.record_errors = {f"P2-IN-{album}": ["NOT_FOUND"]}
+        reply = self.remove(album, "P1", "P2")
+        self.assertEqual((reply["ok"], reply["removed"]), (True, ["P1", "P2"]))
+        self.assertEqual(self.removed_requests(), [["P1", "P2"]])
+        self.assertEqual(self.members(album), [])
+
+    def test_only_removals_turned_down_as_busy_are_sent_again(self) -> None:
+        album = self.album_with_photos()
+        self.hosts.record_errors = {f"P1-IN-{album}": ["BAD_REQUEST"], f"P2-IN-{album}": ["THROTTLED"]}
+        reply = self.remove(album, "P1", "P2")
+        self.assertEqual((reply["ok"], reply["code"], reply["removed"], reply["failed"]),
+                         (False, "album_remove_failed", ["P2"], [{"asset_id": "P1", "code": "refused"}]))
+        self.assertEqual(self.removed_requests(), [["P1", "P2"], ["P2"]])
+        self.assertEqual(self.members(album), ["P1"])
+        for answers, ok in (([BUSY], True), ([BUSY] * 4, False)):
+            with self.subTest(answers=len(answers)):
+                self.fresh()
+                self.hosts.modify_answers = list(answers)
+                self.assertEqual(self.remove(album, "P1")["ok"], ok)
+                self.assertEqual(len(self.removed_requests()), 2 if ok else 4)
+                self.assertEqual(self.events("auth_state"), [])  # busy never ends the session
+
+    def test_a_removal_icloud_may_have_taken_is_never_sent_again(self) -> None:
+        album = self.album_with_photos()
+        lib = self.srv._libraries["root"]
+        sent: list[int] = []
+
+        def timeout(**kwargs: Any) -> Any:
+            sent.append(1)
+            raise server_mod.requests.Timeout("read timed out")
+
+        with patch.object(lib._client, "modify", timeout):
+            reply = self.remove(album, "P1")
+        self.assertEqual((sent, reply["ok"], reply["removed"]), ([1], False, []))
+        self.assertEqual(reply["failed"], [{"asset_id": "P1", "code": "not_confirmed"}])
+        self.assertEqual(self.members(album), ["P1", "P2"])  # the next album change settles it
+
+    def test_a_removal_without_a_clear_answer_for_each_photo_ends_the_run(self) -> None:
+        """One left out of the answer, or answered as a record that is still there."""
+        names = [f"P{n:03}" for n in range(1, 151)]
+        still_there = {"recordType": "CPLContainerRelation", "fields": {}, "recordChangeTag": "tag-1"}
+        for how, answer in (("left out", None), ("not deleted", still_there)):
+            with self.subTest(how):
+                self.setUp()
+                album = self.album_of(names)
+                self.hosts.modify_answers = [(200, {"records": [
+                    {"recordName": f"{name}-IN-{album}", **({"deleted": True} if name != "P002" else answer or {})}
+                    for name in names[:100] if name != "P002" or answer]})]
+                reply = self.remove(album, *names)
+                self.assertEqual(self.removed_requests(), [names[:100]])
+                self.assertEqual(reply["removed"], [n for n in names[:100] if n != "P002"])
+                self.assertEqual({f["asset_id"]: f["code"] for f in reply["failed"]},
+                                 dict.fromkeys(["P002", *names[100:]], "not_confirmed"))
+                self.assertEqual(self.members(album), ["P002", *names[100:]])
+
+    def album_of(self, names: list[str]) -> str:
+        """The album BIG with these photos, as a sync brought it."""
+        self.srv._ensure_libraries()
+        self.seed_photos(*names)
+        self.hosts.album("BIG", "Big")
+        for name in names:
+            self.hosts.member(name, "BIG")
+        self.album_sync()
+        self.assertEqual(self.members("BIG"), names)
+        self.fresh()
+        return "BIG"
+
+    def test_a_batch_that_fails_leaves_the_photos_of_the_first_removed(self) -> None:
+        names = [f"P{n:03}" for n in range(150)]
+        for status, body in ((500, {"serverErrorCode": "INTERNAL_ERROR"}),
+                             (401, {"serverErrorCode": "AUTHENTICATION_FAILED"})):
+            with self.subTest(status):
+                self.setUp()
+                album = self.album_of(names)
+
+                def then_fails(endpoint: str, _: dict[str, Any]) -> None:
+                    if endpoint == "records/modify":
+                        self.hosts.failures["records/modify"] = [(status, body)]
+                self.hosts.on_answered = then_fails
+                reply = self.remove(album, *names)
+                self.assertEqual(self.removed_requests(), [names[:100], names[100:]])
+                self.assertEqual((reply["ok"], reply["removed"]), (False, names[:100]))
+                self.assertEqual(reply["failed"], [{"asset_id": n, "code": "not_confirmed"} for n in names[100:]])
+                self.assertEqual(self.members(album), names[100:])
+                self.assertEqual([e["state"] for e in self.events("auth_state")],
+                                 ["session_expired"] if status == 401 else [])
+                if status == 401:
+                    told = [e["event"] for e in _parse_events(self.out)]
+                    self.assertLess(told.index("album_removed"), told.index("auth_state"))
+
+    def test_removing_photos_is_refused_without_a_request(self) -> None:
+        album = self.album_with_photos()
+        with self.srv.db._write() as cur:
+            cur.execute("INSERT INTO albums (source_id, album_id, zone_name, kind, title, is_deleted) VALUES"
+                        " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travels', 0),"
+                        " ('icloud', 'OLD', 'PrimarySync', 'album', 'Old', 1),"
+                        " ('icloud_shared', 'THEIRS', '', 'shared', 'Family', 0)")
+        before = self.live_albums()
+        for album_id, ids, code in ((album, [], "invalid_request"), (album, ["P"] * 501, "invalid_request"),
+                                    (album, [1], "invalid_request"), (album, [""], "invalid_request"),
+                                    (None, ["P1"], "invalid_request"), ("FOLD", ["P1"], "album_unavailable"),
+                                    ("OLD", ["P1"], "album_unavailable"), ("THEIRS", ["P1"], "album_unavailable"),
+                                    ("UNKNOWN", ["P1"], "album_unavailable"), (album, ["P1"], "writes_unavailable")):
+            with self.subTest(album_id=album_id, ids=ids[:1], code=code):
+                self.srv._icloud_writes = code != "writes_unavailable"
+                self.start_remove(album_id, *ids)
+                self.assertEqual(self.events("album_removed")[-1], {
+                    "event": "album_removed", "id": 5, "album_id": album_id, "ok": False, "code": code,
+                    "removed": [], "failed": []})
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(self.live_albums(), before)
+
+    def test_signing_out_during_a_removal_leaves_the_catalog_alone(self) -> None:
+        names = [f"P{n:03}" for n in range(150)]
+        album = self.album_of(names)
+        ready, go = self.held_at("records/modify")
+        old = self.srv
+        self.start_remove(album, *names)
+        self.assertTrue(ready.wait(10))
+        self.srv = old.handle_command({"cmd": "sign_out", "id": 7})
+        self.addCleanup(self.srv.shutdown)
+        go.set()
+        old._album_remove_thread.join(10)
+        self.assertFalse(old._album_remove_thread.is_alive() or old._album_add_busy)
+        self.assertEqual(self.removed_requests(), [names[:100]])  # nothing goes out once signed out
+        self.assertEqual(self.events("album_removed"), [])
+        self.assertEqual(self.members(album), names)
+
+    def test_a_listing_or_relation_page_older_than_the_removal_does_not_bring_the_photo_back(self) -> None:
+        """The removal lands while a sync waits for this answer, which still has the photo."""
+        for name, kind in (("P2", "CPLContainerRelationLiveByAssetDate"), ("ours", "relation feed")):
+            with self.subTest(name):
+                self.setUp()
+                album = self.album_with_photos()
+                self.shared_library_member("ours", album)
+                self.srv.db.mark_album_members_pending([album])
+                self.hosts.relations = [self.hosts.members[f"{name}-IN-{album}"]]
+                removed: list[dict[str, Any]] = []
+
+                def on_answered(_endpoint: str, body: dict[str, Any]) -> None:
+                    shown = (any("containerId" in z.get("desiredKeys", ()) for z in body.get("zones", ()))
+                             if kind == "relation feed" else body.get("query", {}).get("recordType") == kind)
+                    if shown and not removed:
+                        removed.append({})  # the removal's own request comes by here too
+                        removed[0] = self.remove(album, name)
+                self.hosts.on_answered = on_answered
+                self.album_sync()
+                self.assertTrue(removed and removed[0]["ok"])
+                left = sorted({"P1", "P2", "ours"} - {name})
+                self.assertEqual(self.live_albums(), {album: left})
+                self.assertEqual(self.shown_count(album), 2)
+
+    def test_a_listing_that_lags_the_removal_does_not_bring_the_photo_back(self) -> None:
+        album = self.album_with_photos()
+        relation = self.shared_library_member("ours", album)
+        self.assertTrue(self.remove(album, "P2", "ours")["ok"])
+        lagging = {f"P2-IN-{album}": {"recordName": f"P2-IN-{album}"}}  # what the index still lists
+        self.hosts.relations = [{"recordName": relation, "recordType": "CPLContainerRelation", "fields": {
+            "itemId": {"type": "STRING", "value": "ours"}, "containerId": {"type": "STRING", "value": album}}}]
+        self.srv.db.mark_album_members_pending([album])
+        answer = self.hosts.answer
+
+        def lags(request: Any) -> Any:
+            listed = "CPLContainerRelationLiveByAssetDate" in str(request.body)
+            with patch.dict(self.hosts.members, lagging if listed else {}):
+                return answer(request)
+        with patch.object(self.hosts, "answer", lags):
+            self.album_sync()
+        self.assertEqual(self.album_lookups(relation) and self.album_lookups(f"P2-IN-{album}"), [[f"P2-IN-{album}"]])
+        self.assertEqual(self.live_albums(), {album: ["P1"]})
+        self.assertTrue(self.albums_synced())  # nothing is left for the next sync
+
+    def test_a_photo_added_again_on_another_device_comes_back(self) -> None:
+        for name in ("P2", "ours"):
+            with self.subTest(name):
+                self.setUp()
+                album = self.album_with_photos()
+                relation = self.shared_library_member("ours", album)
+                self.assertTrue(self.remove(album, name)["ok"])
+                self.hosts.member(name, album)
+                if name == "ours":
+                    self.hosts.unlisted_members.add(relation)
+                    self.hosts.relations = [self.hosts.members[relation]]
+                self.srv.db.mark_album_members_pending([album])
+                self.album_sync()
+                self.assertEqual(self.live_albums(), {album: ["P1", "P2", "ours"]})
+                self.hosts.relations = []
+                self.assertTrue(self.remove(album, name)["ok"])  # and may be taken out again
+                self.srv.db.mark_album_members_pending([album])
+                self.album_sync()
+                self.assertEqual(self.live_albums(), {album: sorted({"P1", "P2", "ours"} - {name})})
+
+    def test_a_photo_added_again_elsewhere_that_icloud_could_not_be_asked_about_comes_with_the_next_sync(self) -> None:
+        """What showed it must not be left behind: neither the album's mark nor the feed's token moves on."""
+        key = server_mod.ALBUM_RELATIONS_ZONE_KEY
+        for name in ("P2", "ours"):
+            with self.subTest(name):
+                self.setUp()
+                album = self.album_with_photos()
+                relation = f"{name}-IN-{album}"
+                self.shared_library_member("ours", album)
+                self.assertTrue(self.remove(album, name)["ok"])
+                self.hosts.member(name, album)
+                if name == "ours":
+                    self.hosts.unlisted_members.add(relation)
+                    self.hosts.relations = [self.hosts.members[relation]]
+                self.srv.db.mark_album_members_pending([album])
+                self.srv.db.upsert_zone_state(key, sync_token="tok-before", total_remote_count=0,
+                                              initial_crawl_done=True)
+                self.hosts.lookup_answers_for[relation] = [
+                    (200, {"records": [{"recordName": relation, "serverErrorCode": "ZONE_BUSY"}]})]
+                self.album_sync()
+                self.assertNotIn(name, self.live_albums()[album])
+                self.assertFalse(self.albums_synced())
+                if name == "ours":
+                    self.assertEqual(self.srv.db.get_zone_state(key).sync_token, "tok-before")
+                self.album_sync()
+                self.assertEqual(self.live_albums(), {album: ["P1", "P2", "ours"]})
+                self.assertTrue(self.albums_synced())
+
+    def test_a_photo_added_again_from_chitra_comes_back(self) -> None:
+        album = self.album_with_photos()
+        self.assertTrue(self.remove(album, "P2")["ok"])
+        self.assertEqual(self.add(album, "P2")["added"], ["P2"])
+        self.assertEqual(self.live_albums(), {album: ["P1", "P2"]})
+        self.srv.db.mark_album_members_pending([album])
+        self.album_sync()
+        self.assertEqual(self.live_albums(), {album: ["P1", "P2"]})
+        self.assertEqual(self.srv.db.members_awaiting_listing(), [])  # the listing's own row now
+
+    def test_a_removed_photo_no_longer_waits_to_be_added(self) -> None:
+        album = self.waiting_album("S1", "S2")
+        self.assertTrue(self.remove(album, "S1")["ok"])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S2"]})
+        self.assertEqual(self.events("album_waiting")[-1]["count"], 1)
+
+    def test_a_removal_the_catalog_could_not_keep_leaves_the_photo_to_the_listing(self) -> None:
+        album = self.album_with_photos()
+        with patch.object(self.srv.db, "_refresh_one_album_summary_locked", side_effect=OSError("disk full")):
+            reply = self.remove(album, "P2")
+        self.assertEqual((reply["ok"], reply["removed"]), (False, []))
+        self.assertEqual(reply["failed"], [{"asset_id": "P2", "code": "not_confirmed"}])
+        self.assertEqual(self.srv.db._removed_members, set())
+        self.assertEqual(self.live_albums(), {album: ["P1", "P2"]})
+        self.srv.db.mark_album_members_pending([album])  # as the change feed has it
+        self.album_sync()
+        self.assertEqual(self.live_albums(), {album: ["P1"]})
+
     def relation_writes(self) -> list[dict[str, Any]]:
         """The album memberships written to iCloud."""
         return [op["record"] for _, ep, body in self.hosts.requests if ep.endswith("/records/modify")
@@ -2273,6 +2587,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def album_sync(self) -> None:
         """What a sync runs when iCloud reports album changes: the listing, then memberships."""
+        self.srv._sync_session = self.srv._current_session()
         self.srv._sync_user_albums("PrimarySync", self.srv._libraries["root"], has_shared_library=True)
 
     def live_albums(self) -> dict[str, list[str]]:

@@ -264,7 +264,15 @@ effect at the next start. With writes on, you can:
   own. Choosing one asks first, as everyone in that album will see the photos. What is posted is
   the photo with its Photos edits at about screen size, or the video; a Live Photo goes as a still. The
   location saved in a photo goes with it. The sidebar's iCloud menu shows how far it is, and
-  **Stop Posting** there ends it. Chitra can't take a post back yet.
+  **Stop Posting** there ends it.
+- **Remove photos from an album**: open the album and choose **Remove from Album** in a photo's menu, for
+  the photo you're on or the selected ones, up to 500 at a time. They stay in your library. **Undo** in
+  the message that follows, or `Ctrl+Z`, adds them again; in an album you sorted by hand they may
+  end up in another place. `Del` in an album asks whether to delete the photos or only
+  remove them from it.
+- **Take back a post from a Shared Album**: the same menu item, or `Del`. Chitra asks first, as the photos go for
+  everyone in the album and this can't be undone. You can remove what you posted, and anything in an
+  album you own. Photos in your library stay.
 - **Create an album**: choose **New Album…** in that sheet, or the **+** beside **My Albums**
   for an empty one, which opens once iCloud has made it.
 - **Delete an album**: right-click it in the sidebar and choose **Delete Album…**. Chitra asks
@@ -278,7 +286,7 @@ album, drop on it in the sidebar or use its right-click menu (**Add Photos…**,
 **Add Folder…**, **Paste into Album**). Dropping on **New Album**, which appears in the
 sidebar while you drag, asks for a name and creates the album first.
 
-Chitra can't remove photos from an album or rename an album yet: use Photos on an Apple device
+Chitra can't rename an album yet: use Photos on an Apple device
 or iCloud.com.
 
 Added files appear at once at their capture date and upload one at a time. `Ctrl+Z`
@@ -337,10 +345,10 @@ between fit and full detail.
 | `Ctrl+O` | Open the current photo or video with another app |
 | `F` | Favorite/unfavorite the current photo or video, or the selected ones (iCloud writes enabled) |
 | `A` | Add the current photo or video to an album, or the selected ones (iCloud writes enabled) |
-| `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation, or the selected ones (iCloud writes enabled) |
+| `Del` / `Backspace` | Move the current photo or video to iCloud Recently Deleted after confirmation, or the selected ones (iCloud writes enabled). In an album it also offers to only remove them from it |
 | `Ctrl+Shift+I` / drop files on the window | Add photos and videos to iCloud (iCloud writes enabled) |
 | `Ctrl+V` | Add the copied photo or files to iCloud (iCloud writes enabled) |
-| `Ctrl+Z` | Undo adding files, before they upload |
+| `Ctrl+Z` | Undo adding files, before they upload, or removing photos from an album, while its message shows |
 | `Right-click` / `Menu` / `Shift+F10` | Open context menu on a photo in the gallery or viewer |
 | `R` | Sync now |
 | `Shift+R` | Pause or resume syncing (also in the sidebar's iCloud menu) |

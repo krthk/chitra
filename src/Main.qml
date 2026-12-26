@@ -83,6 +83,7 @@ ApplicationWindow {
     readonly property var uploadConfirmSheet: uploadConfirmSheetLoader.item
     readonly property var deleteSheet: deleteSheetLoader.item
     readonly property var deleteAlbumSheet: deleteAlbumSheetLoader.item
+    readonly property var removePostsSheet: removePostsSheetLoader.item
     readonly property var debugSheet: debugSheetLoader.item
     readonly property var albumProposalSheet: albumProposalLoader.item
     readonly property var albumPickerSheet: albumPickerLoader.item
@@ -91,9 +92,10 @@ ApplicationWindow {
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
                                          || signOutDialog.opened || albumProposalDialog.opened || indexDialog.opened
-                                         || albumPickerDialog.opened || deleteAlbumDialog.opened
-                                         // Keys typed while its photos are looked up are meant for its field.
+                                         || albumPickerDialog.opened || deleteAlbumDialog.opened || removePostsDialog.opened
+                                         // Keys typed while its photos are looked up are meant for its field, or its buttons.
                                          || Boolean(backend.albumPicker && backend.albumPicker.checking)
+                                         || Boolean(backend.albumRemoval && backend.albumRemoval.checking)
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: sidebar.headerFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
@@ -718,7 +720,7 @@ ApplicationWindow {
     Shortcut {
         sequences: ["Del", "Backspace"]
         autoRepeat: false
-        enabled: !win.typing && backend.deleteTarget.enabled
+        enabled: !win.typing && Boolean(win.binTarget.enabled)
                  && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView))
         onActivated: win.promptDeleteCurrent()
     }
@@ -732,7 +734,11 @@ ApplicationWindow {
     function uploadAlbum() { return backend.activeView === "album" ? backend.activeAlbumId : "" }
     Shortcut { sequence: "Ctrl+Shift+I"; enabled: !win.typing; onActivated: backend.uploads.importFiles(win.uploadAlbum()) }
     Shortcut { sequences: [StandardKey.Paste]; enabled: !win.typing; onActivated: backend.uploads.paste(win.uploadAlbum()) }
-    Shortcut { sequences: [StandardKey.Undo]; enabled: !win.typing && backend.uploads.undoText !== ""; onActivated: backend.uploads.undo() }
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: !win.typing && (backend.uploads.undoText !== "" || backend.albumRemoval.canUndo)
+        onActivated: backend.uploads.undoText !== "" ? backend.uploads.undo() : backend.albumRemoval.undo()
+    }
     Shortcut {
         sequence: "P"
         enabled: !win.typing && !backend.viewerOpen
@@ -1192,7 +1198,15 @@ ApplicationWindow {
         return name
     }
 
+    // What Del and the bin act on: a post of a Shared Album isn't in the library, it can only leave the album.
+    readonly property var binTarget: backend.removalTarget.shared ? backend.removalTarget : backend.deleteTarget
+
     function promptDeleteCurrent() {
+        const removal = backend.removalTarget
+        if (removal.shared) {
+            backend.albumRemoval.start()
+            return
+        }
         const ids = backend.deletableIds()
         if (ids.length === 0)
             return
@@ -1200,12 +1214,14 @@ ApplicationWindow {
         // until a delete can be taken back in Chitra, none happens on one key press.
         const target = backend.deleteTarget
         deleteDialog.targetIds = ids
+        deleteDialog.albumId = removal.enabled ? removal.albumId : ""
+        deleteDialog.albumTitle = removal.enabled ? removal.albumTitle : ""
         deleteDialog.targetFilename = target.filename || ""
         deleteDialog.targetIsVideo = Boolean(target.isVideo)
         deleteDialog.open()
     }
 
-    // What Favorite, Add to Album and Delete say for a selection: what they would do to how many, or why they can't.
+    // What Favorite, Add to Album, Remove from Album and Delete say for a selection: what they would do to how many, or why they can't.
     function selectionFavoriteText(target) {
         const _lang = translator.language
         if (target.tooMany)
@@ -1220,6 +1236,29 @@ ApplicationWindow {
         if (target.tooMany)
             return qsTr("Select up to %Ln photos at a time", "", target.limit)
         return target.count === 0 ? qsTr("Add to Album…") : qsTr("Add %Ln Photos to an Album…", "", target.count)
+    }
+    // “…”: a Shared Album asks first.
+    function selectionRemovalText(target) {
+        const _lang = translator.language
+        if (target.tooMany)
+            return qsTr("Select up to %Ln photos at a time", "", target.limit)
+        if (target.count === 0)
+            return target.shared ? qsTr("Remove from Album…") : qsTr("Remove from Album")
+        return target.shared ? qsTr("Remove %Ln Photos from Album…", "", target.count)
+                             : qsTr("Remove %Ln Photos from Album", "", target.count)
+    }
+    // Beside Add to Album in the user's own albums; in a Shared Album in the place of Delete.
+    function removalMenuItem(shared, several) {
+        const _lang = translator.language
+        const target = backend.removalTarget
+        return {
+            id: shared ? "removePost" : "removeFromAlbum",
+            visible: Boolean(target.available) && target.shared === shared,
+            enabled: Boolean(target.enabled),
+            destructive: shared,
+            text: several ? win.selectionRemovalText(target) : shared ? qsTr("Remove from Album…") : qsTr("Remove from Album"),
+            shortcut: shared ? "Del" : ""
+        }
     }
     function selectionDeleteText(target) {
         const _lang = translator.language
@@ -1255,6 +1294,7 @@ ApplicationWindow {
                         text: win.selectionAlbumText(albums),
                         shortcut: "A"
                     },
+                    win.removalMenuItem(false, true),
                     { separator: true },
                     { id: "copy", text: qsTr("Copy %Ln Photos", "", photoContextMenu.multiCount), shortcut: "Ctrl+C" },
                     { id: "export", text: qsTr("Export %Ln Originals…", "", photoContextMenu.multiCount), shortcut: "Ctrl+S" },
@@ -1268,7 +1308,8 @@ ApplicationWindow {
                         destructive: true,
                         text: win.selectionDeleteText(dels),
                         shortcut: "Del"
-                    }
+                    },
+                    win.removalMenuItem(true, true)
                 ]
             }
             const importItems = [
@@ -1310,6 +1351,7 @@ ApplicationWindow {
                     text: qsTr("Add to Album…"),
                     shortcut: "A"
                 },
+                win.removalMenuItem(false, false),
                 { separator: true },
                 { id: "openWith", text: qsTr("Open With…"), shortcut: "Ctrl+O" },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
@@ -1324,7 +1366,8 @@ ApplicationWindow {
                     destructive: true,
                     text: qsTr("Delete…"),
                     shortcut: "Del"
-                }
+                },
+                win.removalMenuItem(true, false)
             ].concat(importItems)
         }
 
@@ -1354,6 +1397,7 @@ ApplicationWindow {
                     text: qsTr("Add to Album…"),
                     shortcut: "A"
                 },
+                win.removalMenuItem(false, false),
                 {
                     id: "livePhoto",
                     visible: win.viewerIsLivePhoto,
@@ -1390,7 +1434,8 @@ ApplicationWindow {
                     destructive: true,
                     text: qsTr("Delete…"),
                     shortcut: "Del"
-                }
+                },
+                win.removalMenuItem(true, false)
             ]
         }
 
@@ -1431,6 +1476,18 @@ ApplicationWindow {
                     return
             }
             backend.albumPicker.open()
+        } else if (actionId === "removeFromAlbum" || actionId === "removePost") {
+            if (gridSingle) {
+                if (resolvedIdx < 0)
+                    return
+                backend.setFocusedIndex(resolvedIdx)
+                if (backend.removalTarget.compositeKey !== photoContextMenu.targetCompositeKey)
+                    return
+            } else if (photoContextMenu.contextKind === "viewer") {
+                if (!backend.viewerOpen || backend.viewerAsset.compositeKey !== photoContextMenu.targetCompositeKey)
+                    return
+            }
+            backend.albumRemoval.start()
         } else if (actionId === "livePhoto") {
             backend.toggleLivePhotoPlayback()
         } else if (actionId === "videoPlayPause") {
@@ -2234,12 +2291,12 @@ ApplicationWindow {
 
                                 IconButton {
                                     objectName: "selectionDeleteButton"
-                                    readonly property var target: backend.deleteTarget
+                                    readonly property var target: win.binTarget
                                     visible: win.selecting && Boolean(target.available)
                                     enabled: Boolean(target.enabled)
                                     opacity: target.count > 0 ? 1 : 0.5 // no blink while a change is on its way to iCloud
                                     glyph: win.glyphTrash
-                                    tip: win.selectionDeleteText(target)
+                                    tip: target.shared ? win.selectionRemovalText(target) : win.selectionDeleteText(target)
                                     ToolTip.text: tip + " (Del)"
                                     ToolTip.visible: selectionDeleteHover.hovered
                                     HoverHandler { id: selectionDeleteHover }
@@ -6154,6 +6211,16 @@ ApplicationWindow {
                 }
 
                 SecondaryButton {
+                    objectName: "undoRemovalButton"
+                    visible: Boolean(backend.albumRemoval && backend.albumRemoval.canUndo)
+                    implicitHeight: 28
+                    leftPadding: 10
+                    rightPadding: 10
+                    text: qsTr("Undo")
+                    Accessible.description: qsTr("Adds the photos to the album again (Ctrl+Z)")
+                    onClicked: backend.albumRemoval.undo()
+                }
+                SecondaryButton {
                     objectName: "toastDismissButton"
                     implicitHeight: 28
                     leftPadding: 10
@@ -6444,6 +6511,9 @@ ApplicationWindow {
         readonly property bool several: targetIds.length > 1
         property string targetFilename: ""
         property bool targetIsVideo: false
+        // The user's own album they are in, if one is open: Remove from Album is offered too.
+        property string albumId: ""
+        property string albumTitle: ""
 
         Connections {
             target: backend
@@ -6469,7 +6539,13 @@ ApplicationWindow {
                 sheet.filename = Qt.binding(() => deleteDialog.targetFilename)
                 sheet.isVideo = Qt.binding(() => deleteDialog.targetIsVideo)
                 sheet.count = Qt.binding(() => deleteDialog.targetIds.length)
+                sheet.inAlbum = Qt.binding(() => deleteDialog.albumId !== "")
+                sheet.canRemove = Qt.binding(() => backend.canAlbums)
                 sheet.confirmed.connect(deleteDialog.accept)
+                sheet.removeChosen.connect(() => {
+                    deleteDialog.close()
+                    backend.albumRemoval.removeFrom(deleteDialog.albumId, deleteDialog.albumTitle, deleteDialog.targetIds)
+                })
                 sheet.cancelled.connect(deleteDialog.reject)
             }
         }
@@ -6528,6 +6604,56 @@ ApplicationWindow {
                 sheet.albumTitle = Qt.binding(() => deleteAlbumDialog.albumTitle)
                 sheet.confirmed.connect(deleteAlbumDialog.accept)
                 sheet.cancelled.connect(deleteAlbumDialog.reject)
+            }
+        }
+    }
+
+    // Confirm removing posts from a Shared Album, where they go for everyone (Q68).
+    Dialog {
+        id: removePostsDialog
+        objectName: "removePostsDialog"
+        anchors.centerIn: Overlay.overlay
+        contentWidth: 420
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        title: qsTr("Remove from Album")
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        Connections {
+            target: backend.albumRemoval
+            function onChanged() {
+                if (backend.albumRemoval.asking)
+                    removePostsDialog.open()
+                else
+                    removePostsDialog.close()
+            }
+        }
+
+        property bool everOpened: false
+        onAboutToShow: everOpened = true
+        onOpened: win.removePostsSheet.focusDefault()
+        // Escape, or anything else that closes it; does nothing once the removal is on its way.
+        onClosed: backend.albumRemoval.cancel()
+
+        contentItem: Loader {
+            id: removePostsSheetLoader
+            objectName: "removePostsSheetLoader"
+            active: removePostsDialog.everOpened
+            source: "qrc:/RemovePostsSheet.qml"
+            onLoaded: {
+                const sheet = win.removePostsSheet
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.albumTitle = Qt.binding(() => backend.albumRemoval.title)
+                sheet.count = Qt.binding(() => backend.albumRemoval.count)
+                sheet.leftOut = Qt.binding(() => backend.albumRemoval.leftOut)
+                sheet.confirmed.connect(backend.albumRemoval.confirm) // which closes it
+                sheet.cancelled.connect(removePostsDialog.close)
             }
         }
     }

@@ -112,7 +112,7 @@
 //              once per stall). Progress: a download ended or bytes came in; a sync read a
 //              page, a batch or a face crop, or moved its phase
 //   icloud_write  kind: favorite | delete | album_create | album_add | album_delete |
-//              upload; n, done, failed, outcome, error, ms
+//              album_remove | shared_album_remove | upload; n, done, failed, outcome, error, ms
 //   exception  type, where (the thread), text (the traceback)
 //   dropped    n: lines lost because the queue (20000) filled; with reason "write", lines
 //              given up because writes kept failing (8 MiB are kept for the next)

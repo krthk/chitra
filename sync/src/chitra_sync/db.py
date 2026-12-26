@@ -155,6 +155,7 @@ class AlbumMemberRow:
     position: int = 0
     added_epoch_ms: int = 0
     is_key_asset: bool = False
+    can_remove: bool = False  # a post of a Shared Album that the user may take out of it
 
 
 @dataclass
@@ -284,6 +285,8 @@ class SyncDatabase:
             self._conn.execute("PRAGMA synchronous = NORMAL;")
             self._deleted_albums = {  # see delete_album()
                 str(r[0]) for r in self._conn.execute("SELECT album_id FROM albums WHERE is_deleted = 2")}
+            # (source, album, asset) of what Chitra took out of an album; see remove_album_members()
+            self._removed_members: set[tuple[str, str, str]] = set()
             self._conn.execute("PRAGMA busy_timeout = 5000;")
             self._conn.execute("PRAGMA foreign_keys = ON;")
 
@@ -1392,12 +1395,14 @@ class SyncDatabase:
         When ``only_replace_zone`` is set (e.g. ``'PrimarySync'`` on a Shared Library account),
         existing memberships pointing to assets in other zones (``SharedSync-*``) are preserved.
         So are those awaiting the listing (``add_album_member``) that ``members`` leaves out.
+        Those that Chitra took out of the album (``remove_album_members``) stay out.
         Returns ``(db_changes, resolved_cover_asset_id)``.
         """
         rows = [m for m in members if m.asset_id]
         with self._write() as cur:
             if album_id in self._deleted_albums:
                 return 0, ""
+            rows = [m for m in rows if (source_id, album_id, m.asset_id) not in self._removed_members]
             before = self._conn.total_changes
             if only_replace_zone:
                 cur.execute(
@@ -1420,8 +1425,8 @@ class SyncDatabase:
                 cur.executemany(
                     """
                     INSERT OR REPLACE INTO album_assets (
-                        source_id, album_id, asset_id, position, added_epoch_ms, is_key_asset
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                        source_id, album_id, asset_id, position, added_epoch_ms, is_key_asset, can_remove
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -1431,6 +1436,7 @@ class SyncDatabase:
                             m.position,
                             m.added_epoch_ms,
                             1 if m.is_key_asset else 0,
+                            1 if m.can_remove else 0,
                         )
                         for m in rows
                     ],
@@ -1460,6 +1466,7 @@ class SyncDatabase:
     ) -> tuple[int, dict[str, str]]:
         """Apply incremental/backfilled CPLContainerRelation upserts & deletes and refresh affected albums.
 
+        A photo that Chitra took out of an album (``remove_album_members``) isn't put back.
         Returns ``(db_changes, {album_id: cover_asset_id})`` for touched albums.
         """
         up_list = [(alb_id, m) for alb_id, m in upserts if alb_id and m.asset_id]
@@ -1469,7 +1476,8 @@ class SyncDatabase:
             return 0, {}
         covers: dict[str, str] = {}
         with self._write() as cur:
-            up_list = [(alb_id, m) for alb_id, m in up_list if alb_id not in self._deleted_albums]
+            up_list = [(alb_id, m) for alb_id, m in up_list if alb_id not in self._deleted_albums
+                       and (source_id, alb_id, m.asset_id) not in self._removed_members]
             before = self._conn.total_changes
             if del_list:
                 cur.executemany(
@@ -1900,6 +1908,21 @@ class SyncDatabase:
             cur.execute("UPDATE albums SET sync_tag = '' WHERE source_id = 'icloud_shared' AND album_id = ?",
                         (album_id,))
 
+    def has_shared_album(self, album_id: str) -> bool:
+        """Whether this is a live Shared Album."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM albums WHERE source_id = 'icloud_shared' AND album_id = ? AND is_deleted = 0",
+                (album_id,)).fetchone()
+        return row is not None
+
+    def removable_posts(self, album_id: str, asset_ids: Iterable[str]) -> set[str]:
+        """Those of these posts of a Shared Album that the user may take out of it."""
+        with self._lock:
+            return {asset_id for asset_id in asset_ids if self._conn.execute(
+                "SELECT 1 FROM album_assets WHERE source_id = 'icloud_shared' AND album_id = ? AND asset_id = ?"
+                " AND can_remove = 1", (album_id, asset_id)).fetchone()}
+
     def add_created_album(self, album_id: str, title: str) -> None:
         """A user album Chitra just created in iCloud, so it shows (and takes uploads) at once.
 
@@ -1924,15 +1947,49 @@ class SyncDatabase:
     def add_album_members(self, album_id: str, asset_ids: Iterable[str]) -> None:
         """``add_album_member`` for several photos, in one transaction."""
         now_ms = int(time.time() * 1000)
+        asset_ids = list(asset_ids)
         with self._write() as cur:
             if album_id in self._deleted_albums:
                 return
+            self._removed_members.difference_update(("icloud", album_id, asset_id) for asset_id in asset_ids)
             cur.executemany("INSERT INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms,"
                             " awaiting_listing) VALUES ('icloud', ?1, ?2, 1024, ?3, NOT EXISTS (SELECT 1 FROM assets"
                             " WHERE source_id = 'icloud' AND asset_id = ?2 AND substr(zone_name, 1, 10) = 'SharedSync'))"
                             " ON CONFLICT(source_id, album_id, asset_id) DO UPDATE SET"
                             " awaiting_listing = excluded.awaiting_listing",
                             [(album_id, asset_id, now_ms) for asset_id in asset_ids])
+
+    def remove_album_members(self, source_id: str, album_id: str, asset_ids: Iterable[str]) -> None:
+        """Photos Chitra just took out of an album in iCloud. They stay in the library, or, if they were
+        posts of a Shared Album, are gone for everyone.
+
+        From here on no listing or relation page that is older than the removal, or lags it, puts
+        them back, until they are added again: from Chitra (``add_album_members``) or, as iCloud
+        says when asked, on another device (``let_back_in``). A post's id never returns. In memory
+        only: iCloud's listings catch up within seconds.
+        """
+        asset_ids = list(asset_ids)
+        new: set[tuple[str, str, str]] = set()
+        # If the catalog can't keep it, it still has the photos, and a listing may settle them.
+        with self._write(on_rollback=lambda: self._removed_members.difference_update(new)) as cur:
+            new.update({(source_id, album_id, asset_id) for asset_id in asset_ids} - self._removed_members)
+            self._removed_members |= new
+            cur.executemany("DELETE FROM album_assets WHERE source_id = ? AND album_id = ? AND asset_id = ?",
+                            [(source_id, album_id, asset_id) for asset_id in asset_ids])
+            if source_id == "icloud":
+                cur.executemany("DELETE FROM album_adds_waiting WHERE album_id = ? AND asset_id = ?",
+                                [(album_id, asset_id) for asset_id in asset_ids])
+            self._refresh_one_album_summary_locked(cur, source_id, album_id)
+
+    def removed_here(self, members: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+        """Those of these (album, asset) of the user's own albums that Chitra took out."""
+        with self._lock:
+            return [m for m in members if ("icloud", *m) in self._removed_members] if self._removed_members else []
+
+    def let_back_in(self, members: Iterable[tuple[str, str]]) -> None:
+        """iCloud has these (album, asset) that Chitra took out: another device added them again."""
+        with self._lock:
+            self._removed_members.difference_update(("icloud", *m) for m in members)
 
     def album_candidates(self, asset_ids: Iterable[str]) -> set[str]:
         """Those of these photos that a user album may take: live, not hidden, not reported

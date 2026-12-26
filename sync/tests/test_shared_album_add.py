@@ -46,6 +46,7 @@ class Hosts(CloudKitHosts):
         # Before an endpoint answers: returns None, or the answer to give instead, (status, body) or an error.
         self.on: dict[str, Callable[[Any], Any]] = {}
         self.jobs: dict[str, list[str]] = {}  # by file name: what the next polls say; then COMPLETED
+        self.posted_by = {}  # by file name: who posted it, if the listing is to say; the user is ME
 
     def stream(self, guid: str, sharing: str = "owned", contributions: str = "0", web: Any = True) -> None:
         self.streams[guid] = {"sharing": sharing, "contributions": contributions, "web": web, "posts": []}
@@ -83,7 +84,7 @@ class Hosts(CloudKitHosts):
         return status, json.dumps(reply).encode(), {"Content-Type": "application/json"}
 
     def _webgetalbumslist(self, _: Any) -> Any:
-        return {"albums": [{
+        return {"callerId": "ME", "albums": [{
             "albumguid": guid, "albumctag": f"ctag-{len(a['posts'])}", "albumlocation": f"{STREAMS}{guid}/",
             "ownerdsid": "1", "sharingtype": a["sharing"], "iswebuploadsupported": a["web"],
             "attributes": {"name": f"Album {guid}", "creationDate": "1700000000000", "ispublic": False,
@@ -98,11 +99,18 @@ class Hosts(CloudKitHosts):
 
     def _webputasset(self, body: Any) -> Any:
         self.streams[body["albumguid"]]["posts"].append(body["filename"])
+        self.posted_by[body["filename"]] = "ME"
         return {"uploadjobid": f"job-{body['filename']}", "assetguid": body["assetguid"]}
 
     def _webuploadstatus(self, body: Any) -> Any:
         return [{"uploadjobid": job, "status": left.pop(0) if (left := self.jobs.get(job[4:])) else "COMPLETED"}
                 for job in body["uploadjobids"]]
+
+    def _deleteassets(self, body: Any) -> Any:
+        """iCloud says "deleted" also for posts that are gone or never were (seen live, 2026-12-26)."""
+        album = self.streams[body["albumguid"]]
+        album["posts"] = [name for name in album["posts"] if f"S_{name}" not in body["assets"]]
+        return [{"assetguid": guid, "success": "1"} for guid in body["assets"]]
 
     def _webgetassetcount(self, body: Any) -> Any:
         return {"albumassetcount": len(self.streams[body["albumguid"]]["posts"])}
@@ -115,6 +123,7 @@ class Hosts(CloudKitHosts):
                 "itemType": {"value": "public.jpeg"}, "originalCreationDate": {"value": 1_700_000_000_000}}},
             {"recordName": f"S_{name}", "recordType": "CPLAsset", "fields": {
                 "assetDate": {"value": 1_700_000_000_000},
+                **({"contributedBy": {"value": self.posted_by[name]}} if name in self.posted_by else {}),
                 "masterRef": {"value": {"recordName": f"SM_{name}"}}}})]}
 
 

@@ -37,6 +37,7 @@
         <file alias="UploadConfirmSheet.qml">UploadConfirmSheet.qml</file>
         <file alias="DeletePhotoSheet.qml">DeletePhotoSheet.qml</file>
         <file alias="DeleteAlbumSheet.qml">DeleteAlbumSheet.qml</file>
+        <file alias="RemovePostsSheet.qml">RemovePostsSheet.qml</file>
         <file alias="DiagnosticsSheet.qml">DiagnosticsSheet.qml</file>
         <file alias="PrimaryButton.qml">PrimaryButton.qml</file>
         <file alias="SecondaryButton.qml">SecondaryButton.qml</file>

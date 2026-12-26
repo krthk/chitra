@@ -871,7 +871,7 @@
   "Filter shortcuts": "Filter shortcuts",
   "No matching shortcuts.": "No matching shortcuts.",
   "Add to or remove from favorites": "Add to or remove from favorites",
-  "Delete photo or video": "Delete photo or video",
+  "Delete photo or video, or remove it from an album": "Delete photo or video, or remove it from an album",
   "New Album…": "New Album…",
   "New Album “%1”…": "New Album “%1”…",
   "Add to Album…": "Add to Album…",
@@ -921,6 +921,42 @@
     "one": "iCloud didn’t confirm adding %Ln photo to “%1”. Check the album before trying again.",
     "other": "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again."
   },
+  "Remove from Album": "Remove from Album",
+  "Remove from Album…": "Remove from Album…",
+  "Remove %Ln Photos from Album": {
+    "one": "Remove %Ln Photo from Album",
+    "other": "Remove %Ln Photos from Album"
+  },
+  "Remove %Ln Photos from Album…": {
+    "one": "Remove %Ln Photo from Album…",
+    "other": "Remove %Ln Photos from Album…"
+  },
+  "Removed %Ln photos from “%1”.": {
+    "one": "Removed %Ln photo from “%1”.",
+    "other": "Removed %Ln photos from “%1”."
+  },
+  "%Ln photos couldn’t be removed from “%1”.": {
+    "one": "%Ln photo couldn’t be removed from “%1”.",
+    "other": "%Ln photos couldn’t be removed from “%1”."
+  },
+  "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
+    "one": "iCloud didn’t confirm removing %Ln photo from “%1”. Check the album before trying again.",
+    "other": "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again."
+  },
+  "Adds the photos to the album again (Ctrl+Z)": "Adds the photos to the album again (Ctrl+Z)",
+  "You can only remove photos you posted.": "You can only remove photos you posted.",
+  "Remove %Ln photos from “%1” for everyone?": {
+    "one": "Remove %Ln photo from “%1” for everyone?",
+    "other": "Remove %Ln photos from “%1” for everyone?"
+  },
+  "This can’t be undone. The photos in your library stay.": "This can’t be undone. The photos in your library stay.",
+  "%Ln photos were posted by someone else and stay.": {
+    "one": "%Ln photo was posted by someone else and stays.",
+    "other": "%Ln photos were posted by someone else and stay."
+  },
+  "Remove from Album keeps it in your library.": "Remove from Album keeps it in your library.",
+  "Remove from Album keeps them in your library.": "Remove from Album keeps them in your library.",
+  "Undo removing photos from an album": "Undo removing photos from an album",
   "Up to date": "Up to date",
   "Checked just now": "Checked just now",
   "Checked %Ln minutes ago": {

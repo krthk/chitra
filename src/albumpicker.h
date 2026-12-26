@@ -61,7 +61,8 @@ public:
         std::function<bool()> connecting; // under way, so canAlbums may still turn on
         std::function<bool()> busy;       // an album another program proposed is asked about or written
         std::function<Target()> target;   // what to add, right now; no ids when nothing can be
-        std::function<QVariantList()> albums;
+        // The one the photos were dropped on is among them even while it is open.
+        std::function<QVariantList(const QString &dropAlbum)> albums;
         std::function<void(const QString &)> notice;
         std::function<void(const QString &)> error;
         std::function<void()> makingEmpty;                     // an album without photos is being created
@@ -88,9 +89,9 @@ public:
     // As AlbumProposal's.
     void connectionChanged();
 
-    // Photos dropped on a sidebar album (#574): the choice is made, so there is no sheet, unless it is
-    // a Shared Album, which the sheet asks about first (dropPost). The caller has seen that there
-    // are photos and that the album takes them.
+    // Photos dropped on a sidebar album (#574), or put back by AlbumRemoval: the choice is made, so there is
+    // no sheet, unless it is a Shared Album, which the sheet asks about first (dropPost). The caller has seen
+    // that there are photos and that the album takes them.
     bool addDropped(const QString &albumId, bool shared, const Target &target);
 
     // Asks where to put the photos chosen right now. What is added is what was chosen here,
@@ -99,7 +100,7 @@ public:
     // Asks for the name of an empty album.
     Q_INVOKABLE void openNew();
     Q_INVOKABLE void addTo(const QString &albumId); // one of the user's own
-    // A Shared Album: other people see the photos, and Chitra can't take them back yet.
+    // A Shared Album: other people see the photos, also if the user removes them again later.
     Q_INVOKABLE void postTo(const QString &albumId);
     Q_INVOKABLE void stopPosting();
     Q_INVOKABLE void create(const QString &title);

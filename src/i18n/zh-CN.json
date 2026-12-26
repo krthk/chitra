@@ -801,7 +801,7 @@
   "Filter shortcuts": "筛选快捷键",
   "No matching shortcuts.": "没有匹配的快捷键。",
   "Add to or remove from favorites": "添加到个人收藏或从中移除",
-  "Delete photo or video": "删除照片或视频",
+  "Delete photo or video, or remove it from an album": "删除照片或视频，或从相簿移除",
   "New Album…": "新建相簿…",
   "New Album “%1”…": "新建相簿“%1”…",
   "Add to Album…": "添加到相簿…",
@@ -842,6 +842,35 @@
   "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": {
     "other": "iCloud 未确认将 %Ln 张照片添加到“%1”。请先查看相簿，再重试。"
   },
+  "Remove from Album": "从相簿移除",
+  "Remove from Album…": "从相簿移除…",
+  "Remove %Ln Photos from Album": {
+    "other": "从相簿移除 %Ln 张照片"
+  },
+  "Remove %Ln Photos from Album…": {
+    "other": "从相簿移除 %Ln 张照片…"
+  },
+  "Removed %Ln photos from “%1”.": {
+    "other": "已从“%1”移除 %Ln 张照片。"
+  },
+  "%Ln photos couldn’t be removed from “%1”.": {
+    "other": "%Ln 张照片无法从“%1”移除。"
+  },
+  "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
+    "other": "iCloud 未确认从“%1”移除 %Ln 张照片。请先查看相簿，再重试。"
+  },
+  "Adds the photos to the album again (Ctrl+Z)": "将照片重新添加到相簿 (Ctrl+Z)",
+  "You can only remove photos you posted.": "你只能移除自己发布的照片。",
+  "Remove %Ln photos from “%1” for everyone?": {
+    "other": "为所有人从“%1”移除 %Ln 张照片？"
+  },
+  "This can’t be undone. The photos in your library stay.": "此操作无法撤销。你图库中的照片会保留。",
+  "%Ln photos were posted by someone else and stay.": {
+    "other": "%Ln 张照片由其他人发布，将会保留。"
+  },
+  "Remove from Album keeps it in your library.": "“从相簿移除”会将其保留在你的图库中。",
+  "Remove from Album keeps them in your library.": "“从相簿移除”会将它们保留在你的图库中。",
+  "Undo removing photos from an album": "撤销从相簿移除照片",
   "Up to date": "已是最新",
   "Checked just now": "刚刚检查过",
   "Checked %Ln minutes ago": {

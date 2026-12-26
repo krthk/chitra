@@ -318,19 +318,54 @@ class DeleteAssets(SharedAlbumCase):
         self.assertEqual(self.host.requests[0].url, f"{ALBUM}deleteassets?clientId=a+b&dsid=1")
         self.assertEqual(self.host.json(0), {"albumguid": "ALBUM", "assets": ["a"]})
 
-    def test_one_refused_or_left_out_is_not_gone(self):
+    def test_one_refused_is_not_gone_and_one_left_out_is_left_out(self):
         answer = [{"assetguid": "a", "success": "1"}, {"assetguid": "b", "success": "0", "reason": "no"},
                   {"assetguid": "not asked", "success": "1"}]
-        self.assertEqual(self.delete(answer, ["a", "b", "c"]), {"a": True, "b": False, "c": False})
-        self.assertEqual(self.delete([], ["a"]), {"a": False})
+        self.assertEqual(self.delete(answer, ["a", "b", "c"]), {"a": True, "b": False})
+        self.assertEqual(self.delete([], ["a"]), {})
 
     def test_an_answer_that_is_not_a_list_raises(self):
         with self.assertRaises(ValueError):
             self.delete({}, ["a"])
 
+    def test_a_clear_refusal_is_told_from_an_unclear_failure_and_neither_is_sent_again(self):
+        for name, answer, expected, code in (
+                ("400", reply({}, 400), SharedAlbumRefused, "refused"),
+                ("403", reply({"echo": "SECRET"}, 403), SharedAlbumRefused, "not_allowed"),
+                ("404", reply({}, 404), SharedAlbumRefused, "album_gone"),
+                ("503", reply({}, 503), SharedAlbumRefused, "busy"),
+                ("500", reply({"echo": "SECRET"}, 500), PyiCloudAPIResponseException, None),
+                ("401", reply({}, 401), PyiCloudAPIResponseException, None),
+                ("timeout", requests.ReadTimeout("no answer"), PyiCloudConnectionException, None),
+                ("not json", reply(b"SECRET"), ValueError, None)):
+            with self.subTest(name):
+                self.host.__init__()
+                self.host.answers["deleteassets"] = [answer]
+                with self.assertRaises(expected) as raised:
+                    writes.delete_assets(self.service, ALBUM, "ALBUM", ["a"])
+                if code:
+                    self.assertEqual(raised.exception.code, code)
+                self.assertEqual(_is_auth_error(raised.exception), name == "401")
+                self.assertEqual(self.host.sent(), ["deleteassets"])
+                self.assert_no_secrets(raised.exception)
+
     def test_nothing_to_delete_needs_no_request(self):
         self.assertEqual(self.delete([], []), {})
         self.assertEqual(self.host.requests, [])
+
+
+class CallerId(SharedAlbumCase):
+    def test_is_read_from_the_albums_listing(self):
+        for answer, expected in (({"albums": [], "callerId": "ME"}, "ME"), ({"albums": [], "callerId": 12}, "12"),
+                                 ({"albums": []}, "")):
+            with self.subTest(answer=answer):
+                self.host.__init__()
+                self.host.answers["webgetalbumslist"] = [reply(answer)]
+                self.assertEqual(writes.caller_id(self.service, ALBUM), expected)
+                self.assertEqual(self.host.requests[0].url, f"{ALBUM}webgetalbumslist?clientId=a+b&dsid=1")
+        self.host.answers["webgetalbumslist"] = [reply([])]
+        with self.assertRaises(ValueError):
+            writes.caller_id(self.service, ALBUM)
 
 
 class MayPost(unittest.TestCase):

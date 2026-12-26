@@ -21,6 +21,7 @@ db = SyncDatabase(Path(sys.argv[sys.argv.index("--db") + 1]))
 enabled = False
 held_post = None  # "add_holds": the shared_album_add that waits for its shared_album_cancel
 held_cancelled = False
+held_removal = None  # "remove_holds"
 waiting = {}  # "add_waits": photos waiting to be added, by album (v27)
 
 
@@ -45,6 +46,26 @@ def end_post(message, added, codes, code="shared_album_add_failed"):
     emit({"event": "shared_album_added", "id": message["id"], "album_id": message["album_id"], "ok": added == ids,
           **({} if added == ids else {"code": code}), "added": added,
           "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
+
+
+def remove_from_album(message, mode):
+    ids = message["asset_ids"]
+    reply = {"event": "shared_album_removed" if message["cmd"] == "shared_album_remove" else "album_removed",
+             "id": message["id"], "album_id": message["album_id"]}
+    if mode.startswith("remove_turned_down:"):
+        emit({**reply, "ok": False, "code": mode.partition(":")[2], "removed": [], "failed": []})
+        return
+    codes = mode.partition(":")[2].split(",") if mode.startswith("remove_fails:") else []
+    removed = ids[:len(ids) - len(codes)]
+    source = "icloud_shared" if message["cmd"] == "shared_album_remove" else "icloud"
+    with db._write() as cur:
+        cur.executemany("DELETE FROM album_assets WHERE source_id = ? AND album_id = ? AND asset_id = ?",
+                        [(source, message["album_id"], i) for i in removed])
+    db.refresh_album_summaries(source, [message["album_id"]])
+    if removed:
+        emit({"event": "albums_updated"})
+    emit({**reply, "ok": not codes, **({"code": message["cmd"] + "_failed"} if codes else {}), "removed": removed,
+          "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(removed):], codes)]})
 
 
 def announce_waiting():
@@ -96,12 +117,12 @@ for line in sys.stdin:
         emit({"event": "auth_state", "state": "authenticated"})
         # As right after signing in, before the libraries are open: "no_albums" stays there. An
         # account without Shared Albums: "no_shared". Posting while the user's own albums can't be
-        # written: "only_shared".
+        # written: "only_shared". "can_delete" also lets photos be deleted.
         mode_file = script.with_suffix(".mode")
         mode = mode_file.read_text().strip() if mode_file.exists() else ""
         albums = enabled and mode != "no_albums"
         emit({"event": "capabilities", "canUpload": enabled, "canAlbums": albums and mode != "only_shared",
-              "canSharedAlbums": albums and mode != "no_shared"})
+              "canSharedAlbums": albums and mode != "no_shared", "canDelete": enabled and mode == "can_delete"})
         if mode == "only_shared":
             emit({"event": "libraries_failed"})
     elif command == "sign_out":
@@ -176,6 +197,13 @@ for line in sys.stdin:
         emit({"event": "album_added", "id": message["id"], "album_id": message["album_id"], "ok": not codes,
               "added": added, "waiting": later,
               "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
+    elif command == "delete_asset":
+        log(message)
+        with db._write() as cur:
+            cur.executemany("UPDATE assets SET is_deleted = 1 WHERE source_id = ? AND asset_id = ?",
+                            [(message["source_id"], i) for i in message["asset_ids"]])
+        emit({"event": "delete_result", "id": message["id"], "source_id": message["source_id"], "ok": True,
+              "done": message["asset_ids"], "failed": []})
     elif command == "album_delete":
         # Like the real one: gone from the catalog (and announced) before the answer. "delete_exits"
         # crashes before it; "delete_fails:<code>" turns it down; "delete_raises" fails as a command;
@@ -196,6 +224,25 @@ for line in sys.stdin:
             db.delete_album(message["album_id"])
             emit({"event": "albums_updated"})
             emit({**reply, "ok": True})
+    elif command in ("album_remove", "shared_album_remove"):
+        # Like the real one: out of the catalog's album (and announced) before the answer.
+        # "remove_fails:<code>,<code>..." fails the last photos with these codes, one each;
+        # "remove_turned_down:<code>" refuses the whole command; "remove_raises" fails as a command;
+        # "remove_exits" crashes before the answer; "remove_silent" never answers; "remove_holds" answers at
+        # the next sync_start in another mode.
+        log(message)
+        mode_file = script.with_suffix(".mode")
+        mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if mode == "remove_exits":
+            mode_file.unlink()
+            sys.exit(3)
+        elif mode == "remove_raises":  # as the hub answers a command that raised before it was sent
+            emit({"event": "error", "id": message["id"], "code": "command_failed",
+                  "message": f"{command} failed: RuntimeError"})
+        elif mode == "remove_holds":
+            held_removal = message
+        elif mode != "remove_silent":
+            remove_from_album(message, mode)
     elif command == "shared_album_add":
         # The modes of album_add, and "add_holds:<code>,...": posts the first photo, then waits for
         # shared_album_cancel, which fails the last photos with these codes and cancels the others.
@@ -259,6 +306,9 @@ for line in sys.stdin:
         # the library (another account), "exit" crashes.
         mode_file = script.with_suffix(".mode")
         mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if held_removal and mode != "remove_holds":
+            remove_from_album(held_removal, mode)
+            held_removal = None
         if held_cancelled and mode != "add_settles":
             end_held_post()
         if mode == "clear":
@@ -276,6 +326,8 @@ for line in sys.stdin:
             announce_waiting()
         elif mode == "shared_closed":  # canSharedAlbums alone goes off
             emit({"event": "capabilities", "canUpload": enabled, "canAlbums": enabled})
+        elif mode == "no_albums":  # canAlbums and canSharedAlbums go off; photos can still be deleted
+            emit({"event": "capabilities", "canUpload": enabled, "canDelete": enabled})
         elif mode == "libraries_fail":  # as when discovery times out: still signed in
             emit({"event": "libraries_failed"})
         elif mode == "exit":

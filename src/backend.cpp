@@ -31,6 +31,7 @@
 #include <limits>
 
 #include "albumpicker.h"
+#include "albumremoval.h"
 #include "albumproposal.h"
 #include "autoindex.h"
 #include "buildinfo.h"
@@ -314,9 +315,8 @@ void Backend::initialize(bool autoStartICloud) {
     m_budgetTimer.setInterval(3000);
     connect(&m_budgetTimer, &QTimer::timeout, this, &Backend::runCacheLimitEnforce);
 
-    // Auto-dismiss transient notices after 4 seconds (errors persist until dismissed).
+    // Transient notices go by themselves (errors persist until dismissed).
     m_noticeTimer.setSingleShot(true);
-    m_noticeTimer.setInterval(4000);
     connect(&m_noticeTimer, &QTimer::timeout, this, [this] {
         if (!m_noticeMessage.isEmpty()) {
             m_noticeMessage.clear();
@@ -471,7 +471,7 @@ void Backend::initialize(bool autoStartICloud) {
             [this] { return canAlbums(); },
             [this] { return m_icloudWrites; },
             connecting,
-            [this] { return m_albumPicker && !m_albumPicker->idle(); },
+            [this] { return (m_albumPicker && !m_albumPicker->idle()) || removingFromAlbum(); },
             [this](const QString &msg) { setNotice(msg); },
             [this](const QString &msg) { setError(msg); },
         });
@@ -498,7 +498,7 @@ void Backend::initialize(bool autoStartICloud) {
                 const QStringList ids = assetIds(selectionWrite().assets);
                 return AlbumPicker::Target{ids, selectedCount() - int(ids.size())};
             },
-            [this] {
+            [this](const QString &dropAlbum) {
                 QVariantList rows;
                 const auto offer = [&rows](const AlbumRow &a, bool shared) {
                     rows << QVariantMap{{QStringLiteral("albumId"), a.albumId},
@@ -509,8 +509,8 @@ void Backend::initialize(bool autoStartICloud) {
                                         {QStringLiteral("shared"), shared}};
                 };
                 for (const AlbumRow &a : std::as_const(m_ownAlbums)) {
-                    // Its photos are in it already.
-                    if (albumShown() != a.albumId)
+                    // The open one's photos are in it already.
+                    if (albumShown() != a.albumId || dropAlbum == a.albumId)
                         offer(a, false);
                 }
                 if (canSharedAlbums()) {
@@ -531,6 +531,45 @@ void Backend::initialize(bool autoStartICloud) {
         });
     connect(this, &Backend::authChanged, m_albumPicker.get(), &AlbumPicker::connectionChanged);
     connect(this, &Backend::capabilitiesChanged, m_albumPicker.get(), &AlbumPicker::connectionChanged);
+    m_albumRemoval = std::make_unique<AlbumRemoval>(
+        &m_ioPool, &m_db, m_icloudSource.get(),
+        AlbumRemoval::Hooks{
+            [this] { return canAlbums(); },
+            [this] { return canSharedAlbums(); },
+            [this] { // the sidecar makes one change to the user's albums at a time; a post is apart from those
+                return (!m_albumPicker->idle() && !m_albumPicker->posting()) || !m_albumProposal->idle() || deletingAlbum();
+            },
+            [this] {
+                const QVariantMap target = removalTarget();
+                if (!target.value(QStringLiteral("enabled")).toBool())
+                    return AlbumRemoval::Target{};
+                const bool shared = target.value(QStringLiteral("shared")).toBool();
+                const bool ofSelection = !m_viewerOpen && selectedCount() > 0;
+                return AlbumRemoval::Target{
+                    !ofSelection ? QStringList{target.value(QStringLiteral("assetId")).toString()}
+                                 : assetIds(shared ? selectionWrite().posts : selectionWrite().assets),
+                    target.value(QStringLiteral("albumId")).toString(),
+                    target.value(QStringLiteral("albumTitle")).toString(), shared};
+            },
+            [this](const QString &albumId) {
+                return std::any_of(m_albums.cbegin(), m_albums.cend(), [&](const AlbumInfo &a) {
+                    return a.albumId == albumId && a.sourceId == QLatin1String("icloud_shared");
+                });
+            },
+            [this](const QString &msg, bool undo) { undo ? setNotice(msg, uploads::kUndoMs) : setNotice(msg); },
+            [this](const QString &msg) { setError(msg); },
+            [this](const QString &albumId, const QStringList &ids) { return m_albumPicker->addDropped(albumId, false, {ids, 0}); },
+        });
+    connect(this, &Backend::capabilitiesChanged, m_albumRemoval.get(), &AlbumRemoval::recheck);
+    connect(this, &Backend::noticeChanged, m_albumRemoval.get(), [this] {
+        m_albumRemoval->messageChanged(m_errorMessage.isEmpty() ? m_noticeMessage : m_errorMessage);
+    });
+    connect(m_albumRemoval.get(), &AlbumRemoval::changed, this, &Backend::favoriteChanged);
+    connect(m_albumRemoval.get(), &AlbumRemoval::changed, this, &Backend::deleteChanged);
+    connect(m_albumRemoval.get(), &AlbumRemoval::sent, this, [this] {
+        m_removalSelection = !m_viewerOpen && selectedCount() > 0 ? m_selectionRevision : -1;
+    });
+    connect(m_albumRemoval.get(), &AlbumRemoval::finished, this, &Backend::onRemovalFinished);
     connect(this, &Backend::viewChanged, this, [this] {
         m_openNewAlbum = false;
         m_albumToOpen.clear();
@@ -645,25 +684,7 @@ void Backend::initialize(bool autoStartICloud) {
             deleted.insert(QStringLiteral("icloud|") + id);
         const int failed = asked - int(deleted.size());
         if (!deleted.isEmpty()) {
-            // Where the selection was what to delete, nothing of it is left to act on, unless some
-            // failed or the user selected others meanwhile: those stay selected.
-            if (failed == 0 && m_selectionRevision == m_deleteSelection)
-                clearSelection();
-            else
-                deselect(deleted.values());
-            // Focus moves to the next photo that stays, else the one before. (For one photo the
-            // reload does that.)
-            if (deleted.size() > 1 && deleted.contains(m_focused.key)) {
-                int next = m_focusedIndex;
-                while (m_rowModel.isLoaded(next) && deleted.contains(m_rowModel.compositeKeyAt(next)))
-                    ++next;
-                if (!m_rowModel.isLoaded(next)) {
-                    next = m_focusedIndex;
-                    while (next > 0 && deleted.contains(m_rowModel.compositeKeyAt(next)))
-                        --next;
-                }
-                setFocusedIndex(next);
-            }
+            movePast(deleted, failed == 0 ? m_deleteSelection : -1);
             for (const QString &key : std::as_const(deleted))
                 m_nav.pruneAsset(key);
             emit navigationChanged();
@@ -762,7 +783,8 @@ void Backend::initialize(bool autoStartICloud) {
             m_info->albumsChanged();
         if (m_loader)
             m_loader->startAlbumsRead(m_library);
-        if (m_activeView == QLatin1String("album"))
+        // While photos leave the open album, the answer right behind this one reads it again.
+        if (m_activeView == QLatin1String("album") && !removingFromAlbum())
             reloadCatalog(ReloadKind::Verify);
     });
 
@@ -850,6 +872,8 @@ QObject *Backend::infoObject() { return m_info.get(); }
 QObject *Backend::uploadsObject() { return m_uploads.get(); }
 QObject *Backend::albumProposalObject() { return m_albumProposal.get(); }
 QObject *Backend::albumPickerObject() { return m_albumPicker.get(); }
+QObject *Backend::albumRemovalObject() { return m_albumRemoval.get(); }
+bool Backend::removingFromAlbum() const { return m_albumRemoval && m_albumRemoval->removing(); }
 
 SyncCapabilities Backend::syncCapabilities() const {
     return m_icloudSource ? m_icloudSource->capabilities() : SyncCapabilities{};
@@ -1436,6 +1460,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
             m_search->catalogChanged();
         ++m_coverLookup; // what is still being looked up is for the list before
         rebuildAlbumsLists();
+        m_albumRemoval->recheck(); // the album it asks about may be gone
         if (m_waitingAlbumAdds > 0)
             emit albumWaitingChanged(); // the title of the album they wait for may have come or changed
         openNewAlbum();
@@ -2144,9 +2169,14 @@ const Backend::SelectionWrite &Backend::selectionWrite() const {
         return m_selectionWrite;
     for (int idx : selectedIndices()) {
         const GridPhoto asset = m_rowModel.assetRef(idx);
-        if (asset.source() != std::string_view("icloud")) // Shared Albums, files still uploading
+        const bool post = asset.source() == std::string_view("icloud_shared");
+        if (!post && asset.source() != std::string_view("icloud")) // files still uploading
             continue;
         const AssetLocator locator = m_rowModel.locatorAt(idx);
+        if (post) {
+            m_selectionWrite.posts.push_back(locator);
+            continue;
+        }
         m_selectionWrite.assets.push_back(locator);
         if (!m_rowModel.favoriteValue(locator.key, asset.isFavorite()))
             m_selectionWrite.notFavorite.push_back(locator);
@@ -2154,21 +2184,21 @@ const Backend::SelectionWrite &Backend::selectionWrite() const {
     return m_selectionWrite;
 }
 
-QVariantMap Backend::writeTarget(bool capable) const {
+QVariantMap Backend::writeTarget(bool capable, bool posts) const {
     const bool ofSelection = !m_viewerOpen && selectedCount() > 0;
     QVariantMap asset;
     int count = 0;
     bool here = m_activeView != QLatin1String("deleted"); // read-only: iCloud refuses changes to a deleted record
     if (ofSelection) {
         const SelectionWrite &photos = selectionWrite();
-        count = int(photos.assets.size());
+        const QVector<AssetLocator> &assets = posts ? photos.posts : photos.assets;
+        count = int(assets.size());
         if (count > 0) {
-            asset = m_rowModel.assetAt(m_rowModel.findAsset(photos.assets.first()));
+            asset = m_rowModel.assetAt(m_rowModel.findAsset(assets.first()));
             asset.insert(QStringLiteral("isFavorite"), photos.notFavorite.isEmpty());
         }
-        // Shared Albums take no changes, whether opened as an album or from Sources.
-        here = here && m_activeSourceId != QLatin1String("icloud_shared")
-            && !(m_activeView == QLatin1String("album") && m_activeAlbumSourceId == QLatin1String("icloud_shared"));
+        // Posts of Shared Albums take no other change, whether opened as an album or from Sources.
+        here = here && (posts || (m_activeSourceId != QLatin1String("icloud_shared") && !sharedAlbumOpen()));
     } else {
         // Years and Months show cards: the photo last focused in the grid isn't on screen, so
         // nothing is done to it (#604).
@@ -2178,13 +2208,15 @@ QVariantMap Backend::writeTarget(bool capable) const {
             asset = viewerAsset();
         else if (!cards)
             asset = m_rowModel.assetAt(m_focusedIndex);
-        here = here && asset.value(QStringLiteral("sourceId")).toString() == QLatin1String("icloud")
+        here = here && asset.value(QStringLiteral("sourceId")).toString()
+                == (posts ? QLatin1String("icloud_shared") : QLatin1String("icloud"))
             && !asset.value(QStringLiteral("assetId")).toString().isEmpty();
         count = here ? 1 : 0;
     }
     const bool available = m_icloudWrites && capable && here && (m_viewerOpen || m_activeView != QLatin1String("map"));
     asset.insert(QStringLiteral("available"), available);
-    asset.insert(QStringLiteral("enabled"), available && count > 0 && m_favoriteAssets.isEmpty() && m_deleteKeys.isEmpty());
+    asset.insert(QStringLiteral("enabled"), available && count > 0 && m_favoriteAssets.isEmpty() && m_deleteKeys.isEmpty()
+                                              && !removingFromAlbum());
     asset.insert(QStringLiteral("count"), count);
     asset.insert(QStringLiteral("tooMany"), ofSelection && selectedCount() > kMaxAssetWrite);
     asset.insert(QStringLiteral("limit"), kMaxAssetWrite);
@@ -2251,6 +2283,18 @@ QVariantMap Backend::deleteTarget() const {
     return asset;
 }
 
+QVariantMap Backend::removalTarget() const {
+    const bool shared = sharedAlbumOpen();
+    if (albumShown().isEmpty()) // nothing to look up while the focus moves through other views
+        return {{QStringLiteral("available"), false}, {QStringLiteral("enabled"), false},
+                {QStringLiteral("shared"), false}, {QStringLiteral("count"), 0}};
+    QVariantMap asset = writeTarget(shared ? canSharedAlbums() : canAlbums(), shared);
+    asset.insert(QStringLiteral("shared"), shared);
+    asset.insert(QStringLiteral("albumId"), m_activeAlbumId);
+    asset.insert(QStringLiteral("albumTitle"), m_activeAlbumTitle.isEmpty() ? tr("Untitled Album") : m_activeAlbumTitle);
+    return asset;
+}
+
 QStringList Backend::deletableIds() const {
     const QVariantMap target = deleteTarget();
     if (!target.value(QStringLiteral("enabled")).toBool())
@@ -2281,6 +2325,48 @@ void Backend::deleteAssets(const QStringList &assetIds) {
     emit favoriteChanged();
 }
 
+void Backend::movePast(const QSet<QString> &gone, int selection) {
+    // Where the selection was what to delete or remove, nothing of it is left to act on, unless some
+    // failed or the user selected others meanwhile: those stay selected.
+    if (m_selectionRevision == selection)
+        clearSelection();
+    else
+        deselect(gone.values());
+    // Focus moves to the next photo that stays, else the one before. (For one photo the reload does that.)
+    if (gone.size() > 1 && gone.contains(m_focused.key)) {
+        int next = m_focusedIndex;
+        while (m_rowModel.isLoaded(next) && gone.contains(m_rowModel.compositeKeyAt(next)))
+            ++next;
+        if (!m_rowModel.isLoaded(next)) {
+            next = m_focusedIndex;
+            while (next > 0 && gone.contains(m_rowModel.compositeKeyAt(next)))
+                --next;
+        }
+        setFocusedIndex(next);
+    }
+}
+
+// Unlike deleted photos, these are still in the library and may be open or in history there; a post isn't anywhere.
+// An open viewer moves on with the reload.
+void Backend::onRemovalFinished(const QString &albumId, bool shared, const QStringList &ids, bool all) {
+    QSet<QString> gone;
+    for (const QString &id : ids)
+        gone.insert((shared ? QStringLiteral("icloud_shared|") : QStringLiteral("icloud|")) + id);
+    if (!gone.isEmpty() && m_activeView == QLatin1String("album") && m_activeAlbumId == albumId
+        && sharedAlbumOpen() == shared)
+        movePast(gone, all ? m_removalSelection : -1);
+    if (shared && !gone.isEmpty()) {
+        for (const QString &key : std::as_const(gone))
+            m_nav.pruneAsset(key);
+        emit navigationChanged();
+    }
+    reloadCatalog(ReloadKind::Verify);
+}
+
+bool Backend::sharedAlbumOpen() const {
+    return m_activeView == QLatin1String("album") && m_activeAlbumSourceId == QLatin1String("icloud_shared");
+}
+
 void Backend::deleteAlbum(const QString &albumId) {
     const auto album = std::find_if(m_albums.cbegin(), m_albums.cend(), [&](const AlbumInfo &a) {
         return a.albumId == albumId && a.sourceId == QLatin1String("icloud") && a.kind == QLatin1String("album");
@@ -2290,9 +2376,7 @@ void Backend::deleteAlbum(const QString &albumId) {
     m_albumDeletion = m_icloudSource->deleteAlbum(albumId);
     if (!deletingAlbum())
         return;
-    m_deletingAlbumTitle = album->title.isEmpty() ? tr("Untitled Album") : album->title;
-    if (m_deletingAlbumTitle.size() > 80) // a title can have 4096 bytes; the notice has to fit the window
-        m_deletingAlbumTitle = m_deletingAlbumTitle.left(79) + QChar(0x2026);
+    m_deletingAlbumTitle = album->title.isEmpty() ? tr("Untitled Album") : shortAlbumTitle(album->title);
     emit deletingAlbumChanged();
 }
 
@@ -5760,7 +5844,7 @@ QString Backend::dragAlbumProblem(const QString &albumId) const {
     if (m_dragAlbum->ids.isEmpty())
         return tr("These photos can’t be added to an album.");
     // As writeTarget(): one change to these photos at a time.
-    if (!m_favoriteAssets.isEmpty() || !m_deleteKeys.isEmpty())
+    if (!m_favoriteAssets.isEmpty() || !m_deleteKeys.isEmpty() || removingFromAlbum())
         return tr("Still saving your last change. Try again in a moment.");
     return {};
 }
@@ -6080,7 +6164,7 @@ QString Backend::waitingAlbumTitle() const {
         return {};
     for (const AlbumInfo &album : m_albums) {
         if (album.sourceId == QLatin1String("icloud") && album.albumId == m_waitingAlbums.constFirst())
-            return album.title.size() > 80 ? album.title.left(79) + QChar(0x2026) : album.title; // as deleteAlbum()
+            return shortAlbumTitle(album.title);
     }
     return {};
 }
@@ -6461,13 +6545,13 @@ void Backend::markRecording() {
         setNotice(tr("Marked. What just happened is kept for review."));
 }
 
-void Backend::setNotice(const QString &msg) {
+void Backend::setNotice(const QString &msg, int ms) {
     m_exportFailures.clear();
     m_errorFromICloud = false;
     m_errorMessage.clear();
     m_noticeMessage = msg;
     if (!m_noticeMessage.isEmpty())
-        m_noticeTimer.start();
+        m_noticeTimer.start(ms);
     else
         m_noticeTimer.stop();
     emit noticeChanged();

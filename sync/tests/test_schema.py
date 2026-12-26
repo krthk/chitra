@@ -381,7 +381,7 @@ class MigrateTests(unittest.TestCase):
                 conn.close()
                 self.assertIn(18, schema.migrate(db).applied)
                 self.assertEqual(query(db, "SELECT album_id, title, sync_tag, members_pending FROM albums ORDER BY 1"),
-                                 [("friends", "Friends", "t2", 1), ("trip", "Trip", "t1", 1)])
+                                 [("friends", "Friends", "", 1), ("trip", "Trip", "t1", 1)])  # 023 clears a tag
                 self.assertEqual(query(db, "SELECT album_id, asset_id FROM album_assets"), [("trip", "A1")])
                 self.assertEqual(query(db, "SELECT zone_name, initial_crawl_done FROM sync_zones"),
                                  [("PrimarySync:AlbumMembers", 1)])
@@ -398,7 +398,7 @@ class MigrateTests(unittest.TestCase):
                 conn.close()
                 self.assertIn(21, schema.migrate(db).applied)
                 self.assertEqual(query(db, "SELECT album_id, title, sync_tag, can_post FROM albums ORDER BY 1"),
-                                 [("friends", "Friends", "t2", 0), ("trip", "Trip", "t1", 0)])
+                                 [("friends", "Friends", "", 0), ("trip", "Trip", "t1", 0)])  # 023 clears a tag
 
     def test_album_adds_waiting_step_starts_with_nothing_waiting(self) -> None:
         for start in (V01, 21):
@@ -419,6 +419,26 @@ class MigrateTests(unittest.TestCase):
                     self.assertEqual(waiting.waiting_adds(), {"trip": ["A_img"]})
                 finally:
                     waiting.close()
+
+    def test_can_remove_step_has_every_shared_album_read_again_and_keeps_its_posts(self) -> None:
+        for start in (V01, 22):
+            with self.subTest(start):
+                db = self.tmp / f"can-remove-from-{start}.db"
+                schema.migrate(db, migrations=migration_set(self.tmp, start))
+                conn = sqlite3.connect(str(db))
+                conn.executescript("""
+                    INSERT INTO albums (source_id, album_id, title, sync_tag) VALUES
+                        ('icloud', 'trip', 'Trip', 't1'), ('icloud_shared', 'friends', 'Friends', 't2');
+                    INSERT INTO album_assets (source_id, album_id, asset_id, position) VALUES
+                        ('icloud', 'trip', 'A', 3), ('icloud_shared', 'friends', 'S', 4);""")
+                conn.commit()
+                conn.close()
+                self.assertIn(23, schema.migrate(db).applied)
+                self.assertEqual(query(db, "SELECT album_id, sync_tag FROM albums ORDER BY 1"),
+                                 [("friends", ""), ("trip", "t1")])
+                self.assertEqual(query(db, "SELECT album_id, asset_id, position, can_remove FROM album_assets"
+                                           " ORDER BY 1"),
+                                 [("friends", "S", 4, 0), ("trip", "A", 3, 0)])
 
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)

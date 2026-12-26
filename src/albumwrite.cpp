@@ -8,6 +8,10 @@
 
 namespace chitra {
 
+QString shortAlbumTitle(const QString &title) {
+    return title.size() > 80 ? title.left(79) + QChar(0x2026) : title;
+}
+
 int AlbumWrite::Result::count(const char *code) const {
     return int(std::count_if(left.cbegin(), left.cend(), [code](const auto &photo) { return photo.second == QLatin1String(code); }));
 }

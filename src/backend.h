@@ -43,6 +43,7 @@
 namespace chitra {
 
 class AlbumPicker;
+class AlbumRemoval;
 class AlbumProposal;
 class AutoIndex;
 class FaceImageProvider;
@@ -84,6 +85,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
     Q_PROPERTY(QObject *albumProposal READ albumProposalObject CONSTANT)
     Q_PROPERTY(QObject *albumPicker READ albumPickerObject CONSTANT)
+    Q_PROPERTY(QObject *albumRemoval READ albumRemovalObject CONSTANT)
     // Demo mode (#178): a sample library in its own process, read-only and never signed in.
     Q_PROPERTY(bool demoMode READ demoMode CONSTANT)
     // A recording runs (diagnostics.record, recorder.h): ! marks the moment. Set before the QML loads.
@@ -112,6 +114,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool canDelete READ canDelete NOTIFY capabilitiesChanged)
     Q_PROPERTY(QVariantMap deleteTarget READ deleteTarget NOTIFY deleteChanged)
     Q_PROPERTY(QVariantMap albumTarget READ albumTarget NOTIFY deleteChanged) // changes when deleteTarget may
+    Q_PROPERTY(QVariantMap removalTarget READ removalTarget NOTIFY deleteChanged)
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool deletingAlbum READ deletingAlbum NOTIFY deletingAlbumChanged)
@@ -323,6 +326,8 @@ public:
     QObject *albumProposalObject();
     AlbumPicker *albumPicker() { return m_albumPicker.get(); }
     QObject *albumPickerObject();
+    AlbumRemoval *albumRemoval() { return m_albumRemoval.get(); }
+    QObject *albumRemovalObject();
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
     ICloudSource *icloudSource() { return m_icloudSource.get(); }
@@ -358,6 +363,9 @@ public:
     bool canAlbums() const;
     bool canSharedAlbums() const; // posting to the Shared Albums that take the user's posts
     QVariantMap albumTarget() const;
+    // What Remove from Album acts on: available only while an album is open. With the album's albumId and
+    // albumTitle, and shared: it is a Shared Album, where the user may not remove every post counted here.
+    QVariantMap removalTarget() const;
     bool deletingAlbum() const { return m_albumDeletion != 0; }
     // Deletes an album of the user's in iCloud, one at a time, once the window has asked. Its photos stay.
     Q_INVOKABLE void deleteAlbum(const QString &albumId);
@@ -925,7 +933,7 @@ private:
     void settleSaveProblem();
     void updateActiveMonthForRow(int rowIndex);
     void rebuildSummariesIfActive();
-    void setNotice(const QString &msg);
+    void setNotice(const QString &msg, int ms = 4000);
     void clearFavoriteWrite();
     void reconcileFavoriteWrite();
     void setError(const QString &msg);
@@ -964,6 +972,10 @@ private:
     std::unique_ptr<UploadController> m_uploads;
     std::unique_ptr<AlbumProposal> m_albumProposal;
     std::unique_ptr<AlbumPicker> m_albumPicker;
+    std::unique_ptr<AlbumRemoval> m_albumRemoval;
+    void onRemovalFinished(const QString &albumId, bool shared, const QStringList &ids, bool all);
+    bool removingFromAlbum() const;
+    bool sharedAlbumOpen() const;
     // An album just made in the sidebar, to open once the album list has it; "" as soon as the
     // user goes anywhere else. m_openNewAlbum: one is being made, and the user is still where they asked.
     QString m_albumToOpen;
@@ -1043,16 +1055,21 @@ private:
     int m_writeSkipped = 0;         // selected photos the change under way left out
     int m_deleteSelection = -1;     // m_selectionRevision when a delete of the selection was sent, else -1
     int m_favoriteSelection = -1;   // the same for a favorite change
-    // The selected photos iCloud can change, in grid order: none when there are more than
+    int m_removalSelection = -1;    // and for a removal from the open album
+    // Photos that are about to leave the view: the selection lets go of them (all of it, if it still is the one
+    // of that revision), and the focus moves to the next photo that stays.
+    void movePast(const QSet<QString> &gone, int selection);
+    // The selected photos that can be changed in iCloud, in grid order: none when there are more than
     // kMaxAssetWrite. Worked out once per selection, as every focus move asks.
     struct SelectionWrite {
         int revision = -1;
         QVector<AssetLocator> assets;
         QVector<AssetLocator> notFavorite; // those of them that aren't
+        QVector<AssetLocator> posts; // photos of a Shared Album, which can only be removed from it
     };
     mutable SelectionWrite m_selectionWrite;
     const SelectionWrite &selectionWrite() const;
-    QVariantMap writeTarget(bool capable) const;
+    QVariantMap writeTarget(bool capable, bool posts = false) const; // posts: of a Shared Album, not iCloud's library
     void favoriteWriteChanged();
     QString m_viewerMediaUrl;
     bool m_viewerMediaLoading = false;

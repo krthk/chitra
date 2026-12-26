@@ -682,7 +682,7 @@ class WhatASyncReadTests(unittest.TestCase):
         """First their listing fails, then the one album's photos: neither fails the sync, and the album
         counts as read (its tag) only once it was."""
         class Album:
-            id, name, _album_ctag = "guid-1", "Hike", "c1"
+            id, name, _album_ctag, sharing_type = "guid-1", "Hike", "c1", "owned"
 
             def _get_photos_at(self, _offset: int, _direction: Any, _page_size: int) -> list[Any]:
                 if "photos" in failing:

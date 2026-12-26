@@ -1,7 +1,8 @@
-"""Posting files to an iCloud Shared Album, through the ``sharedstreams`` web API icloud.com uses.
+"""Posting files to an iCloud Shared Album and taking posts out of it, through the
+``sharedstreams`` web API icloud.com uses.
 
-A post reaches other people and can't be taken back quietly, so nothing here is ever sent
-twice: a request that failed may have been taken, and whoever called decides what to do.
+A post reaches other people, who may have seen it before it is taken back, so nothing here is ever
+sent twice: a request that failed may have been taken, and whoever called decides what to do.
 
 Known from pyicloud's code: its session raises ``PyiCloudAPIResponseException`` with the answer
 attached for an HTTP error, other types for a session or account that needs signing in again,
@@ -13,6 +14,8 @@ bodies and answers below, the date format, and that the byte upload answers with
 as a library upload. A JPEG, a HEIC and a MOV were taken and done within seconds. iCloud keeps a
 reduced copy (a 4000 px wide JPEG came back 2138 px wide; the HEIC as a JPEG, the MOV as MPEG-4)
 and leaves the file's EXIF in it, the location included: whoever posts decides what the file says.
+iCloud answers "deleted" also for a post that is gone already or never was (2026-12-26, #669), so its
+answer doesn't prove that the user may delete a post: whoever calls ``delete_assets`` checks that.
 
 Still only from the script: what the HTTP statuses mean and where an answer carries code 4036.
 """
@@ -31,6 +34,7 @@ from pyicloud.services.photos.upload import PhotosUploader, _local_time_zone
 
 Timeout = tuple[float, float]  # connect, read
 JSON_TIMEOUT: Timeout = (10.0, 60.0)
+DELETE_BATCH = 100  # posts to give one delete_assets
 
 IN_PROGRESS = "IN_PROGRESS"
 UNKNOWN = "UNKNOWN"
@@ -42,11 +46,11 @@ REFUSALS = {404: "album_gone", 415: "unsupported", 429: "busy", 503: "busy"}
 
 
 class SharedAlbumRefused(Exception):
-    """iCloud turned the post down. ``code`` is one of: not_allowed, album_full, album_gone,
+    """iCloud turned the request down. ``code`` is one of: not_allowed, album_full, album_gone,
     unsupported, busy, refused."""
 
     def __init__(self, code: str, status: int) -> None:
-        super().__init__(f"iCloud refused the Shared Album post: {code} (HTTP {status})")
+        super().__init__(f"iCloud refused the Shared Album change: {code} (HTTP {status})")
         self.code = code
 
 
@@ -106,7 +110,7 @@ def _says_album_full(body: Any) -> bool:
 
 
 def _refusal(exc: PyiCloudAPIResponseException) -> SharedAlbumRefused | None:
-    """What an HTTP error says about the post, or None if it isn't iCloud turning it down."""
+    """What an HTTP error says about the post or deletion, or None if it isn't iCloud turning it down."""
     if exc.response is None:  # no answer came
         return None
     status = exc.response.status_code
@@ -134,7 +138,7 @@ def _without_body(exc: PyiCloudAPIResponseException) -> PyiCloudAPIResponseExcep
 
 
 def _post_call(service: Any, album_location: str, endpoint: str, body: dict[str, Any], timeout: Timeout) -> Any:
-    """``_call`` for the steps of a post, where an HTTP error can be iCloud turning it down."""
+    """``_call`` for the steps of a post and for a deletion, where an HTTP error can be iCloud turning it down."""
     try:
         return _call(service, album_location, endpoint, body, timeout)
     except PyiCloudAPIResponseException as exc:
@@ -242,14 +246,28 @@ def wait_for_jobs(service: Any, album_location: str, job_ids: list[str], *, time
     return {job: found.get(job, JobStatus(UNKNOWN)) for job in job_ids}
 
 
+def caller_id(service: Any, base_url: str) -> str:
+    """The user's id as posts name it in ``contributedBy``, or "" if iCloud doesn't say.
+    ``base_url`` is that of the account's Shared Albums, up to the endpoint's name."""
+    answer = _call(service, base_url, "webgetalbumslist", {}, JSON_TIMEOUT)
+    if not isinstance(answer, dict):
+        raise ValueError("webgetalbumslist answered with something other than an object")
+    return str(answer.get("callerId") or "")
+
+
 def delete_assets(service: Any, album_location: str, album_guid: str, asset_guids: list[str], *,
                   timeout: Timeout = JSON_TIMEOUT) -> dict[str, bool]:
-    """Take posts out of the album; returns whether iCloud confirmed each one."""
+    """Take posts out of the album, for everyone in it; returns whether iCloud deleted each one. One
+    its answer leaves out is left out here too.
+
+    Raises ``SharedAlbumRefused`` when iCloud turns the request down, also as busy, which doesn't
+    prove that nothing was deleted. Any other error leaves that open too.
+    """
     if not asset_guids:
         return {}
-    answer = _call(service, album_location, "deleteassets",
-                   {"albumguid": album_guid, "assets": list(asset_guids)}, timeout)
+    answer = _post_call(service, album_location, "deleteassets",
+                        {"albumguid": album_guid, "assets": list(asset_guids)}, timeout)
     if not isinstance(answer, list):
         raise ValueError("deleteassets answered with something other than a list")
-    deleted = {str(item.get("assetguid")) for item in answer if isinstance(item, dict) and item.get("success") == "1"}
-    return {guid: guid in deleted for guid in asset_guids}
+    answers = {str(item.get("assetguid")): item.get("success") == "1" for item in answer if isinstance(item, dict)}
+    return {guid: answers[guid] for guid in asset_guids if guid in answers}

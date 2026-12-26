@@ -871,7 +871,7 @@
   "Filter shortcuts": "Toetscombinaties filteren",
   "No matching shortcuts.": "Geen overeenkomende sneltoetsen.",
   "Add to or remove from favorites": "Toevoegen aan of verwijderen uit favorieten",
-  "Delete photo or video": "Foto of video verwijderen",
+  "Delete photo or video, or remove it from an album": "Foto of video verwijderen, of uit een album halen",
   "New Album…": "Nieuw album…",
   "New Album “%1”…": "Nieuw album “%1”…",
   "Add to Album…": "Voeg toe aan album…",
@@ -921,6 +921,42 @@
     "one": "iCloud heeft het toevoegen van %Ln foto aan “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert.",
     "other": "iCloud heeft het toevoegen van %Ln foto’s aan “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert."
   },
+  "Remove from Album": "Verwijder uit album",
+  "Remove from Album…": "Verwijder uit album…",
+  "Remove %Ln Photos from Album": {
+    "one": "Verwijder %Ln foto uit album",
+    "other": "Verwijder %Ln foto’s uit album"
+  },
+  "Remove %Ln Photos from Album…": {
+    "one": "Verwijder %Ln foto uit album…",
+    "other": "Verwijder %Ln foto’s uit album…"
+  },
+  "Removed %Ln photos from “%1”.": {
+    "one": "%Ln foto is verwijderd uit “%1”.",
+    "other": "%Ln foto’s zijn verwijderd uit “%1”."
+  },
+  "%Ln photos couldn’t be removed from “%1”.": {
+    "one": "%Ln foto kon niet worden verwijderd uit “%1”.",
+    "other": "%Ln foto’s konden niet worden verwijderd uit “%1”."
+  },
+  "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
+    "one": "iCloud heeft het verwijderen van %Ln foto uit “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert.",
+    "other": "iCloud heeft het verwijderen van %Ln foto’s uit “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert."
+  },
+  "Adds the photos to the album again (Ctrl+Z)": "Voegt de foto’s weer toe aan het album (Ctrl+Z)",
+  "You can only remove photos you posted.": "Je kunt alleen foto’s verwijderen die je zelf hebt geplaatst.",
+  "Remove %Ln photos from “%1” for everyone?": {
+    "one": "%Ln foto voor iedereen uit “%1” verwijderen?",
+    "other": "%Ln foto’s voor iedereen uit “%1” verwijderen?"
+  },
+  "This can’t be undone. The photos in your library stay.": "Dit kan niet ongedaan worden gemaakt. De foto’s in je bibliotheek blijven.",
+  "%Ln photos were posted by someone else and stay.": {
+    "one": "%Ln foto is door iemand anders geplaatst en blijft.",
+    "other": "%Ln foto’s zijn door anderen geplaatst en blijven."
+  },
+  "Remove from Album keeps it in your library.": "Met ‘Verwijder uit album’ blijft het in je bibliotheek.",
+  "Remove from Album keeps them in your library.": "Met ‘Verwijder uit album’ blijven ze in je bibliotheek.",
+  "Undo removing photos from an album": "Verwijderen van foto’s uit een album ongedaan maken",
   "Up to date": "Bijgewerkt",
   "Checked just now": "Zojuist gecontroleerd",
   "Checked %Ln minutes ago": {
