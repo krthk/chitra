@@ -6054,6 +6054,7 @@ void Backend::onLibraryCleared() {
     m_namedPeople.clear();
     if (m_people)
         m_people->clear();
+    search()->forgetLibrary(); // what the shelf under the search field offers, and recent searches
     if (!m_favoriteAssets.isEmpty())
         clearFavoriteWrite();
     if (!m_deleteKeys.isEmpty()) {

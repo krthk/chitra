@@ -1,6 +1,7 @@
 #include "searchquery.h"
 
 #include "datequery.h"
+#include "translator.h"
 
 #include <QCoreApplication>
 #include <QDate>
@@ -106,6 +107,14 @@ DateQuery readDate(QString text, const QLocale &locale, int thisYear) {
 std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, int thisYear) {
     if (const DateQuery one = readDate(text, locale, thisYear); one.isValid())
         return SearchChip{SearchChip::Date, describeDateQuery(one, locale), {}, {}, one.firstLocalDay(), one.lastLocalDay()};
+    // Two years joined by a hyphen: "2023-2025" (one with a month, "2023-11", was read above).
+    static const QRegularExpression yearToYear(QStringLiteral("^(\\d{4})\\s*-\\s*(\\d{4})$"));
+    if (const auto match = yearToYear.match(text); match.hasMatch()) {
+        const DateQuery start = readDate(match.captured(1), locale, thisYear), end = readDate(match.captured(2), locale, thisYear);
+        if (!start.isValid() || !end.isValid())
+            return std::nullopt;
+        return dateChip(std::min(start.firstLocalDay(), end.firstLocalDay()), std::max(start.lastLocalDay(), end.lastLocalDay()), locale);
+    }
     // What joins the ends: one of these, once.
     QStringList joints{QStringLiteral("\u2013"), QStringLiteral("\u2014"), QStringLiteral(".."), QStringLiteral(" - "), QStringLiteral(" to ")};
     const QString to = Text::tr("to", "between two dates in a search");
@@ -195,7 +204,20 @@ SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale) {
     const DateQuery from = end(first), to = end(last);
     SearchChip chip{SearchChip::Date, describeDateQuery(from, locale), typed(from), {}, firstDay, lastDay};
     if (typed(from) != typed(to)) {
-        chip.label = Text::tr("%1 \u2013 %2").arg(chip.label, describeDateQuery(to, locale));
+        // Months and days with short names, and the year once where both ends share it: "Sep 12 – Nov 8, 2025".
+        const bool oneYear = first.year() == last.year(), yearFirst = Translator::yearPrecedesMonth(locale);
+        QString a, b;
+        if (years) {
+            a = describeDateQuery(from, locale);
+            b = describeDateQuery(to, locale);
+        } else if (months) {
+            a = oneYear && !yearFirst ? locale.standaloneMonthName(first.month(), QLocale::ShortFormat) : Translator::formatYearMonth(locale, first);
+            b = oneYear && yearFirst ? locale.standaloneMonthName(last.month(), QLocale::ShortFormat) : Translator::formatYearMonth(locale, last);
+        } else {
+            a = Translator::formatShortDay(locale, first, !oneYear || yearFirst);
+            b = Translator::formatShortDay(locale, last, !oneYear || !yearFirst);
+        }
+        chip.label = Text::tr("%1 \u2013 %2").arg(a, b);
         chip.typed = typed(from) + QStringLiteral(" \u2013 ") + typed(to);
     }
     return chip;

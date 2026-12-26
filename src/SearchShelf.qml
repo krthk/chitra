@@ -43,21 +43,63 @@ FocusScope {
     readonly property bool hasContent: Boolean(suggestions) && (suggestions.people.length > 0 || suggestions.places.length > 0
                                                                || suggestions.years.length > 0 || suggestions.months.length > 0
                                                                || suggestions.recents.length > 0)
-    readonly property bool shown: open && everReady && hasContent
+    readonly property bool shown: (open || lingering) && everReady && hasContent
+    // Closed, but kept on screen a moment longer: linger().
+    property bool lingering: false
     // Esc closes it, also before it is drawn: what one Esc does doesn't depend on how fast the lists came.
     readonly property bool escapable: !everReady || hasContent
     readonly property bool menuOpen: recentMenu.visible
     // The window counts the field as in use while the keyboard is here.
     readonly property bool holdsKeyboard: activeFocus || menuOpen
 
-    implicitHeight: picking ? 126 : 104
+    implicitHeight: 116 // the tiles and the date picker alike: the photos stay put between them
     clip: true
+
+    // A click into the photos closed it: its room stays until a second click of a double-click could come, so that it
+    // opens the photo the first one was on.
+    function linger() {
+        lingering = true
+        lingerTimer.restart()
+    }
+    Timer {
+        id: lingerTimer
+        interval: Qt.styleHints.mouseDoubleClickInterval
+        onTriggered: root.lingering = false
+    }
+
+    // After a pick by mouse, the tiles or pictures move under the pointer: the second click of a double-click
+    // would pick what came there.
+    function pauseClicks() {
+        clickPause.restart()
+    }
+    Timer {
+        id: clickPause
+        interval: Qt.styleHints.mouseDoubleClickInterval
+    }
+    readonly property bool clicksPaused: clickPause.running
+
+    // A key that types, or Backspace, goes to the field with the keyboard.
+    function typeIntoField(event) {
+        if (!field || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
+            return false
+        if (event.key === Qt.Key_Backspace) {
+            field.typeFromShelf("")
+            return true
+        }
+        const text = event.text
+        if (text.length === 0 || text.charCodeAt(0) < 32 || text === "\u007f")
+            return false
+        field.typeFromShelf(text)
+        return true
+    }
 
     function setActive() {
         if (suggestions)
             suggestions.active = open
     }
     onOpenChanged: {
+        if (open)
+            lingering = false
         setActive()
         if (!open) // after a moment: a menu that takes the keyboard closes it for no longer than that
             Qt.callLater(() => { if (!root.open) root.reset() })
@@ -163,9 +205,11 @@ FocusScope {
     readonly property var recentItems: suggestions && chips.length === 0 && field && field.text.trim() === "" ? suggestions.recents : []
     readonly property var peopleItems: suggestions ? suggestions.people.filter(person => root.matches(person.name)) : []
     readonly property var placeItems: suggestions ? suggestions.places.filter(place => root.matches(place.label)) : []
-    readonly property var yearItems: suggestions ? suggestions.years.filter(year => root.matches(year.year)) : []
+    readonly property var yearItems: suggestions ? suggestions.years.filter(year => root.matches(year.year) || root.matches(year.label)) : []
 
-    readonly property int tileWidth: 88
+    // Tiles are as wide as they can be when few are shown, all alike, between these.
+    readonly property int minTileWidth: 88
+    readonly property int maxTileWidth: 140
     readonly property int tileGap: 8
     readonly property int groupGap: 20
     readonly property int sideMargin: 16
@@ -178,7 +222,7 @@ FocusScope {
         const add = kind => {
             if (counts[kind] >= lengths[kind])
                 return true
-            const cost = root.tileWidth + (used === 0 ? 0 : counts[kind] === 0 ? root.groupGap : root.tileGap)
+            const cost = root.minTileWidth + (used === 0 ? 0 : counts[kind] === 0 ? root.groupGap : root.tileGap)
             if (used + cost > room)
                 return false
             used += cost
@@ -203,7 +247,7 @@ FocusScope {
     readonly property var tiles: {
         const kinds = [{ kind: "recent", items: recentItems }, { kind: "person", items: peopleItems },
                        { kind: "place", items: placeItems }, { kind: "year", items: yearItems }]
-        const room = width - 2 * sideMargin - tileWidth - groupGap // Dates… is always there
+        const room = width - 2 * sideMargin - minTileWidth - groupGap // Dates… is always there
         const counts = fill(kinds.map(kind => kind.items.length), room)
         const out = []
         kinds.forEach((kind, k) => {
@@ -212,6 +256,12 @@ FocusScope {
         })
         out.push({ kind: "dates", data: null, index: 0, lead: out.length === 0 ? 0 : groupGap })
         return out
+    }
+    readonly property int tileWidth: {
+        let gaps = 0
+        for (const tile of tiles)
+            gaps += tile.lead
+        return Math.max(minTileWidth, Math.min(maxTileWidth, Math.floor((width - 2 * sideMargin - gaps) / Math.max(1, tiles.length))))
     }
     property int currentTile: 0
     onTilesChanged: currentTile = Math.max(0, Math.min(currentTile, tiles.length - 1))
@@ -256,9 +306,8 @@ FocusScope {
             }
             return qsTr("%1, %Ln photos", "", data.photos).arg(data.name)
         case "place":
-            return qsTr("%1, %Ln photos", "", data.photos).arg(data.label)
         case "year":
-            return qsTr("%1, %Ln photos", "", data.photos).arg(data.year)
+            return data.photos < 0 ? data.label : qsTr("%1, %Ln photos", "", data.photos).arg(data.label)
         }
         return qsTr("Dates…")
     }
@@ -268,6 +317,8 @@ FocusScope {
     function pickTile(tile, byKeyboard) {
         if (!tile || !search)
             return
+        if (!byKeyboard)
+            pauseClicks()
         if (tile.kind === "dates") {
             const date = chips.find(chip => chip.kind === "date")
             openDates(date ? date.firstDay : 0, date ? date.lastDay : 0, byKeyboard)
@@ -275,7 +326,7 @@ FocusScope {
         }
         const typed = typedWord !== ""
         if (field)
-            field.shelfPicked = true
+            field.keepsKeyboard = true
         let picked = false
         if (tile.kind === "recent")
             picked = search.pickRecent(tile.index)
@@ -356,12 +407,6 @@ FocusScope {
         return Math.round((dateOf(last) - dateOf(first)) / 86400000) + 1
     }
 
-    function dayLabel(day) {
-        const _lang = root.languageKey
-        return qsTr("%1 %2", "a short month and a day of it: Sep 12").arg(
-            Qt.locale().standaloneMonthName(Math.floor(day.firstDay / 100) % 100 - 1, Locale.ShortFormat)).arg(day.label)
-    }
-
     // Opens on the chosen stretch, or else the newest months.
     function openDates(first, last, byKeyboard) {
         syncMonths()
@@ -421,7 +466,7 @@ FocusScope {
 
     function pickStretch(first, last) {
         if (field)
-            field.shelfPicked = true
+            field.keepsKeyboard = true
         if (search)
             search.pickDates(Math.min(first, last), Math.max(first, last))
     }
@@ -457,7 +502,24 @@ FocusScope {
         return -1
     }
 
-    // The row scrolls with the wheel; down goes on to newer pictures.
+    // The wheel: a third of the row a notch, down to newer pictures; notches in quick succession go faster, up to
+    // four times, so that years go by quickly too.
+    property double lastWheel: 0
+    property int wheelStreak: 0
+    property int wheelWay: 0
+    function wheelPictures(wheel) {
+        const delta = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : -wheel.angleDelta.x
+        if (delta === 0)
+            return
+        const way = (root.mirrored ? 1 : -1) * Math.sign(delta)
+        const now = Date.now()
+        wheelStreak = way === wheelWay && now - lastWheel < 250 ? wheelStreak + 1 : 0
+        wheelWay = way
+        lastWheel = now
+        const speed = 1 + Math.min(3, wheelStreak / 3)
+        scrollPictures(way * Math.abs(delta) / 120 * pictures.width / 3 * speed)
+    }
+    // The row scrolls, by so many pixels to the end (newer).
     function scrollPictures(by) {
         const max = pictures.originX + Math.max(0, pictures.contentWidth - pictures.width)
         pictures.contentX = Math.max(pictures.originX, Math.min(max, pictures.contentX + by))
@@ -506,7 +568,7 @@ FocusScope {
                 const item = tileRepeater.itemAt(root.currentTile)
                 const at = item.mapToItem(null, item.width / 2, item.height / 2)
                 root.openMenu(tile, at.x, at.y, true)
-            } else {
+            } else if (!root.typeIntoField(event)) {
                 return
             }
             event.accepted = true
@@ -531,7 +593,7 @@ FocusScope {
                     readonly property bool current: root.currentTile === index && tileKeys.activeFocus
                     objectName: "searchShelfTile_" + modelData.kind + "_" + modelData.index
                     width: modelData.lead + root.tileWidth
-                    height: parent ? parent.height : 104
+                    height: parent ? parent.height : 116
                     Accessible.role: Accessible.Button
                     Accessible.name: root.tileName(modelData)
                     Accessible.focusable: true
@@ -650,12 +712,13 @@ FocusScope {
                             }
                         }
 
-                        Row {
+                        // The name with the whole width, and how many photos under it.
+                        Column {
                             id: label
                             anchors.top: frame.bottom
                             anchors.topMargin: 5
                             anchors.horizontalCenter: parent.horizontalCenter
-                            spacing: 4
+                            width: root.tileWidth
                             readonly property string name: {
                                 const _lang = root.languageKey
                                 const data = tile.entry
@@ -663,7 +726,7 @@ FocusScope {
                                 case "recent": return data.label
                                 case "person": return data.name
                                 case "place": return data.label
-                                case "year": return String(data.year)
+                                case "year": return data.label
                                 }
                                 return qsTr("Dates…")
                             }
@@ -671,24 +734,36 @@ FocusScope {
                                                              && tile.modelData.kind !== "recent" ? root.count(tile.entry.photos) : ""
 
                             Text {
-                                width: Math.min(implicitWidth, root.tileWidth - (countText.visible ? countText.implicitWidth + 4 : 0))
+                                id: nameText
+                                objectName: "tileName"
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
                                 textFormat: Text.PlainText
                                 text: label.name
                                 elide: Text.ElideRight
+                                // A recent search has no count: its chips have two lines.
+                                wrapMode: tile.modelData.kind === "recent" ? Text.Wrap : Text.NoWrap
+                                maximumLineCount: tile.modelData.kind === "recent" ? 2 : 1
                                 font.pixelSize: 12
                                 color: root.fg
                                 Accessible.ignored: true
                             }
                             Text {
-                                id: countText
+                                objectName: "tileCount"
                                 visible: label.photos !== ""
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
                                 textFormat: Text.PlainText
                                 text: label.photos
-                                font.pixelSize: 12
+                                font.pixelSize: 11
                                 color: root.muted
                                 Accessible.ignored: true
                             }
                         }
+
+                        ToolTip.text: label.name
+                        ToolTip.visible: hover.hovered && nameText.truncated
+                        ToolTip.delay: 500
 
                         HoverHandler {
                             id: hover
@@ -698,6 +773,8 @@ FocusScope {
                             anchors.fill: parent
                             acceptedButtons: tile.modelData.kind === "recent" ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
                             onClicked: mouse => {
+                                if (root.clicksPaused && mouse.button === Qt.LeftButton)
+                                    return // the second click of a double-click, on what came under it
                                 root.currentTile = tile.index
                                 if (mouse.button === Qt.RightButton) {
                                     const at = mapToItem(null, mouse.x, mouse.y)
@@ -809,7 +886,7 @@ FocusScope {
                     root.focusField()
                 } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
                     root.tab(event)
-                } else {
+                } else if (!root.typeIntoField(event)) {
                     return
                 }
                 event.accepted = true
@@ -823,8 +900,8 @@ FocusScope {
             anchors.leftMargin: 12
             anchors.right: parent.right
             anchors.rightMargin: root.sideMargin
-            y: 8
-            height: 80
+            y: 6
+            height: 74
             orientation: ListView.Horizontal
             interactive: false // a drag chooses; the wheel scrolls
             spacing: 6
@@ -845,14 +922,14 @@ FocusScope {
                     return Boolean(before) && (root.mode === "days" ? Math.floor(before.firstDay / 100) !== Math.floor(modelData.firstDay / 100)
                                                                      : before.year !== modelData.year)
                 }
-                readonly property string label: root.mode === "days" ? root.dayLabel(modelData) : modelData.label
+                readonly property string label: root.mode === "days" ? modelData.name : modelData.label
                 objectName: "searchDatesPicture_" + modelData.firstDay
-                width: 72
+                width: Math.max(72, cellLabel.implicitWidth + 4) // a label with its year in whole
                 height: pictures.height
                 Accessible.role: Accessible.ListItem
                 Accessible.name: {
                     const _lang = root.languageKey
-                    return qsTr("%1, %Ln photos", "", cell.modelData.photos).arg(cell.label)
+                    return cell.modelData.photos < 0 ? cell.label : qsTr("%1, %Ln photos", "", cell.modelData.photos).arg(cell.label)
                 }
                 Accessible.selectable: true
                 Accessible.selected: chosen
@@ -878,37 +955,48 @@ FocusScope {
                     clip: true
                     Image {
                         anchors.fill: parent
-                        anchors.margins: cell.chosen || cell.current ? 2 : 0
+                        anchors.margins: cell.chosen && cell.current ? 4 : cell.chosen || cell.current ? 2 : 0
                         source: cell.modelData.cover
                         asynchronous: true
                         fillMode: Image.PreserveAspectCrop
                         sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
                     }
+                    // The keyboard's ring outside, the chosen stretch's inside it: both show where they meet.
                     Rectangle {
+                        objectName: "focusRing"
                         anchors.fill: parent
                         radius: parent.radius
                         color: "transparent"
-                        border.width: cell.chosen || cell.current ? 2 : 0
-                        border.color: cell.chosen ? root.accent : root.fg
+                        visible: cell.current
+                        border.width: 2
+                        border.color: root.fg
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: cell.current ? 2 : 0
+                        radius: Math.max(0, parent.radius - anchors.margins)
+                        color: "transparent"
+                        visible: cell.chosen
+                        border.width: 2
+                        border.color: root.accent
                     }
                 }
                 Row {
+                    id: cellLabel
                     anchors.top: cover.bottom
                     anchors.topMargin: 4
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 3
                     Text {
-                        width: Math.min(implicitWidth, cell.width - photosText.implicitWidth - 3)
                         textFormat: Text.PlainText
                         text: cell.label
-                        elide: Text.ElideRight
                         font.pixelSize: 11
-                        font.bold: cell.chosen
                         color: cell.chosen ? root.accent : root.fg
                         Accessible.ignored: true
                     }
                     Text {
                         id: photosText
+                        visible: cell.modelData.photos >= 0
                         textFormat: Text.PlainText
                         text: root.count(cell.modelData.photos)
                         font.pixelSize: 11
@@ -971,19 +1059,21 @@ FocusScope {
                     return
                 if (wasExtending)
                     root.extend(last)
-                else if (first === last)
+                else if (first === last) {
+                    // A month opens its days under the pointer: the second click of a double-click isn't one of them.
+                    if (root.clicksPaused)
+                        return
+                    if (root.mode === "months")
+                        root.pauseClicks()
                     root.choose(first)
-                else
+                } else
                     root.pickStretch(root.pictureModel[Math.min(first, last)].firstDay, root.pictureModel[Math.max(first, last)].lastDay)
             }
             onCanceled: {
                 from = to = -1
                 root.pendingFirst = root.pendingLast = 0
             }
-            onWheel: wheel => {
-                const delta = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : -wheel.angleDelta.x
-                root.scrollPictures((root.mirrored ? 1 : -1) * delta)
-            }
+            onWheel: wheel => root.wheelPictures(wheel)
         }
 
         // Photos per month of the whole library, the part the row shows, and the chosen stretch.
@@ -993,8 +1083,13 @@ FocusScope {
             anchors.left: pictures.left
             anchors.right: pictures.right
             anchors.top: pictures.bottom
-            anchors.topMargin: 6
+            anchors.topMargin: 4
             height: 30
+            Accessible.role: Accessible.Chart
+            Accessible.name: {
+                const _lang = root.languageKey
+                return qsTr("Photos by month")
+            }
             readonly property var bars: root.barsModel
             readonly property real step: bars.length > 0 ? width / bars.length : 0
             readonly property int most: bars.reduce((most, bar) => Math.max(most, bar.photos), 1)
@@ -1020,7 +1115,8 @@ FocusScope {
             }
             readonly property var chosen: root.chosenFirst > 0 && bars.length > 0 ? span(root.barOf(root.chosenFirst), root.barOf(root.chosenLast)) : null
             // A year label every so many years, so that they don't run into each other.
-            readonly property int yearsApart: Math.max(1, Math.ceil(34 / Math.max(1, step * 12)))
+            readonly property int labelRoom: 30
+            readonly property int yearsApart: Math.max(1, Math.ceil(labelRoom / Math.max(1, step * 12)))
 
             Rectangle {
                 objectName: "searchDatesInSight"
@@ -1072,10 +1168,16 @@ FocusScope {
                         color: root.muted
                     }
                     Text {
-                        visible: yearMark.year % timeline.yearsApart === 0 || timeline.yearsApart === 1
+                        // The first year, when it began late in the year, has no room before the next one's.
+                        visible: (yearMark.year % timeline.yearsApart === 0 || timeline.yearsApart === 1)
+                                 && (yearMark.index > 0 || timeline.bars.length <= 12
+                                     || (13 - timeline.bars[0].month) * timeline.step >= Math.max(timeline.labelRoom, implicitWidth + 4))
                         x: root.mirrored ? -implicitWidth - 2 : 2
                         y: 1
-                        text: yearMark.year
+                        text: {
+                            const _lang = root.languageKey
+                            return new Date(yearMark.year, 0, 1).toLocaleDateString(Qt.locale(), "yyyy") // in the language's digits
+                        }
                         font.pixelSize: 9
                         color: root.muted
                         Accessible.ignored: true
@@ -1132,10 +1234,7 @@ FocusScope {
                     anchorBar = endBar = -1
                     root.pendingFirst = root.pendingLast = 0
                 }
-                onWheel: wheel => {
-                    const delta = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : -wheel.angleDelta.x
-                    root.scrollPictures((root.mirrored ? 1 : -1) * delta)
-                }
+                onWheel: wheel => root.wheelPictures(wheel)
             }
         }
     }

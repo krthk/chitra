@@ -860,7 +860,6 @@
   "Seek in a playing video": "Seek in a playing video",
   "One frame back or forward": "One frame back or forward",
   "Zoom to fit, then close": "Zoom to fit, then close",
-  "Clear the search": "Clear the search",
   "Add photos to iCloud": "Add photos to iCloud",
   "Add copied photos or files": "Add copied photos or files",
   "Filter shortcuts": "Filter shortcuts",
@@ -987,12 +986,17 @@
   "%1, in %Ln photos with %2": { "one": "%1, in %Ln photo with %2", "other": "%1, in %Ln photos with %2" },
   "%1, %Ln photos": { "one": "%1, %Ln photo", "other": "%1, %Ln photos" },
   "Dates…": "Dates…",
-  "%1 %2": "%1 %2",
   "Suggestions": "Suggestions",
   "Remove from Recent Searches": "Remove from Recent Searches",
   "and %1": "and %1",
   "or %1": "or %1",
   "and": "and",
   "or": "or",
-  "Suggestions, or another meaning": "Suggestions, or another meaning"
+  "%1 or %2": "%1 or %2",
+  "Photos by month": "Photos by month",
+  "Go to suggestions, or read a word another way": "Go to suggestions, or read a word another way",
+  "Choose a suggestion": "Choose a suggestion",
+  "Remove a recent search": "Remove a recent search",
+  "Stretch the chosen dates": "Stretch the chosen dates",
+  "Go back, close suggestions, or clear the search": "Go back, close suggestions, or clear the search"
 }

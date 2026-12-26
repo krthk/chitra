@@ -791,7 +791,6 @@
   "Seek in a playing video": "快轉或倒轉播放中的影片",
   "One frame back or forward": "後退或前進一格",
   "Zoom to fit, then close": "縮放至適當大小，再關閉",
-  "Clear the search": "結束搜尋",
   "Add photos to iCloud": "將照片加入 iCloud",
   "Add copied photos or files": "加入拷貝的照片或檔案",
   "Filter shortcuts": "篩選快速鍵",
@@ -899,12 +898,17 @@
   "%1, in %Ln photos with %2": { "other": "%1，與%2同在 %Ln 張照片中" },
   "%1, %Ln photos": { "other": "%1，%Ln 張照片" },
   "Dates…": "日期…",
-  "%1 %2": "%1%2日",
   "Suggestions": "建議",
   "Remove from Recent Searches": "從最近搜尋中移除",
   "and %1": "且 %1",
   "or %1": "或 %1",
   "and": "且",
   "or": "或",
-  "Suggestions, or another meaning": "建議，或其他含義"
+  "%1 or %2": "%1或%2",
+  "Photos by month": "各月照片",
+  "Go to suggestions, or read a word another way": "前往建議，或換一種方式理解某個詞",
+  "Choose a suggestion": "選擇一個建議",
+  "Remove a recent search": "移除一筆最近搜尋",
+  "Stretch the chosen dates": "擴展所選日期",
+  "Go back, close suggestions, or clear the search": "返回、關閉建議或結束搜尋"
 }

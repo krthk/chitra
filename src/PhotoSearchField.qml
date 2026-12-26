@@ -4,6 +4,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Templates as T
 
@@ -30,14 +31,50 @@ FocusScope {
     property var shelf: null // SearchShelf, once the field has been used
     // Esc or Enter closed the shelf: it opens again with a keystroke, a click or Down, or the next time the field is used.
     property bool shelfDismissed: false
-    // The search running is a pick from the shelf: its answer leaves the keyboard where it is, even if the shelf
-    // has closed since. Enter's answer takes it to the photos.
-    property bool shelfPicked: false
+    // The search running is a pick from the shelf, or what is left after a chip's ×: its answer leaves the keyboard
+    // where it is, even if the shelf has closed since. Enter's answer takes it to the photos.
+    property bool keepsKeyboard: false
     readonly property string text: input.text
 
-    // All the room there is, but for the text being typed or already there: some of that stays readable.
+    // All the room there is, but for the clear button and some room to type in, or for the text there is.
     readonly property bool hasText: input.text !== "" || input.activeFocus
-    readonly property real chipRoom: Math.max(0, hasText ? Math.min(width * 0.65, width - 80) : Math.min(width * 0.88, width - 30))
+    readonly property int typingRoom: 100
+    // (In a narrow bar the chips keep most of it: one whole chip says more than room to type.)
+    readonly property real chipRoom: Math.max(0, hasText ? Math.max(width - typingRoom - 30, Math.min(width * 0.65, width - 80))
+                                                         : width - 30) // and the spacing, the clear button
+    // The longest a chip's name is shown: a date in whole, anything else shorter.
+    function chipLabelMax(kind) {
+        return kind === "date" ? 240 : 150
+    }
+    function chipText(chip) {
+        return chip.kind === "words" ? "“" + chip.label + "”" : chip.label
+    }
+    // How wide the chips would be with all the room they want, for the bar to make room for them.
+    readonly property real chipsWidth: {
+        const _lang = languageKey
+        const chips = search ? search.chips : []
+        let total = 0
+        for (let i = 0; i < chips.length; ++i)
+            total += (i > 0 ? chipList.spacing : 0) + joinWidth(i) + Math.min(Math.ceil(chipMetrics.advanceWidth(chipText(chips[i]))), chipLabelMax(chips[i].kind)) + 29
+        return total
+    }
+    function joinWidth(index) {
+        const joined = connector(index)
+        return joined === "" ? 0 : Math.ceil(joinMetrics.advanceWidth(joinWord(joined))) + 4
+    }
+    function joinWord(joined) {
+        const _lang = root.languageKey
+        return joined === "and" ? qsTr("and", "between person chips: all of them are in the photos")
+                                : qsTr("or", "between place chips: photos from either")
+    }
+    FontMetrics {
+        id: chipMetrics
+        font.pixelSize: 12
+    }
+    FontMetrics {
+        id: joinMetrics
+        font.pixelSize: 11
+    }
 
     signal answered() // they are there, or why there are none
     signal departed() // the user went elsewhere: the keyboard is for what is there
@@ -105,7 +142,7 @@ FocusScope {
 
     function submit() {
         shelfDismissed = true
-        shelfPicked = false
+        keepsKeyboard = false
         if (!ended(0)) {
             edited = false
             search.run(input.text)
@@ -115,9 +152,36 @@ FocusScope {
     function removeChip(index) {
         if (!ended(1)) {
             edited = false
+            keepsKeyboard = true // what the rest finds is for the user to go on with
             input.forceActiveFocus(Qt.OtherFocusReason) // the chip's button is about to go
             search.removeChip(index, input.text)
         }
+    }
+
+    // A key typed while the keyboard was in the shelf: the field takes it, and the keyboard. Backspace is "".
+    function typeFromShelf(text) {
+        input.forceActiveFocus(Qt.OtherFocusReason)
+        if (input.selectedText !== "") {
+            input.remove(input.selectionStart, input.selectionEnd)
+        } else if (text === "") {
+            if (input.cursorPosition > 0) {
+                input.remove(input.cursorPosition - 1, input.cursorPosition)
+            } else {
+                if (chipList.count > 0)
+                    unchip()
+                return
+            }
+        }
+        if (text !== "")
+            input.insert(input.cursorPosition, text)
+        textEdited()
+    }
+
+    function textEdited() {
+        edited = true
+        shelfDismissed = false
+        search.read(input.text)
+        typed()
     }
 
     // Nothing left to search for but `going` chips: back to the photos.
@@ -223,7 +287,8 @@ FocusScope {
             id: chipList
             objectName: "searchChips"
             visible: count > 0
-            Layout.preferredWidth: Math.min(contentWidth, root.chipRoom)
+            // Whole chips: when not all fit, the newest that do, from the start of one (not its "and" or "×").
+            Layout.preferredWidth: Math.min(contentWidth, root.chipRoom, fitted > 0 ? fitted : root.chipRoom)
             Layout.preferredHeight: 22
             orientation: ListView.Horizontal
             boundsBehavior: Flickable.StopAtBounds
@@ -232,12 +297,21 @@ FocusScope {
             model: root.search ? root.search.chips : []
             // The chip with the keyboard stays in sight, or else the last one, also when the room changes.
             property int focused: -1
+            property real fitted: 0
+            cacheBuffer: 4000 // every chip is there to be measured
             readonly property real room: root.chipRoom // the length of the names depends on it
-            onCountChanged: Qt.callLater(keepInSight)
-            onWidthChanged: Qt.callLater(keepInSight)
-            onRoomChanged: Qt.callLater(keepInSight)
+            onCountChanged: keepLater.restart()
+            onWidthChanged: keepLater.restart()
+            onRoomChanged: keepLater.restart()
+            // Not Qt.callLater(): a timer goes with the field, where that would call into a field already gone.
+            Timer {
+                id: keepLater
+                interval: 0
+                onTriggered: chipList.keepInSight()
+            }
             onFocusedChanged: if (focused >= 0) keepInSight()
             function keepInSight() {
+                fitted = fit()
                 if (width <= 0) // laid out now, it would drop its chips; it is called again with the width
                     return
                 forceLayout() // the names may have changed since the last one
@@ -245,6 +319,22 @@ FocusScope {
                     positionViewAtIndex(focused, ListView.Contain)
                 else
                     positionViewAtEnd()
+            }
+            // The width of the last chips that fit whole in the room, from the start of the first of them; 0 when not
+            // even the last one does.
+            function fit() {
+                let fits = 0, tail = 0
+                for (let i = count - 1; i >= 0; --i) {
+                    const item = itemAtIndex(i)
+                    if (!item)
+                        return 0
+                    const shown = (i < count - 1 ? tail + spacing : 0) + item.width - root.joinWidth(i)
+                    if (shown > root.chipRoom)
+                        return fits
+                    fits = shown
+                    tail = (i < count - 1 ? tail + spacing : 0) + item.width
+                }
+                return fits
             }
             Accessible.role: Accessible.List
             Accessible.name: qsTr("Search")
@@ -258,14 +348,12 @@ FocusScope {
 
                 // "and" between people, "or" between places; nothing between chips of different kinds.
                 Text {
+                    id: joinText
                     objectName: "searchChipJoin" + chipCell.index
                     visible: chipCell.joined !== ""
+                    width: Math.max(0, root.joinWidth(chipCell.index) - chipCell.spacing) // as fit() counts it
                     anchors.verticalCenter: parent.verticalCenter
-                    text: {
-                        const _lang = root.languageKey
-                        return chipCell.joined === "and" ? qsTr("and", "between person chips: all of them are in the photos")
-                                                         : qsTr("or", "between place chips: photos from either")
-                    }
+                    text: root.joinWord(chipCell.joined)
                     font.pixelSize: 11
                     color: root.muted
                     Accessible.ignored: true
@@ -291,19 +379,25 @@ FocusScope {
                         spacing: 5
 
                         Text {
-                            width: Math.min(implicitWidth, 130, Math.max(0, root.chipRoom - 29)) // the "×" after it fits too
+                            id: chipLabel
+                            objectName: "searchChipLabel"
+                            // The "×" after it fits too.
+                            width: Math.min(implicitWidth, root.chipLabelMax(chip.modelData.kind), Math.max(0, root.chipRoom - 29))
                             textFormat: Text.PlainText
                             // Quoted as typed: that is what tells words in a photo from a name.
-                            text: chip.modelData.kind === "words" ? "“" + chip.modelData.label + "”" : chip.modelData.label
+                            text: root.chipText(chip.modelData)
                             elide: Text.ElideRight
                             font.pixelSize: 12
                             color: root.fg
                             Accessible.ignored: true
+                            ToolTip.text: text
+                            ToolTip.visible: chipHover.hovered && truncated
+                            ToolTip.delay: 500
 
-                            // A date opens the date picker on its days.
+                            // A date opens the date picker on its days; a name cut short is there in a tooltip.
                             HoverHandler {
-                                enabled: chip.modelData.kind === "date"
-                                cursorShape: Qt.PointingHandCursor
+                                id: chipHover
+                                cursorShape: chip.modelData.kind === "date" ? Qt.PointingHandCursor : Qt.ArrowCursor
                             }
                             TapHandler {
                                 enabled: chip.modelData.kind === "date"
@@ -360,12 +454,7 @@ FocusScope {
             }
 
             maximumLength: 500 // read anew on every keystroke
-            onTextEdited: {
-                root.edited = true
-                root.shelfDismissed = false
-                root.search.read(text)
-                root.typed()
-            }
+            onTextEdited: root.textEdited()
             onActiveFocusChanged: {
                 if (activeFocus)
                     root.search.prepare()

@@ -998,7 +998,6 @@
   "Seek in a playing video": "Перемотка воспроизводимого видео",
   "One frame back or forward": "На кадр назад или вперёд",
   "Zoom to fit, then close": "Вписать в окно, затем закрыть",
-  "Clear the search": "Завершить поиск",
   "Add photos to iCloud": "Добавить фото в iCloud",
   "Add copied photos or files": "Добавить скопированные фото или файлы",
   "Filter shortcuts": "Фильтр сочетаний клавиш",
@@ -1163,12 +1162,17 @@
   "%1, in %Ln photos with %2": { "one": "%1: %Ln фото, где есть и %2", "few": "%1: %Ln фото, где есть и %2", "many": "%1: %Ln фото, где есть и %2", "other": "%1: %Ln фото, где есть и %2" },
   "%1, %Ln photos": { "one": "%1, %Ln фото", "few": "%1, %Ln фото", "many": "%1, %Ln фото", "other": "%1, %Ln фото" },
   "Dates…": "Даты…",
-  "%1 %2": "%2 %1",
   "Suggestions": "Подсказки",
   "Remove from Recent Searches": "Удалить из недавних поисков",
   "and %1": "и %1",
   "or %1": "или %1",
   "and": "и",
   "or": "или",
-  "Suggestions, or another meaning": "Подсказки или другое значение"
+  "%1 or %2": "%1 или %2",
+  "Photos by month": "Фото по месяцам",
+  "Go to suggestions, or read a word another way": "Перейти к подсказкам или прочитать слово иначе",
+  "Choose a suggestion": "Выбрать подсказку",
+  "Remove a recent search": "Удалить недавний поиск",
+  "Stretch the chosen dates": "Расширить выбранные даты",
+  "Go back, close suggestions, or clear the search": "Назад, закрыть подсказки или завершить поиск"
 }

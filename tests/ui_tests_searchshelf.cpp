@@ -4,6 +4,9 @@
 #include "searchcontroller.h"
 #include "searchsuggestions.h"
 
+#include <QSignalSpy>
+#include <QWindow>
+
 namespace {
 
 // seedPeopleCatalog (six photos on the 15th of every month from 2018 to 2026, with John Adams, Thomas
@@ -95,6 +98,24 @@ class SearchShelfUiTests : public UiTestBase {
         return iface ? iface->text(QAccessible::Name) : QString();
     }
 
+    // A pick by mouse leaves the shelf deaf to clicks for a double-click's time: the next click is another one.
+    static void waitForClicks(UiHarness &ui) {
+        QTRY_VERIFY(!named(ui.root, "searchShelf")->property("clicksPaused").toBool());
+    }
+
+    // The year labels drawn under the date picker's timeline.
+    static QList<QQuickItem *> timelineYears(UiHarness &ui) {
+        QList<QQuickItem *> out;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (item->isVisible() && item->property("text").toString().size() == 4 && item->inherits("QQuickText"))
+                out << item;
+            for (QQuickItem *child : item->childItems())
+                walk(child);
+        };
+        walk(named(ui.root, "searchDatesTimeline"));
+        return out;
+    }
+
 private slots:
     // Focusing the field opens the shelf under the bar; the photos move down by its height and nothing covers
     // them. Esc closes it and keeps what is typed, the next Esc is the field's; a click into the photos closes it.
@@ -116,7 +137,7 @@ private slots:
         QVERIFY(shelf);
         QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
         const QRectF shelfRect = sceneRect(shelf);
-        QCOMPARE(shelfRect.height(), 104.0);
+        QCOMPARE(shelfRect.height(), 116.0);
         QCOMPARE(shelfRect.top(), sceneRect(bar).bottom());
         QCOMPARE(sceneRect(area).top(), shelfRect.bottom()); // right under it, not under it
         QCOMPARE(sceneRect(area).top(), top + shelfRect.height());
@@ -160,11 +181,11 @@ private slots:
         QVERIFY(named(ui.root, "searchInput")->property("text").toString().isEmpty());
         QVERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
 
-        // A click into the photos closes it.
+        // A click into the photos closes it, once a second click of a double-click can't come any more.
         QVERIFY(openShelf(ui));
         click(ui.window, ui.visibleTile("icloud|2026-12-3"));
+        QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
         settle(ui.window);
-        QVERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
         QCOMPARE(sceneRect(area).top(), top);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -194,6 +215,7 @@ private slots:
 
         // The answer to a pick leaves the keyboard in the field, also when Esc closed the shelf before it came.
         worker.holdIndex(true);
+        waitForClicks(ui);
         click(ui.window, jefferson);
         QVERIFY(ui.backend->search()->isRunning());
         pressKey(ui.window, Qt::Key_Escape);
@@ -257,16 +279,17 @@ private slots:
         auto *pictures = named(ui.root, "searchDatesPictures");
         QTRY_VERIFY(pictures->isVisible());
         settle(ui.window);
-        QCOMPARE(sceneRect(shelf).height(), 126.0);
+        QCOMPARE(sceneRect(shelf).bottom(), shelfBottom); // the photos stay where they were
         QCOMPARE(sceneRect(named(ui.root, "gridArea")).top(), sceneRect(shelf).bottom());
-        QVERIFY(sceneRect(shelf).bottom() > shelfBottom);
         QVERIFY(named(ui.root, "searchInput")->hasActiveFocus()); // a click leaves the keyboard where it was
         QTRY_VERIFY(named(pictures, "searchDatesPicture_20261201") && inViewport(named(pictures, "searchDatesPicture_20261201"), pictures));
 
-        // The wheel: up to older months, down again.
+        // The wheel: up to older months, a third of the row a notch, and down again.
         const qreal newest = pictures->property("contentX").toReal();
         wheel(ui.window, pictures, 120);
-        QVERIFY(pictures->property("contentX").toReal() < newest);
+        QVERIFY2(pictures->property("contentX").toReal() <= newest - pictures->width() / 3 + 1,
+                 qPrintable(QString("%1 from %2").arg(pictures->property("contentX").toReal()).arg(newest)));
+        QTest::qWait(300); // not one fast spin with the next
         wheel(ui.window, pictures, -120);
         QCOMPARE(pictures->property("contentX").toReal(), newest);
 
@@ -290,7 +313,7 @@ private slots:
             QTest::qWait(10);
         }
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, to);
-        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:December 2025 \u2013 January 2026"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Dec 2025 \u2013 Jan 2026"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 12, kWorkerMs);
         QStringList stretch;
         for (const QString &month : {QStringLiteral("2025-12"), QStringLiteral("2026-01")})
@@ -307,15 +330,22 @@ private slots:
             QTRY_VERIFY((november = named(pictures, "searchDatesPicture_20251101")) && inViewport(november, pictures));
         }
         click(ui.window, november, Qt::ShiftModifier);
-        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:November 2025 \u2013 January 2026"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Nov 2025 \u2013 Jan 2026"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 18, kWorkerMs);
 
-        // A click on a month: its days, and that month alone.
+        // A click on a month: its days, and that month alone. The second click of a double-click isn't one on the
+        // day that came under the pointer.
         click(ui.window, named(pictures, "searchDatesPicture_20251201"));
-        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:December 2025"), kWorkerMs);
+        QVERIFY(named(ui.root, "searchShelf")->property("clicksPaused").toBool());
         QTRY_VERIFY(named(pictures, "searchDatesPicture_20251215"));
+        settle(ui.window);
+        click(ui.window, named(pictures, "searchDatesPicture_20251215"));
+        QVERIFY(named(ui.root, "searchShelf")->property("clicksPaused").toBool()); // that click came in time
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:December 2025"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QCOMPARE(chipsOf(ui), QString("date:December 2025"));
         QCOMPARE(pictures->property("count").toInt(), 1); // the one day of December with photos
-        QCOMPARE(accessibleName(named(pictures, "searchDatesPicture_20251215")), QString("Dec 15, 6 photos"));
+        QCOMPARE(accessibleName(named(pictures, "searchDatesPicture_20251215")), QString("Dec 15, 2025, 6 photos")); // the first of its year
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 6, kWorkerMs);
 
         // Clicking the date chip in the field opens the picker on it again, after Esc left it.
@@ -354,7 +384,7 @@ private slots:
             QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, to);
         };
         drag(at(14), at(17)); // March to June 2019
-        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:March 2019 \u2013 June 2019"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Mar \u2013 Jun 2019"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 24, kWorkerMs);
         QVERIFY(shownIds(ui).first() == "2019-03-0" && shownIds(ui).last() == "2019-06-5");
         // The row shows those months.
@@ -364,7 +394,7 @@ private slots:
         // Its end, dragged back by two months.
         settle(ui.window);
         drag(timeline->mapToScene(QPointF(18 * step - 1, 8)).toPoint(), at(15));
-        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:March 2019 \u2013 April 2019"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Mar \u2013 Apr 2019"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 12, kWorkerMs);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -407,7 +437,7 @@ private slots:
         QTRY_COMPARE(pictures->property("currentIndex").toInt(), 3);
         pressKey(ui.window, Qt::Key_Left);
         pressKey(ui.window, Qt::Key_Left, Qt::ShiftModifier);
-        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams, date:May 2020 \u2013 December 2025"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams, date:May 2020 \u2013 Dec 2025"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2020-05-0", "2025-12-0"}), kWorkerMs);
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams, date:May 2020"), kWorkerMs);
@@ -473,7 +503,7 @@ private slots:
         pressKey(ui.window, Qt::Key_Down);
         pressKey(ui.window, Qt::Key_Delete);
         QCOMPARE(suggestions(ui)->recents().size(), 1);
-        QCOMPARE(suggestions(ui)->recents().first().toMap().value("label").toString(), QString("Japan and Canada")); // John's went: picked again, it was the newest
+        QCOMPARE(suggestions(ui)->recents().first().toMap().value("label").toString(), QString("Japan or Canada")); // John's went: picked again, it was the newest
         QTRY_VERIFY(named(ui.root, "searchShelfTiles")->hasActiveFocus());
         rightClick(ui.window, named(ui.root, "searchShelfTile_recent_0"));
         QQuickItem *remove = nullptr;
@@ -534,6 +564,11 @@ private slots:
 
     // Right to left: the tiles from the right, none over another, and the photos still under the shelf.
     void shelfReadsRightToLeft() {
+        // Arabic with its own digits (ar_EG), which Omarchy's registry may not choose.
+        QTemporaryDir noRegistry;
+        const QByteArray omarchy = qgetenv("OMARCHY_PATH");
+        qputenv("OMARCHY_PATH", noRegistry.path().toUtf8());
+        const auto restore = qScopeGuard([&] { omarchy.isNull() ? qunsetenv("OMARCHY_PATH") : qputenv("OMARCHY_PATH", omarchy); });
         UiHarness ui;
         QVERIFY(ui.init("shelf-rtl", "ar", false, seedShelfCatalog));
         QTRY_COMPARE(ui.backend->totalCount(), 648);
@@ -557,16 +592,315 @@ private slots:
         for (int i = 0; i < rects.size(); ++i)
             for (int j = i + 1; j < rects.size(); ++j)
                 QVERIFY(!rects[i].intersects(rects[j]));
+        // Years in the language's digits, as the counts and the chips have them.
+        const QString arabic2026 = QStringLiteral("\u0662\u0660\u0662\u0666");
+        QCOMPARE(QLocale().zeroDigit(), QStringLiteral("\u0660"));
+        QVERIFY2(accessibleName(named(ui.root, "searchShelfTile_year_0")).startsWith(arabic2026), qPrintable(accessibleName(named(ui.root, "searchShelfTile_year_0"))));
         click(ui.window, dates);
         auto *pictures = named(ui.root, "searchDatesPictures");
         QTRY_VERIFY(pictures->isVisible());
         QTRY_VERIFY(named(pictures, "searchDatesPicture_20261201") && inViewport(named(pictures, "searchDatesPicture_20261201"), pictures));
         settle(ui.window);
+        QStringList years;
+        for (QQuickItem *year : timelineYears(ui))
+            years << year->property("text").toString();
+        QVERIFY2(years.contains(arabic2026), qPrintable(years.join(' ')));
         // The newest month is the leftmost: the row runs right to left.
         auto *november = named(pictures, "searchDatesPicture_20261101");
         QVERIFY(november && sceneRect(november).left() > sceneRect(named(pictures, "searchDatesPicture_20261201")).right());
         QVERIFY(sceneRect(named(ui.root, "searchDatesBack")).left() > sceneRect(pictures).right());
         ui.snapshot("rtl");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A double-click on a photo while the shelf is open opens that photo: the first click closes the shelf, and
+    // the photos wait for the second where they were.
+    void doubleClickOnAPhotoOpensIt() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-dclick", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        QQuickItem *photo = ui.visibleTile("icloud|2026-12-1");
+        QVERIFY(photo);
+        // Two clicks with the frames between them that a person's double-click has.
+        const QPoint at = photo->mapToScene(QPointF(photo->width() / 2, photo->height() / 2)).toPoint();
+        QTest::mouseMove(ui.window, at);
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at, 1);
+        settle(ui.window);
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->viewerOpen(), kWorkerMs);
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|2026-12-1"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Two quick clicks on a tile pick it once: not also what comes under the pointer after the first.
+    void twoClicksOnATilePickOneThing() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-twice", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        auto *adams = named(ui.root, "searchShelfTile_person_0");
+        const QPoint at = adams->mapToScene(QPointF(adams->width() / 2, 30)).toPoint();
+        QTest::mouseMove(ui.window, at);
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams"), kWorkerMs);
+        waitForLists(ui); // Jefferson is under the pointer now
+        QCOMPARE(accessibleName(named(ui.root, "searchShelfTile_person_0")), QString("Thomas Jefferson, in 2 photos with John Adams"));
+        QVERIFY(named(ui.root, "searchShelf")->property("clicksPaused").toBool());
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QCOMPARE(chipsOf(ui), QString("person:John Adams"));
+        // A click after that is one of its own.
+        waitForClicks(ui);
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams, person:Thomas Jefferson"), kWorkerMs);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Five chips in a window of an ordinary size: the field makes room for every one, all of each name shown.
+    // Where they can't fit, the newest stay, each whole, with no "and" or "×" cut off at the start.
+    void manyChipsAllShowWhole() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-chips", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        ui.window->resize(1280, 800);
+        QTRY_COMPARE(ui.window->contentItem()->width(), 1280.0);
+        QVERIFY(openShelf(ui));
+        typeText(ui.window, "john adams thomas jefferson japan canada 2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams, person:Thomas Jefferson, place:Japan, place:Canada, date:2019"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        auto *chips = named(ui.root, "searchChips");
+        // Laid out for the room there is, which comes after the field opens.
+        QTRY_COMPARE(chips->width(), chips->property("contentWidth").toReal());
+        settle(ui.window);
+        const auto check = [&](int first) {
+            const QRectF room = sceneRect(chips);
+            for (int i = 0; i < 5; ++i) {
+                auto *chip = named(ui.root, QStringLiteral("searchChip%1").arg(i));
+                QVERIFY2(chip, qPrintable(QString::number(i)));
+                const QRectF rect = sceneRect(chip);
+                if (i < first) { // out of sight altogether
+                    QVERIFY2(rect.right() <= room.left() + 0.5, qPrintable(QString::number(i)));
+                    continue;
+                }
+                QVERIFY2(rect.left() >= room.left() - 0.5 && rect.right() <= room.right() + 0.5,
+                         qPrintable(QString("chip %1 at %2-%3 in %4-%5").arg(i).arg(rect.left()).arg(rect.right()).arg(room.left()).arg(room.right())));
+                auto *label = named(chip, "searchChipLabel");
+                QVERIFY2(!label->property("truncated").toBool(), qPrintable(label->property("text").toString()));
+                if (auto *join = named(ui.root, QStringLiteral("searchChipJoin%1").arg(i)); i > first && join && join->isVisible())
+                    QVERIFY2(sceneRect(join).left() >= room.left() - 0.5, qPrintable(QString::number(i)));
+            }
+            QVERIFY2(sceneRect(named(ui.root, "searchInput")).width() >= 90, // room to type
+                     qPrintable(QString::number(sceneRect(named(ui.root, "searchInput")).width())));
+        };
+        check(0);
+        // A narrow window: the newest chips that fit.
+        ui.window->resize(760, 740);
+        QTRY_VERIFY(chips->width() < chips->property("contentWidth").toReal() && chips->width() == chips->property("fitted").toReal());
+        settle(ui.window);
+        const qreal left = sceneRect(chips).left();
+        int first = 0;
+        while (first < 5 && sceneRect(named(ui.root, QStringLiteral("searchChip%1").arg(first))).left() < left - 0.5)
+            ++first;
+        QVERIFY2(first > 0 && first < 5, qPrintable(QString::number(first)));
+        check(first);
+        QVERIFY(!named(ui.root, QStringLiteral("searchChipJoin%1").arg(first))->isVisible()
+                || sceneRect(named(ui.root, QStringLiteral("searchChipJoin%1").arg(first))).right() <= left + 0.5);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A chip's × leaves the keyboard in the field, with the shelf: the next Backspace is the field's, not Delete Photo.
+    void removingAChipKeepsTheKeyboardInTheField() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-remove-chip", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        typeText(ui.window, "john adams japan 2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams, place:Japan, date:2019"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        click(ui.window, named(ui.root, "searchChipRemove1"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams, date:2019"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2019-03-0", "2019-03-1"}), kWorkerMs);
+        settle(ui.window);
+        QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        QVERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        pressKey(ui.window, Qt::Key_Backspace); // the last chip back as words, in the field
+        QTRY_COMPARE(chipsOf(ui), QString("person:John Adams"));
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("2019"));
+        QVERIFY(!ui.window->findChild<QObject *>("deleteDialog")->property("opened").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Typing while the keyboard is in the shelf goes on in the field, Backspace too.
+    void typingInTheShelfGoesToTheField() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-type", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        auto *input = named(ui.root, "searchInput");
+        pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(named(ui.root, "searchShelfTiles")->hasActiveFocus());
+        typeText(ui.window, "thox");
+        QVERIFY(input->hasActiveFocus());
+        QCOMPARE(input->property("text").toString(), QString("thox"));
+        pressKey(ui.window, Qt::Key_Down); // nothing to read another way: to the shelf again
+        QTRY_VERIFY(named(ui.root, "searchShelfTiles")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Backspace);
+        QVERIFY(input->hasActiveFocus());
+        QCOMPARE(input->property("text").toString(), QString("tho"));
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"person", "dates"}));
+
+        // From the date picker too, which goes back to the tiles that follow the text.
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_End);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
+        typeText(ui.window, "m");
+        QVERIFY(input->hasActiveFocus());
+        QCOMPARE(input->property("text").toString(), QString("thom"));
+        QTRY_VERIFY(!named(ui.root, "searchDatesPictures")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // While another window has the keyboard the shelf stays as it was, and the photos where they were.
+    void shelfStaysWhileTheWindowIsInTheBackground() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-inactive", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        auto *loader = named(ui.root, "searchShelfLoader");
+        const qreal top = sceneRect(named(ui.root, "gridArea")).top();
+        QSignalSpy shown(loader, SIGNAL(visibleChanged()));
+        QWindow other;
+        other.resize(200, 200);
+        other.show();
+        other.requestActivate();
+        QTRY_VERIFY(other.isActive() && !ui.window->isActive());
+        QVERIFY(!named(ui.root, "searchInput")->hasActiveFocus()); // as Qt has it, while in the background
+        settle(ui.window);
+        QVERIFY(loader->isVisible());
+        QCOMPARE(sceneRect(named(ui.root, "gridArea")).top(), top);
+        other.hide();
+        ui.window->requestActivate();
+        QTRY_VERIFY(ui.window->isActive());
+        QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        settle(ui.window);
+        QVERIFY(loader->isVisible());
+        QCOMPARE(shown.size(), 0); // never closed in between
+        QCOMPARE(sceneRect(named(ui.root, "gridArea")).top(), top);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Few tiles take more room each, their names on a line of their own over the count.
+    void tilesShowTheirNames() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-names", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        useDefaultWindowSize(ui.window);
+        QVERIFY(openShelf(ui));
+        auto *shelf = named(ui.root, "searchShelf");
+        QVERIFY(shelf->property("tileWidth").toInt() < 120); // many tiles
+        typeText(ui.window, "geo");
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"person", "dates"}));
+        settle(ui.window);
+        QCOMPARE(shelf->property("tileWidth").toInt(), 140);
+        auto *washington = named(ui.root, "searchShelfTile_person_0");
+        auto *name = named(washington, "tileName");
+        auto *count = named(washington, "tileCount");
+        QCOMPARE(name->property("text").toString(), QString("George Washington"));
+        QVERIFY(!name->property("truncated").toBool());
+        QCOMPARE(count->property("text").toString(), QString("1"));
+        QVERIFY(sceneRect(count).top() >= sceneRect(name).bottom() - 0.5); // under it
+        QVERIFY(sceneRect(shelf).contains(sceneRect(count)));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // In a narrow window the shelf sits right on the photos, without the empty row the view switcher keeps.
+    void narrowWindowHasNoBandUnderTheShelf() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-narrow", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        ui.window->resize(760, 740);
+        QTRY_COMPARE(ui.window->contentItem()->width(), 760.0);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        QCOMPARE(sceneRect(named(ui.root, "gridArea")).top(), sceneRect(shelf).bottom());
+        QVERIFY(!named(ui.root, "granularitySubBar")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Dates…: the keyboard's place shows on a chosen stretch too; the timeline has a name, and its year labels
+    // never run into each other, also where the first year began late.
+    void datePickerKeyboardAndTimeline() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-picker", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        worker.faces("p-washington", {"2021-11-0", "2022-02-0", "2024-06-0"}); // from November
+        QVERIFY(openShelf(ui));
+        typeText(ui.window, "george washington");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:George Washington"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        pressChar(ui.window, '/');
+        waitForLists(ui);
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_End);
+        pressKey(ui.window, Qt::Key_Return);
+        auto *pictures = named(ui.root, "searchDatesPictures");
+        QTRY_VERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
+        QTRY_COMPARE(pictures->property("count").toInt(), 3);
+        pressKey(ui.window, Qt::Key_Left, Qt::ShiftModifier); // February 2022 to June 2024, on February
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:George Washington, date:Feb 2022 \u2013 Jun 2024"), kWorkerMs);
+        settle(ui.window);
+        auto *february = named(pictures, "searchDatesPicture_20220201");
+        QVERIFY(february && february->property("chosen").toBool() && february->property("current").toBool());
+        auto *ring = named(february, "focusRing");
+        QVERIFY(ring && ring->isVisible());
+        const QImage frame = grabScene(ui.window);
+        const QPoint edge = (ring->mapToScene(QPointF(ring->width() / 2, 1)) * frame.devicePixelRatio()).toPoint();
+        QCOMPARE(frame.pixelColor(edge), named(ui.root, "searchShelf")->property("fg").value<QColor>());
+        const QPoint inside = (ring->mapToScene(QPointF(ring->width() / 2, 3)) * frame.devicePixelRatio()).toPoint();
+        QCOMPARE(frame.pixelColor(inside), named(ui.root, "searchShelf")->property("accent").value<QColor>());
+
+        auto *timeline = named(ui.root, "searchDatesTimeline");
+        QCOMPARE(accessibleName(timeline), QString("Photos by month"));
+        for (const int width : {1120, 760, 600}) {
+            ui.window->resize(width, 740);
+            QTRY_COMPARE(ui.window->contentItem()->width(), qreal(width));
+            settle(ui.window);
+            const QList<QQuickItem *> years = timelineYears(ui);
+            QVERIFY2(!years.isEmpty(), qPrintable(QString::number(width)));
+            for (int i = 0; i < years.size(); ++i)
+                for (int j = i + 1; j < years.size(); ++j)
+                    QVERIFY2(!sceneRect(years[i]).adjusted(-2, 0, 2, 0).intersects(sceneRect(years[j])),
+                             qPrintable(QString("%1 and %2 at %3").arg(years[i]->property("text").toString(), years[j]->property("text").toString()).arg(width)));
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

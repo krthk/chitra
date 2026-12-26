@@ -1136,7 +1136,6 @@
   "Seek in a playing video": "التقديم أو الترجيع أثناء تشغيل الفيديو",
   "One frame back or forward": "إطار واحد للخلف أو للأمام",
   "Zoom to fit, then close": "ملاءمة العرض، ثم الإغلاق",
-  "Clear the search": "إنهاء البحث",
   "Add photos to iCloud": "إضافة صور إلى iCloud",
   "Add copied photos or files": "إضافة الصور أو الملفات المنسوخة",
   "Filter shortcuts": "تصفية الاختصارات",
@@ -1339,12 +1338,17 @@
   "%1, in %Ln photos with %2": { "zero": "%1، في %Ln صورة مع %2", "one": "%1، في صورة واحدة مع %2", "two": "%1، في صورتين مع %2", "few": "%1، في %Ln صور مع %2", "many": "%1، في %Ln صورة مع %2", "other": "%1، في %Ln صورة مع %2" },
   "%1, %Ln photos": { "zero": "%1، %Ln صورة", "one": "%1، صورة واحدة", "two": "%1، صورتان", "few": "%1، %Ln صور", "many": "%1، %Ln صورة", "other": "%1، %Ln صورة" },
   "Dates…": "التواريخ…",
-  "%1 %2": "%2 %1",
   "Suggestions": "اقتراحات",
   "Remove from Recent Searches": "إزالة من عمليات البحث الأخيرة",
   "and %1": "و%1",
   "or %1": "أو %1",
   "and": "و",
   "or": "أو",
-  "Suggestions, or another meaning": "اقتراحات، أو معنى آخر"
+  "%1 or %2": "%1 أو %2",
+  "Photos by month": "الصور حسب الشهر",
+  "Go to suggestions, or read a word another way": "الانتقال إلى الاقتراحات، أو قراءة كلمة بطريقة أخرى",
+  "Choose a suggestion": "اختيار اقتراح",
+  "Remove a recent search": "إزالة عملية بحث أخيرة",
+  "Stretch the chosen dates": "مدّ التواريخ المختارة",
+  "Go back, close suggestions, or clear the search": "الرجوع، أو إغلاق الاقتراحات، أو إنهاء البحث"
 }

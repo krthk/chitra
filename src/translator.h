@@ -37,6 +37,8 @@ public:
     static bool yearPrecedesMonth(const QLocale &locale);
     static QString formatYearMonth(const QLocale &locale, const QDate &date, bool full = false);
     static QString formatYearMonthRange(const QLocale &locale, const QDate &start, const QDate &end, bool full = false);
+    // A day with the month's short name, as the language writes it ("Sep 12, 2025"), with or without its year.
+    static QString formatShortDay(const QLocale &locale, const QDate &date, bool withYear = true);
     Q_INVOKABLE QString formatYearMonth(const QDateTime &dateTime, bool full = false) const;
     // "Anna, Ben and Cy", as the language joins them.
     Q_INVOKABLE QString formatList(const QStringList &items) const;

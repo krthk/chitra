@@ -860,7 +860,6 @@
   "Seek in a playing video": "चल रहे वीडियो को आगे-पीछे करें",
   "One frame back or forward": "एक फ़्रेम पीछे या आगे",
   "Zoom to fit, then close": "स्क्रीन में फ़िट करें, फिर बंद करें",
-  "Clear the search": "खोज समाप्त करें",
   "Add photos to iCloud": "iCloud में फ़ोटो जोड़ें",
   "Add copied photos or files": "कॉपी की गई फ़ोटो या फ़ाइलें जोड़ें",
   "Filter shortcuts": "शॉर्टकट फ़िल्टर करें",
@@ -987,12 +986,17 @@
   "%1, in %Ln photos with %2": { "one": "%1, %2 के साथ %Ln फ़ोटो में", "other": "%1, %2 के साथ %Ln फ़ोटो में" },
   "%1, %Ln photos": { "one": "%1, %Ln फ़ोटो", "other": "%1, %Ln फ़ोटो" },
   "Dates…": "तिथियाँ…",
-  "%1 %2": "%2 %1",
   "Suggestions": "सुझाव",
   "Remove from Recent Searches": "हाल की खोजों से हटाएँ",
   "and %1": "और %1",
   "or %1": "या %1",
   "and": "और",
   "or": "या",
-  "Suggestions, or another meaning": "सुझाव, या कोई दूसरा अर्थ"
+  "%1 or %2": "%1 या %2",
+  "Photos by month": "महीने के अनुसार फ़ोटो",
+  "Go to suggestions, or read a word another way": "सुझावों पर जाएँ, या किसी शब्द को दूसरे तरीके से पढ़ें",
+  "Choose a suggestion": "कोई सुझाव चुनें",
+  "Remove a recent search": "हाल की कोई खोज हटाएँ",
+  "Stretch the chosen dates": "चुनी गई तारीखें बढ़ाएँ",
+  "Go back, close suggestions, or clear the search": "वापस जाएँ, सुझाव बंद करें, या खोज समाप्त करें"
 }

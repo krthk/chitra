@@ -299,8 +299,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 2, kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 1, kWorkerMs);
 
-        // Backspace: back to its words, to edit; then to nothing, which ends the search.
-        pressChar(ui.window, '/');
+        // Backspace: back to its words, to edit; then to nothing, which ends the search. The × left the keyboard in
+        // the field.
+        QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Backspace);
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 0, kWorkerMs);
         QCOMPARE(text(), QString("\"exit\""));
@@ -1781,13 +1782,17 @@ private slots:
             QCOMPARE(resting, 240.0);
         const QRectF title = sceneRect(heading);
         const qreal photosAt = area->mapToScene(QPointF()).y();
+        auto *subBar = named(ui.root, "granularitySubBar"); // narrow: the views' buttons under the bar
+        const qreal subBarHeight = subBar->isVisible() ? subBar->height() : 0;
+        QCOMPARE(subBarHeight > 0, !wide);
         const auto atRest = [&] {
+            // (After a click into the photos, once a second click of a double-click can't come any more.)
+            QTRY_COMPARE(area->mapToScene(QPointF()).y(), photosAt);
             settle(ui.window);
             QCOMPARE(box->width(), resting);
             QVERIFY(badge->isVisible());
             QVERIFY(switcher->isVisible());
             QCOMPARE(sceneRect(heading), title);
-            QCOMPARE(area->mapToScene(QPointF()).y(), photosAt);
         };
         // From the last thing of the title to the first icon, but for the bar's own spacing.
         const auto fills = [&](bool typing) {
@@ -1805,7 +1810,8 @@ private slots:
             QVERIFY2(typing ? lead >= 100 : lead >= 0 && lead <= 12, qPrintable(QString::number(lead)));
             QVERIFY2(trail >= 0 && trail <= 12, qPrintable(QString::number(trail)));
             QVERIFY2(typing ? field.width() >= 200 : field.width() > resting, qPrintable(QString::number(field.width())));
-            QCOMPARE(area->mapToScene(QPointF()).y(), photosAt + shelf); // the field never moves the photos
+            // The field never moves the photos; the shelf takes the place of the views' buttons, which searching hides.
+            QCOMPARE(area->mapToScene(QPointF()).y(), photosAt + (typing ? shelf - subBarHeight : 0));
         };
         atRest();
         if (QTest::currentTestFailed())

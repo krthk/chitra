@@ -44,7 +44,8 @@ struct SearchChip {
 void groupChips(QVector<SearchChip> *chips);
 
 // The Date chip for these days (local_day, yyyymmdd): a day, month or year, or a stretch of them, described by
-// the largest of those that its ends fit ("December 2025 – January 2026"). Its `typed` reads back as the same days.
+// the largest of those that its ends fit, a stretch with short names ("Dec 2025 – Jan 2026", "Sep 12 – Nov 8, 2025").
+// Its `typed` reads back as the same days.
 SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale);
 
 struct SearchQuery {

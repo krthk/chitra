@@ -860,7 +860,6 @@
   "Seek in a playing video": "Spoelen in een video die speelt",
   "One frame back or forward": "Eén beeld terug of vooruit",
   "Zoom to fit, then close": "Passend zoomen, daarna sluiten",
-  "Clear the search": "Zoeken beëindigen",
   "Add photos to iCloud": "Foto’s toevoegen aan iCloud",
   "Add copied photos or files": "Gekopieerde foto’s of bestanden toevoegen",
   "Filter shortcuts": "Toetscombinaties filteren",
@@ -987,12 +986,17 @@
   "%1, in %Ln photos with %2": { "one": "%1, op %Ln foto met %2", "other": "%1, op %Ln foto's met %2" },
   "%1, %Ln photos": { "one": "%1, %Ln foto", "other": "%1, %Ln foto's" },
   "Dates…": "Datums…",
-  "%1 %2": "%2 %1",
   "Suggestions": "Suggesties",
   "Remove from Recent Searches": "Verwijderen uit recente zoekopdrachten",
   "and %1": "en %1",
   "or %1": "of %1",
   "and": "en",
   "or": "of",
-  "Suggestions, or another meaning": "Suggesties, of een andere betekenis"
+  "%1 or %2": "%1 of %2",
+  "Photos by month": "Foto’s per maand",
+  "Go to suggestions, or read a word another way": "Naar suggesties, of een woord anders lezen",
+  "Choose a suggestion": "Een suggestie kiezen",
+  "Remove a recent search": "Een recente zoekopdracht verwijderen",
+  "Stretch the chosen dates": "De gekozen datums uitbreiden",
+  "Go back, close suggestions, or clear the search": "Terug, suggesties sluiten of zoeken beëindigen"
 }

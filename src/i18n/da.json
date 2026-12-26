@@ -860,7 +860,6 @@
   "Seek in a playing video": "Spol i en video, der afspilles",
   "One frame back or forward": "Ét billede tilbage eller frem",
   "Zoom to fit, then close": "Tilpas zoom, og luk derefter",
-  "Clear the search": "Afslut søgningen",
   "Add photos to iCloud": "Tilføj fotos til iCloud",
   "Add copied photos or files": "Tilføj kopierede fotos eller filer",
   "Filter shortcuts": "Filtrér genveje",
@@ -987,12 +986,17 @@
   "%1, in %Ln photos with %2": { "one": "%1, på %Ln foto med %2", "other": "%1, på %Ln fotos med %2" },
   "%1, %Ln photos": { "one": "%1, %Ln foto", "other": "%1, %Ln fotos" },
   "Dates…": "Datoer…",
-  "%1 %2": "%2. %1",
   "Suggestions": "Forslag",
   "Remove from Recent Searches": "Fjern fra seneste søgninger",
   "and %1": "og %1",
   "or %1": "eller %1",
   "and": "og",
   "or": "eller",
-  "Suggestions, or another meaning": "Forslag, eller en anden betydning"
+  "%1 or %2": "%1 eller %2",
+  "Photos by month": "Fotos efter måned",
+  "Go to suggestions, or read a word another way": "Gå til forslag, eller læs et ord på en anden måde",
+  "Choose a suggestion": "Vælg et forslag",
+  "Remove a recent search": "Fjern en seneste søgning",
+  "Stretch the chosen dates": "Udvid de valgte datoer",
+  "Go back, close suggestions, or clear the search": "Gå tilbage, luk forslag, eller afslut søgningen"
 }

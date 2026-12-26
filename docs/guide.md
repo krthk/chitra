@@ -86,14 +86,16 @@ opens Chitra's sign-in.
   plain word. `Enter` searches for what the bar says.
 
   While the field is in use, a shelf of pictures opens under the bar, and the photos move down for it:
-  your recent searches of two chips or more, the people you named (those in most photos first), places,
-  years and **Dates…**. As many fit as the window is wide, and while you type only the names that start
+  your recent searches of two chips or more (one for each search, as you last left it with photos found), the
+  people you named (those in most photos first), places, years and **Dates…**. As many fit as the window is wide, and while you type only the names that start
   with the last word you typed are left. A click adds the chip and searches at once, and the shelf stays
   for the next one; after someone, the people shown are those in photos with them. **Dates…** shows the
   months as pictures in one row across the years (the wheel scrolls it), with a timeline of the whole
   library under it: click a month for its days, or drag across pictures or along the timeline to choose
   a stretch, also over New Year (`Shift`+click extends it). Click a date chip to choose again. Remove a
-  recent search with `Delete` or its right-click menu. `Enter`, `Esc` or a click in the photos closes it.
+  recent search with `Del` or its right-click menu. Typing while the keyboard is in the shelf goes on in the
+  field. `Enter`, `Esc` or a click in the photos closes it; a double-click there opens the photo the first click
+  was on. Signing out and removing the library forgets your recent searches too.
 
   Names, dates and quoted words become chips, and everything has to match: `Anna 2019 snow`. Several
   people must all be in the photo; several places mean any of them. The bar says so: *and* between
@@ -308,9 +310,10 @@ between fit and full detail.
 | `+` / `-` / `0` / `1` | Zoom gallery tiles, a photo, or the map: in, out, auto/fit, or 100% (`Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` also work in the gallery) |
 | `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
 | `/` or `Ctrl+F` | [Search](#find-photos) your photos, or places when in Places |
-| `↓` in the search field | Read the last part with several meanings [another way](#find-photos), or go to the shelf of suggestions under the bar |
-| `←` `→`, `Enter`, `↑` in the shelf | Move between suggestions, pick one, go back to the field (`Delete` removes a recent search; `Tab` from the field also reaches the shelf) |
-| `←` `→`, `Shift+←` `→`, `Enter` in Dates… | Move between months or days, choose a stretch, choose one (a month shows its days) |
+| `↓` in the search field | Go to the suggestions under the bar, or read a word with several meanings [another way](#find-photos) |
+| `←` `→`, `Enter`, `↑` in the shelf | Move between suggestions, choose one, go back to the field (`Tab` from the field also reaches the shelf; typing goes on in the field) |
+| `Del` in the shelf | Remove a recent search |
+| `←` `→`, `Shift+←` `→`, `Enter` in Dates… | Move between months or days, stretch the chosen dates, choose one (a month shows its days) |
 | `Ctrl+G` | Go to a date: type `2019`, `2019-07`, `Jul 2019`, `2019-07-14` or `14 July 2019` |
 | `T` | Switch timeline rail style |
 | `Enter` / `Space` | Open or close viewer; play/pause video |
@@ -342,7 +345,7 @@ between fit and full detail.
 | `D` | Diagnostics and cache usage |
 | `!` | Mark that something just felt wrong, while [recording](#recording-how-chitra-performs) is on |
 | `Ctrl+,` | Preferences |
-| `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search or leave People (in the search field: go back a level in the shelf, then close it, then clear the search) |
+| `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search or leave People (in the search field: go back, close the suggestions, or clear the search) |
 | `?` | Show or hide the shortcuts |
 | `Q` | Quit |
 

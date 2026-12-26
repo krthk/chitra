@@ -791,7 +791,6 @@
   "Seek in a playing video": "再生中のビデオをシーク",
   "One frame back or forward": "1コマ戻るまたは進む",
   "Zoom to fit, then close": "ウインドウに合わせてから閉じる",
-  "Clear the search": "検索を終了",
   "Add photos to iCloud": "iCloudに写真を追加",
   "Add copied photos or files": "コピーした写真やファイルを追加",
   "Filter shortcuts": "ショートカットを絞り込む",
@@ -899,12 +898,17 @@
   "%1, in %Ln photos with %2": { "other": "%1、%2 と一緒の写真 %Ln 枚" },
   "%1, %Ln photos": { "other": "%1、写真 %Ln 枚" },
   "Dates…": "日付…",
-  "%1 %2": "%1%2日",
   "Suggestions": "候補",
   "Remove from Recent Searches": "最近の検索から削除",
   "and %1": "かつ %1",
   "or %1": "または %1",
   "and": "かつ",
   "or": "または",
-  "Suggestions, or another meaning": "候補、または別の意味"
+  "%1 or %2": "%1または%2",
+  "Photos by month": "月ごとの写真",
+  "Go to suggestions, or read a word another way": "候補に移動、または語を別の意味で読む",
+  "Choose a suggestion": "候補を選ぶ",
+  "Remove a recent search": "最近の検索を削除",
+  "Stretch the chosen dates": "選んだ期間を広げる",
+  "Go back, close suggestions, or clear the search": "戻る、候補を閉じる、または検索を終了"
 }

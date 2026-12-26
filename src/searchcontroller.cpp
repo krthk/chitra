@@ -141,6 +141,15 @@ QObject *SearchController::suggestionsObject() {
     return suggestions();
 }
 
+void SearchController::forgetLibrary() {
+    m_named.clear();
+    m_names.reset();
+    m_namesOutdated = true;
+    suggestions()->setNamed({});
+    suggestions()->setNames(nullptr);
+    suggestions()->forgetLibrary();
+}
+
 void SearchController::setNamed(const QVector<NamedPerson> &named) {
     m_named = named;
     if (m_suggestions)
@@ -380,8 +389,11 @@ void SearchController::cancel() {
 void SearchController::setQuery(const SearchQuery &query) {
     m_query = query;
     groupChips(&m_query.chips);
-    if (m_suggestions)
+    if (m_suggestions) {
         m_suggestions->setChips(m_query.chips);
+        if (m_query.chips.isEmpty()) // the next chip begins another search, with a recent search of its own
+            m_suggestions->endSearch();
+    }
     emit queryChanged();
     if (m_typed)
         read(*m_typed); // after these chips

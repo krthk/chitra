@@ -929,7 +929,6 @@
   "Seek in a playing video": "Avancer ou reculer dans une vidéo en lecture",
   "One frame back or forward": "Une image en arrière ou en avant",
   "Zoom to fit, then close": "Ajuster à la fenêtre, puis fermer",
-  "Clear the search": "Terminer la recherche",
   "Add photos to iCloud": "Ajouter des photos à iCloud",
   "Add copied photos or files": "Ajouter des photos ou fichiers copiés",
   "Filter shortcuts": "Filtrer les raccourcis",
@@ -1075,12 +1074,17 @@
   "%1, in %Ln photos with %2": { "one": "%1, sur %Ln photo avec %2", "many": "%1, sur %Ln de photos avec %2", "other": "%1, sur %Ln photos avec %2" },
   "%1, %Ln photos": { "one": "%1, %Ln photo", "many": "%1, %Ln de photos", "other": "%1, %Ln photos" },
   "Dates…": "Dates…",
-  "%1 %2": "%2 %1",
   "Suggestions": "Suggestions",
   "Remove from Recent Searches": "Retirer des recherches récentes",
   "and %1": "et %1",
   "or %1": "ou %1",
   "and": "et",
   "or": "ou",
-  "Suggestions, or another meaning": "Suggestions ou un autre sens"
+  "%1 or %2": "%1 ou %2",
+  "Photos by month": "Photos par mois",
+  "Go to suggestions, or read a word another way": "Aller aux suggestions, ou lire un mot autrement",
+  "Choose a suggestion": "Choisir une suggestion",
+  "Remove a recent search": "Retirer une recherche récente",
+  "Stretch the chosen dates": "Étendre les dates choisies",
+  "Go back, close suggestions, or clear the search": "Revenir, fermer les suggestions ou terminer la recherche"
 }

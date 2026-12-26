@@ -46,6 +46,21 @@ Item {
                 { combos: [["Ctrl", "G"]], action: qsTr("Go to a date") },
                 { combos: [["Alt", "←"], ["Alt", "→"]], action: qsTr("Go back or forward (or the mouse side buttons)") }
             ] },
+            { id: "search", title: qsTr("Search and add"), rows: [
+                { combos: [["/"], ["Ctrl", "F"]], action: qsTr("Search photos, or places in Places") },
+                { combos: [["↓"]], action: qsTr("Go to suggestions, or read a word another way") },
+                { combos: [["←"], ["→"], ["Enter"]], action: qsTr("Choose a suggestion") },
+                { combos: [["Del"]], action: qsTr("Remove a recent search") },
+                { combos: [["Shift", "←"], ["Shift", "→"]], action: qsTr("Stretch the chosen dates") },
+                { combos: [["Esc"]], action: qsTr("Go back, close suggestions, or clear the search") },
+                { combos: [["Ctrl", "Shift", "I"]], action: qsTr("Add photos to iCloud"), hidden: !canUpload },
+                { combos: [["Ctrl", "V"]], action: qsTr("Add copied photos or files"), hidden: !canUpload },
+                // Works for files already added, whatever has become of adding since.
+                { combos: [["Ctrl", "Z"]], action: qsTr("Undo adding files"),
+                  hidden: !canUpload && !(b && b.uploads.undoText !== "") },
+                { combos: [["R"]], action: qsTr("Sync now"), hidden: demo },
+                { combos: [["Shift", "R"]], action: qsTr("Pause or resume syncing"), hidden: demo }
+            ] },
             { id: "views", title: qsTr("Views"), rows: [
                 { combos: [["1"], ["2"], ["3"], ["4"]], action: qsTr("Switch Years / Months / Days / All Photos") },
                 { combos: [["+"], ["-"], ["0"], ["Ctrl", "="], ["Ctrl", "-"], ["Ctrl", "0"]], action: qsTr("Larger, smaller or automatic thumbnails") },
@@ -86,18 +101,6 @@ Item {
                 { combos: [["M"]], action: qsTr("Mute or unmute video") },
                 { combos: [["Shift", "S"]], action: qsTr("Slideshow: Esc ends, ← → step, Space pauses") },
                 { combos: [["Esc"]], action: qsTr("Zoom to fit, then close") }
-            ] },
-            { id: "search", title: qsTr("Search and add"), rows: [
-                { combos: [["/"], ["Ctrl", "F"]], action: qsTr("Search photos, or places in Places") },
-                { combos: [["↓"]], action: qsTr("Suggestions, or another meaning") },
-                { combos: [["Esc"]], action: qsTr("Clear the search") },
-                { combos: [["Ctrl", "Shift", "I"]], action: qsTr("Add photos to iCloud"), hidden: !canUpload },
-                { combos: [["Ctrl", "V"]], action: qsTr("Add copied photos or files"), hidden: !canUpload },
-                // Works for files already added, whatever has become of adding since.
-                { combos: [["Ctrl", "Z"]], action: qsTr("Undo adding files"),
-                  hidden: !canUpload && !(b && b.uploads.undoText !== "") },
-                { combos: [["R"]], action: qsTr("Sync now"), hidden: demo },
-                { combos: [["Shift", "R"]], action: qsTr("Pause or resume syncing"), hidden: demo }
             ] },
             { id: "chitra", title: "Chitra", rows: [
                 { combos: [["Ctrl", ","]], action: qsTr("Preferences") },
