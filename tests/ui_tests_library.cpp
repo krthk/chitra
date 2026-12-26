@@ -1537,12 +1537,6 @@ private slots:
     static QPoint centreOf(const QQuickItem *item) {
         return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
     }
-    static QQuickItem *albumRow(const UiHarness &ui, const QString &albumId) {
-        for (int i = 0; i < ui.backend->userAlbums().size(); ++i)
-            if (ui.backend->userAlbums().at(i).toMap().value("albumId").toString() == albumId)
-                return named(ui.root, QStringLiteral("userAlbum_%1").arg(i));
-        return nullptr;
-    }
     // Presses a tile and carries it to a point, the button still held.
     static void dragTile(const UiHarness &ui, int photo, const QPoint &to) {
         auto *tile = ui.visibleTile(tileName(photo));
