@@ -456,6 +456,8 @@ class ServerTests(RecordingCase):
         srv = self.server()
         srv.handle_command({"cmd": "hello", "id": 1, "record": True})
         up = srv._uploader
+        up.join(10)  # hello kicks the real worker: once it ends it would clear the _thread this test sets
+        self.assertFalse(up.busy())
         a, b = {"upload_id": 1, "path": "a.jpg"}, {"upload_id": 2, "path": "b.jpg"}
         began, go = threading.Event(), threading.Event()
 
