@@ -309,7 +309,9 @@ A guest sends `sync_start` with `unless_within` (seconds), `work_after_close` (b
 read it) and no `mode`, once it is signed in. The server
 decides whether there is a sync now, an incremental one, and answers each request with one `sync_ended`. If there is
 one, the server finishes it whoever leaves, this guest included (v22): with the albums, and then with the passes if the
-app has closed with work to go on, or isn't connected and `work_after_close` is true (#707). Otherwise it ends after the albums. Only a pause, a sign-out, a removal, a refused session or `chitra stop` ends it before.
+app has closed with work to go on, or isn't connected and `work_after_close` is true (#707). Otherwise it ends after the albums.
+Only a request that the sync takes, or that resumes the session for one, sets `work_after_close`. It lets no upload go on
+that the app left waiting. Only a pause, a sign-out, a removal, a refused session or `chitra stop` ends it before.
 
 - `ok: true`, with `changed` (photos added or changed) and `deleted`, when the sync has read the changes of every photo
   library to their end and applied the deletions among them, or held them (the mass-delete guard). What follows isn't waited

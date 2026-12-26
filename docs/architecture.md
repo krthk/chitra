@@ -658,8 +658,10 @@ has the details.
 **Work after the window has closed (#620).** With `icloud.work_after_close` on, a running sync with its
 passes and the released uploads go on when the app leaves. `SyncServer.works_alone()` is the one
 place that says whether anything is left to do without a client. A sync that a command asked for is, until it has read the albums, whatever the setting says (#660); without the app,
-its passes then go on too if the command read the setting as on (`work_after_close` of `sync_start`, #707), so a
-pass that a command's sync interrupted, or that the window left owed, ends without the window. The hub asks it when a client has gone and
+its passes then go on too if the command read the setting as on (`work_after_close` of `sync_start`, #707; a
+settings file it can't read counts as off), so a pass that a command's sync interrupted, or that the window left owed,
+ends without the window. That keeps the server for the sync only (`_guest_passes`): uploads that the window left
+waiting go on only by its own setting (`_working_on`). The hub asks it when a client has gone and
 whenever a sync or the upload queue ends, so nothing polls. Paused, signed out, or with a library removal
 under way, everything stops as the app leaves. A refused session ends the work, whatever request was refused: nothing signs in or asks again
 without the app. A sync without the app queues no thumbnails, and an upload doesn't seed the

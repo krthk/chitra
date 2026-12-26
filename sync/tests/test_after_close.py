@@ -186,6 +186,29 @@ class AfterCloseTests(WorkCase):
         self.assert_gone(server)
         self.assertEqual(self.finished("people", "faces"), [(0, 0)])
 
+    def test_a_commands_sync_starts_no_upload_that_the_window_left_waiting(self) -> None:
+        """#707: uploads are writes to iCloud, which the window's setting, not a command's, lets go on."""
+        self.owe("faces")
+        guest = self.guest().sign_in()
+        self.hold_upload.touch()
+        app = self.open(work_after_close=False)
+        self.upload(app, "one", "two")
+        self.wait_journal("upload", "one")
+        app.end()  # the one under way finishes, the other waits
+        self.hold_sync.write_text("faces")
+        guest.send("sync_start", id=7, unless_within=0, work_after_close=True)
+        guest.wait("sync_ended", id=7, ok=True)
+        self.wait_until(lambda: any(r.startswith("faces") for r in self.journal("request")), "the faces pass")
+        self.hold_upload.unlink()
+        self.wait_until(lambda: not self.ask("status")["uploading"], "the upload under way")
+        self.hold_sync.unlink()
+        server, = self.servers()
+        guest.end()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("upload"), ["one"])
+        self.assertEqual(len(self.rows("SELECT * FROM upload_queue")), 1)
+        self.assertEqual(self.finished("faces"), [(1,)])
+
     def test_uploads_finish_with_the_sync_they_ask_for(self) -> None:
         self.hold_upload.touch()
         app = self.open()
