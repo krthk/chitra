@@ -9,6 +9,7 @@
 namespace chitra_test {
 
 UiHarness::~UiHarness() {
+    QObject::disconnect(noticeWatch);
     chitra::rec::finish(); // as main() does: before the window and Backend go
     if (backend) {
         backend->detachImageProvider();
@@ -91,7 +92,7 @@ bool UiHarness::init(const QString &prefix,
     };
     backend = std::make_unique<chitra::Backend>(options, &picker);
     // noticeChanged also tells of errors, which leave the notice as it was: only a new text counts.
-    QObject::connect(backend.get(), &chitra::Backend::noticeChanged, backend.get(), [this, shown = QString()]() mutable {
+    noticeWatch = QObject::connect(backend.get(), &chitra::Backend::noticeChanged, backend.get(), [this, shown = QString()]() mutable {
         if (const QString now = backend->noticeMessage(); now != std::exchange(shown, now) && !now.isEmpty())
             notices << now;
     });
