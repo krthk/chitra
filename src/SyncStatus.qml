@@ -33,9 +33,12 @@ Item {
     // A sync that lasts this long shows the dot.
     property int dotDelay: 3000
     property bool longSync: false
+    // Not an upload or a post alone, which look the same up here.
+    readonly property bool syncRuns: coreState === "syncing" && (working || !(backend.uploads.uploading || posting))
+    onSyncRunsChanged: if (!syncRuns) longSync = false
     Timer {
         interval: status.dotDelay
-        running: status.coreState === "syncing" && !status.longSync
+        running: status.syncRuns && !status.longSync
         onTriggered: status.longSync = true
     }
     // A full crawl with a known total shows how far it is, in place of the dot.
@@ -183,8 +186,6 @@ Item {
     Component.onCompleted: ready = true
     onVisibleChanged: if (!visible) details.close()
     onCoreStateChanged: {
-        if (coreState !== "syncing")
-            longSync = false
         // Progress counts change frequently. Announce only the core-state transitions.
         if (ready) statusButton.Accessible.announce(coreLabel(coreState), Accessible.Polite)
     }

@@ -904,6 +904,11 @@ private slots:
         ui.backend->refreshNow();
         QTRY_VERIFY(ui.backend->uploads()->property("uploading").toBool());
         QVERIFY(dot->isVisible() && !header->property("longSync").toBool());
+        // Nor does its time count for a sync that comes along.
+        header->setProperty("dotDelay", 50);
+        QTest::qWait(150);
+        QVERIFY(!header->property("longSync").toBool());
+        header->setProperty("dotDelay", 3000);
         QVERIFY(upload("discarded"));
         ui.backend->refreshNow();
         QTRY_VERIFY(!ui.backend->uploads()->property("uploading").toBool());
