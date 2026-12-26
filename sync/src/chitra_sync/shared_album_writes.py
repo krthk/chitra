@@ -54,6 +54,10 @@ class SharedAlbumRefused(Exception):
         self.code = code
 
 
+class PostNotSent(Exception):
+    """``post_file``'s ``before_commit`` said no: the request that makes the post was never sent."""
+
+
 @dataclass(frozen=True)
 class Posted:
     asset_guid: str
@@ -164,7 +168,7 @@ def new_guid() -> str:
 
 def post_file(service: Any, album_location: str, album_guid: str, path: Path, *, batch_guid: str, asset_guid: str,
               filename: str = "", authorize: Callable[[], bool] = lambda: True,
-              timeout: Timeout = (10.0, 300.0)) -> Posted:
+              before_commit: Callable[[], bool] | None = None, timeout: Timeout = (10.0, 300.0)) -> Posted:
     """Post one file to a Shared Album. iCloud then processes it as a job (``wait_for_jobs``).
 
     ``batch_guid`` is shared by the files of one user action. ``asset_guid`` names the post
@@ -173,7 +177,9 @@ def post_file(service: Any, album_location: str, album_guid: str, path: Path, *,
 
     Raises ``SharedAlbumRefused`` when iCloud turns the post down, also as busy, which doesn't
     prove nothing was posted. Any other error from the last request, webputasset, leaves that
-    open too: it is sent once and never again.
+    open too: it is sent once and never again. Until then nothing is posted: an upload URL and
+    bytes sent to it make no post. ``before_commit`` is asked right before webputasset; with False
+    it isn't sent, and ``PostNotSent`` is raised.
     """
     _require(authorize)
     answer = _post_call(service, album_location, "webgetuploadurl",
@@ -195,6 +201,8 @@ def post_file(service: Any, album_location: str, album_guid: str, path: Path, *,
         "localtimezoneid": _local_time_zone()[0],
     }
     _require(authorize)
+    if before_commit is not None and not before_commit():
+        raise PostNotSent()
     answer = _post_call(service, album_location, "webputasset", body, timeout)
     job_id = answer.get("uploadjobid") if isinstance(answer, dict) else None
     if not isinstance(job_id, str) or not job_id:

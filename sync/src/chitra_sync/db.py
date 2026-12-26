@@ -2145,42 +2145,39 @@ class SyncDatabase:
     # --- Posts that wait for their upload (#670) ------------------------------------------
 
     def waiting_posts(self) -> dict[str, dict[str, int]]:
-        """The photos waiting to be posted, by Shared Album, each album's in the order they were uploaded,
+        """The photos waiting to be posted, by Shared Album, each album's in the order they were queued,
         with when each was queued."""
         with self._lock:
             rows = self._conn.execute("SELECT album_id, asset_id, queued_epoch_ms FROM shared_posts_waiting"
-                                      " ORDER BY album_id, rowid").fetchall()
+                                      " ORDER BY album_id, queued_epoch_ms, rowid").fetchall()
         waiting: dict[str, dict[str, int]] = {}
         for album_id, asset_id, queued_ms in rows:
             waiting.setdefault(str(album_id), {})[str(asset_id)] = int(queued_ms)
         return waiting
 
-    def take_waiting_posts(self, album_id: str, asset_ids: Iterable[str]) -> dict[str, tuple[int, int]]:
+    def take_waiting_posts(self, album_id: str, asset_ids: Iterable[str]) -> set[str]:
         """Take these photos off the waiting list: right before a post is sent, which is what makes it
-        never sent twice, or once settled. Returns those that were on it, each with its place and when it
-        was queued, for putting it back."""
+        never sent twice, or once settled. Returns those that were on it."""
         with self._write() as cur:
-            taken = {}
-            for asset_id in asset_ids:
-                row = cur.execute("SELECT rowid, queued_epoch_ms FROM shared_posts_waiting"
-                                  " WHERE album_id = ? AND asset_id = ?", (album_id, asset_id)).fetchone()
-                if row is not None:
-                    taken[asset_id] = (int(row[0]), int(row[1]))
-                    cur.execute("DELETE FROM shared_posts_waiting WHERE album_id = ? AND asset_id = ?",
-                                (album_id, asset_id))
-        return taken
+            return {asset_id for asset_id in asset_ids if cur.execute(
+                "DELETE FROM shared_posts_waiting WHERE album_id = ? AND asset_id = ?",
+                (album_id, asset_id)).rowcount}
 
-    def put_back_posts(self, album_id: str, taken: dict[str, tuple[int, int]]) -> None:
-        """Photos taken off the list whose posts were certainly not sent: they wait again, in their place."""
+    def drop_waiting_posts(self, album_id: str) -> list[str]:
+        """None of the photos waiting for this Shared Album will be posted: returns those it had."""
         with self._write() as cur:
-            cur.executemany("INSERT OR IGNORE INTO shared_posts_waiting (rowid, album_id, asset_id, queued_epoch_ms)"
-                            " VALUES (?, ?, ?, ?)",
-                            [(place, album_id, asset_id, ms) for asset_id, (place, ms) in taken.items()])
-
-    def drop_waiting_posts(self, album_id: str) -> None:
-        """The Shared Album takes no posts: none of the photos waiting for it will be posted."""
-        with self._write() as cur:
+            dropped = [str(r[0]) for r in cur.execute(
+                "SELECT asset_id FROM shared_posts_waiting WHERE album_id = ? ORDER BY queued_epoch_ms, rowid",
+                (album_id,)).fetchall()]
             cur.execute("DELETE FROM shared_posts_waiting WHERE album_id = ?", (album_id,))
+        return dropped
+
+    def uploads_to_post(self, album_id: str) -> bool:
+        """Whether files dropped on this Shared Album are still to be uploaded, the one uploading
+        included: held for Undo or queued, not failed."""
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM upload_queue WHERE post_album_id = ?"
+                                      " AND state IN ('held', 'queued') LIMIT 1", (album_id,)).fetchone() is not None
 
     def in_catalog(self, asset_ids: Iterable[str]) -> set[str]:
         """Those of these photos of the iCloud library that the catalog has, whatever their state."""

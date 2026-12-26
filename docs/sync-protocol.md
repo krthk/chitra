@@ -379,22 +379,29 @@ library first, which keeps them at full quality, and posted after: `upload` with
 ([Uploads](#uploads-v8)). Once iCloud holds a photo (`done` or `duplicate`), its post waits in the
 catalog's `shared_posts_waiting`, kept in the same transaction that removes the upload's queue row, so a
 crash loses neither and no post waits for a photo that isn't there. A failed or discarded upload posts
-nothing. One pass posts what waits when the upload queue has nothing left that it may send now, and after
-each sync; a pass asked for while a `shared_album_add` runs follows it. It runs only with
-`canSharedAlbums`, and once the app has left only while its work goes on (as the uploads, or a guest's
+nothing. One pass posts what waits when the upload queue has nothing left that it may send now, after
+each sync, and when the libraries open and `canSharedAlbums` turns on (after a restart with sync paused,
+say); a pass asked for while a `shared_album_add` runs follows it. It runs only with `canSharedAlbums`, and once the app has left only while its work goes on (as the uploads, or a guest's
 sync that hands its passes on). It takes the `shared_album_add` slot, so the app's own gets `write_busy`
 meanwhile, and the other way round; `shared_album_cancel` doesn't stop it. A Shared Album at a time, in
 batches of at most 500, it posts as `shared_album_add` does, with the same listing, files, codes and
-read-back. **Each photo leaves the list right before its post is sent**: none is posted twice, even
-after a crash, which may lose the post that was out. A photo goes on waiting only when its post certainly
-wasn't sent: the run ended before it (`not_sent`, `cancelled`), or the catalog doesn't have the photo yet
-(the upload's read-back failed, and no sync has brought it), unless a sync that read every photo library
-and began after the upload still lacks it. Any other code drops it, and a Shared Album that takes no posts
-any more (`album_unavailable`) drops every photo waiting for it. Removing the library forgets them all.
-The pass ends, before its next post, at the end of the session, when writes are switched off, when
-the sidecar ends, at a sign-out, and when the app leaves unless its work goes on. It answers nobody: its `shared_album_progress` and
-`shared_album_added` have `"id": null` and `"from_upload": true`, and `failed` leaves out the photos
-that go on waiting. Logs give counts, never ids or names.
+read-back. It passes over an album while files dropped on it are still held or queued to upload, the
+one uploading included (failed ones don't count): two copies of one photo in a drop are then one post.
+**Each photo leaves the list right before the request that makes its post** (`webputasset`; asking for
+an upload URL and sending the bytes make none): none is posted twice, even after a crash, which may lose
+the post that was out. A photo goes on waiting only when its post certainly wasn't sent: the run ended
+before it (`not_sent`, `cancelled`), a request before that one failed (`not_confirmed`, never taken), or
+the catalog doesn't have the photo yet (the upload's read-back failed, and no sync has brought it),
+unless a sync that listed and read every photo library and began after the upload still lacks it. Any other code
+drops it. A Shared Album that takes no posts any more drops every photo waiting for it, and so does one
+that is full: they are reported as `not_sent` (`code: album_unavailable`) or `album_full`, those of later
+batches too. After a batch with an unclear answer (`not_confirmed`) or an error, the pass ends; the next
+one goes on. Removing the library forgets them all. The pass ends, before its next post, at the end of the
+session, when writes are switched off, when the sidecar ends, at a sign-out, and when the app leaves unless
+its work goes on. It answers nobody: its `shared_album_progress` and `shared_album_added` have `"id": null`
+and `"from_upload": true`, and `failed` leaves out the photos that go on waiting. Every batch that began
+gets a `shared_album_added`, also when the pass fails after its posts (`code: shared_album_add_failed`,
+the photos taken and not added as `not_confirmed`). Logs give counts, never ids or names.
 
 ### Removing photos from an album (v29)
 

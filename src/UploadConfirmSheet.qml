@@ -105,8 +105,9 @@ ColumnLayout {
             Accessible.description: backend.uploads.confirmPost ? uploadConfirmAudience.text + "\n" + uploadConfirmLocation.text : ""
             enabled: !uploadConfirmAlbumName.visible || uploadConfirmAlbumName.text.trim() !== ""
             focusPolicy: Qt.StrongFocus
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
+            // Not a held Return, say from the step before, which would post without being read (#670).
+            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
+            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
             onClicked: root.add()
         }
     }

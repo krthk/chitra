@@ -1244,6 +1244,14 @@ private slots:
                 QVERIFY(named(ui.root, line)->isVisible());
             if (post)
                 QVERIFY(ui.snapshot("shared-album-post"));
+            // A held Return, from the step before say, posts nothing: only a fresh press does.
+            for (const Qt::Key key : {Qt::Key_Return, Qt::Key_Enter}) {
+                QKeyEvent held(QEvent::KeyPress, key, Qt::NoModifier, "\r", true);
+                QCoreApplication::sendEvent(ui.window, &held);
+            }
+            QTest::qWait(50);
+            QVERIFY(dialog->property("opened").toBool());
+            QCOMPARE(uploads().size(), 1);
             pressKey(ui.window, post ? Qt::Key_Return : Qt::Key_Escape);
             QTRY_VERIFY(!dialog->property("visible").toBool());
             QTest::qWait(50);
