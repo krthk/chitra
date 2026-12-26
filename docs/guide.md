@@ -966,7 +966,8 @@ you click and type, each wait for a photo, stutters while scrolling, messages it
 in [Configuration](#configuration), and restart Chitra. The record stays in `~/.local/state/chitra/recording`
 (`$XDG_STATE_HOME/chitra/recording` if you set `XDG_STATE_HOME`, or `$CHITRA_RECORD_DIR` if you set that);
 nothing is sent anywhere. While recording is on, files older than 90 days are deleted each time Chitra starts.
-Turning it off keeps what was recorded until you delete that folder, for example `rm -rf ~/.local/state/chitra/recording`.
+Turning it off keeps what was recorded until you delete it. Quit Chitra first, then delete that folder and what a
+crash may have left unsaved: `rm -rf ~/.local/state/chitra/recording "$XDG_RUNTIME_DIR/chitra"`.
 
 When something feels wrong, press `!`: the moment is marked, so whoever reads the record looks there first.
 `python3 scripts/recording_report.py`, from a copy of Chitra's source, prints a summary of the record.

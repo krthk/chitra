@@ -116,7 +116,7 @@ rm -rf ~/.local/bin/chitra ~/.local/bin/chitra-sync ~/.local/lib/chitra \
 ```
 
 Both keep your data. To delete that too, sign out in Chitra first (the cloud in the sidebar, **Sign Out…**), then run
-`rm -rf ~/.local/share/chitra ~/.cache/chitra ~/.local/state/chitra`. Photos in iCloud are not affected.
+`rm -rf ~/.local/share/chitra ~/.cache/chitra ~/.local/state/chitra "$XDG_RUNTIME_DIR/chitra"`. Photos in iCloud are not affected.
 
 ## Build from source
 
