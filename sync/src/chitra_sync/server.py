@@ -1990,14 +1990,15 @@ class SyncServer:
         would keep them from ever ending."""
         goes_on = self._goes_on_without_app()
         with self._state_lock:
+            handed_over = not self._app_here and not self._working_on
+            if handed_over:
+                # Before _sync_owed: the hub reads works_alone() without the lock, and would see no work between.
+                self._working_on = goes_on
+                if not goes_on:
+                    self._sync_cancel.set()
             if self._sync_next_mode is None:  # else a guest may wait for that one
                 self._sync_owed = False
-            if self._app_here or self._working_on:
-                return
-            self._working_on = goes_on
-            if not goes_on:
-                self._sync_cancel.set()
-        if goes_on:
+        if handed_over and goes_on:
             self._log("Chitra is closed; the passes after this sync go on")
 
     def _note_attempt(self, came_to: str) -> None:

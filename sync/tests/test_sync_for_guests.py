@@ -776,6 +776,28 @@ class WhatASyncReadTests(unittest.TestCase):
         self.assertTrue(self.passes_done())
         self.assertFalse(self.srv.works_alone() or self.srv._working_on)
 
+    def test_the_server_has_work_throughout_the_handover_to_the_passes(self) -> None:
+        """#707: the hub asks works_alone() without the server's lock, whenever a client has left."""
+        seen: list[bool] = []
+
+        def owed(srv: server_mod.SyncServer, value: bool) -> None:
+            srv.__dict__["_owed"] = value
+            if not value and srv._sync_running:  # a sync that goes on: not the one that ends
+                seen.append(srv.works_alone())
+
+        self.app_syncs()
+        self.write("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0")
+        self.forget_last_sync()
+        self.srv._app_here = False
+        with patch.object(server_mod.SyncServer, "_sync_owed",
+                          property(lambda srv: srv.__dict__.get("_owed", False), owed), create=True):
+            self.srv._sync_for_guest(("guest", 1), INTERVAL, True)
+            self.assert_synced()
+            self.srv.client_left("guest")
+            self.srv._sync_thread.join(GUARD_SEC)
+        self.assertTrue(self.passes_done())
+        self.assertEqual(seen, [True])
+
     def test_an_app_that_leaves_nothing_to_do_leaves_no_mark(self) -> None:
         self.srv._work_after_close = True
         self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send
