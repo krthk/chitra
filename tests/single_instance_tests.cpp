@@ -218,7 +218,7 @@ class SingleInstanceTests : public QObject {
     // The same library with more photos, and tests/fetch_sidecar.py as chitra-sync, which the app and
     // the commands share.
     bool makeFetchLibrary() {
-        for (const char *file : {"journal", "hold", "auth", "images", "room", "work", "outdated", "chitra/sign-in-needed"})
+        for (const char *file : {"journal", "hold", "auth", "images", "room", "work", "posting", "outdated", "chitra/sign-in-needed"})
             QFile::remove(m_dataHome.filePath(file));
         QDir(m_dataHome.filePath("cache/chitra/originals")).removeRecursively();
         QDir(m_dataHome.filePath("out")).removeRecursively();
@@ -2018,6 +2018,20 @@ private slots:
                                  "1 upload failed", "needs you to sign in", "1 deletion from iCloud held", "Sync is paused",
                                  "Work ends with the window"})
             QVERIFY2(text.contains(line), text);
+        QCOMPARE(some.value("posting"), QJsonValue(false));
+        QVERIFY(!text.contains("Posting"));
+
+        // Only a post to a Shared Album is left (#632): that is work too.
+        QVERIFY(mark("posting"));
+        QVERIFY(QFile::remove(m_dataHome.filePath("work")));
+        const QJsonObject post = json();
+        QCOMPARE(post.value("posting"), QJsonValue(true));
+        QCOMPARE(post.value("working"), QJsonValue(true));
+        QCOMPARE(post.value("sync").toObject().value("running"), QJsonValue(false));
+        QCOMPARE(post.value("uploads").toObject().value("running"), QJsonValue(false));
+        const QByteArray posting = cli({"status"})->readAllStandardOutput();
+        for (const char *line : {"The Chitra window is closed. Work continues", "\n  Posting to a Shared Album\n"})
+            QVERIFY2(posting.contains(line), posting);
 
         process = cli({"stop"});
         QVERIFY2(process->exitCode() == 0, process->readAllStandardError());

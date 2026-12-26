@@ -808,5 +808,19 @@
   "Record how Chitra performs": "Vastleggen hoe Chitra presteert",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "Bewaart je klikken, wat je typt en je zoekopdrachten op deze computer, om trage plekken en fouten te vinden.",
   "Marked. What just happened is kept for review.": "Gemarkeerd. Wat er net gebeurde, wordt bewaard om na te kijken.",
-  "Mark something that felt slow or wrong": "Iets markeren dat traag of verkeerd aanvoelde"
+  "Mark something that felt slow or wrong": "Iets markeren dat traag of verkeerd aanvoelde",
+  "Post": "Plaats",
+  "Everyone in this album will see them.": "Iedereen in dit album krijgt ze te zien.",
+  "The location saved in a photo is shared with it.": "De locatie die in een foto is opgeslagen, wordt met de foto gedeeld.",
+  "Posting %1 of %2 to “%3”…": "%1 van %2 wordt in “%3” geplaatst…",
+  "Posting to “%1”…": "Plaatsen in “%1”…",
+  "Stop Posting": "Stop met plaatsen",
+  "“%1” doesn’t take posts any more.": "“%1” accepteert geen nieuwe foto’s meer.",
+  "Post %Ln Photos to “%1”?": { "one": "%Ln foto in “%1” plaatsen?", "other": "%Ln foto’s in “%1” plaatsen?" },
+  "Posting %Ln photos to “%1”…": { "one": "%Ln foto wordt in “%1” geplaatst…", "other": "%Ln foto’s worden in “%1” geplaatst…" },
+  "Posted %Ln photos to “%1”.": { "one": "%Ln foto is in “%1” geplaatst.", "other": "%Ln foto’s zijn in “%1” geplaatst." },
+  "Stopped: %Ln photos were posted to “%1”.": { "one": "Gestopt: %Ln foto is in “%1” geplaatst.", "other": "Gestopt: %Ln foto’s zijn in “%1” geplaatst." },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud heeft het plaatsen van %Ln foto in “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert.", "other": "iCloud heeft het plaatsen van %Ln foto’s in “%1” niet bevestigd. Controleer het album voordat je het opnieuw probeert." },
+  "“%1” is full: %Ln photos weren’t posted.": { "one": "“%1” is vol: %Ln foto is niet geplaatst.", "other": "“%1” is vol: %Ln foto’s zijn niet geplaatst." },
+  "%Ln photos couldn’t be posted to “%1”.": { "one": "%Ln foto kon niet in “%1” worden geplaatst.", "other": "%Ln foto’s konden niet in “%1” worden geplaatst." }
 }

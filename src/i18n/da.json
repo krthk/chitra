@@ -721,5 +721,19 @@
   "Record how Chitra performs": "Optag, hvordan Chitra yder",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "Gemmer dine klik, det du skriver, og dine søgninger på denne computer for at finde langsomme steder og fejl.",
   "Marked. What just happened is kept for review.": "Markeret. Det, der lige skete, gemmes til gennemsyn.",
-  "Mark something that felt slow or wrong": "Markér noget, der føltes langsomt eller forkert"
+  "Mark something that felt slow or wrong": "Markér noget, der føltes langsomt eller forkert",
+  "Post": "Slå op",
+  "Everyone in this album will see them.": "Alle i dette album vil kunne se dem.",
+  "The location saved in a photo is shared with it.": "Den lokalitet, der er gemt i et foto, deles sammen med det.",
+  "Posting %1 of %2 to “%3”…": "Slår %1 af %2 op i “%3”…",
+  "Posting to “%1”…": "Slår op i “%1”…",
+  "Stop Posting": "Stop opslag",
+  "“%1” doesn’t take posts any more.": "“%1” tager ikke længere imod opslag.",
+  "Post %Ln Photos to “%1”?": { "one": "Slå %Ln foto op i “%1”?", "other": "Slå %Ln fotos op i “%1”?" },
+  "Posting %Ln photos to “%1”…": { "one": "Slår %Ln foto op i “%1”…", "other": "Slår %Ln fotos op i “%1”…" },
+  "Posted %Ln photos to “%1”.": { "one": "%Ln foto blev slået op i “%1”.", "other": "%Ln fotos blev slået op i “%1”." },
+  "Stopped: %Ln photos were posted to “%1”.": { "one": "Stoppet: %Ln foto blev slået op i “%1”.", "other": "Stoppet: %Ln fotos blev slået op i “%1”." },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud bekræftede ikke, at %Ln foto blev slået op i “%1”. Tjek albummet, før du prøver igen.", "other": "iCloud bekræftede ikke, at %Ln fotos blev slået op i “%1”. Tjek albummet, før du prøver igen." },
+  "“%1” is full: %Ln photos weren’t posted.": { "one": "“%1” er fuldt: %Ln foto blev ikke slået op.", "other": "“%1” er fuldt: %Ln fotos blev ikke slået op." },
+  "%Ln photos couldn’t be posted to “%1”.": { "one": "%Ln foto kunne ikke slås op i “%1”.", "other": "%Ln fotos kunne ikke slås op i “%1”." }
 }

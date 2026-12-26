@@ -6616,8 +6616,14 @@ ApplicationWindow {
         exit: null
         // How many photos a click on an album adds, before that click.
         readonly property int photoCount: backend.albumPicker ? backend.albumPicker.count : 0
-        title: photoCount === 0 || (win.albumPickerSheet && win.albumPickerSheet.naming)
+        readonly property string postTitle: win.albumPickerSheet ? win.albumPickerSheet.postTitle : ""
+        title: postTitle !== "" ? qsTr("Post %Ln Photos to “%1”?", "", photoCount).arg(postTitle)
+               : photoCount === 0 || (win.albumPickerSheet && win.albumPickerSheet.naming)
                ? qsTr("New Album") : qsTr("Add %Ln Photos to an Album", "", photoCount)
+        // Someone else's album title is text, never HTML, and none is long enough to hide the question.
+        Binding { target: albumPickerDialog.header; property: "textFormat"; value: Text.PlainText }
+        Binding { target: albumPickerDialog.header; property: "wrapMode"; value: Text.Wrap }
+        Binding { target: albumPickerDialog.header; property: "maximumLineCount"; value: 3 }
         width: Math.min(440, win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }

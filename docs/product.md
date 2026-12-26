@@ -654,4 +654,13 @@ concern: there the bar is "usable, with most features working, a little slower" 
 is paper cuts that arrive with new features (a click that got slower, text that got longer), so the report leads with
 what got worse since a build.
 
+**Q65. Can the app add library photos to an iCloud Shared Album (#632)?** ✅ **Decided (2026-12-25):**
+Yes. Photos does it, and iCloud's web API takes a file per post (a throwaway album on a real
+account took a JPEG, a HEIC and a MOV; iCloud keeps a reduced copy). The Add to Album sheet lists
+the Shared Albums you may post to below your own. Because a post reaches other people and Chitra
+can't take one back yet, picking a Shared Album asks once more before anything is sent. What is
+posted is the photo at about screen size with its Photos edits, or the video; a Live Photo goes
+as a still. iCloud passes on the location saved in a file, so the question says that location is
+shared too; Chitra doesn't strip it. Later: taking a post back, and dropping files on a Shared Album.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

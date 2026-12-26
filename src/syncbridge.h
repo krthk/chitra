@@ -37,10 +37,11 @@ struct SyncCapabilities {
     bool remove = false; // canDelete
     bool upload = false;
     bool albums = false;
+    bool sharedAlbums = false;
 
     bool operator==(const SyncCapabilities &o) const {
         return favorite == o.favorite && hide == o.hide && remove == o.remove
-            && upload == o.upload && albums == o.albums;
+            && upload == o.upload && albums == o.albums && sharedAlbums == o.sharedAlbums;
     }
     bool operator!=(const SyncCapabilities &o) const { return !(*this == o); }
 };
@@ -131,6 +132,11 @@ public:
     // Deletes a user album, not its photos (v24, needs canAlbums). Returns the request id its
     // albumDeleted answer carries, or 0 when nothing was sent.
     int deleteAlbum(const QString &albumId);
+    // Posts them to a Shared Album (v25, needs canSharedAlbums), where other people see them. Returns
+    // the request id that sharedAlbumProgress and its albumAdded answer carry, or 0 when nothing was sent.
+    int postToSharedAlbum(const QString &albumId, const QStringList &assetIds);
+    // Has that request stop before its next post. Its albumAdded still comes.
+    void cancelSharedAlbumPost(int requestId);
     void releaseUploads(const QList<qint64> &uploadIds);
     void retryUploads(const QList<qint64> &uploadIds);
     void discardUploads(const QList<qint64> &uploadIds);
@@ -165,10 +171,12 @@ signals:
     void uploadQueued(int requestId, bool ok, const QString &code, const QList<qint64> &uploadIds);
     void albumCreated(int requestId, bool ok, const QString &albumId, const QString &code);
     // Every photo asked for is in one of the two: added, or failed (asset id -> code). Neither has
-    // any when the sidecar turned the whole command down (code) and sent nothing.
+    // any when the sidecar turned the whole command down (code) and sent nothing. Answers
+    // addToAlbum and postToSharedAlbum.
     void albumAdded(int requestId, const QStringList &added, const QMap<QString, QString> &failed, const QString &code);
     // code when not ok: not_confirmed if iCloud may have deleted it all the same.
     void albumDeleted(int requestId, const QString &albumId, bool ok, const QString &code);
+    void sharedAlbumProgress(int requestId, int done, int total);
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
     void uploadReplaced(qint64 uploadId, const QString &assetId);

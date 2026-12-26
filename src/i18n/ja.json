@@ -715,5 +715,19 @@
   "Record how Chitra performs": "Chitra の動作を記録",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "クリック、入力、検索をこのコンピュータ内に保存し、遅い箇所や不具合を見つけるのに使います。",
   "Marked. What just happened is kept for review.": "マークしました。直前の出来事は確認用に保存されます。",
-  "Mark something that felt slow or wrong": "遅い・おかしいと感じた瞬間をマーク"
+  "Mark something that felt slow or wrong": "遅い・おかしいと感じた瞬間をマーク",
+  "Post": "投稿",
+  "Everyone in this album will see them.": "このアルバムの全員に表示されます。",
+  "The location saved in a photo is shared with it.": "写真に保存されている位置情報も一緒に共有されます。",
+  "Posting %1 of %2 to “%3”…": "「%3」に投稿中: %1 / %2…",
+  "Posting to “%1”…": "「%1」に投稿中…",
+  "Stop Posting": "投稿を停止",
+  "“%1” doesn’t take posts any more.": "「%1」には投稿できなくなりました。",
+  "Post %Ln Photos to “%1”?": { "other": "写真 %Ln 枚を「%1」に投稿しますか？" },
+  "Posting %Ln photos to “%1”…": { "other": "写真 %Ln 枚を「%1」に投稿中…" },
+  "Posted %Ln photos to “%1”.": { "other": "写真 %Ln 枚を「%1」に投稿しました。" },
+  "Stopped: %Ln photos were posted to “%1”.": { "other": "停止しました: 写真 %Ln 枚を「%1」に投稿しました。" },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "other": "写真 %Ln 枚の「%1」への投稿を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。" },
+  "“%1” is full: %Ln photos weren’t posted.": { "other": "「%1」は上限に達しています: 写真 %Ln 枚は投稿されませんでした。" },
+  "%Ln photos couldn’t be posted to “%1”.": { "other": "写真 %Ln 枚を「%1」に投稿できませんでした。" }
 }

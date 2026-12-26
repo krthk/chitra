@@ -352,6 +352,19 @@ int ICloudSource::deleteAlbum(const QString &albumId) {
     return id;
 }
 
+int ICloudSource::postToSharedAlbum(const QString &albumId, const QStringList &assetIds) {
+    if (!m_icloudWrites || !m_capabilities.sharedAlbums || !isRunning() || albumId.isEmpty() || assetIds.isEmpty())
+        return 0;
+    const int id = m_nextId;
+    sendCommand(QStringLiteral("shared_album_add"), {{QStringLiteral("album_id"), albumId},
+                                                     {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)}});
+    return id;
+}
+
+void ICloudSource::cancelSharedAlbumPost(int requestId) {
+    sendCommand(QStringLiteral("shared_album_cancel"), {{QStringLiteral("id"), requestId}});
+}
+
 void ICloudSource::sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds) {
     if (uploadIds.isEmpty() || !isRunning())
         return;
@@ -607,7 +620,8 @@ void ICloudSource::sendCommand(const QString &cmd, const QJsonObject &extra) {
     if (m_link == Link::Off)
         return;
     QJsonObject payload = extra;
-    payload.insert(QStringLiteral("id"), m_nextId++);
+    if (!payload.contains(QStringLiteral("id"))) // shared_album_cancel names the command it stops
+        payload.insert(QStringLiteral("id"), m_nextId++);
     payload.insert(QStringLiteral("cmd"), cmd);
     m_unsent += QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n';
     if (m_link == Link::Open && !(m_writer && m_writer->isEnabled()))
@@ -657,7 +671,7 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             return obj.value(QLatin1String(key)).toBool(false);
         };
         setCapabilities({flag("canFavorite"), flag("canHide"), flag("canDelete"),
-                         flag("canUpload"), flag("canAlbums")});
+                         flag("canUpload"), flag("canAlbums"), flag("canSharedAlbums")});
         return;
     }
 
@@ -686,7 +700,13 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
-    if (event == QLatin1String("album_added")) {
+    if (event == QLatin1String("shared_album_progress")) {
+        emit sharedAlbumProgress(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("done")).toInt(),
+                                 obj.value(QStringLiteral("total")).toInt());
+        return;
+    }
+
+    if (event == QLatin1String("album_added") || event == QLatin1String("shared_album_added")) {
         QStringList added;
         for (const QJsonValue &id : obj.value(QStringLiteral("added")).toArray())
             added << id.toString();

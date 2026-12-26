@@ -15,6 +15,8 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   break_command  if it exists, a guest's sync_start fails in the server
   hold_command  while it exists, the command `busy` doesn't end
   refuse_downloads  the same, of downloads only
+  shared_albums  if it exists, the account has a Shared Album FRIENDS, which takes posts
+  hold_post  while it exists, a post to it doesn't end
   hold_upload  while it exists, uploads don't end
   signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
   build    if it exists, the build of chitra-sync's files on disk as a server sees it: write
@@ -53,9 +55,25 @@ if "server" in sys.orig_argv:
             self.down, self.rejects_session = (home / "down").exists(), (home / "expired").exists()
             return super().answer(api, request)
 
+    class SharedAlbum(list):  # of its photos: none
+        id, name, sharing_type, service, _album_location = "FRIENDS", "Friends", "owned", None, ""
+        is_web_upload_supported = True
+
     def photos(service, opened=_Service.photos.fget):
         journal("libraries", "opened")
-        return opened(service)
+        found = opened(service)
+        if (home / "shared_albums").exists():
+            found._shared_library = SimpleNamespace(albums=[SharedAlbum()])
+        return found
+
+    def post_file(_service, _location, _album, path, *, filename, **_):
+        journal("post", filename)
+        while (home / "hold_post").exists():
+            time.sleep(0.01)
+        return SimpleNamespace(job_id=filename)
+
+    def wait_for_jobs(_service, _location, jobs, **_):
+        return {job: SimpleNamespace(status="COMPLETED") for job in jobs}
 
     class Download:
         def __init__(self, asset_id: str) -> None:
@@ -164,6 +182,9 @@ if "server" in sys.orig_argv:
     _Service.photos = property(photos)
     server.PyiCloudService = apple.service
     server._original_link = link
+    server.post_file, server.wait_for_jobs = post_file, wait_for_jobs
+    server._files_to_post = lambda _asset, _video: [("", ".jpg")]
+    server.SyncServer._open_url_download = lambda self, asset, _url: Download(asset.asset_id)
     server.SyncServer._run_sync = run_sync
     server.SyncServer._sync_for_guest = sync_for_guest
     uploads.Uploader._personal_library = lambda self: Uploads()

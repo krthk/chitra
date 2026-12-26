@@ -122,6 +122,8 @@ VIEW_PRESETS: dict[str, dict] = {
     "proposal": {"keys": "", "delay_ms": 2000, "info_open": False, "proposal": 28},
     # Add to Album (A), for three selected photos.
     "album-picker": {"keys": "X Right X Right X A", "delay_ms": 2000, "info_open": False},
+    # And its question before posting them to a Shared Album (Weekend Table).
+    "album-post": {"keys": "X Right X Right X A W E E K Return", "delay_ms": 2600, "info_open": False},
 }
 
 # Days until iCloud removes each showcase photo in Recently Deleted; None is a photo iCloud
@@ -371,7 +373,8 @@ for line in sys.stdin:
     elif cmd == "auth_resume":
         emit({{"event": "auth_state", "state": auth_state, "apple_id": "you@example.com"}})
         allowed = can_write and auth_state == "authenticated"
-        emit({{"event": "capabilities", "canFavorite": allowed, "canDelete": allowed, "canAlbums": allowed}})
+        emit({{"event": "capabilities", "canFavorite": allowed, "canDelete": allowed, "canAlbums": allowed,
+               "canSharedAlbums": allowed}})
     elif cmd in ("sync", "sync_start"):
         if auth_state == "authenticated":
             activity = Path(__file__).with_name("activity").exists()
@@ -432,6 +435,12 @@ for line in sys.stdin:
             emit({{"event": "albums_updated"}})
         emit({{"event": "album_added", "id": message["id"], "album_id": album_id, "ok": ok, "added": added,
               "failed": [] if ok else [{{"asset_id": i, "code": "refused"}} for i in message["asset_ids"]]}})
+    elif cmd == "shared_album_add":
+        ids = message["asset_ids"]
+        reply = {{"id": message["id"], "album_id": message["album_id"]}}
+        for done in range(len(ids) + 1):
+            emit({{"event": "shared_album_progress", **reply, "done": done, "total": len(ids)}})
+        emit({{"event": "shared_album_added", **reply, "ok": True, "added": ids, "failed": []}})
     elif cmd == "deletions_apply" and db is not None:
         with sqlite3.connect(db) as conn:
             count = conn.execute("UPDATE assets SET is_deleted=1 WHERE asset_id IN "
@@ -728,8 +737,8 @@ def build_showcase_profile(
                 )
             db.execute(
                 "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position, "
-                "sort_ascending, cover_asset_id, item_count, updated_epoch_ms, is_deleted) "
-                "VALUES ('icloud_shared', ?, ?, 'shared', ?, '', ?, 1, ?, ?, ?, 0)",
+                "sort_ascending, cover_asset_id, item_count, updated_epoch_ms, is_deleted, can_post) "
+                "VALUES ('icloud_shared', ?, ?, 'shared', ?, '', ?, 1, ?, ?, ?, 0, 1)",
                 (salbum_id, zone, stitle, s_idx, cover_id, len(sentries), max_capture),
             )
 

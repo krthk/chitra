@@ -125,7 +125,8 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.assertEqual(calls, ["photo-delta", "shared-list"])
 
     def test_reappearing_shared_album_retries_same_tag_after_restart(self):
-        album = SimpleNamespace(id="stream", name="Friends", photos=[self.photo], _album_ctag="same-tag")
+        album = SimpleNamespace(id="stream", name="Friends", photos=[self.photo], _album_ctag="same-tag",
+                                sharing_type="owned")
 
         class PhotoStreamLibrary:
             albums = [album]

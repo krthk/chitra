@@ -468,7 +468,7 @@ private slots:
         settle(ui.window);
         QTest::mouseMove(ui.window, cloud->mapToScene(QPointF(cloud->width() / 2, cloud->height() / 2)).toPoint());
         const auto tooltip = [&]() -> QObject * {
-            QObject *tip = QQmlProperty(cloud, "ToolTip.toolTip", qmlContext(cloud)).read().value<QObject *>();
+            auto *tip = ui.window->findChild<QObject *>("syncStatusTip");
             return tip && tip->property("visible").toBool() ? tip : nullptr;
         };
         QTRY_VERIFY_WITH_TIMEOUT(tooltip(), kWorkerMs);
@@ -682,7 +682,7 @@ private slots:
         QAccessibleInterface *spoken = QAccessible::queryAccessibleInterface(button);
         QCOMPARE(spoken->text(QAccessible::Name), QString("iCloud status: Working in the background"));
         QCOMPARE(spoken->text(QAccessible::Description), (Lines{index, time, photos, "Show account and sync details"}).join('\n'));
-        QCOMPARE(QQmlProperty(button, "ToolTip.text", qmlContext(button)).read().toString(), index); // one line: the menu has the rest
+        QCOMPARE(ui.window->findChild<QObject *>("syncStatusTip")->property("text").toString(), index); // one line: the menu has the rest
         // Files that wait don't take the headline, nor come between the index and its time.
         const auto upload = [&](const QString &state) {
             return syncStatusState(script.path(), "authenticated", "idle", false, 0, {{"background", details(3'025)},

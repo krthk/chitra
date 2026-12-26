@@ -19,6 +19,8 @@ from chitra_sync.db import SyncDatabase, compute_local_day  # noqa: E402
 script = Path(sys.argv[0])
 db = SyncDatabase(Path(sys.argv[sys.argv.index("--db") + 1]))
 enabled = False
+held_post = None  # "add_holds": the shared_album_add that waits for its shared_album_cancel
+held_cancelled = False
 
 
 def emit(event):
@@ -32,6 +34,25 @@ def log(message):
 
 def state(row, value, **extra):
     emit({"event": "upload_state", "upload_id": row["upload_id"], "path": row["path"], "state": value, **extra})
+
+
+def end_post(message, added, codes, code="shared_album_add_failed"):
+    """Answer a shared_album_add: `codes` for the photos after those `added`, one each."""
+    ids = message["asset_ids"]
+    if added:
+        emit({"event": "albums_updated"})
+    emit({"event": "shared_album_added", "id": message["id"], "album_id": message["album_id"], "ok": added == ids,
+          **({} if added == ids else {"code": code}), "added": added,
+          "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
+
+
+def end_held_post():
+    """Its first photo was posted; the mode's codes are for the last ones, and the others are cancelled."""
+    global held_post, held_cancelled
+    codes = [c for c in script.with_suffix(".mode").read_text().strip().partition(":")[2].split(",") if c]
+    rest = len(held_post["asset_ids"]) - 1 - len(codes)
+    end_post(held_post, held_post["asset_ids"][:1], ["cancelled"] * rest + codes)
+    held_post, held_cancelled = None, False
 
 
 def run_queue():
@@ -67,10 +88,13 @@ for line in sys.stdin:
         emit({"event": "hello", "id": message["id"], "protocol": 8, "ok": True})
     elif command == "auth_resume":
         emit({"event": "auth_state", "state": "authenticated"})
-        # As right after signing in, before the libraries are open: "no_albums" stays there.
+        # As right after signing in, before the libraries are open: "no_albums" stays there. An
+        # account without Shared Albums: "no_shared".
         mode_file = script.with_suffix(".mode")
-        albums = enabled and not (mode_file.exists() and mode_file.read_text().strip() == "no_albums")
-        emit({"event": "capabilities", "canUpload": enabled, "canAlbums": albums})
+        mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        albums = enabled and mode != "no_albums"
+        emit({"event": "capabilities", "canUpload": enabled, "canAlbums": albums,
+              "canSharedAlbums": albums and mode != "no_shared"})
     elif command == "sign_out":
         emit({"event": "auth_state", "state": "needs_login"})
         emit({"event": "capabilities"})
@@ -154,6 +178,43 @@ for line in sys.stdin:
             db.delete_album(message["album_id"])
             emit({"event": "albums_updated"})
             emit({**reply, "ok": True})
+    elif command == "shared_album_add":
+        # The modes of album_add, and "add_holds:<code>,...": posts the first photo, then waits for
+        # shared_album_cancel, which fails the last photos with these codes and cancels the others.
+        # "add_closed:<code>,...": as add_fails, but because the album turned out gone or closed.
+        log(message)
+        mode_file = script.with_suffix(".mode")
+        mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if mode.startswith("add_turned_down:"):
+            emit({"event": "shared_album_added", "id": message["id"], "album_id": message["album_id"], "ok": False,
+                  "code": mode.partition(":")[2], "added": [], "failed": []})
+            continue
+        ids = message["asset_ids"]
+        codes = ["refused"] if mode == "add_partly" else []
+        if mode.startswith(("add_fails:", "add_closed:")):
+            codes = mode.partition(":")[2].split(",")
+        progress = {"event": "shared_album_progress", "id": message["id"], "album_id": message["album_id"],
+                    "total": len(ids) - codes.count("not_addable")}
+        emit({**progress, "done": 0})
+        if mode == "add_exits":
+            mode_file.unlink()
+            sys.exit(3)
+        if mode.startswith("add_holds"):
+            emit({**progress, "done": 1})
+            held_post = message
+            continue
+        added = ids[:len(ids) - len(codes)]
+        for done in range(1, progress["total"] - codes.count("not_sent") + 1):
+            emit({**progress, "done": done})
+        end_post(message, added, codes,
+                 "album_unavailable" if mode.startswith("add_closed:") else "shared_album_add_failed")
+    elif command == "shared_album_cancel":
+        log(message)
+        if held_post and message["id"] == held_post["id"]:
+            held_cancelled = True
+            # "add_settles": iCloud takes its time over the last post, until a sync_start in another mode.
+            if script.with_suffix(".mode").read_text().strip() != "add_settles":
+                end_held_post()
     elif command in ("upload_release", "upload_retry"):
         log(message)
         for row in db.requeue_uploads(message["upload_ids"],
@@ -171,6 +232,8 @@ for line in sys.stdin:
         # the library (another account), "exit" crashes.
         mode_file = script.with_suffix(".mode")
         mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if held_cancelled and mode != "add_settles":
+            end_held_post()
         if mode == "clear":
             mode_file.unlink()
             db.clear_icloud_library()
@@ -181,6 +244,8 @@ for line in sys.stdin:
             emit({"event": "capabilities", "canAlbums": enabled})
         elif mode == "albums_updated":  # the test changed them in the catalog
             emit({"event": "albums_updated"})
+        elif mode == "shared_closed":  # canSharedAlbums alone goes off
+            emit({"event": "capabilities", "canUpload": enabled, "canAlbums": enabled})
         elif mode == "libraries_fail":  # as when discovery times out: still signed in
             emit({"event": "libraries_failed"})
         elif mode == "exit":

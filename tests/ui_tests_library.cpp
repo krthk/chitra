@@ -1466,10 +1466,18 @@ private slots:
             ? script : QString();
     }
     // A window with 12 photos (sel-000…, each its own colour) and, unless `albums` is off, the albums
-    // Trip and Tripod, Inner in the folder Travels, and the Shared Album Trip with family.
+    // Trip and Tripod, Inner in the folder Travels, and the Shared Album Trip with family, which takes
+    // no posts. postable() adds five that do.
+    static QByteArray postable() {
+        return "INSERT INTO albums (source_id, album_id, zone_name, kind, title, can_post) VALUES"
+               " ('icloud_shared', 'GAMES', '', 'shared', 'Games', 1), ('icloud_shared', 'PARTY', '', 'shared', 'Trip party', 1),"
+               " ('icloud_shared', 'W1', '', 'shared', 'Week 1', 1), ('icloud_shared', 'W2', '', 'shared', 'Week 2', 1),"
+               " ('icloud_shared', 'W3', '', 'shared', 'Week 3', 1);";
+    }
     static void openWithAlbums(UiHarness &ui, const QString &name, const QString &language = "en", bool albums = true,
-                               const QSize &size = {1280, 800}, bool light = false, int photos = 12) {
-        QVERIFY(ui.init(name, language, light, [albums, photos](const QString &dataDir, const QString &rootDir) {
+                               const QSize &size = {1280, 800}, bool light = false, int photos = 12,
+                               const QByteArray &extraSql = {}) {
+        QVERIFY(ui.init(name, language, light, [albums, photos, extraSql](const QString &dataDir, const QString &rootDir) {
             return seedSelectable(dataDir, rootDir, photos)
                 && (!albums || execCatalog(dataDir,
                     "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
@@ -1478,7 +1486,8 @@ private slots:
                     " ('icloud', 'TRIPOD', 'PrimarySync', 'album', 'Tripod', '', 1),"
                     " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travels', '', 2),"
                     " ('icloud', 'INNER', 'PrimarySync', 'album', 'Inner', 'FOLD', 0),"
-                    " ('icloud_shared', 'SH1', '', 'shared', 'Trip with family', '', 0);"));
+                    " ('icloud_shared', 'SH1', '', 'shared', 'Trip with family', '', 0);"))
+                && (extraSql.isEmpty() || execCatalog(dataDir, extraSql));
         }, albumSidecar(ui), true));
         ui.window->resize(size);
         QTRY_COMPARE(ui.root->size().toSize(), size);
@@ -1529,7 +1538,7 @@ private slots:
         settle(ui.window);
         for (int i = 0; i < count; ++i)
             if (auto *row = named(ui.root, QStringLiteral("albumPickerRow_%1").arg(i)))
-                titles << mapProperty(row, "modelData").value("title").toString();
+                titles << mapProperty(row->parentItem(), "modelData").value("title").toString();
         return titles;
     }
     static QString tileName(int i) { return QStringLiteral("icloud|sel-%1").arg(i, 3, 10, QLatin1Char('0')); }
@@ -2404,6 +2413,220 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #632: Shared Albums that take posts are listed below the user's own, and choosing one only asks.
+    void sharedAlbumAsksBeforePosting_data() {
+        QTest::addColumn<QString>("language");
+        QTest::newRow("en") << "en";
+        QTest::newRow("ar") << "ar";
+    }
+    void sharedAlbumAsksBeforePosting() {
+        QFETCH(QString, language);
+        UiHarness ui;
+        openWithAlbums(ui, "album-post-" + language, language, true, {1280, 800}, false, 12,
+                       postable() + "UPDATE assets SET zone_name = 'Elsewhere' WHERE asset_id = 'sel-006';");
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_VERIFY(ui.backend->canSharedAlbums() && ui.backend->sharedAlbums().size() == 6);
+        for (int i : {4, 2, 6})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+        const auto open = [&](const QString &typed) {
+            pressChar(ui.window, 'a');
+            const bool opened = pickerOpens(ui);
+            typeText(ui.window, typed);
+            settle(ui.window);
+            return opened;
+        };
+        const auto heading = [&]() -> QQuickItem * { // the one that shows
+            QQuickItem *shown = nullptr;
+            int count = 0;
+            for (QQuickItem *entry : named(ui.root, "albumPickerList")->property("contentItem").value<QQuickItem *>()->childItems())
+                for (QQuickItem *item : entry->childItems())
+                    if (item->objectName() == "albumPickerSharedHeading" && item->isVisible()) {
+                        shown = item;
+                        ++count;
+                    }
+            return count == 1 ? shown : nullptr;
+        };
+        const auto row = [&](int i) { return named(ui.root, QStringLiteral("albumPickerRow_%1").arg(i)); };
+        const auto held = [&] {
+            QKeyEvent event(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true);
+            QCoreApplication::sendEvent(ui.window, &event);
+            settle(ui.window);
+        };
+        const auto asks = [&] { // the step is up, and nothing was sent
+            auto *post = named(ui.root, "albumPickerPostButton");
+            return ui.backend->albumPicker()->asking() && post && post->isVisible() && albumWrites(ui).isEmpty();
+        };
+
+        QVERIFY(open({}));
+        QCOMPARE(pickerRows(ui), (QStringList{"Inner", "Trip", "Tripod", "Games", "Trip party", "Week 1", "Week 2", "Week 3"}));
+        QVERIFY(heading());
+        QCOMPARE(heading()->property("text").toString(), QCoreApplication::translate("AlbumPickerSheet", "Shared Albums"));
+        QVERIFY(sceneRect(heading()).top() >= sceneRect(row(2)).bottom() - 0.5);
+        QVERIFY(sceneRect(heading()).bottom() <= sceneRect(row(3)).top() + 0.5);
+        QVERIFY(ui.snapshot("list"));
+        // A click on the heading chooses nothing.
+        click(ui.window, heading());
+        QVERIFY(ui.backend->albumPicker()->asking() && named(ui.root, "albumPickerList")->isVisible());
+        // The arrows go through both groups and New Album as one list, from nothing at all.
+        auto *sheet = named(ui.root, "albumPickerSheet");
+        named(ui.root, "albumPickerFilter")->forceActiveFocus();
+        QCOMPARE(sheet->property("highlight").toInt(), -1);
+        for (int i = 0; i < 4; ++i)
+            pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(sheet->property("highlight").toInt(), 3);
+        QVERIFY(QAccessible::queryAccessibleInterface(row(3))->state().selected);
+        for (int i = 0; i < 8; ++i)
+            pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(sheet->property("newHighlighted").toBool());
+
+        typeText(ui.window, "tri");
+        QCOMPARE(pickerRows(ui), (QStringList{"Trip", "Tripod", "Trip party"}));
+        QVERIFY(heading() && sceneRect(heading()).bottom() <= sceneRect(row(2)).top() + 0.5);
+        typeText(ui.window, "po");
+        QCOMPARE(pickerRows(ui), QStringList{"Tripod"});
+        QVERIFY(!heading());
+        named(ui.root, "albumPickerFilter")->setProperty("text", QString());
+        typeText(ui.window, "tri");
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Down);
+        held();
+        QVERIFY(named(ui.root, "albumPickerList")->isVisible());
+        pressKey(ui.window, Qt::Key_Return);
+        settle(ui.window);
+        QVERIFY(asks());
+        auto *post = named(ui.root, "albumPickerPostButton");
+        QVERIFY(post->hasActiveFocus());
+        QCOMPARE(pickerDialog(ui)->property("title").toString(),
+                 QCoreApplication::translate("Main", "Post %Ln Photos to “%1”?", nullptr, 2).arg("Trip party"));
+        for (const auto &[name, text] : {std::pair<const char *, const char *>
+                 {"albumPickerPostAudience", "Everyone in this album will see them."},
+                 {"albumPickerPostLocation", "The location saved in a photo is shared with it."}}) {
+            QVERIFY(named(ui.root, name)->isVisible());
+            QCOMPARE(named(ui.root, name)->property("text").toString(), QCoreApplication::translate("AlbumPickerSheet", text));
+        }
+        QVERIFY(named(ui.root, "albumPickerPostLeftOut")->isVisible());
+        QVERIFY(ui.snapshot("ask"));
+        const QRectF frame = sceneRect(qvariant_cast<QQuickItem *>(pickerDialog(ui)->property("background")));
+        const QRectF cancel = sceneRect(named(ui.root, "albumPickerPostCancelButton"));
+        QVERIFY(frame.contains(sceneRect(post)) && frame.contains(cancel) && !cancel.intersects(sceneRect(post)));
+        QCOMPARE(cancel.center().x() < sceneRect(post).center().x(), language != "ar");
+        const QPoint onPost = sceneRect(post).center().toPoint();
+
+        // The Return that chose the album, still held, isn't an answer.
+        held();
+        QVERIFY(asks());
+        // Outside: it stays.
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));
+        settle(ui.window);
+        QVERIFY(asks());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        QVERIFY(ui.backend->albumPicker()->idle());
+        QCOMPARE(ui.backend->selectedCount(), 3);
+
+        // Post comes up under the row that was clicked: the second click of a double click isn't one on it.
+        QVERIFY(open({}));
+        int under = -1;
+        for (int i = 3; i < 8; ++i)
+            if (sceneRect(row(i)).contains(onPost))
+                under = i;
+        QVERIFY(under >= 0);
+        doubleClickSlowly(ui, onPost);
+        QVERIFY(asks());
+        QVERIFY(sceneRect(named(ui.root, "albumPickerPostButton")).contains(onPost));
+        click(ui.window, named(ui.root, "albumPickerPostCancelButton"));
+        QVERIFY(pickerClosed(ui));
+        QVERIFY(ui.backend->albumPicker()->idle());
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+
+        // Not connected for a moment: Post waits, and Escape still leaves.
+        const auto setMode = [&](const QByteArray &mode) { return writeFile(ui.dir.filePath("upload.mode"), mode); };
+        QVERIFY(open("party"));
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(asks());
+        QVERIFY(setMode("libraries_closed"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!named(ui.root, "albumPickerPostButton")->isEnabled());
+        QTRY_VERIFY(named(ui.root, "albumPickerPostBlocked")->isVisible());
+        pressKey(ui.window, Qt::Key_Return);
+        click(ui.window, named(ui.root, "albumPickerPostButton"));
+        QVERIFY(asks());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        QTest::qWait(100);
+        QVERIFY(albumWrites(ui).isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Post sends once, by click or key; the iCloud menu shows how far it is and stops it.
+    void postingShowsInTheICloudMenuAndStops() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-posting", "en", true, {1280, 800}, false, 12, postable());
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_VERIFY(ui.backend->canSharedAlbums() && ui.backend->sharedAlbums().size() == 6);
+        const auto setMode = [&](const QByteArray &mode) { return writeFile(ui.dir.filePath("upload.mode"), mode); };
+        for (int i : {4, 2, 5})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+        const auto ask = [&] {
+            pressChar(ui.window, 'a');
+            if (!pickerOpens(ui))
+                return false;
+            typeText(ui.window, "party");
+            pressKey(ui.window, Qt::Key_Return);
+            settle(ui.window);
+            return named(ui.root, "albumPickerPostButton")->isVisible() && ui.backend->albumPicker()->asking();
+        };
+        QVERIFY(ask());
+        click(ui.window, named(ui.root, "albumPickerPostButton"));
+        QVERIFY(pickerClosed(ui));
+        QStringList want{"shared_album_add PARTY sel-002,sel-004,sel-005"};
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("Posted 3 photos to “Trip party”."));
+        QCOMPARE(named(ui.root, "syncHeader")->property("postText").toString(), QString());
+
+        QVERIFY(setMode("add_holds"));
+        QVERIFY(ask());
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(pickerClosed(ui));
+        want << want.first();
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->albumPicker()->postDone(), 1);
+        auto *status = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QTRY_COMPARE(named(ui.root, "syncHeader")->property("coreState").toString(), QString("syncing"));
+        status->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QCOMPARE(popup->findChild<QQuickItem *>("syncStatusLabel")->property("text").toString(),
+                 QString("Posting 2 of 3 to “Trip party”…"));
+        auto *stop = popup->findChild<QQuickItem *>("stopPostingAction");
+        QTRY_VERIFY(stop && stop->isVisible() && stop->hasActiveFocus()); // the first in the menu
+        QCOMPARE(stop->property("text").toString(), QString("Stop Posting"));
+        settle(ui.window);
+        QVERIFY(ui.snapshot("menu"));
+
+        // iCloud takes its time over the photo that is out: it says so, and takes no second press.
+        QVERIFY(setMode("add_settles"));
+        pressKey(ui.window, Qt::Key_Return);
+        want << "shared_album_cancel";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        click(ui.window, status);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QVERIFY(stop->isVisible() && !stop->isEnabled());
+        QCOMPARE(stop->property("text").toString(), QString("Stopping…"));
+        click(ui.window, stop);
+        QVERIFY(setMode(""));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("Stopped: 1 photo was posted to “Trip party”."));
+        QTRY_VERIFY(!stop->isVisible());
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui), want);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // The sidebar's + makes an empty album and opens it, also when there is none yet.
     void newAlbumFromTheSidebar_data() {
         QTest::addColumn<QString>("language");
@@ -3149,7 +3372,8 @@ private slots:
             a.assetId = "own-1";
             a.filename = "own.jpg";
             fixtures::seedAssets(db, "icloud", {a});
-            return db.replaceAlbumAssets("icloud_shared", "theirs", {"shared-1"});
+            return db.replaceAlbumAssets("icloud_shared", "theirs", {"shared-1"})
+                && execCatalog(dataDir, "UPDATE albums SET can_post = 1 WHERE album_id = 'theirs';");
         }, albumSidecar(ui), true));
 
         // Every Text on screen that shows a hostile name, and whether it is plain.
@@ -3183,14 +3407,31 @@ private slots:
         QTRY_COMPARE(scan().count("/mine.png"), 2); // sidebar and row
         named(ui.root, "albumPickerFilter")->setProperty("text", hostile("typed"));
         QTRY_VERIFY(scan().contains("/typed.png"));
-        pressKey(ui.window, Qt::Key_Escape);
+        // Posting to theirs: the question's title, and the tooltip that says how far it is.
+        named(ui.root, "albumPickerFilter")->setProperty("text", "theirs");
+        QTRY_VERIFY(named(ui.root, "albumPickerRow_0"));
+        settle(ui.window);
+        click(ui.window, named(ui.root, "albumPickerRow_0"));
+        QTRY_VERIFY(scan().contains("Post 1 Photo to “<img"));
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "add_holds"));
+        click(ui.window, named(ui.root, "albumPickerPostButton"));
+        QTRY_VERIFY(ui.backend->albumPicker()->posting());
+        auto *cloud = named(ui.root, "syncStatusButton");
+        QTRY_VERIFY(!ui.window->findChild<QObject *>("albumPickerDialog")->property("visible").toBool());
+        QTest::mouseMove(ui.window, cloud->mapToScene(QPointF(cloud->width() / 2, cloud->height() / 2)).toPoint());
+        QTRY_VERIFY(ui.window->findChild<QObject *>("syncStatusTip")->property("opened").toBool());
+        shown.clear();
+        visit(ui.window->findChild<QObject *>("syncStatusTip")->property("contentItem").value<QQuickItem *>());
+        QCOMPARE(shown.size(), 1);
+        ui.backend->albumPicker()->stopPosting();
         QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        QVERIFY(QFile::remove(ui.dir.filePath("upload.mode")));
         // Delete Album: its question.
         QVERIFY(askToDelete(ui, "mine"));
         QTRY_COMPARE(scan().count("/mine.png"), 2); // sidebar and question
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!deleteAlbumDialog(ui)->property("visible").toBool());
-        QVERIFY(albumWrites(ui).isEmpty());
+        QVERIFY(!albumWrites(ui).join('\n').contains("album_delete")); // the post above is in it
         click(ui.window, named(ui.root, "sharedAlbum_0"));
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QTRY_VERIFY(scan().count("/theirs.png") >= 2); // sidebar and heading

@@ -1127,7 +1127,7 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library li
         "       al.position, al.sort_ascending, al.cover_asset_id, "
         "       CASE WHEN al.kind = 'folder' THEN 0 ELSE COALESCE(c.n, 0) END, "
         "       CASE WHEN al.kind = 'folder' THEN 0 ELSE COALESCE(c.last_ms, 0) END, "
-        "       al.updated_epoch_ms "
+        "       al.updated_epoch_ms, al.can_post "
         "FROM albums al "
         "LEFT JOIN (SELECT aa.source_id, aa.album_id, COUNT(*) AS n, "
         "                  MAX(CASE WHEN aa.added_epoch_ms > a.capture_epoch_ms "
@@ -1171,6 +1171,7 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library li
         a.lastUpdatedEpochMs = sqlite3_column_int64(stmt, 10);
         a.remoteUpdatedEpochMs = sqlite3_column_int64(stmt, 11);
         a.lastUpdatedEpochMs = qMax(a.lastUpdatedEpochMs, a.remoteUpdatedEpochMs);
+        a.canPost = sqlite3_column_int(stmt, 12) != 0;
         out.push_back(std::move(a));
     }
     if (rc != SQLITE_DONE && error)

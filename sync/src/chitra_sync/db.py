@@ -146,6 +146,7 @@ class AlbumRow:
     sync_tag: str = ""
     is_deleted: bool = False
     updated_epoch_ms: int = 0
+    can_post: bool = False  # a Shared Album the user may post to
 
 
 @dataclass
@@ -1187,6 +1188,7 @@ class SyncDatabase:
                 a.sync_tag,
                 1 if a.is_deleted else 0,
                 int(a.updated_epoch_ms or 0),
+                1 if a.can_post else 0,
             )
             for a in batch
             if a.album_id
@@ -1212,8 +1214,8 @@ class SyncDatabase:
                     INSERT INTO albums (
                         source_id, album_id, zone_name, kind, title, parent_id,
                         position, sort_ascending, cover_asset_id, item_count,
-                        sync_tag, is_deleted, updated_epoch_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        sync_tag, is_deleted, updated_epoch_ms, can_post
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(source_id, album_id) DO UPDATE SET
                         zone_name = excluded.zone_name,
                         kind = excluded.kind,
@@ -1227,7 +1229,8 @@ class SyncDatabase:
                                         WHEN excluded.sync_tag != '' THEN excluded.sync_tag ELSE albums.sync_tag END,
                         members_pending = CASE WHEN albums.is_deleted != 0 THEN 1 ELSE albums.members_pending END,
                         is_deleted = excluded.is_deleted,
-                        updated_epoch_ms = CASE WHEN excluded.updated_epoch_ms > 0 THEN excluded.updated_epoch_ms ELSE albums.updated_epoch_ms END
+                        updated_epoch_ms = CASE WHEN excluded.updated_epoch_ms > 0 THEN excluded.updated_epoch_ms ELSE albums.updated_epoch_ms END,
+                        can_post = excluded.can_post
                     WHERE
                         excluded.zone_name IS NOT albums.zone_name
                         OR excluded.kind IS NOT albums.kind
@@ -1240,6 +1243,7 @@ class SyncDatabase:
                         OR (excluded.sync_tag != '' AND excluded.sync_tag IS NOT albums.sync_tag)
                         OR (excluded.updated_epoch_ms > 0 AND excluded.updated_epoch_ms IS NOT albums.updated_epoch_ms)
                         OR excluded.is_deleted IS NOT albums.is_deleted
+                        OR excluded.can_post IS NOT albums.can_post
                     """,
                     params,
                 )
@@ -1850,6 +1854,27 @@ class SyncDatabase:
                 "SELECT 1 FROM albums WHERE source_id = 'icloud' AND album_id = ? AND kind = 'album'"
                 " AND is_deleted = 0 AND zone_name = 'PrimarySync'", (album_id,)).fetchone()
         return row is not None
+
+    def takes_posts(self, album_id: str) -> bool:
+        """Whether this is a live Shared Album that the last listing said the user may post to."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM albums WHERE source_id = 'icloud_shared' AND album_id = ? AND is_deleted = 0"
+                " AND can_post = 1", (album_id,)).fetchone()
+        return row is not None
+
+    def stop_posts(self, album_id: str) -> None:
+        """iCloud just said that this Shared Album takes no posts from the user, or is gone; the
+        next listing says which."""
+        with self._write() as cur:
+            cur.execute("UPDATE albums SET can_post = 0 WHERE source_id = 'icloud_shared' AND album_id = ?",
+                        (album_id,))
+
+    def read_shared_album_again(self, album_id: str) -> None:
+        """Have the next sync read this Shared Album, whatever change tag iCloud lists for it."""
+        with self._write() as cur:
+            cur.execute("UPDATE albums SET sync_tag = '' WHERE source_id = 'icloud_shared' AND album_id = ?",
+                        (album_id,))
 
     def add_created_album(self, album_id: str, title: str) -> None:
         """A user album Chitra just created in iCloud, so it shows (and takes uploads) at once.

@@ -1801,7 +1801,8 @@ private slots:
         QCOMPARE(picker->count(), 3);
         QCOMPARE(picker->leftOut(), 2);
 
-        // The albums photos can go into, also inside a folder; no folder, no Shared Album.
+        // The albums photos can go into, also inside a folder, and the Shared Album that takes posts;
+        // no folder, and not the Shared Album that doesn't.
         const auto offered = [&] {
             QStringList out;
             for (const QVariant &a : picker->albums())
@@ -1809,7 +1810,10 @@ private slots:
             out.sort();
             return out;
         };
-        QCOMPARE(offered(), (QStringList{"INNER", "TRIP"}));
+        QCOMPARE(offered(), (QStringList{"INNER", "PARTY", "TRIP"}));
+        QCOMPARE(picker->albums().last().toMap().value("albumId").toString(), QString("PARTY")); // below the user's own
+        QCOMPARE(picker->albums().last().toMap().value("shared"), QVariant(true));
+        QCOMPARE(picker->albums().first().toMap().value("shared"), QVariant(false));
 
         // Cancelled: nothing is sent, and too late is too late.
         picker->cancel();
@@ -1826,6 +1830,7 @@ private slots:
         rig.select({"P2", "P4"});
         picker->addTo("FOLD"); // not among the albums offered
         picker->addTo("SH1");
+        picker->addTo("PARTY"); // only postTo(), behind the question, writes to a Shared Album
         QVERIFY(picker->asking());
         picker->addTo("TRIP");
         QVERIFY(!picker->asking());
@@ -1854,7 +1859,7 @@ private slots:
         rig.select({"P1"});
         picker->open();
         QTRY_VERIFY(picker->asking());
-        QCOMPARE(offered(), QStringList{"INNER"});
+        QCOMPARE(offered(), (QStringList{"INNER", "PARTY"}));
         picker->cancel();
 
         // In a closed folder too.
@@ -1864,7 +1869,7 @@ private slots:
         rig.backend->openViewer(rig.index("P3")); // the viewer's photo
         picker->open();
         QTRY_VERIFY(picker->asking());
-        QCOMPARE(offered(), QStringList{"INNER"});
+        QCOMPARE(offered(), (QStringList{"INNER", "PARTY"}));
         picker->addTo("INNER");
         QTRY_COMPARE(rig.commands().size(), 2);
         QCOMPARE(rig.commands().last().value("album_id").toString(), QString("INNER"));
@@ -2030,6 +2035,174 @@ private slots:
         QTRY_COMPARE(rig.shown(), inAlbum);
     }
 
+    // #632: photos are posted to a Shared Album. Only postTo() sends, once: the album and the photos
+    // of the open sheet.
+    void postedToASharedAlbumOnce() {
+        AlbumRig rig;
+        QVERIFY(rig.start());
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canSharedAlbums() && rig.backend->sharedAlbums().size() == 2);
+        chitra::AlbumPicker *picker = rig.picker();
+        rig.select({"P3", "SLIB", "P1"});
+        picker->postTo("PARTY"); // nothing was asked
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        rig.select({"P2", "P4"});
+        for (const char *other : {"TRIP", "INNER", "FOLD", "SH1", "nope", ""})
+            picker->postTo(other); // the user's own, and what isn't offered
+        picker->addTo("PARTY");
+        picker->stopPosting(); // nothing to stop
+        QTest::qWait(100);
+        QVERIFY(picker->asking() && !picker->posting());
+        QVERIFY(rig.commands().isEmpty());
+
+        picker->postTo("PARTY");
+        picker->postTo("PARTY"); // a second press
+        QVERIFY(!picker->asking() && picker->posting() && !picker->idle());
+        QCOMPARE(rig.backend->noticeMessage(), QString("Posting 3 photos to “Party”…"));
+        QCOMPARE(picker->postTitle(), QString("Party"));
+        picker->open();
+        QCOMPARE(rig.backend->noticeMessage(), QString("Still adding the last photos. Try again in a moment."));
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Posted 3 photos to “Party”."));
+        QVERIFY(picker->idle() && !picker->posting());
+        picker->stopPosting(); // too late
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), 1);
+        QCOMPARE(rig.commands().first().value("cmd").toString(), QString("shared_album_add"));
+        QCOMPARE(rig.commands().first().value("album_id").toString(), QString("PARTY"));
+        QCOMPARE(AlbumRig::ids(rig.commands().first()), (QStringList{"P1", "P3", "SLIB"})); // in the grid's order
+    }
+
+    // Each way a post can end short: one line, nothing sent again.
+    void postSaysWhatWasNotPosted_data() {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<QString>("message");
+        const QString check = "iCloud didn’t confirm posting %1 photos to “Party”. Check the album before trying again.";
+        const QString failed = "%1 photos couldn’t be posted to “Party”.";
+        const QString full = "“Party” is full: %1 photos weren’t posted.";
+        QTest::newRow("partly") << QByteArray("add_partly") << failed.arg(1);
+        QTest::newRow("not-addable") << QByteArray("add_fails:not_addable") << failed.arg(1);
+        QTest::newRow("no-file") << QByteArray("add_fails:no_file,refused") << failed.arg(2);
+        QTest::newRow("not-sent") << QByteArray("add_fails:not_sent,not_sent,not_sent") << failed.arg(3);
+        QTest::newRow("full") << QByteArray("add_fails:album_full,album_full") << full.arg(2);
+        QTest::newRow("full-and-refused") << QByteArray("add_fails:refused,album_full") << full.arg(2);
+        QTest::newRow("not-confirmed") << QByteArray("add_fails:not_confirmed") << check.arg(1);
+        QTest::newRow("not-confirmed-then-not-sent") << QByteArray("add_fails:not_confirmed,not_sent") << check.arg(2);
+        QTest::newRow("not-confirmed-and-full") << QByteArray("add_fails:not_confirmed,album_full") << check.arg(2);
+        QTest::newRow("unknown-code") << QByteArray("add_fails:whatever") << check.arg(1);
+        const QString closed = "“Party” doesn’t take posts any more.";
+        QTest::newRow("album-closed") << QByteArray("add_turned_down:album_unavailable") << closed;
+        QTest::newRow("album-gone-at-the-listing") << QByteArray("add_closed:not_sent,not_sent,not_sent") << closed;
+        QTest::newRow("album-closed-after-one") << QByteArray("add_closed:not_sent,not_sent") << closed;
+        QTest::newRow("album-closed-and-not-confirmed") << QByteArray("add_closed:not_confirmed,not_sent") << check.arg(2);
+        QTest::newRow("album-closed-and-full") << QByteArray("add_closed:album_full,not_sent") << full.arg(2);
+        QTest::newRow("busy") << QByteArray("add_turned_down:write_busy") << failed.arg(3);
+        QTest::newRow("writes-off") << QByteArray("add_turned_down:writes_unavailable") << failed.arg(3);
+        QTest::newRow("no-word-on-any") << QByteArray("add_turned_down:shared_album_add_failed") << check.arg(3);
+        QTest::newRow("sidecar-exits") << QByteArray("add_exits") << check.arg(3);
+    }
+    void postSaysWhatWasNotPosted() {
+        QFETCH(QByteArray, mode);
+        QFETCH(QString, message);
+        AlbumRig rig;
+        QVERIFY(rig.start(mode));
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canSharedAlbums() && rig.backend->sharedAlbums().size() == 2);
+        rig.select({"P1", "P2", "P3"});
+        rig.picker()->open();
+        QTRY_VERIFY(rig.picker()->asking());
+        rig.picker()->postTo("PARTY");
+        QTRY_COMPARE(rig.backend->errorMessage(), message); // also after "iCloud sync stopped unexpectedly"
+        QVERIFY(rig.picker()->idle() && !rig.picker()->posting());
+        rig.backend->refreshNow(); // starts the sidecar again if it is gone
+        QTRY_VERIFY(rig.backend->canSharedAlbums());
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), 1);
+    }
+
+    void postCanBeStopped_data() {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<QString>("notice");
+        QTest::addColumn<QString>("error");
+        QTest::newRow("stopped") << QByteArray("add_holds") << QString("Stopped: 1 photos were posted to “Party”.") << QString();
+        QTest::newRow("and-refused") << QByteArray("add_holds:refused") << QString() << QString("2 photos couldn’t be posted to “Party”.");
+        QTest::newRow("and-not-confirmed") << QByteArray("add_holds:not_confirmed") << QString()
+            << QString("iCloud didn’t confirm posting 2 photos to “Party”. Check the album before trying again.");
+    }
+    void postCanBeStopped() {
+        QFETCH(QByteArray, mode);
+        QFETCH(QString, notice);
+        QFETCH(QString, error);
+        AlbumRig rig;
+        QVERIFY(rig.start(mode));
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canSharedAlbums() && rig.backend->sharedAlbums().size() == 2);
+        chitra::AlbumPicker *picker = rig.picker();
+        rig.select({"P1", "P2", "P3"});
+        picker->open();
+        QTRY_VERIFY(picker->asking());
+        picker->postTo("PARTY");
+        QCOMPARE(picker->postTotal(), 0); // no word yet
+        QTRY_COMPARE(picker->postDone(), 1);
+        QCOMPARE(picker->postTotal(), 3);
+        QVERIFY(picker->posting() && !picker->stopping());
+
+        // Another program's album waits its turn meanwhile.
+        QString answer;
+        rig.backend->albumProposal()->propose("Theirs", {"P2"}, {}, [&](const QString &json) { answer = json; });
+        QVERIFY2(answer.contains("busy"), qPrintable(answer));
+
+        picker->stopPosting();
+        QVERIFY(picker->posting() && picker->stopping());
+        picker->stopPosting(); // a second press
+        QTRY_VERIFY(picker->idle());
+        QTRY_COMPARE(rig.backend->errorMessage(), error);
+        if (error.isEmpty())
+            QCOMPARE(rig.backend->noticeMessage(), notice);
+        else
+            QVERIFY2(!rig.said.join('|').contains("Stopped"), qPrintable(rig.said.join('|')));
+        QVERIFY(!picker->posting() && !picker->stopping() && picker->postTotal() == 0);
+        QTest::qWait(100);
+        QCOMPARE(rig.commands().size(), 2);
+        QCOMPARE(rig.commands().last().value("cmd").toString(), QString("shared_album_cancel"));
+        QCOMPARE(rig.commands().last().value("id"), rig.commands().first().value("id"));
+    }
+
+    void sharedAlbumsAreOfferedOnlyWithTheCapability() {
+        AlbumRig rig;
+        QVERIFY(rig.start("no_shared"));
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        QTRY_VERIFY(rig.backend->canAlbums() && rig.backend->sharedAlbums().size() == 2);
+        QVERIFY(!rig.backend->canSharedAlbums());
+        rig.select({"P1"});
+        rig.picker()->open();
+        QTRY_VERIFY(rig.picker()->asking());
+        QCOMPARE(rig.picker()->albums().size(), 2);
+        for (const QVariant &a : rig.picker()->albums())
+            QVERIFY(!a.toMap().value("shared").toBool());
+        rig.picker()->postTo("PARTY");
+        QVERIFY(rig.picker()->asking());
+
+        // It goes while the sheet asks: posting waits, the user's own albums don't.
+        rig.backend.reset();
+        QVERIFY(rig.setMode(""));
+        rig.backend = std::make_unique<chitra::Backend>(rig.opts, new FakeFilePicker);
+        QTRY_VERIFY(rig.backend->canSharedAlbums() && rig.backend->sharedAlbums().size() == 2 && rig.index("P1") >= 0);
+        rig.select({"P1"});
+        rig.picker()->open();
+        QTRY_VERIFY(rig.picker()->asking());
+        QCOMPARE(rig.picker()->albums().size(), 3);
+        QCOMPARE(rig.picker()->postBlocked(), QString());
+        QVERIFY(rig.setMode("shared_closed"));
+        rig.backend->refreshNow();
+        QTRY_COMPARE(rig.picker()->postBlocked(), QString("Connecting to iCloud…"));
+        QCOMPARE(rig.picker()->blocked(), QString());
+        rig.picker()->postTo("PARTY");
+        QVERIFY(rig.picker()->asking());
+        QTest::qWait(100);
+        QVERIFY(rig.commands().isEmpty());
+    }
+
     void pickedNewAlbumIsNotSentAgainWhenTheSidecarExits() {
         AlbumRig rig;
         QVERIFY(rig.start("create_exits"));
@@ -2127,6 +2300,7 @@ private slots:
         rig.backend->refreshNow();
         QTRY_COMPARE(picker->blocked(), QString("Connecting to iCloud…"));
         picker->addTo("TRIP");
+        picker->postTo("PARTY");
         picker->create("New");
         QVERIFY(picker->asking());
         // They can't be opened: over, with the reason.

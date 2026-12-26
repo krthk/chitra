@@ -479,6 +479,7 @@ void Backend::initialize(bool autoStartICloud) {
         &m_ioPool, &m_db, m_icloudSource.get(),
         AlbumPicker::Hooks{
             [this] { return canAlbums(); },
+            [this] { return canSharedAlbums(); },
             connecting,
             [this] { return !m_albumProposal->idle(); },
             [this] {
@@ -497,15 +498,22 @@ void Backend::initialize(bool autoStartICloud) {
             },
             [this] {
                 QVariantList rows;
-                for (const AlbumRow &a : std::as_const(m_ownAlbums)) {
-                    // Its photos are in it already.
-                    if (albumShown() == a.albumId)
-                        continue;
+                const auto offer = [&rows](const AlbumRow &a, bool shared) {
                     rows << QVariantMap{{QStringLiteral("albumId"), a.albumId},
                                         {QStringLiteral("title"), a.title.isEmpty() ? tr("Untitled Album") : a.title},
                                         {QStringLiteral("itemCount"), a.itemCount},
                                         {QStringLiteral("coverKey"), a.coverKey},
-                                        {QStringLiteral("coverUrl"), a.coverUrl}};
+                                        {QStringLiteral("coverUrl"), a.coverUrl},
+                                        {QStringLiteral("shared"), shared}};
+                };
+                for (const AlbumRow &a : std::as_const(m_ownAlbums)) {
+                    // Its photos are in it already.
+                    if (albumShown() != a.albumId)
+                        offer(a, false);
+                }
+                if (canSharedAlbums()) {
+                    for (const AlbumRow &a : std::as_const(m_postableAlbums))
+                        offer(a, true);
                 }
                 return rows;
             },
@@ -845,6 +853,7 @@ bool Backend::canHide() const { return syncCapabilities().hide; }
 bool Backend::canDelete() const { return syncCapabilities().remove; }
 bool Backend::canUpload() const { return syncCapabilities().upload; }
 bool Backend::canAlbums() const { return syncCapabilities().albums; }
+bool Backend::canSharedAlbums() const { return syncCapabilities().sharedAlbums; }
 QVariantMap Backend::albumTarget() const { return writeTarget(canAlbums()); }
 
 bool Backend::idleInhibited() const { return m_idleInhibitor && m_idleInhibitor->active(); }
@@ -1841,6 +1850,7 @@ void Backend::rebuildAlbumsLists() {
     });
 
     QVector<AlbumRow> sharedList;
+    m_postableAlbums.clear();
     sharedList.reserve(sharedInfos.size());
     for (const AlbumInfo &a : sharedInfos) {
         AlbumRow row;
@@ -1853,6 +1863,8 @@ void Backend::rebuildAlbumsLists() {
         if (!a.coverAssetId.isEmpty())
             row.coverKey = a.sourceId + QLatin1Char('|') + a.coverAssetId;
         row.coverUrl = makeCoverUrl(a.sourceId, a.coverAssetId);
+        if (a.canPost)
+            m_postableAlbums.push_back(row);
         sharedList.push_back(std::move(row));
     }
 

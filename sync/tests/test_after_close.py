@@ -105,7 +105,7 @@ class AfterCloseTests(WorkCase):
         self.assertEqual(self.journal("sync"), ["incremental"])
         self.assertFalse((self.db.parent / onlyone.SOCKET_NAME).exists())
         self.assert_lock_free()
-        self.assertIn("Chitra has closed; its sync and uploads go on", self.log())
+        self.assertIn("Chitra has closed; its sync, uploads and Shared Album posts go on", self.log())
         self.assertIn("Nothing is left to do until Chitra is open", self.log())
 
     def test_the_passes_after_a_sync_finish_too(self) -> None:
@@ -224,6 +224,49 @@ class AfterCloseTests(WorkCase):
         # The fake can't read an upload back, which takes a sync. That one is waited for as well.
         self.assertIn("incremental", self.journal("sync"))
         self.assertEqual(self.count(), 123)
+
+    def test_posts_to_a_shared_album_finish(self) -> None:
+        (self.root / "shared_albums").touch()
+        (self.root / "hold_post").touch()
+        app = self.open()
+        app.send("sync_start", mode="incremental")
+        app.wait("albums_updated")
+        app.wait("sync_progress", phase="idle")
+        app.send("shared_album_add", id=9, album_id="FRIENDS", asset_ids=[self.a, self.b])
+        self.wait_until(lambda: self.journal("post"), "the first post")
+        server, = self.servers()
+        app.end()
+        self.wait_until(lambda: not self.ask("status")["app"], "the app's end")
+        report = self.ask("status")
+        self.assertEqual((report["posting"], report["sync"]["running"], report["uploading"]), (True, False, False))
+        self.assert_running(server)
+        (self.root / "hold_post").unlink()
+        self.assert_gone(server)
+        self.assertEqual(len(self.journal("post")), 2)
+        self.assertNotIn("Error", self.log())
+
+    def test_with_a_guest_here_posts_go_on_only_if_they_may(self) -> None:
+        (self.root / "shared_albums").touch()
+        for on in (False, True):
+            with self.subTest(work_after_close=on):
+                (self.root / "journal").unlink(missing_ok=True)
+                (self.root / "hold_post").touch()
+                app = self.open(work_after_close=on)
+                guest = self.guest().sign_in()
+                app.send("sync_start", mode="incremental")
+                app.wait("sync_progress", phase="idle")
+                app.send("shared_album_add", id=9, album_id="FRIENDS", asset_ids=[self.a, self.b])
+                self.wait_until(lambda: self.journal("post"), "the first post")
+                server, = self.servers()
+                app.end()
+                self.wait_until(lambda: not self.ask("status")["app"], "the app's end")
+                guest.settle()  # its leaving has been dealt with
+                (self.root / "hold_post").unlink()
+                self.wait_until(lambda: not self.ask("status")["posting"], "the run's end")
+                self.assertEqual(len(self.journal("post")), 2 if on else 1)
+                self.assert_running(server)
+                guest.end()
+                self.assert_gone(server)
 
     def test_the_undo_window_of_an_upload_waits_for_the_app(self) -> None:
         self.hold_upload.touch()

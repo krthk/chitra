@@ -14,6 +14,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -95,6 +96,7 @@ from .records import (
     _extract_shared_asset_urls,
     _face_crop_row,
     _field_val,
+    _files_to_post,
     _is_safe_asset_url,
     _master_record_kinds,
     _normalize_item_type,
@@ -104,6 +106,7 @@ from .records import (
 )
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
+from .shared_album_writes import IN_PROGRESS, SharedAlbumRefused, may_post, new_guid, post_file, wait_for_jobs
 from .uploads import PERSONAL_ZONE, Uploader
 from .writes import (
     ALBUM_ADD_BATCH, ASSET_WRITE_BATCH, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, UNAVAILABLE, NotConfirmed,
@@ -140,12 +143,18 @@ LINK_NO_SESSION = "offline or signed out of iCloud"  # why an asset_link has non
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 ASSET_WRITE_MAX = 500  # photos one set_favorite or delete_asset takes; the UI offers no more
 ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
-CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
+SHARED_ALBUM_ADD_MAX = 500  # photos one shared_album_add takes
+# How long a post's processing in iCloud is waited for (on a real account: seconds), and how often it is asked about.
+SHARED_POST_WAIT_S = 120.0
+SHARED_POST_VIDEO_WAIT_S = 900.0
+SHARED_POST_POLL_S = 2.0
+POSTING_DIR = "posting"  # in the cache's folder: the file being posted
+CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums", "canSharedAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
 # for a write it can actually perform (favorite #23, single-asset delete #24, upload #236,
-# albums #237, #573, #672; hide remains unavailable).
-WRITE_SUPPORT: dict[str, bool] = {key: key in ("canFavorite", "canDelete", "canUpload", "canAlbums")
-                                  for key in CAPABILITY_KEYS}
+# albums #237, #573, #672, posting to a Shared Album #632; hide remains unavailable).
+WRITE_SUPPORT: dict[str, bool] = {
+    key: key in ("canFavorite", "canDelete", "canUpload", "canAlbums", "canSharedAlbums") for key in CAPABILITY_KEYS}
 
 # F0.8b scale limits (measured with sync/tests/scale_harness.py at 300k assets).
 # Each crawl page after the first starts this many ranks before the last one stored,
@@ -456,10 +465,10 @@ class SyncServer:
         app_here: bool = True,
         on_settled: Callable[[], None] = lambda: None,
     ) -> None:
-        """``on_settled`` is called when a sync or the uploads have ended. ``outlet`` takes the events, by default ``out_stream``. ``app_here`` is False on a
+        """``on_settled`` is called when a sync, the uploads or a shared_album_add have ended. ``outlet`` takes the events, by default ``out_stream``. ``app_here`` is False on a
         server that commands may use before the app does (hub.py), until the app says hello."""
         self._app_here = previous._app_here if previous else app_here
-        # Finish the sync and the uploads when the app closes, as it says in `hello`...
+        # Finish the sync, the uploads and a shared_album_add when the app closes, as it says in `hello`...
         self._work_after_close = previous._work_after_close if previous else False
         self._working_on = False  # ...and they are to go on now, without it
         self._on_settled = on_settled
@@ -524,6 +533,8 @@ class SyncServer:
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False
         self._album_delete_busy = False
+        # The running shared_album_add, by its request's id, and whether the user stopped it.
+        self._shared_album_add: tuple[Any, threading.Event] | None = None
         self._uploader = Uploader(self)
         # Confirmed writes during this sync override records fetched before the write.
         # Cleared before the next sync, whose fresh server reads are authoritative.
@@ -779,10 +790,12 @@ class SyncServer:
         """What the UI may offer right now: the `icloud.writes` switch, combined with a
         usable session (signed in, not expired, offline or ADP-blocked) and a write
         command this sidecar implements. Albums also need the opened Personal library to
-        take a new album, so the UI never offers one that can only fail."""
+        take a new album, and Shared Albums an account that has them, so the UI never offers
+        one that can only fail."""
         usable = self._icloud_writes and self._auth_ready.is_set()
         caps = {key: bool(usable and WRITE_SUPPORT.get(key, False)) for key in CAPABILITY_KEYS}
         caps["canAlbums"] = caps["canAlbums"] and self._albums_creatable()
+        caps["canSharedAlbums"] = caps["canSharedAlbums"] and self._shared_stream_lib is not None
         return caps
 
     def _albums_creatable(self) -> bool:
@@ -889,7 +902,7 @@ class SyncServer:
 
     def client_left(self, client: Hashable) -> None:
         """``client`` is gone: end what only it wanted. After the app that is its video, and also
-        the sync and the uploads unless they are to go on (`hello`, or paused, or no session).
+        the sync, the uploads and the posts to a Shared Album unless they are to go on (`hello`, or paused, or no session).
         A sync that a guest asked for goes on."""
         if client is None:
             with self._session_lock:
@@ -905,13 +918,13 @@ class SyncServer:
             # The writes it asked for finish, so the writes switch stays as it left it; a guest
             # can send none.
             if self._working_on:
-                self._log("Chitra has closed; its sync and uploads go on")
+                self._log("Chitra has closed; its sync, uploads and Shared Album posts go on")
             else:
                 self._rest(stop_sync=not self._sync_owed)
 
     def _rest(self, *, stop_sync: bool = True) -> None:
         """Stop the sync and the uploads: the next of either waits for the app's next hello, but for
-        a sync that a guest asks for."""
+        a sync that a guest asks for. A shared_album_add settles the post that is out, and sends no other."""
         self._working_on = False
         self._sync_paused = True
         if stop_sync:
@@ -920,8 +933,8 @@ class SyncServer:
     def works_alone(self) -> bool:
         """Whether anything is left to do that needs no client: the one place that says so.
 
-        A sync that a guest asked for. After the app a sync with its passes, and uploads that can be
-        sent. Not what waits for the user (a sign-in, held deletions, an upload in its Undo window),
+        A sync that a guest asked for. After the app a sync with its passes, uploads that can be
+        sent, and a shared_album_add. Not what waits for the user (a sign-in, held deletions, an upload in its Undo window),
         nor what only the window needs. Also right before client_left has run for the app.
         """
         return (self._sync_owed or (self._guest_passes and self._sync_running)
@@ -936,11 +949,11 @@ class SyncServer:
                 and self._auth_ready.is_set())
 
     def _has_work(self) -> bool:
-        # The uploads first: they may leave a sync to do, which runs before they end.
-        return self._uploader.busy() or self._sync_running
+        # The sync last: the others may leave one to do, which runs before they end.
+        return self._uploader.busy() or self._shared_album_add is not None or self._sync_running
 
     def _work_ended(self) -> None:
-        """A sync or the uploads have ended. No timer looks for that."""
+        """A sync, the uploads or a shared_album_add have ended. No timer looks for that."""
         if self._working_on and not self._has_work():
             self._working_on = False
             self._log("Nothing is left to do until Chitra is open")
@@ -956,7 +969,8 @@ class SyncServer:
         return {"sync": {"running": self._sync_running or self._sync_owed, "reading": reading,
                          "phase": "" if phase == "idle" else phase, "done": done, "total": total},
                 "background": dict(zip(("phase", "done", "total"), self._background)),
-                "uploading": self._uploader.busy(), "auth": (self._auth_state or {}).get("state", "")}
+                "uploading": self._uploader.busy(),
+                "posting": self._shared_album_add is not None, "auth": (self._auth_state or {}).get("state", "")}
 
     def handle_command(self, msg: dict[str, Any], client: Hashable = None) -> SyncServer | None:
         """Run one command of ``client``: None is the app, anything else a guest.
@@ -1065,6 +1079,14 @@ class SyncServer:
             return
         if cmd == "album_delete":
             self._start_album_delete(msg)
+            return
+        if cmd == "shared_album_add":
+            self._start_shared_album_add(msg)
+            return
+        if cmd == "shared_album_cancel":
+            with self._favorite_lock:
+                if self._shared_album_add is not None and self._shared_album_add[0] == req_id:
+                    self._shared_album_add[1].set()
             return
         if cmd == "upload":
             self._uploader.queue(msg)
@@ -1637,7 +1659,7 @@ class SyncServer:
         # clipboard and drag hold copies the UI staged for other apps. Previews go last: the
         # UI takes back one it saves after the file it was made from is gone (ensurePreview).
         tiers = sorted(CACHE_TIER_DIRS.values(), key=lambda name: name == CACHE_TIER_DIRS["preview"])
-        folders = [entry for name in ("clipboard", "drag", *tiers)
+        folders = [entry for name in ("clipboard", "drag", POSTING_DIR, *tiers)
                    if (self.cache_dir / name).is_dir() for entry in (self.cache_dir / name).iterdir()]
         percent = -1
         for done, entry in enumerate(folders):
@@ -2103,8 +2125,8 @@ class SyncServer:
         return True
 
     def _sync_after_upload(self) -> None:
-        """An uploaded photo couldn't be read back: fetch it with an incremental pass, after
-        the one running if any, unless the user paused syncing."""
+        """An uploaded photo or the posts in a Shared Album couldn't be read back: fetch them with an
+        incremental pass, after the one running if any, unless the user paused syncing."""
         with self._state_lock:
             if self._sync_paused or self._api is None:
                 return
@@ -2260,7 +2282,7 @@ class SyncServer:
             self._shared_stream_lib = shared_stream
             self._scope_unlisted = unlisted[0] if unlisted else None
         caps = self.capabilities()
-        if caps != before:  # the libraries decide canAlbums
+        if caps != before:  # the libraries decide canAlbums and canSharedAlbums
             self._emit_capabilities()
         if self._icloud_writes and self._auth_ready.is_set() and not caps["canAlbums"]:
             self._emit({"event": "libraries_failed"})  # e.g. only the shared ones opened
@@ -2722,6 +2744,247 @@ class SyncServer:
             with self._favorite_lock:
                 self._album_delete_busy = False
             self._emit(result)
+
+    def _start_shared_album_add(self, msg: dict[str, Any]) -> None:
+        reply = {"event": "shared_album_added", "id": msg.get("id"), "album_id": msg.get("album_id")}
+        album_id, ids = msg.get("album_id"), msg.get("asset_ids")
+        cancelled = threading.Event()
+        code = ""
+        if (not isinstance(album_id, str) or not album_id or not isinstance(ids, list)
+                or not 0 < len(ids) <= SHARED_ALBUM_ADD_MAX or not all(isinstance(i, str) and i for i in ids)):
+            code = "invalid_request"
+        elif not self.capabilities()["canSharedAlbums"]:
+            code = "writes_unavailable"
+        elif not self.db.takes_posts(album_id):
+            code = "album_unavailable"
+        else:
+            with self._favorite_lock:
+                if self._shared_album_add is not None or self._stop_event.is_set():
+                    code = "write_busy"
+                else:
+                    self._shared_album_add = (msg.get("id"), cancelled)
+        if code:
+            self._emit({**reply, "ok": False, "code": code, "added": [], "failed": []})
+            return
+        threading.Thread(target=self._write_shared_album_add, args=(reply, list(dict.fromkeys(ids)), cancelled),
+                         daemon=True, name="chitra-shared-album-add").start()
+
+    def _write_shared_album_add(self, reply: dict[str, Any], ids: list[str], cancelled: threading.Event) -> None:
+        """Post photos and videos of the library to a Shared Album, one at a time.
+
+        Every photo ends in ``added`` (iCloud took the post and processed it) or in ``failed``.
+        Other people see a post, so none is ever sent again: after a failure that leaves open
+        whether one was taken, the run ends.
+        """
+        album_id = reply["album_id"]
+        added: list[str] = []
+        failed: dict[str, str] = {}
+        rest = "not_sent"  # the code of the photos that the run doesn't get to
+        closed = False  # the album is gone, or takes no posts any more
+        refusal: Exception | None = None
+        session = self._current_session()  # before any request
+        api = session[0]
+        with self._state_lock:
+            shared_lib = self._shared_stream_lib if self._api is api else None
+
+        def usable() -> bool:
+            return (self._api is api and self.capabilities()["canSharedAlbums"]
+                    and not self._stop_event.is_set())
+
+        try:
+            mine = self.db.album_candidates(ids)
+            failed = {i: "not_addable" for i in ids if i not in mine}
+            wanted = [i for i in ids if i in mine]
+            album = None
+            if wanted and usable():
+                album = self._album_to_post_to(shared_lib, album_id)
+                closed = album is None
+            if album is not None:
+                progress = {"event": "shared_album_progress", "id": reply["id"], "album_id": album_id,
+                            "total": len(wanted)}
+                self._emit({**progress, "done": 0})
+
+                def settle(asset_id: str, code: str) -> None:
+                    if code:
+                        failed[asset_id] = code
+                    else:
+                        added.append(asset_id)
+                    self._emit({**progress, "done": len(added) + len(failed) - (len(ids) - len(wanted))})
+
+                with self._posting_folder() as folder:
+                    rest = self._post_each(album, wanted, folder, settle, usable, cancelled)
+                if rest == "album_unavailable":
+                    rest, closed = "not_sent", True
+        except Exception as exc:
+            refusal = exc
+            # Not its text, which can quote what iCloud answered.
+            status = getattr(exc, "code", None)
+            self._log(f"Shared Album post: stopped by {type(exc).__name__}{f' (HTTP {status})' if status else ''}")
+        finally:
+            taken = set(added)
+            for asset_id in ids:
+                if asset_id not in taken:
+                    failed.setdefault(asset_id, rest)
+            if failed:
+                counts = collections.Counter(failed.values())
+                self._log("Shared Album post: not added: " + ", ".join(f"{n} {code}" for code, n in counts.items()))
+            posted = bool(added) or "not_confirmed" in failed.values()  # something is there, or may be
+            if closed:
+                self._log("Shared Album post: the album is gone or takes no posts any more")
+            if not self._retired:  # signed out meanwhile: this catalog is someone else's now
+                try:
+                    if closed:
+                        self.db.stop_posts(album_id)
+                        self._emit({"event": "albums_updated"})
+                    if posted:
+                        self.db.read_shared_album_again(album_id)
+                except Exception as exc:  # the next listing says it again: still answer
+                    self._log(f"Shared Album post: could not update the catalog: {type(exc).__name__}")
+            if posted and refusal is None and usable():
+                try:
+                    self._show_posts(shared_lib, album_id, lambda: not usable())
+                except Exception as exc:  # the posts are there either way: still answer
+                    refusal = exc
+                    self._log(f"Shared Album post: could not read the album again: {type(exc).__name__}")
+            if posted and refusal and not _is_refusal(refusal) and usable():
+                # Not asked for here, where a dead connection would hold up the answer.
+                self._sync_after_upload()
+            with self._favorite_lock:
+                self._shared_album_add = None
+            code = "album_unavailable" if closed else "shared_album_add_failed"
+            self._emit({**reply, "ok": not failed, **({"code": code} if failed else {}),
+                        "added": added, "failed": [{"asset_id": i, "code": failed[i]} for i in ids if i in failed]})
+            try:
+                if refusal:
+                    # After the answer, as in _write_assets: the UI gives a write up when the session ends.
+                    self._report_refused(session, refusal)
+            finally:
+                self._work_ended()  # last: with the app gone the server may end now
+
+    def _album_to_post_to(self, shared_lib: Any, album_id: str) -> Any | None:
+        """The Shared Album as iCloud has it now; None if it is gone or takes no posts any more."""
+        return next((a for a in self._list_shared_albums(shared_lib) or [] if a.id == album_id and may_post(a)), None)
+
+    def _post_each(self, album: Any, asset_ids: list[str], folder: Path, settle: Callable[[str, str], None],
+                   usable: Callable[[], bool], cancelled: threading.Event) -> str:
+        """Post each photo and wait until iCloud has processed it. ``settle(asset_id, code)`` hears
+        what became of it, with no code once it is in the album. Returns the code of the photos it
+        didn't settle, for which nothing was posted, or "album_unavailable" once iCloud says that the
+        album is gone or takes none. Raises what ends the run otherwise, after
+        settling the photo if its post may be out.
+        """
+        service, location = album.service, album._album_location
+        batch_guid = new_guid()
+        denied = False  # the last request asked about never left
+
+        def allowed() -> bool:
+            nonlocal denied
+            # Once the app has left, only if its work is to go on, whoever else keeps the server.
+            denied = cancelled.is_set() or not usable() or not (self._app_here or self._working_on)
+            return not denied
+
+        for asset_id in asset_ids:
+            if not allowed():
+                break
+            path = None
+            try:
+                path, filename, wait_s = self._file_to_post(asset_id, folder)
+                if path is None:
+                    if not allowed():  # which may be why there is none
+                        break
+                    settle(asset_id, "no_file")
+                    continue
+                try:
+                    posted = post_file(service, location, album.id, path, filename=filename, batch_guid=batch_guid,
+                                       asset_guid=new_guid(), authorize=allowed)
+                except FileNotFoundError:  # someone emptied the cache's folder; nothing was posted yet
+                    settle(asset_id, "no_file")
+                    continue
+                except SharedAlbumRefused as exc:
+                    self._log(f"Shared Album post: {exc}")
+                    if exc.code in ("unsupported", "refused"):
+                        settle(asset_id, "refused")
+                        continue
+                    if exc.code == "album_full":
+                        return "album_full"
+                    if exc.code in ("not_allowed", "album_gone"):
+                        return "album_unavailable"
+                    settle(asset_id, "not_confirmed")  # busy, which doesn't say that nothing was posted
+                    return "not_sent"
+                except Exception:
+                    if denied:
+                        break
+                    settle(asset_id, "not_confirmed")
+                    raise
+                try:  # also after a stop: the post is out
+                    job = wait_for_jobs(service, location, [posted.job_id], timeout_s=wait_s, interval_s=SHARED_POST_POLL_S,
+                                        sleep=self._stop_event.wait, authorize=usable)[posted.job_id]
+                except Exception:
+                    settle(asset_id, "not_confirmed")
+                    raise
+                if job.status == "ERROR":
+                    self._log("Shared Album post: iCloud took a file but could not process it")
+                settle(asset_id, {"COMPLETED": "", "ERROR": "refused"}.get(job.status, "not_confirmed"))
+                if job.status not in ("COMPLETED", "ERROR", IN_PROGRESS):  # as unclear as no answer
+                    return "not_sent"
+            finally:
+                if path is not None:
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+        return "cancelled" if cancelled.is_set() else "not_sent"
+
+    def _file_to_post(self, asset_id: str, folder: Path) -> tuple[Path | None, str, float]:
+        """Download what may be posted of a photo or video into ``folder``. Returns the file, the
+        name to post it under, and how long iCloud may take to process it. No file if there is none
+        to be had; a refused session raises.
+
+        Never one from the cache: that doesn't say which version of the photo it is.
+        """
+        info = self.db.lookup_asset_zone(asset_id, "icloud") or {}
+        video = _normalize_item_type(info.get("item_type")) == "video"
+        stem = Path(str(info.get("filename") or "")).stem or ("video" if video else "photo")
+        wait_s = SHARED_POST_VIDEO_WAIT_S if video else SHARED_POST_WAIT_S
+        tier = "original" if video else "display"  # which refuses a video, and reports no progress
+        for _ in range(2):
+            try:
+                # Asked anew: the photo may have been edited since the last lookup.
+                found = self._lookup_live_asset(asset_id, force_refresh=True, wait_for_batch=False, tier=tier)
+            except Exception as exc:
+                if _is_refusal(exc):
+                    raise
+                self._log(f"Shared Album post: lookup failed: {exc}")
+                continue
+            for url, ext in _files_to_post(found[1], video) if found else ():
+                # Named as a partial file, which the app's start sweeps away after a crash.
+                path = folder / f"{PARTIAL_PREFIX}post{ext}"
+                try:
+                    response = self._open_url_download(found[1], url)
+                    if response is not None and self._downloader.stream_to_file(
+                            response, target=path, asset_id=asset_id, tier=tier, gen=0):
+                        return path, stem + ext, wait_s
+                except Exception as exc:
+                    if _is_refusal(exc):
+                        raise
+                    self._log(f"Shared Album post: download failed: {exc}")
+        return None, "", wait_s
+
+    @contextlib.contextmanager
+    def _posting_folder(self) -> Iterator[Path]:
+        """A folder for the files of one shared_album_add, gone with it. What a run that was cut
+        short left goes first."""
+        parent = self.cache_dir / POSTING_DIR
+        shutil.rmtree(parent, ignore_errors=True)
+        parent.mkdir(mode=0o700, exist_ok=True)
+        # Its own, because a run that a sign-out ended may still be on its way out.
+        with tempfile.TemporaryDirectory(dir=parent, ignore_cleanup_errors=True) as folder:
+            yield Path(folder)
+
+    def _show_posts(self, shared_lib: Any, album_id: str, stopping: Callable[[], bool]) -> None:
+        """Read the album's members again, so that the catalog has the new posts. Stored without the
+        album's ctag, so the next sync reads it once more, should iCloud's listing lag the posts."""
+        album = next((a for a in self._list_shared_albums(shared_lib) or [] if a.id == album_id), None)
+        if album is not None:
+            self._read_shared_album(album, album_id, sync_tag="", stopping=stopping)
 
     def _run_sync(self, mode: str) -> None:
         with self._favorite_lock:
@@ -4013,7 +4276,10 @@ class SyncServer:
         cache_shared_urls: bool = False,
         page_size: int = CRAWL_PAGE_SIZE,
         expected_total: int | None = None,
+        stopping: Callable[[], bool] | None = None,
     ) -> tuple[list[AlbumMemberRow], list[AssetRow]]:
+        """``stopping`` ends it early, by raising; by default, when the running sync is to stop."""
+        stopping = stopping or self._sync_stopping
         members: list[AlbumMemberRow] = []
         extra_rows: list[AssetRow] = []
         seen: set[str] = set()
@@ -4022,7 +4288,7 @@ class SyncServer:
         offset = 0
         pos = 0
 
-        while not self._sync_stopping():
+        while not stopping():
             if callable(get_at):
                 page = list(get_at(offset, direction, page_size))
             elif offset == 0:
@@ -4077,23 +4343,28 @@ class SyncServer:
 
         # Callers replace membership atomically and may checkpoint the current ctag.
         # Never let cancellation turn a partial crawl into a completed album.
-        if self._sync_stopping():
+        if stopping():
             raise InterruptedError("Album crawl interrupted")
         return members, extra_rows
 
     # ------------------------------------------------------------------
     # iCloud Shared Albums (PhotoStreamLibrary)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _list_shared_albums(shared_lib: Any) -> list[Any] | None:
+        """The Shared Albums as iCloud lists them now, with one request."""
+        refresh_fn = getattr(shared_lib, "refresh_albums", None)
+        albums = refresh_fn() if callable(refresh_fn) else getattr(shared_lib, "albums", None)
+        return None if albums is None else list(albums.values() if isinstance(albums, dict) else albums)
+
     def _discover_shared_albums(self, shared_lib: Any) -> dict[str, Any] | None:
         if self._sync_stopping():
             return None
         self._emit_sync_progress("SharedStream", 0, 0, "albums", force=True)
         try:
-            refresh_fn = getattr(shared_lib, "refresh_albums", None)
-            albums_container = refresh_fn() if callable(refresh_fn) else getattr(shared_lib, "albums", None)
-            if albums_container is None:
+            shared_albums = self._list_shared_albums(shared_lib)
+            if shared_albums is None:
                 return None
-            shared_albums = list(albums_container.values() if isinstance(albums_container, dict) else albums_container)
         except Exception as exc:
             if self._sync_lost_session(exc):
                 return None
@@ -4119,6 +4390,7 @@ class SyncServer:
                     position=idx,
                     sync_tag="",
                     updated_epoch_ms=_coerce_epoch_ms(getattr(alb, "creation_date", None)),
+                    can_post=may_post(alb),
                 )
             )
 
@@ -4137,6 +4409,27 @@ class SyncServer:
             self._emit({"event": "albums_updated"})
 
         return album_map
+
+    def _read_shared_album(self, album: Any, album_id: str, *, sync_tag: str, expected_total: int | None = None,
+                           stopping: Callable[[], bool] | None = None) -> None:
+        """Read a Shared Album's members and store them as its membership, with ``sync_tag``."""
+        members, asset_rows = self._crawl_album_members(
+            album,
+            f"SharedStream:{album_id}",
+            source_id="icloud_shared",
+            cache_live=True,
+            cache_shared_urls=True,
+            page_size=SHARED_STREAM_CRAWL_PAGE_SIZE,
+            expected_total=expected_total,
+            stopping=stopping,
+        )
+        for start in range(0, len(asset_rows), DB_COMMIT_BATCH_SIZE):
+            self._upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
+        n_chg, cover_id = self.db.replace_album_members("icloud_shared", album_id, members, sync_tag=sync_tag)
+        if n_chg > 0:
+            self._emit({"event": "albums_updated"})
+        if cover_id:
+            self._downloader.queue_fetches(tier="thumb", asset_ids=[cover_id], priority=PRIO_EAGER_NEWEST)
 
     def _sync_shared_albums(
         self, shared_lib: Any, *, mode: str = "incremental",
@@ -4177,28 +4470,8 @@ class SyncServer:
                 except Exception:
                     remote_len = None
 
-            zone_name = f"SharedStream:{aid}"
             try:
-                members, asset_rows = self._crawl_album_members(
-                    alb,
-                    zone_name,
-                    source_id="icloud_shared",
-                    cache_live=True,
-                    cache_shared_urls=True,
-                    page_size=SHARED_STREAM_CRAWL_PAGE_SIZE,
-                    expected_total=remote_len,
-                )
-                for start in range(0, len(asset_rows), DB_COMMIT_BATCH_SIZE):
-                    self._upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
-                n_chg, cover_id = self.db.replace_album_members(
-                    "icloud_shared", aid, members, sync_tag=ctag
-                )
-                if n_chg > 0:
-                    self._emit({"event": "albums_updated"})
-                if cover_id:
-                    self._downloader.queue_fetches(
-                        tier="thumb", asset_ids=[cover_id], priority=PRIO_EAGER_NEWEST
-                    )
+                self._read_shared_album(alb, aid, sync_tag=ctag, expected_total=remote_len)
             except Exception as exc:
                 all_ok = False
                 if self._sync_lost_session(exc):

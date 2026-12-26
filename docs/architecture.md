@@ -275,6 +275,7 @@ erDiagram
         text title
         text sync_tag "The record's change tag; a Shared Album's ctag once its members are read"
         int members_pending "1 while a user album's members are to be read (018)"
+        int can_post "1 for a Shared Album the user may post to, set by each listing (021)"
     }
 
     MASTERS {
@@ -656,13 +657,13 @@ command started. When it leaves, its video and downloads stop, whether or not a 
 has the details.
 
 **Work after the window has closed (#620).** With `icloud.work_after_close` on, a running sync with its
-passes and the released uploads go on when the app leaves. `SyncServer.works_alone()` is the one
+passes, the released uploads and posts to a Shared Album (#632) go on when the app leaves. `SyncServer.works_alone()` is the one
 place that says whether anything is left to do without a client. A sync that a command asked for is, until it has read the albums, whatever the setting says (#660); without the app,
 its passes then go on too if the command read the setting as on (`work_after_close` of `sync_start`, #707; a
 settings file it can't read counts as off), so a pass that a command's sync interrupted, or that the window left owed,
 ends without the window. That keeps the server for the sync only (`_guest_passes`): uploads that the window left
 waiting go on only by its own setting (`_working_on`). The hub asks it when a client has gone and
-whenever a sync or the upload queue ends, so nothing polls. Paused, signed out, or with a library removal
+whenever a sync, the upload queue or a `shared_album_add` ends, so nothing polls. Paused, signed out, or with a library removal
 under way, everything stops as the app leaves. A refused session ends the work, whatever request was refused: nothing signs in or asks again
 without the app. A sync without the app queues no thumbnails, and an upload doesn't seed the
 cache, because the app keeps the cache limit. The sidecar then removes a pasted image it has uploaded, and
@@ -825,6 +826,13 @@ that fails, may have changed iCloud all the same, and the message says to check.
 turns: while one looks up photos, asks or writes, the other is refused. When `canAlbums`
 goes, the sheet stays but can't send while the app is still connecting, and closes otherwise.
 
+With `canSharedAlbums` the sheet also lists the Shared Albums with `can_post` (#632). Choosing one
+only opens a step that asks; its Post button alone leads to `postTo()`, which sends one
+`shared_album_add` through `AlbumWrite`. `addTo()` refuses Shared Albums and `postTo()` the user's
+own. The picker stays busy until `shared_album_added`; meanwhile `SyncStatus.qml` shows its
+progress, and **Stop Posting** sends one `shared_album_cancel`. The answer still ends the run, as
+iCloud may be settling the last post.
+
 ### Deleting an album
 
 **Delete Album…** in the menu of a user album's sidebar row asks in `DeleteAlbumSheet.qml`, then
@@ -908,6 +916,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 │   └── 8c/11/8c11...jpg        # Shares Tier 2 LRU budget (the cache limit minus thumbnails)
 ├── videos/                     # Tier 2b: Playable video & Live Photo clips (lazy QtMultimedia)
 │   └── 5f/2a/5f2a...mp4        # Shares Tier 2 LRU budget; atomic write via temp + rename
+├── posting/                    # The file being posted to a Shared Album; deleted once it is
 ├── faces/                      # Reference face crops (019); outside the cache limit, never evicted
 └── originals/                  # Tier 2c: Untouched HEIC/JPEG/MOV originals for Export Original
     └── 3e/7b/3e7b...heic       # Shares Tier 2 LRU budget; atomic write via temp + rename
@@ -1447,13 +1456,13 @@ Each client (`ICloudSource` in `src/syncbridge.cpp`) connects to the library's s
 
 In `sync/src/chitra_sync/`, `starter.py` is `start` and `sync`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
-The full contract, **Sync Protocol v24**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v25**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `shared_album_add`, `shared_album_cancel`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. `hello` carries the pause (v17), so a sidecar that starts while paused asks for no sync of its own either, as after an upload it can't read back. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
 - **Mass-delete guard (v10).** Deletions iCloud reports are recorded in `pending_deletions` before the sync token passes them, and decided once per sync, after every zone is read: up to max(500, 5% of the library) are applied, more are held until the user chooses Apply. `settle_deletions()` in `db.py` decides. See [Held deletions](sync-protocol.md#held-deletions-v10).
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `album_deleted`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `album_deleted`, `shared_album_progress`, `shared_album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
 - Video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   The sidecar downloads the video into the cache and an ephemeral loopback range
@@ -1466,7 +1475,7 @@ The full contract, **Sync Protocol v24**, with every command, event, field and t
 - Versions only add things (v16 is the one exception); each end ignores what it doesn't know.
 - **Sign-out.** One `SyncServer` instance serves one session. Sign-out closes its catalog connection first (so a sync cut off halfway can't save a position past changes it never stored), then its pyicloud session (`SessionGuard`), deletes the session files, and hands the streams to a new instance. Requests that still hang keep only the retired instance alive; their results can't reach the files, the catalog or the UI. The UI fails whatever was waiting for a download.
 - **Remove the library (v11).** `sign_out` with `remove_library` also deletes the rows, cached files, the image index (`index.db` with its `-wal`/`-shm`), pasted images, catalog backups and `chitra-sync.log`, then compacts the database so no deleted row can be read from it. A `library-removal` file next to the catalog marks it as under way, so one cut short resumes at the next `hello`. See [Removing the library](sync-protocol.md#removing-the-library-v11).
-- **Capabilities (F0.6, v2).** After `hello` and after every `auth_state`, the sidecar sends `capabilities` (`canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`). Each is true only when the UI's `icloud.writes` switch (sent with `hello`) is on, the session is usable, and the sidecar implements that write; `canAlbums` also needs the opened Personal library to accept a new album, which the sidecar opens right after sign-in (paused or not), so it turns on then, with another `capabilities` event. The UI enables write actions from these flags (`Backend.canFavorite` …) and treats everything as off until told otherwise and whenever the sidecar stops.
+- **Capabilities (F0.6, v2).** After `hello` and after every `auth_state`, the sidecar sends `capabilities` (`canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`, `canSharedAlbums`). Each is true only when the UI's `icloud.writes` switch (sent with `hello`) is on, the session is usable, and the sidecar implements that write; `canAlbums` also needs the opened Personal library to accept a new album, which the sidecar opens right after sign-in (paused or not), so it turns on then, with another `capabilities` event; so does `canSharedAlbums` (v25), if the account has Shared Albums. The UI enables write actions from these flags (`Backend.canFavorite` …) and treats everything as off until told otherwise and whenever the sidecar stops.
 
 **`catalog_batch` coalescing (F0.8b, backward compatible).** The sidecar sends `catalog_batch` only after the changes it reports are committed. The first change after a quiet period is sent at once, so the first crawl page still appears immediately; after that, changes are summed and sent at most once per second (`CATALOG_BATCH_MIN_INTERVAL_SEC`). Anything pending is always sent before `sync_progress` with `phase: "idle"` (the media types backfill sends more after the first of the two), including when a sync stops on an error, so a reload on the idle transition sees every change. The counts in an event are totals since the previous event. `deleted` counts rows that went from shown to deleted exactly once each; `inserted` and `updated` stay approximate, as before (`updated` is always 0 and changed rows count as `inserted`). The UI only uses the event as a reload signal, and a consumer that sums the counts gets the same totals as before. At 300k assets the initial crawl sends 7–8 events instead of 1,501.
 

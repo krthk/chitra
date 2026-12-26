@@ -115,6 +115,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool deletingAlbum READ deletingAlbum NOTIFY deletingAlbumChanged)
+    Q_PROPERTY(bool canSharedAlbums READ canSharedAlbums NOTIFY capabilitiesChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
     // The library switcher (#22): "both", "personal" or "shared". Every view but Shared
     // Albums and every count follows it. Always "both", and not offered, without any
@@ -349,6 +350,7 @@ public:
     Q_INVOKABLE void deleteAssets(const QStringList &assetIds);
     bool canUpload() const;
     bool canAlbums() const;
+    bool canSharedAlbums() const; // posting to the Shared Albums that take the user's posts
     QVariantMap albumTarget() const;
     bool deletingAlbum() const { return m_albumDeletion != 0; }
     // Deletes an album of the user's in iCloud, one at a time, once the window has asked. Its photos stay.
@@ -981,6 +983,7 @@ private:
     ThumbWatchers m_thumbWatchers;
     AlbumsModel m_userAlbums;
     AlbumsModel m_sharedAlbums;
+    QVector<AlbumRow> m_postableAlbums; // the Shared Albums that take the user's posts, in the sidebar's order
     QVector<AlbumRow> m_ownAlbums; // the user's albums in the sidebar's order, also those in closed folders
     QString m_albumSortOrder = QStringLiteral("recent");
     QSet<QString> m_collapsedFolders;

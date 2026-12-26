@@ -158,15 +158,16 @@ class Server:
         self.downloads.drop_client(client)
 
     def works_alone(self):
-        return (home / "work").exists()
+        return (home / "work").exists() or (home / "posting").exists()
 
     def stop_syncing(self):
         pass
 
     def report(self):
-        return {"sync": {"running": self.works_alone(), "phase": "crawl", "done": 20, "total": 80},
-                "background": {"phase": "", "done": 0, "total": 0}, "uploading": self.works_alone(),
-                "auth": "authenticated"}
+        work = (home / "work").exists()
+        return {"sync": {"running": work, "phase": "crawl", "done": 20, "total": 80},
+                "background": {"phase": "", "done": 0, "total": 0}, "uploading": work,
+                "posting": (home / "posting").exists(), "auth": "authenticated"}
 
     def shutdown(self):
         log("stop")

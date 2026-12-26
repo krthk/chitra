@@ -130,6 +130,33 @@ def _link_expiry(url: str) -> int | None:
     return int(value) if now <= int(value) <= now + 86400 else None
 
 
+def _files_to_post(asset: Any, video: bool) -> list[tuple[str, str]]:
+    """The url and the extension of each file of a photo or video that others may see, the best
+    first: about screen size, or else full size. Never iCloud's thumbnail or its smallest video.
+
+    The CPLMaster has the files as taken, and the CPLAsset those with the user's edits. So with
+    edits only the latter's count, or a post could show what the user cut away. (pyicloud's
+    ``versions`` are the CPLMaster's, edited or not.)
+    """
+    record, master = asset.asset_record, asset.master_record
+    rendered = ("resVidMed", "resVidFull") if video else ("resJPEGMed", "resJPEGLarge", "resJPEGFull")
+    edited = _field_val(record, "adjustmentType") or any(
+        _field_val(record, f"{name}Res") is not None
+        for name in ("resJPEGThumb", "resJPEGMed", "resJPEGLarge", "resJPEGFull",
+                     "resVidSmall", "resVidMed", "resVidFull", "resVidCompl"))
+    if edited:
+        source, names = record, rendered
+    else:
+        source, names = master, (rendered[0], "resOriginal")
+    files = []
+    for name in names:
+        if url := _extract_record_download_url(source, f"{name}Res"):
+            as_taken = Path(str(getattr(asset, "filename", "") or "")).suffix if video or name == "resOriginal" else ""
+            ext = PhotoAsset.FILE_TYPE_EXTENSIONS.get(_field_val(source, f"{name}FileType")) or as_taken
+            files.append((url, ext.lower() or (".mp4" if video else ".jpg")))
+    return files
+
+
 def _original_link(asset: Any) -> dict[str, Any] | None:
     """The url, size and (if known) expires of the asset's original; None when iCloud lists none."""
     record = getattr(asset, "master_record", None)
