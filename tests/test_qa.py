@@ -129,6 +129,8 @@ class QaGateTests(unittest.TestCase):
                 self.assertEqual(len(cxx_flags), 1)
                 self.assertIn("-O1", cxx_flags[0])
                 self.assertIn("-fsanitize=address,undefined", cxx_flags[0])
+                debug_flags = [arg for arg in cmd if isinstance(arg, str) and arg.startswith("-DCMAKE_CXX_FLAGS_DEBUG=")]
+                self.assertEqual(debug_flags, ["-DCMAKE_CXX_FLAGS_DEBUG=-g1"])
 
     def test_ci_container_requires_the_face_naming_tests(self):
         # They need numpy, which CI's image has (python-numpy): there a missing one fails instead of skipping (#679).

@@ -27,7 +27,9 @@ jobs:
         # both on one runner (bench/benchlib.py); separate jobs keep each under ~8 min.
         profile: ${{ fromJSON(github.event_name == 'pull_request' && '["pr","sanitizer","bench-runtime","bench-static"]' || '["pr","sanitizer"]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Sanitizer's cold build (~9-10 min) + uncacheable tests (~12 min) + flake-hunt (4+ min)
+    # can near 30 min on a slow runner, undercutting qa.py's own step guards (#787).
+    timeout-minutes: ${{ matrix.profile == 'sanitizer' && 45 || 30 }}
     # ci/setup-arch.sh moves every package to the snapshot in ci/arch-snapshot, so the
     # tag only decides how much is downloaded. `bin/qa --container` uses the same setup.
     container: archlinux:base
@@ -35,7 +37,7 @@ jobs:
       run:
         shell: bash
     env:
-      CCACHE_MAXSIZE: 400M
+      CCACHE_MAXSIZE: 600M
       # pr and the bench parts all build identical Release trees, so they share one cache.
       CCACHE_GROUP: ${{ matrix.profile == 'sanitizer' && 'sanitizer' || 'release' }}
       IS_BENCH: ${{ startsWith(matrix.profile, 'bench') }}
@@ -107,14 +109,6 @@ jobs:
       - name: Trust the checkout for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # Master saves one compiler cache per group and 3-hour slot. Cache keys are immutable:
-      # a key per commit took the repository past the 10 GB limit, and with a key per day
-      # PRs rebuilt whatever master had changed since the day's first push. PRs restore the
-      # newest entry through restore-keys.
-      - name: Time slot for the compiler cache key
-        id: slot
-        run: echo "slot=$(date -u +%F)-$(( 10#$(date -u +%H) / 3 ))" >> "$GITHUB_OUTPUT"
-
       # A PR is compared with master's tip (CI checks out the PR merged into master);
       # a push to master with its perf anchor, to track drift (scripts/qa_bench_base.py).
       - name: Choose the bench base
@@ -174,13 +168,16 @@ jobs:
           echo "$why"
           echo "**${{ matrix.profile }}**: $why" >> "$GITHUB_STEP_SUMMARY"
 
+      # Master saves one compiler cache per group and run after dropping untouched entries;
+      # `trim-caches` keeps the 3 newest of each group. The primary key never matches on
+      # restore, so restore-keys picks the newest saved cache (same idiom as the package cache).
       - name: Restore compiler cache
         id: compiler
         if: steps.plan.outputs.run == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
-          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ steps.slot.outputs.slot }}
+          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       - name: Create non-root test user
@@ -188,6 +185,15 @@ jobs:
           useradd -m tester
           mkdir -p build/ccache
           chown -R tester .
+
+      # Zero stats restored from the previous run so --show-stats reports this run only, and
+      # record the start timestamp so master can evict untouched entries by exact run age (#787).
+      - name: Reset compiler cache stats
+        id: ccache_start
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+          su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --zero-stats'
 
       # The bench never starts chitra-sync, so it needs no Python venv.
       - name: Sync chitra-sync Python sidecar environment
@@ -204,6 +210,10 @@ jobs:
           # checks out the PR merged into master, so HEAD^1 is master.
           CHITRA_HUNT_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: su tester -c './bin/qa ${{ matrix.profile }}'
+
+      - name: Show compiler cache stats
+        if: always() && steps.plan.outputs.run == 'true'
+        run: su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --show-stats --verbose'
 
       # The owner's dogfood installer (chitra-update) installs master from this instead of
       # compiling it: the Release build this gate just tested, as `cmake --install` lays it
@@ -235,10 +245,15 @@ jobs:
           path: build/qa-green
           key: ${{ steps.scope.outputs.key }}
 
-      # Only what this build used: without it, every save carries all older versions along.
+      # Only what this build hit or wrote: evict untouched entries from earlier runs by this
+      # job's elapsed time, so each saved cache holds one build's objects (#787).
       - name: Trim the compiler cache before saving
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.compiler.outputs.cache-hit != 'true' && success()
-        run: su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --evict-older-than 3600s --show-stats'
+        env:
+          CCACHE_START_EPOCH: ${{ steps.ccache_start.outputs.epoch }}
+        run: |
+          age=$(( $(date +%s) - CCACHE_START_EPOCH + 5 ))
+          su tester -c "CCACHE_DIR=\"\$PWD/build/ccache\" ccache --evict-older-than ${age}s --show-stats"
 
       - name: Save compiler cache from master
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.compiler.outputs.cache-hit != 'true' && success()
