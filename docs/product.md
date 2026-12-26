@@ -682,4 +682,11 @@ move down; nothing covers them.
 - **Not built:** anything for pets (the word "dog" describes the picture), suggestions of things in the
   photos (later), leaving someone out.
 
+**Q67. What does the window show of the photos without a location that a place leaves out of a search (#664)?**
+✅ **Decided (2026-12-26):** A line over the results. With a description and a place, it says how many photos
+without a location match too ("3 photos without a location match too.") and offers **Show**, which lists them:
+a "No location" chip takes the place chips' stead, so the field says what is searched, and its × widens the
+search as any chip's does. The place's results stay clean. Not chosen: listing them after the place's results
+under a heading (a long list gets longer, with photos from anywhere), or saying nothing.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

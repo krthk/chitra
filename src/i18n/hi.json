@@ -998,5 +998,8 @@
   "Choose a suggestion": "कोई सुझाव चुनें",
   "Remove a recent search": "हाल की कोई खोज हटाएँ",
   "Stretch the chosen dates": "चुनी गई तारीखें बढ़ाएँ",
-  "Go back, close suggestions, or clear the search": "वापस जाएँ, सुझाव बंद करें, या खोज समाप्त करें"
+  "Go back, close suggestions, or clear the search": "वापस जाएँ, सुझाव बंद करें, या खोज समाप्त करें",
+  "%Ln photos without a location match too.": { "one": "बिना लोकेशन वाली %Ln फ़ोटो भी मेल खाती है।", "other": "बिना लोकेशन वाली %Ln फ़ोटो भी मेल खाती हैं।" },
+  "Show": "दिखाएँ",
+  "No location": "कोई लोकेशन नहीं"
 }

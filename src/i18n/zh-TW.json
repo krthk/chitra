@@ -910,5 +910,8 @@
   "Choose a suggestion": "選擇一個建議",
   "Remove a recent search": "移除一筆最近搜尋",
   "Stretch the chosen dates": "擴展所選日期",
-  "Go back, close suggestions, or clear the search": "返回、關閉建議或結束搜尋"
+  "Go back, close suggestions, or clear the search": "返回、關閉建議或結束搜尋",
+  "%Ln photos without a location match too.": { "other": "另有 %Ln 張無位置資訊的照片也符合。" },
+  "Show": "顯示",
+  "No location": "無位置資訊"
 }

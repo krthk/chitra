@@ -28,6 +28,11 @@ bool has(const SearchQuery &query, SearchChip::Kind kind) {
     return std::any_of(query.chips.begin(), query.chips.end(), [kind](const SearchChip &chip) { return chip.kind == kind; });
 }
 
+// A place of the map, not "No location".
+bool hasPlace(const SearchQuery &query) {
+    return std::any_of(query.chips.begin(), query.chips.end(), [](const SearchChip &chip) { return chip.kind == SearchChip::Place && !chip.isNoLocation(); });
+}
+
 // The words to look for in photos, each part in quotes.
 QString quoted(const SearchQuery &query) {
     QStringList phrases;
@@ -185,6 +190,10 @@ QString SearchController::problem() const {
     return indexProblemKey(m_shown ? m_shown->problem : IndexProblem::None);
 }
 
+int SearchController::unlocated() const {
+    return m_shown && m_shown->problem == IndexProblem::None && !isOutdated() ? int(m_shown->unlocated) : 0;
+}
+
 QString SearchController::byFace() const {
     if (!m_shown || m_shown->problem != IndexProblem::None || !m_shown->hits)
         return {};
@@ -329,8 +338,9 @@ QString SearchController::takeLastChipAsText() {
     emit superseded();
     const SearchChip chip = query.chips.takeLast();
     // A chip from the shelf, or from a recent search kept before chips had them, may have no typed words: its name then.
-    const QString words = chip.typed.simplified().isEmpty() ? chip.label : chip.typed;
-    if (chip.kind != SearchChip::Words) { // quotes say what is meant: those are read again
+    // "No location" was never typed, and goes.
+    const QString words = chip.isNoLocation() ? QString() : chip.typed.simplified().isEmpty() ? chip.label : chip.typed;
+    if (chip.kind != SearchChip::Words && !words.isEmpty()) { // quotes say what is meant: those are read again
         // It goes in front of the text.
         for (SearchTurn &turn : m_turns)
             turn.nth += turn.words == words;
@@ -396,6 +406,15 @@ bool SearchController::pickDates(int firstDay, int lastDay, const QVariant &type
 bool SearchController::pickRecent(int index) {
     const SearchSuggestions::Recent *recent = m_suggestions ? m_suggestions->recent(index) : nullptr;
     return recent && pick(recent->query);
+}
+
+void SearchController::showUnlocated() {
+    if (unlocated() == 0)
+        return;
+    SearchQuery query = m_shown->query;
+    query.chips.removeIf([](const SearchChip &chip) { return chip.kind == SearchChip::Place; });
+    query.chips << SearchChip{SearchChip::Place, tr("No location"), {}, {}, 0, 0, SearchChip::kNoLocation};
+    start(query);
 }
 
 void SearchController::openPerson(const QString &personId, const QString &name) {
@@ -477,6 +496,8 @@ void SearchController::start(const QString &text, QVector<SearchChip> chips) {
 }
 
 void SearchController::start(SearchQuery query) {
+    if (hasPlace(query)) // typed after "No location", in its place: no photo is in both
+        query.chips.removeIf([](const SearchChip &chip) { return chip.isNoLocation(); });
     stop();
     emit superseded();
     const int generation = m_generation;
@@ -534,7 +555,9 @@ query::Filters SearchController::filtersFor(const QVector<SearchChip> &chips, Li
         if (chip.kind == SearchChip::Date) {
             filters.from = dateOf(chip.firstDay);
             filters.to = dateOf(chip.lastDay);
-        } else if (chip.kind == SearchChip::Place)
+        } else if (chip.isNoLocation())
+            filters.noLocation = true;
+        else if (chip.kind == SearchChip::Place)
             filters.regions << chip.id;
         else if (chip.kind == SearchChip::Album)
             filters.albums << chip.names;
@@ -565,14 +588,23 @@ void SearchController::findInIndex(const QByteArray &described) {
     if (wanted.words.isEmpty())
         wanted.minScore = query::kMinDescriptionScore;
     const bool ranked = !m_query.text.isEmpty();
-    m_pool.start([this, generation = m_generation.load(), ranked, filters = filters(), wanted, described, paths = m_paths]() mutable {
+    // A photo without a location is in no place: how many of those match a description too (#664).
+    const bool placed = ranked && hasPlace(m_query);
+    m_pool.start([this, generation = m_generation.load(), ranked, placed, filters = filters(), wanted, described, paths = m_paths]() mutable {
         QString error;
         query::Matches matches;
+        qsizetype unlocated = 0;
         IndexReader index(paths.dataDir);
         index.setStop([this, generation] { return generation != m_generation; });
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
-        if (index.open(!wanted.words.isEmpty()) && (!ranked || index.describedVector(described, &wanted.vector)) && catalog.open(&error))
+        if (index.open(!wanted.words.isEmpty()) && (!ranked || index.describedVector(described, &wanted.vector)) && catalog.open(&error)) {
             matches = catalog.match(filters, index, wanted, ranked ? kMaxRanked : std::numeric_limits<int>::max(), &error);
+            if (placed && error.isEmpty()) {
+                filters.regions.clear();
+                filters.noLocation = true;
+                unlocated = catalog.match(filters, index, wanted, 1, &error).total;
+            }
+        }
         if (!index.failure().code.isEmpty()) {
             QMetaObject::invokeMethod(this, [this, generation, failure = index.failure()] {
                 if (generation == m_generation)
@@ -580,7 +612,7 @@ void SearchController::findInIndex(const QByteArray &described) {
             }, Qt::QueuedConnection);
             return;
         }
-        showHits(generation, matches, ranked, error);
+        showHits(generation, matches, ranked, error, unlocated);
     });
 }
 
@@ -595,7 +627,7 @@ void SearchController::findInCatalog() {
     });
 }
 
-void SearchController::showHits(int generation, const query::Matches &matches, bool ranked, const QString &error) {
+void SearchController::showHits(int generation, const query::Matches &matches, bool ranked, const QString &error, qsizetype unlocated) {
     if (generation != m_generation)
         return;
     QJsonArray keys;
@@ -603,13 +635,14 @@ void SearchController::showHits(int generation, const query::Matches &matches, b
         keys << QJsonArray{photo.source, photo.id};
     const auto hits = std::make_shared<const SearchHits>(SearchHits{QJsonDocument(keys).toJson(QJsonDocument::Compact), ranked});
     const QString cover = matches.photos.isEmpty() ? QString() : matches.photos.first().source + QLatin1Char('|') + matches.photos.first().id;
-    QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak = !matches.weakPeople.isEmpty(), error, cover] {
+    QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak = !matches.weakPeople.isEmpty(), error, cover,
+                                     unlocated] {
         if (generation != m_generation)
             return;
         if (!error.isEmpty())
             end(IndexProblem::Failed, error);
         else
-            endWith({m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover});
+            endWith({m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover, unlocated});
     }, Qt::QueuedConnection);
 }
 

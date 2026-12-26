@@ -998,5 +998,8 @@
   "Choose a suggestion": "Choose a suggestion",
   "Remove a recent search": "Remove a recent search",
   "Stretch the chosen dates": "Stretch the chosen dates",
-  "Go back, close suggestions, or clear the search": "Go back, close suggestions, or clear the search"
+  "Go back, close suggestions, or clear the search": "Go back, close suggestions, or clear the search",
+  "%Ln photos without a location match too.": { "one": "%Ln photo without a location matches too.", "other": "%Ln photos without a location match too." },
+  "Show": "Show",
+  "No location": "No location"
 }

@@ -1350,5 +1350,8 @@
   "Choose a suggestion": "اختيار اقتراح",
   "Remove a recent search": "إزالة عملية بحث أخيرة",
   "Stretch the chosen dates": "مدّ التواريخ المختارة",
-  "Go back, close suggestions, or clear the search": "الرجوع، أو إغلاق الاقتراحات، أو إنهاء البحث"
+  "Go back, close suggestions, or clear the search": "الرجوع، أو إغلاق الاقتراحات، أو إنهاء البحث",
+  "%Ln photos without a location match too.": { "zero": "%Ln صورة بلا موقع تطابق أيضًا.", "one": "صورة واحدة بلا موقع تطابق أيضًا.", "two": "صورتان بلا موقع تطابقان أيضًا.", "few": "%Ln صور بلا موقع تطابق أيضًا.", "many": "%Ln صورة بلا موقع تطابق أيضًا.", "other": "%Ln صورة بلا موقع تطابق أيضًا." },
+  "Show": "عرض",
+  "No location": "بلا موقع"
 }

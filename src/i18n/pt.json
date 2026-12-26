@@ -1086,5 +1086,8 @@
   "Choose a suggestion": "Escolher uma sugestão",
   "Remove a recent search": "Remover uma pesquisa recente",
   "Stretch the chosen dates": "Alargar as datas escolhidas",
-  "Go back, close suggestions, or clear the search": "Voltar, fechar as sugestões ou terminar a pesquisa"
+  "Go back, close suggestions, or clear the search": "Voltar, fechar as sugestões ou terminar a pesquisa",
+  "%Ln photos without a location match too.": { "one": "%Ln fotografia sem localização também corresponde.", "many": "%Ln fotografias sem localização também correspondem.", "other": "%Ln fotografias sem localização também correspondem." },
+  "Show": "Mostrar",
+  "No location": "Sem localização"
 }

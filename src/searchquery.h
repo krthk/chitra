@@ -29,10 +29,13 @@ struct SearchChip {
     QStringList names;
     int firstDay = 0;  // Date: the days it covers, as local_day (yyyymmdd)
     int lastDay = 0;
-    int id = 0;        // Place: in Regions. MediaType: a MediaKind bit, or kFavorites
+    int id = 0;        // Place: in Regions, or kNoLocation. MediaType: a MediaKind bit, or kFavorites
 
     static constexpr int kFavorites = 0;
+    // Place: the photos without a location, which no place has (#664). Offered by a search with a place, not typed.
+    static constexpr int kNoLocation = -1;
 
+    bool isNoLocation() const { return kind == Place && id == kNoLocation; }
     bool sameAs(const SearchChip &other) const { // whatever was typed for it
         return kind == other.kind && names == other.names && firstDay == other.firstDay && lastDay == other.lastDay && id == other.id
             && (kind != Words || label == other.label);
@@ -125,6 +128,7 @@ struct SearchResult {
     bool weak = false; // nobody searched for has a match that is more than a guess
     Library library = Library::Both; // the one searched
     QString cover{}; // a photo it found, as "source|id"; empty: none, or a view filter
+    qsizetype unlocated = 0; // a description with a place: how many photos without a location match it too
 };
 using SearchResultPtr = std::shared_ptr<const SearchResult>;
 

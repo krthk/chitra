@@ -572,6 +572,114 @@ private slots:
         QVERIFY(search->isCapped());
     }
 
+    // #664: a description with a place leaves out the photos without a location; the search says how many match, and
+    // lists them in the place's stead.
+    void backendSearchOffersPhotosWithoutALocation() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 10, 1); // a day each, newest first
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto id = [&](int row) { return rows[row].id; };
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET latitude = 35.68, longitude = 139.69 WHERE asset_id IN ('" + id(0).toUtf8() + "', '" + id(1).toUtf8()
+            + "', '" + id(2).toUtf8() + "');" // Tokyo; the others have no location
+            "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Anna Berg');"));
+        SearchWorker worker(opts.dataDir);
+        // Without a location: 3, 5, 4 and 6 match; 7 is below the floor, and 8 isn't found at all.
+        worker.find({id(3), id(0), id(5), id(1), id(4), id(6), id(2), id(7)}, {0.5, 0.4, 0.3, 0.2, 0.15, 0.1, 0.095, 0.05});
+        worker.faces("p1", {id(4), id(0), id(3), id(7)});
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 10, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        QSignalSpy changed(search, &chitra::SearchController::resultChanged);
+        const auto shown = [&] {
+            QStringList ids;
+            for (int i = 0; i < model->totalAssets(); ++i)
+                ids << model->compositeKeyAt(i).section('|', 1);
+            return ids;
+        };
+        const auto ended = [&] { return QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs); };
+        const auto run = [&](const QString &words) {
+            backend.leaveSearch();
+            search->run(words);
+            return ended();
+        };
+        const auto chips = [&] {
+            QStringList out;
+            for (const QVariant &chip : search->chips())
+                out << chip.toMap().value("kind").toString() + ' ' + chip.toMap().value("label").toString();
+            return out.join(", ");
+        };
+
+        QVERIFY(run("dogs japan"));
+        QCOMPARE(shown(), QStringList({id(0), id(1), id(2)}));
+        QCOMPARE(search->unlocated(), 4);
+        // Choosing them: "No location" in the place's stead, the description kept, best first.
+        changed.clear();
+        search->showUnlocated();
+        QVERIFY(ended());
+        QCOMPARE(shown(), QStringList({id(3), id(5), id(4), id(6)}));
+        QCOMPARE(chips(), QString("place No location"));
+        QCOMPARE(search->text(), QString("dogs"));
+        QCOMPARE(search->unlocated(), 0); // nothing more is left out
+        QVERIFY(!changed.isEmpty());
+        // A place typed after it takes its place.
+        search->run("dogs japan");
+        QVERIFY(ended());
+        QCOMPARE(chips(), QString("place Japan"));
+        QCOMPARE(shown(), QStringList({id(0), id(1), id(2)}));
+        QCOMPARE(search->unlocated(), 4);
+
+        // The other chips still apply: a person, then dates as well.
+        QVERIFY(run("Anna dogs japan"));
+        QCOMPARE(shown(), QStringList({id(0)}));
+        QCOMPARE(search->unlocated(), 2);
+        search->showUnlocated();
+        QVERIFY(ended());
+        QCOMPARE(shown(), QStringList({id(3), id(4)}));
+        QCOMPARE(chips(), QString("person Anna, place No location"));
+        QVERIFY(run("dogs japan"));
+        QVERIFY(search->pickDates(dayNumber(QDate(2024, 12, 29)), dayNumber(QDate(2024, 12, 30))));
+        QVERIFY(ended());
+        QCOMPARE(shown(), QStringList());
+        QCOMPARE(search->unlocated(), 2);
+        search->showUnlocated();
+        QVERIFY(ended());
+        QCOMPARE(shown(), QStringList({id(5), id(4)}));
+        QVERIFY2(chips().startsWith(QString("place No location, date ")), qPrintable(chips())); // the date's label is the locale's
+        // Backspace takes it away, as no words: it was never typed.
+        QCOMPARE(search->takeLastChipAsText(), QString("2024-12-29 \u2013 2024-12-30"));
+        QCOMPARE(search->takeLastChipAsText(), QString());
+        QCOMPARE(search->chips(), QVariantList());
+
+        // Nothing to say without a description, without a place, or when none matches.
+        QVERIFY(run("japan"));
+        QCOMPARE(search->unlocated(), 0);
+        QVERIFY(run("dogs"));
+        QCOMPARE(shown().size(), 7);
+        QCOMPARE(search->unlocated(), 0);
+        worker.find({id(0), id(3)}, {0.4, 0.05});
+        QVERIFY(run("cats japan"));
+        QCOMPARE(shown(), QStringList({id(0)}));
+        QCOMPARE(search->unlocated(), 0);
+        search->showUnlocated(); // nothing to show
+        QVERIFY(!search->isRunning());
+        QCOMPARE(chips(), QString("place Japan"));
+
+        // Nor for photos of another library than the one chosen now.
+        worker.find({id(3), id(0)}, {0.5, 0.4});
+        QVERIFY(run("dogs japan"));
+        QCOMPARE(search->unlocated(), 1);
+        search->setLibrary(chitra::Library::Shared); // as the backend tells it, before the search runs again
+        QVERIFY(search->isOutdated());
+        QCOMPARE(search->unlocated(), 0);
+        search->setLibrary(chitra::Library::Both);
+        QCOMPARE(search->unlocated(), 1);
+    }
+
     void backendSearchByChipsKeepsDays() {
         QTemporaryDir dir;
         const auto opts = backendOptions(dir);

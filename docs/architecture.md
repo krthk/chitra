@@ -1246,6 +1246,10 @@ selection, viewer, Info and export every view has. `SearchController` is created
    command line, but by id: the name was looked up while typing. Every chip must match, but places: a photo in any of
    them will do (#697). Without a description, quoted text or a person they need no index.
    Dates, favorites and one kind alone are a plain `CatalogFilter`, as a view's.
+   A description with a place is matched once more on the same thread, with `noLocation` in place of the places and
+   the rest asked the same way (so the count is what Show lists), and only counted (`SearchResult::unlocated`, the QML's `search.unlocated`): the line over the photos.
+   `showUnlocated()` runs the search shown with one "No location" place chip (`SearchChip::kNoLocation`) for its
+   places (#664).
 
 **Nothing changes until that first part arrives**: view, layout and photos switch in one turn.
 A newer search, `Esc` or going anywhere else raises the

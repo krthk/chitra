@@ -910,5 +910,8 @@
   "Choose a suggestion": "제안 선택",
   "Remove a recent search": "최근 검색 제거",
   "Stretch the chosen dates": "선택한 날짜 늘리기",
-  "Go back, close suggestions, or clear the search": "뒤로 가기, 제안 닫기 또는 검색 종료"
+  "Go back, close suggestions, or clear the search": "뒤로 가기, 제안 닫기 또는 검색 종료",
+  "%Ln photos without a location match too.": { "other": "위치 정보가 없는 사진 %Ln장도 일치합니다." },
+  "Show": "보기",
+  "No location": "위치 정보 없음"
 }

@@ -998,5 +998,8 @@
   "Choose a suggestion": "Vælg et forslag",
   "Remove a recent search": "Fjern en seneste søgning",
   "Stretch the chosen dates": "Udvid de valgte datoer",
-  "Go back, close suggestions, or clear the search": "Gå tilbage, luk forslag, eller afslut søgningen"
+  "Go back, close suggestions, or clear the search": "Gå tilbage, luk forslag, eller afslut søgningen",
+  "%Ln photos without a location match too.": { "one": "%Ln foto uden placering passer også.", "other": "%Ln fotos uden placering passer også." },
+  "Show": "Vis",
+  "No location": "Ingen placering"
 }

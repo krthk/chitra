@@ -998,5 +998,8 @@
   "Choose a suggestion": "Een suggestie kiezen",
   "Remove a recent search": "Een recente zoekopdracht verwijderen",
   "Stretch the chosen dates": "De gekozen datums uitbreiden",
-  "Go back, close suggestions, or clear the search": "Terug, suggesties sluiten of zoeken beëindigen"
+  "Go back, close suggestions, or clear the search": "Terug, suggesties sluiten of zoeken beëindigen",
+  "%Ln photos without a location match too.": { "one": "%Ln foto zonder locatie past ook.", "other": "%Ln foto’s zonder locatie passen ook." },
+  "Show": "Tonen",
+  "No location": "Geen locatie"
 }

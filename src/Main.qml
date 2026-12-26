@@ -97,7 +97,7 @@ ApplicationWindow {
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
                                                  || Boolean(indexNotice.item && (indexNotice.item as IndexNotice).controlFocused)
                                                  || sidebar.takesReturn(activeFocusItem)
-                                                 || scrubberRail.activeFocus
+                                                 || scrubberRail.activeFocus || unlocatedButton.activeFocus
     function focusVisibleContent() {
         if (win.inPeople && win.activePeopleView) {
             win.activePeopleView.takeFocus()
@@ -2451,6 +2451,62 @@ ApplicationWindow {
                                     ? qsTr("These are weak matches and may be someone else.")
                                     : qsTr("Matched by face, so a few may be someone else.")
                             }
+                        }
+
+                        // A place leaves out the photos without a location: how many of them match too, and a way to them (#664).
+                        RowLayout {
+                            id: unlocatedNote
+                            objectName: "unlocatedNote"
+                            readonly property int count: win.inSearch ? backend.search.unlocated : 0 // reading it creates it
+                            visible: count > 0 && !win.removingLibrary
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 16
+                            Layout.rightMargin: 16
+                            Layout.bottomMargin: 6
+                            spacing: 8
+
+                            Label {
+                                id: unlocatedText
+                                objectName: "unlocatedNoteText"
+                                Layout.preferredWidth: implicitWidth // the button right after it
+                                Layout.minimumWidth: 0 // and the text cut in a narrow window
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                font.pixelSize: 12
+                                color: theme.colors.muted || theme.foreground
+                                text: {
+                                    const _lang = translator.language
+                                    return qsTr("%Ln photos without a location match too.", "", unlocatedNote.count)
+                                }
+                            }
+
+                            // A button the keyboard reaches with Tab: in the search field, letters are typed.
+                            AbstractButton {
+                                id: unlocatedButton
+                                objectName: "unlocatedButton"
+                                focusPolicy: Qt.TabFocus
+                                text: {
+                                    const _lang = translator.language
+                                    return qsTr("Show")
+                                }
+                                Accessible.role: Accessible.Button
+                                Accessible.name: text
+                                Accessible.description: unlocatedText.text
+                                Keys.onReturnPressed: clicked()
+                                Keys.onEnterPressed: clicked()
+                                onClicked: {
+                                    backend.search.showUnlocated()
+                                    win.focusVisibleContent()
+                                }
+                                contentItem: Label {
+                                    text: unlocatedButton.text
+                                    font.pixelSize: 12
+                                    font.underline: unlocatedButton.hovered || unlocatedButton.activeFocus
+                                    color: theme.accent
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
                         }
 
                         // Main Grid + Compressed Views + All-In-One-Page Timeline Rail

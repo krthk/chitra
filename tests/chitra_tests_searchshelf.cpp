@@ -487,10 +487,14 @@ private slots:
                 shelf.endSearch();
             }
             shelf.remember({{anna}, {}}, {}); // one chip
+            shelf.endSearch();
+            // "No location" is no place of the map, and comes back as it was (#664).
+            shelf.remember({{anna, Chip{Chip::Place, "No location", {}, {}, 0, 0, Chip::kNoLocation}}, "dogs"}, {});
             QVERIFY(loaded.wait(kWorkerMs));
             QCOMPARE(shelf.recents().size(), chitra::SearchSuggestions::kMaxRecents);
-            QCOMPARE(shelf.recents().value(0).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2019"}));
-            QCOMPARE(shelf.recents().last().toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2012"}));
+            QCOMPARE(shelf.recents().value(0).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "No location", "dogs"}));
+            QCOMPARE(shelf.recents().value(1).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2019"}));
+            QCOMPARE(shelf.recents().last().toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2013"}));
             QVERIFY(!ShelfLibrary::listed(shelf.recents(), {"label"}).contains(before)); // the oldest went
             kept = shelf.recents();
         } // saved by now

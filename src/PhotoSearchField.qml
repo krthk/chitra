@@ -206,7 +206,7 @@ FocusScope {
         edited = true
         const rest = input.text
         const words = search.takeLastChipAsText()
-        input.text = words + (rest.length > 0 ? " " + rest : "")
+        input.text = words + (words.length > 0 && rest.length > 0 ? " " : "") + rest // "No location" leaves no words
         input.cursorPosition = words.length
         search.read(input.text)
     }
