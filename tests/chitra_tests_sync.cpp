@@ -3418,6 +3418,55 @@ exit 1
         QCOMPARE(backend.errorMessage(), check);
     }
 
+    // More than 500 dropped files are posted in batches, each answered on its own: a later batch's
+    // success leaves an earlier one's failures said, with the photos of both counted.
+    void uploadPostBatchesKeepAnEarlierFailureSaid() {
+        AlbumRig rig;
+        QVERIFY(rig.start("post_batches"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        const QString files = rig.dir.filePath("files");
+        QVERIFY(QDir().mkpath(files));
+        for (const char *name : {"a.jpg", "b.jpg", "c.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg", files + "/c.jpg"}, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        const QString failed("1 photos couldn’t be posted to “Party”.");
+        QTRY_COMPARE(rig.said.count(failed), 2); // after each batch
+        QTest::qWait(100);
+        QVERIFY2(!rig.said.filter("Posted").size(), qPrintable(rig.said.join('|')));
+        QCOMPARE(backend.errorMessage(), failed);
+        QVERIFY(!rig.picker()->posting());
+
+        // A new drop is a run of its own.
+        QVERIFY(rig.setMode(""));
+        backend.uploads()->addPaths({files + "/a.jpg"}, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        QTRY_COMPARE(backend.noticeMessage(), QString("Posted 1 photos to “Party”."));
+    }
+
+    // A pass's progress that comes after the user signed out gets no answer: the iCloud menu doesn't go
+    // back to posting.
+    void uploadPostProgressAfterSignOutShowsNoPosting() {
+        AlbumRig rig;
+        QVERIFY(rig.start("post_holds"));
+        chitra::Backend &backend = *rig.backend;
+        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        const QString file = rig.dir.filePath("a.jpg");
+        QVERIFY(write(file, tinyJpeg()));
+        backend.uploads()->addPaths({file}, "PARTY");
+        QTRY_VERIFY(backend.uploads()->confirmPost());
+        backend.uploads()->confirm(true);
+        QTRY_VERIFY(rig.picker()->postingUploads());
+        QVERIFY(rig.setMode("progress_at_sign_out"));
+        backend.signOut();
+        QVERIFY(!rig.picker()->posting());
+        QTRY_VERIFY(!backend.canUpload()); // the sidecar's capabilities, after the progress
+        QVERIFY(!rig.picker()->posting() && !rig.picker()->postingUploads());
+    }
+
     // Remove from Album waits for the user's other album changes, also while dropped files are posted.
     void removalWaitsForThePickerWhileDroppedFilesArePosted() {
         RemovalRig rig;

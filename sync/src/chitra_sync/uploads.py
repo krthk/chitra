@@ -100,6 +100,8 @@ class Uploader:
             self._state(row, "discarded")
         if gone:
             self._catalog_changed(deleted=len(gone))
+            # A held or queued one kept its Shared Album's posts waiting: they may go now (#670).
+            self._s._start_post_waiting()
 
     def announce(self) -> None:
         """Tell a (re)connected UI what is still waiting, so it can show it.
@@ -235,6 +237,9 @@ class Uploader:
             # Through the server, so a favorite or delete confirmed meanwhile isn't undone.
             self._s._upsert_asset_batch([catalog_row])
         album_code = self._add_to_album(row, lib, asset_id if asset is not None else "", api, session)
+        if row.get("post_album_id") and not asset_id:
+            # iCloud named no photo, nor did the read-back find one: there is nothing to post (#670).
+            album_code = "album_failed"
         if album_code and not self._s._app_here:
             # Nobody would hear of it. Kept as failed: a retry finds the photo in iCloud, and adds it.
             self._catalog_changed(inserted=int(asset is not None))

@@ -33,6 +33,7 @@ class Uploads:
         self.copies: dict[str, str] = {}  # file stem: the stem of the file it is a copy of
         self.before: dict[str, Any] = {}  # file name: called before its upload
         self.read_back_fails = False
+        self.unnamed = False  # iCloud's answer names no photo
 
     def upload_file(self, path: str, *, zone_name: str, import_group: Any = None) -> Any:
         name = Path(path).name
@@ -44,7 +45,7 @@ class Uploads:
         stem = self.copies.get(Path(path).stem, Path(path).stem)
         asset_id = f"A_{stem}"
         self.rig.photo(asset_id, f"{stem}.JPG", catalog=False, cached=False)
-        return SimpleNamespace(cplAsset=asset_id, cplMaster=f"M_{asset_id}", filename=name,
+        return SimpleNamespace(cplAsset=None if self.unnamed else asset_id, cplMaster=f"M_{asset_id}", filename=name,
                                is_duplicate=stem in self.duplicates or Path(path).stem in self.copies)
 
     def _hydrate_uploaded_asset(self, result: Any) -> Any:
@@ -163,6 +164,40 @@ class UploadPostTests(SharedAlbumRig):
         self.srv.handle_command({"cmd": "upload_discard", "upload_ids": [reply["uploads"][0]["upload_id"]]})
         self.again()
         self.assertEqual((self.hosts.posts(), self.waiting(), self.sql("SELECT * FROM upload_queue")), ([], [], []))
+
+    def test_a_held_upload_discarded_lets_the_posts_it_kept_waiting_go(self) -> None:
+        """With sync paused and the window left open, nothing else would start the pass."""
+        with patch.object(self.srv, "_start_post_waiting"):
+            self.upload("IMG1.JPG")
+        reply = self.upload("IMG2.JPG", hold=True)  # another drop, in its Undo window
+        self.assertEqual((self.hosts.posts(), self.waiting()), ([], [("MINE", "A_IMG1")]))
+        self.srv.handle_command({"cmd": "upload_discard", "upload_ids": [reply["uploads"][0]["upload_id"]]})
+        self.settle()
+        self.assertEqual(self.sent_names(), ["IMG1.jpg"])
+        self.assertEqual(self.uploads.calls, ["IMG1.JPG"])
+
+    def test_an_upload_icloud_names_no_photo_for_says_its_post_wasnt_made(self) -> None:
+        """Neither the upload's answer nor the read-back gives the photo: the user hears it wasn't posted."""
+        self.uploads.unnamed = self.uploads.read_back_fails = True
+        self.upload("IMG1.JPG")
+        state = self.events("upload_state")[-1]
+        self.assertEqual((state["state"], state.get("code")), ("done", "album_failed"))
+        self.assertEqual((self.hosts.posts(), self.waiting(), self.sql("SELECT * FROM upload_queue")), ([], [], []))
+
+    def test_an_upload_icloud_names_no_photo_for_after_the_app_closed_is_kept_to_retry(self) -> None:
+        self.srv._app_here, self.srv._app_work_goes_on = False, True  # it closed, and its uploads go on
+        self.uploads.unnamed = self.uploads.read_back_fails = True
+        reply = self.upload("IMG1.JPG")
+        self.assertEqual(self.sql("SELECT state, error_code, post_album_id FROM upload_queue"),
+                         [("failed", "album_failed", "MINE")])
+        self.assertEqual((self.hosts.posts(), self.waiting()), ([], []))
+        self.uploads.unnamed = self.uploads.read_back_fails = False
+        self.uploads.duplicates = {"IMG1"}  # iCloud has it by now
+        self.srv._app_here = True  # the app is back, and the user retries it
+        self.srv.handle_command({"cmd": "upload_retry", "upload_ids": [reply["uploads"][0]["upload_id"]]})
+        self.settle()
+        self.assertEqual(self.sent_names(), ["IMG1.jpg"])
+        self.assertEqual((self.waiting(), self.sql("SELECT * FROM upload_queue")), ([], []))
 
     def test_a_bad_target_refuses_the_whole_command(self) -> None:
         for target, code in (({"post_album_id": "MINE", "album_id": "TRIP"}, "invalid_request"),

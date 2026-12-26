@@ -94,9 +94,15 @@ def end_upload_post(album_id, ids, codes):
 def post_uploads(posts, mode):
     """Once the queue is empty, the photos dropped on a Shared Album are posted to it (v30). Modes:
     "post_fails:<code>,...": the last ones fail with these codes; "post_holds": the first is posted,
-    and the answer waits for a sync_start."""
+    and the answer waits for a sync_start; "post_batches": two batches, the first's last photo refused."""
     global held_upload_post
     for album_id, ids in posts.items():
+        if mode == "post_batches":
+            for batch, codes in ((ids[:-1], ["refused"]), (ids[-1:], [])):
+                emit({"event": "shared_album_progress", "id": None, "album_id": album_id, "total": len(batch),
+                      "done": len(batch), "from_upload": True})
+                end_upload_post(album_id, batch, codes)
+            continue
         codes = [c for c in mode.partition(":")[2].split(",") if c] if mode.startswith("post_fails:") else []
         progress = {"event": "shared_album_progress", "id": None, "album_id": album_id, "total": len(ids),
                     "from_upload": True}
@@ -162,6 +168,11 @@ for line in sys.stdin:
         if mode == "only_shared":
             emit({"event": "libraries_failed"})
     elif command == "sign_out":
+        mode_file = script.with_suffix(".mode")
+        if mode_file.exists() and mode_file.read_text().strip() == "progress_at_sign_out":
+            # A pass's progress, sent before the sign-out was read; the retired pass answers nothing.
+            emit({"event": "shared_album_progress", "id": None, "album_id": "PARTY", "total": 2, "done": 1,
+                  "from_upload": True})
         emit({"event": "auth_state", "state": "needs_login"})
         emit({"event": "capabilities"})
     elif command in ("fetch_assets", "cancel_fetches"):  # never answered; kept apart from the writes
