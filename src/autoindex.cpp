@@ -124,6 +124,9 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
         note(row);
         seen += '|' + IndexReader::cropVersion(paths.cacheDir, QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(row, 0))));
     });
+    // And the faces confirmed in Apple Photos (asset_faces): few, and only names are made of them.
+    catalog.rows("SELECT asset_id, n, person_id, not_person_id, center_x, center_y FROM asset_faces WHERE source_id = 'icloud' "
+                 "ORDER BY asset_id, n;", note);
     out.fingerprint = QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex() + '/';
     seen.clear();
     // Larger ones, also those the user opened, apart: they only matter while photos wait for one.
@@ -388,8 +391,10 @@ void AutoIndex::planned() {
             + (textRoom() ? double(text) * indexworker::kLargerImageBytes : 0);
     m_left = wantFaces + wantText;
     // What arrived while the photos here were looked at is looked at, too. What is left of the same
-    // ones can't be read.
-    if (setup || (plan.value(QStringLiteral("local")).toBool() && m_localDone != m_look.fingerprint)) {
+    // ones can't be read. Faces are named once, when nothing more is fetched: each fetch step can find more.
+    const bool local = plan.value(QStringLiteral("local")).toBool()
+                       && !(plan.value(QStringLiteral("onlyNames")).toBool() && wantFaces + wantText > 0);
+    if (setup || (local && m_localDone != m_look.fingerprint)) {
         step(QStringLiteral("local"), 0);
     } else if (wantFaces > 0) {
         step(QStringLiteral("faces"), std::min(wantFaces, faceRoom()));
@@ -486,6 +491,8 @@ void AutoIndex::ended(const QString &message, bool failed) {
         m_noDownloads = true;
     else if (job->photosRead() == 0) // iCloud has none, each failed, the cache dropped them unread, or the library's folder can't hold chitra-sync
         (m_lastStep == QLatin1String("faces") ? m_facesAgain : m_textAgain).setRemainingTime(m_host.downloadsAgainMs);
+    if (m_lastStep != QLatin1String("local") && job->photosRead() > 0)
+        m_localDone.clear(); // what it read may need naming, whether or not the library looks different
     begin();
 }
 

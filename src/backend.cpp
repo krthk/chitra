@@ -1059,8 +1059,9 @@ void Backend::attachSource(ICloudSource *source) {
         m_backgroundDone = done;
         m_backgroundTotal = total;
         emit backgroundChanged();
-        if (before == QLatin1String("people") && phase != before)
-            m_autoIndex->consider(); // the pictures of people come after the sync's idle
+        // The pictures of people, and the faces confirmed in Photos (#695), come after the sync's idle.
+        if ((before == QLatin1String("people") || before == QLatin1String("faces")) && phase != before)
+            m_autoIndex->consider();
     });
 
     connect(source, &ICloudSource::authRequired, this, [this](const QString &state, const QString &hint) {

@@ -881,7 +881,7 @@ inline QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath
     const auto executable = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
     const bool ok = write(mock, QByteArray(
         "#!/usr/bin/env python3\n"
-        "import json, os, sqlite3, sys\n"
+        "import json, os, sqlite3, sys, threading, time\n"
         "db_path, batch_dir = sys.argv[sys.argv.index('--db') + 1], sys.argv[sys.argv.index('--batches') + 1]\n"
         "n = 1\n"
         "def emit(o):\n"
@@ -929,6 +929,16 @@ inline QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath
         "            os.remove(people)\n"
         "            faces = os.path.exists(os.path.join(batch_dir, 'faces-pending'))\n" // a faces pass that goes on
         "            emit({'event': 'background_progress', 'phase': 'faces' if faces else '', 'done': 0, 'total': 0})\n"
+        "            if faces and os.path.exists(os.path.join(batch_dir, 'faces-later')):\n" // ...until faces.sql comes
+        "                def faces_pass():\n"
+        "                    path = os.path.join(batch_dir, 'faces.sql')\n"
+        "                    while not os.path.exists(path): time.sleep(0.02)\n"
+        "                    con = sqlite3.connect(db_path, isolation_level=None)\n"
+        "                    con.executescript(open(path).read())\n"
+        "                    con.close()\n"
+        "                    os.remove(path)\n"
+        "                    emit({'event': 'background_progress', 'phase': '', 'done': 0, 'total': 0})\n"
+        "                threading.Thread(target=faces_pass, daemon=True).start()\n"
         "    elif cmd == 'shutdown':\n"
         "        break\n"))
         && QFile::setPermissions(mock, executable)

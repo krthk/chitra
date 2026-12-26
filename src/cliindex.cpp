@@ -174,6 +174,7 @@ public:
             const QString stage = e.value(QStringLiteral("stage")).toString();
             line((stage == QLatin1String("text")    ? QStringLiteral("Reading the text in %1 photos on the %2")
                   : stage == QLatin1String("faces") ? QStringLiteral("Looking for faces in %1 photos on the %2")
+                  : stage == QLatin1String("names") ? QStringLiteral("Naming the faces, in %1 steps on the %2")
                                                     : QStringLiteral("Indexing %1 photos on the %2"))
                      .arg(number(e, "total"), processor(e)));
         } else if (kind == QLatin1String("progress")) {
@@ -386,9 +387,10 @@ int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &
 
 // After a build: has `fetcher` download a larger image of the photos that need one, and has the
 // worker look at those again. `done` is the last build's last event, and is replaced. *goOn is
-// false when asking for more is of no use now.
+// false when asking for more is of no use now. *summary is set to the fetch_done event, which the
+// caller shows: the faces are named after it, and it is the last line.
 int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limit, bool cpu, bool json,
-                Progress &progress, const ShowLine &show, bool *goOn) {
+                Progress &progress, const ShowLine &show, bool *goOn, QJsonObject *summary) {
     const bool thumbnails = what.tier == chitra::CacheTier::Thumb;
     const QString size = QLatin1String(what.size);
     const auto emitEvent = [&](const QJsonObject &event) {
@@ -416,7 +418,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
                    {QStringLiteral("failures"), failures}};
         if (outcome == QLatin1StringView("offline") || outcome == QLatin1StringView("not_shareable"))
             event.insert(QStringLiteral("reason"), fetcher.problem());
-        emitEvent(event);
+        *summary = event;
         return 0; // the index itself is built, whatever became of the downloads
     };
     const auto cancelled = [&] {
@@ -517,7 +519,8 @@ int runIndex(const QStringList &args) {
     const QString command = QStringLiteral("index");
     QCommandLineParser parser;
     // --make-way is the app's (IndexJob): larger images leave a full cache before what the user opened.
-    for (const char *name : {"json", "help", "cpu", "fetch", "fetch-thumbnails", "make-way"})
+    // --no-names too: it fetches in steps, and names once they are done (AutoIndex).
+    for (const char *name : {"json", "help", "cpu", "fetch", "fetch-thumbnails", "make-way", "no-names"})
         parser.addOption(QCommandLineOption(QLatin1String(name)));
     for (const char *name : {"limit", "fetch-limit"})
         parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
@@ -578,7 +581,12 @@ int runIndex(const QStringList &args) {
                                            .arg(asked->maxLimit).arg(QLatin1String(asked->flag)));
     }
 
+    const bool fetching = std::any_of(std::begin(kFetches), std::end(kFetches),
+                                      [&](const Fetch &kind) { return parser.isSet(QLatin1String(kind.flag)); });
     QStringList arguments{what, isBuild ? QStringLiteral("--json-progress") : QStringLiteral("--json")};
+    // With a fetch the photos looked at again can change the names: they come once, at the end.
+    if (isBuild && (fetching || parser.isSet(QStringLiteral("no-names"))))
+        arguments << QStringLiteral("--no-names");
     if (parser.isSet(QStringLiteral("cpu")))
         arguments << QStringLiteral("--cpu");
     if (parser.isSet(QStringLiteral("limit"))) {
@@ -619,12 +627,45 @@ int runIndex(const QStringList &args) {
     if (code == 0 && isBuild && !json)
         progress.suggestFetch(last, !parser.isSet(QStringLiteral("fetch")), !parser.isSet(QStringLiteral("fetch-thumbnails")));
     bool goOn = true;
+    QJsonObject summary; // the last fetch_done: the last line, after the names
+    const auto showSummary = [&] {
+        if (!summary.isEmpty())
+            show(QJsonDocument(summary).toJson(QJsonDocument::Compact) + '\n', summary);
+        summary = {};
+    };
     Fetcher fetcher(chitra::Backend::defaultOptions(), parser.isSet(QStringLiteral("make-way")));
     for (const Fetch &what : kFetches) {
-        if (code == 0 && goOn && parser.isSet(QLatin1String(what.flag)))
+        if (code == 0 && goOn && parser.isSet(QLatin1String(what.flag))) {
+            showSummary();
             code = g_stopped ? kCancelled
                              : fetchLarger(what, fetcher, &last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
-                                           parser.isSet(QStringLiteral("cpu")), json, progress, show, &goOn);
+                                           parser.isSet(QStringLiteral("cpu")), json, progress, show, &goOn, &summary);
+        }
+    }
+    // The build before named nothing, and the photos looked at again lost the names of their faces if those changed:
+    // they are named once, at the end. What went wrong comes after the fetch's summary, as the last line.
+    if (fetching && code == 0 && !g_stopped && !parser.isSet(QStringLiteral("no-names"))) {
+        QJsonObject named;
+        QList<std::pair<QByteArray, QJsonObject>> failed;
+        code = runWorker({QStringLiteral("name"), QStringLiteral("--json-progress")}, progress,
+                         [&](const QByteArray &text, const QJsonObject &event) {
+            if (event.contains(QStringLiteral("error")))
+                failed.append({text, event});
+            else if (event.value(QStringLiteral("event")).toString() != QLatin1String("done"))
+                show(text, event);
+        }, &named);
+        showSummary();
+        for (const auto &[text, event] : failed)
+            show(text, event);
+        if (code != 0 && failed.isEmpty() && json) { // it crashed or didn't start: stderr says how
+            const QJsonObject error{{QStringLiteral("error"),
+                                     QJsonObject{{QStringLiteral("code"), code == kCancelled ? QStringLiteral("cancelled")
+                                                                                             : QStringLiteral("internal")},
+                                                 {QStringLiteral("message"), QStringLiteral("Naming the faces failed")}}}};
+            show(QJsonDocument(error).toJson(QJsonDocument::Compact) + '\n', error);
+        }
+    } else {
+        showSummary();
     }
     progress.end();
     return code;

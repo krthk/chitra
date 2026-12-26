@@ -77,9 +77,11 @@ def drop_tree_of_other_generator(build: Path, generator: str) -> None:
 
 
 def cmake_configure_command(root: Path, build: Path, profile: str, ccache: str | None = None,
-                            generator: str = "Unix Makefiles") -> list:
+                            generator: str = "Unix Makefiles", pinned: bool = False) -> list:
     build_type = "Debug" if profile == "sanitizer" else "Release"
     cmd = ["cmake", "-S", root, "-B", build, "-G", generator, f"-DCMAKE_BUILD_TYPE={build_type}"]
+    if pinned:  # CI's container has every test's Python packages: none may skip for want of one
+        cmd.append("-DCHITRA_REQUIRE_NAMING_TESTS=ON")
     if ccache:
         cmd.append(f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}")
     if profile == "sanitizer":
@@ -495,7 +497,8 @@ def main():
             else:
                 env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
 
-        configure = cmake_configure_command(root, build, args.profile, ccache, generator) + [f"-DCHITRA_SYNC_PYTHON={venv_python}"]
+        configure = cmake_configure_command(root, build, args.profile, ccache, generator,
+                                            pinned=report["environment"]["pinned"]) + [f"-DCHITRA_SYNC_PYTHON={venv_python}"]
         if ccache:
             # One cache shared by every profile; HOME is a throwaway sandbox here.
             env.setdefault("CCACHE_DIR", str(build_root / "ccache"))

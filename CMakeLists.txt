@@ -291,6 +291,35 @@ set_tests_properties(chitra_index_tests PROPERTIES LABELS "pure-python")
 add_test(NAME chitra_index_faces_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_faces.py" -v)
 set_tests_properties(chitra_index_faces_tests PROPERTIES LABELS "pure-python")
+# Naming the faces (#679) needs numpy, which the worker gets from its script header and the sidecar's Python lacks. Its
+# tests run with a Python that has it already, prepared beforehand, as the tests never install anything: CI's system
+# Python (python-numpy in ci/packages.txt), or -DCHITRA_NAMING_PYTHON=<a python>. Without one they are skipped, said
+# here and in ctest's summary; with CHITRA_REQUIRE_NAMING_TESTS (the QA runner in CI's container) that is an error.
+set(CHITRA_NAMING_PYTHON "" CACHE FILEPATH "A Python with numpy, for the face naming tests")
+option(CHITRA_REQUIRE_NAMING_TESTS "Refuse to configure without a Python with numpy for the face naming tests" OFF)
+set(chitra_naming_python "")
+foreach(candidate IN ITEMS "${CHITRA_NAMING_PYTHON}" "${Python3_EXECUTABLE}" "${CHITRA_SYNC_PYTHON}")
+  if(candidate AND NOT chitra_naming_python)
+    execute_process(COMMAND "${candidate}" -c "import numpy" RESULT_VARIABLE chitra_no_numpy OUTPUT_QUIET ERROR_QUIET)
+    if(chitra_no_numpy EQUAL 0)
+      set(chitra_naming_python "${candidate}")
+    endif()
+  endif()
+endforeach()
+# Also for single_instance_tests: `chitra index --fetch-thumbnails`, then a search by name.
+target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_NAMING_PYTHON="${chitra_naming_python}")
+if(chitra_naming_python)
+  add_test(NAME chitra_index_names_tests
+    COMMAND "${chitra_naming_python}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_names.py" -v)
+  set_tests_properties(chitra_index_names_tests PROPERTIES ENVIRONMENT "CHITRA_BINARY=$<TARGET_FILE:chitra>")
+elseif(CHITRA_REQUIRE_NAMING_TESTS)
+  message(FATAL_ERROR "No Python with numpy for chitra_index_names_tests: install python-numpy, or pass -DCHITRA_NAMING_PYTHON")
+else()
+  set(chitra_skip_naming "No Python with numpy: the face naming tests are skipped (pass -DCHITRA_NAMING_PYTHON=<a python with numpy>)")
+  message(STATUS "${chitra_skip_naming}")
+  add_test(NAME chitra_index_names_tests COMMAND "${CMAKE_COMMAND}" -E echo "${chitra_skip_naming}")
+  set_tests_properties(chitra_index_names_tests PROPERTIES SKIP_REGULAR_EXPRESSION "face naming tests are skipped")
+endif()
 # The commands that drive it, in the built binary.
 add_test(NAME chitra_cli_index_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_cli_index.py" -v)
