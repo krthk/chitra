@@ -96,8 +96,8 @@ opens Chitra's sign-in.
   a stretch, also over New Year (`Shift`+click extends it). Click a date chip to choose again, or reach it with
   `Shift`+`Tab` and press `Enter`. Remove a
   recent search with `Del` or its right-click menu. Typing while the keyboard is in the shelf goes on in the
-  field. `Enter`, `Esc` or a click in the photos closes it; a double-click there opens the photo the first click
-  was on. Signing out and removing the library forgets your recent searches too.
+  field. `Enter`, `Esc` or a click anywhere outside the bar and the shelf closes it, and the click does what it
+  does there; a double-click on a photo opens the photo the first click was on. Signing out and removing the library forgets your recent searches too.
 
   Names, dates and quoted words become chips, and everything has to match: `Anna 2019 snow`. Several
   people must all be in the photo; several places mean any of them. The bar says so: *and* between

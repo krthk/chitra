@@ -518,6 +518,9 @@ def describe(e: dict) -> str | None:
     if ev == "image" and (not e.get("ok", True) or e.get("ms", 0) > 200):
         outcome = "failed after" if not e.get("ok", True) else "took"
         return f"{e.get('tier')} image {e.get('asset')} {outcome} {e.get('ms', 0):.0f} ms"
+    if ev == "shelf":
+        detail = e.get("reason") or e.get("kind")
+        return f"search shelf {e.get('action')}" + (f" ({detail})" if detail else "")
     if ev == "view":
         return f"view {e.get('view')}" + (f" viewer #{e.get('index')}" if e.get("viewer") else "")
     return None

@@ -14,6 +14,7 @@
 
 #include "indexreader.h"
 #include "indexworker.h"
+#include "recorder.h"
 #include "searchsuggestions.h"
 
 namespace chitra {
@@ -391,6 +392,10 @@ bool SearchController::pickDates(int firstDay, int lastDay, const QVariant &type
     if (!dateOf(firstDay).isValid() || !dateOf(lastDay).isValid())
         return false;
     return pick(dateChip(firstDay, lastDay, QLocale()), typed);
+}
+
+void SearchController::recordShelf(const QString &action, const QString &detail) const {
+    rec::shelf(action, detail);
 }
 
 bool SearchController::pickRecent(int index) {
