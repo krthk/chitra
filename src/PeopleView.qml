@@ -33,9 +33,9 @@ Item {
         switch (root.problem) {
         case "": break
         case "no-index":
-        case "no-faces": return qsTr("Your photos haven’t been scanned for faces yet")
-        case "other-version": return qsTr("Search needs to rescan your photos after an update")
-        case "no-uv": return qsTr("Search needs a free tool called uv. Install it with your package manager.")
+        case "no-faces": return qsTr("Your photos haven’t been indexed for faces yet")
+        case "other-version": return qsTr("Your photos need indexing again after an update")
+        case "no-uv": return qsTr("Install uv to search photos")
         case "no-runtime": return qsTr("Search needs to be set up again")
         case "sample-library": return ""
         default: return qsTr("Couldn’t count each person’s photos")
@@ -43,8 +43,8 @@ Item {
         if (!root.people || root.people.lookedAt >= root.people.lookedAtOf)
             return ""
         if (action.why !== "") // it doesn't go on
-            return qsTr("Scanned %1 of %2 photos for faces.").arg(root.number(root.people.lookedAt)).arg(root.number(root.people.lookedAtOf)) + " " + action.why
-        return qsTr("Scanned %1 of %2 photos for faces so far").arg(root.number(root.people.lookedAt))
+            return qsTr("Indexed %1 of %2 photos for faces.").arg(root.number(root.people.lookedAt)).arg(root.number(root.people.lookedAtOf)) + " " + action.why
+        return qsTr("Indexed %1 of %2 photos for faces so far").arg(root.number(root.people.lookedAt))
                                                              .arg(root.number(root.people.lookedAtOf))
     }
 

@@ -3333,20 +3333,20 @@ private slots:
             return QJsonArray{QJsonObject{{"event", "fetch_done"}, {"outcome", outcome}, {"remaining", remaining}}};
         };
         const auto error = [](const char *code) { return QJsonArray{QJsonObject{{"error", QJsonObject{{"code", code}, {"message", "m"}}}}}; };
-        QTest::newRow("done") << fetched("done", 0) << 0 << "Finished scanning photos" << false;
+        QTest::newRow("done") << fetched("done", 0) << 0 << "Finished indexing" << false;
         QTest::newRow("some left") << fetched("done", 1200) << 0 << "Done. 1,200 photos are left for another time." << false;
         QTest::newRow("some failed") << QJsonArray{QJsonObject{{"event", "fetch_done"}, {"outcome", "done"}, {"remaining", 5}, {"failed", 2}}}
                                      << 0 << "Done, but 2 photos couldn’t be downloaded. You can try again later." << false;
         QTest::newRow("offline") << fetched("offline", 5) << 0
-                                 << "The photos on this computer are scanned. The rest need iCloud, which is offline or signed out." << true;
+                                 << "The photos on this computer are indexed. The rest need iCloud, which is offline or signed out." << true;
         QTest::newRow("timed out") << fetched("timed_out", 5) << 0
-                                   << "The photos on this computer are scanned, but more couldn’t be downloaded." << true;
+                                   << "The photos on this computer are indexed, but more couldn’t be downloaded." << true;
         QTest::newRow("not shareable") << fetched("not_shareable", 5) << 0
-                                       << "The photos on this computer are scanned, but more couldn’t be downloaded." << true;
-        QTest::newRow("locked") << error("locked") << 14 << "Search is already being prepared from a terminal." << true;
+                                       << "The photos on this computer are indexed, but more couldn’t be downloaded." << true;
+        QTest::newRow("locked") << error("locked") << 14 << "Indexing is running in a terminal" << true;
         QTest::newRow("no download") << error("download_failed") << 13
                                      << "Couldn’t download search files. Check your connection and try again." << true;
-        QTest::newRow("broken") << QJsonArray{} << 3 << "Couldn’t scan your photos. See Diagnostics for details." << true;
+        QTest::newRow("broken") << QJsonArray{} << 3 << "Couldn’t index your photos. See Diagnostics for details." << true;
     }
 
     void indexJobRunsAndSaysHowItEnded() {
@@ -3407,13 +3407,13 @@ private slots:
         };
         run();
         QCOMPARE(worker.asked().last(), QString("index --json"));
-        QCOMPARE(ended[0][0].toString(), QString("The photos on this computer are scanned. The rest need iCloud, which is offline or signed out."));
+        QCOMPARE(ended[0][0].toString(), QString("The photos on this computer are indexed. The rest need iCloud, which is offline or signed out."));
         QCOMPARE(ended[0][1].toBool(), false); // as it said it would
         ended.clear();
         online = true;
         run();
         QCOMPARE(worker.asked().last(), QString("index --json --fetch-thumbnails --fetch-limit 70"));
-        QCOMPARE(ended[0][0].toString(), QString("Finished scanning photos"));
+        QCOMPARE(ended[0][0].toString(), QString("Finished indexing"));
     }
 
     void autoIndexGoesOnUntilNothingIsLeft() {
@@ -3688,7 +3688,7 @@ private slots:
         QTest::addColumn<QString>("code");
         QTest::addColumn<QString>("failure");
         QTest::newRow("no network for the models") << "download_failed" << "Couldn’t download search files. Check your connection and try again.";
-        QTest::newRow("worker error") << "internal" << "Couldn’t scan your photos. See Diagnostics for details.";
+        QTest::newRow("worker error") << "internal" << "Couldn’t index your photos. See Diagnostics for details.";
     }
     void autoIndexFailsOncePerStart() {
         QFETCH(QString, code);
@@ -4269,7 +4269,7 @@ private slots:
         lib.start();
         const QLocale here;
         QTRY_COMPARE_WITH_TIMEOUT(lib.backend->isIndexRunning() ? lib.backend->indexJob()->statusText() : QString(),
-                                  QString("Preparing search: %1 of %2").arg(here.toString(61'258), here.toString(64'502)), kWorkerMs);
+                                  QString("Indexing %1 of %2").arg(here.toString(61'258), here.toString(64'502)), kWorkerMs);
         QVERIFY(lib.backend->indexJob()->timeLeft().contains('3')); // of what is left: 162 s
     }
 
@@ -4320,7 +4320,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.backend->isIndexRunning() ? lib.backend->indexJob()->statusText() : QString(),
                                   QString(stage == "text"    ? "Reading text in photos: %1 of %2"
                                           : stage == "faces" ? "Finding faces: %1 of %2"
-                                                             : "Preparing search: %1 of %2")
+                                                             : "Indexing %1 of %2")
                                       .arg(here.toString(done), here.toString(total)), kWorkerMs);
     }
 
@@ -4772,7 +4772,7 @@ private slots:
         job->check("");
         QTRY_VERIFY_WITH_TIMEOUT(job->plan().value("ready").toBool(), kWorkerMs);
         QVERIFY(job->start());
-        QTRY_COMPARE_WITH_TIMEOUT(job->statusText(), QString("Preparing search: 0 of 6"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(job->statusText(), QString("Indexing 0 of 6"), kWorkerMs);
         QVERIFY(backend->isIndexRunning());
         QVERIFY2(worker.asked().last().startsWith("build --json-progress"), qPrintable(worker.asked().last()));
         if (how == "stop") {

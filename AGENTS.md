@@ -299,7 +299,7 @@ Readers know computers, but don't write software and haven't seen the code.
   setting, "downloaded" is better for photos.
 - One idea in a sentence, one sentence where one will do. A setting has a short name, and help that says what changes for the
   user. Leave out what the control already shows.
-- One word for one thing: **sync** (not updates or refresh), **scan** photos and **prepare search**, **upload**, **thumbnail** (in the grid)
+- One word for one thing: **sync** (not updates or refresh), **index** photos (not scan or prepare search), **upload**, **thumbnail** (in the grid)
   and **preview** (its small stand-in), **Diagnostics**, **Retry**.
 - Buttons and menu items are verbs in Title Case and say what they do (**Remove**, not **Apply**).
   Everything else is in sentence case. "…" ends an item that asks for more, and work under way.

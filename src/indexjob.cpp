@@ -266,7 +266,7 @@ void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
     emit logged(QStringLiteral("Looking at photos: chitra %1").arg(command.arguments.mid(m_command.size() - 1).join(QLatin1Char(' '))));
     // uv says nothing about what it downloads.
     setStatus(m_plan.value(QStringLiteral("gpu")).toString() == QLatin1String("unknown")
-                  ? tr("Downloading search files…") : tr("Preparing search…"));
+                  ? tr("Downloading search files…") : tr("Indexing…"));
     m_process->start();
     emit runningChanged();
 }
@@ -316,8 +316,8 @@ void IndexJob::show(const QJsonObject &event) {
         const QString stage = event.value(QStringLiteral("stage")).toString();
         const QString text = stage == QLatin1String("text")    ? tr("Reading text in photos: %1 of %2")
                              : stage == QLatin1String("faces") ? tr("Finding faces: %1 of %2")
-                             : stage == QLatin1String("fetch") ? tr("Downloading photos for search: %1 of %2")
-                                                               : tr("Preparing search: %1 of %2");
+                             : stage == QLatin1String("fetch") ? tr("Downloading photos to index: %1 of %2")
+                                                               : tr("Indexing %1 of %2");
         if (stage == QLatin1String("fetch"))
             m_looked.clear(); // what follows is about the downloaded ones
         // Photos looked at again, in a larger image, were counted already; alone, only they are what this step does.
@@ -374,15 +374,15 @@ void IndexJob::finished() {
     }
     if (ok) {
         if (m_downloadSkipped || m_outcome == QLatin1String("offline")) // the first as the sheet said: no failure
-            emit ended(tr("The photos on this computer are scanned. The rest need iCloud, which is offline or signed out."), !m_downloadSkipped);
+            emit ended(tr("The photos on this computer are indexed. The rest need iCloud, which is offline or signed out."), !m_downloadSkipped);
         else if (m_outcome == QLatin1String("timed_out") || isNotShareable())
-            emit ended(tr("The photos on this computer are scanned, but more couldn’t be downloaded."), true);
+            emit ended(tr("The photos on this computer are indexed, but more couldn’t be downloaded."), true);
         else if (m_failed > 0)
             emit ended(tr("Done, but %Ln photos couldn’t be downloaded. You can try again later.", nullptr, m_failed), false);
         else if (m_left > 0)
             emit ended(tr("Done. %Ln photos are left for another time.", nullptr, int(m_left)), false);
         else
-            emit ended(m_setup ? tr("Search is ready") : tr("Finished scanning photos"), false);
+            emit ended(m_setup ? tr("Search is ready") : tr("Finished indexing"), false);
         return;
     }
     if (m_errorCode.isEmpty())
@@ -390,9 +390,9 @@ void IndexJob::finished() {
                         .arg(process->error() == QProcess::FailedToStart
                                  ? process->errorString()
                                  : QString::fromUtf8(process->readAllStandardError()).trimmed().right(2000)));
-    emit ended(m_errorCode == QLatin1String("locked")            ? tr("Search is already being prepared from a terminal.")
+    emit ended(m_errorCode == QLatin1String("locked")            ? tr("Indexing is running in a terminal")
                : m_errorCode == QLatin1String("download_failed") ? tr("Couldn’t download search files. Check your connection and try again.")
-                                                                 : tr("Couldn’t scan your photos. See Diagnostics for details."),
+                                                                 : tr("Couldn’t index your photos. See Diagnostics for details."),
                true);
 }
 

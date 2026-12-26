@@ -162,7 +162,8 @@ opens Chitra's sign-in.
 Chitra refreshes when its window gets focus or when you press `R`, never with
 background polling ([your own timer](#keeping-up-on-a-schedule) can). The sidebar's iCloud menu offers **Sync Now** and
 **Pause Sync**. `Shift+R` also pauses syncing, including
-across restarts; photos you open can still download. The menu says when Chitra last checked
+across restarts; photos you open still download. While an import of your library runs, a ring round
+the cloud and a bar in the menu show how far it is. The menu says when Chitra last checked
 iCloud, and if a sync couldn’t finish: the next one tries again, so nothing pops up over your
 photos. Connection and sign-in problems show a prominent recovery action in the same menu.
 
@@ -183,7 +184,7 @@ $ chitra status
 The Chitra window is closed. Work continues; `chitra stop` stops it.
   Syncing with iCloud (12000 of 48000)
   Uploading: 3 files left
-  Preparing search: finding faces (52000 of 61000)
+  Indexing: finding faces (52000 of 61000)
 Work continues after the window closes (icloud.work_after_close).
 ```
 
@@ -206,10 +207,10 @@ other private details. For getting search ready it is `index-after-close.log` be
 
 ### In the background
 
-The cloud also shows when Chitra works in the background, and its menu says at what: syncing, adding photos,
-[getting search ready](#getting-search-ready), or, after a sync, updating photo details and people. The
-arrows turn while Chitra syncs or adds photos. They stand still for the rest, which can take hours: you can go on using
-Chitra, and **Sync Now** doesn't wait for it.
+The cloud stays still. A dot on it shows when Chitra works in the background, or when a sync has run for a few
+seconds; most are done sooner. The menu says at what: syncing, adding photos,
+[indexing](#getting-search-ready), or, after a sync, updating photo details and people. Indexing and the
+rest can take hours: you can go on using Chitra, and **Sync Now** doesn't wait for them.
 
 **Sign Out…** is in that menu too. Chitra asks what to do with the library on this
 computer:
@@ -305,6 +306,7 @@ non-goals.
 
 - Chitra follows the live Omarchy theme in light or dark mode, and your desktop's
   light/dark scheme and system locale on other Linux desktops.
+- Menus and highlights move briefly, and not at all when your desktop's animations are off.
 - Installed as the Arch package on Omarchy, its launcher icon follows the theme's
   colors and the Papercraft or Arcade icon set, like Omarchy's own apps.
 - Translations are included for Arabic, Chinese (Simplified & Traditional), Danish,
@@ -528,27 +530,28 @@ much, once; the details are in **Preferences → Search**. It needs
 [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). It does what
 [`chitra index`](#search-by-what-a-photo-shows) does in a terminal.
 
-- **The [iCloud menu](#syncing-with-icloud) says how far it is** while it runs, about how long it still takes, and lets you **Stop** it.
+- **The [iCloud menu](#syncing-with-icloud) says how far it is** while it runs, about how long it still takes, and lets you **Stop Indexing**.
   What is done is kept, and the next time goes on from there. Closing Chitra doesn't stop it: it
   [goes on without the window](#after-you-close-the-window) until it is done or you unplug the computer. After **Stop**, it
-  goes on when you start Chitra the next time, or when you choose **Continue** there, in Search or in People.
+  goes on when you start Chitra the next time, or when you choose **Resume Indexing** there, in Search or in People.
 - **It keeps out of the way.** It runs at the lowest priority, and not on battery: it stops soon after you unplug the
   computer, and the next sync or start with it plugged in goes on. If something goes wrong, the iCloud menu, Search and People say what, and it
-  isn't tried again before the next start unless you choose **Retry**.
+  isn't tried again before the next start unless you choose **Retry Indexing**.
 - **It keeps to the [cache limit](#settings).** Larger images downloaded for this are the first to go when the cache is
-  full, before any photo you opened, and nothing is downloaded that would take the place of those. Search then says so.
+  full, before any photo you opened, and nothing is downloaded that would take the place of those. The iCloud menu and
+  Search then say so, and the menu offers **Raise Cache Limit…**.
 - **Decide how much it may do** in **Preferences → Search**: *Automatic*, *Downloaded photos only* (the models and
   software are still downloaded) or *Manual* (only when you start it).
 
-With *Manual*, a search that needs it and People offer **Set Up Search…** instead. A sheet says what is
+With *Manual*, a search that needs it and People offer **Index Photos…** instead. A sheet says what is
 downloaded and how much, and whether your graphics card is used; nothing starts before you choose **Start**.
 
-- **Scan More Photos…** appears where only a part of your library was scanned: in People, and in a search
+- **Index More Photos…** appears where only a part of your library was indexed: in People, and in a search
   for a person or `"quoted words"` that found nothing. It looks at new photos, then downloads what
   is missing from iCloud: at most 5,000 thumbnails to find faces in (about 100 kB each), or 500 larger images to
   read text in (a few MB each). The sheet says how many this time and how many are left. While
   iCloud is offline, it only looks at the new photos on this computer.
-- Photos that arrive later can't be found by what is in them until you run `chitra index`, or scan more photos.
+- Photos that arrive later can't be found by what is in them until you run `chitra index`, or index more photos.
 
 ### Search by what a photo shows
 

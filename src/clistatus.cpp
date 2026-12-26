@@ -81,23 +81,23 @@ void print(const QJsonObject &status) {
     const QString indexWaits = index.value(QStringLiteral("waiting_for")).toString();
     if (index.value(QStringLiteral("running")).toBool()) {
         const QString phase = index.value(QStringLiteral("phase")).toString();
-        out(QStringLiteral("  Preparing search") + (phase == QLatin1String("images")  ? QStringLiteral(": scanning photos")
+        out(QStringLiteral("  Indexing") + (phase == QLatin1String("images")  ? QStringLiteral(": photos")
                                                         : phase == QLatin1String("text")  ? QStringLiteral(": reading text in photos")
                                                         : phase == QLatin1String("faces") ? QStringLiteral(": finding faces")
                                                         : phase == QLatin1String("fetch") ? QStringLiteral(": downloading photos")
                                                                                           : QString()) + progress(index));
     } else if (indexWaits == QLatin1String("battery")) {
-        out(QStringLiteral("  Search setup is paused on battery. Plug in, and open Chitra."));
+        out(QStringLiteral("  Indexing paused on battery. Plug in, and open Chitra."));
     } else if (indexWaits == QLatin1String("app")) {
-        out(QStringLiteral("  Some photos may not be ready for search yet. Open Chitra to continue."));
+        out(QStringLiteral("  Some photos may not be indexed yet. Open Chitra to continue."));
     } else if (indexWaits == QLatin1String("offline")) {
-        out(QStringLiteral("  Search setup is waiting for iCloud. Open Chitra to continue."));
+        out(QStringLiteral("  Indexing paused while offline. Open Chitra to continue."));
     } else if (indexWaits == QLatin1String("room")) {
-        out(QStringLiteral("  Not enough cache space to finish preparing search. Raise the cache limit in Preferences."));
+        out(QStringLiteral("  Indexing paused, cache is full. Raise the cache limit in Preferences."));
     } else if (indexWaits == QLatin1String("setting")) {
-        out(QStringLiteral("  Some photos aren't downloaded, and automatic downloads for search are off (search.index)."));
+        out(QStringLiteral("  Some photos aren't indexed. Automatic downloads are off (search.index)."));
     } else if (indexWaits == QLatin1String("downloads")) {
-        out(QStringLiteral("  Some photos for search couldn't be downloaded. Open Chitra to try again."));
+        out(QStringLiteral("  Some photos aren't indexed yet. Open Chitra to try again."));
     }
     if (failed > 0)
         out(QStringLiteral("  %1 failed. Retry or discard in Chitra.").arg(items(failed, "upload")));
@@ -189,7 +189,7 @@ int stop() {
     const QString dataDir = chitra::Backend::defaultOptions().dataDir;
     const Stop index = chitra::indexafterclose::stop(dataDir); // first: it has the server download
     if (index == Stop::Failed)
-        return runtimeError(QStringLiteral("could not stop search setup: it is still running"));
+        return runtimeError(QStringLiteral("could not stop indexing: it is still running"));
     switch (syncserver::stop(dataDir)) {
     case syncserver::Stop::NotRunning:
         if (index == Stop::Stopped)
@@ -222,7 +222,7 @@ int runStatus(const QStringList &args) {
         return usageError(command, parser.errorText());
     if (parser.isSet(QStringLiteral("help"))) {
         out(isStatus ? QStringLiteral("Usage: chitra status [--json]\n\n"
-                                      "Shows whether a sync, uploads, posts to a Shared Album or search setup are still running after the window has closed,\n"
+                                      "Shows whether a sync, uploads, posts to a Shared Album or indexing are still running after the window has closed,\n"
                                       "and what waits for you. Starts nothing.")
                      : QStringLiteral("Usage: chitra stop\n\n"
                                       "Stops what is still running after the Chitra window has closed. Chitra continues from there\n"

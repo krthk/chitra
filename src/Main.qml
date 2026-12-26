@@ -1697,7 +1697,7 @@ ApplicationWindow {
                 anchors.bottomMargin: 20
                 width: dropHintLabel.implicitWidth + 28
                 height: 40
-                radius: Math.max(6, Math.min(12, theme.radius + 4))
+                radius: Math.min(12, theme.radius)
                 color: theme.accent
                 Label {
                     id: dropHintLabel
@@ -1819,6 +1819,7 @@ ApplicationWindow {
                     albumContextMenu.openAt(sceneX, sceneY, false, null)
                 }
                 onAuthenticationRequested: win.openAuthentication()
+                onPreferencesRequested: preferencesDialog.openSection("library")
                 onSignOutRequested: signOutDialog.ask(false)
                 onLibraryRemovalRequested: signOutDialog.ask(true)
                 onFocusReleased: win.focusVisibleContent()
@@ -1855,10 +1856,52 @@ ApplicationWindow {
                             objectName: "granularitySwitcher"
                             implicitHeight: 30
                             implicitWidth: granRow.implicitWidth + 6
-                            radius: Math.min(7, theme.radius + 2)
+                            radius: Math.min(7, theme.radius)
                             color: theme.colors.lighter_background || theme.background
                             border.width: 1
                             border.color: theme.colors.selection || theme.background
+
+                            // The chosen segment, and where the highlight was when the choice moved to it.
+                            property Item activeSegment: null
+                            property string activeId: ""
+                            property real fromX: 0
+                            property real fromWidth: 0
+                            property real travelled: 1
+                            // Only a new choice slides. On first show, a resize or a new language it is in place at once.
+                            function choose(segment: Item, id: string) {
+                                const moved = activeSegment !== null && activeId !== id && visible && theme.animations
+                                if (moved) {
+                                    fromX = granHighlight.x
+                                    fromWidth = granHighlight.width
+                                }
+                                slide.stop()
+                                travelled = moved ? 0 : 1
+                                activeSegment = segment
+                                activeId = id
+                                if (moved)
+                                    slide.start()
+                            }
+                            NumberAnimation {
+                                id: slide
+                                target: granControl
+                                property: "travelled"
+                                to: 1
+                                duration: 180
+                                easing.type: Easing.OutCubic
+                            }
+                            Rectangle {
+                                id: granHighlight
+                                objectName: "granularityHighlight"
+                                readonly property real toX: granControl.activeSegment ? granRow.x + granControl.activeSegment.x : 0
+                                readonly property real toWidth: granControl.activeSegment ? granControl.activeSegment.width : 0
+                                visible: granControl.activeSegment !== null
+                                x: granControl.fromX + (toX - granControl.fromX) * granControl.travelled
+                                y: granRow.y
+                                width: granControl.fromWidth + (toWidth - granControl.fromWidth) * granControl.travelled
+                                height: granRow.height
+                                radius: Math.min(5, theme.radius)
+                                color: theme.colors.selection
+                            }
 
                             RowLayout {
                                 id: granRow
@@ -1881,9 +1924,10 @@ ApplicationWindow {
                                         Layout.fillHeight: true
                                         implicitWidth: granLbl.implicitWidth + 16
                                         radius: Math.min(5, theme.radius)
-                                        color: isActive
-                                               ? theme.colors.selection
-                                               : (granMouse.containsMouse ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent")
+                                        color: !isActive && granMouse.containsMouse
+                                               ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08) : "transparent"
+                                        onIsActiveChanged: if (isActive) granControl.choose(granSeg, granSeg.modelData.id)
+                                        Component.onCompleted: if (isActive) granControl.choose(granSeg, granSeg.modelData.id)
 
                                         Accessible.role: Accessible.Button
                                         Accessible.name: {
@@ -2321,27 +2365,6 @@ ApplicationWindow {
                                     Accessible.name: qsTr("Import…")
                                     Accessible.description: qsTr("Add photos and videos from this computer to iCloud")
                                     onClicked: backend.uploads.importFiles(win.uploadAlbum())
-                                }
-                            }
-
-                            // Thin, non-animating sync progress bar at the bottom of the top toolbar (zero 60fps CPU redraws)
-                            Rectangle {
-                                objectName: "syncProgressBar"
-                                visible: backend.syncBusy
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                height: 2
-                                color: theme.colors.selection || theme.background
-
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    color: theme.accent
-                                    width: backend.syncTotal > 0
-                                           ? Math.round(parent.width * Math.max(0.02, Math.min(1.0, backend.syncSynced / backend.syncTotal)))
-                                           : Math.round(parent.width * 0.25)
                                 }
                             }
                         }
@@ -4072,6 +4095,15 @@ ApplicationWindow {
                                         activate()
                                     }
 
+                                    // A light wash over the whole tile, under its tick.
+                                    Rectangle {
+                                        objectName: "tileHoverWash"
+                                        x: -selectTick.parent.x
+                                        width: selectTick.tile ? selectTick.tile.width : 0
+                                        height: selectTick.tile ? selectTick.tile.height : 0
+                                        color: "#12FFFFFF"
+                                    }
+
                                     Rectangle {
                                         objectName: "tileHoverTick"
                                         visible: !selectTick.tileSelected
@@ -5532,7 +5564,7 @@ ApplicationWindow {
                                     z: 4
                                     width: zoomPct.implicitWidth + 16
                                     height: 26
-                                    radius: Math.max(4, Math.min(8, theme.radius))
+                                    radius: Math.min(8, theme.radius)
                                     color: theme.colors.lighter_background || theme.background
                                     border.width: 1
                                     border.color: theme.colors.selection || theme.accent
@@ -5702,7 +5734,7 @@ ApplicationWindow {
                                                  : qsTr("Play Live Photo")
                                 onClicked: backend.toggleLivePhotoPlayback()
                                 background: Rectangle {
-                                    radius: Math.max(4, Math.min(8, theme.radius))
+                                    radius: Math.min(8, theme.radius)
                                     color: backend.viewerLivePlaying
                                            ? theme.accent
                                            : (viewerLiveBtn.hovered ? "#CC000000" : "#99000000")
@@ -5884,7 +5916,7 @@ ApplicationWindow {
                                 readonly property real maxStatusWidth: Math.max(120, Math.min(400, viewerCanvas.width - 32))
                                 width: Math.min(maxStatusWidth, Math.ceil(mediaStatusRow.implicitWidth + 20))
                                 height: Math.max(32, Math.ceil(mediaStatusRow.implicitHeight + 12))
-                                radius: Math.max(6, Math.min(10, theme.radius + 2))
+                                radius: Math.min(10, theme.radius)
                                 color: theme.colors.lighter_background || theme.background
                                 border.width: 1
                                 border.color: isError
@@ -6162,7 +6194,7 @@ ApplicationWindow {
             z: 20
             width: Math.min(parent.width - 48, undoRow.implicitWidth + 24)
             height: Math.max(40, undoRow.implicitHeight + 14)
-            radius: Math.max(6, Math.min(12, theme.radius + 4))
+            radius: Math.min(12, theme.radius)
             color: theme.colors.lighter_background || theme.background
             border.width: 1
             border.color: theme.colors.selection || theme.accent
@@ -6207,7 +6239,7 @@ ApplicationWindow {
             z: 20
             width: Math.min(parent.width - 48, toastRow.implicitWidth + 24)
             height: Math.max(40, toastRow.implicitHeight + 14)
-            radius: Math.max(6, Math.min(12, theme.radius + 4))
+            radius: Math.min(12, theme.radius)
             color: theme.colors.lighter_background || theme.background
             border.width: 1
             border.color: backend.errorMessage !== ""
@@ -6310,7 +6342,7 @@ ApplicationWindow {
                 id: ghostFrame
                 anchors.fill: parent
                 anchors.margins: 10
-                radius: Math.min(8, theme.radius + 2)
+                radius: Math.min(8, theme.radius)
                 color: theme.colors.selection || theme.background
                 border.width: 2
                 border.color: theme.accent
@@ -6825,7 +6857,7 @@ ApplicationWindow {
         property string kind: "faces"
         property bool everOpened: false
         title: !backend.indexRunning && win.indexSheet && win.indexSheet.ready && !win.indexSheet.setup
-               ? qsTr("Scan more photos?") : qsTr("Set up search?")
+               ? qsTr("Index more photos?") : qsTr("Index your photos?")
         width: Math.min(480, win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
@@ -7345,6 +7377,15 @@ ApplicationWindow {
         // Popup still draws its content in the window overlay.
         parent: sidebar.applicationMenuButton
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        // Grows out of the corner at its button. Not an `enter` transition: the menu would only count
+        // as open, list its items and have the keys once that ends.
+        transformOrigin: win.rightToLeft ? Popup.TopRight : Popup.TopLeft
+        onAboutToShow: if (theme.animations) applicationMenuGrow.restart()
+        ParallelAnimation {
+            id: applicationMenuGrow
+            NumberAnimation { target: applicationMenu; property: "opacity"; from: 0; to: 1; duration: 180; easing.type: Easing.OutCubic }
+            NumberAnimation { target: applicationMenu; property: "scale"; from: 0.97; to: 1; duration: 180; easing.type: Easing.OutCubic }
+        }
         // Where a plain open() puts it (a screenshot does that); the button's own says the same.
         anchorX: win.rightToLeft ? parent.width : 0
         anchorY: parent.height + 6

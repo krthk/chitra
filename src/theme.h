@@ -10,7 +10,7 @@
 #include <QVariantMap>
 
 // Follows the Omarchy theme live: its whole palette, whether it is light or
-// dark, and from Hyprland its window rounding as radius and the touchpad
+// dark, and from Hyprland its window rounding as radius, whether it animates and the touchpad
 // scroll_factor that scales every touchpad delta before Chitra sees it.
 class Theme : public QObject {
     Q_OBJECT
@@ -21,6 +21,8 @@ class Theme : public QObject {
     Q_PROPERTY(QVariantMap colors READ colors NOTIFY changed)
     Q_PROPERTY(bool light READ light NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
+    // The desktop's animations:enabled; on without Hyprland.
+    Q_PROPERTY(bool animations READ animations NOTIFY changed)
     // 1 without Hyprland, or until it answers.
     Q_PROPERTY(qreal touchpadScrollFactor READ touchpadScrollFactor NOTIFY touchpadScrollFactorChanged)
 
@@ -40,6 +42,7 @@ public:
     bool light() const { return m_light; }
     int radius() const { return m_radius; }
     qreal touchpadScrollFactor() const { return m_touchpadScrollFactor; }
+    bool animations() const { return m_animations; }
 
     struct Palette {
         QHash<QString, QColor> colors;
@@ -68,6 +71,7 @@ private:
     QString m_hyprctl;
     int m_radius = 0;
     qreal m_touchpadScrollFactor = 1;
+    bool m_animations = true;
     bool m_hyprctlAgain = false;
     QProcess m_hyprctlProcess;
     QTimer m_hyprctlTimeout;

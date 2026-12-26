@@ -532,7 +532,7 @@ const Tool kTools[] = {
      "a sync by themselves but don't wait for it. \"outcome\" is synced, recent (there was one in the last 5 minutes: "
      "nothing to do), running (the time ran out; it goes on) or why there was none: paused (by the user, in Chitra), "
      "sign_in (tell them to open Chitra and sign in), offline, removing, or failed. New photos are then found by "
-     "date, place and album; by what they show, their text and people only after they have been looked at for search, "
+     "date, place and album; by what they show, their text and people only after they have been indexed, "
      "which goes on by itself later.",
      kSync, {}, /*libraryData=*/false},
     {"export",

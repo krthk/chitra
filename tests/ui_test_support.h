@@ -589,6 +589,7 @@ struct UiHarness {
     // without Hyprland. Omarchy sets 0.4, and the touchpad recordings were made there.
     // Use a factor other than 1: init waits until the theme has read it.
     qreal hyprlandTouchpadScrollFactor = 0;
+    bool desktopAnimations = true; // false: the fake hyprctl says Hyprland's are off
     // What the app asked to open in another app (config.toml, and Open with…, as tests have no
     // app chooser); nothing is really opened.
     QList<QUrl> openedUrls;

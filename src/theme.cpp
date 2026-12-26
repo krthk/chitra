@@ -207,10 +207,11 @@ void Theme::refreshHyprland() {
         m_hyprctlAgain = true;
         return;
     }
-    // One process for both options: a batch answers each in order, as JSON
+    // One process for all options: a batch answers each in order, as JSON
     // objects separated by blank lines ("no such option" for one it lacks).
     m_hyprctlProcess.start(m_hyprctl, {"--batch", "j/getoption decoration:rounding;"
-                                                  "j/getoption input:touchpad:scroll_factor"});
+                                                  "j/getoption input:touchpad:scroll_factor;"
+                                                  "j/getoption animations:enabled"});
     m_hyprctlTimeout.start();
 }
 
@@ -225,6 +226,14 @@ void Theme::readHyprland(const QByteArray &replies) {
             const int radius = option.value("int").toInt(-1);
             if (radius >= 0 && radius != m_radius) {
                 m_radius = radius;
+                emit changed();
+            }
+        } else if (name == "animations:enabled") {
+            // A bool, or 0 and 1 from an older Hyprland.
+            const QJsonValue value = option.contains("bool") ? option.value("bool") : option.value("int");
+            const int enabled = value.isBool() ? int(value.toBool()) : value.toInt(-1);
+            if (enabled >= 0 && bool(enabled) != m_animations) {
+                m_animations = enabled;
                 emit changed();
             }
         } else if (name == "input:touchpad:scroll_factor") {

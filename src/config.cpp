@@ -42,7 +42,7 @@ const QVector<Setting> &schema() {
          "Allow changes to iCloud: favoriting, moving photos to Recently Deleted, uploading photos and editing albums. Off, Chitra is read-only."},
         // What goes on once the window has closed (#620).
         {QStringLiteral("icloud.work_after_close"), Type::Bool, true, 0, "CHITRA_WORK_AFTER_CLOSE", true,
-         "Finish syncing, uploads and search setup after the window closes, then quit. `chitra status` shows the progress, `chitra stop` stops it."},
+         "Finish syncing, uploads and indexing after the window closes, then quit. `chitra status` shows the progress, `chitra stop` stops it."},
         // Whether videos and Live Photos open without sound. The viewer's mute toggle still
         // wins for the rest of the session.
         {QStringLiteral("viewer.videos_start_muted"), Type::Bool, false, 0, "CHITRA_VIDEOS_START_MUTED", true,

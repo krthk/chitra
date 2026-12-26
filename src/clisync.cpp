@@ -221,7 +221,7 @@ void noteAge(const QJsonObject &freshness) {
 void addNotIndexed(QJsonObject *freshness, qint64 photos) {
     freshness->insert(QStringLiteral("not_indexed"), photos);
     if (photos > 0)
-        note(QStringLiteral("%1 not looked at for search yet, so recent photos may be missing here")
+        note(QStringLiteral("%1 not indexed yet, so recent photos may be missing here")
                  .arg(photos == 1 ? QStringLiteral("1 photo is") : QStringLiteral("%1 photos are").arg(photos)));
 }
 
