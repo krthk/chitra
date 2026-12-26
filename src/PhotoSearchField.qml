@@ -139,7 +139,12 @@ FocusScope {
             event.accepted = types(event)
         }
     }
+    // Pressed on a chip or on how it is read, or in the shelf, and not for that. Down is the shelf's, as from the text.
     function takeKey(event) {
+        if (event.key === Qt.Key_Down) {
+            focusShelf(false)
+            return true
+        }
         if (!types(event))
             return false
         typeFromElsewhere(event.key === Qt.Key_Backspace ? "" : event.text)

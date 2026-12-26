@@ -2432,6 +2432,7 @@ ApplicationWindow {
                             property real shelfWas: 0
                             // While the photos slide down they keep the height they had, so that they reach the bottom of
                             // the window all the way; they get the shorter one at the end.
+                            property bool keepsHeight: false
                             property real photosHeight: 0
                             onShelfHeightChanged: {
                                 // In a narrow window the shelf takes the sub-bar's place.
@@ -2439,7 +2440,8 @@ ApplicationWindow {
                                 const by = (shelfWas || subBar) - (shelfHeight || subBar)
                                 shelfWas = shelfHeight
                                 if (win.shelfSlideMs > 0) {
-                                    photosHeight = by < 0 ? gridViewportClip.height : 0
+                                    photosHeight = gridViewportClip.height
+                                    keepsHeight = by < 0
                                     shelfSlideAnimation.from = y + by
                                     shelfSlideAnimation.restart()
                                 }
@@ -2451,7 +2453,7 @@ ApplicationWindow {
                             property: "y"
                             to: 0
                             duration: win.shelfSlideMs
-                            onFinished: shelfSlide.photosHeight = 0
+                            onFinished: shelfSlide.keepsHeight = false
                             easing.type: Easing.OutCubic
                         }
 
@@ -3976,7 +3978,8 @@ ApplicationWindow {
                                 id: gridViewportClip
                                 objectName: "gridViewportClip"
                                 anchors.top: parent.top
-                                height: Math.max(parent.height, shelfSlide.photosHeight)
+                                anchors.bottom: shelfSlide.keepsHeight ? undefined : parent.bottom
+                                height: shelfSlide.photosHeight // only without that anchor
                                 anchors.left: parent.left
                                 anchors.right: scrubberRail.visible ? scrubberRail.left : parent.right
                                 clip: true

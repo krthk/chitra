@@ -695,6 +695,27 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(worker.asked().value(worker.asked().size() - 1), QString("describe rose garden japan"), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
 
+        // Down goes to the shelf from a part and from a chip as it does from the text, and turns nothing (#808).
+        start("rose garden japan", "Person: Rose Carter | photos of “garden” | Place: Japan");
+        waitForSearchShelf(ui.window, ui.root);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(focused("searchReadingPiece2"));
+        pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(focused("searchShelfTiles"));
+        QCOMPARE(readingShown(ui), QString("Person: Rose Carter | photos of “garden” | Place: Japan"));
+        pressKey(ui.window, Qt::Key_Up);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->activeView() == "search" && !ui.backend->search()->isRunning(), kWorkerMs);
+        pressChar(ui.window, '/');
+        waitForSearchShelf(ui.window, ui.root);
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(focused("searchChipRemove1"));
+        pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(focused("searchShelfTiles"));
+        pressKey(ui.window, Qt::Key_Escape);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+
         // The line follows the catalog, and the keyboard stays on the part it was on.
         start("rose garden japan", "Person: Rose Carter | photos of “garden” | Place: Japan");
         pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);

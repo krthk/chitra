@@ -1735,7 +1735,7 @@ private slots:
         const qreal top = sceneRect(area).top(), bottom = sceneRect(photos).bottom();
         QList<qreal> seen;
         qreal gap = 0; // below the photos
-        const auto watch = connect(ui.window, &QQuickWindow::beforeRendering, ui.window, [&] {
+        const auto watch = connect(ui.window, &QQuickWindow::beforeSynchronizing, ui.window, [&] { // the GUI thread waits
             seen << sceneRect(area).top();
             gap = std::max(gap, bottom - sceneRect(photos).bottom());
         }, Qt::DirectConnection);

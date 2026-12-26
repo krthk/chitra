@@ -103,7 +103,7 @@ FocusScope { // the window asks it whether the keyboard is here
             focusPart(part)
     }
 
-    // Typing goes on in the field from here too.
+    // Typing goes on in the field from here too, and Down goes to the shelf.
     Keys.onShortcutOverride: event => field.overrideShortcut(event)
     Keys.onPressed: event => event.accepted = field.takeKey(event)
 
@@ -190,7 +190,6 @@ FocusScope { // the window asks it whether the keyboard is here
                     }
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
-                    Keys.onDownPressed: clicked()
                     Keys.onTabPressed: {
                         const next = root.buttonAt(index + 1, 1)
                         if (next)
