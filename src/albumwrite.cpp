@@ -17,6 +17,18 @@ AlbumWrite::AlbumWrite(ICloudSource *source, Done done, QObject *parent)
     connect(source, &ICloudSource::albumCreated, this, &AlbumWrite::onCreated);
     connect(source, &ICloudSource::albumAdded, this, &AlbumWrite::onAdded);
     connect(source, &ICloudSource::workStopped, this, &AlbumWrite::interrupted);
+    // The sidecar couldn't start the command, so nothing went to iCloud.
+    connect(source, &ICloudSource::commandFailed, this, [this](int requestId, const QString &) {
+        if (requestId != m_request || m_state == State::Idle)
+            return;
+        if (m_state == State::Creating) {
+            Result result;
+            result.createProblem = QStringLiteral("album_create_failed");
+            finish(result);
+        } else {
+            notSent();
+        }
+    });
     connect(source, &ICloudSource::sharedAlbumProgress, this, [this](int requestId, int done, int total) {
         if (m_posting && requestId == m_request)
             emit postProgress(done, total);

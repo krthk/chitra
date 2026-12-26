@@ -182,9 +182,14 @@ for line in sys.stdin:
         # The modes of album_add, and "add_holds:<code>,...": posts the first photo, then waits for
         # shared_album_cancel, which fails the last photos with these codes and cancels the others.
         # "add_closed:<code>,...": as add_fails, but because the album turned out gone or closed.
+        # "add_raises": the command fails before anything is sent, as the hub answers it.
         log(message)
         mode_file = script.with_suffix(".mode")
         mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if mode == "add_raises":
+            emit({"event": "error", "id": message["id"], "code": "command_failed",
+                  "message": "shared_album_add failed: RuntimeError"})
+            continue
         if mode.startswith("add_turned_down:"):
             emit({"event": "shared_album_added", "id": message["id"], "album_id": message["album_id"], "ok": False,
                   "code": mode.partition(":")[2], "added": [], "failed": []})

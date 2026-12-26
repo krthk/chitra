@@ -210,6 +210,15 @@ class SharedAlbumAddTests(unittest.TestCase):
         self.srv.handle_command({"cmd": "shared_album_add", "id": request_id, "album_id": album,
                                  "asset_ids": list(names)})
 
+    def test_a_run_that_cannot_start_leaves_no_run_behind(self) -> None:
+        self.photo("P1")
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):  # which the hub answers as command_failed
+                self.send("P1")
+        self.assertFalse(self.srv.report()["posting"])
+        self.assertEqual(self.hosts.posts(), [])
+        self.assertTrue(self.add("P1")["ok"])  # the next is no write_busy
+
     def cancel(self, request_id: Any = 7) -> None:
         self.srv.handle_command({"cmd": "shared_album_cancel", "id": request_id})
 

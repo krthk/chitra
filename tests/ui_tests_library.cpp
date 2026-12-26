@@ -2562,7 +2562,8 @@ private slots:
     // Post sends once, by click or key; the iCloud menu shows how far it is and stops it.
     void postingShowsInTheICloudMenuAndStops() {
         UiHarness ui;
-        openWithAlbums(ui, "album-posting", "en", true, {1280, 800}, false, 12, postable());
+        openWithAlbums(ui, "album-posting", "en", true, {1280, 800}, false, 12,
+                       postable() + "UPDATE albums SET title = '" + QByteArray(500, 'x') + "' WHERE album_id = 'GAMES';");
         if (QTest::currentTestFailed())
             return;
         QTRY_VERIFY(ui.backend->canSharedAlbums() && ui.backend->sharedAlbums().size() == 6);
@@ -2624,6 +2625,25 @@ private slots:
         QTRY_VERIFY(!stop->isVisible());
         QTest::qWait(100);
         QCOMPARE(albumWrites(ui), want);
+
+        // A run the sidecar couldn't start: nothing was posted, and the picker is free again. A long
+        // title is shortened in what is said of it.
+        QVERIFY(setMode("add_raises"));
+        pressKey(ui.window, Qt::Key_Escape); // the iCloud menu, still open
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        typeText(ui.window, "xxxx");
+        pressKey(ui.window, Qt::Key_Return);
+        settle(ui.window);
+        QVERIFY(named(ui.root, "albumPickerPostButton")->isVisible());
+        click(ui.window, named(ui.root, "albumPickerPostButton"));
+        QVERIFY(pickerClosed(ui));
+        want << "shared_album_add GAMES sel-002,sel-004,sel-005";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->errorMessage(),
+                     QString("3 photos couldn’t be posted to “%1…”.").arg(QString(79, u'x')));
+        QVERIFY(ui.backend->albumPicker()->idle());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

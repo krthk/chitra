@@ -11,6 +11,13 @@
 
 namespace chitra {
 
+namespace {
+// A title can have 4096 bytes; what is said of it has to fit the window. As Backend::deleteAlbum().
+QString shortened(const QString &title) {
+    return title.size() > 80 ? title.left(79) + QChar(0x2026) : title;
+}
+} // namespace
+
 AlbumPicker::AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source, Hooks hooks, QObject *parent)
     : QObject(parent), m_pool(pool), m_db(db), m_hooks(std::move(hooks)),
       m_write(source, [this](const AlbumWrite::Result &result) { written(result); }) {
@@ -141,7 +148,7 @@ void AlbumPicker::addTo(const QString &albumId) {
         return;
     const auto title = offered(albumId, false);
     if (title && m_write.add(albumId, m_ids))
-        sent(*title, false, tr("Adding %Ln photos to “%1”…", "", count()).arg(*title));
+        sent(shortened(*title), false, tr("Adding %Ln photos to “%1”…", "", count()).arg(shortened(*title)));
 }
 
 void AlbumPicker::postTo(const QString &albumId) {
@@ -151,7 +158,7 @@ void AlbumPicker::postTo(const QString &albumId) {
     if (!title || !m_write.post(albumId, m_ids))
         return;
     m_posting = true;
-    sent(*title, false, tr("Posting %Ln photos to “%1”…", "", count()).arg(*title));
+    sent(shortened(*title), false, tr("Posting %Ln photos to “%1”…", "", count()).arg(shortened(*title)));
     emit postChanged();
 }
 
@@ -180,7 +187,7 @@ void AlbumPicker::create(const QString &title) {
     if (m_write.create(name, m_ids)) {
         if (m_ids.isEmpty())
             m_hooks.makingEmpty();
-        sent(name, true, tr("Creating “%1” in iCloud…").arg(name));
+        sent(shortened(name), true, tr("Creating “%1” in iCloud…").arg(shortened(name)));
     }
 }
 

@@ -2771,8 +2771,13 @@ class SyncServer:
         if code:
             self._emit({**reply, "ok": False, "code": code, "added": [], "failed": []})
             return
-        threading.Thread(target=self._write_shared_album_add, args=(reply, list(dict.fromkeys(ids)), cancelled),
-                         daemon=True, name="chitra-shared-album-add").start()
+        try:
+            threading.Thread(target=self._write_shared_album_add, args=(reply, list(dict.fromkeys(ids)), cancelled),
+                             daemon=True, name="chitra-shared-album-add").start()
+        except BaseException:
+            with self._favorite_lock:
+                self._shared_album_add = None  # nothing was sent; the error goes back as command_failed
+            raise
 
     def _write_shared_album_add(self, reply: dict[str, Any], ids: list[str], cancelled: threading.Event) -> None:
         """Post photos and videos of the library to a Shared Album, one at a time.
