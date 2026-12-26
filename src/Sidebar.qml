@@ -688,7 +688,7 @@ Rectangle {
                         onActiveFocusChanged: if (activeFocus) root.revealSidebarItem(newAlbumButton)
                         // Gone with canAlbums: it must not keep focus (and Return) while hidden.
                         onVisibleChanged: if (!visible && activeFocus) root.focusReleased()
-                        onClicked: backend.albumPicker.openNew()
+                        onClicked: backend.albumPicker?.openNew()
                     }
 
                     // The order of My Albums and Shared Albums, on whichever heading comes

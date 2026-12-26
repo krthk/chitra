@@ -6019,6 +6019,10 @@ void Backend::launchSystemDrag(const QList<QUrl> &urls, const QImage &preview) {
 void Backend::refreshNow() {
     if (m_opts.demo)
         return; // nothing to refresh: the sample library never changes
+    if (!m_db.isOpen() && m_authState == QLatin1String("already_open")) {
+        retryAuth(); // nothing here can sync, so R starts Chitra again as Retry does (#729)
+        return;
+    }
     clearNotice();
     updateRecentCutoff();
     appendDebugLog(QStringLiteral("Manual library refresh requested."));
@@ -6108,7 +6112,7 @@ void Backend::submit2FA(const QString &code) {
 void Backend::retryAuth() {
     clearNotice();
     if (!m_db.isOpen() && m_authState == QLatin1String("already_open")) { // nothing else was set up (#729)
-        emit relaunchRequested({});
+        emit relaunchRequested(m_opts.arguments); // as it was started; only on the user's word, so no loop
         return;
     }
     appendDebugLog(QStringLiteral("Retrying iCloud session resume."));

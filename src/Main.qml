@@ -18,6 +18,9 @@ ApplicationWindow {
     Material.background: theme.background
     Material.foreground: theme.foreground
 
+    // backend.uploads, info, mapController, albumProposal, albumPicker and albumRemoval are null when the
+    // library didn't open (made by a newer Chitra, or an older window has it, #729): reach them with ?. and
+    // give bindings a value of the property's type, as Boolean(backend.info?.open).
     readonly property bool rightToLeft: Application.layoutDirection === Qt.RightToLeft
     // These media types hold no videos; all other views can.
     readonly property bool photosOnly: ["live", "portrait", "panoramas", "bursts", "screenshots", "animated"].includes(backend.activeView)
@@ -94,8 +97,8 @@ ApplicationWindow {
                                          || signOutDialog.opened || albumProposalDialog.opened || indexDialog.opened
                                          || albumPickerDialog.opened || deleteAlbumDialog.opened || removePostsDialog.opened
                                          // Keys typed while its photos are looked up are meant for its field, or its buttons.
-                                         || Boolean(backend.albumPicker && backend.albumPicker.checking)
-                                         || Boolean(backend.albumRemoval && backend.albumRemoval.checking)
+                                         || Boolean(backend.albumPicker?.checking)
+                                         || Boolean(backend.albumRemoval?.checking)
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: sidebar.headerFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
@@ -704,7 +707,7 @@ ApplicationWindow {
         }
     }
     // Tap I to show or hide photo info; hold it to peek (InfoPanel sees the release).
-    Shortcut { sequence: "I"; autoRepeat: false; enabled: !win.typing && !win.inMap && !win.inPeople; onActivated: backend.info.keyPressed() }
+    Shortcut { sequence: "I"; autoRepeat: false; enabled: !win.typing && !win.inMap && !win.inPeople; onActivated: backend.info?.keyPressed() }
     Shortcut {
         sequence: "F"
         autoRepeat: false
@@ -715,7 +718,7 @@ ApplicationWindow {
         sequence: "A"
         autoRepeat: false
         enabled: !win.typing && backend.albumTarget.enabled
-        onActivated: backend.albumPicker.open()
+        onActivated: backend.albumPicker?.open()
     }
     Shortcut {
         sequences: ["Del", "Backspace"]
@@ -732,12 +735,12 @@ ApplicationWindow {
     // Adding photos to iCloud (F3.7, Q29). Each way in refuses with the reason when uploads are off.
     // Uploads go to the open album, otherwise the Library (Q29).
     function uploadAlbum() { return backend.activeView === "album" ? backend.activeAlbumId : "" }
-    Shortcut { sequence: "Ctrl+Shift+I"; enabled: !win.typing; onActivated: backend.uploads.importFiles(win.uploadAlbum()) }
-    Shortcut { sequences: [StandardKey.Paste]; enabled: !win.typing; onActivated: backend.uploads.paste(win.uploadAlbum()) }
+    Shortcut { sequence: "Ctrl+Shift+I"; enabled: !win.typing; onActivated: backend.uploads?.importFiles(win.uploadAlbum()) }
+    Shortcut { sequences: [StandardKey.Paste]; enabled: !win.typing; onActivated: backend.uploads?.paste(win.uploadAlbum()) }
     Shortcut {
         sequences: [StandardKey.Undo]
-        enabled: !win.typing && (backend.uploads.undoText !== "" || backend.albumRemoval.canUndo)
-        onActivated: backend.albumRemoval.canUndo ? backend.albumRemoval.undo() : backend.uploads.undo()
+        enabled: !win.typing && Boolean(backend.uploads?.undoText || backend.albumRemoval?.canUndo)
+        onActivated: backend.albumRemoval?.canUndo ? backend.albumRemoval?.undo() : backend.uploads?.undo()
     }
     Shortcut {
         sequence: "P"
@@ -757,25 +760,25 @@ ApplicationWindow {
     Shortcut {
         sequence: "+"
         enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
-        onActivated: win.inMap ? backend.mapController.zoomIn()
+        onActivated: win.inMap ? backend.mapController?.zoomIn()
                                : (backend.viewerOpen ? viewerZoom.zoomIn() : gridArea.stepZoom(1, -1, -1, false))
     }
     Shortcut {
         sequence: "="
         enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
-        onActivated: win.inMap ? backend.mapController.zoomIn()
+        onActivated: win.inMap ? backend.mapController?.zoomIn()
                                : (backend.viewerOpen ? viewerZoom.zoomIn() : gridArea.stepZoom(1, -1, -1, false))
     }
     Shortcut {
         sequence: "-"
         enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
-        onActivated: win.inMap ? backend.mapController.zoomOut()
+        onActivated: win.inMap ? backend.mapController?.zoomOut()
                                : (backend.viewerOpen ? viewerZoom.zoomOut() : gridArea.stepZoom(-1, -1, -1, false))
     }
     Shortcut {
         sequence: "0"
         enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
-        onActivated: win.inMap ? backend.mapController.fitAllPhotos()
+        onActivated: win.inMap ? backend.mapController?.fitAllPhotos()
                                : (backend.viewerOpen ? viewerZoom.zoomToFit() : gridArea.resetZoom())
     }
     Shortcut {
@@ -837,8 +840,8 @@ ApplicationWindow {
                 viewerZoom.zoomToFit()
             else if (backend.viewerOpen)
                 win.leaveViewer()
-            else if (win.inMap && backend.mapController.drawerOpen)
-                backend.mapController.closeDrawer()
+            else if (win.inMap && backend.mapController?.drawerOpen)
+                backend.mapController?.closeDrawer()
             else if (!win.inSearch && win.searchField && win.searchField.search.running)
                 backend.leaveSearch() // before its photos take the place of these
             else if (backend.selectedCount > 0)
@@ -900,7 +903,7 @@ ApplicationWindow {
         enabled: !win.typing && (win.inMap || backend.viewerOpen || backend.totalCount > 0)
         onActivated: {
             if (win.inMap)
-                backend.mapController.panByPixels(80, 0)
+                backend.mapController?.panByPixels(80, 0)
             else if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
                 win.activeVideoPlayer.seekBy(-5000)
             else if (backend.viewerOpen && viewerZoom.userZoomed)
@@ -916,7 +919,7 @@ ApplicationWindow {
         enabled: !win.typing && (win.inMap || backend.viewerOpen || backend.totalCount > 0)
         onActivated: {
             if (win.inMap)
-                backend.mapController.panByPixels(-80, 0)
+                backend.mapController?.panByPixels(-80, 0)
             else if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
                 win.activeVideoPlayer.seekBy(5000)
             else if (backend.viewerOpen && viewerZoom.userZoomed)
@@ -932,7 +935,7 @@ ApplicationWindow {
         enabled: !win.typing && (win.inMap || (backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && backend.totalCount > 0))
         onActivated: {
             if (win.inMap)
-                backend.mapController.panByPixels(0, 80)
+                backend.mapController?.panByPixels(0, 80)
             else if (backend.viewerOpen)
                 viewerZoom.panBy(0, -viewerZoom.panStepY)
             else
@@ -944,7 +947,7 @@ ApplicationWindow {
         enabled: !win.typing && (win.inMap || (backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && backend.totalCount > 0))
         onActivated: {
             if (win.inMap)
-                backend.mapController.panByPixels(0, -80)
+                backend.mapController?.panByPixels(0, -80)
             else if (backend.viewerOpen)
                 viewerZoom.panBy(0, viewerZoom.panStepY)
             else
@@ -1204,7 +1207,7 @@ ApplicationWindow {
     function promptDeleteCurrent() {
         const removal = backend.removalTarget
         if (removal.shared) {
-            backend.albumRemoval.start()
+            backend.albumRemoval?.start()
             return
         }
         const ids = backend.deletableIds()
@@ -1270,7 +1273,7 @@ ApplicationWindow {
     function buildContextMenuItems() {
         const _lang = translator.language
         const _selRev = backend.selectionRevision
-        const infoText = backend.info.open ? qsTr("Hide Info") : qsTr("Get Info")
+        const infoText = backend.info?.open ? qsTr("Hide Info") : qsTr("Get Info")
 
         if (photoContextMenu.contextKind === "grid") {
             if (photoContextMenu.multiCount > 1) {
@@ -1320,7 +1323,7 @@ ApplicationWindow {
             ]
             if (photoContextMenu.targetCompositeKey.startsWith("upload|")) {
                 // A file waiting to upload: nothing in iCloud to favorite, copy or export yet.
-                const failedUpload = backend.uploads.tileStates[photoContextMenu.targetCompositeKey.slice(7)] === "failed"
+                const failedUpload = backend.uploads?.tileStates[photoContextMenu.targetCompositeKey.slice(7)] === "failed"
                 return [
                     { id: "open", text: qsTr("Open"), shortcut: "Enter" },
                     { id: "info", text: infoText, shortcut: "I" },
@@ -1375,8 +1378,8 @@ ApplicationWindow {
             const fav = backend.favoriteTarget
             const del = backend.deleteTarget
             const album = backend.albumTarget
-            const viewerInfo = backend.info.details && backend.info.details.key === backend.viewerAsset.compositeKey
-                               ? backend.info.details : ({})
+            const viewerInfo = backend.info?.details && backend.info?.details.key === backend.viewerAsset.compositeKey
+                               ? backend.info?.details : ({})
             const hasLocation = viewerInfo.latitude !== undefined && viewerInfo.longitude !== undefined
             const playerReady = win.viewerIsVideo && Boolean(win.activeVideoPlayer) && !win.activeVideoPlayer.hasError
             return [
@@ -1451,10 +1454,10 @@ ApplicationWindow {
         } else if (actionId === "info") {
             if (gridSingle && resolvedIdx >= 0)
                 backend.setFocusedIndex(resolvedIdx)
-            backend.info.toggle()
+            backend.info?.toggle()
         } else if (actionId === "showOnMap") {
-            const viewerInfo = backend.info.details && backend.info.details.key === backend.viewerAsset.compositeKey
-                               ? backend.info.details : ({})
+            const viewerInfo = backend.info?.details && backend.info?.details.key === backend.viewerAsset.compositeKey
+                               ? backend.info?.details : ({})
             if (viewerInfo.latitude !== undefined && viewerInfo.longitude !== undefined)
                 backend.showOnMap(viewerInfo.latitude, viewerInfo.longitude)
         } else if (actionId === "favorite") {
@@ -1475,7 +1478,7 @@ ApplicationWindow {
                 if (!backend.viewerOpen || backend.viewerAsset.compositeKey !== photoContextMenu.targetCompositeKey)
                     return
             }
-            backend.albumPicker.open()
+            backend.albumPicker?.open()
         } else if (actionId === "removeFromAlbum" || actionId === "removePost") {
             if (gridSingle) {
                 if (resolvedIdx < 0)
@@ -1487,7 +1490,7 @@ ApplicationWindow {
                 if (!backend.viewerOpen || backend.viewerAsset.compositeKey !== photoContextMenu.targetCompositeKey)
                     return
             }
-            backend.albumRemoval.start()
+            backend.albumRemoval?.start()
         } else if (actionId === "livePhoto") {
             backend.toggleLivePhotoPlayback()
         } else if (actionId === "videoPlayPause") {
@@ -1529,18 +1532,18 @@ ApplicationWindow {
         } else if (actionId === "clearSelection") {
             backend.clearSelection()
         } else if (actionId === "import") {
-            backend.uploads.importFiles(win.uploadAlbum())
+            backend.uploads?.importFiles(win.uploadAlbum())
         } else if (actionId === "importFolder") {
-            backend.uploads.importFolder(win.uploadAlbum())
+            backend.uploads?.importFolder(win.uploadAlbum())
         } else if (actionId === "paste") {
-            backend.uploads.paste(win.uploadAlbum())
+            backend.uploads?.paste(win.uploadAlbum())
         } else if (actionId === "retryUpload" || actionId === "discardUpload") {
-            const uploadId = backend.uploads.uploadIdForAsset(photoContextMenu.targetCompositeKey.slice(7))
+            const uploadId = backend.uploads?.uploadIdForAsset(photoContextMenu.targetCompositeKey.slice(7))
             if (uploadId > 0) {
                 if (actionId === "retryUpload")
-                    backend.uploads.retry([uploadId])
+                    backend.uploads?.retry([uploadId])
                 else
-                    backend.uploads.discard([uploadId])
+                    backend.uploads?.discard([uploadId])
             }
         } else if (actionId === "delete") {
             if (gridSingle) {
@@ -1675,11 +1678,11 @@ ApplicationWindow {
             drop.accept(Qt.CopyAction)
             // A shared album or a folder says why it can't take the files, and nothing is sent.
             if (drop.hasUrls && target && target.kind === "new")
-                backend.uploads.addUrlsToNewAlbum(drop.urls)
+                backend.uploads?.addUrlsToNewAlbum(drop.urls)
             else if (drop.hasUrls)
-                backend.uploads.addUrls(drop.urls, target ? target.albumId : win.uploadAlbum())
+                backend.uploads?.addUrls(drop.urls, target ? target.albumId : win.uploadAlbum())
             else
-                backend.uploads.dropWithoutFiles()
+                backend.uploads?.dropWithoutFiles()
         }
         Rectangle {
             objectName: "uploadDropHint"
@@ -2310,7 +2313,7 @@ ApplicationWindow {
                                     ToolTip.text: tip + " (A)"
                                     ToolTip.visible: selectionAlbumHover.hovered
                                     HoverHandler { id: selectionAlbumHover }
-                                    onClicked: backend.albumPicker.open()
+                                    onClicked: backend.albumPicker?.open()
                                 }
 
                                 IconButton {
@@ -2357,9 +2360,9 @@ ApplicationWindow {
                                     visible: backend.totalCount > 0 || win.inSearch || win.inPeople
                                     enabled: backend.totalCount > 0
                                     glyph: win.glyphInfo
-                                    tip: backend.info.open ? qsTr("Hide Info") : qsTr("Get Info")
-                                    checked: backend.info.open
-                                    onClicked: backend.info.toggle()
+                                    tip: backend.info?.open ? qsTr("Hide Info") : qsTr("Get Info")
+                                    checked: Boolean(backend.info?.open)
+                                    onClicked: backend.info?.toggle()
                                 }
 
                                 IconButton {
@@ -2369,7 +2372,7 @@ ApplicationWindow {
                                     tip: qsTr("Add photos and videos to iCloud (Ctrl+Shift+I)")
                                     Accessible.name: qsTr("Import…")
                                     Accessible.description: qsTr("Add photos and videos from this computer to iCloud")
-                                    onClicked: backend.uploads.importFiles(win.uploadAlbum())
+                                    onClicked: backend.uploads?.importFiles(win.uploadAlbum())
                                 }
                             }
                         }
@@ -5014,7 +5017,7 @@ ApplicationWindow {
                                 // When and where, for everyone; the rest is behind Info (I).
                                 ColumnLayout {
                                     id: viewerTitleBlock
-                                    readonly property var info: backend.info.details.key === backend.viewerAsset.compositeKey
+                                    readonly property var info: backend.info && backend.info.details.key === backend.viewerAsset.compositeKey
                                         ? backend.info.details : ({})
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 0
@@ -5085,10 +5088,10 @@ ApplicationWindow {
                                     IconButton {
                                         objectName: "viewerInfoButton"
                                         glyph: win.glyphInfo
-                                        tip: backend.info.open ? qsTr("Hide Info") : qsTr("Get Info")
+                                        tip: backend.info?.open ? qsTr("Hide Info") : qsTr("Get Info")
                                         ToolTip.text: tip + " (I)"
-                                        checked: backend.info.open
-                                        onClicked: backend.info.toggle()
+                                        checked: Boolean(backend.info?.open)
+                                        onClicked: backend.info?.toggle()
                                     }
 
                                     IconButton {
@@ -6140,12 +6143,12 @@ ApplicationWindow {
             Loader {
                 id: infoDrawer
                 objectName: "infoDrawerLoader"
-                active: backend.info.open && !win.inMap && !win.inPeople
+                active: Boolean(backend.info?.open) && !win.inMap && !win.inPeople
                 visible: active
                 Layout.fillHeight: true
                 Layout.preferredWidth: Math.round(Math.max(240, Math.min(300, win.width * 0.24)))
                 sourceComponent: InfoPanel {
-                    details: backend.info.details
+                    details: backend.info?.details
                     themeObj: theme
                     lightTheme: theme.light
                     languageKey: translator.language
@@ -6194,7 +6197,7 @@ ApplicationWindow {
         Rectangle {
             id: uploadUndoToast
             objectName: "uploadUndoToast"
-            visible: backend.uploads.undoText !== ""
+            visible: Boolean(backend.uploads?.undoText)
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: noticeToast.visible ? noticeToast.top : parent.bottom
             anchors.bottomMargin: noticeToast.visible ? 8 : 20
@@ -6206,7 +6209,7 @@ ApplicationWindow {
             border.width: 1
             border.color: theme.colors.selection || theme.accent
             HoverHandler {
-                onHoveredChanged: backend.uploads.holdUndo(hovered)
+                onHoveredChanged: backend.uploads?.holdUndo(hovered)
             }
 
             RowLayout {
@@ -6221,7 +6224,7 @@ ApplicationWindow {
                     font.pixelSize: 13
                     color: theme.foreground
                     textFormat: Text.PlainText
-                    text: backend.uploads.undoText
+                    text: backend.uploads?.undoText ?? ""
                 }
                 SecondaryButton {
                     objectName: "uploadUndoButton"
@@ -6230,7 +6233,7 @@ ApplicationWindow {
                     rightPadding: 10
                     text: qsTr("Undo")
                     Accessible.description: qsTr("Don’t add these files (Ctrl+Z)")
-                    onClicked: backend.uploads.undo()
+                    onClicked: backend.uploads?.undo()
                 }
             }
         }
@@ -6272,13 +6275,13 @@ ApplicationWindow {
 
                 SecondaryButton {
                     objectName: "undoRemovalButton"
-                    visible: Boolean(backend.albumRemoval && backend.albumRemoval.canUndo)
+                    visible: Boolean(backend.albumRemoval?.canUndo)
                     implicitHeight: 28
                     leftPadding: 10
                     rightPadding: 10
                     text: qsTr("Undo")
                     Accessible.description: qsTr("Adds the photos to the album again (Ctrl+Z)")
-                    onClicked: backend.albumRemoval.undo()
+                    onClicked: backend.albumRemoval?.undo()
                 }
                 SecondaryButton {
                     objectName: "toastDismissButton"
@@ -6525,7 +6528,7 @@ ApplicationWindow {
         Connections {
             target: backend.uploads
             function onConfirmChanged() {
-                if (backend.uploads.confirmText !== "")
+                if (backend.uploads?.confirmText !== "")
                     uploadConfirmDialog.open()
                 else
                     uploadConfirmDialog.close()
@@ -6534,7 +6537,7 @@ ApplicationWindow {
         property bool everOpened: false
         onAboutToShow: everOpened = true
         onOpened: win.uploadConfirmSheet.reset()
-        onRejected: backend.uploads.confirm(false)
+        onRejected: backend.uploads?.confirm(false)
 
         contentItem: Loader {
             id: uploadConfirmSheetLoader
@@ -6604,7 +6607,7 @@ ApplicationWindow {
                 sheet.confirmed.connect(deleteDialog.accept)
                 sheet.removeChosen.connect(() => {
                     deleteDialog.close()
-                    backend.albumRemoval.removeFrom(deleteDialog.albumId, deleteDialog.albumTitle, deleteDialog.targetIds)
+                    backend.albumRemoval?.removeFrom(deleteDialog.albumId, deleteDialog.albumTitle, deleteDialog.targetIds)
                 })
                 sheet.cancelled.connect(deleteDialog.reject)
             }
@@ -6688,7 +6691,7 @@ ApplicationWindow {
         Connections {
             target: backend.albumRemoval
             function onChanged() {
-                if (backend.albumRemoval.asking)
+                if (backend.albumRemoval?.asking)
                     removePostsDialog.open()
                 else
                     removePostsDialog.close()
@@ -6699,7 +6702,7 @@ ApplicationWindow {
         onAboutToShow: everOpened = true
         onOpened: win.removePostsSheet.focusDefault()
         // Escape, or anything else that closes it; does nothing once the removal is on its way.
-        onClosed: backend.albumRemoval.cancel()
+        onClosed: backend.albumRemoval?.cancel()
 
         contentItem: Loader {
             id: removePostsSheetLoader
@@ -6709,10 +6712,10 @@ ApplicationWindow {
             onLoaded: {
                 const sheet = win.removePostsSheet
                 sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.albumTitle = Qt.binding(() => backend.albumRemoval.title)
-                sheet.count = Qt.binding(() => backend.albumRemoval.count)
-                sheet.leftOut = Qt.binding(() => backend.albumRemoval.leftOut)
-                sheet.confirmed.connect(backend.albumRemoval.confirm) // which closes it
+                sheet.albumTitle = Qt.binding(() => backend.albumRemoval?.title)
+                sheet.count = Qt.binding(() => backend.albumRemoval?.count)
+                sheet.leftOut = Qt.binding(() => backend.albumRemoval?.leftOut)
+                sheet.confirmed.connect(backend.albumRemoval?.confirm) // which closes it
                 sheet.cancelled.connect(removePostsDialog.close)
             }
         }
@@ -6924,7 +6927,7 @@ ApplicationWindow {
         Connections {
             target: backend.albumProposal
             function onChanged() {
-                if (backend.albumProposal.asking)
+                if (backend.albumProposal?.asking)
                     albumProposalDialog.open()
                 else
                     albumProposalDialog.close()
@@ -6932,7 +6935,7 @@ ApplicationWindow {
         }
         onOpened: if (win.albumProposalSheet) win.albumProposalSheet.focusPhotos()
         // Escape, or anything else that closes it; does nothing once it was answered.
-        onClosed: backend.albumProposal.cancel()
+        onClosed: backend.albumProposal?.cancel()
 
         contentItem: Loader {
             id: albumProposalLoader
@@ -6962,7 +6965,7 @@ ApplicationWindow {
         enter: null
         exit: null
         // How many photos a click on an album adds, before that click.
-        readonly property int photoCount: backend.albumPicker ? backend.albumPicker.count : 0
+        readonly property int photoCount: backend.albumPicker?.count ?? 0
         readonly property string postTitle: win.albumPickerSheet ? win.albumPickerSheet.postTitle : ""
         title: postTitle !== "" ? qsTr("Post %Ln Photos to “%1”?", "", photoCount).arg(postTitle)
                : photoCount === 0 || (win.albumPickerSheet && win.albumPickerSheet.naming)
@@ -6982,7 +6985,7 @@ ApplicationWindow {
         Connections {
             target: backend.albumPicker
             function onChanged() {
-                if (backend.albumPicker.asking)
+                if (backend.albumPicker?.asking)
                     albumPickerDialog.open()
                 else
                     albumPickerDialog.close()
@@ -6991,7 +6994,7 @@ ApplicationWindow {
         onOpened: if (win.albumPickerSheet) win.albumPickerSheet.start()
         // Escape, or anything else that closes it; does nothing once the photos are on their way.
         onClosed: {
-            backend.albumPicker.cancel()
+            backend.albumPicker?.cancel()
             // Return and Space belong to the photos again.
             if (sidebar.newAlbumFocused)
                 win.focusVisibleContent()
@@ -7266,7 +7269,7 @@ ApplicationWindow {
             readonly property string uploadId: tile ? tile.uploadId : ""
             readonly property int badgeSize: gridArea.chromeTier === 2 ? 20 : (gridArea.chromeTier === 1 ? 16 : 14)
             readonly property string uploadState: uploadId !== ""
-                ? (backend.uploads.tileStates[uploadId] || "waiting") : ""
+                ? (backend.uploads?.tileStates[uploadId] || "waiting") : ""
 
             // Dual-ring focus / selection frame
             Rectangle {
@@ -7468,11 +7471,11 @@ ApplicationWindow {
         ]
         onTriggered: function(actionId) {
             if (actionId === "addPhotos")
-                backend.uploads.importFiles(albumId)
+                backend.uploads?.importFiles(albumId)
             else if (actionId === "addFolder")
-                backend.uploads.importFolder(albumId)
+                backend.uploads?.importFolder(albumId)
             else if (actionId === "pasteIntoAlbum")
-                backend.uploads.paste(albumId)
+                backend.uploads?.paste(albumId)
             else if (actionId === "deleteAlbum") {
                 deleteAlbumDialog.albumId = albumId
                 deleteAlbumDialog.albumTitle = albumTitle

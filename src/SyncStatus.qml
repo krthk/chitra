@@ -19,12 +19,12 @@ Item {
     // Syncing only: uploads run beside them and never hold up Sync Now or a pause.
     // The other work goes on without them, in the background and maybe for hours (#483).
     readonly property bool working: backend.syncBusy && backend.syncPhase !== "scanning"
-    readonly property bool posting: Boolean(backend.albumPicker && backend.albumPicker.posting)
+    readonly property bool posting: Boolean(backend.albumPicker?.posting)
     readonly property string coreState: needsAttention ? "attention"
         : backend.authState === "offline" ? "unreachable"
         : backend.authState === "resuming" || backend.authState === "signing_in" || backend.authState === "verifying_2fa" || backend.authState === "clearing_library" ? "syncing"
-        : backend.syncPaused ? (working || backend.uploads.uploading || posting ? "syncing" : "paused")
-        : working || backend.uploads.uploading || posting ? "syncing"
+        : backend.syncPaused ? (working || backend.uploads?.uploading || posting ? "syncing" : "paused")
+        : working || backend.uploads?.uploading || posting ? "syncing"
         : indexText !== "" || backgroundText !== "" ? "background" : "connected"
     // Still, whatever goes on: most syncs are short (#789).
     readonly property color stateColor: coreState === "attention"
@@ -34,7 +34,7 @@ Item {
     property int dotDelay: 3000
     property bool longSync: false
     // Not an upload or a post alone, which look the same up here.
-    readonly property bool syncRuns: coreState === "syncing" && (working || !(backend.uploads.uploading || posting))
+    readonly property bool syncRuns: coreState === "syncing" && (working || !(backend.uploads?.uploading || posting))
     onSyncRunsChanged: if (!syncRuns) longSync = false
     Timer {
         interval: status.dotDelay
@@ -47,7 +47,7 @@ Item {
     readonly property real crawlFraction: crawlCounted ? Math.max(0, Math.min(1, backend.syncSynced / backend.syncTotal)) : 0
     // Only a sync waits for its dot. Work beside it, uploads and posts have theirs at once.
     readonly property bool dotShown: !crawlCounted && (coreState === "background"
-        || (coreState === "syncing" && (longSync || indexText !== "" || backgroundText !== "" || backend.uploads.uploading || posting)))
+        || (coreState === "syncing" && (longSync || indexText !== "" || backgroundText !== "" || backend.uploads?.uploading || posting)))
     readonly property string statusText: {
         const _lang = translator.language
         if (needsAttention) {
@@ -71,7 +71,7 @@ Item {
         if (backend.syncPhase === "changes") return qsTr("Checking for new photos…")
         if (backend.syncPhase === "albums") return qsTr("Syncing albums…")
         if (posting) return postText
-        if (backend.uploads.uploading) return backend.uploads.statusText
+        if (backend.uploads?.uploading) return backend.uploads?.statusText
         if (syncFailed) return qsTr("Couldn’t finish syncing")
         return connectedText
     }
@@ -149,7 +149,7 @@ Item {
         }
     }
     // Under the headline, in the menu's order: the time stays next to what it is about.
-    readonly property var otherLines: [postText, waitingText, backend.uploads.statusText,
+    readonly property var otherLines: [postText, waitingText, backend.uploads?.statusText ?? "",
                                        indexText, indexTime, indexLeft, indexHeld, backgroundText]
         .filter(line => line !== "" && line !== statusText)
     readonly property string detailText: needsAttention ? authMessage
@@ -617,8 +617,8 @@ Item {
                 // Not between the headline and Stop Posting, when posting is the headline.
                 visible: !(status.posting && status.statusText === status.postText)
                          && (status.posting || status.waitingText !== "" || status.indexText !== "" || status.indexHeld !== ""
-                             || status.backgroundText !== "" || backend.uploads.failedCount > 0
-                             || (backend.uploads.statusText !== "" && backend.uploads.statusText !== status.statusText))
+                             || status.backgroundText !== "" || (backend.uploads?.failedCount ?? 0) > 0
+                             || Boolean(backend.uploads?.statusText && backend.uploads.statusText !== status.statusText))
             }
             Label {
                 objectName: "postStatusLabel"
@@ -634,11 +634,11 @@ Item {
                 id: stopPostingAction
                 objectName: "stopPostingAction"
                 visible: status.posting
-                enabled: status.posting && !backend.albumPicker.stopping
-                text: status.posting && backend.albumPicker.stopping ? qsTr("Stopping…") : qsTr("Stop Posting")
+                enabled: status.posting && !backend.albumPicker?.stopping
+                text: status.posting && backend.albumPicker?.stopping ? qsTr("Stopping…") : qsTr("Stop Posting")
                 onClicked: {
                     details.close()
-                    backend.albumPicker.stopPosting()
+                    backend.albumPicker?.stopPosting()
                 }
             }
             Label {
@@ -667,7 +667,7 @@ Item {
                 objectName: "uploadStatusLabel"
                 visible: text !== "" && text !== status.statusText
                 textFormat: Text.PlainText
-                text: backend.uploads.statusText
+                text: backend.uploads?.statusText ?? ""
                 Layout.fillWidth: true
                 color: theme.foreground
                 font.pixelSize: 12
@@ -675,9 +675,9 @@ Item {
             }
             Label {
                 objectName: "uploadFailedLabel"
-                visible: backend.uploads.failedCount > 0
+                visible: backend.uploads?.failedCount > 0
                 textFormat: Text.PlainText
-                text: qsTr("%Ln files couldn’t be uploaded", "", backend.uploads.failedCount)
+                text: qsTr("%Ln files couldn’t be uploaded", "", backend.uploads?.failedCount ?? 0)
                 Layout.fillWidth: true
                 color: theme.colors.red || theme.foreground
                 font.pixelSize: 12
@@ -685,7 +685,7 @@ Item {
                 wrapMode: Text.Wrap
             }
             Repeater {
-                model: backend.uploads.failed.slice(0, 5)
+                model: backend.uploads?.failed.slice(0, 5)
                 delegate: Label {
                     required property var modelData
                     objectName: "uploadFailedItem"
@@ -700,22 +700,22 @@ Item {
             MenuAction {
                 id: uploadRetryAction
                 objectName: "uploadRetryAction"
-                visible: backend.uploads.failedCount > 0
+                visible: backend.uploads?.failedCount > 0
                 enabled: backend.canUpload
                 text: qsTr("Retry Failed Uploads")
                 onClicked: {
                     details.close()
-                    backend.uploads.retry([])
+                    backend.uploads?.retry([])
                 }
             }
             MenuAction {
                 id: uploadDiscardAction
                 objectName: "uploadDiscardAction"
-                visible: backend.uploads.failedCount > 0
+                visible: backend.uploads?.failedCount > 0
                 text: qsTr("Discard Failed Uploads")
                 onClicked: {
                     details.close()
-                    backend.uploads.discard([])
+                    backend.uploads?.discard([])
                 }
             }
             Label {

@@ -149,6 +149,7 @@ int main(int argc, char *argv[]) {
         options = chitra::Backend::defaultOptions();
         options.openSignIn = arguments.contains(QStringLiteral("--sign-in"));
     }
+    options.arguments = arguments.mid(1);
     chitra::Backend backend(options);
     QObject::connect(&backend, &chitra::Backend::relaunchRequested, &app, [&relaunch, &demo](const QStringList &args) {
         relaunch.arguments = args;

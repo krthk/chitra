@@ -2303,13 +2303,19 @@ private slots:
                 QVERIFY(!db.open(&openError));
                 QCOMPARE(openError, QStringLiteral("Chitra is already open with this library."));
                 QCOMPARE(db.migrationOutcome().status, chitra::MigrationOutcome::Status::Busy);
-                chitra::Backend newer(fetchingApp(fetchSidecarPath()));
+                chitra::Backend::Options options = fetchingApp(fetchSidecarPath());
+                options.arguments = {QStringLiteral("--sign-in"), QStringLiteral("/photos/a.jpg")};
+                chitra::Backend newer(options);
                 QCOMPARE(newer.authState(), QStringLiteral("already_open"));
                 QCOMPARE(newer.errorMessage(), QString()); // said once, not in a notice too
+                // Started again as this one was (--sign-in, files), by Retry and by R, which can't sync here.
                 QSignalSpy relaunched(&newer, &chitra::Backend::relaunchRequested);
                 newer.retryAuth();
                 QCOMPARE(relaunched.size(), 1);
-                QCOMPARE(relaunched.first().first().toStringList(), QStringList());
+                QCOMPARE(relaunched.first().first().toStringList(), options.arguments);
+                newer.refreshNow();
+                QCOMPARE(relaunched.size(), 2);
+                QCOMPARE(relaunched.last().first().toStringList(), options.arguments);
             }
             QVERIFY(unchanged());
             QCOMPARE(chitra::SchemaMigrations::listBackups(path).size(), backups);

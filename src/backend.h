@@ -256,6 +256,8 @@ public:
         // This process is the demo: dataDir and cacheDir are its temporary folder.
         bool demo = false;
         bool openSignIn = false;
+        // What this window was started with (--sign-in, files), for Retry to start the next one alike.
+        QStringList arguments;
         // This program, to run `chitra index`; empty: it can't be (tests).
         QStringList program;
         // Lets search.index = "auto" and "local" run it without being asked. Off for tests, unless
