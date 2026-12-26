@@ -268,6 +268,7 @@ protected:
                 // string space switches halves during the hold.
                 m_pressTarget = targetPath(itemAt(m_window->contentItem(), mouse->scenePosition(), mouse->button()));
                 m_pressPending = true;
+                inputPress(m_pressKind, intern(m_pressTarget), m_pressTime);
                 awaitFrame();
             }
             break;
@@ -277,7 +278,8 @@ protected:
                 && static_cast<QMouseEvent *>(event)->button() == m_pressButton) {
                 const int64_t t = now();
                 m_pressPending = false;
-                input(m_pressKind, intern(m_pressTarget), 0, 0, false, t, pressFrameMicros());
+                input(m_pressKind, intern(m_pressTarget), 0, 0, false, t, pressFrameMicros(t), true,
+                      uint32_t(std::clamp<int64_t>((t - m_pressTime) / 1000, 0, UINT32_MAX)));
                 awaitFrame();
             }
             break;
@@ -288,7 +290,6 @@ protected:
                 m_lastWheel = t;
                 if (first) {
                     const auto *wheel = static_cast<QWheelEvent *>(event);
-                    endUnreleasedPress();
                     // What a click there would reach.
                     input(InputKind::Wheel,
                           intern(targetPath(itemAt(m_window->contentItem(), wheel->scenePosition(), Qt::LeftButton))), 0, 0,
@@ -322,7 +323,7 @@ private:
 
     // The pending press to the frame it drew, 0 for none yet. The flag is shared with keys
     // and wheels, but a frame that cleared it after the press read its time after the press.
-    uint32_t pressFrameMicros() const {
+    uint32_t pressFrameMicros(int64_t until) const {
         if (m_awaitingFrame.load(std::memory_order_acquire))
             return 0;
         int64_t frame = m_lastAwaitedFrame.load(std::memory_order_acquire);
@@ -332,23 +333,24 @@ private:
             std::this_thread::yield();
             frame = m_lastAwaitedFrame.load(std::memory_order_acquire);
         }
+        if (frame > until)
+            return 0; // drawn after the release: the release's frame, not the press's
         const int64_t took = frame - m_pressTime;
         return took < 0 ? 0 : uint32_t(std::clamp<int64_t>(took / 1000, 1, UINT32_MAX));
     }
 
-    // A press whose release never reached the window (another press, key or wheel came, or
-    // the recording ends): recorded as it stands.
+    // A press whose release never reached the window (another press came, or the recording
+    // ends): recorded as it stands. A key or wheel during a hold leaves the press waiting.
     void endUnreleasedPress() {
         if (!m_pressPending)
             return;
         m_pressPending = false;
-        input(m_pressKind, intern(m_pressTarget), 0, 0, false, m_pressTime, pressFrameMicros(), false);
+        input(m_pressKind, intern(m_pressTarget), 0, 0, false, m_pressTime, pressFrameMicros(now()), false);
     }
 
     void recordKey(const QKeyEvent *key) {
         if (modifierOnly(key->key()) || !m_window)
             return;
-        endUnreleasedPress();
         const int64_t t = now();
         const QString text = key->text();
         const bool printable = text.size() == 1 && text.at(0).isPrint();

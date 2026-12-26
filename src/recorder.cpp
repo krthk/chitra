@@ -44,6 +44,9 @@ constexpr uint32_t kArenaBytes = 1 << 20;
 constexpr uint32_t kHalfBytes = kArenaBytes / 2;
 constexpr uint32_t kFullId = 0xffffffffu; // "(full)": a text that found no room
 constexpr uint32_t kWaitingMax = 16;
+// n1 of an input: a click with its release; one whose release never came (t is the press);
+// a press put in the ring so that a crash before its release still shows it.
+constexpr uint32_t kReleased = 0, kUnreleased = 1, kHeldPress = 2;
 constexpr int kMaxTextChars = 2000;
 constexpr int kQtCap = 2000;
 constexpr int64_t kFrameWithinNs = 1000000000; // an input without a frame by then gets null
@@ -417,11 +420,12 @@ struct Converter {
         end();
     }
 
-    // Inputs that began at or before cutoff and still have no frame: null frame_ms.
-    void expire(int64_t cutoff) const {
+    // Inputs that began at or before cutoff and still have no frame: null frame_ms. A press
+    // still waiting for its release goes only when all is set (the end, or no room left).
+    void expire(int64_t cutoff, bool all = false) const {
         auto keep = pending->begin();
         for (auto it = pending->begin(); it != pending->end(); ++it) {
-            if (it->t <= cutoff)
+            if (it->t <= cutoff && (all || it->n1 != kHeldPress))
                 inputLine(*it, -1);
             else
                 *keep++ = *it;
@@ -432,7 +436,16 @@ struct Converter {
     void handle(const Copy &c, bool others) const {
         switch (c.kind) {
         case kInput:
-            if (c.n1) // a press without a release: it waits for no frame
+            if (c.n1 != kHeldPress && (InputKind(c.a) == InputKind::Click || InputKind(c.a) == InputKind::DoubleClick)) {
+                // The click replaces the press put in the ring for a crash's sake: n2 is the hold.
+                const int64_t pressed = c.t - int64_t(c.n2) * 1000;
+                const auto held = std::find_if(pending->begin(), pending->end(), [pressed](const Copy &p) {
+                    return p.n1 == kHeldPress && p.t > pressed - 1000 && p.t < pressed + 1000;
+                });
+                if (held != pending->end())
+                    pending->erase(held);
+            }
+            if (c.n1 == kUnreleased) // a press without a release: it waits for no frame
                 inputLine(c, -1);
             else
                 pending->push_back(c);
@@ -440,7 +453,7 @@ struct Converter {
         case kInputFrame: {
             auto keep = pending->begin();
             for (auto it = pending->begin(); it != pending->end(); ++it) {
-                if (it->t <= c.t)
+                if (it->t <= c.t && it->n1 != kHeldPress)
                     inputLine(*it, c.t);
                 else
                     *keep++ = *it;
@@ -696,7 +709,7 @@ void recoverRing(const char *map, QByteArray &out) {
         else if (e.kind == kInputFrame || (e.kind == kInput && waited(idx)))
             c.handle(e, false);
     }
-    c.expire(INT64_MAX);
+    c.expire(INT64_MAX, true);
     if (lost) {
         c.begin("dropped", last);
         c.num("n", double(lost));
@@ -824,10 +837,10 @@ void flush(State *s, const char *reason, bool final) {
         c.handle(copy, true);
     }
     s->processed = idx;
-    c.expire(final ? INT64_MAX : now() - kFrameWithinNs);
+    c.expire(final ? INT64_MAX : now() - kFrameWithinNs, final);
     // The header lists only so many waiting inputs; older ones go out now, without a frame.
     if (s->pending.size() > kWaitingMax)
-        c.expire(s->pending[s->pending.size() - kWaitingMax - 1].t);
+        c.expire(s->pending[s->pending.size() - kWaitingMax - 1].t, true);
     if (lost) {
         c.begin("dropped", now());
         c.num("n", double(lost));
@@ -1101,11 +1114,19 @@ void milestone(Milestone name, int64_t t) {
 }
 
 void input(InputKind kind, uint32_t target, uint32_t key, uint32_t text, bool repeat, int64_t t,
-           uint32_t pressMicros, bool released) {
+           uint32_t pressMicros, bool released, uint32_t holdMicros) {
     if (!on())
         return;
     if (Use u; u)
-        put(u.s, kInput, t, uint8_t(kind), repeat ? 1 : 0, target, key, text, pressMicros, released ? 0 : 1);
+        put(u.s, kInput, t, uint8_t(kind), repeat ? 1 : 0, target, key, text, pressMicros,
+            released ? kReleased : kUnreleased, holdMicros);
+}
+
+void inputPress(InputKind kind, uint32_t target, int64_t t) {
+    if (!on())
+        return;
+    if (Use u; u)
+        put(u.s, kInput, t, uint8_t(kind), 0, target, 0, 0, 0, kHeldPress);
 }
 
 void inputFrame(int64_t t) {

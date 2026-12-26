@@ -207,6 +207,42 @@ private slots:
         QVERIFY(took.at(5).isNull()); // released, neither half drew
     }
 
+    // A press goes into the ring as it happens, for a crash's sake; its click replaces it, and
+    // no frame drawn during the hold resolves it.
+    void aPressWaitsForItsClick() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const int64_t t0 = rec::now() + 5000000000;
+        const auto ms = [t0](int64_t n) { return t0 + n * 1000000; };
+        rec::inputPress(rec::InputKind::Click, rec::intern(u"sidebar/navRecent"), ms(0));
+        rec::inputFrame(ms(5)); // drawn during the hold
+        rec::input(rec::InputKind::Click, rec::intern(u"sidebar/navRecent"), 0, 0, false, ms(300), 5000, true,
+                   300000);
+        rec::inputFrame(ms(310));
+        rec::stop();
+        const auto inputs = withEv(recordedLines(dir.path()), "input");
+        QCOMPARE(inputs.size(), 1);
+        QCOMPARE(inputs.first().value("frame_ms").toDouble(), 10.0);
+    }
+
+    // A crash before the release still shows the press that came before it.
+    void aPressBeforeACrashIsRecovered() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const int64_t t0 = rec::now() + 5000000000;
+        rec::inputPress(rec::InputKind::Click, rec::intern(u"grid/photoTile"), t0);
+        rec::flushSoon("test");
+        QTRY_COMPARE(withEv(recordedLines(dir.path()), "mem").size(), 1);
+        QCOMPARE(withEv(recordedLines(dir.path()), "input").size(), 0); // still waiting
+        rec::abandonForTest();
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        const auto inputs = withEv(recordedLines(dir.path()), "input");
+        QCOMPARE(inputs.size(), 1);
+        QCOMPARE(inputs.first().value("target").toString(), QString("grid/photoTile"));
+        QVERIFY(inputs.first().value("frame_ms").isNull());
+    }
+
     // Each kind of event comes out as its line, with its fields.
     void writesTypedEvents() {
         QTemporaryDir dir;

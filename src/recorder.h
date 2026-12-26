@@ -186,7 +186,10 @@ void milestone(Milestone name, int64_t t);
 // frame, 0 when it drew nothing before the release. released false: no release came, t is the
 // press and no later frame is its own.
 void input(InputKind kind, uint32_t target, uint32_t key, uint32_t text, bool repeat, int64_t t,
-           uint32_t pressMicros = 0, bool released = true);
+           uint32_t pressMicros = 0, bool released = true, uint32_t holdMicros = 0);
+// A mouse press as it happens, so that a crash before its release still shows it. The click
+// recorded later (holdMicros: its t less this one) takes its place.
+void inputPress(InputKind kind, uint32_t target, int64_t t);
 void inputFrame(int64_t t); // the next frame after input(): gives inputs their frame_ms
 void frames(int64_t start, uint32_t n, int64_t duration, uint32_t late, int64_t worst, uint32_t refreshMilliHz);
 void busy(int64_t start, int64_t duration);

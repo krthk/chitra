@@ -2557,7 +2557,9 @@ for line in sys.stdin:
         const auto counting = connect(ui.window, &QQuickWindow::frameSwapped, ui.window, [&] { ++frames; });
         QTRY_VERIFY((frames = 0, QTest::qWait(200), frames == 0));
         QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, at);
-        QTest::qWait(800);
+        QTest::qWait(400);
+        QTest::keyClick(ui.window, Qt::Key_F13); // a key during the hold leaves the press waiting
+        QTest::qWait(400);
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, at);
         QTRY_COMPARE(ui.backend->activeView(), QString("recent"));
         settle(ui.window);
@@ -2580,11 +2582,12 @@ for line in sys.stdin:
         QStringList kinds;
         for (const QJsonObject &o : std::as_const(clicks))
             kinds << o.value("kind").toString();
-        QCOMPARE(kinds, QStringList({"click", "click", "dblclick"}));
-        QVERIFY(clicks.first().value("target").toString().endsWith("navRecent"));
-        const QByteArray line = QJsonDocument(clicks.first()).toJson(QJsonDocument::Compact);
-        QVERIFY2(clicks.first().value("frame_ms").isDouble(), line.constData());
-        QVERIFY2(clicks.first().value("frame_ms").toDouble() < 500, line.constData()); // the hold: 800
+        QCOMPARE(kinds, QStringList({"key", "click", "click", "dblclick"}));
+        const QJsonObject held = clicks.at(1);
+        QVERIFY(held.value("target").toString().endsWith("navRecent"));
+        const QByteArray line = QJsonDocument(held).toJson(QJsonDocument::Compact);
+        QVERIFY2(held.value("frame_ms").isDouble(), line.constData());
+        QVERIFY2(held.value("frame_ms").toDouble() < 500, line.constData()); // the hold: 800
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
