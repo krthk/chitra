@@ -634,7 +634,7 @@ the server finishes by itself, albums included, and then ends. Nothing is reside
   `chitra sync` starts anything, nor does a download for a command (`Fetcher::start`). Only a sign-in in the app, or a session that works again there, removes it. The same goes for a pause, a removal and `CHITRA_OFFLINE`.
 - **The index** catches up as after the window: once the sync it waited for has ended, `chitra sync` starts `index-after-close`
   under the same conditions (`startAfterSync()`), unless the app is open, which looks for itself. After a sync that a read started, or that
-  outlived `--timeout`, nothing does. A sync without the app
+  outlived `--timeout`, nothing does (#759). A sync without the app
   downloads no thumbnails, so a photo that arrived this way has no image here. The index's `Thumbnails` step downloads them
   (#650): `larger thumb` lists every photo without a thumbnail or larger image, with a preview or none, within the
   thumbnail share of the cache limit, and the build that follows each batch looks at them for everything, their description too.
