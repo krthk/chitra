@@ -1160,7 +1160,7 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
         break;
     case StatsBy::Place:
         byName = QStringLiteral("place");
-        key = QStringLiteral("'', chitra_place(a.latitude, a.longitude)");
+        key = QStringLiteral("'', COALESCE(NULLIF(t.town, ''), chitra_place(a.latitude, a.longitude))");
         break;
     case StatsBy::Person: // no column: each photo, to be looked up in the index
         byName = QStringLiteral("person");
@@ -1168,6 +1168,8 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
     }
     if ((by == StatsBy::Camera || by == StatsBy::Lens) && !scope.detailsJoined)
         scope.from += QStringLiteral(" LEFT JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id");
+    if (by == StatsBy::Place)
+        scope.from += QStringLiteral(" LEFT JOIN asset_towns t ON t.asset_row = a.rowid AND t.latitude = a.latitude AND t.longitude = a.longitude");
 
     Statement rows(m_db->handle(),
                    with + (by == StatsBy::Person

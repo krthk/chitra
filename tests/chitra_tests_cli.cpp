@@ -710,10 +710,19 @@ private slots:
         const QJsonObject places = catalog.stats(cliq::StatsBy::Place, {}, &error);
         QCOMPARE(places.value("by").toString(), QString("place"));
         QCOMPARE(places.value("total").toInt(), 22);
-        QCOMPARE(cliGroups(places),
-                 (QStringList{"?:4:0", "Kansas City:2:0", "Strasbourg:2:0", "Agra:1:0", "Amritsar:1:0", "Atlanta:1:0",
-                              "Geneva:1:0", "Honolulu:1:0", "Labasa:1:0", "Lahore:1:0", "London:1:0", "Monaco:1:0",
-                              "Nice:1:0", "Paris:1:1", "San Jose:1:0", "Tbilisi:1:0", "Versailles:1:1"}));
+        const QStringList expectedPlaces{"?:4:0", "Kansas City:2:0", "Strasbourg:2:0", "Agra:1:0", "Amritsar:1:0", "Atlanta:1:0",
+                                         "Geneva:1:0", "Honolulu:1:0", "Labasa:1:0", "Lahore:1:0", "London:1:0", "Monaco:1:0",
+                                         "Nice:1:0", "Paris:1:1", "San Jose:1:0", "Tbilisi:1:0", "Versailles:1:1"};
+        QCOMPARE(cliGroups(places), expectedPlaces);
+        // With asset_towns populated, stats --by place uses the cached towns and returns the exact same groups,
+        // still falling back when a cached row's coordinates are stale.
+        const QString dbPath = dir.filePath("catalog.db");
+        chitra::Basemap map;
+        QVERIFY(chitra::townnames::fill(dbPath, map, [] { return false; }).error.isEmpty());
+        QVERIFY(execSql(dbPath, "UPDATE asset_towns SET latitude = latitude + 1.0 WHERE town = 'Paris';"));
+        const QJsonObject cachedPlaces = catalog.stats(cliq::StatsBy::Place, {}, &error);
+        QCOMPARE(error, QString());
+        QCOMPARE(cliGroups(cachedPlaces), expectedPlaces);
         QHash<QString, int> named;
         for (const QJsonValue &photo : catalog.search({}, {}, &error).value("assets").toArray())
             ++named[photo.toObject().value("place").toString()];
