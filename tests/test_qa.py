@@ -348,6 +348,59 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class SuiteBudgetTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def record(self, suites, profile="pr"):
+        """The tests step after reading a JUnit file in the shape ctest writes."""
+        junit = self.root / "ctest.xml"
+        cases = "".join(
+            f'\t<testcase name="{name}" classname="{name}" time="{seconds}" status="run">\n'
+            "\t\t<properties/>\n\t\t<system-out>PASS</system-out>\n\t</testcase>\n"
+            for name, seconds in suites)
+        junit.write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
+                         f'<testsuite name="(empty)" tests="{len(suites)}" failures="0" time="526">\n'
+                         f"{cases}</testsuite>\n")
+        step = {"name": "tests", "status": "PASS", "log": "tests.log"}
+        qa.record_suite_times(step, junit, qa.suite_timeout(profile))
+        return step
+
+    def test_the_five_slowest_suites_are_recorded_slowest_first(self):
+        step = self.record([(f"suite{n}", n * 9.0) for n in (3, 1, 6, 2, 5, 4)])
+        self.assertEqual([s["name"] for s in step["slowest_suites"]],
+                         ["suite6", "suite5", "suite4", "suite3", "suite2"])
+        self.assertEqual(step["slowest_suites"][0],
+                         {"name": "suite6", "seconds": 54.0, "percent_of_timeout": 30})
+
+    def test_only_a_suite_over_60_percent_of_its_timeout_is_warned_about(self):
+        for profile, threshold in (("pr", 108), ("sanitizer", 216)):
+            step = self.record([("under", threshold - 0.5), ("over", threshold + 0.5)], profile)
+            [warning] = step["warnings"]
+            self.assertTrue(warning.startswith("over took "), warning)
+            self.assertIn("CHITRA_TEST_CLASS_IN_PARTS", warning)
+            self.assertEqual(step["status"], "PASS")
+
+    def test_every_suite_over_the_budget_is_warned_about_not_only_the_slowest_five(self):
+        self.assertEqual(len(self.record([(f"suite{n}", 170) for n in range(7)])["warnings"]), 7)
+
+    def test_warnings_reach_the_scorecard_without_failing_the_run(self):
+        report = {"profile": "pr", "commit": "abc", "dirty": False, "steps": [self.record([("slow", 150)])]}
+        qa.write_report(self.root, report)
+        self.assertTrue(report["passed"])
+        self.assertIn("Warning: slow took 150 s of its 180 s timeout", (self.root / "scorecard.md").read_text())
+
+    def test_missing_or_unreadable_junit_file_yields_nothing(self):
+        broken = self.root / "broken.xml"
+        broken.write_text("<testsuite><testcase")
+        for junit in (self.root / "missing.xml", broken):
+            step = {"name": "tests", "status": "FAIL", "log": "tests.log"}
+            qa.record_suite_times(step, junit, 180)
+            self.assertEqual(step, {"name": "tests", "status": "FAIL", "log": "tests.log"})
+
+
 class TempRepoTestCase(unittest.TestCase):
     """A throwaway repository: the tests also run from a source archive, which has no history."""
 

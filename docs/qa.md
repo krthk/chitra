@@ -308,6 +308,9 @@ run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the 
 hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
 suite rather than raising it again (#247). Suites queue when there
 are more of them than CPUs, so the whole `tests` step gets four times the guard (`step_timeout`).
+After the `tests` step, `results.json` lists the five slowest suites. A suite that took
+more than 60% of its guard is also named in a warning on the console and in
+`scorecard.md`: split its class into more parts or slim it. The warning never fails the run.
 The two C++ suites run as one CTest entry per domain class, long classes as several
 ([Qt test suites](#qt-test-suites)).
 The sanitizer profile does not substitute for a leak investigation or a thread sanitizer. Run it separately from performance

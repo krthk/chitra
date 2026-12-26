@@ -118,6 +118,28 @@ def suite_timeout(profile: str) -> int:
     return {"release": 600, "sanitizer": 360}.get(profile, 180)
 
 
+# A suite over this share of its timeout is warned about, before a slow runner turns it red.
+SUITE_BUDGET_WARNING = 0.6
+
+
+def record_suite_times(step: dict, junit: Path, suite_limit: int) -> None:
+    """Add the slowest suites in ctest's JUnit file to the tests step, and a warning for each
+    one close to its timeout. It never changes the verdict: without a readable file, nothing."""
+    try:
+        times = sorted(((case.get("name", ""), float(case.get("time", 0)))
+                        for case in ET.parse(junit).getroot().iter("testcase")),
+                       key=lambda suite: suite[1], reverse=True)
+    except (OSError, ET.ParseError, ValueError):
+        return
+    step["slowest_suites"] = [{"name": name, "seconds": round(seconds, 1),
+                               "percent_of_timeout": round(100 * seconds / suite_limit)}
+                              for name, seconds in times[:5]]
+    step["warnings"] = [
+        f"{name} took {seconds:.0f} s of its {suite_limit} s timeout: split the class with "
+        "CHITRA_TEST_CLASS_IN_PARTS(Name, n) (see CMakeLists.txt) or slim it."
+        for name, seconds in times if seconds > SUITE_BUDGET_WARNING * suite_limit]
+
+
 def step_timeout(name: str, suite_limit: int) -> int:
     """Seconds a whole step may run. Every suite has its own hang guard (suite_timeout), but
     on a machine with few cores they queue: run one after another, the `pr` suites together
@@ -380,6 +402,9 @@ def write_report(artifacts, report):
     for step in report["steps"]:
         evidence = f"[log]({step['log']})" if step["log"] else "—"
         lines.append(f"| {step['name']} | {step['status']} | {evidence} |")
+    warnings = [warning for step in report["steps"] for warning in step.get("warnings", [])]
+    if warnings:
+        lines += ["", *(f"Warning: {warning}  " for warning in warnings)]
 
     if profile == "desktop":
         lines += [
@@ -633,6 +658,10 @@ def main():
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
                 result = execute_step(name, command, root, env, artifacts, timeout=step_timeout(name, suite_limit))
+                if name == "tests":
+                    record_suite_times(result, artifacts / "ctest.xml", suite_limit)
+                    for warning in result.get("warnings", []):
+                        print(f"WARN: {warning}", flush=True)
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"
             check_unexpected_skips(report, artifacts, test_reports)
