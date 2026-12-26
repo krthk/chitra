@@ -157,23 +157,37 @@ class NameFacesTest(unittest.TestCase):
                                                np.zeros((0, 16), np.float32), [], [], [], 0)
         self.assertEqual((set(owner), set(score)), ({NOBODY}, {0}))
 
-    def test_a_face_linked_to_a_name_taken_in_its_photo_takes_its_next_best(self):
-        # Two faces of the photo are reached by A's name along links; the weaker one is like B's picture too.
+    def test_a_face_linked_to_a_name_taken_in_its_photo_takes_its_next_best_only_as_alike_as_a_link(self):
+        # Two faces of the photo are reached by A's name along links; the one that loses it is also like B's picture.
+        # Having lost the name its links gave it, it takes B only as alike as a link (0.65), not by today's 0.46.
+        for to_b, expected in ((0.5, NOBODY), (0.7, 1)):
+            with self.subTest(to_b=to_b):
+                faces = Faces()
+                faces.ref(axis(0), 0)
+                faces.ref(axis(1), 1)
+                for i in range(5):
+                    faces.add(like(axis(0), 0.99, axis(8 + i)), 2020.0)
+                    faces.add(like(axis(1), 0.9, axis(2 + i)), 2020.0)  # B's own, so the loser isn't one of B's 5
+                strong = faces.add(like(axis(0), 0.97, axis(13)), 2020.1, photo=7)
+                weak = faces.add(0.7 * axis(0) + to_b * axis(1) + np.sqrt(1 - 0.49 - to_b ** 2) * axis(14), 2020.1,
+                                 photo=7)
+                owner, score = faces.name()
+                self.assertEqual(list(owner[[strong, weak]]), [0, expected])
+                self.assertAlmostEqual(float(score[weak]), to_b if expected == 1 else 0, places=5)  # by B's picture
+                # So also when the other was confirmed as A.
+                owner, score = faces.name(labels=[(strong, 0)])
+                self.assertEqual((list(owner[[strong, weak]]), float(score[strong])), ([0, expected], 1))
+
+    def test_a_face_no_name_reached_takes_its_next_best_by_todays_rule(self):
+        # Both faces of the photo are most like A's picture, and nothing links them: the less alike takes B at 0.5.
         faces = Faces()
         faces.ref(axis(0), 0)
         faces.ref(axis(1), 1)
-        for i in range(5):
-            faces.add(like(axis(0), 0.99, axis(8 + i)), 2020.0)
-        strong = faces.add(like(axis(0), 0.97, axis(13)), 2020.1, photo=7)
-        weak = faces.add(unit(0.78, 0.55, *[0] * 11, 0.298, 0, 0), 2020.1, photo=7)
-        self.assertGreater(float(faces.vectors[weak] @ axis(1)), 0.46)
-        self.assertGreater(0.65, float(faces.vectors[weak] @ axis(1)))
+        first = faces.add(like(axis(0), 0.8, axis(5)), 2020.0, photo=7)
+        second = faces.add(0.55 * axis(0) + 0.5 * axis(1) + np.sqrt(1 - 0.55 ** 2 - 0.25) * axis(6), 2020.0, photo=7)
         owner, score = faces.name()
-        self.assertEqual(list(owner[[strong, weak]]), [0, 1])
-        self.assertAlmostEqual(float(score[weak]), float(faces.vectors[weak] @ axis(1)), places=5)  # by B's picture
-        # So also when the other was confirmed as A.
-        owner, score = faces.name(labels=[(strong, 0)])
-        self.assertEqual((list(owner[[strong, weak]]), float(score[strong])), ([0, 1], 1))
+        self.assertEqual(list(owner[[first, second]]), [0, 1])
+        self.assertAlmostEqual(float(score[second]), 0.5, places=5)
 
     def test_how_sure_a_name_is(self):
         faces = Faces()

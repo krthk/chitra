@@ -1033,7 +1033,9 @@ otherwise contact Microsoft. The worker is the only one that writes
     3. A face no name reaches goes by today's rule. A face somebody said is not someone ("Not Ana") is never theirs.
        A confirmed face is its person.
     4. A person is in a photo once: the surest face keeps the name (a confirmed one first, then one a name reached,
-       then by the pictures), the others take their next best by the pictures (0.46 or more), or nobody.
+       then by the pictures), the others take their next best by the pictures, or nobody. A face a name reached that
+       loses it takes another person only at 0.65 or more (as alike as a link), since it already lost the name the
+       links gave it; a face no name reached, at 0.46 or more.
 
     Likeness to the pictures is worked out for pieces of faces of at most 8 M numbers, never as a matrix of every face
     by every person, so what the step holds doesn't grow with the people named.

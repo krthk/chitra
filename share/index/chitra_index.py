@@ -1442,7 +1442,7 @@ def embed_crops(session: Session, cache: Path, crops: list[str]) -> Iterator[tup
 # person is in a photo once. Measured on faces confirmed by hand: wrong names 24% -> 2%. Windows of 3 to 12 months
 # gave the same within a point or two; links weaker than 0.65 let one sibling be named twice in a photo.
 
-NAMING = "names-2"  # change it with anything that changes who a face is, or how sure
+NAMING = "names-3"  # change it with anything that changes who a face is, or how sure
 NAME_WINDOW = 0.5   # years
 NAME_LINKS = 10     # links a face keeps, the strongest
 NAME_STRONG = 0.65  # the least likeness of a link
@@ -1663,7 +1663,9 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     owner = np.where(spread >= 0, spread, fallback)
     for face, p in labels:
         owner[face] = p
-    # A person is in a photo once: the surest face keeps the name, the others take their next best.
+    # A person is in a photo once: the surest face keeps the name, the others take their next best. A face a name
+    # reached that loses it already has evidence against the name it reached for: it takes another person only as
+    # alike as a link (NAME_STRONG); the others go by today's rule (FACE_THRESHOLD).
     mine = np.flatnonzero(owner >= 0)
     mine = mine[np.lexsort((owner[mine], photo[mine]))]
     twice = (photo[mine][1:] == photo[mine][:-1]) & (owner[mine][1:] == owner[mine][:-1])
@@ -1679,7 +1681,8 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
                     choices[face] = {label_of[face]: 3.0}
                     continue
                 row[list(not_of.get(face, ()))] = -9
-                could = {int(q): float(row[q]) for q in np.flatnonzero(row >= FACE_THRESHOLD)}
+                least = NAME_STRONG if spread[face] >= 0 else FACE_THRESHOLD
+                could = {int(q): float(row[q]) for q in np.flatnonzero(row >= least)}
                 if spread[face] >= 0:  # surer than any picture says, but not the only one it could be
                     could[int(spread[face])] = 1 + float(share[face])
                 choices[face] = could
