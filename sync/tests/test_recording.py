@@ -4,6 +4,8 @@ up while it is off, and that no sign-in secret reaches it."""
 
 from __future__ import annotations
 
+import datetime
+import fcntl
 import json
 import os
 import sys
@@ -12,6 +14,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -24,8 +27,21 @@ from test_accounts import ALICE, AccountTestCase
 
 from chitra_sync import recording, writes
 from chitra_sync import server as S
+from chitra_sync.redact import redact_text
 
 JSON = {"Content-Type": "application/json"}
+CLOUDKIT = "https://p01-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private"
+# How urllib3 names a request it gave up on: the URL relative to its host, signed path and query.
+URLLIB3_ERROR = ("HTTPSConnectionPool(host='p12-sharedstreams.icloud.com', port=443): Max retries exceeded with "
+                 "url: /B/AbCdSIGNED-PART/IMG_0042.jpg?o=SIGNED-QUERY&e=1 (Caused by NewConnectionError('down'))")
+
+
+def wait_for(test: unittest.TestCase, what: Any, why: str, guard: float = 10.0) -> Any:
+    deadline = time.monotonic() + guard
+    while not (found := what()) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    test.assertTrue(found, why)
+    return found
 
 
 class RecordingCase(unittest.TestCase):
@@ -173,8 +189,7 @@ class RequestTests(RecordingCase):
     def test_a_request_cloudkit_was_too_busy_for_is_sent_again_and_both_are_recorded(self) -> None:
         busy = json.dumps({"serverErrorCode": "TRY_AGAIN_LATER", "reason": "busy"}).encode()
         transport = FakeTransport((409, busy, JSON), (200, json.dumps({"records": []}).encode(), JSON))
-        client = PhotosCloudKitClient(base_url="https://ck.invalid/private",
-                                      session=real_session(str(self.tmp), transport), base_params={})
+        client = PhotosCloudKitClient(base_url=CLOUDKIT, session=real_session(str(self.tmp), transport), base_params={})
         recording.start()
         with patch.object(writes, "BUSY_BACKOFF_S", (0.02, 0.02, 0.02)):
             writes._while_busy(lambda: client.lookup(record_names=["A"], zone_id=CKZoneIDReq(zoneName="PrimarySync")),
@@ -203,6 +218,243 @@ class RequestTests(RecordingCase):
 
     def test_a_file_on_icloud_s_servers_is_named_by_its_kind_only(self) -> None:
         self.assertEqual(recording._endpoint("https://cvws.icloud-content.com/B/AbCd/secret-path?o=1"), "asset")
+
+    def test_only_an_api_s_path_is_kept(self) -> None:
+        """A redirect's or a shared album's path carries signed parts and file names: the host only."""
+        named = {
+            "https://p12-sharedstreams.icloud.com/B/AbCdSIGNED/IMG_0042.jpg?o=1": "p12-sharedstreams.icloud.com",
+            "https://p12-sharedstreams.icloud.com/B0aBcToKeN/sharedstreams/webstream": "p12-sharedstreams.icloud.com",
+            "https://p12-uploadimagews.icloud.com/upload?filename=IMG_0042.jpg&dsid=1": "p12-uploadimagews.icloud.com",
+            CLOUDKIT + "/records/query?remapEnums=true&dsid=42": "records/query",
+            CLOUDKIT + "/changes/zone": "changes/zone",
+            "https://idmsa.apple.com/appleauth/auth/signin/complete?isRememberMeEnabled=true": "signin/complete",
+            "https://setup.icloud.com/setup/ws/1/accountLogin": "1/accountLogin",
+        }
+        self.assertEqual({url: recording._endpoint(url) for url in named}, named)
+
+    def test_urllib3_s_relative_url_is_redacted(self) -> None:
+        """Through the shared redactor, so a download's error and a traceback are covered too."""
+        for text in (redact_text(URLLIB3_ERROR), self.failed_request_line(URLLIB3_ERROR)["error"]):
+            self.assertIn("Max retries exceeded with url: /<redacted>", text)
+            for secret in ("SIGNED", "IMG_0042"):
+                self.assertNotIn(secret, text)
+
+    def failed_request_line(self, error: str) -> dict[str, Any]:
+        session = real_session(str(self.tmp), FakeTransport(requests.ConnectionError(error)))
+        recording.start()
+        with self.assertRaises(Exception):
+            session.get("https://p12-sharedstreams.icloud.com/B/AbCdSIGNED/IMG_0042.jpg")
+        (line,) = self.of("request")
+        self.assertEqual(line["endpoint"], "p12-sharedstreams.icloud.com")
+        return line
+
+    def test_a_retry_is_the_modify_sent_again_not_the_lookup_before_it(self) -> None:
+        """update_assets: A was too busy, B changed meanwhile. B is looked up again, then both sent again."""
+        def record(name: str, tag: str, **fields: int) -> dict[str, Any]:
+            return {"recordName": name, "recordType": "CPLAsset", "recordChangeTag": tag,
+                    "fields": {k: {"value": v, "type": "INT64"} for k, v in fields.items()}}
+
+        def answer(records: list[dict[str, Any]]) -> tuple[int, bytes, dict[str, str]]:
+            return 200, json.dumps({"records": records}).encode(), JSON
+
+        transport = FakeTransport(
+            answer([record("A", "t1"), record("B", "t1")]),
+            answer([{"recordName": "A", "serverErrorCode": "TRY_AGAIN_LATER", "reason": "busy"},
+                    {"recordName": "B", "serverErrorCode": "CONFLICT", "reason": "changed"}]),
+            answer([record("B", "t2")]),
+            answer([record("A", "t3", isFavorite=1), record("B", "t3", isFavorite=1)]))
+        library = SimpleNamespace(zone_id={"zoneName": "PrimarySync"}, _client=PhotosCloudKitClient(
+            base_url=CLOUDKIT, session=real_session(str(self.tmp), transport), base_params={}))
+        recording.start()
+        done: list[str] = []
+        with patch.object(writes, "BUSY_BACKOFF_S", (0.02, 0.02, 0.02)):
+            failed = writes.update_assets(library, ["A", "B"], "isFavorite", 1, on_done=done.extend)
+        self.assertEqual((failed, sorted(done)), ({}, ["A", "B"]))
+        sent = [(e["endpoint"], e.get("attempt"), e.get("backoff_ms")) for e in self.of("request")]
+        self.assertEqual(sent, [("records/lookup", None, None), ("records/modify", None, None),
+                                ("records/lookup", None, None), ("records/modify", 2, 20.0)])
+
+
+class SecretAtTheCutTests(RecordingCase):
+    def test_a_secret_the_cut_goes_through_is_redacted_first(self) -> None:
+        secret = '{"session_token": "SECRET-TOKEN-ABCDEFGHIJKLMNOPQRSTUVWXYZ"}'
+        recording.start()
+        recording.event("error", text="x" * (recording.TEXT_MAX - len(secret) + 2) + secret)  # cut before '"}'
+        (line,) = self.of("error")
+        self.assertNotIn("SECRET-TOKEN", json.dumps(line))
+        self.assertLessEqual(len(line["text"]), recording.TEXT_MAX)
+
+    def test_a_long_traceback_keeps_its_end(self) -> None:
+        recording.start()
+        try:
+            raise ValueError("x" * recording.TEXT_MAX + ' "session_token": "SECRET-TOKEN-AB" the message\'s end')
+        except ValueError as exc:
+            recording.exception(exc, "test")
+        (line,) = self.of("exception")
+        self.assertLessEqual(len(line["text"]), recording.TEXT_MAX)
+        self.assertTrue(line["text"].rstrip().endswith("the message's end"), line["text"][-200:])
+        self.assertNotIn("SECRET-TOKEN", line["text"])
+
+
+class FileTests(RecordingCase):
+    def hold_day_file(self) -> None:
+        self.dir.mkdir(parents=True)
+        fd = os.open(self.dir / f"{datetime.date.today().isoformat()}.jsonl", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)  # as the app's writer does while it writes
+        self.addCleanup(os.close, fd)
+
+    def test_a_day_file_another_process_holds_delays_neither_hello_nor_exit(self) -> None:
+        srv, _, _ = make_server(self.tmp, [FakeZone(count=10)])
+        self.addCleanup(srv.shutdown)
+        self.hold_day_file()
+        hello, stopped = threading.Event(), threading.Event()
+        threading.Thread(target=lambda: (srv.handle_command({"cmd": "hello", "id": 1, "record": True}), hello.set()),
+                         daemon=True).start()
+        self.assertTrue(hello.wait(10), "hello waited for the recording's file")
+        self.assertTrue(recording.on)
+        with patch.object(recording, "STOP_SEC", 0.2):
+            threading.Thread(target=lambda: (recording.stop(), stopped.set()), daemon=True).start()
+            self.assertTrue(stopped.wait(10), "exit waited for the recording's file")
+
+    def test_lines_a_write_could_not_take_wait_for_the_next_and_those_given_up_are_counted(self) -> None:
+        append, failing = recording._append, [True]
+
+        def flaky(data: bytes, deadline: float) -> bool:
+            return False if failing[0] else append(data, deadline)
+
+        with patch.object(recording, "_append", flaky), patch.object(recording, "WRITE_KEEP_BYTES", 2000), \
+                patch.object(recording, "FLUSH_AFTER_SEC", 3600.0):
+            recording.start()
+            recording.event("mark", n=1)
+            self.assertFalse(recording.flush_now())
+            failing[0] = False
+            lines = self.lines()
+            self.assertEqual([e["ev"] for e in lines[:3]], ["session", "server", "mark"])  # the session line first
+
+            failing[0] = True
+            for i in range(50):
+                recording.event("mark", n=100 + i, pad="x" * 100)
+            self.assertFalse(recording.flush_now())
+            failing[0] = False
+            lines = self.lines()
+        (given_up,) = [e for e in lines if e["ev"] == "dropped"]
+        kept = [e["n"] for e in lines if e["ev"] == "mark" and e["n"] >= 100]
+        self.assertEqual(given_up["reason"], "write")
+        self.assertGreater(given_up["n"], 0)
+        self.assertEqual(given_up["n"] + len(kept), 50)
+        self.assertEqual(kept, list(range(150 - len(kept), 150)))  # the newest stay
+        self.assertEqual(len(self.of("session")), 1)
+
+
+class ServerTests(RecordingCase):
+    def server(self, *zones: FakeZone) -> S.SyncServer:
+        srv, _, _ = make_server(self.tmp, list(zones) or [FakeZone(count=30)])
+        self.addCleanup(srv.shutdown)
+        return srv
+
+    def test_steady_progress_is_no_stall(self) -> None:
+        """A long download moves by its bytes, a pass by its pages: neither is a stall while it moves."""
+        srv = self.server()
+        with patch.object(recording, "STALL_SEC", 0.3), patch.object(srv._downloader, "fetches_pending", lambda: 1):
+            srv._sync_running = True
+            try:
+                srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+                until = time.monotonic() + 1.5
+                while time.monotonic() < until:
+                    srv._downloader.received += 65536
+                    srv._run_pages += 1
+                    time.sleep(0.05)
+                self.assertEqual(self.of("stall"), [])
+                # Nothing moves now: both are stalls.
+                wait_for(self, lambda: len(self.of("stall")) == 2, "the stalls")
+            finally:
+                srv._sync_running = False
+        self.assertEqual(sorted(e["what"] for e in self.of("stall")), ["downloads", "sync"])
+
+    def test_a_batch_has_its_own_wait_for_the_write_lock(self) -> None:
+        srv = self.server()
+        srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+        held, release = threading.Event(), threading.Event()
+
+        def hold() -> None:
+            with srv.db._write():
+                held.set()
+                release.wait(10)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        held.wait(10)
+        waiter = threading.Thread(target=lambda: srv._upsert_asset_batch([], zone_name="PrimarySync", crawl_offset=1))
+        waiter.start()
+        time.sleep(0.1)
+        release.set()
+        holder.join()
+        waiter.join()
+        srv._upsert_asset_batch([])  # no transaction: no wait to tell
+        waited, none = self.of("write")
+        self.assertGreater(waited["wait_ms"], 0)
+        self.assertEqual(none["rows"], 0)
+        self.assertNotIn("wait_ms", none)
+
+    def test_a_run_under_way_when_recording_starts_is_recorded_from_then(self) -> None:
+        zone = FakeZone(count=30)
+        bad = zone.asset_name(20)
+        srv = self.server(zone)
+        crawl, parse = srv._crawl_zone_newest_first, S._asset_to_row
+
+        def started_now(*args: Any, **kwargs: Any) -> Any:
+            srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+            return crawl(*args, **kwargs)
+
+        def broken(asset: Any, zone_name: str, **kwargs: Any) -> Any:
+            if getattr(asset, "asset_id", None) == bad:
+                raise ValueError("no assetDate")
+            return parse(asset, zone_name, **kwargs)
+
+        with patch.object(srv, "_crawl_zone_newest_first", started_now), patch.object(S, "_asset_to_row", broken):
+            srv._run_sync("incremental")
+        (start,), (end,) = self.of("run", phase="start"), self.of("run", phase="end")
+        self.assertEqual((start["partial"], end["partial"], end["outcome"], end["skipped"]), (True, True, "done", 1))
+        self.assertEqual(self.of("skipped")[0]["examples"], [bad])
+        # The next run is whole.
+        srv._run_sync("incremental")
+        self.assertNotIn("partial", self.of("run", phase="end")[1])
+
+    def test_faces_dropped_with_their_photos_are_no_photos_changed(self) -> None:
+        srv = self.server()
+        srv._note_catalog_change(0, 7, counted=False)
+        srv._note_catalog_change(2, 1, 1)
+        self.assertEqual((srv._run_changed, srv._run_deleted), (3, 1))
+
+    def test_each_upload_is_timed_by_the_worker_alone(self) -> None:
+        """B is discarded and A replayed to a UI that came back while A uploads: A's time is A's."""
+        srv = self.server()
+        srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+        up = srv._uploader
+        a, b = {"upload_id": 1, "path": "a.jpg"}, {"upload_id": 2, "path": "b.jpg"}
+        began, go = threading.Event(), threading.Event()
+
+        def worker() -> None:
+            up._state(a, "uploading")
+            began.set()
+            go.wait(10)
+            up._state(a, "done", asset_id="X")
+
+        thread = threading.Thread(target=worker)
+        up._thread = thread
+        try:
+            thread.start()
+            began.wait(10)
+            recording.event("mark")  # after A began
+            up._state(b, "discarded")
+            up._state(a, "uploading")  # announce() to a UI that connected again
+            go.set()
+            thread.join()
+        finally:
+            up._thread = None
+        (line,) = self.of("icloud_write", kind="upload")
+        self.assertEqual((line["outcome"], line["done"], line["failed"]), ("done", 1, 0))
+        self.assertLess(line["t"], self.of("mark")[0]["t"])  # timed from when A began, not from the replay
 
 
 class ExceptionTests(RecordingCase):

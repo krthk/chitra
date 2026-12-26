@@ -319,7 +319,7 @@ def scenario_resume(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
         proc = subprocess.Popen(
             [sys.executable, __file__, "--child-crawl", str(db), "--assets", str(args.assets),
              "--epoch", str(epoch), "--seed", str(args.seed), "--churn", str(args.churn),
-             "--child-rpc-ms", str(args.child_rpc_ms)],
+             "--child-rpc-ms", str(args.child_rpc_ms), *(["--record"] if args.record else [])],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         time.sleep(delay)
@@ -344,7 +344,8 @@ def scenario_resume(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
     for _ in range(2):
         rc = subprocess.call(
             [sys.executable, __file__, "--child-crawl", str(db), "--assets", str(args.assets),
-             "--epoch", str(final_epoch), "--seed", str(args.seed), "--churn", str(args.churn)],
+             "--epoch", str(final_epoch), "--seed", str(args.seed), "--churn", str(args.churn),
+             *(["--record"] if args.record else [])],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         if rc != 0:
@@ -574,7 +575,15 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     if args.child_crawl:
-        return _crawl_child(args.child_crawl, args.assets, args.epoch, args.seed, args.churn, args.child_rpc_ms)
+        if args.record:  # into the parent's CHITRA_RECORD_DIR
+            from chitra_sync import recording
+
+            recording.start()
+        try:
+            return _crawl_child(args.child_crawl, args.assets, args.epoch, args.seed, args.churn, args.child_rpc_ms)
+        finally:
+            if args.record:
+                recording.stop()
 
     report: dict[str, Any] = {
         "assets": args.assets,

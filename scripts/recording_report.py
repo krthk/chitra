@@ -691,10 +691,11 @@ def section_sync(sessions: list[Session]) -> str:
             lines.append(f"- {s.when(e.get('t', 0))} `{s.sid}` ({s.commit}): {e.get('what')} waited "
                          f"{e.get('waited_s', '?')} s without moving")
         else:
+            # The end of a traceback: the innermost frame, its line, and the message.
             text = [line.strip() for line in str(e.get("text", "")).splitlines() if line.strip()]
-            first = " / ".join(text[:3])
+            last = " / ".join(text[-3:])
             lines.append(f"- {s.when(e.get('t', 0))} `{s.sid}` ({s.commit}): {e.get('type')} in "
-                         f"{e.get('where') or '?'}: {first}")
+                         f"{e.get('where') or '?'}: {last}")
     out += "\n### Stalls and exceptions\n\n" + ("\n".join(lines) + "\n" if lines else "_None._\n")
     if len(happened) > ROWS:
         out += f"\n_{len(happened) - ROWS} more not shown._\n"

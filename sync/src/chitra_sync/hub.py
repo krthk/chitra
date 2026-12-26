@@ -65,6 +65,8 @@ class _Conn:
         self.done = False  # to be closed once it has been sent what is left
         self.received = b""
         self.unsent = bytearray()
+        self.role = ""  # app or guest, once welcomed
+        self.recorded = False  # its arrival is in the recording
 
 
 class Hub:
@@ -199,6 +201,7 @@ class Hub:
             server._log(f"Unhandled thread error in {args.thread}: {args.exc_type.__name__}: {args.exc_value}")
 
         threading.excepthook = log_thread_error
+        recording.on_start = self._record_clients
         threading.Thread(target=self._serve_sockets, daemon=True, name="chitra-clients").start()
         while (item := self._commands.get()) is not None:
             conn, msg = item
@@ -444,15 +447,28 @@ class Hub:
             return
         with self._lock:
             self._write_locked(conn, b"welcome\n")
-            conn.known = True
+            conn.known, conn.role = True, role
             if role == "app":
                 conn.client = None
                 self._app = conn
             early, self._early_log = self._early_log or (), None
             for line in early:
                 self._log_locked(conn, line)
-            clients = sum(c.known and c.reading for c in self._conns)
-        recording.event("server", what="client", kind=role, clients=clients)
+            self._record_client_locked(conn)
+
+    def _record_clients(self) -> None:
+        """Recording has started: the clients already here came before it. Usually the one whose
+        hello started it is among them."""
+        with self._lock:
+            for conn in self._conns:
+                if conn.known and conn.reading:
+                    self._record_client_locked(conn)
+
+    def _record_client_locked(self, conn: _Conn) -> None:
+        if recording.on and not conn.recorded:
+            conn.recorded = True
+            recording.event("server", what="client", kind=conn.role,
+                            clients=sum(c.known and c.reading for c in self._conns))
 
     def _start_sync(self, conn: _Conn, msg: dict[str, Any]) -> None:
         """A read of an old catalog wants a sync, and waits for nothing: no client."""

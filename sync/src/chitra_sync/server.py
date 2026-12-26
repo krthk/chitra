@@ -578,6 +578,13 @@ class SyncServer:
         self._run_changed = 0
         self._run_deleted = 0
         self._run_passes_left = False  # the run left the app's passes: no window, no work after close
+        self._run_pages = 0  # pages, batches and face crops the running sync read: its progress for stalls
+        # The running sync for the recording, which may start during it: its mode, when its
+        # recorded part began (0: not recorded), and whether that was after it began.
+        self._run_lock = threading.Lock()
+        self._run_mode: str | None = None
+        self._run_began = 0
+        self._run_partial = False
         # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
 
@@ -984,18 +991,25 @@ class SyncServer:
                 "posting": self._shared_album_add is not None, "auth": (self._auth_state or {}).get("state", "")}
 
     def _start_recording(self) -> None:
-        """A client's hello asked for the recording (diagnostics.record): on until this process ends."""
+        """A client's hello asked for the recording (diagnostics.record): on until this process ends.
+        A sync that runs already is recorded from now, as partial."""
         if recording.start():
             self._watch_for_stalls()
+            with self._run_lock:
+                if self._run_mode is not None and not self._run_began:
+                    self._run_began = recording.clock()
+                    recording.event("run", phase="start", mode=self._run_mode, why=self._sync_why,
+                                    window=self._app_here, partial=True)
+                    self._run_partial = True
 
     def _watch_for_stalls(self) -> None:
         """Downloads, and the sync, that wait without moving for a minute are a ``stall``. This
         server's: a successor's replace them."""
         downloader = self._downloader
         recording.watch("downloads", lambda: self._auth_ready.is_set() and downloader.fetches_pending() > 0,
-                        lambda: downloader.ended)
+                        lambda: (downloader.ended, downloader.received))
         recording.watch("sync", lambda: self._sync_running and not self._retired,
-                        lambda: (self._progress, self._background, self._run_seen))
+                        lambda: (self._progress, self._background, self._run_seen, self._run_pages))
 
     def handle_command(self, msg: dict[str, Any], client: Hashable = None) -> SyncServer | None:
         """Run one command of ``client``: None is the app, anything else a guest.
@@ -2464,10 +2478,13 @@ class SyncServer:
 
     def _upsert_asset_batch(self, rows: list[AssetRow], **kwargs: Any) -> tuple[int, int]:
         began = recording.clock()
+        if began:
+            self.db.take_wait_ms()  # this batch's own: none left from an earlier transaction of this thread
         try:
             return self._upsert_rows(rows, **kwargs)
         finally:
-            recording.timed("write", began, rows=len(rows), wait_ms=self.db.last_wait_ms if began else None)
+            if began:
+                recording.timed("write", began, rows=len(rows), wait_ms=self.db.take_wait_ms())
 
     def _upsert_rows(self, rows: list[AssetRow], **kwargs: Any) -> tuple[int, int]:
         # Serialize only the short catalog transaction, never a network request.
@@ -3050,21 +3067,26 @@ class SyncServer:
 
     def _run_sync(self, mode: str) -> None:
         """One sync run, with its start and end in the recording."""
-        self._run_seen = self._run_changed = self._run_deleted = 0
+        self._run_seen = self._run_changed = self._run_deleted = self._run_pages = 0
         self._run_passes_left = False
-        began = recording.clock()
-        recording.event("run", phase="start", mode=mode, why=self._sync_why, window=self._app_here)
+        with self._run_lock:
+            self._run_mode, self._run_partial = mode, False
+            self._run_began = recording.clock()
+            recording.event("run", phase="start", mode=mode, why=self._sync_why, window=self._app_here)
         outcome = "error"
         try:
             self._run_sync_steps(mode)
             outcome = ("failed" if self._sync_failure else ("read_only" if self._run_passes_left else "stopped")
                        if self._sync_stopping() else "done")
         finally:
+            with self._run_lock:
+                began, partial = self._run_began, self._run_partial or None
+                self._run_mode, self._run_began = None, 0
             if began:
                 skipped = recording.end_run(mode=mode)
                 recording.timed("run", began, phase="end", mode=mode, why=self._sync_why, window=self._app_here,
                                 outcome=outcome, seen=self._run_seen, changed=self._run_changed,
-                                deleted=self._run_deleted, skipped=skipped)
+                                deleted=self._run_deleted, skipped=skipped, partial=partial)
                 recording.flush()
 
     def _zone_step(self, how: str, zone_name: str, step: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
@@ -3353,8 +3375,9 @@ class SyncServer:
         ``counted``: whether these are photos a sync added, changed or deleted (sync_ended).
         """
         with self._batch_lock:
-            self._run_changed += max(0, inserted) + max(0, updated)
-            self._run_deleted += max(0, deleted)
+            if counted:  # as for sync_ended: a face dropped with its photo is no photo changed
+                self._run_changed += max(0, inserted) + max(0, updated)
+                self._run_deleted += max(0, deleted)
             self._batch_pending[0] += max(0, inserted)
             self._batch_pending[1] += max(0, updated)
             self._batch_pending[2] += max(0, deleted)
@@ -4642,6 +4665,7 @@ class SyncServer:
         total_updated = 0
 
         while not self._sync_stopping() and self._sync_next_mode is None:
+            self._run_pages += 1
             batch = self.db.list_assets_for_media_kinds(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
             if not batch:
                 self.db.update_asset_media_kinds(
@@ -4736,6 +4760,7 @@ class SyncServer:
         stored = 0
         done = False
         while not done and not self._sync_stopping() and self._sync_next_mode is None:
+            self._run_pages += 1
             batch = self.db.list_assets_for_details(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
             by_name: dict[str, Any] = {}
             if batch:
@@ -4799,6 +4824,7 @@ class SyncServer:
                 if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
                     self._log(f"Reading {what} paused in {zone_name}: {rec.serverErrorCode}")
                     return
+            self._run_pages += 1
             yield page
             read = True
             if not page.moreComing:
@@ -4895,6 +4921,7 @@ class SyncServer:
                     return
                 urls = self._fresh_face_crop_urls(lib, zone_name, expired, fail)
             for crop_id, url in urls.items():
+                self._run_pages += 1
                 if self._people_interrupted(failed):
                     return
                 if not url:

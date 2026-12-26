@@ -140,6 +140,7 @@ class Downloader:
         self._display_wanted: set[str] = set()  # asset ids anyone asked for without make_way, ever
         self.workers: list[threading.Thread] = []
         self.ended = 0  # downloads that have ended, however: the recording's sign that the queue moves
+        self.received = 0  # bytes downloaded so far: a long download moves too
 
     def start(self) -> None:
         thumb_workers = max(1, min(THUMB_DOWNLOAD_WORKERS, DOWNLOAD_WORKERS))
@@ -604,6 +605,7 @@ class Downloader:
                                     )
                         handle.write(chunk)
                         total_bytes += len(chunk)
+                        self.received += len(chunk)  # progress, for the recording's stalls: may miss a few
                         if emit_progress:
                             now_mono = time.monotonic()
                             if now_mono - last_progress_mono >= ASSET_PROGRESS_MIN_INTERVAL_SEC:

@@ -339,7 +339,9 @@ class RecordingReportTests(unittest.TestCase):
              "examples": ["AaA", "AbB"], "text": "no assetDate"},
             {"ev": "stall", "s": "5bbb0020", "t": 30000, "what": "downloads", "waited_s": 60},
             {"ev": "exception", "s": "5bbb0020", "t": 31000, "type": "KeyError", "where": "chitra-dl-0",
-             "text": "Traceback (most recent call last):\n  File \"downloader.py\", line 1, in run\nKeyError: 'x'\n"},
+             "text": "Traceback (most recent call last):\n  File \"threading.py\", line 1012, in _bootstrap_inner\n"
+                     "    self.run()\n  File \"downloader.py\", line 77, in fetch\n    sizes[tier]\n"
+                     "KeyError: 'x'\n"},
             # The window closed: a run went on alone, then the server left.
             {"ev": "server", "s": "5bbb0020", "t": 40000, "what": "alone", "sync": True, "uploads": False},
             {"ev": "run", "s": "5bbb0020", "t": 40100, "phase": "end", "mode": "incremental", "why": "queued",
@@ -397,7 +399,9 @@ class RecordingReportTests(unittest.TestCase):
         self.assertIn("| CPLAsset | ValueError | 3 | 1 | AaA, AbB | no assetDate |", skipped)
         stalls = self.section(sync, "### Stalls and exceptions")
         self.assertIn("downloads waited 60 s without moving", stalls)
-        self.assertIn("KeyError in chitra-dl-0: Traceback (most recent call last): / File", stalls)
+        # The end of the traceback: where it was raised and why, not the thread's outer frame.
+        self.assertIn("KeyError in chitra-dl-0: File \"downloader.py\", line 77, in fetch / sizes[tier] / KeyError: 'x'",
+                      stalls)
         alone = self.section(sync, "### While no window was open")
         self.assertIn("| the server went on after the window closed | 1 | sync 1 |", alone)
         self.assertIn("| sync runs with no window open | 1 | done 1; p50 7000 ms", alone)

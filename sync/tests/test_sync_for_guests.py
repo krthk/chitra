@@ -210,10 +210,9 @@ class GuestSyncTests(WorkCase):
 
     def test_a_read_that_records_has_the_server_record_its_sync(self) -> None:
         """diagnostics.record reaches a server that a command started, with no window: `sync --record`."""
-        recorded = self.root / "recording"
-        self.left(self.read_asks("--record", CHITRA_RECORD_DIR=str(recorded)))
+        self.left(self.read_asks("--record"))
         self.all_end()
-        lines = [json.loads(line) for f in sorted(recorded.glob("*.jsonl")) for line in f.read_text().splitlines()]
+        lines = self.recorded()
         self.assertEqual([e["proc"] for e in lines if e["ev"] == "session"], ["sync"])
         servers = [(e["what"], e.get("kind") or e.get("why")) for e in lines if e["ev"] == "server"]
         self.assertEqual((servers[0], servers[-1]), (("start", None), ("exit", "done")))
@@ -223,6 +222,22 @@ class GuestSyncTests(WorkCase):
         self.assertEqual((run["why"], run["window"], run["outcome"]), ("owed", False, "read_only"))
         self.assertGreater(run["seen"], 0)
         self.assertEqual(lines[-1]["ev"], "quit")
+
+    def recorded(self) -> list[dict[str, Any]]:
+        folder = self.root / "recording"
+        return [json.loads(line) for f in sorted(folder.glob("*.jsonl")) for line in f.read_text().splitlines()]
+
+    def test_the_clients_already_here_when_recording_starts_are_recorded(self) -> None:
+        """The first client is welcomed before its hello turns recording on; a guest comes after."""
+        app = self.app().start(record=True)
+        guest = self.guest().start()
+        guest.end()
+        app.end()
+        self.all_end()
+        clients = [(e["what"], e.get("kind"), e.get("clients")) for e in self.recorded()
+                   if e["ev"] == "server" and e["what"] in ("client", "left")]
+        self.assertEqual(clients, [("client", "app", 1), ("client", "guest", 2), ("left", "guest", 1),
+                                   ("left", "app", 0)])
 
     def test_reads_at_the_same_time_make_one(self) -> None:
         self.hang.touch()

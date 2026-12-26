@@ -228,6 +228,7 @@ class SharedServerCase(AccountTestCase):
         self.hold, self.hang = self.root / "hold", self.root / "hang"
         self.env = {**os.environ, "HOME": str(self.root), "XDG_DATA_HOME": str(self.root / "xdg"),
                     "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring", "FAKE_ICLOUD": str(self.root),
+                    "CHITRA_RECORD_DIR": str(self.root / "recording"),  # a client's record=true writes there
                     "PYTHONPATH": os.pathsep.join(map(str, (TESTS / "fake_icloud", TESTS, TESTS.parent / "src")))}
         self.addCleanup(self.stop_everything)
 

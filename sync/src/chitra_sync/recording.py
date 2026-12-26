@@ -6,9 +6,13 @@ check of ``on``. A client's ``hello`` with ``record`` turns it on, and it stays 
 process ends. Then an event is a dict put on a bounded queue; one writer thread turns the queue
 into lines when 256 wait, 5 s after the first of them, when a sync run ends, and at exit. It
 sleeps otherwise, but for one check a minute while work waits (``watch``) to see whether it moves.
+Only the writer touches the file while the server runs, so nothing a command waits for waits on
+it; at exit and after an uncaught exception the write is bounded (STOP_SEC) and best effort.
+Lines a write couldn't take are kept for the next (up to WRITE_KEEP_BYTES, the session line
+first), and those given up are counted in a ``dropped`` line with reason "write".
 
 Never recorded: passwords, tokens, cookies, session data or codes. Only what the hooks pass is
-recorded, and every string of it goes through redact_text().
+recorded, and every string of it goes through redact_text() whole, before it is cut to length.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -36,6 +41,9 @@ QUEUE_MAX = 20000  # events past this are dropped, and counted
 STALL_SEC = 60.0  # work waiting this long without moving is a stall
 TEXT_MAX = 4000  # characters of a string field
 EXAMPLES = 3  # record names kept with each kind of skipped record
+WRITE_KEEP_BYTES = 8 << 20  # lines kept while writes fail, as recorder.cpp keeps them
+WRITE_WAIT_SEC = 2.0  # how long the writer waits for the day file's lock, then tries again later
+STOP_SEC = 0.5  # how long exit, or an uncaught exception, waits to write what is left
 
 on = False  # the one thing a hook looks at while off
 
@@ -56,6 +64,15 @@ _skipped: dict[tuple[str, str], list[Any]] = {}  # (type, reason) -> [count, exa
 _local = threading.local()  # the attempt the next request on this thread is
 _prev_hooks: tuple[Any, Any] | None = None
 _session_send: Callable[..., Any] | None = None
+# Under _io: the session line until a write takes it, lines a failed write left (oldest first),
+# and how many were given up.
+_head = b""
+_kept: collections.deque[bytes] = collections.deque()
+_kept_bytes = 0
+_given_up = 0
+_retry_at: float | None = None  # when the writer tries again what a failed write left
+# Called once recording has started, e.g. for the hub to record the clients already connected.
+on_start: Callable[[], None] | None = None
 
 
 class _Watch:
@@ -91,9 +108,10 @@ def installed() -> bool:
 
 
 def start() -> bool:
-    """Start recording, unless it runs. Writes the session line and a server start line at once,
-    so a session that ends soon after still has them. False when the directory can't be made."""
-    global on, _dir, _session, _start_ns, _writer, _prev_hooks, _session_send
+    """Start recording, unless it runs. The writer writes the session line and a server start line
+    at once, so a session that ends soon after still has them; nothing here waits for the file.
+    False when the directory can't be made."""
+    global on, _dir, _session, _start_ns, _writer, _prev_hooks, _session_send, _head, _flush_asked
     with _cond:
         if on or _stopped:
             return False
@@ -116,6 +134,7 @@ def start() -> bool:
         started = _process_start_ms()
         if started is not None:
             info["process_start_ms"] = started
+        _head = json.dumps(info, separators=(",", ":"), ensure_ascii=False).encode() + b"\n"
         on = True
         _prev_hooks = (sys.excepthook, threading.excepthook)
         sys.excepthook = _on_exception
@@ -124,14 +143,18 @@ def start() -> bool:
         _writer = threading.Thread(target=_write_loop, daemon=True, name="chitra-recording")
         _writer.start()
     atexit.register(stop)
-    with _io:
-        _append(json.dumps(info, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
     _put("server", clock() if started is None else _start_ns + int(started * 1e6), {"what": "start"})
+    with _cond:
+        _flush_asked = True
+        _cond.notify_all()
+    if on_start is not None:
+        on_start()
     return True
 
 
 def stop() -> None:
-    """Write what waits and a quit line. Recording ends with the process: nothing is set up again."""
+    """Write what waits and a quit line, waiting at most STOP_SEC: the process is on its way out.
+    Recording ends with the process: nothing is set up again."""
     global _stopped
     with _cond:
         if not on or _stopped:
@@ -139,7 +162,7 @@ def stop() -> None:
         _put_locked("quit", time.clock_gettime_ns(_BOOT), {})
         _stopped = True
         _cond.notify_all()
-    flush_now()
+    flush_now(STOP_SEC)
 
 
 def event(ev: str, **fields: Any) -> None:
@@ -179,11 +202,18 @@ def watch(what: str, pending: Callable[[], bool], progress: Callable[[], Any]) -
         _cond.notify_all()
 
 
-def retrying(attempt: int, backoff_ms: float) -> None:
-    """The next request on this thread is try ``attempt``, sent after waiting ``backoff_ms``."""
-    if not on:
+@contextlib.contextmanager
+def attempt(n: int, backoff_ms: float) -> Any:
+    """The requests this thread sends inside are try ``n``, sent after waiting ``backoff_ms``.
+    Around the request sent again only: a lookup in between is no retry."""
+    if not on or n <= 1:
+        yield
         return
-    _local.attempt = (attempt, round(backoff_ms, 1))
+    _local.attempt = (n, round(backoff_ms, 1))
+    try:
+        yield
+    finally:
+        _local.attempt = None
 
 
 def download_attempt(attempt: int) -> None:
@@ -229,13 +259,14 @@ def end_run(**fields: Any) -> int:
 
 
 def exception(exc: BaseException, where: str = "") -> None:
-    """An exception nobody handled: its traceback, written out at once."""
+    """An exception nobody handled: its traceback, written out at once (waiting at most STOP_SEC).
+    A long one keeps its end, where the innermost frame and the message are."""
     if not on:
         return
-    text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    text = redact_text("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))[-TEXT_MAX:]
     _put("exception", time.clock_gettime_ns(_BOOT),
          {"type": type(exc).__name__, "where": where or None, "text": text})
-    flush_now()
+    flush_now(STOP_SEC)
 
 
 # --- Internals ------------------------------------------------------------------------------
@@ -278,7 +309,7 @@ def _put_locked(ev: str, t: int, fields: dict[str, Any]) -> None:
 
 def _clean(value: Any) -> Any:
     if isinstance(value, str):
-        return redact_text(value[:TEXT_MAX])
+        return redact_text(value)[:TEXT_MAX]  # whole: a cut through a secret would hide it from the redactor
     if isinstance(value, (list, tuple)):
         return [_clean(v) for v in value]
     return value
@@ -290,25 +321,46 @@ def _line(ev: str, t: int, fields: dict[str, Any]) -> bytes:
     return json.dumps(out, separators=(",", ":"), ensure_ascii=False, default=str).encode() + b"\n"
 
 
-def flush_now() -> None:
-    """Write what waits, on this thread."""
-    global _dropped
+def flush_now(timeout: float = WRITE_WAIT_SEC) -> bool:
+    """Write what waits, on this thread, waiting at most ``timeout`` for another write or the
+    file's lock. What isn't written is kept for the next write (see WRITE_KEEP_BYTES)."""
+    global _dropped, _head, _kept_bytes, _given_up, _retry_at
     if _dir is None:
-        return
-    with _io:
+        return True
+    deadline = time.monotonic() + timeout
+    if not _io.acquire(timeout=timeout):
+        return False
+    try:
         with _cond:
             batch = list(_queue)
             _queue.clear()
             dropped, _dropped = _dropped, 0
+        now = time.clock_gettime_ns(_BOOT)
         if dropped:
-            batch.append(("dropped", time.clock_gettime_ns(_BOOT), {"n": dropped}))
-        if batch:
-            _append(b"".join(_line(*e) for e in batch))
+            batch.append(("dropped", now, {"n": dropped}))
+        for e in batch:
+            line = _line(*e)
+            _kept.append(line)
+            _kept_bytes += len(line)
+        if not _head and not _kept and not _given_up:
+            return True
+        lost = [_line("dropped", now, {"n": _given_up, "reason": "write"})] if _given_up else []
+        if _append(_head + b"".join(_kept) + b"".join(lost), deadline):
+            _head, _kept_bytes, _given_up, _retry_at = b"", 0, 0, None
+            _kept.clear()
+            return True
+        while _kept_bytes > WRITE_KEEP_BYTES and _kept:  # the oldest go first
+            _kept_bytes -= len(_kept.popleft())
+            _given_up += 1
+        _retry_at = time.monotonic() + FLUSH_AFTER_SEC
+        return False
+    finally:
+        _io.release()
 
 
-def _append(data: bytes) -> bool:
+def _append(data: bytes, deadline: float) -> bool:
     """Append whole lines to today's file, all or none, as recorder.cpp does: under flock, after
-    ending a line a crash left torn."""
+    ending a line a crash left torn. False when the lock isn't had by ``deadline``."""
     assert _dir is not None
     path = _dir / f"{datetime.date.today().isoformat()}.jsonl"
     try:
@@ -316,7 +368,14 @@ def _append(data: bytes) -> bool:
     except OSError:
         return False
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.005)
         size = os.fstat(fd).st_size
         if size > 0 and os.pread(fd, 1, size - 1) != b"\n":
             data = b"\n" + data
@@ -366,7 +425,8 @@ def _write_loop() -> None:
         with _cond:
             while not _stopped and not _flush_asked and len(_queue) < FLUSH_EVENTS:
                 now = time.monotonic()
-                wake = [t for t in (_first_at + FLUSH_AFTER_SEC if _queue else None, next_check) if t is not None]
+                wake = [t for t in (_first_at + FLUSH_AFTER_SEC if _queue else None, next_check, _retry_at)
+                        if t is not None]
                 if wake and min(wake) <= now:
                     break
                 _cond.wait(min(wake) - now if wake else None)
@@ -391,15 +451,24 @@ def _on_thread_exception(args: threading.ExceptHookArgs) -> None:
         _prev_hooks[1](args)
 
 
+# Paths of Apple's APIs whose last two parts name an operation, never an account, an album or a
+# photo: CloudKit (…/records/query, …/changes/zone), sign-in (…/signin/complete) and setup.
+_API_PATH = re.compile(r"/(?:database/1|appleauth/auth|setup/ws/1)/")
+
+
 def _endpoint(url: str) -> str:
     """What a request asks for, without anything that names an account or signs a link: the last
-    two parts of its path, or "asset" for a file on iCloud's servers."""
+    two parts of an API's path; else "asset" for a file on iCloud's servers, or only the host
+    (a shared album's or a redirect's path carries signed parts and file names)."""
     rest = url.split("://", 1)[-1]
     host, _, path = rest.partition("/")
-    if host.split(":")[0].endswith(("icloud-content.com", "icloud-content.com.cn")):
+    host = host.rsplit("@", 1)[-1].split(":")[0]
+    path = "/" + path.split("?", 1)[0].split("#", 1)[0]
+    if _API_PATH.match(path):
+        return "/".join([p for p in path.split("/") if p][-2:])
+    if host.endswith(("icloud-content.com", "icloud-content.com.cn")):
         return "asset"
-    parts = [p for p in path.split("?", 1)[0].split("#", 1)[0].split("/") if p]
-    return "/".join(parts[-2:]) or host
+    return host or "?"
 
 
 def _zone_of(body: Any) -> str | None:
@@ -429,7 +498,6 @@ def _hook_requests() -> Callable[..., Any] | None:
     def send(self: Any, request: Any, **kwargs: Any) -> Any:
         began = time.clock_gettime_ns(_BOOT)
         attempt = getattr(_local, "attempt", None)
-        _local.attempt = None
         fields: dict[str, Any] = {"endpoint": _endpoint(str(getattr(request, "url", "") or "")),
                                   "zone": _zone_of(getattr(request, "body", None))}
         if attempt:
@@ -451,6 +519,7 @@ def _hook_requests() -> Callable[..., Any] | None:
 def _reset_for_test() -> None:
     """Tests: end recording as if the process had ended, and allow another to start."""
     global on, _stopped, _writer, _dir, _prev_hooks, _session_send, _dropped, _flush_asked
+    global _head, _kept_bytes, _given_up, _retry_at, on_start
     stop()
     with _cond:
         _stopped = True
@@ -467,7 +536,10 @@ def _reset_for_test() -> None:
     with _cond:
         on = _stopped = _flush_asked = False
         _writer = _dir = _prev_hooks = _session_send = None
-        _dropped = 0
+        _dropped = _kept_bytes = _given_up = 0
+        _head, _retry_at, on_start = b"", None, None
+        _kept.clear()
+        _local.__dict__.clear()
         _queue.clear()
         _watches.clear()
         _skipped.clear()

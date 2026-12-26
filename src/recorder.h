@@ -70,7 +70,8 @@
 // "sync", pid, host, version, installed (its code under ~/.local/lib/chitra/ or /usr/),
 // python, commit (from the app or command that started it, else none) and
 // process_start_ms. Its lines go out 5 s after the first one waiting, at 256 waiting, at the
-// end of a run and at exit, never per photo; an uncaught exception goes out at once:
+// end of a run and at exit (waiting at most 0.5 s for the file then), never per photo; an
+// uncaught exception goes out at once. Only its writer thread waits for the file:
 //   server     what: start | client (kind: app | guest | sync | status | stop | read;
 //              clients) | left (kind, clients) | alone (the window left while sync or
 //              uploads went on: sync, uploads) | work_ended | exit (why: signal |
@@ -79,24 +80,31 @@
 //              one ran) | owed (a guest's or read's, once the session was resumed)), window (an
 //              app was connected); phase end, at the start's t: also outcome (done | failed |
 //              stopped | error | read_only: the photos and albums were read and the app's later
-//              passes left, as no window was open), ms, seen, changed, deleted, skipped
+//              passes left, as no window was open), ms, seen, changed, deleted, skipped;
+//              partial (both lines): recording started while the run went on, so it is
+//              timed from then, though seen, changed and deleted count the whole run
 //   zone       one step of a run in one zone, at its start: zone, how (changes | crawl |
 //              albums_listed | albums | recently_deleted | a backfill phase), ms, seen
-//   request    one HTTP request to Apple: endpoint (the last two parts of the path, "asset"
-//              for a file on iCloud's servers), zone, ms, status, bytes, attempt and
-//              backoff_ms (sent again after waiting), error
-//   write      a batch of catalog rows: rows, ms, wait_ms (waiting for the write lock)
+//   request    one HTTP request to Apple: endpoint (an API's operation, the last two parts of
+//              a CloudKit, sign-in or setup path such as records/query; "asset" for a file on
+//              iCloud's servers; else the host alone), zone, ms, status, bytes, attempt and
+//              backoff_ms (the request sent again after waiting, not a lookup before it), error
+//   write      a batch of catalog rows: rows, ms, wait_ms (its own transaction's wait for the
+//              write lock; none when it needed no transaction)
 //   skipped    at a run's end, per type and reason (the exception's type, or not_found):
 //              n, examples (up to 3 record names), text (the first one's message), mode
 //   download   tier, ms, outcome (ok | on_disk | failed | requeued | cancelled), bytes,
 //              error, attempt, refetched (asked for a new link)
 //   download_queue  tier, n, depth (fetches pending), priority
 //   stall      what: sync | downloads; waited_s: work pending 60 s without progress (said
-//              once per stall)
+//              once per stall). Progress: a download ended or bytes came in; a sync read a
+//              page, a batch or a face crop, or moved its phase
 //   icloud_write  kind: favorite | delete | album_create | album_add | album_delete |
 //              upload; n, done, failed, outcome, error, ms
 //   exception  type, where (the thread), text (the traceback)
-//   dropped    n: lines lost because the queue (20000) filled; quit: the server exited
+//   dropped    n: lines lost because the queue (20000) filled; with reason "write", lines
+//              given up because writes kept failing (8 MiB are kept for the next)
+//   quit       the server exited
 // The server's free text (errors, tracebacks) goes through redact.py, as the Diagnostics log
 // does, and no line carries a token, cookie, password or Apple ID.
 

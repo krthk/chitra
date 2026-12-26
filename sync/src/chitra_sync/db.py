@@ -276,7 +276,7 @@ class SyncDatabase:
         self._txn_total_ms = 0.0
         self._txn_max_ms = 0.0
         self._last_hold_sec = 0.0
-        self.last_wait_ms = 0.0  # how long the last write transaction waited to begin
+        self._waits = threading.local()  # per thread: how long its write transactions waited to begin
         self._conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -286,6 +286,12 @@ class SyncDatabase:
                 str(r[0]) for r in self._conn.execute("SELECT album_id FROM albums WHERE is_deleted = 2")}
             self._conn.execute("PRAGMA busy_timeout = 5000;")
             self._conn.execute("PRAGMA foreign_keys = ON;")
+
+    def take_wait_ms(self) -> float | None:
+        """How long this thread's write transactions waited to begin since the last call (ms);
+        None when it ran none."""
+        ms, self._waits.ms = getattr(self._waits, "ms", None), None
+        return None if ms is None else round(ms, 3)
 
     @contextlib.contextmanager
     def _write(self, on_rollback: Callable[[], None] | None = None) -> Iterator[sqlite3.Cursor]:
@@ -298,7 +304,8 @@ class SyncDatabase:
             cur = self._conn.cursor()
             cur.execute("BEGIN IMMEDIATE;")
             started = time.perf_counter()
-            self.last_wait_ms = round((started - asked) * 1000.0, 3)  # for this process's lock and SQLite's
+            # For this process's lock and SQLite's; summed until take_wait_ms() takes it.
+            self._waits.ms = (getattr(self._waits, "ms", None) or 0.0) + (started - asked) * 1000.0
             try:
                 yield cur
                 self._conn.commit()

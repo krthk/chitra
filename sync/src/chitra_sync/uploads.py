@@ -46,7 +46,7 @@ class Uploader:
         self._thread: threading.Thread | None = None
         self._again = False
         self.current: int | None = None
-        self._began = 0  # when the file uploading began, for the recording
+        self._began: dict[int, int] = {}  # upload_id -> when the worker began uploading it, for the recording
 
     # --- Commands ------------------------------------------------------------------------
 
@@ -145,6 +145,7 @@ class Uploader:
                             break
                     finally:
                         self.current = None
+                        self._began.pop(row["upload_id"], None)
             except Exception as exc:  # never let the worker die holding the queue
                 self._s._log(f"Upload queue stopped: {exc}")
             with self._lock:
@@ -384,13 +385,22 @@ class Uploader:
             event["code"] = code
         if asset_id:
             event["asset_id"] = asset_id
-        if state == "uploading":
-            self._began = recording.clock()
-        elif self._began and (state != "queued" or code):  # ended, or waits for the network or a sign-in
-            recording.timed("icloud_write", self._began, kind="upload", n=1, done=int(state in ("done", "duplicate")),
-                            failed=int(state not in ("done", "duplicate")), outcome=state, error=code or None)
-            self._began = 0
+        if threading.current_thread() is self._thread:  # the worker's own: not a replay to a UI, nor a Discard
+            self._record(row["upload_id"], state, code)
         self._s._emit(event)
+
+    def _record(self, upload_id: int, state: str, code: str) -> None:
+        """Time each upload from when the worker begins it to its end, or to a wait for the network
+        or a sign-in; one queued again without a reason isn't recorded."""
+        if state == "uploading":
+            if began := recording.clock():
+                self._began[upload_id] = began
+            return
+        began = self._began.pop(upload_id, 0)
+        if began and (state != "queued" or code):
+            done = state in ("done", "duplicate")
+            recording.timed("icloud_write", began, kind="upload", n=1, done=int(done), failed=int(not done),
+                            outcome=state, error=code or None)
 
 
 VIDEO_EXTENSIONS = frozenset({".mov", ".mp4", ".m4v"})
