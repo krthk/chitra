@@ -2541,6 +2541,56 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // A click is timed from its release, or its press where that drew something: never with
+    // the time the button was held. A sidebar row acts on release.
+    void recordingLeavesTheHoldOutOfAClick() {
+        const TestRecording recording;
+        UiHarness ui;
+        QVERIFY(ui.init("recording-hold", "en", false,
+                        [](const QString &data, const QString &root) { return seedSelectable(data, root, 3); }));
+        settle(ui.window);
+        auto *row = named(ui.root, "navRecent");
+        const QPoint at = row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint();
+        QTest::mouseMove(ui.window, at);
+        // The press must draw nothing, as on a real idle window: wait for startup's frames to end.
+        int frames = 0;
+        const auto counting = connect(ui.window, &QQuickWindow::frameSwapped, ui.window, [&] { ++frames; });
+        QTRY_VERIFY((frames = 0, QTest::qWait(200), frames == 0));
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        QTest::qWait(400);
+        QTest::keyClick(ui.window, Qt::Key_F13); // a key during the hold leaves the press waiting
+        QTest::qWait(400);
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_COMPARE(ui.backend->activeView(), QString("recent"));
+        settle(ui.window);
+        QObject::disconnect(counting);
+        // A double-click is one line for each of its two releases, not one more for its DblClick.
+        QTest::mouseDClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        chitra::rec::finish();
+
+        QList<QJsonObject> clicks;
+        QDir d(recording.dir);
+        for (const QString &name : d.entryList({"*.jsonl"}, QDir::Files, QDir::Name)) {
+            QFile f(d.filePath(name));
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            for (const QByteArray &line : f.readAll().split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("ev").toString() == "input")
+                    clicks << o;
+            }
+        }
+        QStringList kinds;
+        for (const QJsonObject &o : std::as_const(clicks))
+            kinds << o.value("kind").toString();
+        QCOMPARE(kinds, QStringList({"key", "click", "click", "dblclick"}));
+        const QJsonObject held = clicks.at(1);
+        QVERIFY(held.value("target").toString().endsWith("navRecent"));
+        const QByteArray line = QJsonDocument(held).toJson(QJsonDocument::Compact);
+        QVERIFY2(held.value("frame_ms").isDouble(), line.constData());
+        QVERIFY2(held.value("frame_ms").toDouble() < 500, line.constData()); // the hold: 800
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // ! marks with a dialog open (Preferences here), and types itself into a text field.
     void recordingMarksInDialogsButNotInFields() {
         const TestRecording recording;

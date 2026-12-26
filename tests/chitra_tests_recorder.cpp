@@ -174,6 +174,75 @@ private slots:
         QVERIFY(runs[1].value("t").toDouble() < 0); // when it began: before this session's start
     }
 
+    // A click's t is its release and it carries the press's own latency: the longer of the
+    // two is its frame_ms. A press without a release takes no later frame.
+    void clickKeepsTheLongerHalf() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const int64_t t0 = rec::now() + 5000000000; // ahead, so none expires before its frame
+        const auto ms = [t0](int64_t n) { return t0 + n * 1000000; };
+        const auto click = [](int64_t at, uint32_t pressMicros, bool released = true) {
+            rec::input(rec::InputKind::Click, 0, 0, 0, false, at, pressMicros, released);
+        };
+        click(ms(0), 0); // nothing drawn on press
+        rec::inputFrame(ms(12));
+        click(ms(100), 30000); // nothing drawn on release
+        click(ms(2000), 5000); // the release's work is the longer
+        rec::inputFrame(ms(2040));
+        click(ms(3000), 0); // neither
+        click(ms(5000), 0, false); // no release: the next input's frame isn't its own
+        click(ms(5100), 7000, false);
+        rec::inputFrame(ms(5500));
+        rec::stop();
+        QList<QJsonValue> took;
+        for (const QJsonObject &o : withEv(recordedLines(dir.path()), "input"))
+            took << o.value("frame_ms");
+        // In the order written: a press without a release at once, the click at 3000 after them.
+        QCOMPARE(took.size(), 6);
+        QCOMPARE(took.at(0).toDouble(), 12.0);
+        QCOMPARE(took.at(1).toDouble(), 30.0);
+        QCOMPARE(took.at(2).toDouble(), 40.0);
+        QVERIFY(took.at(3).isNull()); // unreleased, drew nothing
+        QCOMPARE(took.at(4).toDouble(), 7.0);
+        QVERIFY(took.at(5).isNull()); // released, neither half drew
+    }
+
+    // A press goes into the ring as it happens, for a crash's sake; its click replaces it, and
+    // no frame drawn during the hold resolves it.
+    void aPressWaitsForItsClick() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const int64_t t0 = rec::now() + 5000000000;
+        const auto ms = [t0](int64_t n) { return t0 + n * 1000000; };
+        rec::inputPress(rec::InputKind::Click, rec::intern(u"sidebar/navRecent"), ms(0));
+        rec::inputFrame(ms(5)); // drawn during the hold
+        rec::input(rec::InputKind::Click, rec::intern(u"sidebar/navRecent"), 0, 0, false, ms(300), 5000, true,
+                   300000);
+        rec::inputFrame(ms(310));
+        rec::stop();
+        const auto inputs = withEv(recordedLines(dir.path()), "input");
+        QCOMPARE(inputs.size(), 1);
+        QCOMPARE(inputs.first().value("frame_ms").toDouble(), 10.0);
+    }
+
+    // A crash before the release still shows the press that came before it.
+    void aPressBeforeACrashIsRecovered() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const int64_t t0 = rec::now() + 5000000000;
+        rec::inputPress(rec::InputKind::Click, rec::intern(u"grid/photoTile"), t0);
+        rec::flushSoon("test");
+        QTRY_COMPARE(withEv(recordedLines(dir.path()), "mem").size(), 1);
+        QCOMPARE(withEv(recordedLines(dir.path()), "input").size(), 0); // still waiting
+        rec::abandonForTest();
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        const auto inputs = withEv(recordedLines(dir.path()), "input");
+        QCOMPARE(inputs.size(), 1);
+        QCOMPARE(inputs.first().value("target").toString(), QString("grid/photoTile"));
+        QVERIFY(inputs.first().value("frame_ms").isNull());
+    }
+
     // Each kind of event comes out as its line, with its fields.
     void writesTypedEvents() {
         QTemporaryDir dir;

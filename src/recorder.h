@@ -36,7 +36,10 @@
 //              (at most 4) under the pointer or of the focused item, "(Type)" when none
 //              is named; key and text for keys, except in a password or other sensitive
 //              field; repeat; frame_ms: to the next frame swapped, null when none came
-//              within 1 s. Wheel: the first after 300 ms.
+//              within 1 s. A click or dblclick is timed twice, from its press when that
+//              drew something before the release and from its release, and the longer is
+//              kept: the time the button is held never counts. Its t is the release, or
+//              the press when no release came. Wheel: the first after 300 ms.
 //   frames     n, ms, late, worst_ms, hz: a burst of at least 3 frames, at most 1000 (a
 //              longer one goes out in parts); a gap over 100 ms ends one, unless making
 //              that frame took at least half the gap: then it is a late frame of the same
@@ -179,7 +182,14 @@ enum class Focus : uint8_t { Active, Inactive, Hidden, Shown };
 
 // Each records one event when on(), and does nothing otherwise. Times are now() values.
 void milestone(Milestone name, int64_t t);
-void input(InputKind kind, uint32_t target, uint32_t key, uint32_t text, bool repeat, int64_t t);
+// For Click and DoubleClick, t is the release and pressMicros the time the press took to its
+// frame, 0 when it drew nothing before the release. released false: no release came, t is the
+// press and no later frame is its own.
+void input(InputKind kind, uint32_t target, uint32_t key, uint32_t text, bool repeat, int64_t t,
+           uint32_t pressMicros = 0, bool released = true, uint32_t holdMicros = 0);
+// A mouse press as it happens, so that a crash before its release still shows it. The click
+// recorded later (holdMicros: its t less this one) takes its place.
+void inputPress(InputKind kind, uint32_t target, int64_t t);
 void inputFrame(int64_t t); // the next frame after input(): gives inputs their frame_ms
 void frames(int64_t start, uint32_t n, int64_t duration, uint32_t late, int64_t worst, uint32_t refreshMilliHz);
 void busy(int64_t start, int64_t duration);

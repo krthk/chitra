@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <thread>
 
 namespace chitra::rec {
 
@@ -166,6 +167,7 @@ public:
         m_searchHooked = false;
         m_hidden = window && (window->visibility() == QWindow::Hidden || window->visibility() == QWindow::Minimized);
         m_awaitingFrame.store(false);
+        m_pressPending = false;
 
         qApp->installEventFilter(this);
         if (window) {
@@ -236,6 +238,7 @@ public:
     void detach() {
         if (!m_attached)
             return;
+        endUnreleasedPress();
         m_attached = false;
         qApp->removeEventFilter(this);
         for (const QMetaObject::Connection &c : std::as_const(m_connections))
@@ -252,11 +255,32 @@ protected:
         case QEvent::MouseButtonDblClick:
             // The window gets it first, then each item: once, from the window.
             if (object == m_window) {
-                const int64_t t = now();
                 const auto *mouse = static_cast<QMouseEvent *>(event);
-                const InputKind kind = event->type() == QEvent::MouseButtonDblClick ? InputKind::DoubleClick : InputKind::Click;
-                input(kind, intern(targetPath(itemAt(m_window->contentItem(), mouse->scenePosition(), mouse->button()))), 0,
-                      0, false, t);
+                if (event->type() == QEvent::MouseButtonDblClick && m_pressPending && mouse->button() == m_pressButton) {
+                    m_pressKind = InputKind::DoubleClick; // said of the press just seen
+                    break;
+                }
+                endUnreleasedPress();
+                m_pressTime = now();
+                m_pressKind = event->type() == QEvent::MouseButtonDblClick ? InputKind::DoubleClick : InputKind::Click;
+                m_pressButton = mouse->button();
+                // Interned at release: an id held outside the ring could be reused when the
+                // string space switches halves during the hold.
+                m_pressTarget = targetPath(itemAt(m_window->contentItem(), mouse->scenePosition(), mouse->button()));
+                m_pressPending = true;
+                m_pressFrozen = false;
+                inputPress(m_pressKind, intern(m_pressTarget), m_pressTime);
+                awaitFrame();
+            }
+            break;
+        // Recorded now: most controls act on release, and the hold is the user's own time.
+        case QEvent::MouseButtonRelease:
+            if (object == m_window && m_pressPending
+                && static_cast<QMouseEvent *>(event)->button() == m_pressButton) {
+                const int64_t t = now();
+                m_pressPending = false;
+                input(m_pressKind, intern(m_pressTarget), 0, 0, false, t, pressHalf(t), true,
+                      uint32_t(std::clamp<int64_t>((t - m_pressTime) / 1000, 0, UINT32_MAX)));
                 awaitFrame();
             }
             break;
@@ -267,6 +291,7 @@ protected:
                 m_lastWheel = t;
                 if (first) {
                     const auto *wheel = static_cast<QWheelEvent *>(event);
+                    freezePress();
                     // What a click there would reach.
                     input(InputKind::Wheel,
                           intern(targetPath(itemAt(m_window->contentItem(), wheel->scenePosition(), Qt::LeftButton))), 0, 0,
@@ -298,9 +323,47 @@ protected:
 private:
     void awaitFrame() { m_awaitingFrame.store(true, std::memory_order_release); }
 
+    // The pending press to the frame it drew, 0 for none yet. The flag is shared with keys
+    // and wheels, but a frame that cleared it after the press read its time after the press.
+    uint32_t pressFrameMicros(int64_t until) const {
+        if (m_awaitingFrame.load(std::memory_order_acquire))
+            return 0;
+        int64_t frame = m_lastAwaitedFrame.load(std::memory_order_acquire);
+        // The render thread clears the flag before it reads the clock and publishes the time:
+        // a frame caught between the two is the press's, so give it a moment to say when.
+        for (int i = 0; frame < m_pressTime && i < 64; ++i) {
+            std::this_thread::yield();
+            frame = m_lastAwaitedFrame.load(std::memory_order_acquire);
+        }
+        if (frame > until)
+            return 0; // drawn after the release: the release's frame, not the press's
+        const int64_t took = frame - m_pressTime;
+        return took < 0 ? 0 : uint32_t(std::clamp<int64_t>(took / 1000, 1, UINT32_MAX));
+    }
+
+    // The flag is shared: a key or wheel during the hold would take the frame the press drew,
+    // or give the press its own. So the press half stops where it stood when one came.
+    void freezePress() {
+        if (m_pressPending && !m_pressFrozen) {
+            m_pressFrozenMicros = pressFrameMicros(now());
+            m_pressFrozen = true;
+        }
+    }
+    uint32_t pressHalf(int64_t until) const { return m_pressFrozen ? m_pressFrozenMicros : pressFrameMicros(until); }
+
+    // A press whose release never reached the window (another press came, or the recording
+    // ends): recorded as it stands. A key or wheel during a hold leaves the press waiting.
+    void endUnreleasedPress() {
+        if (!m_pressPending)
+            return;
+        m_pressPending = false;
+        input(m_pressKind, intern(m_pressTarget), 0, 0, false, m_pressTime, pressHalf(now()), false);
+    }
+
     void recordKey(const QKeyEvent *key) {
         if (modifierOnly(key->key()) || !m_window)
             return;
+        freezePress();
         const int64_t t = now();
         const QString text = key->text();
         const bool printable = text.size() == 1 && text.at(0).isPrint();
@@ -338,8 +401,10 @@ private:
             m_firstFrame = true;
             milestone(Milestone::FirstFrame, t);
         }
-        if (awaited)
+        if (awaited) {
+            m_lastAwaitedFrame.store(t, std::memory_order_release);
             inputFrame(t);
+        }
         const uint32_t milliHz = m_refreshMilliHz.load(std::memory_order_relaxed);
         FrameBursts::Burst done;
         if (m_bursts.swapped(t, m_frameBegan.load(std::memory_order_relaxed), milliHz, &done))
@@ -412,6 +477,7 @@ private:
     QList<QMetaObject::Connection> m_connections;
     bool m_attached = false;
     std::atomic<bool> m_awaitingFrame{false};
+    std::atomic<int64_t> m_lastAwaitedFrame{0}; // set on the render thread
     std::atomic<uint32_t> m_refreshMilliHz{60000};
 
     std::atomic<int64_t> m_frameBegan{0}; // set on the GUI thread, read on the render thread
@@ -423,6 +489,13 @@ private:
     // The GUI thread's.
     int64_t m_loopStart = 0;
     int64_t m_lastWheel = 0;
+    bool m_pressPending = false; // a press waiting for its release
+    int64_t m_pressTime = 0;
+    InputKind m_pressKind = InputKind::Click;
+    Qt::MouseButton m_pressButton = Qt::NoButton;
+    QString m_pressTarget;
+    bool m_pressFrozen = false; // a key or wheel came during the hold
+    uint32_t m_pressFrozenMicros = 0;
     const QEvent *m_lastKey = nullptr;
     quint64 m_lastKeyTime = 0;
     bool m_hidden = false;

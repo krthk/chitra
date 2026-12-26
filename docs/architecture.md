@@ -1480,7 +1480,9 @@ anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_D
   is half full, a mark is made or Chitra quits. It then turns events into JSON lines in `recording/YYYY-MM-DD.jsonl`
   and adds a memory and CPU sample. Files older than 90 days are deleted at start.
 - **What is recorded for every feature:** each click, double-click, key and wheel gesture with the object names
-  under it and the time to the next frame (keys typed in password or code fields keep only their timing); bursts of frames with the late ones; event-loop iterations over 8 ms;
+  under it and the time to the next frame (keys typed in password or code fields keep only their timing; a click
+  is timed twice, from its press if that drew something before the release and from its release, and the longer is
+  kept, so the time the button is held never counts); bursts of frames with the late ones; event-loop iterations over 8 ms;
   view, viewer and search changes; the search shelf opening, closing (and why) and the kind of what is picked
   there; image loads by tier and where they came from; notices, errors, the Diagnostics
   log and Qt warnings; sync phases; focus; startup milestones; marks (`!`). The exact fields are the comment at the
