@@ -145,7 +145,7 @@ locking anyway (v23; until v22 the app was served alone there).
 | 27 | `hello.record`, and `record` on the socket's `sync` line |
 | 28 | `album_added.waiting`; `album_waiting`; `album_waiting_cancel`. A Shared Library photo without its record in `PrimarySync` waits instead of being `not_addable` |
 | 29 | `album_remove`, `shared_album_remove`; correlated `album_removed`, `shared_album_removed` |
-| 30 | `upload.post_album_id`: files uploaded to the library, then posted to a Shared Album; `shared_album_progress` and `shared_album_added` with `from_upload` |
+| 30 | `upload.post_album_id`: files uploaded to the library, then posted to a Shared Album; `shared_album_progress` and `shared_album_added` with `from_upload`; `hello.upload_posts` |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), v22, which dropped an event, and v23,
@@ -389,8 +389,10 @@ read-back. It passes over an album while files dropped on it are still held or q
 one uploading included (failed ones don't count): two copies of one photo in a drop are then one post.
 **Each photo leaves the list right before the request that makes its post** (`webputasset`; asking for
 an upload URL and sending the bytes make none): none is posted twice, even after a crash, which may lose
-the post that was out. A photo goes on waiting only when its post certainly wasn't sent: the run ended
-before it (`not_sent`, `cancelled`), a request before that one failed (`not_confirmed`, never taken), or
+the post that was out. If the pass may not post any more by the time the photo is off the list (the app
+left meanwhile, and its work doesn't go on), the photo goes back where it was and the request isn't sent. A photo goes on waiting only when its post certainly wasn't sent: the run ended
+before it (`not_sent`, `cancelled`), a request before that one failed (`not_sent`: it neither reads the
+album again nor starts a sync, whose own pass would fail the same way), or
 the catalog doesn't have the photo yet (the upload's read-back failed, and no sync has brought it),
 unless a sync that listed and read every photo library and began after the upload still lacks it. Any other code
 drops it. A Shared Album that takes no posts any more drops every photo waiting for it, and so does one
@@ -496,7 +498,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 
 | Event | Fields | Meaning |
 |---|---|---|
-| `hello` | `id`, `protocol` (the sidecar's version), `ok`, `video_streaming`, `asset_links` (v15) (bools) | Handshake reply |
+| `hello` | `id`, `protocol` (the sidecar's version), `ok`, `video_streaming`, `asset_links` (v15), `upload_posts` (v30) (bools) | Handshake reply. The app sends `upload` with `post_album_id` only after `upload_posts: true`: an older sidecar would upload the files and post none |
 | `libraries_failed` | — | v13. Opening the libraries ended without a Personal library that takes albums (offline, a timeout, or only the shared ones opened), while the session stays signed in. `canAlbums` is off and no longer about to turn on by itself; a later sync or `libraries_open` may still open them, and `capabilities` then says so |
 | `favorite_result` | `id`, `source_id`, `favorite`, `ok` (bool: every photo was changed), `done` (asset ids), `failed` (each: `asset_id`, `code`: `unavailable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `write_busy`, `favorite_failed`) | v5; per photo since v16. One terminal result for `set_favorite`. Every photo is in `done` or `failed` once the command was accepted; those in `done` are already in the catalog |
 | `delete_result` | `id`, `source_id`, `ok`, `done`, `failed` and `code` as in `favorite_result` (`delete_failed` in place of `favorite_failed`) | v7; per photo since v16. One terminal result for `delete_asset` |

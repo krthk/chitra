@@ -885,7 +885,7 @@ class SyncServer(CloudKitReading):
             # A v1 UI sends no icloud_writes, so writes stay off for it.
             self._icloud_writes = msg.get("icloud_writes") is True
             self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True,
-                        "video_streaming": True, "asset_links": True})
+                        "video_streaming": True, "asset_links": True, "upload_posts": True})
             self._emit_capabilities()
             self._tell_what_goes_on()
             if not self._swept:
@@ -2855,7 +2855,9 @@ class SyncServer(CloudKitReading):
         Other people see a post, so none is ever sent again: after a failure that leaves open whether
         one was taken, the run ends. ``may_write``: whether posts may go out once the app has left.
         ``before_commit(asset_id)`` is asked right before the request that makes a photo's post
-        (``post_file``); with False it isn't sent, and the photo fails as ``not_sent``.
+        (``post_file``); with False it isn't sent, and the photo fails as ``not_sent``. With it, a
+        photo that fails before it is asked is ``not_sent`` too: asking for the upload URL or sending
+        the bytes makes no post, so it neither reads the album again nor starts a sync.
         """
         added: list[str] = []
         failed: dict[str, str] = {}
@@ -3003,8 +3005,12 @@ class SyncServer(CloudKitReading):
                     batch = ids[start:start + SHARED_ALBUM_ADD_MAX]
                     taken: set[str] = set()
 
-                    def take(asset_id: str, album_id: str = album_id, taken: set[str] = taken) -> bool:
+                    def take(asset_id: str, album_id: str = album_id, taken: set[str] = taken,
+                             queued: dict[str, int] = queued) -> bool:
                         got = self.db.take_waiting_posts(album_id, [asset_id])
+                        if got and not may_go_on():  # the app left or the session ended while it waited
+                            self.db.wait_again(album_id, asset_id, queued[asset_id])
+                            return False
                         taken.update(got)
                         return bool(got)  # else it waits no more (the library was removed)
 
@@ -3018,7 +3024,7 @@ class SyncServer(CloudKitReading):
                     # Taken, a photo waits no more: its post may be out. Else it waits if it surely wasn't.
                     later = set() if closed or full else {
                         i for i, code in failed.items() if i not in taken and (
-                            code in ("not_sent", "cancelled", "not_confirmed")
+                            code in ("not_sent", "cancelled")
                             or (code == "not_addable" and i not in present and queued[i] >= read_since_ms))}
                     told = {i: failed[i] for i in batch if i in failed and i not in later}
                     if not self._retired:  # signed out meanwhile: this catalog is someone else's now
@@ -3163,12 +3169,24 @@ class SyncServer(CloudKitReading):
         """Post each photo and wait until iCloud has processed it. ``settle(asset_id, code)`` hears
         what became of it, with no code once it is in the album. Returns the code of the photos it
         didn't settle, for which nothing was posted, or "album_unavailable" once iCloud says that the
-        album is gone or takes none. Raises what ends the run otherwise, after
-        settling the photo if its post may be out.
+        album is gone or takes none. Raises what ends the run otherwise, after settling the photo:
+        as ``not_confirmed`` if its post may be out, or as ``not_sent`` if it failed before
+        ``before_commit`` let the post go.
         """
         service, location = album.service, album._album_location
         batch_guid = new_guid()
         denied = False  # the last request asked about never left
+        committed = False  # before_commit let the photo's post go out
+
+        def unclear() -> str:
+            # Without before_commit, a failure may be of the request that makes the post. With it, one
+            # before it ran is of the upload URL or the bytes, which make no post: the photo waits.
+            return "not_confirmed" if before_commit is None or committed else "not_sent"
+
+        def commit(asset_id: str) -> bool:
+            nonlocal committed
+            committed = bool(before_commit(asset_id))  # type: ignore[misc]
+            return committed
 
         def allowed() -> bool:
             nonlocal denied
@@ -3181,6 +3199,7 @@ class SyncServer(CloudKitReading):
             if not allowed():
                 break
             path = None
+            committed = False
             try:
                 path, filename, wait_s = self._file_to_post(asset_id, folder)
                 if path is None:
@@ -3191,9 +3210,9 @@ class SyncServer(CloudKitReading):
                 try:
                     posted = post_file(service, location, album.id, path, filename=filename, batch_guid=batch_guid,
                                        asset_guid=new_guid(), authorize=allowed,
-                                       before_commit=(lambda a=asset_id: before_commit(a)) if before_commit else None)
+                                       before_commit=(lambda a=asset_id: commit(a)) if before_commit else None)
                 except PostNotSent:
-                    settle(asset_id, "not_sent")  # not to be posted any more
+                    settle(asset_id, "not_sent")  # never sent: off the list for good, or back on it
                     continue
                 except FileNotFoundError:  # someone emptied the cache's folder; nothing was posted yet
                     settle(asset_id, "no_file")
@@ -3207,12 +3226,12 @@ class SyncServer(CloudKitReading):
                         return "album_full"
                     if exc.code in ("not_allowed", "album_gone"):
                         return "album_unavailable"
-                    settle(asset_id, "not_confirmed")  # busy, which doesn't say that nothing was posted
+                    settle(asset_id, unclear())  # busy, which doesn't say that nothing was posted
                     return "not_sent"
                 except Exception:
                     if denied:
                         break
-                    settle(asset_id, "not_confirmed")
+                    settle(asset_id, unclear())
                     raise
                 try:  # also after a stop: the post is out
                     job = wait_for_jobs(service, location, [posted.job_id], timeout_s=wait_s, interval_s=SHARED_POST_POLL_S,

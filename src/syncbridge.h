@@ -72,6 +72,9 @@ public:
     // Signed in, and the sidecar hasn't said that opening the libraries failed (canAlbums waits
     // for them). False once it failed, although a later sync may still open them.
     bool librariesOpening() const { return m_librariesOpening; }
+    // The sidecar's hello said it posts uploaded files to a Shared Album (v30): an older one would
+    // upload them and post nothing.
+    bool uploadPosts() const { return m_uploadPosts; }
 
     // Translates structured sidecar auth hint / error codes, falling back to the raw text.
     static QString localizedAuthHint(const QString &hintCode, const QString &fallback);
@@ -127,7 +130,7 @@ public:
     // Uploads (v8, docs/sync-protocol.md#uploads-v8). upload() returns the request id that
     // its uploadQueued answer carries, or 0 when nothing was sent.
     // albumId: a user album to add the files to (needs canAlbums), else the Library. With post, a
-    // Shared Album to post each photo to once iCloud holds it (v30, needs canSharedAlbums).
+    // Shared Album to post each photo to once iCloud holds it (v30, needs canSharedAlbums and uploadPosts).
     int upload(const QJsonArray &files, bool hold, const QString &albumId = {}, bool post = false);
     // Creates a user album at the top of the Personal library (needs canAlbums). Returns the
     // request id its albumCreated answer carries, or 0 when nothing was sent.
@@ -261,6 +264,7 @@ private:
     int m_videoStreamRequest = 0;
     bool m_videoStreaming = false;
     bool m_assetLinks = false;
+    bool m_uploadPosts = false;
     bool m_stopping = false;
     bool m_schemaErrorReported = false;
     bool m_alreadyOpen = false; // the server turned this app away: another one is connected

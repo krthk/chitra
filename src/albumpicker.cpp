@@ -27,8 +27,16 @@ AlbumPicker::AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source,
     connect(source, &ICloudSource::uploadPostProgress, this, &AlbumPicker::uploadPostProgress);
     connect(source, &ICloudSource::uploadPostFinished, this, &AlbumPicker::uploadPostFinished);
     connect(source, &ICloudSource::workStopped, this, [this] { // its answer won't come
-        if (std::exchange(m_uploadPost.running, false))
-            emit postChanged();
+        if (!std::exchange(m_uploadPost.running, false))
+            return;
+        emit postChanged();
+        // Some may be in the album, as after the sheet's post: said after what else is said about a
+        // sidecar that stopped, which would replace it.
+        AlbumWrite::Result unsure;
+        unsure.left.fill({QString(), QStringLiteral("not_confirmed")}, m_uploadPost.total);
+        const QString problem = postProblem(unsure, m_uploadPost.title);
+        if (!problem.isEmpty())
+            QMetaObject::invokeMethod(this, [this, problem] { m_hooks.error(problem); }, Qt::QueuedConnection);
     });
 }
 
@@ -244,7 +252,9 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
     }
     QString problem;
     if (posting) {
-        problem = postProblem(result, title);
+        // Turned down while the sidecar posts files dropped on a Shared Album: nothing was sent.
+        problem = result.code == QLatin1String("write_busy") ? tr("Still adding the last photos. Try again in a moment.")
+                                                              : postProblem(result, title);
     } else if (result.createProblem == QLatin1String("interrupted")
         || result.createProblem == QLatin1String("album_create_failed")) {
         // iCloud may have made it all the same.

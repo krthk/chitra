@@ -921,7 +921,7 @@ Rectangle {
                         readonly property bool isActiveAlbum: backend.activeView === "album"
                                                               && backend.activeAlbumId === modelData.albumId
                         // Photos from the library are posted here, and files from other apps once uploaded (#670).
-                        readonly property bool isDropTarget: (!root.filesDragged || !!modelData.canPost)
+                        readonly property bool isDropTarget: (!root.filesDragged || (!!modelData.canPost && backend.canPostFiles))
                                                              && root.dropTarget !== null
                                                              && root.dropTarget.albumId === modelData.albumId
                         readonly property string coverKey: modelData.coverKey || ""

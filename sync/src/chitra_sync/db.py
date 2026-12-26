@@ -2163,6 +2163,13 @@ class SyncDatabase:
                 "DELETE FROM shared_posts_waiting WHERE album_id = ? AND asset_id = ?",
                 (album_id, asset_id)).rowcount}
 
+    def wait_again(self, album_id: str, asset_id: str, queued_epoch_ms: int) -> None:
+        """Put a photo taken off the waiting list back on it, where it was: its post was never sent.
+        A row the same photo got meanwhile, from a later drop, stands for both."""
+        with self._write() as cur:
+            cur.execute("INSERT OR IGNORE INTO shared_posts_waiting (album_id, asset_id, queued_epoch_ms)"
+                        " VALUES (?, ?, ?)", (album_id, asset_id, queued_epoch_ms))
+
     def drop_waiting_posts(self, album_id: str) -> list[str]:
         """None of the photos waiting for this Shared Album will be posted: returns those it had."""
         with self._write() as cur:

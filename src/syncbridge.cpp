@@ -92,6 +92,7 @@ void ICloudSource::start(bool autoResume) {
     m_stopping = false;
     m_videoStreaming = false;
     m_assetLinks = false;
+    m_uploadPosts = false;
     m_schemaErrorReported = false;
     m_alreadyOpen = false;
     m_endedUnexpectedly = false;
@@ -322,7 +323,7 @@ void ICloudSource::finishAssetWrite(const QStringList &done) {
 
 int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albumId, bool post) {
     if (!m_icloudWrites || !m_capabilities.upload || !isRunning() || files.isEmpty()
-        || (!albumId.isEmpty() && !(post ? m_capabilities.sharedAlbums : m_capabilities.albums)))
+        || (!albumId.isEmpty() && !(post ? m_capabilities.sharedAlbums && m_uploadPosts : m_capabilities.albums)))
         return 0;
     const int id = m_nextId;
     QJsonObject args{{QStringLiteral("files"), files}, {QStringLiteral("hold"), hold}};
@@ -710,6 +711,9 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     if (event == QLatin1String("hello")) {
         m_videoStreaming = obj.value(QStringLiteral("video_streaming")).toBool(false);
         m_assetLinks = obj.value(QStringLiteral("asset_links")).toBool(false);
+        const bool uploadPosts = obj.value(QStringLiteral("upload_posts")).toBool(false);
+        if (std::exchange(m_uploadPosts, uploadPosts) != uploadPosts)
+            emit capabilitiesChanged(); // which Shared Albums take dropped files
         return;
     }
 

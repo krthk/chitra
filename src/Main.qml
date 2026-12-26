@@ -1730,7 +1730,7 @@ ApplicationWindow {
                             const _revision = backend.sharedAlbums.revision
                             if (!backend.sharedAlbums.canPost(t ? t.albumId : backend.activeAlbumId))
                                 return qsTr("This Shared Album doesn’t take photos from Chitra.")
-                            if (!backend.canSharedAlbums)
+                            if (!backend.canPostFiles)
                                 return qsTr("Can’t add to albums right now")
                             return qsTr("Drop to post %Ln items to “%1”", "", uploadDrop.itemCount)
                                 .arg(t ? t.title : backend.activeAlbumTitle)

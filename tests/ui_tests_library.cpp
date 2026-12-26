@@ -6,6 +6,7 @@
 #include "albumproposal.h"
 #include "infopanel.h"
 #include "mapcontroller.h"
+#include "uploadcontroller.h"
 
 class LibraryUiTests : public UiTestBase {
     Q_OBJECT
@@ -2808,6 +2809,45 @@ private slots:
         QTRY_COMPARE(ui.backend->errorMessage(),
                      QString("3 photos couldn’t be posted to “%1…”.").arg(QString(79, u'x')));
         QVERIFY(ui.backend->albumPicker()->idle());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #670: the sidecar posts files dropped on a Shared Album once they are uploaded. The iCloud menu says
+    // how far it is, as for the sheet's posts, but offers no Stop Posting: nothing here can stop those.
+    void postsOfDroppedFilesShowInTheICloudMenuWithoutStop() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-posting-uploads", "en", true, {1280, 800}, false, 12, postable());
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_VERIFY(ui.backend->canPostFiles() && ui.backend->sharedAlbums().size() == 6);
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "post_holds"));
+        ui.backend->uploads()->addPaths({QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"),
+                                         QFINDTESTDATA("../fixtures/cc0/002-copenhagen-nyhavn.jpg")}, "PARTY");
+        auto *dialog = ui.window->findChild<QObject *>("uploadConfirmDialog");
+        QTRY_VERIFY(dialog && dialog->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "uploadConfirmAddButton")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->albumPicker()->postingUploads());
+        QTRY_COMPARE(ui.backend->albumPicker()->postDone(), 1);
+        auto *status = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QTRY_COMPARE(named(ui.root, "syncHeader")->property("coreState").toString(), QString("syncing"));
+        status->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QCOMPARE(popup->findChild<QQuickItem *>("syncStatusLabel")->property("text").toString(),
+                 QString("Posting 2 of 2 to “Trip party”…"));
+        auto *stop = popup->findChild<QQuickItem *>("stopPostingAction");
+        QVERIFY(stop);
+        settle(ui.window);
+        QVERIFY(!stop->isVisible());
+
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), ""));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("Posted 2 photos to “Trip party”."));
+        QVERIFY(!ui.backend->albumPicker()->posting());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

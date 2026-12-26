@@ -467,7 +467,7 @@ void Backend::initialize(bool autoStartICloud) {
                     if (a.kind == QLatin1String("shared")) { // files are uploaded, then posted (#670)
                         if (!a.canPost)
                             *why = tr("This Shared Album doesn’t take photos from Chitra.");
-                        else if (!canSharedAlbums())
+                        else if (!canPostFiles()) // also while an older sidecar runs, which wouldn't post them
                             *why = tr("Can’t add to albums right now");
                         else
                             return a.title.isEmpty() ? tr("Untitled Album") : a.title;
@@ -572,7 +572,9 @@ void Backend::initialize(bool autoStartICloud) {
             [this] { return canAlbums(); },
             [this] { return canSharedAlbums(); },
             [this] { // the sidecar makes one change to the user's albums at a time; a post is apart from those
-                return (!m_albumPicker->idle() && !m_albumPicker->posting()) || !m_albumProposal->idle() || deletingAlbum();
+                // Only the picker's own Shared Album post: one of dropped files may run beside its other writes.
+                return (!m_albumPicker->idle() && (!m_albumPicker->posting() || m_albumPicker->postingUploads()))
+                    || !m_albumProposal->idle() || deletingAlbum();
             },
             [this] {
                 const QVariantMap target = removalTarget();
@@ -924,6 +926,7 @@ bool Backend::canDelete() const { return syncCapabilities().remove; }
 bool Backend::canUpload() const { return syncCapabilities().upload; }
 bool Backend::canAlbums() const { return syncCapabilities().albums; }
 bool Backend::canSharedAlbums() const { return syncCapabilities().sharedAlbums; }
+bool Backend::canPostFiles() const { return canSharedAlbums() && m_icloudSource && m_icloudSource->uploadPosts(); }
 QVariantMap Backend::albumTarget() const { return writeTarget(canAlbums()); }
 
 bool Backend::idleInhibited() const { return m_idleInhibitor && m_idleInhibitor->active(); }
