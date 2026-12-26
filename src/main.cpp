@@ -30,6 +30,7 @@
 #include "maptileprovider.h"
 #include "memorytuning.h"
 #include "peoplecontroller.h"
+#include "photocorners.h"
 #include "recorder.h"
 #include "recordprobe.h"
 #include "searchcontroller.h"
@@ -160,6 +161,7 @@ int main(int argc, char *argv[]) {
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
+    engine.addImageProvider(QStringLiteral("corners"), new PhotoCornersProvider);
     engine.addImageProvider(QStringLiteral("maptile"), backend.createMapTileProvider());
     engine.addImageProvider(QStringLiteral("face"), backend.createFaceImageProvider());
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
