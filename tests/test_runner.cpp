@@ -13,6 +13,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace chitra_test_runner {
@@ -42,7 +43,8 @@ public:
                 return; // the tests report it themselves
             m_lock = lock(m_dir->path(), 0);
         } while (!QFileInfo::exists(m_dir->path()));
-        qputenv("TMPDIR", QFile::encodeName(m_dir->path()));
+        if (m_lock >= 0) // an unlocked folder is another run's to remove: stay out of it
+            qputenv("TMPDIR", QFile::encodeName(m_dir->path()));
     }
     ~RunDirectory() {
         m_dir.reset(); // while still locked
@@ -51,10 +53,12 @@ public:
     Q_DISABLE_COPY_MOVE(RunDirectory)
 
 private:
-    // The folder's descriptor, holding its lock, or -1.
+    // The folder's descriptor, holding its lock, or -1. Also -1 for a link or another user's
+    // folder: in a shared temporary directory those are not a run's to remove.
     static int lock(const QString &path, int flags) {
-        const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (fd >= 0 && ::flock(fd, LOCK_EX | flags) == 0)
+        const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        struct stat info;
+        if (fd >= 0 && ::fstat(fd, &info) == 0 && info.st_uid == ::getuid() && ::flock(fd, LOCK_EX | flags) == 0)
             return fd;
         if (fd >= 0)
             ::close(fd);
