@@ -212,6 +212,14 @@ class AssetFace:
     not_person_id: str = ""
 
 
+# Of an assets row ``a``: the photo is gone for good. Deleted and not in Recently Deleted, as the
+# last listing of its zone's Recently Deleted said: until a listing, a row from before migration
+# 016 is never in it, and a Shared Library photo restored from there needn't bring its faces back.
+_GONE_FOR_GOOD = ("a.is_deleted = 1 AND a.in_recently_deleted = 0 AND EXISTS (SELECT 1 FROM sync_zones z"
+                  " WHERE z.source_id = a.source_id AND z.zone_name = a.zone_name || ':RecentlyDeleted'"
+                  " AND z.initial_crawl_done = 1)")
+
+
 def _upsert_sql(table: str, row: type, extra: str = "") -> str:
     names = [f.name for f in fields(row)]
     return (f"INSERT INTO {table} (source_id, {', '.join(names)}) VALUES ('icloud'{', ?' * len(names)}) "
@@ -1699,14 +1707,15 @@ class SyncDatabase:
 
         A photo gone for good (deleted, and not in Recently Deleted) has none, whatever its record
         says: a Shared Library photo's record in the Personal zone may outlive it. The ``deleted``
-        records lose theirs unless they are a live photo's, whose deletion waits for the
-        mass-delete guard (drop_faces_of_gone_photos); their faces may have come before the photo."""
+        records lose theirs unless they are a photo that is live, whose deletion waits for the
+        mass-delete guard (drop_faces_of_gone_photos), or in Recently Deleted; their faces may have
+        come before the photo."""
         with self._write() as cur:
             gone = cur.execute(
-                "SELECT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM assets a WHERE a.source_id = 'icloud'"
-                " AND a.asset_id = value AND a.is_deleted = 0) AND (value IN (SELECT value FROM json_each(?2))"
-                " OR EXISTS (SELECT 1 FROM assets a WHERE a.source_id = 'icloud' AND a.asset_id = value"
-                " AND a.in_recently_deleted = 0))",
+                "SELECT value FROM json_each(?1) WHERE"
+                " (value IN (SELECT value FROM json_each(?2)) AND NOT EXISTS (SELECT 1 FROM assets a"
+                "  WHERE a.source_id = 'icloud' AND a.asset_id = value AND (a.is_deleted = 0 OR a.in_recently_deleted = 1)))"
+                f" OR EXISTS (SELECT 1 FROM assets a WHERE a.source_id = 'icloud' AND a.asset_id = value AND {_GONE_FOR_GOOD})",
                 (json.dumps(list(faces) + list(deleted)), json.dumps(list(deleted)))).fetchall()
             faces = faces | {r[0]: [] for r in gone}
             stored: dict[str, list[AssetFace]] = {}
@@ -1730,15 +1739,13 @@ class SyncDatabase:
         """Drop the faces of photos that iCloud no longer has, not even in Recently Deleted. The
         photo's record needn't say so: a Shared Library photo's faces come from another record.
         Returns how many photos had any."""
-        with self._lock:
-            gone = self._conn.execute(  # from the few faces to their photos, not the other way round
+        with self._write() as cur:  # one transaction: a sync may restore a photo meanwhile
+            gone = cur.execute(  # from the few faces to their photos, not the other way round
                 "SELECT DISTINCT f.asset_id FROM asset_faces f CROSS JOIN assets a"
-                " ON a.source_id = f.source_id AND a.asset_id = f.asset_id"
-                " WHERE f.source_id = 'icloud' AND a.is_deleted = 1 AND a.in_recently_deleted = 0").fetchall()
-        if gone:
-            with self._write() as cur:
-                cur.executemany("DELETE FROM asset_faces WHERE source_id = 'icloud' AND asset_id = ?",
-                                [(r[0],) for r in gone])
+                f" ON a.source_id = f.source_id AND a.asset_id = f.asset_id WHERE f.source_id = 'icloud' AND {_GONE_FOR_GOOD}"
+            ).fetchall()
+            cur.executemany("DELETE FROM asset_faces WHERE source_id = 'icloud' AND asset_id = ?",
+                            [(r[0],) for r in gone])
         return len(gone)
 
     def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int, *,

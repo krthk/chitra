@@ -225,7 +225,7 @@ class FacesTests(unittest.TestCase):
         noted = []
         note = S.SyncServer._note_catalog_change
         with patch.object(S.SyncServer, "_note_catalog_change",
-                          lambda srv, *a: (noted.append(a), note(srv, *a))[1]):
+                          lambda srv, *a, **kw: (noted.append(a), note(srv, *a, **kw))[1]):
             self.assertEqual(len(self.sync()), 1)
         self.assertGreater(len(self.sink.batches), batches)  # the favorites
         self.assertNotIn((0, 1), noted)
@@ -266,6 +266,70 @@ class FacesTests(unittest.TestCase):
         self.srv._apply_thread.join(timeout=30)
         self.assertEqual(set(self.stored()), {"A0000008", "A0000011"})
         self.assertGreater(len(self.sink.batches), batches)
+
+    def test_a_photo_in_recently_deleted_keeps_its_faces_until_a_listing_says_it_is_gone(self) -> None:
+        def listing_fails(kind: str) -> None:
+            if kind == "deleted_query":
+                raise Fault("offline")
+        self.sync()
+        self.zone.soft_delete([2])
+        self.sync()
+        self.zone.remove_permanently([2])  # the faces' feed hears of it before a listing does
+        del self.zone.faces["A0000002"]
+        self.sync(listing_fails)
+        self.assertEqual(self.sql("SELECT is_deleted, in_recently_deleted FROM assets WHERE asset_id = 'A0000002'"),
+                         [(1, 1)])
+        self.assertIn("A0000002", self.stored())
+        self.sync()
+        self.assertNotIn("A0000002", self.stored())
+
+    def test_a_deleted_photo_from_before_recently_deleted_was_known_keeps_its_faces_until_a_listing(self) -> None:
+        """As migration 016 left them: deleted, maybe in Recently Deleted, until its zone is listed. A
+        Shared Library photo restored from there may not bring its faces back: they are in another
+        zone's record, which needn't change."""
+        def listing_fails(kind: str) -> None:
+            if kind == "deleted_query":
+                raise Fault("offline")
+        self.sync()
+        self.zone.soft_delete([2], log=False)
+        self.sql("UPDATE assets SET is_deleted = 1, in_recently_deleted = 0 WHERE asset_id = 'A0000002'")
+        self.sql("DELETE FROM sync_zones WHERE zone_name = 'PrimarySync:RecentlyDeleted'")
+        self.zone.set_faces(5, TWO)  # some change for a sync to read
+        self.sync(listing_fails)
+        self.assertIn("A0000002", self.stored())
+        self.sync()  # the listing finds it in Recently Deleted
+        self.assertEqual(self.sql("SELECT in_recently_deleted FROM assets WHERE asset_id = 'A0000002'"), [(1,)])
+        self.assertIn("A0000002", self.stored())
+
+    def test_dropping_the_faces_of_gone_photos_sees_a_photo_restored_meanwhile(self) -> None:
+        self.sync()
+        self.zone.remove_permanently([2])
+        self.sync()
+        self.sql("INSERT INTO asset_faces VALUES ('icloud', 'A0000002', 0, 'P', 0.5, 0.5, 0.1, '')")
+        db, write = self.srv.db, self.srv.db._write
+
+        @contextlib.contextmanager
+        def restored_first() -> Any:  # a sync restores it just before the cleanup's transaction
+            self.sql("UPDATE assets SET is_deleted = 0 WHERE asset_id = 'A0000002'")
+            with write() as cur:
+                yield cur
+        with patch.object(db, "_write", restored_first):
+            self.assertEqual(db.drop_faces_of_gone_photos(), 0)
+        self.assertIn("A0000002", self.stored())
+
+    def test_the_people_pass_is_seen_to_end_before_the_faces_are_read(self) -> None:
+        """The app looks at new pictures of people when the people pass ends (backend.cpp)."""
+        self.zone.set_person("P1", "Ana")
+        self.restart()
+        self.sync()
+        shown = [event["phase"] for name, event in self.sink.activity if name == "background_progress"]
+        self.assertEqual([phase for n, phase in enumerate(shown) if not n or shown[n - 1] != phase],
+                         ["people", "faces", ""])
+        self.zone.set_faces(2, TWO)
+        before = len(self.sink.activity)
+        self.sync()
+        self.assertEqual({event["phase"] for name, event in self.sink.activity[before:]
+                          if name == "background_progress"}, {"faces", ""})
 
     def test_an_apply_that_fails_partway_still_takes_the_faces_of_what_it_deleted(self) -> None:
         self.sync()

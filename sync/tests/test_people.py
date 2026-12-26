@@ -150,10 +150,10 @@ class PeopleTests(unittest.TestCase):
         told = []
         note = S.SyncServer._note_catalog_change
 
-        def noted(srv: Any, inserted: int, updated: int = 0, deleted: int = 0) -> None:
+        def noted(srv: Any, inserted: int, updated: int = 0, deleted: int = 0, **kwargs: Any) -> None:
             if inserted or updated or deleted:
                 told.append((inserted, updated, deleted))
-            note(srv, inserted, updated, deleted)
+            note(srv, inserted, updated, deleted, **kwargs)
         with patch.object(S.SyncServer, "_note_catalog_change", noted), \
                 patch.object(S, "CATALOG_BATCH_MIN_INTERVAL_SEC", 0.0):  # so that none are summed
             self.restart()

@@ -926,7 +926,8 @@ inline QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath
         "            con.executescript(open(people).read())\n"
         "            con.close()\n"
         "            os.remove(people)\n"
-        "            emit({'event': 'background_progress', 'phase': '', 'done': 0, 'total': 0})\n"
+        "            faces = os.path.exists(os.path.join(batch_dir, 'faces-pending'))\n" // a faces pass that goes on
+        "            emit({'event': 'background_progress', 'phase': 'faces' if faces else '', 'done': 0, 'total': 0})\n"
         "    elif cmd == 'shutdown':\n"
         "        break\n"))
         && QFile::setPermissions(mock, executable)

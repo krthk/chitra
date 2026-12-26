@@ -3224,6 +3224,33 @@ private slots:
         }
     }
 
+    // The faces confirmed in photos (#695) are read after the people, and for long the first time: the new
+    // pictures of people are looked at when the people pass ends, not when that one does.
+    void autoIndexLooksAtNewPicturesOfPeopleWhileFacesAreRead() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 0));
+        QVERIFY(lib.startConnected());
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.asked().isEmpty() && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QVERIFY(lib.sync());
+        QStringList asked = lib.asked();
+
+        QJsonObject waiting = lib.status(0, 0);
+        waiting["faces"] = QJsonObject{{"waiting", 0}, {"needs_larger", 0}, {"crops", 1}};
+        const QString path = chitra::CacheManager::faceCropPath(lib.opts.cacheDir, "c1");
+        QVERIFY(QDir().mkpath(QFileInfo(path).path()) && write(path, "one"));
+        lib.worker->statuses({waiting, lib.status(0, 0)});
+        QVERIFY(write(lib.dir.filePath("people.sql"),
+                      "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben');"
+                      "INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', 'c1', 'p1', 'v', 1);"));
+        QVERIFY(write(lib.dir.filePath("faces-pending"), ""));
+        QVERIFY(lib.sync());
+        asked += QStringList({"status", "index --json", "status"});
+        QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(lib.asked().join(", ")), kWorkerMs);
+        QCOMPARE(lib.backend->backgroundPhase(), QString("faces"));
+    }
+
     // Photos that arrive while those here are looked at aren't left for another change to bring up.
     void autoIndexSeesWhatArrivesMeanwhile() {
         AutoIndexed lib;

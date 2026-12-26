@@ -492,9 +492,10 @@ the other's rows.
 
 **Reading.** A pass like the people's: last in a sync, after `idle`, from `changes/zone` with
 only `CPLAsset` records and only the `faces` field, each page stored with the position after it
-(`sync_zones.faces_sync_token`), and giving way like the passes above. The UI shows it as
-`people`. Each record in a page replaces its photo's rows, so a record without the field takes
-them away. `faces_backfilled` is 0 while there is something to read: migration 020 and a crawl
+(`sync_zones.faces_sync_token`), and giving way like the passes above. It is the
+`faces` phase of `background_progress`, after `people`: the app looks at new pictures of people
+when the people pass ends, and the first faces pass can take long. Each record in a page
+replaces its photo's rows, so a record without the field takes them away. `faces_backfilled` is 0 while there is something to read: migration 020 and a crawl
 leave it so, and a photo delta that changes or deletes a photo in `PrimarySync` sets it back to
 0 before its token moves on. The first reading goes through every photo record, which takes many
 minutes for a large library; later ones go only through what changed. A position iCloud refuses is dropped and the next pass reads from the start, which
@@ -502,12 +503,13 @@ replaces rows and deletes none it isn't told of. The app is told once a pass, if
 faces changed (`catalog_batch`).
 
 **Deleting.** A live photo's deletion is left to the photo's: when it is gone for good (deleted,
-and no longer in Recently Deleted), its faces go when the deletions are settled or the user
+and not in Recently Deleted as the last listing of its zone's Recently Deleted said; a photo
+deleted before migration 016 waits for one), its faces go when the deletions are settled or the user
 applies the ones the mass-delete guard held, so the guard holds them too. The app hears of
 those rows, but a sync's answer (`sync_ended`) doesn't count them as changes. A pass stores no
 faces for a photo already gone for good, though the Personal zone's record of a Shared Library
-photo may outlive it. A deletion in the faces' feed takes a record's faces at once if no live
-photo has its name: faces can come before their photo does, so rows without a photo are
+photo may outlive it. A deletion in the faces' feed takes a record's faces at once if no photo
+that is live or in Recently Deleted has its name: faces can come before their photo does, so rows without a photo are
 otherwise kept. Removing or replacing the library deletes them all.
 
 ### Library switcher (Both, Personal, Shared)

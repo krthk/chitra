@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -2714,7 +2715,7 @@ class SyncServer:
                     ("details", self._backfill_zone_details, owe_details,
                      [(name, state.details_backfill_rowid) for name, _, state in owe_details]),
                     ("people", self._backfill_people, owe_people, []),
-                    ("people", self._backfill_faces, owe_faces, []),
+                    ("faces", self._backfill_faces, owe_faces, []),
                 ]
                 idle = False
                 for phase, backfill, owed, counted in passes:
@@ -2787,9 +2788,11 @@ class SyncServer:
         """Drop the faces of photos deleted for good. The photos' deletion is what changed: the
         app hears of the rows, and whoever waits for the sync's answer doesn't count them."""
         try:
-            self._note_catalog_change(0, self.db.drop_faces_of_gone_photos(), counted=False)
-        except Exception as exc:  # the next settling tries again
+            dropped = self.db.drop_faces_of_gone_photos()
+        except sqlite3.Error as exc:  # the next settling tries again
             self._log(f"Could not drop the faces of deleted photos: {exc}")
+            return
+        self._note_catalog_change(0, dropped, counted=False)
 
     def _note_catalog_change(self, inserted: int, updated: int = 0, deleted: int = 0, *, counted: bool = True) -> None:
         """Record committed catalog changes and emit a coalesced ``catalog_batch``.
