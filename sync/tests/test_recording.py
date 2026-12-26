@@ -199,6 +199,17 @@ class RequestTests(RecordingCase):
         self.assertEqual((second["status"], second["attempt"], second["backoff_ms"]), (200, 2, 20.0))
         self.assertGreater(second["bytes"], 0)
 
+    def test_a_session_guarded_before_recording_starts_is_recorded(self) -> None:
+        # The server guards a session when it signs in; a client may turn recording on afterwards.
+        from chitra_sync.sessionguard import SessionGuard
+        transport = FakeTransport((200, json.dumps({"records": []}).encode(), JSON))
+        session = real_session(str(self.tmp), transport)
+        SessionGuard(SimpleNamespace(session=session))
+        recording.start()
+        session.post(CLOUDKIT + "/records/query", data="{}")
+        (line,) = self.of("request")
+        self.assertEqual((line["endpoint"], line["status"]), ("records/query", 200))
+
     def test_a_request_that_fails_records_why(self) -> None:
         # requests names the URL it couldn't reach, with its query: free text goes through redact.py.
         transport = FakeTransport(requests.ConnectionError(
