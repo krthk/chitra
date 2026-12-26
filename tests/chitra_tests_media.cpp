@@ -829,6 +829,67 @@ private slots:
         QTRY_COMPARE(finished.size(), 2);
     }
 
+    // #638: every sync asked again for the previews of videos iCloud has no picture of.
+    void previewPreparationAsksOnlyForWhatICloudHas() {
+        QTemporaryDir dir;
+        const QString data = dir.filePath("data"), root = dir.filePath("cache"), dbPath = QDir(data).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(data));
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        const auto seed = [&db](const QString &source, const QStringList &ids) {
+            QVector<chitra::LightAsset> assets;
+            for (const QString &id : ids) {
+                chitra::LightAsset a;
+                a.sourceId = source;
+                a.assetId = id;
+                a.filename = id + ".MOV";
+                assets.push_back(a);
+            }
+            return db.upsertSource({source, source, source, "{}", 0, 0}) && fixtures::seedAssets(db, source, assets);
+        };
+        QVERIFY(seed("icloud", {"nothing", "medium-only", "thumb-cached"}));
+        QVERIFY(seed("icloud_shared", {"shared"})); // a Shared Album's record may come without checksums
+        const auto setMaster = [&dbPath](const QByteArray &set, const QByteArray &assetId) {
+            sqlite3 *writer = nullptr;
+            const QByteArray sql = "UPDATE masters SET " + set
+                + " WHERE master_id=(SELECT master_id FROM assets WHERE asset_id='" + assetId + "');";
+            const bool ok = sqlite3_open(QFile::encodeName(dbPath).constData(), &writer) == SQLITE_OK
+                && sqlite3_exec(writer, sql.constData(), nullptr, nullptr, nullptr) == SQLITE_OK
+                && sqlite3_changes(writer) == 1;
+            sqlite3_close(writer);
+            return ok;
+        };
+        QVERIFY(setMaster("medium_checksum='medium'", "medium-only"));
+        const QString picture = dir.filePath("picture.png");
+        QVERIFY(writeTestImage(picture, Qt::red, 640, 480));
+        chitra::CacheManager cache(&db, root);
+        QVERIFY(!cache.storeBytes("icloud|thumb-cached", chitra::CacheTier::Thumb, "jpg", readFile(picture)).isEmpty());
+
+        chitra::PreviewPreparation prep(dbPath, root);
+        QStringList asked;
+        connect(&prep, &chitra::PreviewPreparation::thumbnailsNeeded, &prep,
+                [&](const QString &source, const QStringList &ids) {
+                    asked << ids;
+                    for (const QString &id : ids) // as a download that failed
+                        QMetaObject::invokeMethod(&prep, [&prep, source, id] {
+                            prep.assetFailed(source, id, chitra::CacheTier::PreviewSource);
+                        }, Qt::QueuedConnection);
+                });
+        QSignalSpy finished(&prep, &chitra::PreviewPreparation::finished);
+        prep.setEnabled(true);
+        QTRY_COMPARE(finished.size(), 1);
+        asked.sort();
+        QCOMPARE(asked, QStringList({"medium-only", "shared"}));
+        QVERIFY(!cache.lookupPath("icloud|thumb-cached", chitra::CacheTier::Preview, false).isEmpty());
+
+        // iCloud made a thumbnail since, and a sync brought it: that one is asked for.
+        asked.clear();
+        QVERIFY(setMaster("thumb_checksum='new'", "nothing"));
+        prep.refresh();
+        QTRY_COMPARE(finished.size(), 2);
+        QVERIFY(asked.contains("nothing"));
+    }
+
     void previewPreparationReusesInterruptedCopiesAndFiltersSources() {
         QTemporaryDir dir;
         const QString data = dir.filePath("data"), root = dir.filePath("cache");
