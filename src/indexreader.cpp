@@ -339,7 +339,7 @@ double IndexReader::rounded(double score) {
     return std::nearbyint(score * 1e6) / 1e6;
 }
 
-bool IndexReader::open(bool needsText) {
+bool IndexReader::open(bool needsText, bool checkEmbeddingModel) {
     if (!QFileInfo::exists(m_path))
         return fail("index_missing", QStringLiteral("There is no image index yet; build it first"));
     if (sqlite3_open_v2(m_path.toUtf8().constData(), &m_db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK)
@@ -366,6 +366,8 @@ bool IndexReader::open(bool needsText) {
     };
     Statement row(m_db, "SELECT value FROM meta WHERE key = ?");
     for (const auto &[key, value] : meta) {
+        if (!checkEmbeddingModel && std::strcmp(key, "format_version") != 0)
+            continue;
         row.again();
         row.bind(1, std::string_view(key));
         const bool same = row.next() && row.string(0) == value;

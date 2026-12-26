@@ -162,8 +162,7 @@ private slots:
         QTest::newRow("camera") << "canon powershot 9 dog" << "0:camera(PowerShot 9) text(dog)";
         QTest::newRow("part of a name") << "powershot beaches geo" << "text(powershot beaches geo)";
         QTest::newRow("joining words") << "ben and rose in georgia" << "0:person(Ben Okafor) 1:person(Rose Carter) 2:place(Georgia)";
-        QTest::newRow("quoted") << "\"japan\" beach \"exit\" dog" << "words(japan) 0:text(beach dog) words(exit)";
-        QTest::newRow("single-word album with keyword") << "beach album dog" << "0:album(a4|a5) text(album dog)";
+        QTest::newRow("quoted") << "\"japan\" beach \"exit\" dog" << "words(japan) 0:album(a4|a5) words(exit) text(dog)";
         QTest::newRow("one description") << "old georgia houses" << "text(old houses) 0:place(Georgia)";
         QTest::newRow("unspaced scripts") << QStringLiteral("\u82b1\u5b50\u306e\u30d3\u30c7\u30aa")
             << QStringLiteral("0:person(\u82b1\u5b50) 1:kind(Videos)");
@@ -234,11 +233,8 @@ private slots:
         QCOMPARE(turnT("marina sunset", 0), QString("0:place(Marina) text(sunset)"));
         QCOMPARE(turnT("marina sunset", 0), QString("0:text(marina sunset)"));
         QVERIFY(turns.isEmpty());
-        // Single-word album behaves the same way inside descriptions vs standalone.
-        QCOMPARE(pieces(readT("beach sunset")), QString("0:text(beach sunset)"));
-        QCOMPARE(turnT("beach sunset", 0), QString("0:album(a4|a5) text(sunset)"));
-        QCOMPARE(turnT("beach sunset", 0), QString("0:text(beach sunset)"));
-        QVERIFY(turns.isEmpty());
+        // Preposition + phrase end, travel word, and standalone all activate the town chip.
+        QCOMPARE(pieces(readT("sunset in marina, 2024")), QString("text(sunset in) 0:place(Marina) 1:date(20240101-20241231)"));
     }
 
     // #566: found by the catalog alone or with a description, whatever else the index would rank higher.

@@ -72,7 +72,7 @@ public:
 
     // Everything until the reader is gone sees the index as it is now, also while a build writes to it.
     // False, as from all of these, when it can't answer: failure() says why.
-    bool open(bool needsText);
+    bool open(bool needsText, bool checkEmbeddingModel = true);
     const IndexFailure &failure() const { return m_failure; }
     // Asked now and then during every read, which fails ("cancelled") when it says so.
     void setStop(std::function<bool()> stop);

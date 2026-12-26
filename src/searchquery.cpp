@@ -82,12 +82,11 @@ const QSet<QString> &travelWords() {
     return words;
 }
 
-bool needsContext(const SearchChip &chip, qsizetype count) {
-    // Towns (#744) and single-word album titles frequently collide with ordinary visual words
-    // ("orange", "marina", "temple", "beach", "trip"): only read them as chips by default when
-    // the query context says so; otherwise keep them as plain text with the chip one turn away.
-    return (chip.kind == SearchChip::Place && chip.id == SearchChip::kTown)
-        || (chip.kind == SearchChip::Album && count == 1);
+bool needsContext(const SearchChip &chip) {
+    // Towns (#744) frequently collide with ordinary descriptive words ("orange", "marina",
+    // "temple", "mountain view"): only read them as Place chips by default when the query
+    // context says so; otherwise keep them as plain text with the Place chip one turn away.
+    return chip.kind == SearchChip::Place && chip.id == SearchChip::kTown;
 }
 
 // Where a quoted part was: the words before and after it don't belong together.
@@ -495,6 +494,7 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
     }
 
     // Longest first, and within a length from the left.
+    QVector<SearchChip> read;
     QVector<Found> candidates;
     for (qsizetype count = std::min(std::max(kLongestDate, names.longest()), tokens.size()); count > 0; --count) {
         for (qsizetype from = 0; from + count <= tokens.size(); ++from) {
@@ -515,13 +515,14 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
                     }
                 }
             }
-            const bool guarded = needsContext(meanings.first(), count);
+            const bool guarded = needsContext(meanings.first());
             if (guarded && !turnedExplicitly) {
                 take(from, count, false); // reserve span against shorter sub-matches until context is checked
                 candidates.append({from, count, part});
             } else {
                 const SearchChip &meant = meanings[part.now];
                 dated = dated || meant.kind == SearchChip::Date;
+                read << meant;
                 take(from, count, false);
                 found.append({from, count, part});
             }
@@ -562,21 +563,10 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
         }
         return false;
     };
-    const auto hasAlbumContext = [&](qsizetype from, qsizetype count) {
-        if (chipOnly)
-            return true;
-        const auto isAlbumWord = [](const Token &t) {
-            return t.key == QLatin1String("album") || t.key == QLatin1String("albums");
-        };
-        return (from > 0 && isAlbumWord(tokens[from - 1]))
-            || (from + count < tokens.size() && isAlbumWord(tokens[from + count]));
-    };
-
     for (Found &one : candidates) {
-        const SearchChip &first = one.part.meanings.first();
-        const bool active = first.kind == SearchChip::Place ? hasTownContext(one.from, one.count)
-                                                            : hasAlbumContext(one.from, one.count);
-        if (!active) {
+        if (hasTownContext(one.from, one.count)) {
+            read << one.part.meanings.first();
+        } else {
             one.part.initial = one.part.meanings.size();
             one.part.now = one.part.initial;
             take(one.from, one.count, true);
@@ -585,13 +575,9 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
     }
     // Parts explicitly turned from plain-by-default to a chip still remember their plain initial reading.
     for (Found &one : found) {
-        if (!tokens[one.from].plain && !one.part.meanings.isEmpty() && needsContext(one.part.meanings.first(), one.count)) {
-            const SearchChip &first = one.part.meanings.first();
-            const bool active = first.kind == SearchChip::Place ? hasTownContext(one.from, one.count)
-                                                                : hasAlbumContext(one.from, one.count);
-            if (!active)
-                one.part.initial = one.part.meanings.size();
-        }
+        if (!tokens[one.from].plain && !one.part.meanings.isEmpty() && needsContext(one.part.meanings.first())
+            && !hasTownContext(one.from, one.count))
+            one.part.initial = one.part.meanings.size();
     }
 
     dated = false; // a date made a plain word can be the date again, in place of another
@@ -603,12 +589,6 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
     }
     found.removeIf([](const Found &one) { return one.part.meanings.isEmpty(); });
     std::sort(found.begin(), found.end(), [](const Found &a, const Found &b) { return a.from < b.from; });
-
-    QVector<SearchChip> read;
-    for (const Found &one : std::as_const(found)) {
-        if (one.part.now < one.part.meanings.size())
-            read << one.part.meanings[one.part.now];
-    }
 
     // The chips: a new date in the place of the old, then names, then quoted words.
     QVector<SearchChip> &chips = out.query.chips;

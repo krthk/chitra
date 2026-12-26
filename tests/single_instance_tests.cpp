@@ -1514,11 +1514,11 @@ private slots:
         QCOMPARE(result["faces_read"].toInt(), 2);
         QCOMPARE(result["faces_found"].toInt(), 2);
         QCOMPARE(result["failures"].toArray(), (QJsonArray{QJsonObject{{"id", "empty"}, {"reason", "Download returned no data"}}}));
-        QCOMPARE(result["remaining"].toInt(), 3); // and "nothing", which has no image here at all (#650)
+        QCOMPARE(result["remaining"].toInt(), 5); // "nothing" (#650) plus text1/text0, still embedded from previews (#644)
 
         QVERIFY(index({"--fetch-thumbnails"}));
-        QCOMPARE(asked(), (QStringList{"thumb empty", "thumb face0", "thumb nothing"}));
-        QVERIFY2(output.contains("Downloaded thumbnails of 2 photos, read the text in 1 and found 1 faces in 2"), output.constData());
+        QCOMPARE(asked(), (QStringList{"thumb empty", "thumb face0", "thumb nothing", "thumb text1", "thumb text0"}));
+        QVERIFY2(output.contains("Downloaded thumbnails of 4 photos, read the text in 1 and found 1 faces in 2"), output.constData());
         QVERIFY2(output.contains("1 could not be downloaded (the first: Download returned no data)"), output.constData());
         // What they show was looked at again too, in the same runs: the cache may drop a thumbnail before the next one.
         QByteArray vectors;

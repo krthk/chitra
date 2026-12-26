@@ -149,7 +149,7 @@ void addText(QJsonObject *result, const QString &dataDir, QString *error) {
     if (!any)
         return;
     chitra::IndexReader index(dataDir);
-    if (!index.open(/*needsText=*/true)) {
+    if (!index.open(/*needsText=*/true, /*checkEmbeddingModel=*/false)) {
         *error = indexError(index.failure());
         return;
     }
@@ -577,7 +577,7 @@ int runCatalogCommand(const QStringList &args) {
         result = catalog.info(ids, page.withGps, &error);
         if (error.isEmpty()) {
             chitra::IndexReader index(paths.dataDir);
-            if (index.open(false))
+            if (index.open(/*needsText=*/false, /*checkEmbeddingModel=*/false))
                 catalog.addInfoPeople(&result, index, &error);
         }
         if (error.isEmpty() && parser.isSet(QStringLiteral("ocr")))

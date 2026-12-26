@@ -2007,10 +2007,12 @@ def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
         if args.size == "thumb":
             need_faces(db)
             rows, known = face_rows(db), embedded_rows(db)
-            found = [photo for photo in photos
-                     if (not photo.video and not current(row := rows.get(photo.id), faces, photo)
-                         and not files_to_read(cache, photo, row, True))
-                     or needs_thumbnail(cache, photo, known.get(photo.id))]
+            for_faces = [photo for photo in photos if not photo.video and not current(row := rows.get(photo.id), faces, photo)
+                         and not files_to_read(cache, photo, row, True)]
+            seen_ids = {photo.id for photo in for_faces}
+            for_sharper = [photo for photo in photos if photo.id not in seen_ids
+                           and needs_thumbnail(cache, photo, known.get(photo.id))]
+            found = for_faces + for_sharper
         else:
             need_ocr(db)
             rows = ocr_rows(db)
