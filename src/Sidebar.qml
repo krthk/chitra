@@ -16,7 +16,7 @@ Rectangle {
     required property var mediaTypes // [{ view, glyph, label }] in MediaKind bit order
     required property var libraryName // function(key): the name of a library to show
     required property bool filesDragged // over the window, to be uploaded
-    required property var dropTarget // what albumAt() found under them, or null
+    required property var dropTarget // what albumAt() found under them or dragged photos, or null
     required property string glyphFamily
     required property string glyphChevronDown
     required property string glyphChevronRight
@@ -24,7 +24,7 @@ Rectangle {
     required property string glyphPlus
 
     signal applicationMenuRequested(bool fromKeyboard)
-    signal albumMenuRequested(string albumId, real sceneX, real sceneY)
+    signal albumMenuRequested(string albumId, string title, real sceneX, real sceneY)
     signal authenticationRequested()
     signal signOutRequested()
     signal libraryRemovalRequested()
@@ -58,6 +58,9 @@ Rectangle {
 
     // The album at a point of `source`, if any: {albumId, title, kind, expanded}.
     function albumAt(source, x, y) {
+        const seen = sidebarScroll.mapFromItem(source, x, y)
+        if (seen.x < 0 || seen.y < 0 || seen.x >= sidebarScroll.width || seen.y >= sidebarScroll.height)
+            return null // a row there is scrolled out of sight
         if (newAlbumDropRow.visible) {
             const p = newAlbumDropRow.mapFromItem(source, x, y)
             if (p.x >= 0 && p.y >= 0 && p.x < newAlbumDropRow.width && p.y < newAlbumDropRow.height)
@@ -714,7 +717,7 @@ Rectangle {
                         readonly property bool isFolder: modelData.kind === "folder"
                         readonly property bool isActiveAlbum: backend.activeView === "album"
                                                               && backend.activeAlbumId === modelData.albumId
-                        readonly property bool isDropTarget: !isFolder && root.filesDragged && root.dropTarget !== null
+                        readonly property bool isDropTarget: !isFolder && root.dropTarget !== null
                                                              && root.dropTarget.albumId === modelData.albumId
                         readonly property string coverKey: modelData.coverKey || ""
                         property int thumbRetryRev: 0
@@ -806,9 +809,10 @@ Rectangle {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             onClicked: mouse => {
                                 if (mouse.button === Qt.RightButton) {
-                                    if (!userAlbumDelegate.isFolder && backend.canUpload && backend.canAlbums) {
+                                    if (!userAlbumDelegate.isFolder && backend.canAlbums) {
                                         const p = mapToItem(null, mouse.x, mouse.y)
-                                        root.albumMenuRequested(userAlbumDelegate.modelData.albumId, p.x, p.y)
+                                        root.albumMenuRequested(userAlbumDelegate.modelData.albumId,
+                                                                userAlbumDelegate.modelData.title, p.x, p.y)
                                     }
                                 } else if (userAlbumDelegate.isFolder) {
                                     backend.toggleAlbumFolder(userAlbumDelegate.modelData.albumId)
@@ -1040,7 +1044,7 @@ Rectangle {
             objectName: "sidebarSignInButton"
             Layout.fillWidth: true
             visible: root.signInAvailable
-            text: backend.authState === "needs_2fa" ? qsTr("Enter 2FA Code") : qsTr("Sign in to iCloud")
+            text: backend.authState === "needs_2fa" ? qsTr("Enter Code") : qsTr("Sign in to iCloud")
             onClicked: root.authenticationRequested()
         }
     }

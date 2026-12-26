@@ -94,7 +94,7 @@ Item {
         Line {
             id: question
             objectName: "albumProposalText"
-            text: qsTr("Another program asks to create this album in iCloud with %Ln items.", "", root.photos.length)
+            text: qsTr("Another app wants to create this album in iCloud with %Ln items.", "", root.photos.length)
         }
 
         GridView {

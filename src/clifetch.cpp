@@ -31,7 +31,7 @@ QJsonObject silence(const QString &reason) {
 // it says so for all.
 constexpr QLatin1String kNoSession("offline or signed out of iCloud");
 
-// ICloudSource's word for a sidecar that only the app can have.
+// ICloudSource's word for a library folder that can't hold chitra-sync: no file locks or no sockets.
 constexpr QLatin1String kNotLockable("library_not_lockable");
 
 constexpr QLatin1String kOpenChitra("open Chitra on the computer that has this library");
@@ -54,7 +54,7 @@ QString whyNoSession(const QString &authState) {
         return QStringLiteral("chitra-sync could not be started: reinstall Chitra or check CHITRA_SYNC_BIN");
     if (authState == kNotLockable)
         return QStringLiteral("the library's folder can't be shared between Chitra's programs, because its file system "
-                              "has no file locks or no sockets: only the app can download there");
+                              "has no file locks or no sockets: Chitra can't sync or download there");
     if (authState == QLatin1String("offline"))
         return QStringLiteral("iCloud could not be reached, or chitra-sync stopped");
     return QStringLiteral("iCloud can't be used now (%1): %2").arg(authState, kOpenChitra);

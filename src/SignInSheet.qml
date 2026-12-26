@@ -18,7 +18,7 @@ ColumnLayout {
 
     function submitIfValid() {
         if (appleIdField.text.trim() === "" || passwordField.text === "") {
-            validationError = qsTr("Enter both your Apple Account email and password.")
+            validationError = qsTr("Enter your Apple Account email and password.")
             return
         }
         validationError = ""
@@ -51,7 +51,7 @@ ColumnLayout {
         wrapMode: Text.Wrap
         font.pixelSize: 12
         color: theme.colors.muted || theme.foreground
-        text: qsTr("Your credentials go directly to Apple and your password is never stored on disk. Chitra collects no telemetry.")
+        text: qsTr("Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.")
     }
 
     TextField {

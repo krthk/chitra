@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fake_apple import FakeApple
-from fake_cloudkit import FakeZone
+from fake_cloudkit import FACE_OF_PERSON, FakeZone
 
 from chitra_sync import schema
 from chitra_sync.db import SyncDatabase
@@ -38,6 +38,7 @@ class AccountTestCase(unittest.TestCase):
         for zone in self.zones.values():
             zone.set_person(f"{zone.prefix}person", f"{zone.prefix}name")
             zone.set_crop(f"{zone.prefix}crop", f"{zone.prefix}person")
+            zone.set_faces(7, FACE_OF_PERSON)  # a face confirmed in a photo (020)
         self.apple = FakeApple({ALICE: ("1001", self.zones[ALICE]), BOB: ("2002", self.zones[BOB])})
         self.addCleanup(self.apple.release.set)
         self.saved_id: str | None = None
@@ -390,13 +391,14 @@ class AccountMismatchTests(AccountTestCase):
         self.assertFalse(any(path.exists() for path in (backup, *index)))
         self.assertNotIn(b"alice-A0000007", b"".join(p.read_bytes() for p in self.root.glob("catalog.db*")))
         self.assertEqual(self.stored(), {"scan"})
-        for name in ("sync_zones", "albums", "album_assets", "asset_details", "people", "face_crops"):
+        for name in ("sync_zones", "albums", "album_assets", "asset_details", "people", "face_crops", "asset_faces"):
             self.assertEqual(self.table(name), [], name)
 
         self.sync()
         self.assertEqual(self.stored(), self.zones[BOB].live_names() | {"scan"})
         self.assertEqual([r[1] for name in ("people", "face_crops") for r in self.table(name)],
                          ["bob-person", "bob-crop"])
+        self.assertEqual(self.table("asset_faces", "asset_id, person_id"), [("bob-A0000007", "person")])
         self.assertEqual([p.read_bytes() for p in (self.root / "cache/faces").rglob("*.jpg")],
                          [self.zones[BOB].crop_file("bob-crop")])
         self.assertEqual(self.local_rows(), local)
@@ -532,7 +534,7 @@ class RemoveLibraryTests(AccountTestCase):
         self.assertFalse((self.root / "library-removal").exists())
         self.assertEqual(self.session_files(), [])
         for name in ("sources", "assets", "masters", "albums", "album_assets", "asset_details", "sync_zones",
-                     "cache_entries", "people", "face_crops"):
+                     "cache_entries", "people", "face_crops", "asset_faces"):
             self.assertEqual([r for r in self.table(name) if r[0] != "upload"], [], name)
         self.srv.db.close()  # settles the WAL, as quitting does
         # Many SQLite builds zero deleted rows by themselves (SECURE_DELETE) and hide a missing
@@ -557,9 +559,11 @@ class RemoveLibraryTests(AccountTestCase):
         files, stored = self.cached_files(), self.stored()
         people = self.table("people") + self.table("face_crops")
         self.assertEqual([r[1] for r in people], ["alice-person", "alice-crop"])
+        people += self.table("asset_faces")
+        self.assertEqual(len(people), 3)
         self.assertIn("faces", {p.relative_to(self.root / "cache").parts[0] for p in files})
         self.send("sign_out", remove_library=False)
-        self.assertEqual(self.table("people") + self.table("face_crops"), people)
+        self.assertEqual(self.table("people") + self.table("face_crops") + self.table("asset_faces"), people)
         self.assertEqual(self.auth_states()[-1], "needs_login")
         self.assertEqual(self.cached_files(), files)
         self.assertEqual(self.stored(), stored)

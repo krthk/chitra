@@ -49,7 +49,7 @@ An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and
 | J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, viewer zoom/pan, video & Live Photos, info panel | Justified grid, compare edited vs original |
 | J2 | **Find it:** get to any photo in seconds | Scroll, timeline rail, albums, folders, Shared Albums, Shared Library, Places map | Search, media-type filters, go-to-date; later an intelligent-search release |
 | J3 | **Grab it:** get photos into other apps | Copy, drag, export, Open with… | Export presets, wallpaper, CLI |
-| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted), creating albums and adding photos to them, behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
+| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted), creating and deleting albums and adding photos to them, behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
 | J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |
 
@@ -221,7 +221,7 @@ semantics are Q32.
 **Q15. Album editing synced with iCloud (create, rename, delete, add/remove photos)?** ✅ Photos on a Mac does this, and it fits the "everything in iCloud" rule, but it's another write path through the unofficial API.
 *Recommendation:* Yes, after F2.3 and F2.4 have run reliably for a few weeks.
 ✅ **Decided (2026-12-09):** Recommendation accepted. Q29 brings forward creating
-albums and adding uploads to them, and Q54 adding photos already in the library.
+albums and adding uploads to them, Q54 adding photos already in the library, and Q63 deleting albums.
 
 **Q16. Where should Download Originals store files?** ✅
 *Recommendation:* Default to `~/.local/share/chitra/originals/`, not `~/.cache`, because cache cleaners may wipe `~/.cache` and these files are your safety copy. You can pick another location, such as an external disk. If that location isn't mounted, Chitra keeps working in Optimize Storage behavior and says so, and never treats the missing files as deleted.
@@ -338,8 +338,8 @@ in the first release.
   folder opens it. Drop on a *New Album* row, shown only while dragging, to create
   an album: it always asks first, with a name field filled with the dropped
   folder's name or "New Album" (decided 2026-12-16, #237). *Add* creates the album
-  and queues the files; *Cancel* sends nothing. There is no Undo window here, since
-  an album made in iCloud can't be taken back before Q15's album deletion. *Import…* (a
+  and queues the files; *Cancel* sends nothing. There is no Undo window here: an album
+  made by mistake can be deleted from its menu (Q63). *Import…* (a
   toolbar button, `Ctrl+Shift+I` as in Apple Photos, and the grid's context menu)
   opens the system file picker for files or a folder. An album's context menu offers
   *Add Photos…*, *Add Folder…* and *Paste into Album*. `Ctrl+V` pastes image data
@@ -348,8 +348,8 @@ in the first release.
   (F2.5) and images dragged out of a web page (for now). The file-manager entry (Q8)
   and `chitra import` follow single instance (#8) and the CLI (#18).
 - **Albums.** Adding uploads to an album and creating an album from a drop come
-  forward from Q15 for this feature (Q54: also for photos already in the library). Renaming, deleting and removing photos from
-  albums keep Q15's timing. Shared albums and album folders refuse drops and say why.
+  forward from Q15 for this feature (Q54: also for photos already in the library). Renaming albums and removing photos from
+  them keep Q15's timing (Q63: deleting is in). Shared albums and album folders refuse drops and say why.
 - **Instant, with undo.** Photos appear at once at their capture date with an
   upload badge, using thumbnails made from the local file. After upload, the local
   bytes fill the cache under the new record, so nothing downloads again. Ordinary
@@ -498,7 +498,7 @@ in stays in the app.
 field that also runs commands, and no bar at all). At rest the bar holds the title,
 count and new-photos badge, the Years / Months / Days / All Photos control, a search
 field, and two icons: Info and Add (Q29's Import…).
-- **Refresh has no button.** Sync on window focus, `R` and *Check now* in the iCloud
+- **Refresh has no button.** Sync on window focus, `R` and *Sync Now* in the iCloud
   menu remain.
 - **The search field takes the bar while it is in use.** Clicking it (or `/`) grows it
   from the title to the icons, and the grouping control and new-photos badge step aside
@@ -528,6 +528,11 @@ media types as rows that open a grid of covers.
   the day. While photos are selected, a plain click on another photo adds or removes it;
   `Esc` or the selection bar's close button ends selecting. Keyboard selection is
   unchanged.
+- **Ctrl+click takes the current photo along** (decided 2026-12-25, #671). A selection it
+  starts holds the clicked photo and the current one, as in file managers and Apple Photos,
+  if the user picked the current one: clicked it, opened it or moved to it. A ring the app
+  placed (at launch, a date jump) or one left after a selection ended isn't added, so no
+  unseen photo gets selected. Not chosen: always adding it.
 - **Day headings keep the item count.** The place in its stead waits for a cost check
   at 300k photos.
 
@@ -576,9 +581,10 @@ albums with a field to narrow them down, and **New Album…**. It opens from `A`
 in the grid, the viewer's menu and the bar above selected photos; the **+** beside My Albums makes an empty
 album. It is offered only while iCloud takes album changes, for photos of your Personal and Shared Library (#627), up to
 500 at a time, and nothing is sent before an album or Create is chosen; no album is highlighted
-until you type or press an arrow key, so `A` then `Enter` adds nothing. Not chosen, or later:
-dragging photos onto a sidebar album, an Undo window, and a submenu of albums. Renaming,
-deleting and removing photos from albums stay with Q15 (#33).
+until you type or press an arrow key, so `A` then `Enter` adds nothing. Dragging photos onto a sidebar album
+adds them too (2026-12-25, #574). Not chosen, or later: an Undo window and a submenu of albums. Renaming
+albums and removing photos from them stay with Q15 (#33); Q63 adds deleting. A Shared Library photo goes in only if
+iCloud has a record of it in the Personal zone, which recent ones may lack; the rest are left out and counted (#684).
 
 **Q55. Do unquoted words count in the text of photos (#594)?** ✅ **Decided (2026-12-24):** Yes, when
 the match is strong. Several rare words of a description that are in the text read in a photo add
@@ -622,5 +628,17 @@ without the window": still nothing periodic, and no process stays.
 (2026-12-25):** No. Any index work starts it, as the app would do if it stayed open. On a real library that
 was a run of 20 to 24 s whose worker peaked at about 2 GB after most sessions, which is accepted. No
 threshold or other heuristic: the rule stays "work waits, so it runs". `icloud.work_after_close` turns it off.
+
+**Q62. What does the app call syncing, and does a failed sync interrupt (#335)?** ✅ **Decided (2026-12-25):**
+It is "sync" everywhere ("Sync Now", "Pause Sync"), no longer "library updates". A sync that couldn't read
+everything runs again by itself, so it shows no message over the photos: the iCloud menu says "Couldn't finish
+syncing" until one succeeds, and Diagnostics has the details. What needs the user (signing in, a code, the wrong
+account) still asks. All text in the app follows the [rules for it](../AGENTS.md#text-in-the-app).
+
+**Q63. Can the app delete an album (#672)?** ✅ **Decided (2026-12-25):** Yes, the owner asked for it:
+**Delete Album…** in the right-click menu of an album in My Albums, always with a confirmation in which
+Cancel has the focus. The photos stay in the library, and there is no Undo. Not included: folders, which
+hold other albums; Shared Albums, because deleting one removes its photos for everyone in it. Renaming
+albums and removing photos from them stay with #33.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

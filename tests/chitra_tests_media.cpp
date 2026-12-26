@@ -470,7 +470,7 @@ private slots:
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -634,7 +634,7 @@ private slots:
         };
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -1096,7 +1096,7 @@ private slots:
             "    elif msg.get('cmd')=='shutdown': stop.set(); break\n");
         QVERIFY(write(mock, script));
         QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        opts.syncExecutable = mock;
+        opts.syncExecutable = standIn(mock);
         opts.autoStartICloud = true;
         chitra::Backend backend(opts, new FakeFilePicker);
         QTRY_COMPARE(backend.cacheThumbMb(), 22000.0 / (1024 * 1024));
@@ -1664,7 +1664,7 @@ private slots:
             "        break\n")));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.totalCount(), 10);
@@ -1998,7 +1998,7 @@ private slots:
             "        break\n")));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.totalCount(), 4);
@@ -2085,7 +2085,7 @@ private slots:
             "        break\n")));
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.totalCount(), 2);
@@ -2200,7 +2200,7 @@ private slots:
         QVERIFY(QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         auto opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fake;
+        opts.syncExecutable = standIn(fake);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -2269,7 +2269,7 @@ private slots:
         QVERIFY(QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         auto opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fake;
+        opts.syncExecutable = standIn(fake);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -2323,7 +2323,7 @@ private slots:
                 "    elif cmd == 'shutdown': break\n";
         write(fake, body);
         QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-        return fake;
+        return standIn(fake);
     }
 
     static void seedStreamVideo(const QTemporaryDir &dir) {
@@ -2657,7 +2657,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 4);
@@ -3193,6 +3193,34 @@ private slots:
         map.zoomIn();
         QVERIFY(qobject_cast<QAbstractItemModel *>(map.tileModel())->rowCount() > 0);
         QVERIFY(qobject_cast<QAbstractItemModel *>(map.labelModel())->rowCount() > 0);
+
+        // Places that share a name say where they are, once that is loaded.
+        const auto listed = [&map](const QString &query, const QString &kind) {
+            QStringList out;
+            for (const QVariant &hit : map.searchPlaces(query)) {
+                const QVariantMap place = hit.toMap();
+                if (place["name"].toString() == query && place["kind"].toString() == kind)
+                    out << place["detail"].toString();
+            }
+            return out;
+        };
+        QCOMPARE(listed("Las Vegas", "city"), QStringList({"", "", ""}));
+        // Two cities in two states: neither may be taken for the other meanwhile.
+        QCOMPARE(listed("Kansas City", "city").size(), 2);
+        QSignalSpy detailsReady(&map, &chitra::MapController::placeDetailsReady);
+        map.preparePlaceSearch();
+        QTRY_COMPARE(detailsReady.count(), 1);
+        QCOMPARE(listed("Las Vegas", "city"),
+                 QStringList({"Nevada, United States", "New Mexico, United States", "Cojedes, Venezuela"}));
+        QCOMPARE(listed("Monaco", "city"), QStringList("Monaco")); // not "Monaco, Monaco"
+        QCOMPARE(listed("Nevada", "state"), QStringList("United States"));
+        QCOMPARE(listed("Japan", "country"), QStringList(""));
+        // The map data has these twice, a few km apart; only one of them is a second city.
+        QCOMPARE(listed("Denpasar", "city").size(), 1);
+        QCOMPARE(listed("Springfield", "city").count("Pennsylvania, United States"), 1);
+        QCOMPARE(listed("Kansas City", "city"), QStringList({"Missouri, United States", "Kansas, United States"}));
+        map.clear(); // leaving Places drops the outlines
+        QCOMPARE(listed("Las Vegas", "city"), QStringList({"", "", ""}));
         map.setTileProvider(nullptr);
 
         std::unique_ptr<QQuickImageResponse> cancelResp(tileProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
@@ -3445,6 +3473,7 @@ private slots:
             "    elif msg.get('cmd') == 'shutdown':\n"
             "        break\n")));
         QVERIFY(QFile::setPermissions(opts.syncExecutable, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.syncExecutable = standIn(opts.syncExecutable);
         opts.autoStartICloud = true;
         QThreadPool *pool = nullptr;
         opts.onIoPool = [&](QThreadPool *p) { pool = p; };
@@ -3724,7 +3753,7 @@ private slots:
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -3856,7 +3885,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 3);

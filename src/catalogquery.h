@@ -141,8 +141,12 @@ public:
     Catalog(const QString &dataDir, const QString &cacheDir);
     ~Catalog();
 
-    // False, with a message, when the catalog is missing or not at this build's schema.
-    bool open(QString *error);
+    // WhenAlone is for the commands and MCP only (#704): an older catalog is upgraded unless something
+    // else uses the library (CatalogDb::upgradeAndOpenReadOnly). The app's readers never upgrade.
+    enum class Upgrade { Never, WhenAlone };
+    // False, with a message, when the catalog is missing or not at this build's schema (after
+    // upgrading, if asked).
+    bool open(QString *error, Upgrade upgrade = Upgrade::Never);
 
     // When a sync last read all that iCloud had changed; nullopt: never. Costs one row.
     std::optional<qint64> lastSyncMs();

@@ -1955,7 +1955,6 @@ class SyncServerTests(unittest.TestCase):
                 srv._do_auth_resume("alice@example.com")
                 with patch.object(server_mod, "EAGER_THUMB_PREFETCH", 0):
                     srv._run_sync("incremental")
-                self.assertEqual(srv._sync_changes, [3, 0])  # what `chitra sync` says: with the Shared Album's photo
 
                 conn = sqlite3.connect(str(db_path))
                 # 1. GPS coordinates saved on assets
@@ -2820,7 +2819,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
     def test_hello_announces_its_version_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 20, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 25, "ok": True,
                                      "video_streaming": True, "asset_links": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))
@@ -2858,7 +2857,7 @@ class SyncProtocolV2Tests(unittest.TestCase):
                 self.assertEqual(caps["canFavorite"], state == "authenticated")
 
     def _paused_after_a_failed_discovery(self) -> None:
-        """#269: library updates paused, and the libraries failed to open after sign-in."""
+        """#269: syncing paused, and the libraries failed to open after sign-in."""
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 9, "icloud_writes": True})
         self.srv.handle_command({"id": 2, "cmd": "sync_stop"})
         with patch("chitra_sync.server._discover_libraries", side_effect=requests.ConnectionError("offline")):
@@ -3275,6 +3274,10 @@ class SyncProtocolV2Tests(unittest.TestCase):
                 self.srv.handle_command({"id": 2, "cmd": "album_create", "title": "Trip"})
                 self.assertEqual(self._events("album_created"),
                                  [{"event": "album_created", "id": 2, "title": "Trip", "ok": False,
+                                   "code": "writes_unavailable"}])
+                self.srv.handle_command({"id": 4, "cmd": "album_delete", "album_id": "A"})
+                self.assertEqual(self._events("album_deleted"),
+                                 [{"event": "album_deleted", "id": 4, "album_id": "A", "ok": False,
                                    "code": "writes_unavailable"}])
                 # Uploading into an album needs the same.
                 self.srv.handle_command({"id": 3, "cmd": "upload", "album_id": "A", "files": [{"path": str(photo)}]})

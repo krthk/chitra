@@ -45,11 +45,14 @@ bool AlbumPicker::titleOk(const QString &title) const {
 bool AlbumPicker::refused() {
     if (m_state == State::Checking || m_state == State::Asking)
         return true; // the sheet is there, or about to be
-    if (m_state == State::Writing || m_hooks.busy()) {
-        m_hooks.notice(tr("Still adding the last photos. Try again in a moment."));
-        return true;
-    }
-    return !m_hooks.canAlbums();
+    return stillAdding() || !m_hooks.canAlbums();
+}
+
+bool AlbumPicker::stillAdding() {
+    if (m_state != State::Writing && !m_hooks.busy())
+        return false;
+    m_hooks.notice(tr("Still adding the last photos. Try again in a moment."));
+    return true;
 }
 
 void AlbumPicker::open() {
@@ -61,7 +64,26 @@ void AlbumPicker::open() {
     m_state = State::Checking;
     m_leftOut = target.leftOut;
     emit changed();
-    m_pool->start([self = QPointer<AlbumPicker>(this), db = m_db, ids = target.ids, generation = ++m_generation] {
+    lookUp(target.ids);
+}
+
+bool AlbumPicker::addDropped(const QString &albumId, const Target &target) {
+    if (m_state == State::Checking) { // an earlier drop's photos are being looked up
+        m_hooks.notice(tr("Still adding the last photos. Try again in a moment."));
+        return false;
+    }
+    if (stillAdding() || m_state != State::Idle)
+        return false;
+    m_state = State::Checking;
+    m_leftOut = target.leftOut;
+    m_dropAlbum = albumId;
+    emit changed();
+    lookUp(target.ids);
+    return true;
+}
+
+void AlbumPicker::lookUp(const QStringList &ids) {
+    m_pool->start([self = QPointer<AlbumPicker>(this), db = m_db, ids, generation = ++m_generation] {
         const QVector<CatalogDb::AlbumCandidate> candidates = db->albumCandidates(ids);
         QMetaObject::invokeMethod(qApp, [self, candidates, generation] {
             if (self && self->m_state == State::Checking && self->m_generation == generation)
@@ -84,6 +106,15 @@ void AlbumPicker::checked(const QVector<CatalogDb::AlbumCandidate> &candidates) 
     }
     m_albums = m_hooks.albums();
     m_state = State::Asking;
+    if (!m_dropAlbum.isEmpty()) {
+        addTo(m_dropAlbum);
+        if (m_state == State::Asking) { // not sent
+            m_hooks.error(m_hooks.canAlbums() ? tr("This album can’t take photos. Choose an album of your own.")
+                                              : notConnected());
+            reset();
+        }
+        return;
+    }
     emit changed();
     emit blockedChanged();
 }
@@ -138,6 +169,7 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
     const QString title = m_title;
     const bool creating = m_creating;
     const int missing = int(result.left.size());
+    const int leftOut = m_dropAlbum.isEmpty() ? 0 : m_leftOut; // the sheet has said it already
     reset();
 
     QString problem;
@@ -154,15 +186,18 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
                             : tr("iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.",
                                  "", missing)).arg(title);
     } else if (missing > 0) {
+        // A drop's photos that were left out before it was sent weren't added either.
         problem = (creating ? tr("Created “%1”, but %Ln items couldn’t be added.", "", missing)
-                            : tr("%Ln photos couldn’t be added to “%1”.", "", missing)).arg(title);
+                            : tr("%Ln photos couldn’t be added to “%1”.", "", missing + leftOut)).arg(title);
     }
     if (!problem.isEmpty()) {
         // After what else is said about a sidecar that stopped, which would replace it.
         QMetaObject::invokeMethod(this, [this, problem] { m_hooks.error(problem); }, Qt::QueuedConnection);
         return;
     }
-    if (!creating) {
+    if (!creating && leftOut > 0) {
+        m_hooks.notice(tr("Added to “%1”; %Ln photos were left out.", "", leftOut).arg(title));
+    } else if (!creating) {
         m_hooks.notice(tr("Added %Ln photos to “%1”.", "", result.added).arg(title));
     } else if (result.added > 0) {
         m_hooks.notice(tr("Created “%1” with %Ln items.", "", result.added).arg(title));
@@ -178,6 +213,7 @@ void AlbumPicker::reset() {
     m_leftOut = 0;
     m_albums.clear();
     m_title.clear();
+    m_dropAlbum.clear();
     m_creating = false;
     emit changed();
 }

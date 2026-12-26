@@ -57,6 +57,7 @@ struct PersonFaces {
     bool pet = false;     // never matched by face
     bool waiting = false; // some reference pictures aren't downloaded yet
     QStringList crops;    // face_crops.crop_id of the others
+    QStringList merged;   // the ids of those merged into them
 };
 
 class IndexReader {
@@ -93,15 +94,18 @@ public:
     // The words of one match, with some of the text around them.
     bool textAround(const QString &words, qint64 row, QString *text);
 
-    // Whose faces to look for, and the reference pictures of everyone with a name: a face belongs to whom
-    // it is most like.
+    // Whose faces to look for, and how to tell. A build names every face (the worker's name_faces, #679);
+    // in an index from before that, or before its first build that did, a face belongs to whom its reference
+    // pictures are most like.
     struct People {
         struct Person {
             QString id;
             QString name;
             QString plainName; // people are one to --person when these are the same
-            bool known = false; // there is a reference picture to go by
+            bool known = false; // there is a reference picture or a named face to go by
         };
+        bool named = false;         // the faces' names are stored: the vectors aren't needed
+        QHash<QByteArray, int> ids; // of everyone but pets and those merged into them: their places in `all`
         QVector<Person> all;        // everyone given
         std::vector<float> vectors; // of their reference pictures, one after another
         std::vector<int> owners;    // of each vector: its place in `all`
@@ -162,8 +166,11 @@ private:
     bool fail(const char *code, const QString &message);
     bool failRead(); // with SQLite's own message
     bool isVector(qsizetype bytes);
-    // Calls `found` for each face that is most like one of the people `wanted`, and at least this much, by photo.
+    // Calls `found` for each face of one of the people `wanted`, at least this sure, by photo: by its stored name
+    // when there are those, else when it is most like one of their reference pictures.
     bool matchFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
+                    const std::function<void(qint64 photo, int person, float score)> &found);
+    bool namedFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
                     const std::function<void(qint64 photo, int person, float score)> &found);
     bool hasMeta(const char *key, bool *has);
     // The photos whose text is strong evidence for the description, in no order, and what each scores more for it.

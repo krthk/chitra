@@ -1,4 +1,5 @@
-// Out-of-process JSONL client for chitra-sync serve: Chitra's iCloud Photos source.
+// Chitra's iCloud Photos source: a client of the library's chitra-sync server, over its socket
+// (docs/sync-protocol.md). Starts that server, through `chitra-sync start`, when none listens.
 
 #pragma once
 
@@ -14,12 +15,17 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <memory>
+
+#include "processfd.h"
 #include "types.h"
+
+class QSocketNotifier;
 
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 20;
+inline constexpr int kSyncProtocolVersion = 25;
 // Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
@@ -52,10 +58,9 @@ public:
 
     QString sourceId() const { return QStringLiteral("icloud"); }
 
-    bool isRunning() const { return m_process.state() == QProcess::Running; }
-    // Running, or still starting: a starting sidecar takes commands (QProcess buffers them, and
-    // a failed start ends every request through workStopped).
-    bool isStarted() const { return m_process.state() != QProcess::NotRunning; }
+    // Connected, or still connecting: commands sent before the server welcomes this client wait
+    // for that, and a failed start ends every request through workStopped.
+    bool isRunning() const { return m_link != Link::Off; }
     QString authState() const { return m_authState; }
     QString authHint() const { return m_authHint; }
     QString appleId() const { return m_appleId; }
@@ -74,7 +79,7 @@ public:
     // (#621). It never signs in or writes to iCloud.
     void setDownloadsOnly();
     // For the commands, once signed in: one sync, unless the last one ended less than unlessWithinSec ago.
-    // syncEnded answers, and syncAccepted before it if chitra-sync now syncs for this process too.
+    // syncEnded answers. Without the app, the passes after it go on if setWorkAfterClose(true) (#707).
     void requestSync(int unlessWithinSec);
     void start(bool autoResume = true);
     void stop();
@@ -123,6 +128,9 @@ public:
     // Adds photos already in iCloud to a user album (v13, needs canAlbums). Returns the request
     // id its albumAdded answer carries, or 0 when nothing was sent.
     int addToAlbum(const QString &albumId, const QStringList &assetIds);
+    // Deletes a user album, not its photos (v24, needs canAlbums). Returns the request id its
+    // albumDeleted answer carries, or 0 when nothing was sent.
+    int deleteAlbum(const QString &albumId);
     void releaseUploads(const QList<qint64> &uploadIds);
     void retryUploads(const QList<qint64> &uploadIds);
     void discardUploads(const QList<qint64> &uploadIds);
@@ -138,7 +146,7 @@ signals:
     void backgroundProgress(const QString &phase, int done, int total);
     void authRequired(const QString &state, const QString &hint);
     void errorOccurred(const QString &message);
-    void commandFailed(const QString &message); // one of this process's own, which gets no other answer; before errorOccurred
+    void commandFailed(int requestId, const QString &message); // one of this process's own, which gets no other answer; before errorOccurred
     void assetRequestsCancelled(const QStringList &assetIds, CacheTier tier);
     void debugLogLine(const QString &line);
     // Nothing requested so far will arrive: the sidecar stopped or the user signed out.
@@ -159,23 +167,36 @@ signals:
     // Every photo asked for is in one of the two: added, or failed (asset id -> code). Neither has
     // any when the sidecar turned the whole command down (code) and sent nothing.
     void albumAdded(int requestId, const QStringList &added, const QMap<QString, QString> &failed, const QString &code);
+    // code when not ok: not_confirmed if iCloud may have deleted it all the same.
+    void albumDeleted(int requestId, const QString &albumId, bool ok, const QString &code);
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
     void uploadReplaced(qint64 uploadId, const QString &assetId);
     void videoStreamReady(const QString &sourceId, const QString &assetId, const QString &url);
     // link: "url", "size" and, when known, "expires" (Unix seconds); or "error". Don't log or keep it.
     void assetLink(int requestId, const QJsonObject &link);
-    void syncAccepted();
-    // "reason": empty when the library is up to date; docs/sync-protocol.md, "A guest's sync".
+    // How the last sync ended: the library is up to date, or something in it couldn't be read.
+    void syncOutcome(bool ok);
+    // "reason": empty when the photos' changes were read; docs/sync-protocol.md, "A guest's sync".
     void syncEnded(const QJsonObject &answer);
 
-private slots:
-    void onReadyReadStdout();
-    void onReadyReadStderr();
-    void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
-    void onProcessError(QProcess::ProcessError error);
-
 private:
+    enum class Link {
+        Off,
+        Greeting, // connected, until the server's welcome
+        Starting, // `chitra-sync start` runs, because nobody welcomed this client
+        Open,
+    };
+    void connectToServer();
+    void startServer();
+    void onReadable();
+    void writeUnsent();
+    void onStarterFinished(int exitCode, QProcess::ExitStatus exitStatus);
+    void onStarterError(QProcess::ProcessError error);
+    void starterOutput(bool stdErr);
+    // The connection ended, as `chitra-sync serve` once exited with status.
+    void ended(int status);
+    void closeLink();
     void sendCommand(const QString &cmd, const QJsonObject &extra = {});
     void sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds);
     void handleMessage(const QJsonObject &obj);
@@ -187,9 +208,16 @@ private:
     CacheManager *m_cache = nullptr;
     QString m_sessionDir;
     QString m_syncExecutable;
-    QProcess m_process;
-    QByteArray m_stdoutBuffer;
-    QByteArray m_stderrBuffer;
+    Link m_link = Link::Off;
+    int m_rounds = 0; // of connecting, and starting a server when that found none
+    quint64 m_linkGeneration = 0; // one more whenever a connection ends
+    Fd m_socket;
+    std::unique_ptr<QSocketNotifier> m_reader;
+    std::unique_ptr<QSocketNotifier> m_writer;
+    QByteArray m_unsent; // every command, until the welcome
+    QByteArray m_received;
+    QProcess m_starter;
+    QByteArray m_starterOut[2]; // stdout, stderr
     int m_nextId = 1;
     int m_assetWrite = 0; // the request id of the setFavorite or deleteAssets under way
     bool m_assetWriteDeletes = false;

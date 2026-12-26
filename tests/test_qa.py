@@ -129,6 +129,12 @@ class QaGateTests(unittest.TestCase):
                 self.assertIn("-O1", cxx_flags[0])
                 self.assertIn("-fsanitize=address,undefined", cxx_flags[0])
 
+    def test_ci_container_requires_the_face_naming_tests(self):
+        # They need numpy, which CI's image has (python-numpy): there a missing one fails instead of skipping (#679).
+        self.assertIn("-DCHITRA_REQUIRE_NAMING_TESTS=ON", qa.cmake_configure_command(self.root, self.root / "b", "pr", pinned=True))
+        self.assertNotIn("-DCHITRA_REQUIRE_NAMING_TESTS=ON", qa.cmake_configure_command(self.root, self.root / "b", "pr"))
+        self.assertIn("python-numpy", (ROOT / "ci/packages.txt").read_text().split())
+
     def test_a_tree_from_another_generator_is_rebuilt_from_scratch(self):
         build = self.root / "build/qa-pr"
         build.mkdir(parents=True)

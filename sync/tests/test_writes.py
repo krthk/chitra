@@ -468,7 +468,7 @@ class BatchWritesTests(unittest.TestCase):
 
     def photos(self, *names, zone="PrimarySync"):
         for name in names:
-            self.hosts.asset(name)
+            self.hosts.asset(name, zone)
         self.server.db.upsert_asset_batch([_asset_to_row(
             _FakeAsset(n, f"{n}.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), zone) for n in names])
         return list(names)
@@ -518,13 +518,14 @@ class BatchWritesTests(unittest.TestCase):
                         # Never isExpunged, never another field.
                         self.assertEqual({k: v["value"] for k, v in op["record"]["fields"].items()}, {field: 1})
                 self.assertEqual(self.catalog(column), {*mine, "S1"})
-                untouched = [self.hosts.assets[n]["fields"][field]["value"] for n in ("BYSTANDER", *shared[1:])]
+                untouched = [self.hosts.assets_in[zone][n]["fields"][field]["value"]
+                             for zone, n in (("PrimarySync", "BYSTANDER"), ("SharedSync-A", shared[1]))]
                 self.assertEqual(untouched, [0, 0])
         self.assertEqual(self.catalog("in_recently_deleted"), {*mine, "S1"})
 
     def test_each_photo_gets_its_own_result_and_only_conflicts_and_busy_ones_are_sent_again(self):
         ids = self.photos("GOOD", "CHANGED", "CONTESTED", "BUSY", "REFUSED", "GONE")
-        del self.hosts.assets["GONE"]
+        del self.hosts.assets_in["PrimarySync"]["GONE"]
         self.hosts.record_errors = {"CHANGED": ["CONFLICT"], "CONTESTED": ["CONFLICT", "CONFLICT"],
                                     "BUSY": ["ZONE_BUSY"], "REFUSED": ["BAD_REQUEST"]}
         result = self.write([*ids, "UNKNOWN"])
@@ -546,7 +547,7 @@ class BatchWritesTests(unittest.TestCase):
         def on_lookup():
             lookups.append(1)
             if len(lookups) == 2:  # the look for a fresh change tag, after the conflict
-                del self.hosts.assets["VANISHED"]
+                del self.hosts.assets_in["PrimarySync"]["VANISHED"]
         self.hosts.on_lookup = on_lookup
         result = self.write(ids)
         self.assertEqual(result["done"], ["GOOD"])

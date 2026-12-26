@@ -1,5 +1,6 @@
-"""One `chitra-sync` server for the app and the commands (#617): real `serve` processes and the
-server they start, on a temporary library with a fake iCloud (fake_icloud/sitecustomize.py)."""
+"""One `chitra-sync` server for the app and the commands (#617): clients that connect to it as
+src/syncbridge.cpp does, the server that `chitra-sync start` starts for them, on a temporary
+library with a fake iCloud (fake_icloud/sitecustomize.py)."""
 
 from __future__ import annotations
 
@@ -26,47 +27,129 @@ from unittest.mock import patch
 from pyicloud.services.photos.exceptions import PhotosAuthError
 from test_accounts import ALICE, BOB, AccountTestCase
 
-from chitra_sync import onlyone, relay
+from chitra_sync import onlyone, starter
 from chitra_sync.downloader import PRIO_BACKGROUND, PRIO_VIEWER_OR_EXPORT
 
 GUARD_SEC = 30.0  # against a hang, not a timing assertion
+LEAVE_SEC = 1.5  # how long a client that left waits for its end: kStopMs in src/syncbridge.cpp
 TESTS = Path(__file__).parent
 
 
 class Client:
-    """A `serve` process, spoken to as the app and the commands do."""
+    """A client of the library's server, as the app and the commands are (src/syncbridge.cpp): it
+    connects to the socket, and runs `chitra-sync start` when nobody there welcomes it."""
 
-    def __init__(self, test: SharedServerCase, *extra: str, version: str = "", db: Path | None = None,
+    def __init__(self, test: SharedServerCase, role: str = "app", db: Path | None = None,
                  cache: Path | None = None, sessions: Path | None = None) -> None:
         self.test = test
         self.events: list[dict[str, Any]] = []
         self.received = b""
-        self.log = test.root / f"log-{len(test.clients)}"
-        with self.log.open("wb") as log:
-            self.proc = subprocess.Popen(
-                [sys.executable, "-m", "chitra_sync.cli", "serve", "--db", str(db or test.db), "--cache-dir",
-                 str(cache or test.root / "cache"), "--session-dir", str(sessions or test.sessions), *extra],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, bufsize=0, start_new_session=True,
-                env={**test.env, "FAKE_VERSION": version})
+        self.unsent = b""
+        self.welcomed = False
+        self.leave_by: float | None = None  # it has left
+        self.code: int | None = None  # the status the connection ended with
+        self.rounds = 0
+        self.sock: socket.socket | None = None
+        self.starter: subprocess.Popen | None = None
+        paths = dict(zip(("db", "cache_dir", "session_dir"), map(str, (db or test.db, cache or test.root / "cache",
+                                                                         sessions or test.sessions))))
+        self.args = ["--db", paths["db"], "--cache-dir", paths["cache_dir"], "--session-dir", paths["session_dir"]]
+        self.first_line = json.dumps({"role": role, **paths}).encode() + b"\n"
+        self.log = test.root / f"log-{len(test.clients)}"  # the server's log lines, and what `start` said
+        self.log.touch()
         test.clients.append(self)
+        self._connect()
+
+    def _connect(self) -> None:
+        self.rounds += 1
+        self.welcomed, self.received = False, b""
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        dir_fd = os.open(self.test.db.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.sock.connect(onlyone.socket_path(dir_fd))
+            self.sock.sendall(self.first_line)
+        except OSError:  # nobody listens
+            self._start()
+        finally:
+            os.close(dir_fd)
+
+    def _start(self) -> None:
+        self.sock.close()
+        self.sock = None
+        if self.rounds > 3:
+            self.code = 1
+            return
+        with self.log.open("ab") as log:
+            self.starter = subprocess.Popen([sys.executable, "-m", "chitra_sync.cli", "start", *self.args],
+                                            stdin=subprocess.PIPE, stdout=log, stderr=log, env=self.test.env)
 
     def send(self, cmd: str, id: int = 1, **fields: Any) -> None:
-        self.proc.stdin.write(json.dumps({"id": id, "cmd": cmd, **fields}).encode() + b"\n")
+        self.write(json.dumps({"id": id, "cmd": cmd, **fields}).encode() + b"\n")
+
+    def write(self, data: bytes) -> None:
+        """Sent at once to a server that has welcomed this client, else once one has."""
+        self.unsent += data
+        if self.welcomed:
+            with contextlib.suppress(OSError):
+                self.sock.sendall(self.unsent)
+            self.unsent = b""
 
     def read(self) -> bool:
         """Take the next output; False at its end."""
-        self.test.assertTrue(select.select([self.proc.stdout], [], [], GUARD_SEC)[0],
-                             f"no more events after {self.events}\n{self.log.read_text()}")
-        data = os.read(self.proc.stdout.fileno(), 65536)
+        if self.code is not None:
+            return False
+        if self.starter is not None:
+            code = self.starter.wait(GUARD_SEC)
+            self.starter.stdin.close()
+            self.starter = None
+            if code or self.leave_by is not None:
+                self.code = code
+            else:
+                self._connect()
+            return self.code is None
+        wait = GUARD_SEC if self.leave_by is None else max(0.0, self.leave_by - time.monotonic())
+        if not select.select([self.sock], [], [], wait)[0]:
+            self.test.assertIsNotNone(self.leave_by, f"no more events after {self.events}\n{self.log.read_text()}")
+            self.close()
+            self.code = 0  # whatever the server still does, this one is done
+            return False
+        try:
+            data = self.sock.recv(65536)
+        except OSError:
+            data = b""
         *lines, self.received = (self.received + data).split(b"\n")
-        self.events += map(json.loads, lines)
+        for line in lines:
+            if not self.welcomed:
+                if line != b"welcome":
+                    break
+                self.welcomed = True
+                self.write(b"")
+            elif line.startswith(b"#"):
+                with self.log.open("ab") as log:
+                    log.write(line[1:] + b"\n")
+            elif line.startswith(b"="):
+                self.code = int(line[1:])
+                return False
+            else:
+                self.events.append(json.loads(line))
+        if not self.welcomed and (lines or not data):  # a server on its way out, or of another build
+            self._start()
+            return self.code is None
+        if not data:
+            self.code = 1 if self.leave_by is None else 0
         return bool(data)
 
     def wait(self, event: str, **fields: Any) -> dict[str, Any]:
         """The first such event, read already or to come."""
-        while not (found := self.got(event, **fields)):
-            self.test.assertTrue(self.read(), f"ended without {event} {fields}: {self.events}\n{self.log.read_text()}")
-        return found[0]
+        while not self.got(event, **fields):  # it may come with the end
+            self.test.assertTrue(self.read() or self.got(event, **fields),
+                                 f"ended without {event} {fields}: {self.events}\n{self.log.read_text()}")
+        return self.got(event, **fields)[0]
+
+    def wait_log(self, text: str) -> None:
+        """Until the server has logged ``text`` to this client."""
+        while text not in self.log.read_text():
+            self.test.assertTrue(self.read(), f"ended without logging {text!r}")
 
     def got(self, event: str, **fields: Any) -> list[dict[str, Any]]:
         return [e for e in self.events if e["event"] == event and fields.items() <= e.items()]
@@ -78,7 +161,7 @@ class Client:
         self.wait("error", id=10_000 + self.test.barriers)
 
     def start(self, **fields: Any) -> Client:
-        self.send("hello", protocol=20, icloud_writes=True, **fields)
+        self.send("hello", protocol=25, icloud_writes=True, **fields)
         self.wait("hello")
         return self
 
@@ -91,22 +174,39 @@ class Client:
     def fetch(self, *assets: str, tier: str = "original", priority: str = "high", **fields: Any) -> None:
         self.send("fetch_assets", id=3, tier=tier, asset_ids=list(assets), priority=priority, **fields)
 
+    def leave(self) -> None:
+        """As ICloudSource::stop() does, after its `shutdown`: no more commands."""
+        self.leave_by = time.monotonic() + LEAVE_SEC
+        if self.starter is not None:
+            self.starter.stdin.close()  # one that waits for a lock gives up
+        elif self.welcomed:
+            with contextlib.suppress(OSError):
+                self.sock.shutdown(socket.SHUT_WR)
+        elif self.sock is not None:
+            self.sock.close()
+            self.sock, self.code = None, 0
+
     def end(self) -> int:
-        """Close stdin and return the exit code."""
-        self.proc.stdin.close()
+        """Leave, and return the status the connection ended with."""
+        self.leave()
         return self.exit_code()
 
     def exit_code(self) -> int:
         while self.read():
             pass
-        return self.proc.wait(GUARD_SEC)
+        return self.code
 
     def close(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.kill()
-        self.proc.wait()
-        self.proc.stdin.close()
-        self.proc.stdout.close()
+        if self.starter is not None:
+            self.starter.kill()
+            self.starter.wait()
+            self.starter.stdin.close()
+            self.starter = None
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
+        if self.code is None:
+            self.code = -signal.SIGKILL
 
 
 class SharedServerCase(AccountTestCase):
@@ -123,7 +223,6 @@ class SharedServerCase(AccountTestCase):
                                     clear_apple_id_fn=None)
         self.srv._do_auth_login(ALICE, "pw")
         self.sync()
-        self.sync()  # what changed during the first: only then is the library up to date
         self.srv.shutdown()
         self.a, self.b, self.c, self.d = (self.zones[ALICE].asset_name(n) for n in (3, 4, 5, 6))
         self.hold, self.hang = self.root / "hold", self.root / "hang"
@@ -144,12 +243,23 @@ class SharedServerCase(AccountTestCase):
         return Client(self, **kwargs)
 
     def guest(self, **kwargs: Any) -> Client:
-        return Client(self, "--downloads-only", **kwargs)
+        return Client(self, "guest", **kwargs)
 
     def journal(self, what: str) -> list[str]:
         path = self.root / "journal"
         lines = path.read_text().splitlines() if path.exists() else []
         return [line.split(" ", 1)[1] for line in lines if line.startswith(what + " ")]
+
+    def status(self) -> dict[str, Any]:
+        """What the server says to `chitra status`."""
+        dir_fd = os.open(self.db.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.connect(onlyone.socket_path(dir_fd))
+                sock.sendall(b'{"role": "status"}\n')
+                return json.loads(sock.makefile("rb").readline())
+        finally:
+            os.close(dir_fd)
 
     def wait_journal(self, what: str, *entries: str) -> None:
         self.wait_until(lambda: set(entries) <= set(self.journal(what)), f"{what} {entries}")
@@ -209,7 +319,7 @@ class SharedServerTests(SharedServerCase):
         guest.fetch(self.b)
         app.wait("asset_ready", asset_id=self.a)
         guest.wait("asset_ready", asset_id=self.b)
-        app.proc.stdin.write(b"not json\n")
+        app.write(b"not json\n")
         app.wait("error", code="protocol")
         app.send("sync_start", mode="incremental")
         app.wait("sync_progress", phase="idle")
@@ -439,7 +549,7 @@ class SharedServerTests(SharedServerCase):
         app.wait("deletions_held", count=1, notify=True)
         self.assertEqual(app.got("upload_state")[0]["state"], "queued")
         self.assertNotEqual(self.rows("SELECT account_id FROM sources WHERE source_id = 'icloud'"), [("",)])
-        self.wait_until(lambda: "Swept 1 orphaned" in app.log.read_text(), "the sweep, in the app's log")
+        app.wait_log("Swept 1 orphaned")
         self.assertFalse(stale.exists())
         self.hold.unlink()
         guest.wait("asset_ready", asset_id=self.a)
@@ -483,28 +593,31 @@ class SharedServerTests(SharedServerCase):
 
     def test_an_app_that_comes_back_brings_its_pause(self) -> None:
         guest = self.guest().sign_in()  # keeps the server
-        files = [self.root / f"{n}.jpg" for n in range(3)]
+        files = [self.root / f"{name}.jpg" for name in ("a", "b", "bad")]
         for file in files:
             file.write_bytes(b"jpeg")
 
-        def upload(app: Client, file: Path) -> None:
+        def upload(app: Client, file: Path, state: str = "done") -> None:
             app.send("upload", id=5, files=[{"path": str(file)}])
-            app.wait("upload_state", path=str(file), state="done")
+            app.wait("upload_state", path=str(file), state=state)
 
         self.assertEqual(self.app().sign_in().end(), 0)
         app = self.app().sign_in(sync_paused=True)
         self.guest().sign_in()  # not paused, which is not for a guest to say
-        # The fake can't read an upload back, which asks for an incremental sync. It has asked
-        # for the first by the time the second is done.
+        # The fake can't read an upload back, which asks for an incremental sync, just after the
+        # upload is said to be done. It has asked by the time the next file, which it doesn't
+        # take and so asks nothing for, has failed.
         upload(app, files[0])
-        upload(app, files[1])
+        upload(app, files[2], state="failed")
         app.send("sync_start", mode="full")
         app.wait("sync_progress", phase="idle")
         self.assertEqual(self.journal("sync"), ["full"])
+        # Its passes too: the idle they end with would reach the next app, and pass for its own.
+        self.wait_until(lambda: not self.status()["sync"]["running"], "the full sync's end")
         self.assertEqual(app.end(), 0)
 
         app = self.app().sign_in()
-        upload(app, files[2])
+        upload(app, files[1])
         self.wait_journal("sync", "incremental")
         app.wait("sync_progress", phase="idle")
         app.send("sync_start", mode="full")
@@ -525,7 +638,7 @@ class SharedServerTests(SharedServerCase):
                 self.wait_journal("download", self.a)
                 app.send("shutdown", id=9)
                 if closes_stdin:  # as ICloudSource::stop() does
-                    app.proc.stdin.close()
+                    app.leave()
                 self.assertEqual(app.exit_code(), 0)
                 self.assertEqual(len(app.got("shutdown", id=9, ok=True)), 1)
                 guest.settle()
@@ -599,7 +712,7 @@ class SharedServerTests(SharedServerCase):
             self.assertEqual(client.exit_code(), 0)
 
         ways: dict[str, Callable[[Client], Any]] = {
-            "stdin closed": lambda client: self.assertEqual(client.end(), 0), "shutdown": shut_down,
+            "left": lambda client: self.assertEqual(client.end(), 0), "shutdown": shut_down,
             "killed": Client.close, "server terminated": stop_server}
         for name, way in ways.items():
             for busy in (False, True):
@@ -629,7 +742,7 @@ class SharedServerTests(SharedServerCase):
         self.env["FAKE_HUB"] = json.dumps({"EXIT_SEC": 0.3})
         (self.root / "stuck").touch()
         ways: dict[str, Callable[[Client, int], Any]] = {
-            "stdin closed": lambda client, _server: client.proc.stdin.close(),
+            "stdin closed": lambda client, _server: client.leave(),
             "shutdown": lambda client, _server: client.send("shutdown"),
             "server terminated": lambda _client, server: signal.pidfd_send_signal(server, signal.SIGTERM)}
         for name, way in ways.items():
@@ -662,15 +775,16 @@ class SharedServerTests(SharedServerCase):
         impostor = threading.Thread(target=welcome_anyone, daemon=True)
         impostor.start()
         with patch("os.getuid", return_value=os.getuid() + 1), self.assertRaises(SystemExit) as end:
-            relay.serve(self.db.parent, [], {}, guest=False)
+            starter.start(self.db.parent, [])
         impostor.join(GUARD_SEC)
         self.assertEqual(told, [b""])
         self.assertIn("Another user", str(end.exception.code))  # Python prints it, and exits with 1
 
     def test_a_server_that_cannot_be_started_leaves_the_library_free(self) -> None:
         with patch("subprocess.Popen", side_effect=BlockingIOError(errno.EAGAIN, "try again")), \
-                patch.object(relay, "_print_log"):
-            self.assertIsNone(relay.serve(self.db.parent, [], {}, guest=False))  # the app serves itself
+                patch.object(starter, "_print_log") as said:
+            self.assertEqual(starter.start(self.db.parent, []), 1)
+        self.assertIn(b"try again", said.call_args.args[0])
         self.assert_lock_free()
         self.assert_lock_free(onlyone.START_LOCK_NAME)
 
@@ -688,24 +802,22 @@ class SharedServerTests(SharedServerCase):
         self.assertFalse((self.db.parent / onlyone.SOCKET_NAME).exists())
         self.assert_lock_free()
 
-    def test_without_sockets_the_app_serves_itself_and_holds_the_library(self) -> None:
+    def test_without_sockets_nobody_is_served(self) -> None:
         (self.root / "no_sockets").touch()
-        app = self.app().start()
-        self.assert_lock_free(onlyone.START_LOCK_NAME)
-        with self.assertRaises(BlockingIOError):
-            self.assert_lock_free()
-        guest = self.guest()
-        self.wait_until(lambda: self.blocked(guest), "the guest to wait for the app")
-        self.assertEqual(app.end(), 0)
-        self.assertEqual(guest.exit_code(), 4)
+        for client in (self.app(), self.guest()):
+            self.assertEqual(client.exit_code(), starter.EXIT_NOT_SHAREABLE)
+            self.assertEqual(client.events, [])
+            self.assertIn("Could not listen for clients", client.log.read_text())
         self.assert_lock_free()
+        self.assert_lock_free(onlyone.START_LOCK_NAME)
 
     def test_the_server_outlives_the_client_that_started_it(self) -> None:
         guest = self.guest().start()
         app = self.app().sign_in()
         server, = self.servers()
-        os.killpg(guest.proc.pid, signal.SIGINT)  # Ctrl+C in the command's terminal
-        self.assertEqual(guest.exit_code(), -signal.SIGINT)
+        pid, = map(int, self.journal("server"))
+        self.assertEqual(os.getsid(pid), pid)  # no Ctrl+C in the command's terminal reaches it
+        guest.close()
         app.fetch(self.a)
         app.wait("asset_ready", asset_id=self.a)
         self.assert_running(server)
@@ -718,11 +830,13 @@ class SharedServerTests(SharedServerCase):
         self.assertTrue((self.db.parent / onlyone.SOCKET_NAME).exists())
         self.app().sign_in()
 
-    def test_a_client_of_another_version_gets_a_server_of_its_own(self) -> None:
+    def test_a_client_after_an_update_gets_a_server_of_its_own(self) -> None:
         self.hold.touch()
-        old = self.guest(version="0.0.1").sign_in()
+        (self.root / "build").write_text("old")
+        old = self.guest().sign_in()
         old.fetch(self.a)
         self.wait_journal("download", self.a)
+        (self.root / "build").write_text("new")  # Chitra was updated
         app = self.app().start()
         self.assertEqual(old.exit_code(), 0)
         old.wait("asset_failed", asset_id=self.a)
@@ -745,7 +859,7 @@ class SharedServerTests(SharedServerCase):
 
     def blocked(self, client: Client) -> bool:
         """Waiting for a lock, as the kernel lists it."""
-        return any(" -> " in line and f" {client.proc.pid} " in line
+        return client.starter is not None and any(" -> " in line and f" {client.starter.pid} " in line
                    for line in Path("/proc/locks").read_text().splitlines())
 
 
@@ -1042,6 +1156,15 @@ class SharedFetchTests(AccountTestCase):
         self.srv._auth_ready.set()  # with no session: every download fails
         self.wait(lambda: len(answered) >= 2, "both answers")
         self.assertEqual(answered, [("p", ("first",)), ("p", ("late",))])
+
+
+class ListeningTests(unittest.TestCase):
+    def test_only_a_server_that_answers_and_stays_listens(self) -> None:
+        """One that closes before it answers is on its way out: `start` starts the next one."""
+        for answer, listening in ((None, None), (b"", None), (b"{", None), (b"[]", None),
+                                  (b'{"stopping":true}', None), (b'{"app":false,"stopping":false}', True)):
+            with self.subTest(answer=answer), patch.object(starter, "_ask", lambda *_, a=answer: a):
+                self.assertIs(starter._listening(Path("/nonexistent")), listening)
 
 
 if __name__ == "__main__":

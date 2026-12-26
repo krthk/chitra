@@ -24,7 +24,8 @@ ColumnLayout {
     // "" when the index is only made when asked for; else AutoIndex.state.
     readonly property string autoState: !backendRef || backendRef.autoIndex.state === "off" ? "" : backendRef.autoIndex.state
     readonly property bool showsCommand: needsIndex && autoState === ""
-    readonly property string shownProblem: !needsIndex || autoState === "" ? problem
+    readonly property string shownProblem: !needsIndex ? problem
+        : autoState === "" ? (action.running ? "auto-working" : problem)
         : autoState === "failed" && backendRef.autoIndex.failure === "" ? "no-uv"
         : action.why !== "" ? "auto-held"
         : autoState === "idle" && action.waitingFor === "" ? problem // nothing was left to do, and still
@@ -44,38 +45,38 @@ ColumnLayout {
         const _lang = root.languageKey
         switch (root.shownProblem) {
         case "": return qsTr("No photos match")
-        case "auto-working": return qsTr("Search is being prepared")
+        case "auto-working": return qsTr("Preparing search…")
         case "auto-held": return qsTr("Search isn’t ready yet")
         case "no-index": return qsTr("Search isn’t set up yet")
-        case "other-version": return qsTr("The search index is from another version of Chitra")
-        case "no-text": return qsTr("The text in your photos hasn’t been read yet")
-        case "no-faces": return qsTr("Your photos haven’t been checked for faces yet")
+        case "other-version": return qsTr("Search needs to rescan your photos after an update")
+        case "no-text": return qsTr("Your photos haven’t been scanned for text yet")
+        case "no-faces": return qsTr("Your photos haven’t been scanned for faces yet")
         case "no-picture": return qsTr("Can’t recognize %1 yet").arg(root.person)
         case "no-uv": return qsTr("Search needs uv")
         case "no-runtime": return qsTr("Search needs to be set up again")
-        case "sample-library": return qsTr("The sample library can’t be searched by what is in the photos")
-        default: return qsTr("The search didn’t work")
+        case "sample-library": return qsTr("The sample library can’t be searched by content")
+        default: return qsTr("Couldn’t search your photos")
         }
     }
     readonly property string explanation: {
         const _lang = root.languageKey
         switch (root.shownProblem) {
-        case "auto-working": return qsTr("Chitra looks at each photo once, on this computer. You can go on using it meanwhile, and nothing leaves it.")
+        case "auto-working": return qsTr("Chitra is scanning your photos. You can keep using it meanwhile, and your photos stay on this computer.")
         case "auto-held": return action.why
         case "": {
-            const none = root.onlyPerson !== "" ? qsTr("Chitra didn’t recognize %1 in any photo it has looked at.").arg(root.onlyPerson)
+            const none = root.onlyPerson !== "" ? qsTr("%1 wasn’t found in any photo scanned so far.").arg(root.onlyPerson)
                                                 : qsTr("Try other words, or remove a part of the search.")
             return root.kind !== "" && action.why !== "" ? none + "\n" + action.why : none // not all were looked at
         }
-        case "no-index": return qsTr("To find photos by what is in them, Chitra looks at each one once, on this computer. Nothing leaves it.")
-        case "other-version": return qsTr("Chitra has to look at your photos again, on this computer.")
+        case "no-index": return qsTr("Chitra scans your photos once, so you can search by what’s in them. Your photos stay on this computer.")
+        case "other-version": return qsTr("Your photos stay on this computer.")
         case "no-text":
-        case "no-faces": return qsTr("This happens on this computer, and nothing leaves it.")
-        case "no-picture": return qsTr("Chitra goes by the pictures of a face that iCloud keeps, and has none here. They arrive as your library syncs.")
-        case "no-uv": return qsTr("Chitra looks at your photos with a tool called uv, which isn’t installed. Install it with your package manager, then search again.")
-        case "no-runtime": return qsTr("Some of what it runs on is missing, and has to be downloaded again.")
-        case "sample-library": return qsTr("Try a date, a place, an album or a kind such as videos. In your own library you can also search for what is in the photos.")
-        default: return qsTr("Try again. If it keeps happening, the log says why.")
+        case "no-faces": return qsTr("Your photos stay on this computer.")
+        case "no-picture": return qsTr("Chitra needs this person’s face picture from iCloud. It arrives as your library syncs.")
+        case "no-uv": return qsTr("Chitra scans your photos with uv, a free tool that isn’t installed yet. Install it with your package manager, then try again.")
+        case "no-runtime": return qsTr("Some search files are missing and need to be downloaded again.")
+        case "sample-library": return qsTr("Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.")
+        default: return qsTr("Try again. If it keeps happening, see Diagnostics for details.")
         }
     }
 

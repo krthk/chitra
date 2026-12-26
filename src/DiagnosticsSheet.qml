@@ -52,13 +52,13 @@ ColumnLayout {
             if (!root.shown)
                 return ""
             const loc = Qt.locale()
-            let lines = [qsTr("Cache: %1 GB of %2 GB (thumbnails %3 GB, opened photos and videos %4 GB)")
+            let lines = [qsTr("Using %1 of %2 GB: thumbnails %3 GB, downloaded photos %4 GB")
                 .arg(((backend.cacheThumbMb + backend.cacheOriginalsMb) / 1024).toLocaleString(loc, 'f', 1))
                 .arg(backend.cacheLimitInForceGb.toLocaleString(loc, 'f', 1))
                 .arg((backend.cacheThumbMb / 1024).toLocaleString(loc, 'f', 1))
                 .arg((backend.cacheOriginalsMb / 1024).toLocaleString(loc, 'f', 1))]
             if (backend.cacheLowDisk)
-                lines.push(qsTr("Disk nearly full: the cache is held to %1 GB until space is freed")
+                lines.push(qsTr("Disk nearly full: the cache is limited to %1 GB until you free up space")
                     .arg(backend.cacheLimitInForceGb.toLocaleString(loc, 'f', 1)))
             return lines.join("\n")
         }
@@ -80,12 +80,12 @@ ColumnLayout {
             const loc = Qt.locale()
             let lines = []
             if (backend.thumbnailFiles > 0)
-                lines.push(qsTr("%1 thumbnails on disk; all %2 photos would take about %3 GB")
+                lines.push(qsTr("%1 thumbnails saved. Thumbnails for all %2 photos would take about %3 GB.")
                     .arg(backend.thumbnailFiles.toLocaleString(loc, 'f', 0))
                     .arg(Math.max(backend.wholeLibraryCount, backend.thumbnailFiles).toLocaleString(loc, 'f', 0))
                     .arg((backend.thumbnailProjectedMb / 1024).toLocaleString(loc, 'f', 1)))
             if (!isNaN(backend.thumbnailsKeptSince.getTime()))
-                lines.push(qsTr("Thumbnails from %1 on stay on disk; older ones download again when shown")
+                lines.push(qsTr("Thumbnails from %1 onward are kept. Older ones download again as you view them.")
                     .arg(translator.formatYearMonth(backend.thumbnailsKeptSince, true)))
             return lines.join("\n")
         }
@@ -163,7 +163,7 @@ ColumnLayout {
                       ? ""
                       : (backend.debugLogs.length > 0
                          ? backend.debugLogs.join("\n")
-                         : qsTr("No sidecar diagnostic messages yet."))
+                         : qsTr("Nothing logged yet."))
             }
         }
     }
@@ -188,7 +188,7 @@ ColumnLayout {
                 objectName: "clearCacheButton"
                 // The demo's sample media can't be downloaded again.
                 visible: !backend.demoMode
-                text: qsTr("Clear Cache")
+                text: qsTr("Clear Downloaded Photos")
                 onClicked: backend.clearOriginalsCache()
             }
         }

@@ -3,13 +3,19 @@ test_shared_server.py. How long ago the last one was is written into the catalog
 
 from __future__ import annotations
 
+import json
+import os
 import queue
+import select
+import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import patch
 
 from fake_cloudkit import Fault, FakeZone
@@ -70,7 +76,7 @@ class GuestSyncTests(WorkCase):
         self.assertEqual(self.count(), 123)
         self.assertGreater(self.last_sync(), before)
         self.assertLessEqual({e["event"] for e in guest.events},
-                             {"hello", "error", "auth_state", "sync_accepted", "sync_ended"})
+                             {"hello", "error", "auth_state", "sync_ended"})
         server, = self.servers()
         guest.end()
         self.assert_gone(server)
@@ -110,7 +116,7 @@ class GuestSyncTests(WorkCase):
         self.synced(ago=INTERVAL - 60)
         self.syncing()
         guest = self.ask_sync(self.guest().sign_in())
-        guest.wait("sync_accepted", id=7)
+        guest.settle()
         self.hold_sync.unlink()
         self.assertEqual((self.answer(guest)["ok"], self.count()), (True, 123))
         self.assertEqual(self.journal("sync"), ["incremental"])
@@ -126,39 +132,238 @@ class GuestSyncTests(WorkCase):
 
     # --- Whose it is -------------------------------------------------------------------------
 
-    def test_it_ends_with_its_guest(self) -> None:
-        guest = self.held()
-        server, = self.servers()
-        before = self.last_sync()
-        guest.end()
-        self.assert_gone(server)  # although the sync's request is still held
-        self.assertEqual((self.count(), self.last_sync()), (120, before))
-
-    def test_it_ends_although_another_guest_downloads(self) -> None:
-        other = self.guest().sign_in()
+    def test_it_goes_on_without_its_guest_and_then_the_server_is_gone(self) -> None:
         self.held().end()
+        server, = self.servers()
+        self.assertTrue(self.ask("status")["sync"]["running"])
         self.hold_sync.unlink()
-        self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
-        self.assertEqual(self.count(), 120)
-        other.fetch(self.a)
-        other.wait("asset_ready", asset_id=self.a)
+        self.assert_gone(server)
+        self.assertEqual((self.count(), self.journal("sync")), (123, ["incremental"]))
 
-    def test_it_goes_on_for_another_that_asked_and_for_the_app(self) -> None:
+    def test_it_goes_on_while_others_come_and_go(self) -> None:
         for name in ("guest", "app"):
             with self.subTest(name):
                 self.synced(ago=INTERVAL + 60)
-                other = self.guest().sign_in() if name == "guest" else self.open()
-                first = self.held()
-                if name == "guest":
-                    self.ask_sync(other).settle()
+                other = self.guest().sign_in() if name == "guest" else self.open(work_after_close=False)
                 before = self.last_sync()
-                first.end()
-                other.settle()
-                self.hold_sync.unlink()
-                self.wait_until(lambda: self.last_sync() > before, "the sync")
-                server = self.servers()[-1]
+                self.held().end()
                 other.end()
+                server = self.servers()[-1]
+                self.hold_sync.unlink()
                 self.assert_gone(server)
+                self.assertGreater(self.last_sync(), before)
+
+    def test_the_app_ends_one_whose_guest_has_left(self) -> None:
+        """The server doesn't stay for it, although its request is still held."""
+        ways: dict[str, Callable[[], Client]] = {
+            "paused": lambda: self.open(sync_paused=True),
+            "signed out": lambda: self.sign_out(), "removed": lambda: self.sign_out(remove_library=True)}
+        for name, way in ways.items():
+            with self.subTest(name):
+                (self.root / "journal").unlink(missing_ok=True)
+                self.held().end()
+                app = way()
+                app.settle()
+                server, = self.servers()
+                app.end()
+                self.assert_gone(server)
+                self.assertEqual((len(self.journal("sync")), self.attempt()), (1, ""))
+                if name == "signed out":
+                    app = self.app().start()
+                    app.send("auth_login", apple_id="alice@example.com", password="pw")
+                    app.wait("auth_state", state="authenticated")
+                    app.end()
+
+    def sign_out(self, **fields: Any) -> Client:
+        app = self.open()
+        app.send("sign_out", **fields)
+        app.wait("auth_state", state="needs_login")
+        return app
+
+    # --- For a read, which waits for nothing ---------------------------------------------------
+
+    def read_asks(self, **env: str) -> subprocess.Popen:
+        return subprocess.Popen(
+            [sys.executable, "-m", "chitra_sync.cli", "sync", "--db", str(self.db), "--cache-dir", str(self.root / "cache"),
+             "--session-dir", str(self.sessions), "--unless-within", str(INTERVAL)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**self.env, **env})
+
+    def left(self, *asked: subprocess.Popen) -> None:
+        for process in asked:
+            self.assertEqual((process.communicate(timeout=GUARD_SEC)[0], process.returncode), (b"", 0))
+
+    def all_end(self) -> None:
+        for server in self.servers():
+            self.assert_gone(server)
+
+    def test_a_read_has_one_made_by_a_server_that_needs_no_client(self) -> None:
+        self.hold_sync.write_text("changes")
+        self.left(self.read_asks())
+        self.wait_until(lambda: self.journal("request"), "the sync's request")
+        self.hold_sync.unlink()
+        self.all_end()
+        self.assertEqual((self.count(), self.journal("sync"), len(self.journal("server"))), (123, ["incremental"], 1))
+        self.assertEqual(self.attempt(), "")
+        self.left(self.read_asks())  # one that comes late
+        self.all_end()
+        self.assertEqual((len(self.journal("sync")), len(self.journal("session"))), (1, 1))
+
+    def test_reads_at_the_same_time_make_one(self) -> None:
+        self.hang.touch()
+        asked = [self.read_asks() for _ in range(3)]
+        self.left(*asked)
+        self.assertTrue(self.ask("status")["sync"]["running"])  # as good as
+        self.hang.unlink()
+        self.all_end()
+        self.assertEqual((self.journal("sync"), len(self.journal("session")), len(self.journal("server"))),
+                         (["incremental"], 1, 1))
+
+    def test_a_read_joins_the_resume_of_a_client(self) -> None:
+        self.hang.touch()
+        app = self.app().start(work_after_close=True)
+        app.send("auth_resume")
+        self.wait_until(lambda: self.journal("session"), "the resume to ask iCloud")
+        self.left(self.read_asks())
+        app.end()
+        self.hang.unlink()
+        self.all_end()
+        self.assertEqual((self.count(), len(self.journal("session")), len(self.journal("server"))), (123, 1, 1))
+
+    def test_a_read_is_told_whether_one_runs(self) -> None:
+        guest = self.guest().sign_in()
+        self.hold_sync.write_text("changes")
+        ask = {"unless_within": INTERVAL, "db": os.path.realpath(self.db),
+               "cache_dir": os.path.realpath(self.root / "cache"), "session_dir": os.path.realpath(self.sessions)}
+        self.assertEqual(self.ask("sync", **ask), {"sync": "started"})
+        self.wait_until(lambda: self.ask("status")["sync"]["running"], "the sync")
+        self.assertEqual(self.ask("sync", **ask), {"sync": "running"})
+        self.hold_sync.unlink()
+        self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
+        self.assertEqual(self.journal("sync"), ["incremental"])
+        guest.settle()
+
+    def test_a_read_of_another_build_retires_the_server(self) -> None:
+        guest = self.guest().sign_in()
+        (self.root / "build").write_text("new")  # Chitra was updated
+        self.left(self.read_asks())
+        self.assertEqual(guest.exit_code(), 0)
+        self.all_end()
+        self.assertEqual((self.count(), len(self.journal("server"))), (123, 2))
+
+    def test_a_session_that_cannot_be_resumed_leaves_word_and_makes_none(self) -> None:
+        for state, left in (("down", ("offline", "")), ("expired", ("", "session_expired"))):
+            with self.subTest(state):
+                (self.root / state).touch()
+                self.left(self.read_asks())
+                self.all_end()
+                marker = self.db.with_name("sign-in-needed")
+                self.assertEqual((self.attempt(), marker.read_text() if marker.exists() else ""), left)
+                (self.root / state).unlink()
+                self.db.with_name("sync-attempt").unlink(missing_ok=True)
+        sessions = self.journal("session")
+        self.left(self.read_asks())  # one that looked before the marker was there
+        self.all_end()
+        self.assertEqual((self.journal("session"), self.journal("sync")), (sessions, []))
+
+    # --- `chitra stop` -------------------------------------------------------------------------
+
+    def test_stopping_one_is_no_failure(self) -> None:
+        guest = self.held()
+        server, = self.servers()
+        self.ask("stop")
+        self.assertEqual(self.answer_at_the_end(guest)["reason"], "stopped")
+        self.assert_gone(server)
+        self.assertEqual((self.count(), self.attempt()), (120, "stopped"))
+        self.hold_sync.unlink()
+        self.assertTrue(self.asked()["ok"])  # whoever asks for one gets it
+        self.assertEqual(self.attempt(), "")
+
+    def answer_at_the_end(self, guest: Client) -> dict[str, Any]:
+        guest.exit_code()
+        answer, = guest.got("sync_ended")
+        return answer
+
+    def test_stopping_the_resume_for_one(self) -> None:
+        self.hang.touch()
+        self.left(self.read_asks())
+        self.wait_until(lambda: self.journal("session"), "the resume to ask iCloud")
+        self.ask("stop")
+        self.all_end()
+        self.assertEqual(self.attempt(), "stopped")
+
+    # --- A main thread that is busy as the last client leaves ------------------------------------
+
+    def busy(self, *commands: dict[str, Any], **hello: Any) -> socket.socket:
+        """An app whose last commands wait behind one that takes long. It has left."""
+        app = self.connect("app", db=os.path.realpath(self.db),
+                           cache_dir=os.path.realpath(self.root / "cache"), session_dir=os.path.realpath(self.sessions))
+        self.hold_command = self.root / "hold_command"
+        self.hold_command.touch()
+        for n, command in enumerate(({"cmd": "hello", **hello}, {"cmd": "auth_resume"})):
+            app.sendall(json.dumps({"id": n, **command}).encode() + b"\n")
+        with app.makefile("rb") as events:
+            while b'"authenticated"' not in (line := events.readline()):
+                self.assertTrue(line)
+        for command in (*commands, {"cmd": "busy"}):
+            app.sendall(json.dumps(command).encode() + b"\n")
+        self.wait_journal("busy", "now")
+        return app
+
+    def let_go(self, client: socket.socket) -> None:
+        """It leaves, and the server says goodbye although the main thread is still busy."""
+        client.shutdown(socket.SHUT_WR)
+        with client.makefile("rb") as events:
+            self.assertEqual(events.readlines()[-1], b"=0\n")
+        self.assertTrue(self.hold_command.exists())
+
+    def test_work_goes_on_although_the_last_client_left_during_a_long_command(self) -> None:
+        self.env["FAKE_HUB"] = json.dumps({"EXIT_SEC": 0.2})
+        self.guest().start()  # starts the server
+        self.hold_sync.write_text("changes")
+        app = self.busy({"cmd": "sync_start", "mode": "incremental"}, work_after_close=True)
+        self.clients[0].end()
+        self.let_go(app)
+        server, = self.servers()
+        self.assertTrue(self.ask("status")["sync"]["running"])
+        self.hold_command.unlink()
+        self.wait_until(lambda: "go on" in self.log(), "the app's end")
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+        self.assertEqual(self.count(), 123)
+
+    def test_a_sync_asked_for_during_a_long_command_is_made(self) -> None:
+        self.env["FAKE_HUB"] = json.dumps({"EXIT_SEC": 0.2})
+        self.guest().start()
+        app = self.busy(work_after_close=False)
+        self.left(self.read_asks())
+        self.clients[0].end()
+        self.let_go(app)
+        self.hold_command.unlink()
+        self.all_end()
+        self.assertEqual((self.count(), len(self.journal("server"))), (123, 1))
+
+    def test_an_app_is_welcomed_once_the_last_ones_end_was_dealt_with(self) -> None:
+        self.guest().start()
+        last = self.busy(work_after_close=True)
+        last.close()
+        app = self.connect("app", db=os.path.realpath(self.db),
+                           cache_dir=os.path.realpath(self.root / "cache"), session_dir=os.path.realpath(self.sessions))
+        self.ask("status")  # which the server reads after that
+        self.assertEqual(select.select([app], [], [], 0)[0], [])
+        self.hold_command.unlink()
+        with app.makefile("rb") as events:
+            self.assertEqual(events.readline(), b"welcome\n")
+
+    def test_a_main_thread_that_never_comes_back_does_not_keep_the_server(self) -> None:
+        self.env["FAKE_HUB"] = json.dumps({"EXIT_SEC": 0.2})
+        self.guest().start()
+        app = self.busy(work_after_close=True)  # with nothing to go on with
+        self.clients[0].end()
+        self.let_go(app)
+        self.all_end()
+        self.assertTrue(self.hold_command.exists())
+
+    # --- Whose it is, with the app -------------------------------------------------------------
 
     def test_the_apps_sync_goes_on_for_a_guest_that_asked(self) -> None:
         app = self.syncing(work_after_close=False)
@@ -231,11 +436,12 @@ class GuestSyncTests(WorkCase):
         (self.root / "break_sync").touch()
         before = self.last_sync()
         answer = self.asked()
-        self.assertEqual((answer["ok"], answer["reason"]), (False, "failed"))
+        self.assertEqual((answer["ok"], answer["reason"], self.attempt()), (False, "failed", "failed"))
         self.assertIn("out of order", answer["message"])
         self.assertEqual(self.last_sync(), before)
         (self.root / "break_sync").unlink()
         self.assertTrue(self.asked()["ok"])
+        self.assertEqual(self.attempt(), "")
 
     def test_none_while_the_library_is_being_removed(self) -> None:
         guest = self.guest().sign_in()
@@ -245,7 +451,7 @@ class GuestSyncTests(WorkCase):
 
 
 class WhatASyncReadTests(unittest.TestCase):
-    """In this process: when a sync counts as one that read everything."""
+    """In this process: what a sync has read when it counts, and what the next one makes up for."""
 
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
@@ -254,7 +460,7 @@ class WhatASyncReadTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.zone = FakeZone(count=600)
-        self.srv, _, _ = make_server(Path(folder.name), [self.zone])
+        self.srv, _, self.service = make_server(Path(folder.name), [self.zone])
         self.addCleanup(self.srv.shutdown)
         self.answers: queue.Queue[dict[str, Any]] = queue.Queue()
         emit = self.srv._emit
@@ -290,64 +496,381 @@ class WhatASyncReadTests(unittest.TestCase):
         self.zone.fault_hook = None
         self.zone.set_favorite([450], True)
 
-    def test_a_crawl_that_an_earlier_sync_began_leaves_changes_to_read(self) -> None:
-        self.begin_crawl()
-        for current in (False, True):
+    def rows(self, sql: str) -> list[tuple]:
+        with self.srv.db._write() as cur:
+            return cur.execute(sql).fetchall()
+
+    def deleted(self) -> set[str]:
+        return {name for name, in self.rows("SELECT asset_id FROM assets WHERE is_deleted = 1")}
+
+    def members(self, album: str = "AL1") -> set[str]:
+        return {name for name, in self.rows(f"SELECT asset_id FROM album_assets WHERE album_id = '{album}'")}
+
+    def names(self, *keys: int) -> set[str]:
+        return {self.zone.asset_name(key) for key in keys}
+
+    def test_the_app_hears_once_a_sync_whether_the_library_is_up_to_date(self) -> None:
+        """#335: that is all it shows of a failure the next sync makes good."""
+        told: list[tuple[Any, ...]] = []
+        emit = self.srv._emit
+
+        def listen(event: dict[str, Any], clients: Any = None) -> None:
+            if event["event"] in ("sync_outcome", "error"):
+                told.append((event["event"], event.get("ok", event.get("reason"))))
+            emit(event, clients)
+
+        self.srv._emit = listen  # type: ignore[method-assign]
+        self.begin_crawl()  # iCloud goes away halfway
+        self.assertEqual(told, [("error", "sync_failed"), ("sync_outcome", False)])
+        told.clear()
+        self.srv._run_sync("incremental")
+        self.assertEqual(told, [("sync_outcome", True)])
+        told.clear()
+        with patch.object(self.srv, "_session_libraries", side_effect=Fault("network down")):
             self.srv._run_sync("incremental")
-            self.assertEqual(self.current(), current)
+        self.assertEqual(told, [("error", "sync_failed"), ("sync_outcome", False)])
+        told.clear()
+        self.srv._sync_cancel.set()  # the user paused it: neither
+        self.srv._run_sync("incremental")
+        self.assertEqual(told, [])
+        self.srv._sync_cancel.clear()
 
-    def test_who_waits_for_such_a_crawl_gets_them_too(self) -> None:
-        self.begin_crawl()
-        self.ask()
-        answer = self.answers.get(timeout=GUARD_SEC)
-        self.assertTrue(answer["ok"] and self.current(), answer)
-        self.assertGreater(answer["changed"], 200)  # of both runs
-        self.assertTrue(self.is_favorite(450))
+        def paused_meanwhile(**_: Any) -> Any:
+            self.srv._sync_cancel.set()
+            raise Fault("network down")
 
-    def test_who_waits_for_a_first_sync_gets_what_changed_during_it_too(self) -> None:
-        def edited(kind: str, offset: int) -> None:
-            if kind == "query" and offset >= 300:
-                self.zone.fault_hook = None
-                self.zone.set_favorite([599], True)  # the newest: read already
+        with patch.object(self.srv, "_session_libraries", side_effect=paused_meanwhile):
+            self.srv._run_sync("incremental")
+        self.assertNotIn("sync_outcome", [event for event, _ in told])
+        self.srv._sync_cancel.clear()
+        told.clear()
 
-        self.zone.fault_hook = edited
-        self.ask()
-        self.assertTrue(self.answers.get(timeout=GUARD_SEC)["ok"])
-        self.assertTrue(self.current())
-        self.assertTrue(self.is_favorite(599))
+        for step, outcome in (("_sync_recently_deleted", False), ("_queue_missing_album_covers", True)):  # after the photos
+            with self.subTest(step), patch.object(self.srv, step, side_effect=OSError("disk")), self.assertRaises(OSError):
+                self.srv._sync_until_done("incremental")
+            self.assertEqual(told, [("sync_outcome", outcome)])
+            told.clear()
 
-    def test_a_failure_is_answered_before_the_passes_that_follow(self) -> None:
-        self.zone.add_album("AL1", [1])
-        self.zone.failing_albums = {"AL1"}
+    def app_syncs(self) -> None:
+        self.srv._start_sync(mode="incremental")
+        self.srv._sync_thread.join(GUARD_SEC)
+
+    def hold(self, held: str, *, failing: str = "") -> threading.Event:
+        """Until the event is set, iCloud answers no request of the kind ``held``, and those of ``failing`` fail."""
         release = threading.Event()
         self.addCleanup(release.set)
-        with patch.object(self.srv, "_backfill_people", side_effect=lambda *_: release.wait(GUARD_SEC)) as people:
-            self.ask()
-            self.assertEqual(self.answers.get(timeout=GUARD_SEC / 3)["reason"], "failed")
-            release.set()
-            self.srv._sync_thread.join(GUARD_SEC)
-        people.assert_called_once()
 
-    def test_so_does_a_recently_deleted_that_could_not_be_listed(self) -> None:
-        self.zone.soft_delete([5])
+        def fault(kind: str, _offset: int) -> None:
+            if kind == held:
+                release.wait(GUARD_SEC)
+            if kind == failing:
+                raise Fault("network down")
+
+        self.zone.fault_hook = fault
+        return release
+
+    def answer(self) -> dict[str, Any]:
+        """Well before a held request ends by itself."""
+        return self.answers.get(timeout=GUARD_SEC / 3)
+
+    def assert_synced(self) -> None:
+        answer = self.answer()
+        self.assertTrue(answer["ok"] and self.current(), answer)
+
+    def test_a_crawl_is_answered_after_one_run(self) -> None:
+        """Also one that an earlier sync began. What changed meanwhile in the photos it had read is the next one's."""
+        self.begin_crawl()
+        self.assertFalse(self.current())
+        with patch.object(self.srv, "_run_sync", wraps=self.srv._run_sync) as run:
+            self.ask()
+            self.assert_synced()
+            self.srv._sync_thread.join(GUARD_SEC)
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(self.is_favorite(450))
+        self.app_syncs()
+        self.assertTrue(self.is_favorite(450))
+
+    def test_the_albums_are_not_waited_for(self) -> None:
+        self.zone.add_album("AL1", [1, 2])
+        release = self.hold("members")
+        self.ask()
+        self.assert_synced()
+        self.assertEqual(self.members(), set())
+        state = self.srv.report()["sync"]
+        self.assertEqual((state["running"], state["reading"]), (True, False))  # so a later read asks again
+        release.set()
+        self.srv._sync_thread.join(GUARD_SEC)
+        self.assertEqual(self.members(), self.names(1, 2))
+
+    def test_nor_are_they_by_who_hears_that_the_photos_could_not_be_read(self) -> None:
+        self.zone.add_album("AL1", [1])
+        self.app_syncs()
+        self.forget_last_sync()
+        self.zone.add_to_album("AL1", [2])
+        self.zone.set_favorite([5])
+        release = self.hold("albums", failing="lookup")
+        self.ask()
+        answer = self.answer()
+        self.assertEqual((answer["reason"], self.current()), ("failed", False))
+        self.assertIn("network down", answer["message"])
+        release.set()
+
+    def test_the_deletions_are_settled_before_the_answer(self) -> None:
+        self.zone.add_album("AL1", [599])
+        self.app_syncs()
+        for gone, held in ((range(2), 0), (range(2, 512), 510)):
+            with self.subTest(held=held):
+                self.forget_last_sync()
+                self.zone.remove_permanently(list(gone))
+                self.zone.add_to_album("AL1", [590 + bool(held)])
+                release = self.hold("members")
+                self.ask()
+                answer = self.answer()
+                self.assertEqual((answer["ok"], answer["deleted"]), (True, 0 if held else 2))
+                self.assertEqual(self.deleted() & self.names(*gone), set() if held else self.names(*gone))
+                self.assertEqual(self.srv.db.held_deletions()[0], held)
+                release.set()
+                self.srv._sync_thread.join(GUARD_SEC)
+
+    def test_an_album_that_could_not_be_read_is_read_by_the_next_sync(self) -> None:
+        self.app_syncs()
+        for n, failing in enumerate(("albums", "members")):
+            with self.subTest(failing):
+                self.forget_last_sync()
+                self.zone.add_album(f"AL{n}", [n])
+                self.hold("", failing=failing)
+                self.ask()
+                self.assert_synced()
+                self.srv._sync_thread.join(GUARD_SEC)
+                self.assertEqual(self.members(f"AL{n}"), set())
+                self.zone.fault_hook = None
+                self.app_syncs()
+                self.assertEqual(self.members(f"AL{n}"), self.names(n))
+
+    def test_so_is_a_shared_album(self) -> None:
+        """First their listing fails, then the one album's photos: neither fails the sync, and the album
+        counts as read (its tag) only once it was."""
+        class Album:
+            id, name, _album_ctag = "guid-1", "Hike", "c1"
+
+            def _get_photos_at(self, _offset: int, _direction: Any, _page_size: int) -> list[Any]:
+                if "photos" in failing:
+                    raise Fault("network down")
+                return []
+
+        class SharedAlbums:
+            def refresh_albums(self) -> list[Album]:
+                if "listing" in failing:
+                    raise Fault("network down")
+                return [Album()]
+
+        def tags() -> dict[str, str]:
+            return self.srv.db.get_album_sync_tags("icloud_shared")
+
+        self.app_syncs()
+        self.service.photos._shared_library = SharedAlbums()
+        for failing, read in (({"listing"}, {}), ({"photos"}, {"guid-1": ""}), (set(), {"guid-1": "c1"})):
+            with self.subTest(failing=failing):
+                self.forget_last_sync()
+                self.ask()
+                self.assert_synced()
+                self.srv._sync_thread.join(GUARD_SEC)
+                self.assertEqual(tags(), read)
+
+    def test_so_are_the_album_relations_of_a_shared_library(self) -> None:
+        self.srv.shutdown()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shared = FakeZone("SharedSync-1", count=5, prefix="s-")
+        self.srv, _, service = make_server(Path(folder.name), [self.zone, shared])
+        self.addCleanup(self.srv.shutdown)
+        answers: list[Any] = []  # to the next requests; after them there is nothing new
+
+        def post(_url: str, **_: Any) -> dict[str, Any]:
+            answer = answers.pop(0) if answers else {}
+            if isinstance(answer, Exception):
+                raise answer
+            if answer is None:
+                return {}
+            return {"zones": [{"syncToken": "relations", "moreComing": False, "records": [], **answer}]}
+
+        library = service.library("PrimarySync")
+        library.service.service_endpoint, library.service.session.post = "https://ck.example.invalid", post
+        self.zone.add_album("AL1", [1])
+        self.app_syncs()
+        refused = {"serverErrorCode": "TRY_AGAIN_LATER"}
+        # Refused, it drops the token and asks again. None: a reply that names no zone.
+        for key, failure in enumerate(([Fault("network down")], [refused, refused], [None])):
+            with self.subTest(failure=failure):
+                name = shared.asset_name(key)
+                self.forget_last_sync()
+                self.zone.rename_album("AL1", f"Title {key}")  # an album change, which comes only once
+                answers[:] = [*failure, {"records": [
+                    {"recordName": f"{name}-IN-AL1", "recordType": "CPLContainerRelation",
+                     "fields": {"containerId": {"value": "AL1"}, "itemId": {"value": name}}}]}]
+                self.app_syncs()
+                self.assertTrue(self.current())
+                self.assertNotIn(name, self.members())
+                self.app_syncs()
+                self.assertIn(name, self.members())
+
+    def test_a_recently_deleted_that_could_not_be_listed_is_listed_by_the_next_sync(self) -> None:
+        self.app_syncs()
+        self.forget_last_sync()
+        self.zone.soft_delete([5], log=False)  # only the listing tells
+        self.zone.set_favorite([7])
+        self.zone.remove_permanently([9])
         self.zone.deleted_index_ignores_rank = True
         self.ask()
-        answer = self.answers.get(timeout=GUARD_SEC)
-        self.assertEqual((answer["reason"], self.current()), ("failed", False))
-        self.assertIn("Recently Deleted", answer["message"])
+        self.assert_synced()
+        self.srv._sync_thread.join(GUARD_SEC)
+        self.assertEqual(self.deleted(), self.names(9))  # it doesn't hold the others up
+        self.zone.deleted_index_ignores_rank = False
+        self.app_syncs()
+        self.assertEqual(self.deleted(), self.names(5, 9))
 
-    def test_an_album_that_could_not_be_read_makes_it_one_that_failed(self) -> None:
-        self.zone.add_album("AL1", [1, 2])
-        self.zone.failing_albums = {"AL1"}
+    def passes_done(self) -> bool:
+        (kinds, details), = self.rows("SELECT media_kinds_backfilled, details_backfilled FROM sync_zones "
+                                      "WHERE zone_name = 'PrimarySync'")
+        return bool(kinds and details)
+
+    def test_what_goes_on_once_whoever_asked_and_the_app_have_left(self) -> None:
+        """The albums always; the passes after them only for an app that closed with work to go on."""
+        self.app_syncs()
+        self.assertTrue(self.passes_done())
+        for n, (closes, work_after_close) in enumerate(((False, False), (True, False), (True, True))):
+            with self.subTest(closes=closes, work_after_close=work_after_close):
+                self.write("UPDATE sync_zones SET media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0, "
+                           "details_backfilled = 0, details_backfill_rowid = 0")
+                self.forget_last_sync()
+                self.zone.add_album(f"AL{n}", [1, 2])
+                self.srv._app_here, self.srv._work_after_close = closes, work_after_close
+                self.srv._sync_paused = False  # as the app's hello says
+                release = self.hold("members")
+                self.ask()
+                self.assert_synced()
+                self.srv.client_left("guest")
+                if closes:
+                    self.srv.client_left(None)
+                self.assertTrue(self.srv.works_alone())
+                release.set()
+                self.srv._sync_thread.join(GUARD_SEC)
+                self.assertEqual(self.members(f"AL{n}"), self.names(1, 2))
+                self.assertEqual(self.passes_done(), work_after_close)
+                self.assertFalse(self.srv.works_alone() or self.srv._working_on)
+
+    def test_a_guests_sync_after_an_idle_app_has_left_has_its_passes(self) -> None:
+        """#707: an app that leaves with nothing to do pauses what it left, not a guest's sync to come."""
+        self.app_syncs()
+        self.srv._app_here, self.srv._work_after_close, self.srv._sync_paused = True, True, False  # its hello
+        self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send
+        self.srv.client_left(None)
+        self.assertTrue(self.srv._sync_paused)
+        self.write("UPDATE sync_zones SET media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0, "
+                   "details_backfilled = 0, details_backfill_rowid = 0")
+        self.forget_last_sync()
+        self.srv._sync_for_guest(("guest", 1), INTERVAL, True)
+        self.assert_synced()
+        self.srv.client_left("guest")
+        self.srv._sync_thread.join(GUARD_SEC)
+        self.assertTrue(self.passes_done())
+        self.assertFalse(self.srv.works_alone() or self.srv._working_on)
+
+    def test_the_server_has_work_throughout_the_handover_to_the_passes(self) -> None:
+        """#707: the hub asks works_alone() without the server's lock, whenever a client has left."""
+        seen: list[bool] = []
+
+        def owed(srv: server_mod.SyncServer, value: bool) -> None:
+            srv.__dict__["_owed"] = value
+            if not value and srv._sync_running:  # a sync that goes on: not the one that ends
+                seen.append(srv.works_alone())
+
+        self.app_syncs()
+        self.write("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0")
+        self.forget_last_sync()
+        self.srv._app_here = False
+        with patch.object(server_mod.SyncServer, "_sync_owed",
+                          property(lambda srv: srv.__dict__.get("_owed", False), owed), create=True):
+            self.srv._sync_for_guest(("guest", 1), INTERVAL, True)
+            self.assert_synced()
+            self.srv.client_left("guest")
+            self.srv._sync_thread.join(GUARD_SEC)
+        self.assertTrue(self.passes_done())
+        self.assertEqual(seen, [True])
+
+    def owe_passes(self) -> None:
+        self.write("UPDATE sync_zones SET media_kinds_backfilled = 0, media_kinds_backfill_rowid = 0, "
+                   "details_backfilled = 0, details_backfill_rowid = 0")
+        self.forget_last_sync()
+
+    def test_a_guest_turned_away_has_no_say_in_the_running_syncs_passes(self) -> None:
+        """#707: one asking during the albums is told the sync was recent, and changes nothing."""
+        self.app_syncs()
+        self.owe_passes()
+        self.zone.add_album("AL9", [1, 2])
+        self.srv._app_here = False
+        release = self.hold("members")
+        self.srv._sync_for_guest(("guest", 1), INTERVAL, True)
+        self.assert_synced()
+        self.ask(2)  # work_after_close: false
+        answer = self.answer()
+        self.assertEqual((answer["id"], answer["reason"]), (2, "recent"))
+        release.set()
+        self.srv._sync_thread.join(GUARD_SEC)
+        self.assertEqual(self.members("AL9"), self.names(1, 2))
+        self.assertTrue(self.passes_done())
+
+    def test_an_app_that_switches_off_and_leaves_as_the_albums_end_stops_the_passes(self) -> None:
+        """#707: what the handover to the passes reads, and what it decides, belong together."""
+        self.app_syncs()
+        self.owe_passes()
+        self.srv._app_here, self.srv._work_after_close, self.srv._sync_paused = True, True, False  # its hello
+        snapshot = self.srv._may_go_on_without_app
+        leaving: list[threading.Thread] = []
+
+        def leaves_meanwhile() -> bool:
+            seen = snapshot()
+            if not leaving and self.srv._sync_owed:  # the handover after the guest's albums
+                leaving.append(threading.Thread(target=lambda: (
+                    self.srv.handle_command({"cmd": "work_after_close", "on": False}),
+                    self.srv.client_left(None))))
+                leaving[0].start()
+                leaving[0].join(0.5)  # it can't, while the handover holds the session
+            return seen
+
+        with patch.object(self.srv, "_may_go_on_without_app", leaves_meanwhile):
+            self.ask()
+            self.assert_synced()
+            self.srv._sync_thread.join(GUARD_SEC)
+            leaving[0].join(GUARD_SEC)
+        self.assertFalse(self.srv._app_here)
+        self.assertFalse(self.passes_done())
+        self.assertFalse(self.srv.works_alone() or self.srv._working_on)
+
+    def test_an_app_that_leaves_nothing_to_do_leaves_no_mark(self) -> None:
+        self.srv._work_after_close = True
+        self.srv._uploader.join(GUARD_SEC)  # the session's start has it look for files to send
+        self.srv.client_left(None)
+        self.assertFalse(self.srv._working_on or self.srv.works_alone())
+
+    def test_what_the_albums_bring_is_in_no_answer(self) -> None:
+        self.app_syncs()
+        self.forget_last_sync()
+        self.zone.add_album("AL1", [1])
+        release = self.hold("members")
         self.ask()
+        self.assert_synced()
+        changes = len(self.zone.changes)
+        self.zone.set_favorite([1])
+        del self.zone.changes[changes:]  # so it comes with the album alone
+        self.forget_last_sync()
+        self.ask(2)
+        release.set()
         answer = self.answers.get(timeout=GUARD_SEC)
-        self.assertEqual((answer["reason"], self.current()), ("failed", False))
-        self.assertIn("AL1", answer["message"])
-        self.zone.failing_albums = set()
-        self.srv._run_sync("incremental")
-        self.assertTrue(self.current())
+        self.assertTrue(self.is_favorite(1))
+        self.assertEqual((answer["id"], answer["ok"], answer["changed"]), (2, True, 0))
 
-    def test_so_does_a_shared_library_that_could_not_be_listed(self) -> None:
+    def test_a_shared_library_that_could_not_be_listed_makes_it_one_that_failed(self) -> None:
         self.srv._run_sync("incremental")
         self.srv.db.upsert_zone_state("SharedSync-1", sync_token="t", total_remote_count=1, initial_crawl_done=True)
         self.forget_last_sync()
@@ -381,3 +904,27 @@ class WhatASyncReadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoServerTests(unittest.TestCase):
+    def test_a_read_leaves_word_when_no_server_can_be_started(self) -> None:
+        """Else each read of the old catalog would start a process that fails the same way."""
+        from chitra_sync import starter
+
+        def no_server(lock: int, _args: list[str]) -> int:
+            os.close(lock)
+            return 3
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(starter, "_start_server", no_server):
+            code = starter.ask_for_sync(Path(folder), [], {}, 300)
+            self.assertEqual((code, Path(folder, "sync-attempt").read_text()), (3, "failed"))
+
+    def test_so_does_one_that_a_server_turns_away(self) -> None:
+        """As it does a client that names other folders: welcome, the error, and the end."""
+        from chitra_sync import starter
+
+        for answer, code in ((b"welcome", 1), (b'{"sync":"started"}', 0)):  # the first line of the answer
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(starter, "_find_or_start", lambda *_: answer):
+                self.assertEqual(starter.ask_for_sync(Path(folder), [], {}, 300), code)
+                self.assertEqual(Path(folder, "sync-attempt").exists(), bool(code))

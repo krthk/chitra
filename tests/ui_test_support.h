@@ -64,6 +64,7 @@
 #include "translator.h"
 
 #include "fixture_assets.h"
+#include "standin.h"
 #include "search_worker.h"
 #include "test_runner.h"
 

@@ -112,6 +112,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QVariantMap albumTarget READ albumTarget NOTIFY deleteChanged) // changes when deleteTarget may
     Q_PROPERTY(bool canUpload READ canUpload NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool canAlbums READ canAlbums NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool deletingAlbum READ deletingAlbum NOTIFY deletingAlbumChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
     // The library switcher (#22): "both", "personal" or "shared". Every view but Shared
     // Albums and every count follows it. Always "both", and not offered, without any
@@ -138,6 +139,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool viewLoading READ viewLoading NOTIFY viewLoadingChanged)
     Q_PROPERTY(bool dragOutPreparing READ dragOutPreparing NOTIFY dragOutChanged)
     Q_PROPERTY(int dragOutCount READ dragOutCount NOTIFY dragOutChanged)
+    // The files can't go out, but the drag goes on for a drop on an album: nothing to wait for.
+    Q_PROPERTY(bool dragOutFailed READ dragOutFailed NOTIFY dragOutChanged)
     Q_PROPERTY(int viewerIndex READ viewerIndex NOTIFY viewerChanged)
     Q_PROPERTY(int viewerTotalCount READ viewerTotalCount NOTIFY viewerChanged)
     Q_PROPERTY(QVariantMap viewerAsset READ viewerAsset NOTIFY viewerChanged)
@@ -167,11 +170,14 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     // How far authState "clearing_library" is, in percent.
     Q_PROPERTY(int libraryRemovalPercent READ libraryRemovalPercent NOTIFY libraryRemovalChanged)
     Q_PROPERTY(QString syncPhase READ syncPhase NOTIFY syncChanged)
+    // How the last sync of this session ended: "" before the first, "ok" or "failed", and when it was "ok".
+    Q_PROPERTY(QString syncOutcome READ syncOutcome NOTIFY syncOutcomeChanged)
+    Q_PROPERTY(QDateTime syncedAt READ syncedAt NOTIFY syncOutcomeChanged)
     Q_PROPERTY(int syncSynced READ syncSynced NOTIFY syncChanged)
     Q_PROPERTY(int syncTotal READ syncTotal NOTIFY syncChanged)
     Q_PROPERTY(bool syncBusy READ syncBusy NOTIFY syncChanged)
     Q_PROPERTY(bool syncPaused READ syncPaused NOTIFY syncChanged)
-    // What the sidecar still does once the library is up to date (#483): "media_types", "details", "people"
+    // What the sidecar still does once the library is up to date (#483): "media_types", "details", "people", "faces"
     // or "". Not part of syncBusy: a sync can start meanwhile. backgroundTotal is 0 without a count.
     Q_PROPERTY(QString backgroundPhase READ backgroundPhase NOTIFY backgroundChanged)
     Q_PROPERTY(int backgroundDone READ backgroundDone NOTIFY backgroundChanged)
@@ -340,6 +346,9 @@ public:
     bool canUpload() const;
     bool canAlbums() const;
     QVariantMap albumTarget() const;
+    bool deletingAlbum() const { return m_albumDeletion != 0; }
+    // Deletes an album of the user's in iCloud, one at a time, once the window has asked. Its photos stay.
+    Q_INVOKABLE void deleteAlbum(const QString &albumId);
     int totalCount() const { return m_rowModel.totalAssets(); }
     QString library() const;
     void setLibrary(const QString &key);
@@ -400,6 +409,8 @@ public:
     QString appleId() const { return m_appleId; }
     int libraryRemovalPercent() const { return m_libraryRemovalPercent; }
     QString syncPhase() const { return m_syncPhase; }
+    QString syncOutcome() const { return m_syncOutcome; }
+    QDateTime syncedAt() const { return m_syncedAt; }
     int syncSynced() const { return m_syncSynced; }
     int syncTotal() const { return m_syncTotal; }
     bool syncBusy() const {
@@ -511,7 +522,8 @@ public:
     // The photos the map's markers show now, or those of its drawer.
     Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys, bool drawer = false);
     Q_INVOKABLE void closeViewer();
-    Q_INVOKABLE void stepViewer(int delta);
+    // picked: by the user, not by a slideshow (m_focusPicked).
+    Q_INVOKABLE void stepViewer(int delta, bool picked = true);
     // Whether the photos either side are still to be read ahead. The bench steps once they are.
     bool viewerReadAheadPending() const;
     // The photo at index in the order the viewer steps through (grid, album, filter or
@@ -532,10 +544,12 @@ public:
     Q_INVOKABLE void stopLivePhotoPlayback();
     Q_INVOKABLE void toggleLivePhotoPlayback();
     Q_INVOKABLE void setFocusedIndex(int flatIndex);
+    // setFocusedIndex for a photo the user chose with a plain click or the keys (m_focusPicked).
+    Q_INVOKABLE void pickIndex(int flatIndex);
     Q_INVOKABLE void moveFocus(int delta);
     Q_INVOKABLE void moveFocusRow(int deltaRows);
     Q_INVOKABLE void moveFocusPage(int deltaPages);
-    Q_INVOKABLE void moveFocusHome();
+    Q_INVOKABLE void moveFocusHome(bool picked = true); // not picked: the new-photos badge
     Q_INVOKABLE void moveFocusEnd();
     Q_INVOKABLE int jumpToYearMonth(int year, int month);
     Q_INVOKABLE int jumpToYear(int year);
@@ -551,6 +565,9 @@ public:
 
     // Multi-select (keyed by compositeKey so reloads never shift selection!)
     Q_INVOKABLE void toggleSelected(int flatIndex);
+    // Ctrl+click (#671): as toggleSelected, but a selection it starts also takes the current photo
+    // if the user picked that one, as in a file manager.
+    Q_INVOKABLE void toggleSelectedWithCurrent(int flatIndex);
     Q_INVOKABLE void selectRangeTo(int flatIndex);
     // A day heading's Select Day: selects all of the day (yyyymmdd), or deselects it when all
     // of it is selected. Nothing for undated photos, or a day not in the view or still loading.
@@ -590,10 +607,20 @@ public:
     // that are missing, stages them under their real names and starts the system drag once
     // all are on disk, if the button is still held. endDragGesture reports the release.
     // Nothing is fetched on a bare press: clicks would download originals nobody drags.
+    // The album open in the grid, while what is shown is its photos: not a viewer opened on others
+    // (Places, `chitra show`).
+    QString albumShown() const;
     Q_INVOKABLE void beginDragOut(int flatIndex, const QColor &accent = QColor(),
                                   const QColor &accentText = QColor());
     Q_INVOKABLE void endDragGesture();
+    // The same drag over a sidebar album (#574), whether the files are still being prepared or
+    // the system drag has started: how many photos would go into it, why none can ("" when
+    // they can), and the drop, which says that reason and returns false.
+    Q_INVOKABLE int dragAlbumCount() const;
+    Q_INVOKABLE QString dragAlbumProblem(const QString &albumId) const;
+    Q_INVOKABLE bool dropDragOnAlbum(const QString &albumId);
     bool dragOutPreparing() const { return m_dragOut.active; }
+    bool dragOutFailed() const { return !m_dragOut.failure.isEmpty(); }
     int dragOutCount() const { return m_dragOut.active ? m_dragOut.count : 0; }
     // Starts the platform drag. Tests replace it; the default runs QDrag with text/uri-list.
     using DragLauncher = std::function<void(const QList<QUrl> &urls, const QImage &preview)>;
@@ -662,7 +689,9 @@ signals:
     void capabilitiesChanged();
     void favoriteChanged();
     void deleteChanged();
+    void deletingAlbumChanged();
     void syncChanged();
+    void syncOutcomeChanged();
     void heldDeletionsChanged();
     void noticeChanged();
     void debugLogChanged();
@@ -825,6 +854,7 @@ private:
     void failWaitingExports();
     void failUnavailableDownloads();
     QString unavailableDownloadReason(CacheTier tier) const;
+    QString noDownloadReason() const;
     void setViewerImageError(const QString &error);
     void setHeldDeletions(int count, bool ignored);
     void endSlideshow();
@@ -879,6 +909,9 @@ private:
     void finishDragStaging(int id, const QString &batchDir, const QList<QUrl> &urls, const QImage &preview,
                            const QString &firstErr, int skippedUploads = 0);
     void resetDragOut();
+    void failDragOut(const QString &message, bool isError = true);
+    void cancelDragDownloads();
+    void cancelUnlessAwaited(const QString &sourceId, const QString &assetId, CacheTier tier);
     void setDragBusyCursor(bool busy);
     void launchSystemDrag(const QList<QUrl> &urls, const QImage &preview);
 
@@ -972,6 +1005,11 @@ private:
     bool m_favoriteAcknowledged = false;
     QSet<QString> m_deleteKeys; // composite keys of the delete under way
     bool m_deleteIsVideo = false;
+    void onAlbumDeleted(int requestId, const QString &albumId, bool ok, const QString &code);
+    int m_albumDeletion = 0; // the request that deletes an album, until it is answered
+    QString m_deletingAlbumTitle;
+    QSet<QString> m_deletedAlbums; // by this window; an album's id never returns
+    void dropDeletedAlbums();
     int m_writeSkipped = 0;         // selected photos the change under way left out
     int m_deleteSelection = -1;     // m_selectionRevision when a delete of the selection was sent, else -1
     int m_favoriteSelection = -1;   // the same for a favorite change
@@ -1024,6 +1062,9 @@ private:
     std::optional<QList<ViewportThumbCandidate>> m_viewportPending; // the newest viewport, waiting
     int m_focusedIndex = -1;
     AssetLocator m_focused;                     // empty while the focused photo is still loading
+    // Whether the user put the focus where it is: clicked the photo, opened it or moved to it. Not
+    // at launch, after a jump or a slideshow, or once a selection has ended (toggleSelectedWithCurrent).
+    bool m_focusPicked = false;
     // compositeKey -> where it was: the selected photos, or after Select All (m_selectAll) the
     // ones deselected since. Select All stores no key per photo, so it costs the same at 300k.
     QHash<QString, AssetLocator> m_selectedKeys;
@@ -1049,6 +1090,8 @@ private:
     // Cache bytes the running Sign Out and Remove frees, for its closing notice; -1 without one.
     qint64 m_removingBytes = -1;
     QString m_syncPhase = QStringLiteral("idle");
+    QString m_syncOutcome;
+    QDateTime m_syncedAt;
     QString m_backgroundPhase;
     int m_backgroundDone = 0;
     int m_backgroundTotal = 0;
@@ -1105,8 +1148,18 @@ private:
         QString thumbPath;
         QColor accent;
         QColor accentText;
+        QString failure; // why the files can't go out, said at the release
+        bool failureIsError = true;
     };
     DragOut m_dragOut;
+    // What a drop on an album adds, fixed when the drag begins. It outlives m_dragOut: the
+    // system drag runs after that is reset.
+    struct DragAlbum {
+        QStringList ids;
+        int leftOut = 0;
+        bool tooMany = false;
+    };
+    std::optional<DragAlbum> m_dragAlbum;
     int m_dragOutSeq = 0;
     bool m_dragBusyCursor = false;
     DragLauncher m_dragLauncher;

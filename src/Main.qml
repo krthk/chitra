@@ -28,6 +28,7 @@ ApplicationWindow {
                                            && backend.authState !== "authenticated"
                                            && backend.authState !== "clearing_library"
                                            && backend.authState !== "sidecar_missing"
+                                           && backend.authState !== "library_not_lockable"
                                            && !backend.demoMode
     property bool sidebarOpen: true
     // Room the page headers leave for showSidebarButton while the sidebar is hidden.
@@ -79,6 +80,7 @@ ApplicationWindow {
     readonly property var accountSheet: accountSheetLoader.item
     readonly property var uploadConfirmSheet: uploadConfirmSheetLoader.item
     readonly property var deleteSheet: deleteSheetLoader.item
+    readonly property var deleteAlbumSheet: deleteAlbumSheetLoader.item
     readonly property var debugSheet: debugSheetLoader.item
     readonly property var albumProposalSheet: albumProposalLoader.item
     readonly property var albumPickerSheet: albumPickerLoader.item
@@ -87,7 +89,7 @@ ApplicationWindow {
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
                                          || signOutDialog.opened || albumProposalDialog.opened || indexDialog.opened
-                                         || albumPickerDialog.opened
+                                         || albumPickerDialog.opened || deleteAlbumDialog.opened
                                          // Keys typed while its photos are looked up are meant for its field.
                                          || Boolean(backend.albumPicker && backend.albumPicker.checking)
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
@@ -141,7 +143,7 @@ ApplicationWindow {
 
     readonly property string searchPlaceholder: {
         const _lang = translator.language
-        return qsTr("Search: beach sunset, Anna 2019, \"invoice\"")
+        return qsTr("Search photos")
     }
 
     // "/" and Ctrl+F. Places has a search of its own.
@@ -214,7 +216,7 @@ ApplicationWindow {
         gridWheelHandler.stop()
         gridList.cancelFlick()
         if (backend.activeView === "all" && backend.activeSourceId === "")
-            backend.moveFocusHome()
+            backend.moveFocusHome(false)
         else
             backend.showSource("") // a new view opens at its newest photos
         gridList.positionViewAtBeginning()
@@ -259,7 +261,7 @@ ApplicationWindow {
         if (view === "edited")
             return qsTr("Edited")
         if (view === "deletions")
-            return qsTr("Reported as deleted")
+            return qsTr("Deleted from iCloud")
         if (view === "deleted")
             return qsTr("Recently Deleted")
         if (view === "search")
@@ -437,16 +439,18 @@ ApplicationWindow {
         if (backend.authState === "needs_login")
             message = qsTr("Sign in to iCloud to sync your Apple Photos library.")
         else if (backend.authState === "session_expired")
-            message = qsTr("Your iCloud session expired. Sign in again to reconnect.")
+            message = qsTr("Your iCloud sign-in expired. Sign in again to keep syncing.")
         else if (backend.authState === "needs_2fa")
-            message = qsTr("Two-factor verification required. Enter the 6-digit code from your Apple device.")
+            message = qsTr("Enter the 6-digit code from your Apple device to finish signing in.")
         else if (backend.authState === "adp_blocked")
-            message = backend.authHint !== "" ? backend.authHint : qsTr("Advanced Data Protection is blocking web access.")
+            message = backend.authHint !== "" ? backend.authHint : qsTr("Advanced Data Protection is blocking Chitra.")
         else if (backend.authState === "account_mismatch")
             message = qsTr("The photos on this computer belong to another Apple Account.")
         else if (backend.authState === "sidecar_missing")
-            message = qsTr("Could not find chitra-sync. Reinstall Chitra or set CHITRA_SYNC_BIN.")
-        return message !== "" && backend.syncPaused ? message + "\n" + qsTr("Library updates will stay paused.") : message
+            message = qsTr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra.")
+        else if (backend.authState === "library_not_lockable")
+            message = qsTr("Chitra can’t sync a library on this drive. Keep it on a local disk.")
+        return message !== "" && backend.syncPaused ? message + "\n" + qsTr("Syncing will stay paused.") : message
     }
 
     // Started from the demo's Sign in to iCloud (#178): open sign-in once, as soon as the saved
@@ -468,7 +472,7 @@ ApplicationWindow {
             twoFactorDialog.open()
         else if (backend.authState === "account_mismatch")
             accountDialog.open()
-        else if (backend.authState === "sidecar_missing")
+        else if (backend.authState === "sidecar_missing" || backend.authState === "library_not_lockable")
             debugDialog.open()
         else
             signInDialog.open()
@@ -751,7 +755,9 @@ ApplicationWindow {
         sequence: "Escape"
         enabled: !win.dialogTyping && !sidebar.syncDetailsOpen && !photoContextMenu.opened && !applicationMenu.opened
         onActivated: {
-            if (help.opened)
+            if (backend.dragOutPreparing)
+                uploadDrop.release(true)
+            else if (help.opened)
                 help.close()
             else if (win.inMap && win.activeMapView && win.activeMapView.searchInputFocused)
                 win.activeMapView.dismissSearch()
@@ -1142,21 +1148,21 @@ ApplicationWindow {
         if (target.tooMany)
             return qsTr("Select up to %Ln photos at a time", "", target.limit)
         if (target.count === 0)
-            return qsTr("Add to favorites")
-        return target.isFavorite ? qsTr("Remove %Ln photos from favorites", "", target.count)
-                                 : qsTr("Add %Ln photos to favorites", "", target.count)
+            return qsTr("Add to Favorites")
+        return target.isFavorite ? qsTr("Remove %Ln Photos from Favorites", "", target.count)
+                                 : qsTr("Add %Ln Photos to Favorites", "", target.count)
     }
     function selectionAlbumText(target) {
         const _lang = translator.language
         if (target.tooMany)
             return qsTr("Select up to %Ln photos at a time", "", target.limit)
-        return target.count === 0 ? qsTr("Add to album…") : qsTr("Add %Ln photos to an album…", "", target.count)
+        return target.count === 0 ? qsTr("Add to Album…") : qsTr("Add %Ln Photos to an Album…", "", target.count)
     }
     function selectionDeleteText(target) {
         const _lang = translator.language
         if (target.tooMany)
             return qsTr("Select up to %Ln photos at a time", "", target.limit)
-        return target.count === 0 ? qsTr("Delete") : qsTr("Delete %Ln photos", "", target.count)
+        return target.count === 0 ? qsTr("Delete") : qsTr("Delete %Ln Photos", "", target.count)
     }
 
     function buildContextMenuItems() {
@@ -1187,7 +1193,7 @@ ApplicationWindow {
                         shortcut: "A"
                     },
                     { separator: true },
-                    { id: "copy", text: qsTr("Copy %Ln photos", "", photoContextMenu.multiCount), shortcut: "Ctrl+C" },
+                    { id: "copy", text: qsTr("Copy %Ln Photos", "", photoContextMenu.multiCount), shortcut: "Ctrl+C" },
                     { id: "export", text: qsTr("Export %Ln Originals…", "", photoContextMenu.multiCount), shortcut: "Ctrl+S" },
                     { separator: true },
                     { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" },
@@ -1231,18 +1237,18 @@ ApplicationWindow {
                     id: "favorite",
                     visible: Boolean(fav.available),
                     enabled: Boolean(fav.enabled),
-                    text: fav.isFavorite ? qsTr("Remove from favorites") : qsTr("Add to favorites"),
+                    text: fav.isFavorite ? qsTr("Remove from Favorites") : qsTr("Add to Favorites"),
                     shortcut: "F"
                 },
                 {
                     id: "addToAlbum",
                     visible: Boolean(album.available),
                     enabled: Boolean(album.enabled),
-                    text: qsTr("Add to album…"),
+                    text: qsTr("Add to Album…"),
                     shortcut: "A"
                 },
                 { separator: true },
-                { id: "openWith", text: qsTr("Open with…"), shortcut: "Ctrl+O" },
+                { id: "openWith", text: qsTr("Open With…"), shortcut: "Ctrl+O" },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
                 { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
                 { separator: true },
@@ -1275,14 +1281,14 @@ ApplicationWindow {
                     id: "favorite",
                     visible: Boolean(fav.available),
                     enabled: Boolean(fav.enabled),
-                    text: fav.isFavorite ? qsTr("Remove from favorites") : qsTr("Add to favorites"),
+                    text: fav.isFavorite ? qsTr("Remove from Favorites") : qsTr("Add to Favorites"),
                     shortcut: "F"
                 },
                 {
                     id: "addToAlbum",
                     visible: Boolean(album.available),
                     enabled: Boolean(album.enabled),
-                    text: qsTr("Add to album…"),
+                    text: qsTr("Add to Album…"),
                     shortcut: "A"
                 },
                 {
@@ -1310,7 +1316,7 @@ ApplicationWindow {
                     shortcut: viewerZoom.userZoomed ? "0" : "1"
                 },
                 { separator: true },
-                { id: "openWith", text: qsTr("Open with…"), shortcut: "Ctrl+O" },
+                { id: "openWith", text: qsTr("Open With…"), shortcut: "Ctrl+O" },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
                 { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
                 { separator: true },
@@ -1432,8 +1438,9 @@ ApplicationWindow {
     }
 
     // Files and folders dropped anywhere on the window go to iCloud (F3.7). A drag that started
-    // in Chitra (photos dragged out of the grid) has a source and is turned away, so a photo
-    // dropped back never uploads twice.
+    // in Chitra (photos dragged out of the grid) is never uploaded, so a photo dropped back
+    // never uploads twice: it only goes into a sidebar album (#574), before the system drag
+    // starts (heldAt, release) or during it (the handlers below).
     DropArea {
         id: uploadDrop
         objectName: "uploadDropArea"
@@ -1442,6 +1449,41 @@ ApplicationWindow {
         property int itemCount: 0
         // The sidebar album under the pointer, if any: {albumId, title, kind}.
         property var sidebarTarget: null
+        property bool ownDrag: false // the system drag over the window is of photos from here
+        // What Backend::launchSystemDrag gives its QDrag as source. A test whose platform has no
+        // system drag sets null, the source of the events it sends.
+        property var ownSource: backend
+        readonly property bool photosDragged: ownDrag || (backend.dragOutPreparing && sidebarTarget !== null)
+        // Dragged photos while their files are prepared: the drag is Chitra's own still.
+        function heldAt(scenePos) {
+            if (!backend.dragOutPreparing)
+                return
+            const p = mapFromItem(null, scenePos.x, scenePos.y)
+            track(p.x, p.y)
+        }
+        function release(canceled, scenePos) {
+            if (!backend.dragOutPreparing)
+                return // the system drag has it now, or nothing does
+            if (scenePos)
+                heldAt(scenePos) // where it is let go: the list may have moved under a still pointer
+            const target = sidebarTarget
+            clearTarget()
+            if (target && !canceled)
+                backend.dropDragOnAlbum(target.albumId)
+            backend.endDragGesture()
+        }
+        function clearTarget() {
+            sidebarTarget = null
+            folderOpenTimer.stop()
+        }
+        Connections {
+            target: backend
+            // The system drag takes over, or the drag ended.
+            function onDragOutChanged() {
+                if (!backend.dragOutPreparing && !uploadDrop.containsDrag)
+                    uploadDrop.clearTarget()
+            }
+        }
         function openAlbumShared(): bool {
             const _revision = backend.sharedAlbums.revision // contains() asked again when the list changes
             return backend.activeView === "album" && backend.sharedAlbums.contains(backend.activeAlbumId)
@@ -1462,7 +1504,7 @@ ApplicationWindow {
             interval: 600
             onTriggered: {
                 const t = uploadDrop.sidebarTarget
-                if (uploadDrop.containsDrag && t && t.kind === "folder" && !t.expanded) {
+                if (t && t.kind === "folder" && !t.expanded) {
                     backend.toggleAlbumFolder(t.albumId)
                     uploadDrop.sidebarTarget = null
                 }
@@ -1471,6 +1513,13 @@ ApplicationWindow {
         // Files are always copied, never moved: the source keeps its originals. An image
         // dragged out of a web page (no file) is taken only to say why it can't be added.
         onEntered: drag => {
+            // Taken wherever it enters: a drag turned away here would not be heard of again.
+            ownDrag = drag.source === ownSource
+            if (ownDrag) {
+                drag.accept(Qt.CopyAction)
+                track(drag.x, drag.y)
+                return
+            }
             const image = drag.formats.some(f => f.startsWith("image/"))
             if (drag.source || !(drag.supportedActions & Qt.CopyAction) || !(drag.hasUrls || image)) {
                 drag.accepted = false
@@ -1480,15 +1529,27 @@ ApplicationWindow {
             drag.accept(Qt.CopyAction)
             track(drag.x, drag.y)
         }
-        onPositionChanged: drag => track(drag.x, drag.y)
+        onPositionChanged: drag => {
+            track(drag.x, drag.y)
+            if (ownDrag)
+                drag.accepted = sidebarTarget !== null
+        }
         onExited: {
-            sidebarTarget = null
-            folderOpenTimer.stop()
+            clearTarget()
+            ownDrag = false
         }
         onDropped: drop => {
+            track(drop.x, drop.y)
             const target = sidebarTarget
-            sidebarTarget = null
-            folderOpenTimer.stop()
+            clearTarget()
+            if (ownDrag) {
+                ownDrag = false
+                if (target && backend.dropDragOnAlbum(target.albumId))
+                    drop.accept(Qt.CopyAction)
+                else
+                    drop.accepted = false
+                return
+            }
             if (drop.source || !(drop.supportedActions & Qt.CopyAction))
                 return
             drop.accept(Qt.CopyAction)
@@ -1502,12 +1563,13 @@ ApplicationWindow {
         }
         Rectangle {
             objectName: "uploadDropHint"
-            visible: uploadDrop.containsDrag
+            // Dragged photos show only the pill, and only over the sidebar's rows.
+            visible: uploadDrop.photosDragged ? uploadDrop.sidebarTarget !== null : uploadDrop.containsDrag
             anchors.fill: parent
             anchors.margins: 6
             color: "transparent"
             radius: theme.radius
-            border.width: 2
+            border.width: uploadDrop.photosDragged ? 0 : 2
             border.color: theme.accent
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -1527,8 +1589,15 @@ ApplicationWindow {
                     textFormat: Text.PlainText
                     text: {
                         const t = uploadDrop.sidebarTarget
+                        if (uploadDrop.photosDragged) {
+                            if (!t)
+                                return ""
+                            const _changes = [backend.canAlbums, backend.activeAlbumId, backend.albumTarget, translator.language]
+                            return backend.dragAlbumProblem(t.albumId)
+                                || qsTr("Drop to add %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title)
+                        }
                         if (!backend.canUpload)
-                            return qsTr("Adding to iCloud is unavailable")
+                            return qsTr("Can’t add to iCloud right now")
                         if ((t && t.kind === "shared") || (!t && uploadDrop.openAlbumShared()))
                             return qsTr("Shared albums can’t take photos from Chitra yet.")
                         if (t && t.kind === "folder")
@@ -1537,7 +1606,7 @@ ApplicationWindow {
                             return qsTr("Drop to add %Ln items to a new album", "", uploadDrop.itemCount)
                         const album = t ? t.title : (win.uploadAlbum() !== "" ? backend.activeAlbumTitle : "")
                         if (album !== "" && !backend.canAlbums)
-                            return qsTr("Adding to albums is unavailable")
+                            return qsTr("Can’t add to albums right now")
                         return album !== "" ? qsTr("Drop to add %Ln items to “%1”", "", uploadDrop.itemCount).arg(album)
                                             : qsTr("Drop to add %Ln items to iCloud Photos", "", uploadDrop.itemCount)
                     }
@@ -1613,7 +1682,7 @@ ApplicationWindow {
                 applicationMenuOpen: applicationMenu.opened
                 mediaTypes: win.mediaTypes
                 libraryName: win.libraryName
-                filesDragged: uploadDrop.containsDrag
+                filesDragged: uploadDrop.containsDrag && !uploadDrop.ownDrag
                 dropTarget: uploadDrop.sidebarTarget
                 glyphFamily: mediaGlyphFont.name
                 glyphChevronDown: win.glyphChevronDown
@@ -1621,8 +1690,9 @@ ApplicationWindow {
                 glyphChevronLeft: win.glyphChevronLeft
                 glyphPlus: win.glyphPlus
                 onApplicationMenuRequested: fromKeyboard => win.toggleApplicationMenu(fromKeyboard)
-                onAlbumMenuRequested: (albumId, sceneX, sceneY) => {
+                onAlbumMenuRequested: (albumId, title, sceneX, sceneY) => {
                     albumContextMenu.albumId = albumId
+                    albumContextMenu.albumTitle = title
                     albumContextMenu.openAt(sceneX, sceneY, false, null)
                 }
                 onAuthenticationRequested: win.openAuthentication()
@@ -2070,7 +2140,7 @@ ApplicationWindow {
                                     glyph: win.glyphCopy
                                     tip: {
                                         const _lang = translator.language
-                                        return qsTr("Copy %Ln photos", "", backend.selectedCount)
+                                        return qsTr("Copy %Ln Photos", "", backend.selectedCount)
                                     }
                                     ToolTip.text: tip + " (Ctrl+C)"
                                     onClicked: backend.copyAssetToClipboard(-1)
@@ -2256,7 +2326,7 @@ ApplicationWindow {
                                     color: theme.foreground
                                     text: {
                                         const _lang = translator.language
-                                        return qsTr("iCloud reports %Ln deletions. The photos stay in Chitra until you apply them.",
+                                        return qsTr("%Ln photos were deleted from iCloud. Remove them here too?",
                                                     "", backend.heldDeletions)
                                     }
                                 }
@@ -2282,7 +2352,7 @@ ApplicationWindow {
                                     SecondaryButton {
                                         id: applyDeletionsBtn
                                         objectName: "applyDeletionsButton"
-                                        text: qsTr("Apply")
+                                        text: qsTr("Remove")
                                         focusPolicy: Qt.StrongFocus
                                         Keys.onReturnPressed: clicked()
                                         Keys.onEnterPressed: clicked()
@@ -2292,7 +2362,7 @@ ApplicationWindow {
                                     SecondaryButton {
                                         id: ignoreDeletionsBtn
                                         objectName: "ignoreDeletionsButton"
-                                        text: qsTr("Ignore for now")
+                                        text: qsTr("Not Now")
                                         focusPolicy: Qt.StrongFocus
                                         Keys.onReturnPressed: clicked()
                                         Keys.onEnterPressed: clicked()
@@ -2316,8 +2386,8 @@ ApplicationWindow {
                             text: {
                                 const _lang = translator.language
                                 return win.inSearch && backend.search.byFace === "unsure" // reading it creates it
-                                    ? qsTr("Chitra isn’t sure about any of these: no face is much like the pictures iCloud keeps.")
-                                    : qsTr("Found by likeness to the pictures iCloud keeps, so a few may be someone else.")
+                                    ? qsTr("These are weak matches and may be someone else.")
+                                    : qsTr("Matched by face, so a few may be someone else.")
                             }
                         }
 
@@ -3625,18 +3695,21 @@ ApplicationWindow {
                                         }
                                         if (flatIdx >= 0 && uploadId === "") {
                                             draggingTile = true
-                                            dragOutGhost.begin(thumbUrl, centroid.scenePosition)
                                             backend.beginDragOut(flatIdx, theme.accent, theme.accentForeground)
+                                            dragOutGhost.begin(thumbUrl, centroid.scenePosition) // after: it looks for an album there
                                         } else {
                                             draggingTile = false
                                         }
                                     } else {
                                         gridTileMouse.clearDragPress()
-                                        if (draggingTile) {
-                                            draggingTile = false
-                                            backend.endDragGesture()
-                                        }
+                                        draggingTile = false
                                     }
+                                }
+                                // Not when active ends: that comes before canceled, too.
+                                onCanceled: uploadDrop.release(true)
+                                onGrabChanged: (transition, point) => {
+                                    if (transition === PointerDevice.UngrabExclusive) // also when the window loses the keyboard focus
+                                        uploadDrop.release(point.state !== EventPoint.Released, point.scenePosition)
                                 }
                                 onCentroidChanged: {
                                     if (active && draggingTile)
@@ -3700,10 +3773,12 @@ ApplicationWindow {
                                     if (mouse.modifiers & Qt.ShiftModifier) {
                                         backend.selectRangeTo(tile.flatIdx)
                                     } else if (mouse.modifiers & Qt.ControlModifier) {
-                                        backend.toggleSelected(tile.flatIdx)
+                                        backend.toggleSelectedWithCurrent(tile.flatIdx)
                                     } else if (backend.selectedCount > 0) {
                                         backend.toggleSelected(tile.flatIdx)
                                         gridArea.clickToggledKey = tile.compositeKey
+                                    } else {
+                                        backend.pickIndex(tile.flatIdx)
                                     }
                                     backend.setFocusedIndex(tile.flatIdx)
                                     // Clicking an already-focused tile after scrolling
@@ -4528,6 +4603,7 @@ ApplicationWindow {
                                                                        && backend.canAlbums && backend.canUpload
                                     visible: win.signInAvailable || fillsAlbum
                                              || backend.authState === "sidecar_missing"
+                                             || backend.authState === "library_not_lockable"
                                              || (backend.authState === "authenticated" && backend.syncBusy)
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
@@ -4536,7 +4612,9 @@ ApplicationWindow {
                                     text: {
                                         const _lang = translator.language
                                         if (backend.authState === "sidecar_missing")
-                                            return qsTr("Could not find chitra-sync. Reinstall Chitra or set CHITRA_SYNC_BIN.")
+                                            return qsTr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra.")
+                                        if (backend.authState === "library_not_lockable")
+                                            return qsTr("Chitra can’t sync a library on this drive. Keep it on a local disk.")
                                         if (backend.authState === "authenticated")
                                             return backend.syncBusy
                                                 ? qsTr("Syncing your library…")
@@ -4580,7 +4658,7 @@ ApplicationWindow {
                                         visible: backend.authState === "needs_login" && backend.sampleLibraryAvailable
                                                  && backend.activeView === "all"
                                         text: qsTr("Explore Sample Library")
-                                        Accessible.description: qsTr("Opens a sample library without signing in. Nothing in it is kept.")
+                                        Accessible.description: qsTr("Opens a sample library without signing in. Changes aren’t saved.")
                                         focusPolicy: Qt.StrongFocus
                                         Keys.onReturnPressed: clicked()
                                         Keys.onEnterPressed: clicked()
@@ -4692,7 +4770,7 @@ ApplicationWindow {
                                         }
                                         checked: !!backend.viewerAsset.isFavorite
                                         focusPolicy: Qt.StrongFocus
-                                        tip: checked ? qsTr("Remove from favorites") : qsTr("Add to favorites")
+                                        tip: checked ? qsTr("Remove from Favorites") : qsTr("Add to Favorites")
                                         Accessible.checkable: true
                                         Accessible.checked: checked
                                         ToolTip.text: tip + " (F)"
@@ -5508,13 +5586,13 @@ ApplicationWindow {
                                     const _lang = translator.language
                                     switch (visibleState) {
                                     case "media_error":
-                                        return backend.viewerMediaError !== "" ? backend.viewerMediaError : qsTr("Could not load video.")
+                                        return backend.viewerMediaError !== "" ? backend.viewerMediaError : qsTr("Couldn’t load this video.")
                                     case "playback_error":
                                         return (win.activeVideoPlayer && win.activeVideoPlayer.playbackError !== "")
-                                               ? qsTr("Playback error: %1").arg(win.activeVideoPlayer.playbackError)
-                                               : qsTr("Could not play this video.")
+                                               ? qsTr("Couldn’t play this video. %1").arg(win.activeVideoPlayer.playbackError)
+                                               : qsTr("Couldn’t play this video.")
                                     case "photo_error":
-                                        return backend.viewerImageError !== "" ? backend.viewerImageError : qsTr("Could not load photo.")
+                                        return backend.viewerImageError !== "" ? backend.viewerImageError : qsTr("Couldn’t load this photo.")
                                     case "media_loading":
                                         return win.viewerIsLivePhoto ? qsTr("Loading Live Photo…") : qsTr("Downloading video…")
                                     case "video_buffering":
@@ -5653,17 +5731,20 @@ ApplicationWindow {
                                         dragLast = centroid.scenePosition
                                         draggingOut = !viewerZoom.userZoomed
                                         if (draggingOut) {
-                                            dragOutGhost.begin(backend.viewerAsset.thumbUrl || "", centroid.scenePosition)
                                             backend.beginDragOut(-1, theme.accent, theme.accentForeground)
+                                            dragOutGhost.begin(backend.viewerAsset.thumbUrl || "", centroid.scenePosition)
                                         }
                                     } else {
-                                        if (draggingOut) {
-                                            draggingOut = false
-                                            backend.endDragGesture()
-                                        } else if (viewerZoom.userZoomed) {
+                                        if (!draggingOut && viewerZoom.userZoomed) {
                                             viewerZoom.scheduleDetail()
                                         }
                                     }
+                                }
+                                // Not when active ends: that comes before canceled, too.
+                                onCanceled: uploadDrop.release(true)
+                                onGrabChanged: (transition, point) => {
+                                    if (transition === PointerDevice.UngrabExclusive) // also when the window loses the keyboard focus
+                                        uploadDrop.release(point.state !== EventPoint.Released, point.scenePosition)
                                 }
                                 onCentroidChanged: {
                                     if (!active)
@@ -5918,7 +5999,8 @@ ApplicationWindow {
             objectName: "dragOutGhost"
             property url thumbSource: ""
             property bool shown: false
-            visible: shown && backend.dragOutPreparing
+            // At once over an album, where a release adds the photos.
+            visible: (shown || uploadDrop.sidebarTarget !== null) && backend.dragOutPreparing
             enabled: false
             z: 30
             width: 92
@@ -5935,6 +6017,7 @@ ApplicationWindow {
                 const p = parent.mapFromItem(null, scenePos.x, scenePos.y)
                 x = p.x - width / 2
                 y = p.y - height / 2
+                uploadDrop.heldAt(scenePos)
             }
 
             Timer {
@@ -5988,7 +6071,7 @@ ApplicationWindow {
                     anchors.centerIn: parent
                     width: 36
                     height: 36
-                    running: dragOutGhost.visible
+                    running: dragOutGhost.visible && !backend.dragOutFailed
                 }
             }
 
@@ -6177,7 +6260,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape
         enter: null
         exit: null
-        title: several ? qsTr("Delete %Ln photos", "", targetIds.length)
+        title: several ? qsTr("Delete %Ln Photos", "", targetIds.length)
                        : targetIsVideo ? qsTr("Delete Video") : qsTr("Delete Photo")
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
@@ -6216,6 +6299,63 @@ ApplicationWindow {
                 sheet.count = Qt.binding(() => deleteDialog.targetIds.length)
                 sheet.confirmed.connect(deleteDialog.accept)
                 sheet.cancelled.connect(deleteDialog.reject)
+            }
+        }
+    }
+
+    // Confirm deleting one of the user's albums; its photos stay (Q63).
+    Dialog {
+        id: deleteAlbumDialog
+        objectName: "deleteAlbumDialog"
+        anchors.centerIn: Overlay.overlay
+        contentWidth: 420
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        title: qsTr("Delete Album")
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        property string albumId: ""
+        property string albumTitle: ""
+
+        Connections {
+            target: backend
+            enabled: deleteAlbumDialog.opened
+            function onCapabilitiesChanged() {
+                if (!backend.canAlbums)
+                    deleteAlbumDialog.reject()
+            }
+        }
+        Connections {
+            target: backend.userAlbums
+            enabled: deleteAlbumDialog.opened
+            function onRevisionChanged() { // deleted on another device, say
+                if (!backend.userAlbums.contains(deleteAlbumDialog.albumId))
+                    deleteAlbumDialog.reject()
+            }
+        }
+
+        property bool everOpened: false
+        onAboutToShow: everOpened = true
+        onOpened: win.deleteAlbumSheet.focusDefault()
+        onAccepted: backend.deleteAlbum(albumId)
+
+        contentItem: Loader {
+            id: deleteAlbumSheetLoader
+            objectName: "deleteAlbumSheetLoader"
+            active: deleteAlbumDialog.everOpened
+            source: "qrc:/DeleteAlbumSheet.qml"
+            onLoaded: {
+                const sheet = win.deleteAlbumSheet
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                sheet.albumTitle = Qt.binding(() => deleteAlbumDialog.albumTitle)
+                sheet.confirmed.connect(deleteAlbumDialog.accept)
+                sheet.cancelled.connect(deleteAlbumDialog.reject)
             }
         }
     }
@@ -6366,7 +6506,7 @@ ApplicationWindow {
         property string kind: "faces"
         property bool everOpened: false
         title: !backend.indexRunning && win.indexSheet && win.indexSheet.ready && !win.indexSheet.setup
-               ? qsTr("Look at more photos?") : qsTr("Set up search?")
+               ? qsTr("Scan more photos?") : qsTr("Set up search?")
         width: Math.min(480, win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
@@ -6466,7 +6606,7 @@ ApplicationWindow {
         // How many photos a click on an album adds, before that click.
         readonly property int photoCount: backend.albumPicker ? backend.albumPicker.count : 0
         title: photoCount === 0 || (win.albumPickerSheet && win.albumPickerSheet.naming)
-               ? qsTr("New Album") : qsTr("Add %Ln photos to an album", "", photoCount)
+               ? qsTr("New Album") : qsTr("Add %Ln Photos to an Album", "", photoCount)
         width: Math.min(440, win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
@@ -6898,7 +7038,7 @@ ApplicationWindow {
             return [
                 { id: "appPreferences", glyph: win.glyphPreferences, text: qsTr("Preferences…"), shortcut: "Ctrl+," },
                 { id: "appShortcuts", glyph: win.glyphKeyboard, text: qsTr("Keyboard Shortcuts"), shortcut: "?" },
-                { id: "appConnectAgents", glyph: win.glyphSpark, text: qsTr("Connect AI agents") },
+                { id: "appConnectAgents", glyph: win.glyphSpark, text: qsTr("Connect AI Agents") },
                 { id: "appDiagnostics", glyph: win.glyphPulse, text: qsTr("Diagnostics"), shortcut: "D" },
                 { separator: true },
                 { id: "appAbout", glyph: win.glyphInfo, text: qsTr("About Chitra"), trailing: backend.appVersion },
@@ -6936,7 +7076,7 @@ ApplicationWindow {
         onTriggered: function(actionId) { win.handleContextMenuAction(actionId) }
     }
 
-    // An album's own ways in (Q29): its sidebar row's context menu.
+    // An album's own ways in (Q29) and out (Q63): its sidebar row's context menu.
     PhotoContextMenu {
         id: albumContextMenu
         objectName: "albumContextMenu"
@@ -6944,10 +7084,14 @@ ApplicationWindow {
         themeObj: theme
         rightToLeft: win.rightToLeft
         property string albumId: ""
+        property string albumTitle: ""
         items: [
-            { id: "addPhotos", text: qsTr("Add Photos…") },
-            { id: "addFolder", text: qsTr("Add Folder…") },
-            { id: "pasteIntoAlbum", text: qsTr("Paste into Album") }
+            { id: "addPhotos", visible: backend.canUpload, text: qsTr("Add Photos…") },
+            { id: "addFolder", visible: backend.canUpload, text: qsTr("Add Folder…") },
+            { id: "pasteIntoAlbum", visible: backend.canUpload, text: qsTr("Paste into Album") },
+            { separator: true },
+            { id: "deleteAlbum", visible: backend.canAlbums && !backend.deletingAlbum, destructive: true,
+              text: qsTr("Delete Album…") }
         ]
         onTriggered: function(actionId) {
             if (actionId === "addPhotos")
@@ -6956,6 +7100,11 @@ ApplicationWindow {
                 backend.uploads.importFolder(albumId)
             else if (actionId === "pasteIntoAlbum")
                 backend.uploads.paste(albumId)
+            else if (actionId === "deleteAlbum") {
+                deleteAlbumDialog.albumId = albumId
+                deleteAlbumDialog.albumTitle = albumTitle
+                deleteAlbumDialog.open()
+            }
         }
     }
 

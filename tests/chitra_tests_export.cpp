@@ -722,7 +722,7 @@ private slots:
         int launches = 0;
         backend.setDragLauncher([&](const QList<QUrl> &, const QImage &) { ++launches; });
         backend.beginDragOut(0);
-        QTRY_COMPARE(backend.errorMessage(), QString("Photo not cached while offline."));
+        QTRY_COMPARE(backend.errorMessage(), QString("This photo isn’t downloaded, and iCloud can’t be reached."));
         QVERIFY(!backend.dragOutPreparing());
         backend.endDragGesture();
         QCOMPARE(launches, 0);
@@ -790,7 +790,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 2);
@@ -877,7 +877,7 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 5);
@@ -1017,7 +1017,7 @@ private slots:
         h.exportTo("five", {5});
         QVERIFY(h.waitForFetch("original e"));
         QVERIFY(h.sidecar("fail e"));
-        QTRY_COMPARE(backend.errorMessage(), QString("Could not export single.heic. CDN said no"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t export single.heic. CDN said no"));
         out = h.exportTo("five", {5});
         QVERIFY(h.waitForFetch("original e", 2));
         QVERIFY(h.sidecar("ready e"));
@@ -1185,10 +1185,10 @@ private slots:
         // The chooser fails, then the call itself; then it works again.
         portal.openResponse = 2;
         backend.openWith(0);
-        QTRY_COMPARE(backend.errorMessage(), QString("Could not open cached.HEIC. The desktop's app chooser failed."));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t open cached.HEIC. The app chooser couldn’t be opened."));
         portal.openError = "Out of patience";
         backend.openWith(0);
-        QTRY_COMPARE(backend.errorMessage(), QString("Could not open cached.HEIC. Out of patience"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t open cached.HEIC. Out of patience"));
         QTRY_COMPARE(copies(), 1);
         portal.openError.clear();
         portal.openResponse = 0;
@@ -1202,7 +1202,7 @@ private slots:
         QTRY_COMPARE(backend.noticeMessage(), QString("Downloading original to open it…"));
         QVERIFY(h.waitForFetch("original a"));
         QVERIFY(h.sidecar("fail a"));
-        QTRY_COMPARE(backend.errorMessage(), QString("Could not open a.HEIC. CDN said no"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t open a.HEIC. CDN said no"));
         backend.openWith(1);
         QVERIFY(h.waitForFetch("original a", 2));
         QVERIFY(h.sidecar("ready a"));
@@ -1240,13 +1240,13 @@ private slots:
         // The portal dies with the chooser open.
         backend.clearNotice();
         portal.stop();
-        QTRY_COMPARE(backend.errorMessage(), QString("Could not open a.HEIC. The desktop's app chooser failed."));
+        QTRY_COMPARE(backend.errorMessage(), QString("Couldn’t open a.HEIC. The app chooser couldn’t be opened."));
     }
 
     // #17: a download that can't arrive ends with a message instead of a wait, and works after
     // signing in again.
     void openWithOfflineSaysWhyAndRecovers() {
-        const QString gone = "Could not open a.HEIC. iCloud is offline or signed out.";
+        const QString gone = "Couldn’t open a.HEIC. Sign in to iCloud to download this.";
         QList<QUrl> opened;
         ExportHarness h;
         h.openUrl = [&](const QUrl &url) { opened << url; return true; };
@@ -1322,7 +1322,7 @@ private slots:
 
     // Downloads that can no longer arrive end the export instead of leaving it waiting.
     void backendExportFinishesWhenICloudGoesAway() {
-        const QString gone = "iCloud is offline or signed out.";
+        const QString gone = "Sign in to iCloud to download this.";
         ExportHarness h;
         QVERIFY(h.init());
         chitra::Backend &backend = *h.backend;
@@ -1340,7 +1340,7 @@ private slots:
         QTRY_COMPARE(backend.errorMessage(), "Exported 1 of 2 photos. " + gone);
         backend.clearNotice();
         h.exportTo("still-expired-single", {1});
-        QTRY_COMPARE(backend.errorMessage(), "Could not export single.heic. " + gone);
+        QTRY_COMPARE(backend.errorMessage(), "Couldn’t export single.heic. " + gone);
 
         QVERIFY(h.sidecar("auth authenticated"));
         QVERIFY(h.waitForAuth("authenticated"));
@@ -1357,8 +1357,8 @@ private slots:
         QVERIFY(h.waitForFetch("original a", 3) && h.waitForFetch("original b", 2));
         QVERIFY(h.sidecar("crash now"));
         QVERIFY(h.waitForAuth("offline"));
-        QTRY_VERIFY2(backend.errorMessage().contains("iCloud sync stopped unexpectedly"), qPrintable(backend.errorMessage()));
-        QVERIFY2(backend.errorMessage().startsWith("Exported 0 of 2 photos. " + gone), qPrintable(backend.errorMessage()));
+        QTRY_VERIFY2(backend.errorMessage().contains("Sync stopped unexpectedly"), qPrintable(backend.errorMessage()));
+        QVERIFY2(backend.errorMessage().startsWith("Exported 0 of 2 photos. Can’t reach iCloud right now."), qPrintable(backend.errorMessage()));
     }
 
     void cachePathContainmentAndExportDotfileSanitization() {
@@ -1466,7 +1466,10 @@ private slots:
         // Full drag of a large cached selection completes off-thread and hands over all files.
         backend.beginDragOut(0);
         QCOMPARE(trace.guiSql.load(), 0);
-        QTRY_COMPARE_WITH_TIMEOUT(launched.size(), 1, 20000);
+        // The waits for 5,000 staged files guard against a hang, not a speed: a sanitizer build on
+        // a busy runner has needed more than 20 s.
+        constexpr int kStageAllMs = 90000;
+        QTRY_COMPARE_WITH_TIMEOUT(launched.size(), 1, kStageAllMs);
         QCOMPARE(launched.at(0).size(), kCount);
         QCOMPARE(QFileInfo(launched.at(0).first().toLocalFile()).fileName(), QString("IMG_00000.JPG"));
         QCOMPARE(QFileInfo(launched.at(0).last().toLocalFile()).fileName(), QString("IMG_04999.JPG"));
@@ -1479,7 +1482,7 @@ private slots:
         QCOMPARE(trace.guiSql.load(), 0);
         QTRY_VERIFY_WITH_TIMEOUT(QGuiApplication::clipboard()->mimeData()
                                      && QGuiApplication::clipboard()->mimeData()->urls().size() == kCount,
-                                 20000);
+                                 kStageAllMs);
         QCOMPARE(backend.noticeMessage(), QString("Copied %1 photos").arg(QLocale().toString(kCount)));
         const QMimeData *copiedMime = QGuiApplication::clipboard()->mimeData();
         QCOMPARE(QFileInfo(copiedMime->urls().first().toLocalFile()).fileName(), QString("IMG_00000.JPG"));

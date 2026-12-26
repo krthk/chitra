@@ -264,16 +264,22 @@ class Uploader:
         album_id = row.get("album_id")
         if not album_id:
             return ""
+        if self._s.db.deleted_here(album_id):  # deleted after the file was queued: the photo is uploaded
+            return ""
         if not asset_id:  # not read back: the photo is in iCloud, but not known well enough to add
             return "album_failed"
         try:
             add_to_album(lib, asset_id, album_id, authorize=lambda: self._s._api is api
-                         and self._s.capabilities()["canAlbums"] and not self._s._stop_event.is_set(),
+                         and self._s.capabilities()["canAlbums"] and not self._s._stop_event.is_set()
+                         and not self._s.db.deleted_here(album_id),  # also between tries
                          on_busy=lambda code: self._s._log(f"Upload: iCloud was busy ({code}); adding to the "
                                                            "album again shortly"))
         except Exception as exc:
-            self._s._log(f"Upload: could not add to the album: {exc}")
             self._s._report_refused(session, exc)  # if that is why: no further file is sent under it
+            if self._s.db.deleted_here(album_id):  # deleted meanwhile: the photo is uploaded, and that is all
+                self._s._log(f"Upload: the album was deleted while the photo went into it: {exc}")
+                return ""
+            self._s._log(f"Upload: could not add to the album: {exc}")
             return "album_failed"
         self._s.db.add_album_member(album_id, asset_id)
         if self._s.db.refresh_album_summaries("icloud", [album_id])[0] > 0:

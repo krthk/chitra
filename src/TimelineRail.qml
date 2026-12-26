@@ -662,7 +662,7 @@ FocusScope {
                 Accessible.role: Accessible.Button
                 Accessible.name: {
                     const _lang = root.languageKey
-                    return qsTr("Switch to 2D heatmap timeline")
+                    return qsTr("Show timeline as a grid")
                 }
 
                 Label {
@@ -689,7 +689,7 @@ FocusScope {
                 ToolTip.delay: 350
                 ToolTip.text: {
                     const _lang = root.languageKey
-                    return qsTr("Switch to 2D heatmap timeline (T)")
+                    return qsTr("Show timeline as a grid (T)")
                 }
             }
 
@@ -1129,7 +1129,7 @@ FocusScope {
                     Accessible.role: Accessible.Button
                     Accessible.name: {
                         const _lang = root.languageKey
-                        return qsTr("Switch to fisheye timeline")
+                        return qsTr("Show timeline as a ribbon")
                     }
 
                     Label {
@@ -1156,7 +1156,7 @@ FocusScope {
                     ToolTip.delay: 350
                     ToolTip.text: {
                         const _lang = root.languageKey
-                        return qsTr("Switch to fisheye ribbon timeline (T)")
+                        return qsTr("Show timeline as a ribbon (T)")
                     }
                 }
 
@@ -1176,7 +1176,7 @@ FocusScope {
                     Accessible.role: Accessible.Button
                     Accessible.name: {
                         const _lang = root.languageKey
-                        return root.heatmapPinned ? qsTr("Auto-hide heatmap") : qsTr("Pin heatmap")
+                        return root.heatmapPinned ? qsTr("Hide timeline when not in use") : qsTr("Keep timeline open")
                     }
 
                     Label {
@@ -1198,6 +1198,10 @@ FocusScope {
                         hoverEnabled: true
                         onClicked: root.toggleHeatmapPinnedRequested()
                     }
+
+                    ToolTip.visible: hmPinMouse.containsMouse
+                    ToolTip.delay: 350
+                    ToolTip.text: Accessible.name
                 }
             }
 

@@ -1,4 +1,5 @@
-// What Regions and Places share: how a place's name is compared, and how their files are read.
+// What the map, Regions and Places share: how a place's name is compared, how far apart two
+// points are, and how the outline files are read.
 
 #pragma once
 
@@ -6,10 +7,20 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <vector>
 
 namespace chitra {
+
+constexpr double kEarthRadiusKm = 6371.0;
+
+inline double haversineKm(double lat1, double lon1, double lat2, double lon2) {
+    constexpr double rad = 3.14159265358979323846 / 180.0;
+    const double a = std::pow(std::sin((lat2 - lat1) * rad / 2), 2)
+        + std::cos(lat1 * rad) * std::cos(lat2 * rad) * std::pow(std::sin((lon2 - lon1) * rad / 2), 2);
+    return 2 * kEarthRadiusKm * std::asin(std::min(1.0, std::sqrt(a)));
+}
 
 // How a typed name can match a place's. Never as letters inside it: "LA" isn't Laos.
 enum class PlaceMatch {

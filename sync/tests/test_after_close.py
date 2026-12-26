@@ -7,6 +7,8 @@ import json
 import os
 import signal
 import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,22 +50,42 @@ class WorkCase(SharedServerCase):
         app.send("upload", id=5, files=[{"path": str(file)} for file in files], **fields)
         app.wait("upload_queued", id=5, ok=True)
 
-    def ask(self, role: str) -> dict[str, Any]:
-        """As `chitra status` and `chitra stop` do."""
+    def connect(self, role: str, **fields: Any) -> socket.socket:
+        """To the server that runs, with this first line."""
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(sock.close)
+        sock.settimeout(GUARD_SEC)
         dir_fd = os.open(self.db.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(GUARD_SEC)
-                sock.connect(onlyone.socket_path(dir_fd))
-                sock.sendall(json.dumps({"role": role}).encode() + b"\n")
-                with sock.makefile("rb") as answer:
-                    return json.loads(answer.readline())
+            sock.connect(onlyone.socket_path(dir_fd))
         finally:
             os.close(dir_fd)
+        sock.sendall(json.dumps({"role": role, **fields}).encode() + b"\n")
+        return sock
+
+    def ask(self, role: str, **fields: Any) -> dict[str, Any]:
+        """As `chitra status` and `chitra stop` do."""
+        with self.connect(role, **fields) as sock, sock.makefile("rb") as answer:
+            return json.loads(answer.readline())
+
+    def attempt(self) -> str:
+        """Why the last sync came to nothing, as reads are told."""
+        path = self.db.with_name("sync-attempt")
+        return path.read_text() if path.exists() else ""
 
     def log(self) -> str:
         path = self.db.with_name(hub.LOG_NAME)
         return path.read_text() if path.exists() else ""
+
+    def owe(self, *passes: str) -> None:
+        """The people or the faces confirmed in photos are to be read from the start."""
+        self.zone()
+        for name in passes:
+            self.change(f"UPDATE sync_zones SET {name}_backfilled = 0, {name}_sync_token = NULL")
+
+    def finished(self, *passes: str) -> list[tuple]:
+        return self.rows(f"SELECT {', '.join(name + '_backfilled' for name in passes)} FROM sync_zones "
+                         "WHERE zone_name = 'PrimarySync'")
 
     def count(self) -> int:
         return self.rows("SELECT COUNT(*) FROM assets WHERE is_deleted = 0 AND asset_id LIKE 'alice%'")[0][0]
@@ -100,6 +122,92 @@ class AfterCloseTests(WorkCase):
         self.assert_gone(server)
         self.assertEqual(self.rows("SELECT media_kinds_backfilled, details_backfilled FROM sync_zones "
                                    "WHERE zone_name = 'PrimarySync'"), [(1, 1)])
+
+    def guest_syncs(self, then: Callable[[], None] = lambda: None, **fields: Any) -> None:
+        """As `chitra sync` and the agent's `sync` tool do: they wait for the photos' changes only.
+        ``then`` runs once the server has the request."""
+        guest = self.guest().sign_in()
+        guest.send("sync_start", id=7, unless_within=0, **fields)
+        guest.settle()
+        then()
+        guest.wait("sync_ended", id=7, ok=True)
+        guest.end()
+
+    def test_a_pass_that_a_commands_sync_interrupts_goes_on_after_it(self) -> None:
+        """#707: an agent that syncs every few minutes doesn't keep the window's passes from ending."""
+        for name in ("people", "faces"):
+            with self.subTest(name):
+                self.owe(name)
+                before = len(self.journal("server"))
+                app = self.syncing(name)
+                app.wait("background_progress", phase=name)
+                server = self.servers()[-1]
+                app.end()
+                syncs = len(self.journal("sync"))
+                self.guest_syncs(self.hold_sync.unlink, work_after_close=True)  # the pass gives way to it
+                self.assert_gone(server)
+                self.assertEqual(len(self.journal("server")), before + 1)
+                self.assertEqual(len(self.journal("sync")), syncs + 1)
+                self.assertEqual(self.finished(name), [(1,)])
+
+    def test_a_commands_sync_finishes_the_passes_owed_without_the_window(self) -> None:
+        """#707: the window that started them has gone, and with it its server: by an update, say."""
+        self.owe("people", "faces")
+        self.hold_sync.write_text("faces")
+        guest = self.guest().sign_in()
+        guest.send("sync_start", id=7, unless_within=0, work_after_close=True)
+        guest.wait("sync_ended", id=7, ok=True)
+        server, = self.servers()
+        guest.end()
+        self.wait_until(lambda: any(r.startswith("faces") for r in self.journal("request")), "the faces pass")
+        report = self.ask("status")
+        self.assertEqual((report["app"], report["sync"]["running"], report["background"]["phase"]),
+                         (False, True, "faces"))
+        self.hold_sync.unlink()
+        self.assert_gone(server)
+        self.assertEqual(self.finished("people", "faces"), [(1, 1)])
+
+    def test_a_read_finishes_the_passes_owed_without_the_window(self) -> None:
+        """The sync that a command's read of an old catalog starts (starter.py), and waits for nobody."""
+        self.owe("people", "faces")
+        read = subprocess.run(
+            [sys.executable, "-m", "chitra_sync.cli", "sync", "--db", str(self.db), "--cache-dir",
+             str(self.root / "cache"), "--session-dir", str(self.sessions), "--work-after-close"],
+            stdin=subprocess.DEVNULL, capture_output=True, env=self.env, timeout=GUARD_SEC)
+        self.assertEqual((read.returncode, read.stdout + read.stderr), (0, b""))
+        for server in self.servers():
+            self.assert_gone(server)
+        self.assertEqual(self.finished("people", "faces"), [(1, 1)])
+
+    def test_without_work_after_close_a_commands_sync_leaves_the_passes(self) -> None:
+        self.owe("people", "faces")
+        self.guest_syncs()
+        server, = self.servers()
+        self.assert_gone(server)
+        self.assertEqual(self.finished("people", "faces"), [(0, 0)])
+
+    def test_a_commands_sync_starts_no_upload_that_the_window_left_waiting(self) -> None:
+        """#707: uploads are writes to iCloud, which the window's setting, not a command's, lets go on."""
+        self.owe("faces")
+        guest = self.guest().sign_in()
+        self.hold_upload.touch()
+        app = self.open(work_after_close=False)
+        self.upload(app, "one", "two")
+        self.wait_journal("upload", "one")
+        app.end()  # the one under way finishes, the other waits
+        self.hold_sync.write_text("faces")
+        guest.send("sync_start", id=7, unless_within=0, work_after_close=True)
+        guest.wait("sync_ended", id=7, ok=True)
+        self.wait_until(lambda: any(r.startswith("faces") for r in self.journal("request")), "the faces pass")
+        self.hold_upload.unlink()
+        self.wait_until(lambda: not self.ask("status")["uploading"], "the upload under way")
+        self.hold_sync.unlink()
+        server, = self.servers()
+        guest.end()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("upload"), ["one"])
+        self.assertEqual(len(self.rows("SELECT * FROM upload_queue")), 1)
+        self.assertEqual(self.finished("faces"), [(1,)])
 
     def test_uploads_finish_with_the_sync_they_ask_for(self) -> None:
         self.hold_upload.touch()
@@ -186,7 +294,7 @@ class AfterCloseTests(WorkCase):
                 server, = self.servers()
                 app.end()
                 self.assert_gone(server)  # although the sync's request is still held
-                self.assertEqual(self.count(), 120)
+                self.assertEqual((self.count(), self.attempt()), (120, ""))  # cut short is not failed
                 self.assertNotIn("go on", self.log())
 
     def test_a_library_removal_waits_for_the_app(self) -> None:
@@ -257,6 +365,26 @@ class AfterCloseTests(WorkCase):
         self.hold_sync.unlink()  # iCloud would answer the sync's next request
         self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
         self.assertEqual(self.journal("request"), requests)
+        guest.end()
+        self.assert_gone(server)
+
+    def test_a_guests_refused_download_ends_a_commands_passes_too(self) -> None:
+        """#707: without the window, the passes after a command's sync end as the window's do."""
+        self.owe("people", "faces")
+        guest = self.guest().sign_in()
+        self.hold_sync.write_text("people")
+        guest.send("sync_start", id=7, unless_within=0, work_after_close=True)
+        guest.wait("sync_ended", id=7, ok=True)
+        self.wait_until(lambda: any(r.startswith("people") for r in self.journal("request")), "the people pass")
+        server, = self.servers()
+        (self.root / "refuse_downloads").touch()
+        guest.fetch(self.a)
+        guest.wait("auth_state", state="session_expired")
+        requests = self.journal("request")
+        self.hold_sync.unlink()  # iCloud would answer the faces pass's requests
+        self.wait_until(lambda: not self.ask("status")["sync"]["running"], "the sync's end")
+        self.assertEqual(self.journal("request"), requests)
+        self.assertEqual(self.finished("faces"), [(0,)])
         guest.end()
         self.assert_gone(server)
 
@@ -352,7 +480,8 @@ class AfterCloseTests(WorkCase):
         self.syncing().end()
         server, = self.servers()
         self.hold_sync.write_text("nothing")
-        app = self.app(version="9.9.9").sign_in(work_after_close=True)
+        (self.root / "build").write_text("new")  # Chitra was updated
+        app = self.app().sign_in(work_after_close=True)
         self.assert_gone(server)
         self.assertEqual(len(self.journal("server")), 2)
         app.send("sync_start", mode="incremental")
@@ -382,6 +511,7 @@ class AfterCloseTests(WorkCase):
         app.end()
         self.assertTrue(self.ask("stop")["stopping"])
         self.assert_gone(server)  # with both requests still held
+        self.assertEqual(self.attempt(), "stopped")
         self.assert_lock_free()
         self.hold_upload.unlink()
         self.hold_sync.unlink()
@@ -411,6 +541,19 @@ class AfterCloseTests(WorkCase):
         self.assertLessEqual(len(self.log().splitlines()), 2)
 
 
+class LogFileTests(unittest.TestCase):
+    def test_a_slow_disk_holds_up_nobody_else(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            log = hub.Hub(Path(folder), {})
+            self.addCleanup(os.close, log._dir)
+            self.addCleanup(log.close)
+            log._early_log = None  # clients have come, and gone
+            written = []
+            with patch.object(log, "_log_to_file", lambda line: written.append((line, log._lock.locked()))):
+                log.write("one\ntwo\n")
+            self.assertEqual(written, [("one", False), ("two", False)])
+
+
 class BuildIdTests(unittest.TestCase):
     def test_it_changes_with_the_code(self) -> None:
         with tempfile.TemporaryDirectory() as package:
@@ -423,3 +566,20 @@ class BuildIdTests(unittest.TestCase):
                 second = onlyone.build_id()
                 Path(package, "another.py").touch()
                 self.assertEqual(len({first, second, onlyone.build_id()}), 3)
+
+    def test_files_that_go_as_they_are_read_are_an_update(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            server = hub.Hub(Path(folder), {})
+            self.addCleanup(os.close, server._dir)
+            self.addCleanup(server.close)
+            mine, theirs = socket.socketpair()
+            self.addCleanup(mine.close)
+            self.addCleanup(theirs.close)
+            conn = hub._Conn(mine)
+            stopped = []
+            with patch.object(hub, "build_id", side_effect=FileNotFoundError), \
+                    patch.object(server, "_stop", lambda: stopped.append(True)):
+                server._introduce(conn, {"role": "app"})
+            self.assertEqual(stopped, [True])
+            self.assertTrue(conn.done)
+            self.assertFalse(conn.known)

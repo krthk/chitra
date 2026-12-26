@@ -1190,20 +1190,20 @@ private slots:
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QObject::connect(&translator, &Translator::changed, &backend, &chitra::Backend::reformatDates);
 
         QTRY_COMPARE(backend.authState(), QString("adp_blocked"));
         QCOMPARE(backend.authHint(),
-                 QString("Slå Indstillinger → [Dit navn] → iCloud → Få adgang til iCloud-data på nettet til, og prøv igen."));
+                 QString("Avanceret databeskyttelse blokerer Chitra. Slå Indstillinger → dit navn → iCloud → Få adgang til iCloud-data på nettet til på din iPhone, og prøv igen."));
 
         // Live language switch updates the active sidecar auth hint without re-emitting auth_state.
         QVERIFY(write(langFile, "en\n"));
         QTRY_COMPARE(translator.language(), QString("en"));
         QTRY_COMPARE(backend.authHint(),
-                     QString("Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry."));
+                     QString("Advanced Data Protection is blocking Chitra. On your iPhone, turn on Settings → your name → iCloud → Access iCloud Data on the Web, then retry."));
 
         // Switch back to Danish and verify structured error translation + live retranslation + fallback.
         QVERIFY(write(langFile, "da\n"));
@@ -1227,7 +1227,7 @@ private slots:
         // A sidecar crash has no structured reason: a language change must neither clear its
         // message nor replace it with the earlier auth error.
         backend.signIn(QStringLiteral("a@example.com"), QStringLiteral("crash"));
-        QTRY_VERIFY(backend.errorMessage().contains(QLatin1String("(kode 3)")));
+        QTRY_VERIFY(backend.debugLogs().join('\n').contains("exited with code 3"));
         const QString crashMessage = backend.errorMessage();
         QTRY_COMPARE(backend.authState(), QString("offline"));
         QCOMPARE(backend.authHint(), QString());
@@ -1547,7 +1547,7 @@ private slots:
         QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
     }
 
-    // #279, Q34: "Open config file" makes a missing config.toml from defaultsText(), the way a
+    // #279, Q34: "Open Config File" makes a missing config.toml from defaultsText(), the way a
     // save makes one (permissions, through a dotfiles symlink), and never replaces a file.
     void configCreateFileNeverReplacesOne() {
         namespace config = chitra::config;
@@ -1654,7 +1654,7 @@ private slots:
         openerWorks = false;
         backend.openConfigFile();
         QTRY_COMPARE(failed.size(), 1);
-        QVERIFY2(failed.last().startsWith("Couldn't open"), qPrintable(failed.last()));
+        QVERIFY2(failed.last().startsWith("Couldn’t open"), qPrintable(failed.last()));
 
         // It can't be made: the sheet is told, and nothing is opened.
         QVERIFY(QFile::remove(opts.configPath));
@@ -1666,7 +1666,7 @@ private slots:
         openerWorks = true;
         backend.openConfigFile();
         QTRY_COMPARE(failed.size(), 2);
-        QVERIFY2(failed.last().startsWith("Couldn't create"), qPrintable(failed.last()));
+        QVERIFY2(failed.last().startsWith("Couldn’t create"), qPrintable(failed.last()));
         QCOMPARE(opened.size(), 3);
         QVERIFY(!QFile::exists(opts.configPath));
     }
@@ -1687,7 +1687,7 @@ private slots:
         backend.setSetting("cache.limit_gb", 7);
         QTRY_COMPARE(problems.count(), 1);
         const QString saveError = QCoreApplication::translate(
-            "chitra::Backend", "Couldn't save the setting to config.toml. Diagnostics (D) has details.");
+            "chitra::Backend", "Couldn’t save the setting to config.toml. See Diagnostics for details.");
         QCOMPARE(problems.last().first().toString(), saveError);
         QCOMPARE(backend.errorMessage(), saveError);
 
@@ -1701,7 +1701,7 @@ private slots:
         backend.setSetting("cache.limit_gb", 9);
         QTRY_VERIFY(chitra::config::readText(opts.configPath).contains("limit_gb = 9"));
 
-        // A failed save, then "Open config file" that fails: the footer shows the latter, and a
+        // A failed save, then "Open Config File" that fails: the footer shows the latter, and a
         // save that works afterwards leaves it there.
         QVERIFY(writeConfig(opts, "cache = { prepare_previews = false }\n"));
         backend.setSetting("cache.limit_gb", 10);
@@ -1709,7 +1709,7 @@ private slots:
         QCOMPARE(problems.last().first().toString(), saveError);
         backend.openConfigFile();
         QTRY_COMPARE(problems.count(), 4);
-        QVERIFY2(problems.last().first().toString().startsWith("Couldn't open"),
+        QVERIFY2(problems.last().first().toString().startsWith("Couldn’t open"),
                  qPrintable(problems.last().first().toString()));
         QVERIFY(writeConfig(opts, "[cache]\nprepare_previews = false\n"));
         backend.setSetting("cache.limit_gb", 11);
@@ -1720,7 +1720,7 @@ private slots:
         QTRY_COMPARE(problems.count(), 5);
         QCOMPARE(problems.last().first().toString(),
                  QCoreApplication::translate(
-                     "chitra::Backend", "Check config.toml: Chitra can't use all of it. Diagnostics (D) has details."));
+                     "chitra::Backend", "Some settings in config.toml aren’t valid. See Diagnostics for details."));
     }
 
     // #279 review: a setting still waiting to be saved goes into the file the editor gets,
@@ -1804,7 +1804,7 @@ private slots:
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true; // online, as the app runs
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         const QByteArray savedOffline = qgetenv("CHITRA_OFFLINE"); // the QA runner sets it
         qunsetenv("CHITRA_OFFLINE");
         const auto restoreOffline = qScopeGuard([&] {
@@ -1880,7 +1880,7 @@ private slots:
             QFile::setPermissions(configDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         });
         backend.setCacheLimitGb(9);
-        QTRY_VERIFY2(backend.errorMessage().contains("Couldn't save"), qPrintable(backend.errorMessage()));
+        QTRY_VERIFY2(backend.errorMessage().contains("Couldn’t save"), qPrintable(backend.errorMessage()));
         QVERIFY(backend.debugLogs().join('\n').contains("Couldn't save " + opts.configPath)); // the details
         const QString saveError = backend.errorMessage();
         {

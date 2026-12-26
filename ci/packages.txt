@@ -21,6 +21,8 @@ kimageformats
 libheif
 libde265
 python
+# test-only: the face naming tests run the index worker's numpy code with the system Python (#679)
+python-numpy
 uv
 noto-fonts
 # CI-only: callgrind instruction counts of hot paths (bin/bench --part static, #58)

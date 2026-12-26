@@ -1,14 +1,21 @@
 #include "syncbridge.h"
 
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSocketNotifier>
 #include <QUrl>
+
+#include <cerrno>
+#include <poll.h>
+#include <sys/socket.h>
 
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "syncserver.h"
 
 namespace chitra {
 
@@ -26,8 +33,21 @@ CacheTier parseTier(const QString &tierStr) {
     return CacheTier::Thumb;
 }
 
-// `chitra-sync serve --downloads-only` where the library can't be locked (cli.py).
+// `chitra-sync start` where the library's folder can't hold a server: no locks or no sockets (starter.py).
 constexpr int kExitNotLockable = 4;
+constexpr int kRounds = 3; // a server of another build, or on its way out, welcomes nobody
+constexpr int kStopMs = 1500; // to leave: to connect, send what is left and hear the end
+
+// The complete lines in buffer, after data is added to it.
+QList<QByteArray> takeLines(QByteArray &buffer, const QByteArray &data) {
+    buffer += data;
+    QList<QByteArray> lines;
+    qsizetype from = 0;
+    for (qsizetype nl; (nl = buffer.indexOf('\n', from)) >= 0; from = nl + 1)
+        lines << buffer.mid(from, nl - from);
+    buffer.remove(0, from);
+    return lines;
+}
 
 } // namespace
 
@@ -42,10 +62,11 @@ ICloudSource::ICloudSource(CatalogDb *db, CacheManager *cache,
       m_icloudWrites(icloudWrites) {
     m_assetWriteTimer.setSingleShot(true);
     connect(&m_assetWriteTimer, &QTimer::timeout, this, [this] { finishAssetWrite(); });
-    connect(&m_process, &QProcess::readyReadStandardOutput, this, &ICloudSource::onReadyReadStdout);
-    connect(&m_process, &QProcess::readyReadStandardError, this, &ICloudSource::onReadyReadStderr);
-    connect(&m_process, &QProcess::finished, this, &ICloudSource::onProcessFinished);
-    connect(&m_process, &QProcess::errorOccurred, this, &ICloudSource::onProcessError);
+    connect(&m_starter, &QProcess::readyReadStandardOutput, this, [this] { starterOutput(false); });
+    connect(&m_starter, &QProcess::readyReadStandardError, this, [this] { starterOutput(true); });
+    connect(&m_starter, &QProcess::finished, this, &ICloudSource::onStarterFinished);
+    // Never from inside start(): whoever started this hears how it went once start() has returned.
+    connect(&m_starter, &QProcess::errorOccurred, this, &ICloudSource::onStarterError, Qt::QueuedConnection);
 }
 
 ICloudSource::~ICloudSource() {
@@ -58,7 +79,7 @@ void ICloudSource::setDownloadsOnly() {
 }
 
 void ICloudSource::start(bool autoResume) {
-    if (m_process.state() != QProcess::NotRunning)
+    if (m_link != Link::Off)
         return;
     if (m_syncExecutable.isEmpty() || !m_db || !m_cache) {
         m_authState = m_syncExecutable.isEmpty() ? QStringLiteral("sidecar_missing") : QStringLiteral("offline");
@@ -72,19 +93,8 @@ void ICloudSource::start(bool autoResume) {
     m_assetLinks = false;
     m_schemaErrorReported = false;
     setCapabilities({});
-    m_stdoutBuffer.clear();
-    m_stderrBuffer.clear();
-
-    QStringList args = {
-        QStringLiteral("serve"),
-        QStringLiteral("--db"), m_db->dbPath(),
-        QStringLiteral("--cache-dir"), m_cache->cacheRoot(),
-        QStringLiteral("--session-dir"), m_sessionDir,
-    };
-    if (m_downloadsOnly)
-        args << QStringLiteral("--downloads-only");
-
-    m_process.start(m_syncExecutable, args, QIODevice::ReadWrite);
+    m_rounds = 0;
+    m_link = Link::Greeting; // what is sent until connectToServer() waits for the welcome
     sendCommand(QStringLiteral("hello"), {
         {QStringLiteral("protocol"), kSyncProtocolVersion},
         {QStringLiteral("icloud_writes"), m_icloudWrites},
@@ -98,6 +108,175 @@ void ICloudSource::start(bool autoResume) {
         sendCommand(QStringLiteral("auth_resume"),
                     m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
     }
+    connectToServer();
+}
+
+void ICloudSource::connectToServer() {
+    ++m_rounds;
+    m_received.clear();
+    // Immediate: it fails at once where nobody listens, or the server has too many waiting.
+    m_socket = syncserver::connect(QFileInfo(m_db->dbPath()).absolutePath(), nullptr, true);
+    if (m_socket.fd >= 0) {
+        // The server compares the canonical paths, and makes them so.
+        const QByteArray first = QJsonDocument(QJsonObject{
+            {QStringLiteral("role"), m_downloadsOnly ? QStringLiteral("guest") : QStringLiteral("app")},
+            {QStringLiteral("db"), QFileInfo(m_db->dbPath()).absoluteFilePath()},
+            {QStringLiteral("cache_dir"), QFileInfo(m_cache->cacheRoot()).absoluteFilePath()},
+            {QStringLiteral("session_dir"), QFileInfo(m_sessionDir).absoluteFilePath()},
+        }).toJson(QJsonDocument::Compact) + '\n';
+        // A new connection's buffer is empty: one short line goes whole, or not at all.
+        if (::send(m_socket.fd, first.constData(), size_t(first.size()), MSG_NOSIGNAL) == first.size()) {
+            m_link = Link::Greeting;
+            m_reader = std::make_unique<QSocketNotifier>(m_socket.fd, QSocketNotifier::Read);
+            connect(m_reader.get(), &QSocketNotifier::activated, this, &ICloudSource::onReadable);
+            return;
+        }
+        m_socket = Fd();
+    }
+    startServer();
+}
+
+void ICloudSource::startServer() {
+    if (m_rounds > kRounds) {
+        emit debugLogLine(QStringLiteral("The chitra-sync server ended as soon as it started"));
+        ended(1);
+        return;
+    }
+    m_link = Link::Starting;
+    m_starterOut[0].clear();
+    m_starterOut[1].clear();
+    m_starter.start(m_syncExecutable, {
+        QStringLiteral("start"),
+        QStringLiteral("--db"), m_db->dbPath(),
+        QStringLiteral("--cache-dir"), m_cache->cacheRoot(),
+        QStringLiteral("--session-dir"), m_sessionDir,
+    });
+}
+
+void ICloudSource::onReadable() {
+    const quint64 generation = m_linkGeneration;
+    QByteArray data;
+    bool end = false;
+    for (char part[65536];;) {
+        const ssize_t n = ::recv(m_socket.fd, part, sizeof part, 0);
+        if (n > 0) {
+            data.append(part, n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        end = n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK);
+        break;
+    }
+    for (const QByteArray &line : takeLines(m_received, data)) {
+        if (m_link == Link::Greeting) {
+            if (line != "welcome") {
+                end = true;
+                break;
+            }
+            m_link = Link::Open;
+            writeUnsent();
+        } else if (line.startsWith('#')) {
+            if (const QByteArray text = line.mid(1).trimmed(); !text.isEmpty())
+                emit debugLogLine(QString::fromUtf8(text));
+        } else if (line.startsWith('=')) { // the end, and how it went
+            ended(line.mid(1).toInt());
+            return;
+        } else if (QJsonParseError error; true) {
+            const QJsonDocument doc = QJsonDocument::fromJson(line, &error);
+            if (error.error == QJsonParseError::NoError && doc.isObject())
+                handleMessage(doc.object());
+        }
+        if (generation != m_linkGeneration || m_link == Link::Off)
+            return; // what it set off ended this connection
+    }
+    if (!end)
+        return;
+    if (m_link != Link::Greeting) {
+        ended(m_stopping ? 0 : 1); // without its end: the server crashed
+    } else { // a server on its way out, or of another build: the commands wait for the next one
+        QByteArray unsent = std::exchange(m_unsent, {});
+        closeLink();
+        m_unsent = std::move(unsent);
+        startServer();
+    }
+}
+
+void ICloudSource::writeUnsent() {
+    while (!m_unsent.isEmpty()) {
+        const ssize_t n = ::send(m_socket.fd, m_unsent.constData(), size_t(m_unsent.size()), MSG_NOSIGNAL);
+        if (n > 0) {
+            m_unsent.remove(0, n);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (!m_writer) {
+                m_writer = std::make_unique<QSocketNotifier>(m_socket.fd, QSocketNotifier::Write);
+                connect(m_writer.get(), &QSocketNotifier::activated, this, &ICloudSource::writeUnsent);
+            }
+            m_writer->setEnabled(true);
+            return;
+        } else {
+            m_unsent.clear(); // the server is gone, which the reader hears
+        }
+    }
+    if (m_writer)
+        m_writer->setEnabled(false);
+}
+
+void ICloudSource::starterOutput(bool stdErr) {
+    const QByteArray data = stdErr ? m_starter.readAllStandardError() : m_starter.readAllStandardOutput();
+    for (const QByteArray &raw : takeLines(m_starterOut[stdErr], data)) {
+        const QByteArray line = raw.trimmed();
+        if (!stdErr && line.startsWith('{')) { // why the server couldn't start, said as to a client
+            if (const QJsonDocument doc = QJsonDocument::fromJson(line); doc.isObject())
+                handleMessage(doc.object());
+        } else if (!line.isEmpty()) {
+            emit debugLogLine(QString::fromUtf8(line));
+        }
+    }
+}
+
+void ICloudSource::onStarterFinished(int exitCode, QProcess::ExitStatus exitStatus) {
+    for (const bool stdErr : {false, true}) {
+        starterOutput(stdErr);
+        m_starterOut[stdErr] += '\n'; // what it said last, without a newline
+        starterOutput(stdErr);
+    }
+    if (m_link != Link::Starting)
+        return;
+    if (exitStatus == QProcess::NormalExit && exitCode == 0) // a server listens now
+        connectToServer();
+    else
+        ended(exitStatus == QProcess::NormalExit ? exitCode : 1);
+}
+
+void ICloudSource::onStarterError(QProcess::ProcessError error) {
+    if (error != QProcess::FailedToStart || m_link != Link::Starting)
+        return; // else it finished, and said so
+    closeLink();
+    finishAssetWrite();
+    setCapabilities({});
+    if (m_stopping)
+        return;
+    m_authState = QStringLiteral("sidecar_missing");
+    clearAuthHint();
+    emit authRequired(m_authState, m_authHint);
+    emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
+    emit backgroundProgress({}, 0, 0);
+    emit workStopped();
+    emit debugLogLine(QStringLiteral("chitra-sync (%1): %2").arg(m_starter.program(), m_starter.errorString()));
+    emit errorOccurred(tr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra."));
+}
+
+void ICloudSource::closeLink() {
+    m_reader.reset();
+    m_writer.reset();
+    m_socket = Fd();
+    m_link = Link::Off;
+    m_unsent.clear();
+    m_received.clear();
+    ++m_linkGeneration;
 }
 
 bool ICloudSource::startAssetWrite(bool deletion, const QStringList &assetIds, QJsonObject args) {
@@ -165,6 +344,14 @@ int ICloudSource::addToAlbum(const QString &albumId, const QStringList &assetIds
     return id;
 }
 
+int ICloudSource::deleteAlbum(const QString &albumId) {
+    if (!m_icloudWrites || !m_capabilities.albums || !isRunning() || albumId.isEmpty())
+        return 0;
+    const int id = m_nextId;
+    sendCommand(QStringLiteral("album_delete"), {{QStringLiteral("album_id"), albumId}});
+    return id;
+}
+
 void ICloudSource::sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds) {
     if (uploadIds.isEmpty() || !isRunning())
         return;
@@ -203,7 +390,8 @@ void ICloudSource::cancelVideoStream() {
 }
 
 void ICloudSource::requestSync(int unlessWithinSec) {
-    sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("unless_within"), unlessWithinSec}});
+    sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("unless_within"), unlessWithinSec},
+                                               {QStringLiteral("work_after_close"), m_workAfterClose}});
 }
 
 int ICloudSource::requestLink(const QString &assetId) {
@@ -216,16 +404,41 @@ int ICloudSource::requestLink(const QString &assetId) {
 }
 
 void ICloudSource::stop() {
-    if (m_process.state() == QProcess::NotRunning)
+    if (m_link == Link::Off)
         return;
     m_stopping = true;
-    sendCommand(QStringLiteral("shutdown"));
-    m_process.closeWriteChannel();
-    if (!m_process.waitForFinished(1500)) {
-        m_process.terminate();
-        if (!m_process.waitForFinished(1000))
-            m_process.kill();
+    const QDeadlineTimer deadline(kStopMs);
+    // Connect first, within the same time: what was sent meanwhile (a sign_out) still goes out.
+    while (!deadline.hasExpired()) {
+        if (m_link == Link::Starting) {
+            if (!m_starter.waitForFinished(int(deadline.remainingTime())))
+                break; // its finished signal connected, or ended the link
+        } else if (m_link == Link::Greeting) {
+            if (!ready(m_socket.fd, int(deadline.remainingTime())))
+                break;
+            onReadable();
+        } else {
+            break;
+        }
     }
+    if (m_link == Link::Starting) {
+        m_starter.kill(); // a server it started goes on, and ends when nobody comes
+        m_starter.waitForFinished(1000);
+    } else if (m_link == Link::Open) {
+        sendCommand(QStringLiteral("shutdown"));
+        while (!m_unsent.isEmpty() && m_link == Link::Open) {
+            pollfd p{m_socket.fd, POLLOUT, 0};
+            if (::poll(&p, 1, int(deadline.remainingTime())) <= 0)
+                break;
+            writeUnsent();
+        }
+        ::shutdown(m_socket.fd, SHUT_WR);
+        // Its answers to the last commands, and the end.
+        while (m_link == Link::Open && ready(m_socket.fd, int(deadline.remainingTime())))
+            onReadable();
+    }
+    if (m_link != Link::Off)
+        ended(0);
 }
 
 void ICloudSource::resumeAuth(const QString &appleId) {
@@ -274,9 +487,9 @@ void ICloudSource::signOut(bool removeLibrary) {
     // A stopped sidecar left its session on disk: only a running one deletes it.
     start(false);
     // It may still be starting; what it is sent waits for it.
-    if (m_process.state() == QProcess::NotRunning) { // nothing can be deleted, so don't say it was
-        if (m_syncExecutable.isEmpty()) // else onProcessError() said why
-            emit errorOccurred(tr("Could not find chitra-sync. Reinstall Chitra or set CHITRA_SYNC_BIN."));
+    if (m_link == Link::Off) { // nothing can be deleted, so don't say it was
+        if (m_syncExecutable.isEmpty())
+            emit errorOccurred(tr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra."));
         return;
     }
     sendCommand(QStringLiteral("sign_out"),
@@ -350,7 +563,7 @@ void ICloudSource::requestAsset(const QString &assetId, CacheTier tier, bool hig
 void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bool highPriority) {
     // Backend::requestAssetFromSource ends requests that can't arrive, under each asset's own
     // source; this side can't tell a Shared Album photo from a library one.
-    if (assetIds.isEmpty() || !isStarted())
+    if (assetIds.isEmpty() || !isRunning())
         return;
     QJsonArray ids;
     for (const QString &id : assetIds) {
@@ -379,7 +592,7 @@ void ICloudSource::requestForExport(const QString &assetId, CacheTier tier, bool
 
 void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier tier) {
     emit assetRequestsCancelled(assetIds, tier);
-    if (m_process.state() == QProcess::NotRunning || assetIds.isEmpty())
+    if (m_link == Link::Off || assetIds.isEmpty())
         return;
     QJsonArray ids;
     for (const QString &id : assetIds)
@@ -391,52 +604,18 @@ void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier ti
 }
 
 void ICloudSource::sendCommand(const QString &cmd, const QJsonObject &extra) {
-    if (m_process.state() == QProcess::NotRunning)
+    if (m_link == Link::Off)
         return;
     QJsonObject payload = extra;
     payload.insert(QStringLiteral("id"), m_nextId++);
     payload.insert(QStringLiteral("cmd"), cmd);
-    QByteArray line = QJsonDocument(payload).toJson(QJsonDocument::Compact);
-    line.append('\n');
-    m_process.write(line);
+    m_unsent += QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n';
+    if (m_link == Link::Open && !(m_writer && m_writer->isEnabled()))
+        writeUnsent();
 }
 
-void ICloudSource::onReadyReadStdout() {
-    m_stdoutBuffer.append(m_process.readAllStandardOutput());
-    while (true) {
-        const int nl = m_stdoutBuffer.indexOf('\n');
-        if (nl < 0)
-            break;
-        const QByteArray raw = m_stdoutBuffer.left(nl).trimmed();
-        m_stdoutBuffer.remove(0, nl + 1);
-        if (raw.isEmpty())
-            continue;
-        QJsonParseError err;
-        const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
-        if (err.error == QJsonParseError::NoError && doc.isObject())
-            handleMessage(doc.object());
-    }
-}
-
-void ICloudSource::onReadyReadStderr() {
-    m_stderrBuffer.append(m_process.readAllStandardError());
-    while (true) {
-        const int nl = m_stderrBuffer.indexOf('\n');
-        if (nl < 0)
-            break;
-        const QByteArray raw = m_stderrBuffer.left(nl).trimmed();
-        m_stderrBuffer.remove(0, nl + 1);
-        if (!raw.isEmpty())
-            emit debugLogLine(QString::fromUtf8(raw));
-    }
-}
-
-void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus) {
-    onReadyReadStdout(); // A final error event may still be buffered.
-    const QByteArray trailing = m_stderrBuffer.trimmed();
-    m_stderrBuffer.clear();
-    if (!trailing.isEmpty())
-        emit debugLogLine(QString::fromUtf8(trailing));
+void ICloudSource::ended(int status) {
+    closeLink();
     finishAssetWrite();
     // A sidecar that isn't there can't perform any write.
     setCapabilities({});
@@ -444,33 +623,17 @@ void ICloudSource::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
 
     if (m_stopping)
         return;
-    m_authState = m_downloadsOnly && exitCode == kExitNotLockable ? QStringLiteral("library_not_lockable")
-                                                                  : QStringLiteral("offline");
+    m_authState = status == kExitNotLockable ? QStringLiteral("library_not_lockable") : QStringLiteral("offline");
     clearAuthHint();
     emit authRequired(m_authState, m_authHint);
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit backgroundProgress({}, 0, 0);
     emit workStopped();
-    // A schema error event already explains why the sidecar quit; keep that message on screen.
-    if ((exitStatus != QProcess::NormalExit || exitCode != 0) && !m_schemaErrorReported)
-        emit errorOccurred(tr("iCloud sync stopped unexpectedly (code %1). Open Diagnostics (D) for details.").arg(exitCode));
-}
-
-void ICloudSource::onProcessError(QProcess::ProcessError error) {
-    finishAssetWrite();
-    setCapabilities({});
-    if (m_stopping)
-        return;
-    m_authState = (error == QProcess::FailedToStart) ? QStringLiteral("sidecar_missing") : QStringLiteral("offline");
-    clearAuthHint();
-    emit authRequired(m_authState, m_authHint);
-    emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
-    emit backgroundProgress({}, 0, 0);
-    emit workStopped();
-    if (error == QProcess::FailedToStart)
-        emit errorOccurred(tr("Could not start chitra-sync. Reinstall Chitra or check CHITRA_SYNC_BIN."));
-    else
-        emit errorOccurred(tr("iCloud sync process error. Open Diagnostics (D) for details."));
+    if (status != 0)
+        emit debugLogLine(QStringLiteral("chitra-sync exited with code %1").arg(status));
+    // A schema error event already explains why the sidecar quit, and the state why it can't run here.
+    if (status != 0 && status != kExitNotLockable && !m_schemaErrorReported)
+        emit errorOccurred(tr("Sync stopped unexpectedly. Your photos on this computer are safe."));
 }
 
 void ICloudSource::setCapabilities(const SyncCapabilities &caps) {
@@ -536,6 +699,12 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    if (event == QLatin1String("album_deleted")) {
+        emit albumDeleted(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("album_id")).toString(),
+                          obj.value(QStringLiteral("ok")).toBool(false), obj.value(QStringLiteral("code")).toString());
+        return;
+    }
+
     if (event == QLatin1String("upload_queued")) {
         QList<qint64> ids;
         for (const QJsonValue &u : obj.value(QStringLiteral("uploads")).toArray())
@@ -577,8 +746,8 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
-    if (event == QLatin1String("sync_accepted")) {
-        emit syncAccepted();
+    if (event == QLatin1String("sync_outcome")) {
+        emit syncOutcome(obj.value(QStringLiteral("ok")).toBool(false));
         return;
     }
 
@@ -710,11 +879,18 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     if (event == QLatin1String("error")) {
         if (obj.value(QStringLiteral("code")).toString().startsWith(QLatin1String("schema_")))
             m_schemaErrorReported = true;
+        // The next sync tries again: the iCloud menu shows it (syncOutcome), and no message does (#335).
+        if (obj.value(QStringLiteral("reason")) == QLatin1String("sync_failed")) {
+            emit debugLogLine(obj.value(QStringLiteral("message")).toString());
+            return;
+        }
         m_lastErrorReason = obj.value(QStringLiteral("reason")).toString();
         m_lastErrorFallback = obj.value(QStringLiteral("message")).toString();
         const QString message = localizedError(m_lastErrorReason, m_lastErrorFallback);
+        if (message != m_lastErrorFallback)
+            emit debugLogLine(m_lastErrorFallback);
         if (obj.value(QStringLiteral("code")) == QLatin1String("command_failed"))
-            emit commandFailed(message);
+            emit commandFailed(obj.value(QStringLiteral("id")).toInt(), message);
         if (!message.isEmpty())
             emit errorOccurred(message);
     }
@@ -722,11 +898,11 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
 
 QString ICloudSource::localizedAuthHint(const QString &hintCode, const QString &fallback) {
     if (hintCode == QLatin1String("adp_blocked"))
-        return tr("Advanced Data Protection is blocking web access.");
+        return tr("Advanced Data Protection is blocking Chitra.");
     if (hintCode == QLatin1String("adp_web_access"))
-        return tr("Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.");
+        return tr("Advanced Data Protection is blocking Chitra. On your iPhone, turn on Settings → your name → iCloud → Access iCloud Data on the Web, then retry.");
     if (hintCode == QLatin1String("credentials_required"))
-        return tr("Enter both your Apple Account email and password.");
+        return tr("Enter your Apple Account email and password.");
     if (hintCode == QLatin1String("enter_2fa_code"))
         return tr("Enter the 6-digit verification code sent to your trusted Apple device.");
     if (hintCode == QLatin1String("sign_in_first"))
@@ -736,21 +912,25 @@ QString ICloudSource::localizedAuthHint(const QString &hintCode, const QString &
 
 QString ICloudSource::localizedError(const QString &reason, const QString &fallback) {
     if (reason == QLatin1String("remove_library"))
-        return tr("Could not remove the whole library from this computer. Chitra tries again the next time it starts.");
+        return tr("Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.");
     if (reason == QLatin1String("account_locked"))
         return tr("This Apple Account is locked. Unlock it at iforgot.apple.com, then try again.");
     if (reason == QLatin1String("security_keys_unsupported"))
-        return tr("Hardware security keys are not yet supported for iCloud sign-in.");
+        return tr("Chitra doesn’t support signing in with security keys yet.");
     if (reason == QLatin1String("photos_not_enabled"))
-        return tr("iCloud Photos is not enabled on this Apple Account.");
+        return tr("iCloud Photos is turned off for this Apple Account.");
     if (reason == QLatin1String("icloud_unreachable"))
-        return tr("Could not reach Apple's iCloud servers. Check your internet connection and retry.");
+        return tr("Couldn’t reach iCloud. Check your internet connection and try again.");
     if (reason == QLatin1String("invalid_credentials"))
         return tr("Incorrect Apple Account email or password.");
     if (reason == QLatin1String("legacy_2sa_unsupported"))
-        return tr("Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA).");
+        return tr("Chitra needs two-factor authentication. Turn it on for your Apple Account, then sign in again.");
     if (reason == QLatin1String("invalid_2fa_code"))
-        return tr("Invalid 2FA verification code.");
+        return tr("That code isn’t right. Try again.");
+    if (reason == QLatin1String("sign_in_failed"))
+        return tr("Couldn’t sign in to iCloud. See Diagnostics for details.");
+    if (reason == QLatin1String("clear_library"))
+        return tr("Couldn’t clear the old library. See Diagnostics for details.");
     return fallback;
 }
 

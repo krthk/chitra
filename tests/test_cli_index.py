@@ -16,6 +16,7 @@ import time
 import unittest
 
 from index_worker import WORKER, FakeModel, Library, chitra_index, vector as index_vector
+from private_bus import private_bus
 
 BINARY = os.environ.get("CHITRA_BINARY", "")
 PARIS = {"latitude": 48.857, "longitude": 2.352}
@@ -676,13 +677,15 @@ class CliIndexTest(unittest.TestCase):
             text = self.run_cli("index", CHITRA_INDEX_WORKER=self.fake_worker(json.dumps(done | {"sharpened": count}), 0)).stdout
             self.assertEqual("1,200 were indexed again" in text, count > 0, text)
 
-    def test_a_catalog_to_upgrade_is_refused_before_any_work(self):
-        self.library.sql("PRAGMA user_version = 18")
+    def test_a_catalog_that_cannot_be_upgraded_is_refused_before_any_work(self):
+        self.library.sql("PRAGMA user_version = 18")  # and 019 finds what it adds there already
         worker = self.fake_worker("{}", 0)
-        for args in (("index",), ("index", "--json"), ("index", "status")):
-            run = self.run_cli(*args, CHITRA_INDEX_WORKER=worker)
+        with private_bus(self.env, self.root / "run") as self.env:
+            runs = [self.run_cli(*args, CHITRA_INDEX_WORKER=worker) for args in (("index",), ("index", "--json"), ("index", "status"))]
+        for run in runs:
             self.assertEqual((run.returncode, run.stdout), (1, ""))
-            self.assertIn("Open the Chitra window once to upgrade it", run.stderr)
+            self.assertIn("Couldn’t upgrade the photo library: 019_", run.stderr)
+            self.assertIn("A backup is at ", run.stderr)
         self.assertFalse((self.root / "argv").exists())
 
     def test_info_shows_the_whole_text_on_request(self):
@@ -720,6 +723,25 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual((run.returncode, run.stderr), (0, ""))
         self.assertIn("Larger images can't be downloaded: CHITRA_OFFLINE is set", run.stdout)
         self.assertIn("1 with text still have only a thumbnail or preview", run.stdout)
+
+    def test_no_names_leaves_the_faces_unnamed_also_without_a_fetch(self):
+        self.assertEqual(self.run_cli("index", "--no-names", "--json",
+                                      CHITRA_INDEX_WORKER=self.fake_worker('{"event": "done"}', 0)).returncode, 0)
+        self.assertEqual((self.root / "argv").read_text().split("\n")[:2], ["build", "--json-progress"])
+        self.assertIn("--no-names", (self.root / "argv").read_text().split("\n"))
+
+    def test_naming_after_a_fetch_that_crashes_ends_with_an_error(self):
+        # The fetch is done (offline here), then the worker that names the faces dies without a word.
+        script = self.root / "dies_naming.py"
+        script.write_text("import runpy, sys\n"
+                          "if sys.argv[1] == 'name':\n    sys.exit(3)\n"
+                          f"sys.argv[0] = {str(Path(__file__).with_name('index_worker.py'))!r}\n"
+                          "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+        run = self.run_cli("index", "--fetch", "--json", CHITRA_INDEX_WORKER=command(sys.executable, script))
+        self.assertNotEqual(run.returncode, 0)
+        lines = [json.loads(line) for line in run.stdout.splitlines()]
+        self.assertEqual(lines[-2]["event"], "fetch_done")
+        self.assertEqual(lines[-1], {"error": {"code": "internal", "message": "Naming the faces failed"}})
 
     def test_fetch_options_are_checked(self):
         for args in (["--fetch-limit", "5"], ["--fetch", "--fetch-limit", "0"], ["--fetch", "--fetch-limit", "5001"],

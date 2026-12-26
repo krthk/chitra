@@ -4,6 +4,8 @@ their PYTHONPATH, where Python imports a module of this name at start-up.
 In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these files steer it:
   hold     while it exists, downloads and links don't end (a download notices being cancelled)
   hang     while it exists, iCloud answers no request about the session
+  down     if it exists, iCloud can't be reached with one
+  expired  if it exists, iCloud refuses the saved session
   stuck    if it exists, SyncServer.shutdown() never returns
   no_sockets  if it exists, the server can't bind one
   zone     JSON: "new" photos were added to the library since it was synced, "gone" ones deleted
@@ -11,12 +13,13 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   refuse   if it exists, iCloud refuses a sync's requests and uploads, as of an expired session
   break_sync  if it exists, a sync's requests fail
   break_command  if it exists, a guest's sync_start fails in the server
-  hold_command  while it exists, only the first sync_start of a guest is looked at
+  hold_command  while it exists, the command `busy` doesn't end
   refuse_downloads  the same, of downloads only
   hold_upload  while it exists, uploads don't end
   signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
-$FAKE_VERSION, if set, is the version of the process, and $FAKE_HUB, as JSON, replaces constants
-of hub.py, $FAKE_DB those of db.py.
+  build    if it exists, the build of chitra-sync's files on disk as a server sees it: write
+           another one for an update
+$FAKE_HUB, as JSON, replaces constants of hub.py, $FAKE_DB those of db.py.
 """
 
 import json
@@ -28,14 +31,9 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-if version := os.environ.get("FAKE_VERSION"):
-    import chitra_sync
-
-    chitra_sync.__version__ = version
-
 if "server" in sys.orig_argv:
     from fake_apple import FakeApple, _Service
-    from fake_cloudkit import FakeZone
+    from fake_cloudkit import FACE_OF_PERSON, FakeZone
 
     from pyicloud.services.photos.exceptions import PhotosAuthError
 
@@ -52,6 +50,7 @@ if "server" in sys.orig_argv:
             journal("session", str(request.url).rsplit("/", 1)[-1].split("?")[0])
             while (home / "hang").exists():
                 time.sleep(0.01)
+            self.down, self.rejects_session = (home / "down").exists(), (home / "expired").exists()
             return super().answer(api, request)
 
     def photos(service, opened=_Service.photos.fget):
@@ -77,7 +76,7 @@ if "server" in sys.orig_argv:
         return {"url": f"https://links.example/{asset.asset_id}", "size": 1}
 
     class Uploads:
-        """The library uploads go to. It takes every file, but can't read it back."""
+        """The library uploads go to. It takes every file but one named "bad", and can't read them back."""
 
         def __init__(self) -> None:
             self._client = self
@@ -88,6 +87,8 @@ if "server" in sys.orig_argv:
                 time.sleep(0.01)
             if (home / "refuse").exists():
                 raise PhotosAuthError("401 Unauthorized")
+            if Path(path).stem == "bad":
+                raise RuntimeError("not a photo")
             return SimpleNamespace(cplAsset=f"A_{Path(path).stem}", is_duplicate=False)
 
         def _hydrate_uploaded_asset(self, _result):
@@ -98,12 +99,17 @@ if "server" in sys.orig_argv:
         really(self, mode)
 
     def sync_for_guest(self, *args, really=server.SyncServer._sync_for_guest) -> None:
-        while (home / "hold_command").exists() and "guest_sync" in (home / "journal").read_text():
-            time.sleep(0.01)
         if (home / "break_command").exists():
             raise RuntimeError("out of order")
         really(self, *args)
         journal("guest_sync", "asked")
+
+    def handle_command(self, msg, client=None, really=server.SyncServer.handle_command):
+        if msg.get("cmd") != "busy":
+            return really(self, msg, client)
+        journal("busy", "now")
+        while (home / "hold_command").exists():
+            time.sleep(0.01)
 
     def shutdown(self, really=server.SyncServer.shutdown) -> None:
         if (home / "stuck").exists():
@@ -141,12 +147,15 @@ if "server" in sys.orig_argv:
             raise RuntimeError("out of order")
 
     vars(hub).update(json.loads(os.environ.get("FAKE_HUB", "{}")))
+    hub.build_id = lambda built=hub.build_id: (home / "build").read_text() if (home / "build").exists() else built()
     vars(db).update(json.loads(os.environ.get("FAKE_DB", "{}")))
     server.SyncServer.shutdown = shutdown
+    server.SyncServer.handle_command = handle_command
     zone = FakeZone(count=120, prefix="alice-")
     if (home / "zone").exists():  # with the changes the catalog's sync token is after
         zone.set_person("alice-person", "alice-name")
         zone.set_crop("alice-crop", "alice-person")
+        zone.set_faces(7, FACE_OF_PERSON)  # as test_accounts.py's zones have
         since = json.loads((home / "zone").read_text())
         zone.add_new(since.get("new", 0))
         zone.remove_permanently(list(range(since.get("gone", 0))))

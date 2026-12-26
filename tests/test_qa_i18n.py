@@ -154,6 +154,17 @@ class I18nChecksTest(unittest.TestCase):
             self.assertIn("placeholder mismatch", joined)
             self.assertIn("missing Comment[pt_BR]=", joined)
 
+    def test_wording_check_holds_the_house_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            texts = ["Couldn't save", "Could not save", "The sidecar stopped", "Pause library updates",
+                     "Export photo(s)", "Couldn’t save", "Sync paused", "Raise the cache limit"]
+            (Path(tmp) / "en.json").write_text(json.dumps({t: t for t in texts}), encoding="utf-8")
+            problems = "\n".join(i18n.check_wording(Path(tmp)))
+        for bad in texts[:5]:
+            self.assertIn(repr(bad), problems)
+        for good in texts[5:]:
+            self.assertNotIn(repr(good), problems)
+
 
 if __name__ == "__main__":
     unittest.main()

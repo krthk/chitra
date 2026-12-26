@@ -1775,6 +1775,13 @@ private slots:
         QCOMPARE(ui.backend->focusedIndex(), 0);
         QTRY_COMPARE(ui.window->activeFocusItem(), focusBefore.data());
         ui.verifyTileRenderedColor("icloud|s0", isRedPixel, "red s0 tile");
+        // Nobody picked the last slide, so Ctrl+click doesn't take it along (#671).
+        click(ui.window, ui.visibleTile("icloud|s1"), Qt::ControlModifier);
+        QCOMPARE(ui.backend->selectedCount(), 1);
+        QVERIFY(ui.backend->isSelected(1));
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        ui.backend->setFocusedIndex(0);
         // The grid's keys work again.
         pressKey(ui.window, Qt::Key_Right);
         QTRY_COMPARE(ui.backend->focusedIndex(), 1);
@@ -2578,7 +2585,7 @@ private slots:
             waitForPlaced(ui.window, pill);
             QVERIFY(!spinner->property("running").toBool());
             QTRY_VERIFY(retryBtn->isVisible() && inViewport(retryBtn, ui.root));
-            QCOMPARE(label->property("text").toString(), QString("Could not load photo."));
+            QCOMPARE(label->property("text").toString(), QString("Couldn’t load this photo."));
             // Cached blue thumbnail stays visible underneath the error instead of a gray placeholder.
             QTRY_VERIFY(isBluePixel(pixelAtCenter()));
 
@@ -2920,8 +2927,8 @@ private slots:
             const char *expectedError;
         };
         const Case cases[] = {
-            {"dark-da-ltr", "da", false, false, "Video er ikke cachet i offlinetilstand."},
-            {"light-ar-rtl", "ar", true, true, "الفيديو غير مخزن مؤقتًا أثناء عدم الاتصال."},
+            {"dark-da-ltr", "da", false, false, "Videoen er ikke hentet, og iCloud kan ikke nås."},
+            {"light-ar-rtl", "ar", true, true, "هذا الفيديو غير منزّل، ولا يمكن الوصول إلى iCloud."},
         };
 
         for (const Case &c : cases) {

@@ -27,6 +27,9 @@ from a read-only probe) and parsed by pyicloud's own models. As there, only ``ch
 serves them (``desiredRecordTypes``), a page can hold none of them though more is coming, and
 a query for them fails. The filtered feed also reports every deletion in the zone, of
 whatever type, and ``records/lookup`` returns a face crop by name (both seen live).
+
+The faces confirmed in a photo are bytes in its CPLAsset record (``set_faces``), which the filtered
+feed serves too; a photo is in it once something about it changed, as in ``iter_changes``.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ import datetime as dt
 import io
 import plistlib
 import random
+import struct
 import threading
 import time
 from array import array
@@ -51,6 +55,9 @@ from requests.adapters import BaseAdapter
 
 T0 = dt.datetime(2015, 1, 1, tzinfo=dt.timezone.utc)
 CHANGES_PAGE = 200
+# A CPLAsset record's faces with one face of a person (020): field 2, holding the person's
+# record name (field 1) and the centre (2 and 3).
+FACE_OF_PERSON = b"\x12\x1a\x0a\x06person" + b"\x11" + struct.pack("<d", 0.5) + b"\x19" + struct.pack("<d", 0.5)
 
 
 class Fault(Exception):
@@ -226,26 +233,33 @@ class _FakeClient:
         raise PhotosApiError(f"no such index: {query.recordType}", status=400)
 
     def iter_changes(self, *, zone_req: Any) -> Iterator[CKZoneChangesZone]:
-        """changes/zone for the people, whatever else changed in between."""
+        """changes/zone for the people, or for the photos' faces, whatever else changed in between."""
         zone = self._zone
         token = zone_req.syncToken
+        faces = "CPLAsset" in zone_req.desiredRecordTypes
+        last: dict[str, int] = {}  # where each record last changed
+        logged = -1  # the length of the log when ``last`` was made
         while True:
-            zone.people_requests.append(token)
-            zone.rpc("people", 0)
+            (zone.faces_requests if faces else zone.people_requests).append(token)
+            zone.rpc("faces" if faces else "people", 0)
             pos = zone.token_pos(token)
             if pos is None:
                 raise PhotosApiError("Zone changes failed: BAD_REQUEST (sync token)", status=400)
             with zone.lock:
                 end = min(len(zone.changes), pos + zone.changes_page)
                 records = []
+                if logged != len(zone.changes):  # not once a record: there are 300k in the scale tests
+                    last = {change[0]: i for i, change in enumerate(zone.changes)}
+                    logged = len(zone.changes)
                 for i in range(pos, end):
                     name, rtype, deleted = zone.changes[i]
-                    if any(later[0] == name for later in zone.changes[i + 1:]):
+                    if last[name] != i:
                         continue  # a record comes once, where it last changed
                     if deleted:
                         records.append({"recordName": name, "deleted": True})
                     elif rtype in zone_req.desiredRecordTypes:
-                        records.append(zone.person_record(name, zone_req.desiredKeys))
+                        records.append(zone.faces_record(name, zone_req.desiredKeys) if faces
+                                       else zone.person_record(name, zone_req.desiredKeys))
                 more = end < len(zone.changes)
             token = zone.token(end)
             yield CKZoneChangesZone.model_validate({
@@ -431,6 +445,8 @@ class FakeZone:
         self.member_requests: list[tuple[str, int]] = []  # (album, offset), before any fault
         self.people: dict[str, dict[str, Any]] = {}  # CPLPerson and CPLFaceCrop records, by name
         self.people_requests: list[str | None] = []  # the token of each people request, before any fault
+        self.faces: dict[str, bytes] = {}  # by record name: the CPLAsset record's faces
+        self.faces_requests: list[str | None] = []  # as people_requests
         self.crop_urls = 0  # numbers the download URLs, of which each reply has new ones
         self.crop_urls_expired_up_to = 0
         self.crop_status: dict[str, int] = {}  # crop -> the HTTP error its file answers with
@@ -651,6 +667,23 @@ class FakeZone:
             del self.albums[album_id]
             self.deleted_albums.add(album_id)
             self.changes.append((album_id, None, True))
+
+    def set_faces(self, photo: int | str, faces: bytes | None) -> None:
+        """Somebody confirmed or corrected faces in a photo, by key or record name; None takes
+        the field away. A name not of this zone is the record iCloud keeps here of a Shared
+        Library photo: the photo delta can't read it as a photo (it has no master)."""
+        name = self.asset_name(photo) if isinstance(photo, int) else photo
+        with self.lock:
+            self.faces.pop(name, None)
+            if faces is not None:
+                self.faces[name] = faces
+            self.changes.append((name, "CPLAsset", False))
+
+    def faces_record(self, name: str, desired_keys: list[str]) -> dict[str, Any]:
+        faces = self.faces.get(name)
+        fields = {} if faces is None or "faces" not in desired_keys else {
+            "faces": {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(faces).decode()}}
+        return {"recordName": name, "recordType": "CPLAsset", "fields": fields}
 
     def _log_person(self, name: str, rtype: str, **fields: tuple[str, Any]) -> None:
         with self.lock:

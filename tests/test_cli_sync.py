@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import select
+import sqlite3
 import subprocess
 import sys
 import time
@@ -20,7 +21,9 @@ sys.path.insert(0, str(SYNC_TESTS))
 from index_worker import Library  # noqa: E402
 from test_after_close import WorkCase  # noqa: E402
 from test_shared_server import GUARD_SEC, Client  # noqa: E402
+from private_bus import private_bus  # noqa: E402
 
+from chitra_sync import schema  # noqa: E402
 from chitra_sync.db import LAST_SYNC_KEY  # noqa: E402
 
 BINARY = os.environ.get("CHITRA_BINARY", "")
@@ -61,7 +64,8 @@ class CliSyncTests(WorkCase):
 
     def stop_everything(self) -> None:
         """Before the folder goes: nothing may work in it any more, however late it was started."""
-        self.hold_sync.unlink(missing_ok=True)
+        for held in (self.hold_sync, self.hang):
+            held.unlink(missing_ok=True)
         os.close(self.running)
         try:
             for client in self.clients:
@@ -69,8 +73,7 @@ class CliSyncTests(WorkCase):
             self.assertTrue(select.select([self.ended], [], [], GUARD_SEC)[0], f"still running: {self.still_running()}")
             # Nobody is left to start one. It lets go of its lock as its last step.
             self.wait_until(lambda: not self.is_held("chitra-sync.lock", fcntl.flock), "chitra-sync to end")
-            for name in ("command-sync.lock", "index-after-close.lock"):
-                self.assertFalse(self.is_held(name, fcntl.lockf), name)
+            self.assertFalse(self.is_held("index-after-close.lock", fcntl.lockf))
         finally:
             os.close(self.ended)
             super().stop_everything()
@@ -110,20 +113,12 @@ class CliSyncTests(WorkCase):
     def ids(self) -> set[str]:
         return {asset["id"] for asset in self.read("search", "--limit", "500")["assets"]}
 
-    @property
-    def lock(self) -> Path:
-        return self.data / "command-sync.lock"
-
-    def helper_ends(self) -> None:
-        self.wait_until(lambda: not self.lock_is_held(), "`chitra sync` to end")
-
     def all_end(self) -> None:
-        self.helper_ends()
         for server in self.servers():
             self.assert_gone(server)
 
     def forget_last_attempt(self) -> None:
-        os.utime(self.lock, (time.time() - OLD,) * 2)
+        os.utime(self.data / "sync-attempt", (time.time() - OLD,) * 2)
 
     def one_sync(self) -> None:
         """Wait for the only sync there was, and for all it started to be gone."""
@@ -140,12 +135,56 @@ class CliSyncTests(WorkCase):
         self.wait_until(lambda: self.journal("request"), "the sync's request")
         for command in (("search",), ("albums",), ("people",), ("stats", "--by", "kind"), ("info", self.a)):
             self.assertEqual(self.read(*command)["catalog"], {**first["catalog"], "sync": "running"}, command)
+        # What asked for it has left, and the sync has no client.
+        self.wait_until(lambda: not self.still_running(), "what the read started to end")
+        self.assertFalse(self.ask("status")["app"])
         self.hold_sync.unlink()
         self.one_sync()
         after = self.read()
         self.assertEqual((after["total"], after["catalog"]["sync"]), (123, "current"))
         self.assertGreater(after["catalog"]["synced_at"], first["catalog"]["synced_at"])
         self.assertEqual(self.journal("sync"), ["incremental"])
+
+    def one_schema_behind(self) -> int:
+        """The library as the build before the last migration left it, with the same rows. The current schema."""
+        steps, old = schema.load_migrations(), self.root / "old.db"
+        schema.migrate(old, migrations=steps[:-1])
+        with contextlib.closing(sqlite3.connect(old)) as db, db:
+            db.execute("ATTACH ? AS now", (str(self.db),))
+            tables = db.execute("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                                "AND name IN (SELECT name FROM now.sqlite_master WHERE type = 'table')").fetchall()
+            for (table,) in tables:
+                columns = ", ".join(f'"{name}"' for (name,) in db.execute(
+                    "SELECT name FROM pragma_table_info(?, 'main') WHERE name IN (SELECT name FROM pragma_table_info(?, 'now'))",
+                    (table, table)))
+                db.execute(f'INSERT OR REPLACE INTO main."{table}" ({columns}) SELECT {columns} FROM now."{table}"')
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{self.db}{suffix}").unlink(missing_ok=True)
+        old.rename(self.db)
+        return steps[-1].version
+
+    def test_a_read_that_upgrades_the_library_still_starts_its_sync(self) -> None:
+        """After an update, the read upgrades the library (#704) and goes on as any other (Q60)."""
+        current = self.one_schema_behind()
+        with private_bus(self.env, self.root / "run") as self.env:
+            first = self.read()
+        self.assertEqual((first["total"], first["catalog"]["sync"]), (120, "started"))
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], current)
+        self.assertEqual([path.name.endswith(f"-v{current - 1}.db") for path in (self.data / "backups").iterdir()], [True])
+        self.one_sync()
+        self.assertEqual(self.read()["total"], 123)
+
+    def test_a_read_without_a_session_bus_upgrades_nothing(self) -> None:
+        """A window from before the update can't be ruled out then (#704)."""
+        current = self.one_schema_behind()
+        run = subprocess.run([BINARY, "albums", "--json"], env=self.env, capture_output=True, text=True, timeout=GUARD_SEC)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Without a session bus", run.stderr)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], current - 1)
+        self.assertFalse((self.data / "backups").exists())
+        self.assertEqual(self.still_running(), [])
 
     def test_reads_at_the_same_time_make_one_sync(self) -> None:
         self.hold_sync.write_text("changes")
@@ -157,10 +196,17 @@ class CliSyncTests(WorkCase):
         self.hold_sync.unlink()
         self.one_sync()
 
+    def test_a_read_during_the_start_of_a_server_starts_nothing(self) -> None:
+        with (self.data / "chitra-sync.start.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.read()["catalog"]["sync"], "running")
+            self.assertEqual(self.still_running(), [])
+        self.assertEqual(self.journal("server"), [])
+
     def test_a_read_within_the_interval_starts_none(self) -> None:
         self.synced(ago=RECENT)
         self.assertEqual(self.read()["catalog"]["sync"], "current")
-        self.assertFalse(self.lock.exists())
+        self.assertEqual((self.still_running(), self.journal("server")), ([], []))
         self.assertEqual(self.run_cli("albums").stderr, "")
 
     def tools(self, *calls: tuple[str, dict]) -> list[dict]:
@@ -193,6 +239,48 @@ class CliSyncTests(WorkCase):
         self.assertEqual(self.read("sync")["outcome"], "recent")
         self.assertEqual(self.journal("sync"), ["incremental"])
 
+    def test_the_passes_after_a_commands_sync_end_as_after_the_windows(self) -> None:
+        """#707: an agent may be all that syncs the library, every few minutes."""
+        self.owe("people", "faces")
+        self.assertEqual(self.read("sync")["outcome"], "synced")
+        self.all_end()
+        self.assertEqual(self.finished("people", "faces"), [(1, 1)])
+        self.owe("people", "faces")
+        self.synced(ago=OLD)
+        self.assertEqual(self.read()["catalog"]["sync"], "started")
+        self.wait_until(lambda: len(self.journal("sync")) == 2, "the read's sync")
+        self.all_end()
+        self.assertEqual(self.finished("people", "faces"), [(1, 1)])
+
+    def test_with_work_after_close_off_they_wait_for_the_window(self) -> None:
+        self.owe("people", "faces")
+        self.assertEqual(self.read("sync", CHITRA_WORK_AFTER_CLOSE="0")["outcome"], "synced")
+        self.synced(ago=OLD)
+        self.assertEqual(self.read(CHITRA_WORK_AFTER_CLOSE="0")["catalog"]["sync"], "started")
+        self.wait_until(lambda: len(self.journal("sync")) == 2, "the read's sync")
+        self.all_end()
+        self.assertEqual(self.finished("people", "faces"), [(0, 0)])
+
+    def test_settings_that_cannot_be_read_keep_the_passes_for_the_window(self) -> None:
+        """They might say work_after_close = false, which the default would turn into true."""
+        config = self.root / "config/chitra/config.toml"
+        config.parent.mkdir(parents=True)
+        for how, text, mode in (("malformed", "[icloud]\nwork_after_close = false\nnot toml\n", 0o600),
+                                ("unreadable", "[icloud]\nwork_after_close = false\n", 0o000)):
+            with self.subTest(how):
+                config.write_text(text)
+                config.chmod(mode)
+                self.owe("people", "faces")
+                syncs = len(self.journal("sync"))
+                self.synced(ago=OLD)
+                self.assertEqual(self.read("sync")["outcome"], "synced")
+                self.synced(ago=OLD)
+                self.assertEqual(self.read()["catalog"]["sync"], "started")
+                self.wait_until(lambda: len(self.journal("sync")) == syncs + 2, "the read's sync")
+                self.all_end()
+                self.assertEqual(self.finished("people", "faces"), [(0, 0)])
+                config.chmod(0o600)
+
     def ids_without_a_sync(self) -> set[str]:
         self.synced(ago=RECENT)
         ids = self.ids()
@@ -222,42 +310,33 @@ class CliSyncTests(WorkCase):
         self.assertGreater(after["synced_at"], before["synced_at"])
 
     def test_one_that_takes_too_long_goes_on_without_whoever_asked(self) -> None:
+        for held, file in (("the sync", self.hold_sync), ("the session's resume", self.hang)):
+            with self.subTest(held):
+                self.synced(ago=OLD)
+                (self.root / "journal").unlink(missing_ok=True)
+                file.write_text("changes")
+                result = self.read("sync", "--timeout", "1")
+                self.assertEqual((result["outcome"], result["changed"]), ("running", 0))
+                self.wait_until(lambda: self.journal("session" if file == self.hang else "request"), "the sync to be under way")
+                file.unlink()
+                self.one_sync()
+                self.assertEqual((self.count(), self.read()["catalog"]["sync"]), (123, "current"))
+
+    def test_stopping_one_holds_reads_back_but_not_the_user(self) -> None:
         self.hold_sync.write_text("changes")
-        result = self.read("sync", "--timeout", "1")
-        self.assertEqual((result["outcome"], result["changed"]), ("running", 0))
-        self.wait_until(self.lock_is_held, "the one in the background")
+        waiting = subprocess.Popen([BINARY, "sync", "--json"], env=self.env, stdout=subprocess.PIPE, pass_fds=(self.running,))
+        self.wait_until(lambda: self.journal("request"), "the sync's request")
+        self.assertEqual(self.run_cli("stop").returncode, 0)
+        self.assertEqual(json.loads(waiting.communicate(timeout=GUARD_SEC)[0])["outcome"], "stopped")
+        self.assertEqual(waiting.returncode, 1)
         self.hold_sync.unlink()
         self.all_end()
-        self.assertEqual(self.count(), 123)
-        # The same sync: whoever waited left it only once the other had asked for it.
-        self.assertEqual((len(self.journal("server")), self.journal("sync")), (1, ["incremental"]))
-
-    def test_a_helper_that_was_not_heard_of_is_no_hand_over(self) -> None:
-        self.hold_sync.write_text("changes")
-        hold = self.root / "hold_command"
-        hold.touch()
-        try:
-            run = self.run_cli("sync", "--timeout", "2", "--json")
-        finally:
-            hold.unlink()
-        self.assertEqual((run.returncode, json.loads(run.stdout)["outcome"]), (1, "failed"))
-
-    def test_one_that_a_read_started_too_late_does_nothing(self) -> None:
-        for reason in ("another runs", "one has just failed"):
-            with self.subTest(reason), self.lock.open("w") as lock:
-                if reason == "another runs":
-                    fcntl.lockf(lock, fcntl.LOCK_EX)
-                else:
-                    lock.write("failed")
-                    lock.flush()
-                self.assertEqual(self.run_cli("sync", "--for-read").returncode, 0)
-                self.assertEqual(self.journal("server"), [])
-        self.forget_last_attempt()
-        self.assertEqual(self.run_cli("sync", "--for-read").returncode, 0)
-        self.assertEqual(self.journal("sync"), ["incremental"])
-
-    def lock_is_held(self) -> bool:
-        return self.is_held(self.lock.name, fcntl.lockf)
+        for _ in range(2):
+            self.assertEqual(self.read()["catalog"]["sync"], "stopped")
+        self.assertIn("stopped with `chitra stop`", self.run_cli("albums").stderr)
+        self.assertEqual(len(self.journal("server")), 1)
+        self.assertEqual(self.read("sync")["outcome"], "synced")
+        self.assertEqual(self.read()["catalog"]["sync"], "current")
 
     # --- None ----------------------------------------------------------------------------------
 
@@ -266,7 +345,7 @@ class CliSyncTests(WorkCase):
         self.assertEqual(self.read()["catalog"]["sync"], "started")
         self.one_sync()
         asked = {what: self.journal(what) for what in ("server", "session", "libraries", "request", "download", "link")}
-        self.forget_last_attempt()  # which alone would hold another one back
+        self.assertFalse((self.data / "sync-attempt").exists())
         self.assertEqual(self.read()["catalog"]["sync"], "sign_in")
         run = self.run_cli("sync", "--json")
         self.assertEqual((run.returncode, json.loads(run.stdout)["outcome"]), (1, "sign_in"))
@@ -316,7 +395,14 @@ class CliSyncTests(WorkCase):
                 run = self.run_cli("sync", "--json", **env)
                 self.assertEqual((run.returncode, json.loads(run.stdout)["outcome"]), (1, reason))
         self.assertEqual(self.journal("server"), [])
-        self.assertFalse(self.lock.exists())
+
+    def test_icloud_out_of_reach_is_not_tried_again_at_once(self) -> None:
+        (self.root / "down").touch()
+        self.assertEqual(self.read()["catalog"]["sync"], "started")
+        self.wait_until(lambda: self.attempt(), "the attempt's end")
+        self.all_end()
+        self.assertEqual(self.read()["catalog"]["sync"], "offline")
+        self.assertEqual((len(self.journal("server")), self.journal("sync")), (1, []))
 
     # --- The index -----------------------------------------------------------------------------
 
@@ -366,14 +452,8 @@ class CliSyncTests(WorkCase):
         self.read("sync")
         self.assertTrue(done.exists())
         self.wait_until(lambda: not self.is_held("index-after-close.lock", fcntl.lockf), "the index run to end")
-        # One that goes on for another, whose sync ended just before it asked.
-        done.unlink()
-        self.cache_thumbnail(self.c, b"0 0 1 0")
-        self.assertEqual(self.read("sync", "--go-on")["outcome"], "recent")
-        self.assertTrue(done.exists())
-        self.wait_until(lambda: not self.is_held("index-after-close.lock", fcntl.lockf), "the index run to end")
         self.synced(ago=RECENT)
-        self.assertEqual({a["id"] for a in self.read("search", "--text", "1 0 0 0")["assets"]}, {self.a, self.b, self.c})
+        self.assertEqual({a["id"] for a in self.read("search", "--text", "1 0 0 0")["assets"]}, {self.a, self.b})
 
 
 if __name__ == "__main__":

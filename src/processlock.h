@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <cerrno>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -25,6 +27,16 @@ inline bool takeLock(int fd) {
 inline pid_t lockHolder(int fd) {
     struct flock lock = wholeFile();
     return fd >= 0 && ::fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type != F_UNLCK ? lock.l_pid : 0;
+}
+
+// Whether someone holds the file at path with flock(), as chitra-sync and the index worker lock. Tried
+// without waiting, and let go of at once.
+inline bool flockHeld(const char *path) {
+    const int fd = ::open(path, O_RDWR | O_CLOEXEC);
+    const bool held = fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    if (fd >= 0)
+        ::close(fd);
+    return held;
 }
 
 } // namespace chitra

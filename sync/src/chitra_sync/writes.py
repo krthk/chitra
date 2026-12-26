@@ -8,7 +8,7 @@ from typing import Any, Callable, TypeVar
 
 from pyicloud.common.cloudkit.models import CKModifyOperation, CKWriteRecord, CKZoneID, CKZoneIDReq
 from pyicloud.services.photos.constants import AlbumTypeEnum
-from pyicloud.services.photos.exceptions import PhotosApiError
+from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosRateLimited
 from pyicloud.services.photos.mappers import decode_encrypted_text, record_field_value
 from pyicloud.services.photos.service import _new_album_position
 
@@ -33,6 +33,10 @@ ASSET_WRITE_BATCH = 100  # the same for update_assets
 BUSY_BACKOFF_S = (0.5, 1.0, 2.0)  # the waits between tries; the last try's failure stands
 
 _T = TypeVar("_T")
+
+
+class NotConfirmed(Exception):
+    """A write went out, and iCloud may or may not have taken it. Never send it again."""
 
 
 def busy_code(exc: BaseException) -> str | None:
@@ -258,6 +262,83 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
     return album_id
 
 
+def _turned_down(exc: Exception) -> bool:
+    """Whether iCloud said that it didn't take a write. A server error or no answer says nothing."""
+    if isinstance(exc, (PhotosAuthError, PhotosRateLimited)):
+        return True
+    payload = getattr(exc, "payload", None)
+    if not isinstance(payload, dict):
+        return False
+    if (getattr(exc, "status", None) or 0) >= 500 and busy_code(exc) is None:
+        return False
+    records = [r for r in payload.get("records") or [] if isinstance(r, dict)]
+    codes = {str(entry["serverErrorCode"]) for entry in (payload, *records) if entry.get("serverErrorCode")}
+    return bool(codes) and "INTERNAL_ERROR" not in codes
+
+
+def delete_album(library: Any, album_id: str, *, authorize: Callable[[], bool] = lambda: True) -> None:
+    """Delete a user album, as pyicloud's PhotoAlbum.delete does: one update that sets only its
+    isDeleted. The photos in it are left alone. An album that is already gone counts as done.
+
+    The update carries the change tag of a lookup made just before. After a conflict the album is
+    looked up and sent once more; while iCloud is too busy for it, it is sent again. An answer
+    that doesn't confirm the deletion is settled by looking the album up. Raises
+    ``NotConfirmed`` when iCloud may have deleted it, anything else when it hasn't.
+    """
+    client = library._client
+    zone = CKZoneIDReq(**library.zone_id)
+
+    def current() -> Any | None:
+        """The album as iCloud has it now, or None once it is gone."""
+        response = _while_busy(lambda: _lookup(client, [album_id], zone), _ignore)
+        record = next((r for r in response.records if getattr(r, "recordName", None) == album_id), None)
+        error = getattr(record, "serverErrorCode", None)
+        if record is None or (error and error != "NOT_FOUND"):
+            raise ValueError(f"iCloud didn't say how the album is now: {error or 'no answer for it'}")
+        if (error or getattr(record, "deleted", False) is True  # a tombstone
+                or record_field_value(record, "isDeleted") or record_field_value(record, "isExpunged")):
+            return None
+        return record
+
+    def send(tag: str) -> Any:
+        if not authorize():
+            raise ValueError("iCloud writes unavailable")
+        operation = CKModifyOperation(
+            operationType="update",
+            record=CKWriteRecord(recordName=album_id, recordType="CPLAlbum", recordChangeTag=tag,
+                                 fields={"isDeleted": {"type": "INT64", "value": 1}}),
+        )
+        try:
+            return client.modify(operations=[operation], zone_id=zone, atomic=True)
+        except Exception as exc:
+            if _turned_down(exc):
+                raise
+            raise NotConfirmed(str(exc)) from exc
+
+    for last_try in (False, True):
+        album = current()
+        if album is None:
+            return
+        if (getattr(album, "recordType", None) != "CPLAlbum" or not album.recordChangeTag
+                or record_field_value(album, "albumType") not in (None, AlbumTypeEnum.ALBUM.value)):
+            raise ValueError("not a user album")
+        try:
+            response = _while_busy(lambda: send(album.recordChangeTag), _ignore)
+            break
+        except PhotosApiError as exc:
+            if last_try or not _conflict(exc.payload):
+                raise
+    if any(getattr(r, "recordName", None) == album_id and record_field_value(r, "isDeleted") == 1
+           for r in response.records):
+        return
+    try:
+        album = current()
+    except Exception as exc:
+        raise NotConfirmed(str(exc)) from exc
+    if album is not None:
+        raise NotConfirmed("iCloud took the change, but still has the album")
+
+
 def album_relation(library: Any, asset_id: str, album_id: str) -> CKModifyOperation:
     """The create that makes an asset a member of a user album: one CPLContainerRelation, as
     Photos writes it."""
@@ -276,7 +357,8 @@ def album_relation(library: Any, asset_id: str, album_id: str) -> CKModifyOperat
 
 def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Callable[[], bool] = lambda: True,
                  on_busy: Callable[[str], None] = lambda code: None) -> bool:
-    """Make an asset a member of a user album (``album_relation``).
+    """Make an asset a member of a user album (``album_relation``). For a photo just read back
+    from the album's own zone: unlike ``add_batch_to_album``, this doesn't check that it is there.
 
     A relation that already exists (the photo was in the album) counts as done, and returns
     True. ``on_busy`` hears each time CloudKit was too busy to take it, before it is sent again.
@@ -302,11 +384,17 @@ def add_to_album(library: Any, asset_id: str, album_id: str, *, authorize: Calla
 
 
 def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_added: Callable[[list[str]], None],
+                       on_unavailable: Callable[[list[str]], None],
                        authorize: Callable[[], bool] = lambda: True,
                        on_busy: Callable[[str], None] = lambda code: None) -> dict[str, str]:
     """``add_to_album`` for up to ``ALBUM_ADD_BATCH`` photos in one request; returns the error
-    code of each photo that isn't confirmed: ``NOT_ACKNOWLEDGED`` for one an answer left out,
+    code of each photo sent that isn't confirmed: ``NOT_ACKNOWLEDGED`` for one an answer left out,
     which iCloud may have taken, else iCloud's refusal.
+
+    The photos are looked up first: iCloud takes a relation to a photo that has no record in the
+    zone, as many Shared Library photos don't, and Apple's devices then delete it (#684).
+    ``on_unavailable`` hears those without a live record before anything is sent, so that is known
+    even if the write raises; nothing is sent for them.
 
     The same record per photo, in a batch that isn't atomic, so one refused photo doesn't
     keep the others out. ``on_added`` hears the photos iCloud confirmed after every request:
@@ -315,8 +403,15 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
     have taken it.
     """
     zone = CKZoneIDReq(**library.zone_id)
-    pending = {f"{asset_id}-IN-{album_id}": asset_id for asset_id in asset_ids}
+    if not authorize():
+        raise ValueError("iCloud writes unavailable")
+    found = _photos(library._client, asset_ids, zone)
+    if gone := [asset_id for asset_id in asset_ids if asset_id not in found]:
+        on_unavailable(gone)
     refused: dict[str, str] = {}
+    pending = {f"{asset_id}-IN-{album_id}": asset_id for asset_id in asset_ids if asset_id in found}
+    if not pending:
+        return refused
     for delay in (*BUSY_BACKOFF_S, None):
         if not authorize():
             raise ValueError("iCloud writes unavailable")

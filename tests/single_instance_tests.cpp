@@ -28,6 +28,7 @@
 #include "clicatalog.h"
 #include "clifetch.h"
 #include "fixture_assets.h"
+#include "standin.h"
 #include "indexafterclose.h"
 #include "processfd.h"
 #include "schemamigrations.h"
@@ -139,7 +140,7 @@ class SingleInstanceTests : public QObject {
         if (!image.save(cacheDir + "/display/shown.png") || !fixtures::seedAssets(db, "icloud", assets)
             || !db.recordCacheEntry("icloud|a/b+c=%|d", chitra::CacheTier::Display, "display/shown.png", 1, 1))
             return false;
-        QFile sidecar(sidecarPath());
+        QFile sidecar(m_dataHome.filePath("fake-sync"));
         return sidecar.open(QIODevice::WriteOnly)
             && sidecar.write("#!/usr/bin/env python3\n"
                              "import json, os, sys, time\n"
@@ -195,9 +196,10 @@ class SingleInstanceTests : public QObject {
                              "                emit(event='asset_failed', reason='record gone', **asset)\n"
                              "    elif cmd == 'shutdown':\n"
                              "        break\n") > 0
-            && sidecar.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            && sidecar.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)
+            && standIn(sidecar.fileName()) == sidecarPath();
     }
-    QString sidecarPath() const { return m_dataHome.filePath("fake-sync"); }
+    QString sidecarPath() const { return m_dataHome.filePath("fake-sync.standin"); }
 
     static std::unique_ptr<QProcess> chitraCli(const QStringList &args) {
         auto process = std::make_unique<QProcess>();
@@ -943,7 +945,7 @@ private slots:
                      "original of " + file.toObject().value("id").toString().toUtf8());
         const QStringList did = journal();
         // One sidecar, which was asked for the downloads only.
-        QCOMPARE(did.mid(0, 4), (QStringList{"arrive downloads-only", "start", "command hello", "command auth_resume"}));
+        QCOMPARE(did.mid(0, 4), (QStringList{"start", "arrive guest", "command hello", "command auth_resume"}));
         QCOMPARE(did.filter("command ").size(), 5);
         QCOMPARE(asked(), (QStringList{"original ok", "original bad", "original next1"}));
         QCOMPARE(did.last(), QStringLiteral("stop"));
@@ -1091,7 +1093,7 @@ private slots:
         QCOMPARE(finish(*process), 3);
         QCOMPARE(reasons(output(*process)), QStringList{
             "ok: the library's folder can't be shared between Chitra's programs, because its file system has no "
-            "file locks or no sockets: only the app can download there"});
+            "file locks or no sockets: Chitra can't sync or download there"});
         QVERIFY(sidecarsGone());
     }
 
@@ -1374,7 +1376,10 @@ private slots:
         QCOMPARE(text.count("Larger images can't be downloaded: not signed in to iCloud: open Chitra"), 1);
         QCOMPARE(asked(), QStringList());
 
-        // A folder that can't be shared is no outage, and opening the app wouldn't help.
+        // A folder that can't be shared is no outage, and opening the app wouldn't help. (No app
+        // runs a server there either.)
+        if (appRuns)
+            return;
         QVERIFY(writeFile(home.filePath("auth"), "not_lockable"));
         process = fetchingCli({"index", "--fetch", "--json"}, sidecar);
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
@@ -1536,6 +1541,107 @@ private slots:
         QVERIFY(index({"--fetch", "--fetch-thumbnails"}));
         QCOMPARE(output.count("can't be downloaded: not signed in"), 1);
         QCOMPARE(asked(), QStringList());
+    }
+
+    // #679: the faces found in thumbnails `--fetch-thumbnails` downloads are named before it ends, so a search by name
+    // finds them; the builds of the photos fetched, a batch at a time, name nothing.
+    void indexFetchNamesTheFacesItFinds() {
+        if (!*CHITRA_NAMING_PYTHON)
+            QSKIP("No Python with numpy for the worker's naming (CMakeLists.txt, CHITRA_NAMING_PYTHON)");
+        LibraryHome home;
+        QVERIFY(home.isValid());
+        const QList<const char *> names{"XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "CHITRA_INDEX_WORKER",
+                                        "CHITRA_INDEX_MODEL", "CHITRA_INDEX_FACE_MODEL", "INDEX_NAMES"};
+        QList<QByteArray> values;
+        for (const char *name : names)
+            values << qgetenv(name);
+        const auto restore = qScopeGuard([&] {
+            for (qsizetype i = 0; i < names.size(); ++i)
+                values.at(i).isNull() ? qunsetenv(names.at(i)) : qputenv(names.at(i), values.at(i));
+        });
+        qputenv("XDG_DATA_HOME", home.path().toUtf8());
+        qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
+        qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
+        qputenv("CHITRA_INDEX_WORKER", "\"" CHITRA_NAMING_PYTHON "\" \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        qputenv("CHITRA_INDEX_MODEL", "fake 1 4");
+        qputenv("CHITRA_INDEX_FACE_MODEL", "fake-faces 4 0.46");
+        qputenv("INDEX_NAMES", "1");
+        const QDir cache(home.filePath("cache/chitra"));
+        QVERIFY(QDir().mkpath(home.filePath("chitra")) && cache.mkpath("files"));
+        const auto writeFile = [](const QString &path, const QByteArray &data) {
+            return QDir().mkpath(QFileInfo(path).path()) && [&] {
+                QFile file(path);
+                return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+            }();
+        };
+        // Ana's face is in "shown", whose thumbnail is here; "face0" and "face1" have only a preview.
+        const QStringList ids{"face0", "face1", "shown"};
+        {
+            chitra::CatalogDb db(home.filePath("chitra/catalog.db"));
+            QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets;
+            for (const QString &id : ids) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = id;
+                a.filename = QStringLiteral("IMG.HEIC");
+                a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
+                a.localDay = 20260710;
+                a.width = a.height = 400;
+                assets.push_back(a);
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+            for (const QString &id : ids) {
+                const bool shown = id == "shown";
+                QVERIFY(writeFile(cache.filePath("files/" + id), shown ? "1 0 0 0\nface 1 0 0 0" : "1 0 0 0"));
+                QVERIFY(db.recordCacheEntry("icloud|" + id, shown ? chitra::CacheTier::Thumb : chitra::CacheTier::Preview,
+                                            "files/" + id, 1, 1));
+            }
+            QCOMPARE(sqlite3_exec(db.handle(), "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'ana', 'Ana');"
+                                               "INSERT INTO face_crops (source_id, crop_id, person_id, cached) VALUES ('icloud', 'c1', 'ana', 1);",
+                                  nullptr, nullptr, nullptr), SQLITE_OK);
+        }
+        QVERIFY(writeFile(chitra::CacheManager::faceCropPath(cache.path(), "c1"), "1 1 1 1\nface 1 0 0 0"));
+        const QString sidecar = home.filePath("fetch-sync");
+        QVERIFY(makeFetchSidecar(sidecar));
+        QVERIFY(writeFile(home.filePath("images"), "{\"face\": \"0 1 0 0\\nface 1 0 0 0\"}"));
+
+        SingleInstance running;
+        QVERIFY(running.claim());
+        chitra::Backend backend(fetchingApp(sidecar));
+        backend.serve(&running);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+
+        QByteArray output;
+        const auto index = [&](const QStringList &flags) {
+            auto process = fetchingCli(QStringList{"index"} + flags, sidecar);
+            const bool done = QTest::qWaitFor([&] { return ended(*process); }, 60000);
+            output = process->readAllStandardOutput() + process->readAllStandardError();
+            return done && process->exitCode() == 0;
+        };
+        const auto found = [&] {
+            auto search = chitraCli({"search", "--person", "Ana", "--json"});
+            if (!search->waitForFinished(15000))
+                return QStringList{"timed out"};
+            QStringList ids;
+            for (const QJsonValue asset : QJsonDocument::fromJson(search->readAllStandardOutput()).object()["assets"].toArray())
+                ids << asset["id"].toString();
+            ids.sort();
+            return ids;
+        };
+        QVERIFY2(index({"--json"}), output.constData());
+        QCOMPARE(found(), QStringList{"shown"});
+        QVERIFY2(index({"--fetch-thumbnails", "--json"}), output.constData());
+        const QByteArray fetched = output;
+        QCOMPARE(found(), (QStringList{"face0", "face1", "shown"}));
+        QVERIFY2(fetched.contains("\"stage\": \"names\""), fetched.constData()); // how far it is, which the app shows
+        // What became of the downloads is the last line, after the names, as without them.
+        QList<QByteArray> lines = fetched.split('\n');
+        lines.removeIf([](const QByteArray &line) { return !line.startsWith('{'); });
+        const QJsonObject last = QJsonDocument::fromJson(lines.value(lines.size() - 1)).object();
+        QCOMPARE(last["event"].toString(), QString("fetch_done"));
+        QCOMPARE(last["fetched"].toInt(), 2);
+        QVERIFY(fetched.indexOf("\"stage\": \"names\"") < fetched.lastIndexOf("fetch_done"));
     }
 
     // A stand-in for uv, which `chitra index` starts its worker with: "text" lists one photo (or
@@ -1908,8 +2014,8 @@ private slots:
         QCOMPARE(sync.value("done"), QJsonValue(20));
         QCOMPARE(sync.value("total"), QJsonValue(80));
         const QByteArray text = cli({"status"})->readAllStandardOutput();
-        for (const char *line : {"The Chitra window is closed. Work goes on", "Syncing with iCloud (20 of 80)", "Uploading: 2 files left",
-                                 "1 upload failed", "needs you to sign in", "1 deletion from iCloud held", "are paused",
+        for (const char *line : {"The Chitra window is closed. Work continues", "Syncing with iCloud (20 of 80)", "Uploading: 2 files left",
+                                 "1 upload failed", "needs you to sign in", "1 deletion from iCloud held", "Sync is paused",
                                  "Work ends with the window"})
             QVERIFY2(text.contains(line), text);
 
@@ -1979,7 +2085,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
         auto stop = chitraCli({"stop"});
         QCOMPARE(finish(*stop), 0);
-        QCOMPARE(stop->readAllStandardOutput(), QByteArray("Stopped. The next start of Chitra goes on from there.\n"));
+        QCOMPARE(stop->readAllStandardOutput(), QByteArray("Stopped. Chitra continues from there the next time it starts.\n"));
         QVERIFY(!lib.alone());
         QCOMPARE(lib.index().value("waiting_for"), QJsonValue("app"));
         auto again = chitraCli({"stop"});
@@ -1995,7 +2101,7 @@ private slots:
         QCOMPARE(lib.index().value("waiting_for"), QJsonValue("battery"));
         auto text = chitraCli({"status"});
         finish(*text);
-        QVERIFY(text->readAllStandardOutput().contains("while on battery"));
+        QVERIFY(text->readAllStandardOutput().contains("paused on battery"));
         lib.open();
         QTRY_COMPARE_WITH_TIMEOUT(lib.app->autoIndex()->state(), QStringLiteral("battery"), 15000);
         lib.close();
@@ -2043,6 +2149,15 @@ private slots:
         for (const char *suffix : {"-wal", "-shm"})
             QFile::remove(lib.options.dataDir + "/catalog.db" + suffix);
         QVERIFY(QFile::remove(lib.options.dataDir + "/catalog.db") && QFile::rename(path, lib.options.dataDir + "/catalog.db"));
+        { // A command doesn't (#704): it leaves the run and the library as they are.
+            chitra::CatalogDb db(lib.options.dataDir + "/catalog.db");
+            QString error;
+            QVERIFY(!db.upgradeAndOpenReadOnly(&error, [&] { return chitra::whatElseUsesTheLibrary(lib.options.dataDir); }));
+            QVERIFY2(error.startsWith("Getting search ready from before the update is at work"), qPrintable(error));
+            QCOMPARE(db.migrationOutcome().status, chitra::MigrationOutcome::Status::Busy);
+            QVERIFY(lib.alone());
+            QVERIFY(chitra::SchemaMigrations::listBackups(lib.options.dataDir + "/catalog.db").isEmpty());
+        }
         chitra::CatalogDb db(lib.options.dataDir + "/catalog.db");
         QVERIFY(db.open());
         QCOMPARE(db.migrationOutcome().status, chitra::MigrationOutcome::Status::Migrated);
@@ -2125,11 +2240,56 @@ private slots:
             QVERIFY(sidecarsGone());
         }
 
+        // A command upgrades only alone, and stops nothing (#704): not under a window, which may have no sidecar,
+        // nor under a server, which may serve one.
+        const QString data = m_dataHome.filePath("chitra");
+        const auto command = [&] {
+            chitra::CatalogDb db(path);
+            QString error;
+            if (db.upgradeAndOpenReadOnly(&error, [&] { return chitra::whatElseUsesTheLibrary(data); }))
+                return QStringLiteral("upgraded");
+            return db.migrationOutcome().status == chitra::MigrationOutcome::Status::Busy ? error : QStringLiteral("failed: ") + error;
+        };
+        const auto unchanged = [&] {
+            sqlite3 *raw = nullptr;
+            const bool same = sqlite3_open_v2(path.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK
+                && chitra::SchemaMigrations::userVersion(raw) == steps.last().version;
+            sqlite3_close(raw);
+            return same;
+        };
+        qsizetype backups = chitra::SchemaMigrations::listBackups(path).size();
+        QVERIFY(makeOld());
+        {
+            SingleInstance window;
+            QVERIFY(window.claim());
+            const QString error = command();
+            QVERIFY2(error.startsWith("A Chitra window from before the update is at work on the photo library"), qPrintable(error));
+            QVERIFY2(!error.contains('\n'), qPrintable(error));
+            QVERIFY(unchanged());
+        }
+        QVERIFY(QFile::remove(m_dataHome.filePath("outdated")));
+        {
+            chitra::Backend backend(fetchingApp(fetchSidecarPath()));
+            QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+            QCOMPARE(chitra::SchemaMigrations::listBackups(path).size(), backups + 1); // the window upgraded that one
+            backups += 1;
+            QVERIFY(makeOld());
+            const QString error = command();
+            QVERIFY2(error.startsWith("chitra-sync from before the update is at work on the photo library"), qPrintable(error));
+            QVERIFY(unchanged());
+            QVERIFY(!sidecarsGone());
+            QCOMPARE(backend.authState(), QStringLiteral("authenticated"));
+        }
+        QCOMPARE(chitra::SchemaMigrations::listBackups(path).size(), backups);
+        QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated); // the window's own open ends it
+        QVERIFY(sidecarsGone());
+
         // One that closed its socket and hasn't let go of the library: nothing is migrated under it.
         QVERIFY(makeOld());
-        const QString data = m_dataHome.filePath("chitra");
         const int lock = ::open(qPrintable(data + "/chitra-sync.lock"), O_RDWR | O_CLOEXEC);
         QCOMPARE(::flock(lock, LOCK_EX | LOCK_NB), 0);
+        QVERIFY(command().startsWith("chitra-sync from before the update"));
+        QVERIFY(unchanged());
         {
             chitra::CatalogDb db(path);
             QString error;
@@ -2140,7 +2300,7 @@ private slots:
         }
         ::close(lock);
         QCOMPARE(chitra::syncserver::stop(data), chitra::syncserver::Stop::NotRunning);
-        QCOMPARE(open(), chitra::MigrationOutcome::Status::Migrated); // and this time it is
+        QCOMPARE(command(), QStringLiteral("upgraded")); // and this time it is, by a command alone
         QVERIFY(QFile::remove(data + "/chitra-sync.lock"));
         QCOMPARE(chitra::syncserver::stop(data), chitra::syncserver::Stop::NotRunning);
         QVERIFY(!QFile::exists(data + "/chitra-sync.lock"));

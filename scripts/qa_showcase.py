@@ -85,6 +85,8 @@ VIEW_PRESETS: dict[str, dict] = {
     "app-menu": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "applicationMenu"},
     "preferences": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "preferencesDialog"},
     "sign-out": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "signOutDialog"},
+    "delete-album": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "deleteAlbumDialog",
+                     "open_with": {"albumTitle": "Nordic Coast"}},
     # Searches: "found" is what the index holds for them (stage_search), by number in the manifest;
     # without it there is no index yet.
     "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea",
@@ -374,6 +376,8 @@ for line in sys.stdin:
         if auth_state == "authenticated":
             activity = Path(__file__).with_name("activity").exists()
             emit({{"event": "sync_progress", "zone": "PrimarySync", "synced": 0, "total": 0, "phase": "albums" if activity else "idle"}})
+            if not activity:
+                emit({{"event": "sync_outcome", "ok": True}})
             if activity:
                 emit({{"event": "background_progress", "phase": "details", "done": 21400, "total": 67000}})
     elif cmd == "fetch_assets":
@@ -416,6 +420,18 @@ for line in sys.stdin:
             "done": done,
             "failed": [] if ok else [{{"asset_id": i, "code": "refused"}} for i in message["asset_ids"]],
         }})
+    elif cmd == "album_add":
+        ok = can_write and auth_state == "authenticated" and db is not None
+        album_id, added = message["album_id"], message["asset_ids"] if ok else []
+        if ok:
+            with sqlite3.connect(db) as conn:
+                conn.executemany("INSERT OR IGNORE INTO album_assets (source_id, album_id, asset_id, position) "
+                                 "VALUES ('icloud', ?, ?, 0)", [(album_id, asset_id) for asset_id in added])
+                conn.execute("UPDATE albums SET item_count=(SELECT COUNT(*) FROM album_assets a WHERE "
+                             "a.source_id=albums.source_id AND a.album_id=albums.album_id) WHERE album_id=?", (album_id,))
+            emit({{"event": "albums_updated"}})
+        emit({{"event": "album_added", "id": message["id"], "album_id": album_id, "ok": ok, "added": added,
+              "failed": [] if ok else [{{"asset_id": i, "code": "refused"}} for i in message["asset_ids"]]}})
     elif cmd == "deletions_apply" and db is not None:
         with sqlite3.connect(db) as conn:
             count = conn.execute("UPDATE assets SET is_deleted=1 WHERE asset_id IN "
@@ -527,6 +543,11 @@ def build_showcase_profile(
 
     if auth != "offline":
         write_mock_sidecar(session / "mock_sidecar.py", auth_mode=auth)
+        # The app connects to the library's socket: tests/standin_server.py puts the mock behind it.
+        launcher = session / "mock_sidecar"
+        launcher.write_text(f"#!/bin/sh\nexec python3 -I -S '{ROOT / 'tests/standin_server.py'}' "
+                            f"'{session / 'mock_sidecar.py'}' \"$@\"\n")
+        launcher.chmod(0o755)
 
     db_path = session / "data/chitra/catalog.db"
     _apply_schema(root, db_path)
@@ -760,7 +781,7 @@ def showcase_environment(session: Path, inherited: dict[str, str], *, auth: str 
         env.update(CHITRA_OFFLINE="1", CHITRA_SYNC_BIN="/usr/bin/false",
                    CHITRA_ICLOUD_WRITES="0")
     else:
-        env.update(CHITRA_OFFLINE="0", CHITRA_SYNC_BIN=str(session / "mock_sidecar.py"),
+        env.update(CHITRA_OFFLINE="0", CHITRA_SYNC_BIN=str(session / "mock_sidecar"),
                    CHITRA_ICLOUD_WRITES="1")
     return env
 
@@ -971,6 +992,8 @@ def capture_shot(
             env["CHITRA_LOOK_VIEW"] = preset["view"]
         if preset.get("open"):
             env["CHITRA_LOOK_OPEN"] = preset["open"]
+        if preset.get("open_with"):
+            env["CHITRA_LOOK_OPEN_WITH"] = json.dumps(preset["open_with"])
         if preset.get("type"):
             env["CHITRA_LOOK_TYPE"] = preset["type"]
         if preset.get("search"):

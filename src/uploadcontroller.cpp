@@ -200,12 +200,12 @@ QString UploadController::statusText() const {
     if (uploading())
         return tr("Uploading %Ln files to iCloud…", "", pending);
     if (!m_hooks.canUpload())
-        return m_hooks.writesEnabled() ? tr("%Ln files wait until iCloud is connected", "", pending)
-                                       : tr("%Ln files wait until iCloud writes are on", "", pending);
+        return m_hooks.writesEnabled() ? tr("%Ln uploads waiting for iCloud", "", pending)
+                                       : tr("%Ln uploads waiting: changes to iCloud are off", "", pending);
     const bool offline = std::any_of(m_items.cbegin(), m_items.cend(), [](const Item &i) {
         return i.state == QLatin1String("queued") && !i.code.isEmpty();
     });
-    return offline ? tr("%Ln files wait for a connection to iCloud", "", pending)
+    return offline ? tr("%Ln uploads waiting for iCloud", "", pending)
                    : tr("%Ln files waiting to upload", "", pending);
 }
 
@@ -323,7 +323,7 @@ bool UploadController::refuse(const QString &albumId) {
     }
     m_hooks.error(m_hooks.writesEnabled()
                       ? tr("Can’t add photos while iCloud isn’t connected. Sign in or check the connection, then try again.")
-                      : tr("Adding photos to iCloud needs iCloud writes. Turn them on with writes = true under [icloud] in config.toml."));
+                      : tr("Changes to iCloud are off. Turn on “Allow changes to iCloud” in Preferences, then restart Chitra."));
     return true;
 }
 
@@ -447,7 +447,7 @@ void UploadController::paste(const QString &albumId) {
             --self->m_pasting;
             emit self->changed();
             if (!ok)
-                self->m_hooks.error(tr("Could not save the pasted image."));
+                self->m_hooks.error(tr("Couldn’t save the pasted image."));
             else if (generation != self->m_generation) // the library was removed meanwhile
                 self->dropPasted({uploads::File{path}});
             else
@@ -459,8 +459,8 @@ void UploadController::paste(const QString &albumId) {
 void UploadController::scanned(const uploads::Scan &scan, const QString &albumId) {
     if (!scan.skipped.isEmpty()) {
         m_hooks.notice(scan.skipped.size() == 1
-                           ? tr("Skipped %1: iCloud doesn't take this kind of file.").arg(scan.skipped.constFirst())
-                           : tr("Skipped %1 and %Ln others: iCloud doesn't take these kinds of file.", "", int(scan.skipped.size()) - 1)
+                           ? tr("Skipped %1: iCloud doesn’t take this kind of file.").arg(scan.skipped.constFirst())
+                           : tr("Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.", "", int(scan.skipped.size()) - 1)
                                  .arg(scan.skipped.constFirst()));
     }
     if (scan.files.isEmpty()) {
@@ -610,7 +610,7 @@ void UploadController::onQueued(int requestId, bool ok, const QString &code, con
         else if (code == QLatin1String("album_unavailable"))
             m_hooks.error(tr("This album can’t take photos. Choose an album of your own."));
         else
-            m_hooks.error(tr("Could not add these files to iCloud."));
+            m_hooks.error(tr("Couldn’t add these files to iCloud."));
         return;
     }
     const bool hold = std::exchange(m_requestHold, false);

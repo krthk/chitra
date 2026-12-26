@@ -12,11 +12,12 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Hashable, Iterable, Protocol, TextIO
+from typing import Any, Callable, Hashable, Iterable, Iterator, Protocol, TextIO
 from urllib.parse import urlencode, urljoin
 
 import requests
@@ -76,6 +77,7 @@ from .probe import (
 )
 from .records import (
     DETAIL_KEYS,
+    FACES_KEYS,
     FACE_CROP_FILE_KEY,
     MEDIA_ANIMATED,
     MEDIA_KINDS_NOT_FROM_ASSET,
@@ -86,6 +88,7 @@ from .records import (
     _asset_to_row,
     _cache_plan_for_info,
     _coerce_epoch_ms,
+    _confirmed_faces,
     _decode_b64_text,
     _extract_master_ref_name,
     _extract_record_download_url,
@@ -103,8 +106,8 @@ from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
 from .uploads import PERSONAL_ZONE, Uploader
 from .writes import (
-    ALBUM_ADD_BATCH, ASSET_WRITE_BATCH, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, UNAVAILABLE, add_batch_to_album,
-    album_title_ok, busy_code, create_album, update_assets,
+    ALBUM_ADD_BATCH, ASSET_WRITE_BATCH, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, UNAVAILABLE, NotConfirmed,
+    add_batch_to_album, album_title_ok, busy_code, create_album, delete_album, update_assets,
 )
 
 # Immediately prefetch thumbnails for the newest items as the first crawl page arrives
@@ -128,8 +131,8 @@ GC_COLLECT_EVERY_PAGES = 20
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 20
-# All that a guest (`serve --downloads-only`) may do. No sign-in and no code: what needs the user
+PROTOCOL_VERSION = 25
+# All that a guest (a command's connection, docs/sync-protocol.md) may do. No sign-in and no code: what needs the user
 # waits for the app. No write to iCloud either, and a sync only when _refuse_sync has nothing against it.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link",
                                      "sync_start", "shutdown"})
@@ -140,7 +143,7 @@ ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
 # for a write it can actually perform (favorite #23, single-asset delete #24, upload #236,
-# adding uploads to an album #237; hide remains unavailable).
+# albums #237, #573, #672; hide remains unavailable).
 WRITE_SUPPORT: dict[str, bool] = {key: key in ("canFavorite", "canDelete", "canUpload", "canAlbums")
                                   for key in CAPABILITY_KEYS}
 
@@ -501,6 +504,7 @@ class SyncServer:
         self._icloud_writes = previous._icloud_writes if previous else False
         self._favorite_lock = threading.Lock()
         self._asset_write_thread: threading.Thread | None = None
+        self._album_delete_thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
         self._discovery_api: Any | None = None  # the session _discovery_thread was started for
         # A session opening and an older session's failure being reported take turns, so the
@@ -519,6 +523,7 @@ class SyncServer:
         self._delta_read_to_end = False
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False
+        self._album_delete_busy = False
         self._uploader = Uploader(self)
         # Confirmed writes during this sync override records fetched before the write.
         # Cleared before the next sync, whose fresh server reads are authoritative.
@@ -536,15 +541,23 @@ class SyncServer:
         # didn't store: it gives way to a sync_start, queued the same way.
         self._sync_backfilling = False
         self._failed_face_crops: set[str] = set()  # not downloaded by an earlier people pass
-        # The user paused library updates: as the app's `hello` says, then sync_stop until sync_start.
+        # The user paused syncing: as the app's `hello` says, then sync_stop until sync_start.
         self._sync_paused = previous._sync_paused if previous else False
         # The same without what _rest() adds, which stops no guest's sync.
         self._user_paused = previous._user_paused if previous else False
         # The guests that wait for a sync, each with its request's id. Under _state_lock.
         self._sync_askers: list[tuple[Hashable, Any]] = []
-        self._sync_reading = False  # the running sync has yet to read all there is: who asks now is answered by it. Under _state_lock.
+        # A sync that a guest or a read asked for is still to read the albums, or waits for the session to be
+        # resumed: it is finished whoever leaves. Set by _sync_for_guest. Under _state_lock.
+        self._sync_owed = False
+        # Without the app, the running sync that a guest asked for goes on to its passes (#707). Not
+        # _working_on, which also lets uploads go on. Under _state_lock.
+        self._guest_passes = False
+        self._stopped = False  # by `chitra stop`: this process ends. Under _state_lock.
+        self._sync_reading = False  # the running sync has yet to read all the photos' changes: who asks now is answered by it. Under _state_lock.
         self._sync_changes = [0, 0]  # photos that it added or changed, and deleted. Under _batch_lock.
         self._sync_failure = ""  # what went wrong in it
+        self._sync_told = False  # the app knows how it went
         # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
 
@@ -740,13 +753,18 @@ class SyncServer:
             self._auth_state = payload
             self._note_sign_in(payload["state"])
             self._emit(payload)
+        self._go_on_with_owed_sync(payload["state"])
         self._emit_capabilities()
+
+    @property
+    def _sign_in_marker(self) -> Path:
+        return self.db.db_path.with_name("sign-in-needed")
 
     def _note_sign_in(self, state: str) -> None:
         """Leave word for `chitra status` when the user has to sign in: the next one may find no server."""
         if self._retired or state in ("offline", "clearing_library"):
             return
-        note = self.db.db_path.with_name("sign-in-needed")
+        note = self._sign_in_marker
         try:
             if state == "authenticated":
                 note.unlink(missing_ok=True)
@@ -754,7 +772,7 @@ class SyncServer:
                 note.write_text(state)
         except OSError as exc:
             self._log(f"Could not note the sign-in's state: {exc.strerror}")
-        if self._working_on and state != "authenticated":
+        if (self._working_on or self._guest_passes) and state != "authenticated":
             self._log(f"The iCloud session has ended ({state}): the rest waits until Chitra is open")
 
     def capabilities(self) -> dict[str, bool]:
@@ -861,6 +879,8 @@ class SyncServer:
         self._downloader.join(timeout=0.5)
         if self._asset_write_thread:
             self._asset_write_thread.join(timeout=2.0)
+        if self._album_delete_thread:
+            self._album_delete_thread.join(timeout=2.0)
         if self._apply_thread:
             self._apply_thread.join(timeout=2.0)
         self._uploader.join(timeout=2.0)
@@ -869,28 +889,25 @@ class SyncServer:
 
     def client_left(self, client: Hashable) -> None:
         """``client`` is gone: end what only it wanted. After the app that is its video, and also
-        the sync and the uploads unless they are to go on (`hello`, or paused, or no session)."""
+        the sync and the uploads unless they are to go on (`hello`, or paused, or no session).
+        A sync that a guest asked for goes on."""
         if client is None:
             with self._session_lock:
-                self._working_on = (self._work_after_close and not self._sync_paused and not self._clearing
-                                    and self._auth_ready.is_set())
+                self._working_on = self._goes_on_without_app()
                 self._app_here = False  # before drop_client wakes the worker that was kept for the viewer
         self._downloader.drop_client(client)
         with self._link_lock:
             self._link_requests = collections.deque(r for r in self._link_requests if r[0] is not client)
         with self._state_lock:
             self._sync_askers = [asker for asker in self._sync_askers if asker[0] is not client]
-            wanted = bool(self._sync_askers)
         if client is None:
             self._close_video()
             # The writes it asked for finish, so the writes switch stays as it left it; a guest
             # can send none.
-            if self.works_alone():
+            if self._working_on:
                 self._log("Chitra has closed; its sync and uploads go on")
-            elif not self._working_on:
-                self._rest(stop_sync=not wanted)
-        elif not wanted and not self._app_here and not self._working_on:
-            self._stop_sync()  # it was this guest's
+            else:
+                self._rest(stop_sync=not self._sync_owed)
 
     def _rest(self, *, stop_sync: bool = True) -> None:
         """Stop the sync and the uploads: the next of either waits for the app's next hello, but for
@@ -903,23 +920,41 @@ class SyncServer:
     def works_alone(self) -> bool:
         """Whether anything is left to do that needs no client: the one place that says so.
 
-        A sync with its passes, and uploads that can be sent. Not what waits for the user (a
-        sign-in, held deletions, an upload in its Undo window), nor what only the window needs.
+        A sync that a guest asked for. After the app a sync with its passes, and uploads that can be
+        sent. Not what waits for the user (a sign-in, held deletions, an upload in its Undo window),
+        nor what only the window needs. Also right before client_left has run for the app.
         """
+        return (self._sync_owed or (self._guest_passes and self._sync_running)
+                or (self._goes_on_without_app() if self._app_here else self._working_on and self._has_work()))
+
+    def _goes_on_without_app(self) -> bool:
+        return self._may_go_on_without_app() and self._has_work()
+
+    def _may_go_on_without_app(self) -> bool:
+        # The user's pause: the one _rest() adds once the app has left stops no guest's sync (#707).
+        return (self._work_after_close and not self._user_paused and not self._clearing
+                and self._auth_ready.is_set())
+
+    def _has_work(self) -> bool:
         # The uploads first: they may leave a sync to do, which runs before they end.
-        return self._working_on and (self._uploader.busy() or self._sync_running)
+        return self._uploader.busy() or self._sync_running
 
     def _work_ended(self) -> None:
         """A sync or the uploads have ended. No timer looks for that."""
-        if self._working_on and not self.works_alone():
+        if self._working_on and not self._has_work():
+            self._working_on = False
             self._log("Nothing is left to do until Chitra is open")
         self._on_settled()
 
     def report(self) -> dict[str, Any]:
         """What goes on, for `chitra status`. Reads no file, and waits for nothing that takes long."""
         _zone, done, total, phase = self._progress
-        return {"sync": {"running": self._sync_running, "phase": "" if phase == "idle" else phase,
-                         "done": done, "total": total},
+        # reading: the photos' changes are being read, or will be: by the sync that follows this one, or once the
+        # session is open. A read that sees it needs to ask for nothing (hub.py, src/syncserver.cpp).
+        reading = ((self._sync_reading and not self._sync_cancel.is_set()) or self._sync_next_mode is not None
+                   or (self._sync_owed and not self._sync_running))
+        return {"sync": {"running": self._sync_running or self._sync_owed, "reading": reading,
+                         "phase": "" if phase == "idle" else phase, "done": done, "total": total},
                 "background": dict(zip(("phase", "done", "total"), self._background)),
                 "uploading": self._uploader.busy(), "auth": (self._auth_state or {}).get("state", "")}
 
@@ -942,12 +977,13 @@ class SyncServer:
                        (client,))
             return
         if cmd == "sync_start" and client is not None:
-            self._sync_for_guest((client, req_id), float(msg.get("unless_within") or 0))
+            self._sync_for_guest((client, req_id), float(msg.get("unless_within") or 0),
+                                 msg.get("work_after_close") is True)
             return
         if cmd == "hello":
             with self._session_lock:  # a session opens either before this or for the app
                 self._app_here = True
-                self._working_on = False
+                self._working_on = self._guest_passes = False
             self._work_after_close = msg.get("work_after_close") is True
             self._sync_paused = self._user_paused = msg.get("sync_paused") is True
             if self._sync_paused:
@@ -969,7 +1005,8 @@ class SyncServer:
                 self._announce_held_deletions(notify=True)
             return
         if cmd == "work_after_close":  # the setting was changed
-            self._work_after_close = msg.get("on") is True
+            with self._session_lock:  # not while a guest's sync hands over to its passes
+                self._work_after_close = msg.get("on") is True
             return
         if cmd == "shutdown":  # from run_forever's one client; hub.py keeps its clients' own
             self._stop_event.set()
@@ -1025,6 +1062,9 @@ class SyncServer:
             return
         if cmd == "album_add":
             self._start_album_add(msg)
+            return
+        if cmd == "album_delete":
+            self._start_album_delete(msg)
             return
         if cmd == "upload":
             self._uploader.queue(msg)
@@ -1387,6 +1427,7 @@ class SyncServer:
         self._downloader.fail_guests(LINK_NO_SESSION)
         self._fail_links()
         with self._state_lock:
+            self._sync_owed = False
             askers = self._take_askers_locked()
         self._answer_askers(askers, "removing" if self._removal_marker.exists() else "sign_in")
         with self._out_lock:
@@ -1443,7 +1484,8 @@ class SyncServer:
                 try:  # a removal that failed must not resume on the library this sign-in fills
                     self._removal_marker.unlink(missing_ok=True)
                 except OSError as exc:
-                    self._emit({"event": "error", "code": "auth", "message": redact_text(f"Could not sign in: {exc}")})
+                    self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
+                                "message": redact_text(f"Could not sign in: {exc}")})
                     self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
                     return
             with self._state_lock:
@@ -1538,7 +1580,7 @@ class SyncServer:
                     self._emit_adp_blocked()
                 else:
                     self._emit_session_expired()
-                if self._working_on:  # whatever was refused: nothing asks again until the user signs in
+                if self._working_on or self._guest_passes:  # whatever was refused: nothing asks again until the user signs in
                     self._rest()
                     self._on_settled()
             elif still_open and self._auth_ready.is_set():
@@ -1577,7 +1619,8 @@ class SyncServer:
             with self._state_lock:
                 self._mismatched_api = api
                 self._clearing = False
-            self._emit({"event": "error", "code": "clear_library", "message": redact_text(f"Could not clear the library: {exc}")})
+            self._emit({"event": "error", "code": "clear_library", "reason": "clear_library",
+                        "message": redact_text(f"Could not clear the library: {exc}")})
             self._emit_auth_state({"event": "auth_state", "state": "account_mismatch", "apple_id": self._apple_id, "hint": ""})
 
     def _delete_cached_files(self) -> None:
@@ -1792,7 +1835,7 @@ class SyncServer:
                 "event": "auth_state",
                 "state": "adp_blocked",
                 "apple_id": apple_id,
-                "hint": "Enable Settings → [Your Name] → iCloud → Access iCloud Data on the Web, then retry.",
+                "hint": "Advanced Data Protection is blocking Chitra. On your iPhone, turn on Settings → your name → iCloud → Access iCloud Data on the Web, then retry.",
                 "hint_code": "adp_web_access",
             })
             return
@@ -1803,17 +1846,17 @@ class SyncServer:
             return
         except (PyiCloudSecurityKeyException, PyiCloudSecurityKeyTimeoutException):
             self._emit({"event": "error", "code": "auth", "reason": "security_keys_unsupported",
-                        "message": "Hardware security keys are not yet supported for iCloud sign-in."})
+                        "message": "Chitra doesn’t support signing in with security keys yet."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudServiceNotActivatedException:
             self._emit({"event": "error", "code": "auth", "reason": "photos_not_enabled",
-                        "message": "iCloud Photos is not enabled on this Apple Account."})
+                        "message": "iCloud Photos is turned off for this Apple Account."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudConnectionException:
             self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
-                        "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+                        "message": "Couldn’t reach iCloud. Check your internet connection and try again."})
             self._emit_auth_state({"event": "auth_state", "state": "offline", "apple_id": apple_id, "hint": ""})
             return
         except PyiCloudFailedLoginException:
@@ -1822,7 +1865,8 @@ class SyncServer:
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
         except Exception as exc:
-            self._emit({"event": "error", "code": "auth", "message": redact_text(f"iCloud sign-in failed: {exc}")})
+            self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
+                        "message": redact_text(f"iCloud sign-in failed: {exc}")})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
 
@@ -1832,7 +1876,7 @@ class SyncServer:
 
         if getattr(api, "requires_2sa", False) and not getattr(api, "requires_2fa", False):
             self._emit({"event": "error", "code": "auth", "reason": "legacy_2sa_unsupported",
-                        "message": "Legacy two-step verification (2SA) is not supported. Upgrade your Apple Account to two-factor authentication (2FA)."})
+                        "message": "Chitra needs two-factor authentication. Turn it on for your Apple Account, then sign in again."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
             return
 
@@ -1865,14 +1909,14 @@ class SyncServer:
             ok = bool(api.validate_2fa_code(code))
             if not ok:
                 self._emit({"event": "error", "code": "auth", "reason": "invalid_2fa_code",
-                            "message": "Invalid 2FA verification code."})
+                            "message": "That code isn’t right. Try again."})
                 self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
                 return
             if not getattr(api, "is_trusted_session", False):
                 api.trust_session()
         except PyiCloudConnectionException:
             self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
-                        "message": "Could not reach Apple's iCloud servers. Check your internet connection and retry."})
+                        "message": "Couldn’t reach iCloud. Check your internet connection and try again."})
             self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
         except (
@@ -1883,11 +1927,13 @@ class SyncServer:
             PyiCloudFailedLoginException,
             PyiCloudException,
         ) as exc:
-            self._emit({"event": "error", "code": "auth", "message": redact_text(f"2FA failed: {exc}")})
+            self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
+                        "message": redact_text(f"2FA failed: {exc}")})
             self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
         except Exception as exc:
-            self._emit({"event": "error", "code": "auth", "message": redact_text(f"2FA error: {exc}")})
+            self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
+                        "message": redact_text(f"2FA error: {exc}")})
             self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
             return
 
@@ -1898,6 +1944,8 @@ class SyncServer:
         there is. The app's own syncs count for ``unless_within`` too."""
         if self._clearing or self._removal_marker.exists():
             return "removing"
+        if self._stopped:
+            return "stopped"
         if self._user_paused:
             return "paused"
         if not self._auth_ready.is_set():
@@ -1906,15 +1954,88 @@ class SyncServer:
             return ""
         return "recent" if self.db.synced_within(unless_within) else ""
 
-    def _sync_for_guest(self, asker: tuple[Hashable, Any], unless_within: float) -> None:
-        """One incremental sync, or the one that is running. ``asker`` gets one answer, sync_ended:
-        when the library is up to date, or why it isn't."""
-        with self._state_lock:  # or the sync could read everything in between, and leave this one out
+    def _sync_for_guest(self, asker: tuple[Hashable, Any] | None, unless_within: float,
+                        work_after_close: bool = False) -> None:
+        """One incremental sync, or the one that is running, with its albums whoever leaves meanwhile.
+
+        ``asker`` gets one answer, sync_ended: when the photos' changes are read, or why they aren't.
+        None is a read that waits for nothing (hub.py): the saved session is resumed for it.
+        ``work_after_close``: the setting as the guest read it, which counts while the app isn't here.
+        """
+        with self._session_lock, self._auth_lock, self._state_lock:  # or the sync could read everything in between, and leave this one out
             reason = self._refuse_sync(unless_within)
-            if not reason and not self._start_sync_locked(mode="incremental", asker=asker):
+            resume = (asker is None and reason == "offline" and not self._sign_in_marker.exists()
+                      and not self.db.synced_within(unless_within))
+            if not reason and not self._start_sync_locked(mode="incremental", for_guest=True):
                 reason = "sign_in"  # the session ended just now
-        if reason:
+            if not reason or resume:
+                self._sync_owed = True
+                if not self._app_here:  # whose hello says. Not one that was turned away: it has no say in this sync
+                    self._work_after_close = work_after_close
+            if not reason and asker is not None:
+                self._sync_askers.append(asker)
+            if resume and self._sign_in is None:  # else the outcome of the one under way counts
+                self._start_sign_in(self._do_auth_resume, "")
+        if reason and asker is not None:
             self._answer_askers([asker], reason)
+
+    def _go_on_with_owed_sync(self, state: str) -> None:
+        """A sign-in or resume has ended, or the session has: with ``state``."""
+        with self._state_lock:
+            if not self._sync_owed:
+                return
+            if state == "authenticated" and self._start_sync_locked(mode="incremental"):
+                return
+            if state == "offline" and not self._stopped and not self._stop_event.is_set():
+                self._note_attempt(state)
+            self._stop_sync_locked()
+        self._on_settled()
+
+    def _albums_read(self) -> None:
+        """The running sync has done what a guest can ask for. The passes to come go on without the
+        app as they would once it has closed (#707): else one asked for by an agent every few minutes
+        would keep them from ever ending."""
+        with self._session_lock, self._state_lock:  # the app's leaving and a guest's setting come before or after
+            goes_on = self._may_go_on_without_app()  # this sync runs: it is work
+            handed_over = not self._app_here and not self._working_on
+            if handed_over:
+                # Before _sync_owed: the hub reads works_alone() without the lock, and would see no work between.
+                self._guest_passes = goes_on
+                if not goes_on:
+                    self._sync_cancel.set()
+            if self._sync_next_mode is None:  # else a guest may wait for that one
+                self._sync_owed = False
+        if handed_over and goes_on:
+            self._log("Chitra is closed; the passes after this sync go on")
+
+    def _note_attempt(self, came_to: str) -> None:
+        """Leave word for reads, which start no other sync for a while after one that came to nothing.
+        Empty: it came to something. Under _state_lock, so that `chitra stop` has the last word."""
+        note = self.db.db_path.with_name("sync-attempt")
+        try:
+            if came_to:
+                note.write_text(came_to)
+            else:
+                note.unlink(missing_ok=True)
+        except OSError as exc:
+            self._log(f"Could not note how the sync ended: {exc.strerror}")
+
+    def _note_unread_locked(self) -> None:
+        """This sync didn't read the photos' changes. One that was cut short, by a pause, say, didn't fail."""
+        if not self._stopped and not self._sync_stopping():
+            reason = self._refuse_sync(0) or "failed"
+            if reason in ("failed", "offline"):  # the others have markers of their own
+                self._note_attempt(reason)
+
+    def stop_syncing(self) -> None:
+        """`chitra stop`, on the hub's reading thread: this process ends."""
+        with self._state_lock:
+            self._stopped = True
+            if self._sync_running or self._sync_owed:
+                self._note_attempt("stopped")
+            self._stop_sync_locked()
+            askers = self._take_askers_locked()
+        self._answer_askers(askers, "stopped")
 
     def _answer_askers(self, askers: list[tuple[Hashable, Any]], reason: str = "") -> None:
         with self._batch_lock:
@@ -1930,48 +2051,46 @@ class SyncServer:
         askers, self._sync_askers = self._sync_askers, []
         return askers
 
-    def _everything_read(self, *, but_changes: bool) -> bool:
-        """This sync has read all there was. Whoever waits is answered: the passes after it are not
-        waited for.
-
-        ``but_changes``: it crawled the library, so what changed since the crawl began in the photos
-        it had read by then is still to come, by the token from before. That takes another run, which
-        starts at once if somebody waits: then this returns False, and this run is over.
-        """
-        if not but_changes:
-            self.db.note_synced()
+    def _photos_read(self) -> None:
+        """This sync has read every photo library's changes. Whoever waits is answered: the albums and
+        the passes after them are not waited for."""
+        self.db.note_synced()
+        self._tell_outcome(ok=True)
         with self._state_lock:
             self._sync_reading = False
-            if but_changes:
-                if self._sync_askers:
-                    self._sync_next_mode = self._sync_next_mode or "incremental"
-                return not self._sync_askers
+            self._note_attempt("")
             askers = self._take_askers_locked()
         self._answer_askers(askers)
-        return True
 
-    def _not_everything_read(self) -> None:
-        """Whoever waits hears it now, not after the passes to come, which can take hours."""
+    def _photos_not_read(self) -> None:
+        """Whoever waits hears it now, not after the albums and passes to come, which can take hours."""
         with self._state_lock:
             self._sync_reading = False
+            self._note_unread_locked()
             askers = self._take_askers_locked()
-        self._answer_askers(askers, self._refuse_sync(0) or "failed")
+        reason = self._refuse_sync(0) or "failed"
+        if reason == "failed":
+            self._tell_outcome(ok=False)
+        self._answer_askers(askers, reason)
+
+    def _tell_outcome(self, *, ok: bool) -> None:
+        """Once a sync, to the app: whether the library is up to date. One cut short says nothing."""
+        if not self._sync_told and not self._sync_stopping():
+            self._sync_told = True
+            self._emit({"event": "sync_outcome", "ok": ok})
 
     def _start_sync(self, *, mode: str, unless_paused: bool = False) -> None:
         with self._state_lock:
             if not (unless_paused and self._sync_paused):
                 self._start_sync_locked(mode=mode)
 
-    def _start_sync_locked(self, *, mode: str, asker: tuple[Hashable, Any] | None = None) -> bool:
-        """False when none may run. ``asker`` hears that it is waited for: from then on it is answered,
-        whoever else leaves."""
+    def _start_sync_locked(self, *, mode: str, for_guest: bool = False) -> bool:
+        """False when none may run. A guest's reads the photos' changes from now on, also if the
+        running one has done so."""
         if self._api is None:
             return False
-        if asker is not None:
-            self._sync_askers.append(asker)
-            self._emit({"event": "sync_accepted", "id": asker[1]}, (asker[0],))
         if self._sync_running:
-            if self._sync_cancel.is_set() or self._sync_backfilling or (asker is not None and not self._sync_reading):
+            if self._sync_cancel.is_set() or self._sync_backfilling or (for_guest and not self._sync_reading):
                 full = "full" in (mode, self._sync_next_mode)
                 self._sync_next_mode = "full" if full else mode
             return True
@@ -1985,7 +2104,7 @@ class SyncServer:
 
     def _sync_after_upload(self) -> None:
         """An uploaded photo couldn't be read back: fetch it with an incremental pass, after
-        the one running if any, unless the user paused library updates."""
+        the one running if any, unless the user paused syncing."""
         with self._state_lock:
             if self._sync_paused or self._api is None:
                 return
@@ -1996,9 +2115,13 @@ class SyncServer:
 
     def _stop_sync(self) -> None:
         with self._state_lock:
-            self._sync_next_mode = None
-            if self._sync_running:
-                self._sync_cancel.set()
+            self._stop_sync_locked()
+
+    def _stop_sync_locked(self) -> None:
+        self._sync_next_mode = None
+        self._sync_owed = False
+        if self._sync_running:
+            self._sync_cancel.set()
 
     def _sync_stopping(self) -> bool:
         """True when the running sync should stop at its next checkpoint (pause or shutdown)."""
@@ -2040,7 +2163,9 @@ class SyncServer:
     def _sync_is_over_locked(self) -> list[tuple[Hashable, Any]]:
         """Under _state_lock: a guest asks either before this, or for the next sync. Returns those
         that this one leaves without the answer they waited for."""
-        self._sync_running = self._sync_reading = False
+        if self._sync_reading:
+            self._note_unread_locked()
+        self._sync_running = self._sync_reading = self._sync_owed = self._guest_passes = False
         return self._take_askers_locked()
 
     def _sync_until_done(self, mode: str) -> None:
@@ -2067,6 +2192,8 @@ class SyncServer:
                     self._sync_reading = True
                 mode = next_mode
         except BaseException:
+            if self._auth_ready.is_set():  # else the session's end is what the app shows
+                self._tell_outcome(ok=False)
             with self._state_lock:
                 self._end_background()
                 unanswered = self._sync_is_over_locked()
@@ -2078,7 +2205,7 @@ class SyncServer:
             if not self._retired:  # signed out: the catalog closed under it
                 raise
             return
-        # Refused, paused or signed out meanwhile, or it couldn't read everything.
+        # Refused, paused or signed out meanwhile, or it couldn't read the photos' changes.
         self._answer_askers(unanswered, self._refuse_sync(0) or "failed")
 
     def _ensure_libraries(self, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -2456,23 +2583,29 @@ class SyncServer:
             code = "invalid_request"
         elif not self.capabilities()["canAlbums"]:
             code = "writes_unavailable"
-        elif not self.db.upload_album(album_id):
-            code = "album_unavailable"
         else:
             with self._favorite_lock:
-                if self._album_add_busy or self._stop_event.is_set():
+                if self._album_add_busy or self._album_delete_busy or self._stop_event.is_set():
                     code = "write_busy"
+                elif not self.db.upload_album(album_id):  # asked here: a delete may have just ended
+                    code = "album_unavailable"
                 else:
                     self._album_add_busy = True
         if code:
             self._emit({**reply, "ok": False, "code": code, "added": [], "failed": []})
             return
-        threading.Thread(target=self._write_album_add, args=(reply, list(dict.fromkeys(ids))), daemon=True,
-                         name="chitra-album-add").start()
+        try:
+            threading.Thread(target=self._write_album_add, args=(reply, list(dict.fromkeys(ids))), daemon=True,
+                             name="chitra-album-add").start()
+        except BaseException:
+            with self._favorite_lock:
+                self._album_add_busy = False  # nothing was sent; the error goes back as command_failed
+            raise
 
     def _write_album_add(self, reply: dict[str, Any], ids: list[str]) -> None:
         """Put photos of the Personal or the Shared Library in an album of the Personal library, a
-        batch at a time. The relation goes to the Personal zone for both, as Photos writes it.
+        batch at a time. The relation goes to the Personal zone for both, and only for photos that
+        have a record there: a Shared Library photo may have none (#684).
 
         Every photo ends in ``added`` (iCloud confirmed it, and it is in the catalog) or in
         ``failed``. The first request that fails as a whole, or whose answer leaves a photo out,
@@ -2489,6 +2622,10 @@ class SyncServer:
             if not self._retired:  # signed out meanwhile: this catalog is someone else's now
                 self.db.add_album_members(album_id, confirmed)
 
+        def leave_out(unavailable: list[str]) -> None:
+            failed.update(dict.fromkeys(unavailable, "not_addable"))
+            self._log(f"Album add: {len(unavailable)} photos have no live record in the Personal zone; not sent")
+
         try:
             mine = self.db.album_candidates(ids)
             failed = {i: "not_addable" for i in ids if i not in mine}
@@ -2499,6 +2636,7 @@ class SyncServer:
             for start in range(0, len(wanted), ALBUM_ADD_BATCH):
                 refused = add_batch_to_album(
                     lib, wanted[start:start + ALBUM_ADD_BATCH], album_id, on_added=record,
+                    on_unavailable=leave_out,
                     authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
                     and not self._stop_event.is_set(),
                     on_busy=lambda code: self._log(f"Album add: iCloud was busy ({code}); sending again shortly"))
@@ -2526,12 +2664,72 @@ class SyncServer:
             self._emit({**reply, "ok": not failed, **({"code": "album_add_failed"} if failed else {}),
                         "added": added, "failed": [{"asset_id": i, "code": c} for i, c in failed.items()]})
 
+    def _start_album_delete(self, msg: dict[str, Any]) -> None:
+        album_id = msg.get("album_id")
+        reply = {"event": "album_deleted", "id": msg.get("id"), "album_id": album_id}
+        code = ""
+        if not isinstance(album_id, str) or not album_id:
+            code = "invalid_request"
+        elif not self.capabilities()["canAlbums"]:
+            code = "writes_unavailable"
+        else:
+            with self._favorite_lock:
+                # Adds and deletes take turns: photos may be on their way into this very album.
+                if self._album_delete_busy or self._album_add_busy or self._stop_event.is_set():
+                    code = "write_busy"
+                elif not self.db.upload_album(album_id):  # nor a folder or a Shared Album: only what takes photos
+                    code = "album_unavailable"
+                else:
+                    self._album_delete_busy = True
+                    worker = threading.Thread(
+                        target=self._write_album_delete, args=(reply,), daemon=True, name="chitra-album-delete")
+                    try:
+                        worker.start()
+                        self._album_delete_thread = worker  # shutdown() waits for it
+                    except BaseException:
+                        self._album_delete_busy = False  # nothing was sent; the error goes back as command_failed
+                        raise
+        if code:
+            self._emit({**reply, "ok": False, "code": code})
+
+    def _write_album_delete(self, reply: dict[str, Any]) -> None:
+        """Delete a user album in iCloud, then in the catalog. No photo changes."""
+        result = {**reply, "ok": False, "code": "album_delete_failed"}
+        session = self._current_session()  # before any request
+        api = session[0]
+        try:
+            lib = self._uploader._personal_library()
+            if lib is None:
+                raise ValueError("iCloud library unavailable")
+            delete_album(lib, reply["album_id"],
+                         authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
+                         and not self._stop_event.is_set())
+            result["code"] = "not_confirmed"  # gone in iCloud, whatever comes of the catalog
+            if self._retired:  # signed out meanwhile: this catalog is someone else's now
+                return
+            self.db.delete_album(reply["album_id"])
+            self._emit({"event": "albums_updated"})
+            result = {**reply, "ok": True}
+        except NotConfirmed as exc:
+            result["code"] = "not_confirmed"
+            if isinstance(exc.__cause__, Exception):
+                self._report_refused(session, exc.__cause__)
+            self._log(f"Album delete not confirmed: {exc}")
+        except Exception as exc:
+            self._report_refused(session, exc)
+            self._log(f"Album delete failed: {exc}")
+        finally:
+            with self._favorite_lock:
+                self._album_delete_busy = False
+            self._emit(result)
+
     def _run_sync(self, mode: str) -> None:
         with self._favorite_lock:
             self._favorite_sync_active = True
             self._favorite_overrides.clear()
             self._deleted_overrides.clear()
         self._sync_failure = ""
+        self._sync_told = False
         try:
             # Before the first request: a sign-in during this sync opens a newer session.
             self._sync_session = self._current_session()
@@ -2543,6 +2741,7 @@ class SyncServer:
                 self._sync_session = getattr(exc, "chitra_session", self._sync_session)
                 if not self._sync_lost_session(exc):
                     self._sync_failed("network", f"Sync discovery failed: {_sync_error_text(exc)}")
+                    self._tell_outcome(ok=False)
                 return
             if self._scope_unlisted is not None and ("root" not in libs or (
                     not any(key.startswith("shared:") for key in libs) and self.db.has_shared_library())):
@@ -2588,7 +2787,7 @@ class SyncServer:
             if self._sync_stopping() or not self._auth_ready.is_set():
                 return
 
-            every_zone_read, but_changes = bool(zones), False
+            every_zone_read = bool(zones)
             for zone_name, lib, state in zones:
                 if self._sync_stopping():
                     return
@@ -2618,8 +2817,7 @@ class SyncServer:
                 )
                 self._recently_deleted_stale(zone_name)
                 self.db.owe_people(zone_name)  # a crawl doesn't see what changed since the last token
-                # Not a crawl because the token was refused: with one that always is, no run would be the last.
-                but_changes = but_changes or mode == "full" or state is None or not state.initial_crawl_done
+                self.db.owe_faces(zone_name)
                 self._crawl_zone_newest_first(zone_name, lib, mode=mode, existing_state=state)
                 refreshed = self.db.get_zone_state(zone_name)
                 if refreshed and refreshed.initial_crawl_done:
@@ -2642,6 +2840,13 @@ class SyncServer:
             # Before the albums, whose counts and covers leave deleted photos out.
             if every_zone_read:
                 self._settle_deletions()
+
+            # What follows is not waited for, and its failures don't fail the sync: the next one reads that again.
+            if not self._sync_stopping():
+                if every_zone_read and not self._sync_failure:
+                    self._photos_read()
+                else:
+                    self._photos_not_read()
 
             # Sync user iCloud Albums & folders (PrimarySync) when initial crawl ran,
             # album/container records changed, full sync was requested, no albums exist yet,
@@ -2674,22 +2879,18 @@ class SyncServer:
             # Recover any missing album cover thumbnails (user + shared) not yet on disk.
             if not self._sync_stopping():
                 self._queue_missing_album_covers()
-
-            # Albums and shared photos that couldn't be read are what a sync is for, too.
-            if not self._sync_stopping():
-                if not every_zone_read or self._sync_failure:
-                    self._not_everything_read()
-                elif not self._everything_read(but_changes=but_changes):
-                    return
+            self._albums_read()
 
             # Media types, then details, for zones crawled before they were stored
             # (migrations 008 and 017). Media types first: the sidebar counts them.
-            # Last the people (019), for a new library and whenever some changed.
+            # Then the people (019), for a new library and whenever some changed. Last the faces
+            # confirmed in photos (020), for a new library and whenever photos changed.
             owe_kinds = [zone for zone in crawled_zones if not zone[2].media_kinds_backfilled]
             owe_details = [zone for zone in crawled_zones if not zone[2].details_backfilled]
             owe_people = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE
                           and (self._face_crops_lost(zone[0]) or not zone[2].people_backfilled)]
-            if (owe_kinds or owe_details or owe_people) and not self._sync_stopping():
+            owe_faces = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE and not zone[2].faces_backfilled]
+            if (owe_kinds or owe_details or owe_people or owe_faces) and not self._sync_stopping():
                 with self._state_lock:
                     self._sync_backfilling = True
                 # The library is up to date: the UI must not show it syncing for this. It hears
@@ -2701,6 +2902,7 @@ class SyncServer:
                     ("details", self._backfill_zone_details, owe_details,
                      [(name, state.details_backfill_rowid) for name, _, state in owe_details]),
                     ("people", self._backfill_people, owe_people, []),
+                    ("faces", self._backfill_faces, owe_faces, []),
                 ]
                 idle = False
                 for phase, backfill, owed, counted in passes:
@@ -2725,18 +2927,14 @@ class SyncServer:
 
     def _sync_failed(self, code: str, message: str) -> None:
         self._sync_failure = redact_text(message)
-        self._emit({"event": "error", "code": code, "message": self._sync_failure})
-
-    def _album_failed(self, what: str, error: object) -> None:
-        """The next sync reads it again. Until one could, the library isn't up to date."""
-        self._log(f"{what}: {error}")
-        self._sync_failure = redact_text(f"{what}: {error}")
+        self._emit({"event": "error", "code": code, "reason": "sync_failed", "message": self._sync_failure})
 
     def _settle_deletions(self) -> None:
         """Follow the deletions this sync reported, or hold them and tell the UI (F2.14)."""
         applied, newly_held = self.db.settle_deletions()
         if applied:
             self._note_catalog_change(0, 0, applied)
+        self._drop_faces_of_gone_photos()
         if newly_held:
             self._log(f"Mass-delete guard: holding {newly_held} deletions")
         # Photos iCloud reports live again leave the held set on their own.
@@ -2761,6 +2959,7 @@ class SyncServer:
             self.db.apply_held_deletions(revision, lambda n: self._note_catalog_change(0, 0, n))
         except Exception as exc:  # the steps before it are committed, the rest stays held
             self._log(f"Could not apply the held deletions: {exc}")
+        self._drop_faces_of_gone_photos()  # no sync need follow
         self._flush_catalog_batch()
         self._emit({"event": "albums_updated"})  # their counts
         if self._retired or self._stop_event.is_set():  # the successor announces what is left
@@ -2772,7 +2971,17 @@ class SyncServer:
     # ------------------------------------------------------------------
     # catalog_batch coalescing
     # ------------------------------------------------------------------
-    def _note_catalog_change(self, inserted: int, updated: int = 0, deleted: int = 0) -> None:
+    def _drop_faces_of_gone_photos(self) -> None:
+        """Drop the faces of photos deleted for good. The photos' deletion is what changed: the
+        app hears of the rows, and whoever waits for the sync's answer doesn't count them."""
+        try:
+            dropped = self.db.drop_faces_of_gone_photos()
+        except sqlite3.Error as exc:  # the next settling tries again
+            self._log(f"Could not drop the faces of deleted photos: {exc}")
+            return
+        self._note_catalog_change(0, dropped, counted=False)
+
+    def _note_catalog_change(self, inserted: int, updated: int = 0, deleted: int = 0, *, counted: bool = True) -> None:
         """Record committed catalog changes and emit a coalesced ``catalog_batch``.
 
         The first change after a quiet period is emitted at once (the UI shows the
@@ -2781,20 +2990,18 @@ class SyncServer:
         previous event, so consumers that sum them see the same totals as before.
         Called after every crawl page and delta step, with zeros when nothing changed,
         so held-back changes go out within about a second even if no more arrive.
+        ``counted``: whether these are photos a sync added, changed or deleted (sync_ended).
         """
         with self._batch_lock:
             self._batch_pending[0] += max(0, inserted)
             self._batch_pending[1] += max(0, updated)
             self._batch_pending[2] += max(0, deleted)
-            self._count_change_locked(inserted + updated, deleted)
+            if self._sync_reading and counted:  # for the answer to whoever waits; the albums and passes come after it
+                self._sync_changes[0] += max(0, inserted) + max(0, updated)
+                self._sync_changes[1] += max(0, deleted)
             if time.monotonic() - self._batch_last_emit_mono < CATALOG_BATCH_MIN_INTERVAL_SEC:
                 return
         self._flush_catalog_batch()
-
-    def _count_change_locked(self, changed: int, deleted: int) -> None:
-        """For the answer to whoever waits for this sync; hold _batch_lock."""
-        self._sync_changes[0] += max(0, changed)
-        self._sync_changes[1] += max(0, deleted)
 
     def _flush_catalog_batch(self) -> None:
         with self._batch_lock:
@@ -2857,6 +3064,8 @@ class SyncServer:
                 reread = set()
             if changed or dead_assets or dead_masters:
                 self._recently_deleted_stale(zone_name)
+            if zone_name == PERSONAL_ZONE and (changed or dead_assets):
+                self.db.owe_faces(zone_name)  # before the token moves past them, like the people
             if changed:
                 ids = list(changed)
                 known = self.db.lookup_assets_zone_batch(ids)
@@ -3084,7 +3293,7 @@ class SyncServer:
                         del rows[asset_id]  # live in iCloud: the index has yet to catch up
         except Exception as exc:
             if not self._sync_lost_session(exc):
-                self._album_failed(f"Recently Deleted listing failed for {zone_name}; nothing changed", exc)
+                self._log(f"Recently Deleted listing failed for {zone_name}; nothing changed: {exc}")
             return
         finally:
             # A query moves the library's token; the zone's saved position is the delta's.
@@ -3483,8 +3692,9 @@ class SyncServer:
             if self._sync_lost_session(exc):
                 return None
             # The albums wait for the next sync, which lists them again; the photos still sync.
-            self._album_failed(f"Album listing failed in {zone_name}", exc)
-            self._emit({"event": "error", "code": "network", "message": redact_text(f"Album sync error: {_sync_error_text(exc)}")})
+            self._log(f"Album listing failed in {zone_name}: {exc}")
+            self._emit({"event": "error", "code": "network", "reason": "sync_failed",
+                        "message": redact_text(f"Album sync error: {_sync_error_text(exc)}")})
             return None
 
         if self._sync_stopping():
@@ -3501,7 +3711,7 @@ class SyncServer:
             except Exception as exc:
                 if self._sync_lost_session(exc):
                     return None
-                self._album_failed(f"Album lookup failed in {zone_name}", exc)
+                self._log(f"Album lookup failed in {zone_name}: {exc}")
         if self._sync_stopping():
             return None
         changed = self.db.sync_albums_metadata("icloud", album_rows, gone=gone)
@@ -3510,6 +3720,8 @@ class SyncServer:
         # Every album kept takes relations, the unlisted too: once listed, an album already
         # known gets no rewind. Ids of folders among them match no relation.
         active_album_ids = set(self.db.get_album_sync_tags("icloud"))
+        # A listing can still show an album Chitra has deleted: the catalog didn't take it back.
+        albums_to_populate = [(aid, album) for aid, album in albums_to_populate if aid in active_album_ids]
         return active_album_ids, albums_to_populate, set(unlisted) <= gone
 
     def _drop_added_members_gone(self, zone_name: str, lib: Any) -> bool | None:
@@ -3530,7 +3742,7 @@ class SyncServer:
         except Exception as exc:
             if self._sync_lost_session(exc):
                 return None
-            self._album_failed(f"Album member lookup failed in {zone_name}", exc)
+            self._log(f"Album member lookup failed in {zone_name}: {exc}")
             return False
         gone = [member for name, member in awaiting.items() if answers.get(name)]
         if self.db.merge_album_relations("icloud", [], gone)[0] > 0:
@@ -3596,7 +3808,7 @@ class SyncServer:
                 all_members_ok = False
                 if self._sync_lost_session(exc):
                     return
-                self._album_failed(f"Album member sync failed for {album_id}", exc)
+                self._log(f"Album member sync failed for {album_id}: {exc}")
             self._emit_sync_progress(zone_name, idx + 1, len(albums_to_populate), "albums")
 
         if unchanged and not self._sync_stopping():  # a cover may have been deleted since
@@ -3611,9 +3823,9 @@ class SyncServer:
         # changes/zone with minimal desiredKeys (resumable & token-checkpointed) so all
         # Shared Library album memberships sync completely and update incrementally thereafter.
         if has_shared_library and active_album_ids and not self._sync_stopping():
-            self._sync_primary_album_relations(
+            all_members_ok = self._sync_primary_album_relations(
                 zone_name, lib, active_album_ids=active_album_ids, mode=mode
-            )
+            ) and all_members_ok
 
         if all_members_ok and not self._sync_stopping():
             self.db.upsert_zone_state(
@@ -3628,16 +3840,18 @@ class SyncServer:
         *,
         active_album_ids: set[str],
         mode: str = "incremental",
-    ) -> None:
-        """Backfill or incrementally sync CPLContainerRelation records from PrimarySync changes/zone."""
+    ) -> bool:
+        """Backfill or incrementally sync CPLContainerRelation records from PrimarySync changes/zone.
+
+        False when that failed: the next sync then goes on from the saved token."""
         service = getattr(lib, "service", None)
         session = getattr(service, "session", None)
         endpoint = getattr(service, "service_endpoint", None)
         if session is None or not callable(getattr(session, "post", None)) or not endpoint:
-            return
+            return True
         zone_id = getattr(lib, "zone_id", None)
         if not isinstance(zone_id, dict):
-            return
+            return True
 
         state = self.db.get_zone_state(ALBUM_RELATIONS_ZONE_KEY)
         sync_token: str | None = None
@@ -3698,11 +3912,9 @@ class SyncServer:
                 )
                 payload = resp.json() if hasattr(resp, "json") else resp
                 zones = payload.get("zones") if isinstance(payload, dict) else None
-                if not isinstance(zones, list) or not zones:
-                    break
-                z = zones[0]
+                z = zones[0] if isinstance(zones, list) and zones else None
                 if not isinstance(z, dict):
-                    break
+                    raise ValueError("a reply without a zone")  # not read: the next sync asks again
                 if z.get("serverErrorCode"):
                     # Stale token on changes/zone -> restart cleanly from beginning once.
                     if last_token is not None:
@@ -3712,8 +3924,8 @@ class SyncServer:
                         last_token = None
                         pending_ops.clear()
                         continue
-                    self._album_failed("Album relation changes/zone error", z.get("serverErrorCode"))
-                    return
+                    self._log(f"Album relation changes/zone error: {z.get('serverErrorCode')}")
+                    return False
 
                 for rec in z.get("records") or ():
                     if not isinstance(rec, dict):
@@ -3786,9 +3998,10 @@ class SyncServer:
                     _flush_relations(done=False)
                 except Exception:
                     pass
-            if self._sync_lost_session(exc):
-                return
-            self._album_failed(f"Album relation backfill failed in {zone_name}", exc)
+            if not self._sync_lost_session(exc):
+                self._log(f"Album relation backfill failed in {zone_name}: {exc}")
+            return False
+        return True
 
     def _crawl_album_members(
         self,
@@ -3884,7 +4097,7 @@ class SyncServer:
         except Exception as exc:
             if self._sync_lost_session(exc):
                 return None
-            self._album_failed("Shared Albums listing failed", exc)
+            self._log(f"Shared Albums listing failed: {exc}")
             return None
 
         album_rows: list[AlbumRow] = []
@@ -3976,9 +4189,7 @@ class SyncServer:
                     expected_total=remote_len,
                 )
                 for start in range(0, len(asset_rows), DB_COMMIT_BATCH_SIZE):
-                    u, d = self._upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
-                    with self._batch_lock:  # no catalog_batch: albums_updated has the app read them
-                        self._count_change_locked(u, d)
+                    self._upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
                 n_chg, cover_id = self.db.replace_album_members(
                     "icloud_shared", aid, members, sync_tag=ctag
                 )
@@ -3992,7 +4203,7 @@ class SyncServer:
                 all_ok = False
                 if self._sync_lost_session(exc):
                     return
-                self._album_failed(f"Shared Album sync failed for {aid}", exc)
+                self._log(f"Shared Album sync failed for {aid}: {exc}")
 
         if all_ok and not self._sync_stopping() and need_count_verify:
             self.db.upsert_zone_state(
@@ -4182,6 +4393,39 @@ class SyncServer:
     # ------------------------------------------------------------------
     # People and their face crops (019, #446)
     # ------------------------------------------------------------------
+    def _changed_pages(self, zone_name: str, lib: Any, token: str | None, record_types: Iterable[str],
+                       keys: list[str], *, what: str, stop: Callable[[], bool],
+                       start_over: Callable[[], None]) -> Iterator[Any]:
+        """The pages of changes/zone after ``token``, with only these record types (and every
+        deletion) and these fields. Ends early when ``stop`` says so, at a failure and before a
+        page with throttled records: the caller stores the position with each page, and a later
+        sync goes on from there. The last page is the one without ``moreComing``."""
+        pages = _all_photos(lib)._client.iter_changes(zone_req=CKZoneChangesZoneReq(
+            zoneID=CKZoneID(**lib.zone_id), syncToken=token,
+            desiredRecordTypes=list(record_types), desiredKeys=keys))
+        read = False
+        while not stop():
+            try:
+                page = next(pages, None)
+            except Exception as exc:
+                if not self._sync_lost_session(exc):
+                    self._log(f"Reading {what} failed in {zone_name}: {exc}")
+                    if token and not read and not _is_transient_error(exc):
+                        # Maybe the position is too old. Reading again from the start updates
+                        # and adds, and deletes nothing that it isn't told of.
+                        start_over()
+                return
+            if page is None:  # an answer without the zone
+                return
+            for rec in page.records:
+                if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
+                    self._log(f"Reading {what} paused in {zone_name}: {rec.serverErrorCode}")
+                    return
+            yield page
+            read = True
+            if not page.moreComing:
+                return
+
     def _backfill_people(self, zone_name: str, lib: Any, state: ZoneState) -> None:
         """Read the zone's people and face crops from the stored position to the end, then
         download the crops that aren't on disk.
@@ -4197,34 +4441,15 @@ class SyncServer:
         if not callable(getattr(client, "iter_changes", None)):
             self.db.people_done(zone_name)
             return
-        token = state.people_sync_token
-        pages = client.iter_changes(zone_req=CKZoneChangesZoneReq(
-            zoneID=CKZoneID(**lib.zone_id), syncToken=token,
-            desiredRecordTypes=list(PEOPLE_RECORD_TYPES), desiredKeys=PEOPLE_KEYS))
         failed: set[str] = set()  # crops to try again at a later sync
-        more, read = True, False
-        while more:
-            if self._people_interrupted(failed):
-                return
-            try:
-                page = next(pages, None)
-            except Exception as exc:
-                if not self._sync_lost_session(exc):
-                    self._log(f"Reading people failed in {zone_name}: {exc}")
-                    if token and not read and not _is_transient_error(exc):
-                        # Maybe the position is too old. Reading again from the start updates
-                        # and adds, and deletes nobody.
-                        self.db.owe_people(zone_name, from_start=True)
-                return
-            if page is None:  # an answer without the zone
-                return
+        more = True
+        for page in self._changed_pages(zone_name, lib, state.people_sync_token, PEOPLE_RECORD_TYPES, PEOPLE_KEYS,
+                                        what="people", stop=lambda: self._people_interrupted(failed),
+                                        start_over=lambda: self.db.owe_people(zone_name, from_start=True)):
             people, crops, gone = [], [], []
             urls: dict[str, str | None] = {}
             for rec in page.records:
                 rtype = getattr(rec, "recordType", None)
-                if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
-                    self._log(f"Reading people paused in {zone_name}: {rec.serverErrorCode}")
-                    return
                 if getattr(rec, "deleted", None):
                     gone.append(rec.recordName)
                 elif rtype == "CPLPerson":
@@ -4245,8 +4470,10 @@ class SyncServer:
             self._note_catalog_change(0, len(names) if shown else 0)
             missing = self.db.people_page_stored(zone_name, page.syncToken, urls)
             self.db.pace_bulk_write()
-            read, more = True, bool(page.moreComing)
+            more = bool(page.moreComing)
             self._download_face_crops(lib, zone_name, {c: urls[c] for c in missing}, failed)
+        if more:
+            return
 
         # What an earlier pass stored but didn't get to download. Those that failed before come
         # last, or a few that always fail would use up every pass.
@@ -4356,6 +4583,39 @@ class SyncServer:
     def _face_crops_lost(self, zone_name: str) -> bool:
         """Whether the user emptied the cache, so that the crops must be downloaded again."""
         return not (self.cache_dir / CACHE_TIER_DIRS["face"]).is_dir() and self.db.face_crops_lost(zone_name)
+
+    # ------------------------------------------------------------------
+    # The faces confirmed in Apple Photos (020, #695)
+    # ------------------------------------------------------------------
+    def _backfill_faces(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Read which faces the zone's photos have, from the stored position to the end.
+
+        Works like the people pass: the first reading and every later change come this way, each
+        page is stored with its position, and it resumes and gives way. The first reading of a
+        large library takes many minutes, since iCloud goes through every photo for it.
+
+        The app is told once, at the end: it reads all its counts each time.
+        """
+        if not callable(getattr(getattr(_all_photos(lib), "_client", None), "iter_changes", None)):
+            self.db.faces_done(zone_name)
+            return
+        changed = 0
+        try:
+            for page in self._changed_pages(zone_name, lib, state.faces_sync_token, ["CPLAsset"], FACES_KEYS,
+                                            what="faces",
+                                            stop=lambda: self._sync_stopping() or self._sync_next_mode is not None,
+                                            start_over=lambda: self.db.owe_faces(zone_name, from_start=True)):
+                # A live photo's deletion waits for the mass-delete guard, and then its faces go.
+                faces = {rec.recordName: _confirmed_faces(rec) for rec in page.records
+                         if getattr(rec, "recordType", None) == "CPLAsset" and not getattr(rec, "deleted", None)
+                         and not getattr(rec, "serverErrorCode", None)}
+                deleted = [rec.recordName for rec in page.records if getattr(rec, "deleted", None)]
+                changed += self.db.store_faces_page(zone_name, page.syncToken, faces, deleted)
+                self.db.pace_bulk_write()
+                if not page.moreComing:
+                    self.db.faces_done(zone_name)
+        finally:
+            self._note_catalog_change(0, changed)
 
     def _notify_resolver(self) -> None:
         """Have whoever waits on _resolve_cond look again."""

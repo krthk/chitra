@@ -17,6 +17,7 @@
 #include <cmath>
 #include <csignal>
 #include <functional>
+#include <tuple>
 
 #include "cachemanager.h"
 
@@ -122,6 +123,21 @@ public:
         }
         sql("BEGIN;" + fill + "COMMIT;");
     }
+    // The names a build gave the faces (the worker's face_names): of each person, the photos and how sure. Of the
+    // face model given; without any, as from before names were stored.
+    void names(const QList<std::tuple<QString, QString, double>> &named, const QByteArray &model = "fake-faces") {
+        if (!m_looked)
+            people({});
+        QByteArray fill = "DELETE FROM face_names; DELETE FROM meta WHERE key = 'names';";
+        if (!model.isEmpty())
+            fill += "INSERT INTO meta VALUES ('names', '" + model + "');";
+        int n = 0;
+        for (const auto &[person, photo, score] : named) {
+            fill += "INSERT INTO face_names SELECT id, " + QByteArray::number(100 + n++) + ", '" + person.toUtf8() + "', "
+                + QByteArray::number(score) + " FROM face_photos WHERE asset_id = '" + photo.toUtf8() + "';";
+        }
+        sql("BEGIN;" + fill + "COMMIT;");
+    }
     // Nobody can read the index, so that a question about people waits; nor can this class write it.
     void holdIndex(bool on) {
         sqlite3_close(m_held);
@@ -178,6 +194,8 @@ public:
                           "CREATE TABLE IF NOT EXISTS faces (photo INTEGER NOT NULL, n INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, "
                           "width INTEGER NOT NULL, height INTEGER NOT NULL, score REAL NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (photo, n)) WITHOUT ROWID;"
                           "CREATE TABLE IF NOT EXISTS face_crops (crop_id TEXT PRIMARY KEY, file TEXT NOT NULL, model TEXT NOT NULL, vector BLOB) WITHOUT ROWID;"
+                          "CREATE TABLE IF NOT EXISTS face_names (photo INTEGER NOT NULL, n INTEGER NOT NULL, person TEXT NOT NULL, "
+                          "score REAL NOT NULL, PRIMARY KEY (photo, n)) WITHOUT ROWID;"
                           "DELETE FROM meta; DELETE FROM embeddings; DELETE FROM ocr; DELETE FROM ocr_text;"
                           "INSERT INTO meta VALUES ('format_version', '1'), ('model', 'fake'), ('revision', '1'), ('dim', '4'), "
                           "('dtype', 'float16'), ('ocr', '1'), ('faces', '1');";

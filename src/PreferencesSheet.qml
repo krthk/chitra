@@ -39,8 +39,8 @@ Item {
             "cache.limit_gb": {
                 section: "library",
                 title: qsTr("Cache limit"),
-                help: qsTr("Photos kept here so they open fast. iCloud keeps every original."),
-                autoHint: qsTr("Auto keeps it to a tenth of the disk, less when the disk is nearly full."),
+                help: qsTr("Space for photos kept on this computer."),
+                autoHint: qsTr("Auto uses up to 10% of the disk, less when it’s nearly full."),
                 unit: qsTr("GB"),
                 from: 1,
                 to: 1000,
@@ -49,23 +49,23 @@ Item {
             },
             "cache.prepare_previews": {
                 section: "library",
-                title: qsTr("Prepare previews in the background"),
-                help: qsTr("Small previews download ahead, so photos show sooner.")
+                title: qsTr("Download previews ahead of time"),
+                help: qsTr("Photos appear faster as you scroll.")
             },
             "icloud.writes": {
                 section: "library",
                 title: qsTr("Allow changes to iCloud"),
-                help: qsTr("Favorite, delete and add photos from Chitra.")
+                help: qsTr("Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.")
             },
             "icloud.work_after_close": {
                 section: "library",
-                title: qsTr("Keep working after closing"),
-                help: qsTr("Finish a running sync, uploads and getting search ready after the window closes.")
+                title: qsTr("Finish work after closing"),
+                help: qsTr("Syncing, uploads and search setup finish in the background, then Chitra quits.")
             },
             "grid.default_view": {
                 section: "viewing",
-                title: qsTr("Open in"),
-                help: qsTr("The view Chitra starts in."),
+                title: qsTr("Start in"),
+                help: qsTr("The view you see when Chitra opens."),
                 choiceLabels: {
                     "years": qsTr("Years"),
                     "months": qsTr("Months"),
@@ -80,13 +80,13 @@ Item {
             },
             "slideshow.interval_s": {
                 section: "viewing",
-                title: qsTr("Slideshow"),
+                title: qsTr("Slideshow speed"),
                 help: qsTr("How long each photo stays on screen."),
                 unit: qsTr("seconds")
             },
             "drag.format": {
                 section: "viewing",
-                title: qsTr("Dragging a photo out hands over"),
+                title: qsTr("Format when dragging photos out"),
                 help: qsTr("Automatic picks what the other app accepts."),
                 choiceLabels: {
                     "auto": qsTr("Automatic"),
@@ -96,12 +96,12 @@ Item {
             },
             "search.index": {
                 section: "search",
-                title: qsTr("Get search ready"),
-                help: qsTr("Chitra looks at each photo once, on this computer. Nothing leaves it."),
+                title: qsTr("Prepare search"),
+                help: qsTr("Chitra scans your photos on this computer. Automatic also downloads photos from iCloud to scan them."),
                 choiceLabels: {
                     "auto": qsTr("Automatic"),
-                    "local": qsTr("Automatic, without downloading photos"),
-                    "manual": qsTr("Only when I start it")
+                    "local": qsTr("Downloaded photos only"),
+                    "manual": qsTr("Manual")
                 }
             }
         }
@@ -355,7 +355,7 @@ Item {
         Keys.onEnterPressed: clicked()
         ToolTip.visible: hovered
         ToolTip.delay: 400
-        ToolTip.text: qsTr("Reset")
+        ToolTip.text: qsTr("Reset to default")
         background: Rectangle {
             radius: Math.min(6, root.cornerRadius)
             color: arrow.down || arrow.hovered ? root.line : "transparent"
@@ -618,12 +618,12 @@ Item {
                                             Hint {
                                                 objectName: "settingRestartNote_" + row.modelData
                                                 visible: row.setting.live === false
-                                                text: qsTr("Takes effect the next time Chitra starts.")
+                                                text: qsTr("Applies the next time Chitra starts.")
                                             }
                                             Hint {
                                                 objectName: "settingLockedNote_" + row.modelData
                                                 visible: row.locked
-                                                text: qsTr("Set by %1 in the environment, so it can't be changed here.").arg(row.setting.lockedBy || "")
+                                                text: qsTr("Locked by the %1 environment variable.").arg(row.setting.lockedBy || "")
                                             }
                                         }
 
@@ -770,14 +770,14 @@ Item {
 
             Hint {
                 objectName: "preferencesFooterNote"
-                text: root.problem !== "" ? root.problem : qsTr("Saved to config.toml as you change them.")
+                text: root.problem !== "" ? root.problem : qsTr("Changes save automatically.")
                 color: root.problem !== "" && root.themeObj ? (root.themeObj.colors.red || root.fg) : root.muted
             }
 
             // Creates the file with every setting commented out when there is none (Q34).
             SheetButton {
                 objectName: "preferencesOpenConfig"
-                text: qsTr("Open config file")
+                text: qsTr("Open Config File")
                 Accessible.description: qsTr("Opens config.toml in your text editor")
                 onClicked: {
                     root.problem = ""

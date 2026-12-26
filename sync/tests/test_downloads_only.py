@@ -1,4 +1,4 @@
-"""What a guest, `serve --downloads-only`, gets from the server and may never do (#500), when no
+"""What a guest, a command's connection, gets from the server and may never do (#500), when no
 app is connected. test_shared_server.py has the app and guests side by side."""
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -143,8 +144,8 @@ class DownloadsOnlyTests(AccountTestCase):
         self.start_command()
         self.wait(self.auth_states, "the session")
         refused = ["auth_login", "auth_2fa", "sign_out", "clear_library", "set_favorite", "delete_asset",
-                   "deletions_apply", "album_create", "album_add", "upload", "upload_release", "upload_retry",
-                   "upload_discard", "sync_stop", "libraries_open", "open_video", "close_video"]
+                   "deletions_apply", "album_create", "album_add", "album_delete", "upload", "upload_release",
+                   "upload_retry", "upload_discard", "sync_stop", "libraries_open", "open_video", "close_video"]
         before = self.session_bytes()
         for cmd in refused:
             self.send(cmd, apple_id=ALICE, password="pw", code="123456", asset_ids=[self.photo])
@@ -214,20 +215,19 @@ class DownloadsOnlyTests(AccountTestCase):
 
 
 class NotShareableTests(unittest.TestCase):
-    def test_without_locks_only_the_app_serves(self) -> None:
+    def test_without_locks_nobody_serves(self) -> None:
+        """Neither the app nor a command: SQLite's WAL needs locks there anyway (#661)."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        args = ["serve", "--db", f"{tmp.name}/data/catalog.db", "--cache-dir", f"{tmp.name}/cache",
+        args = ["start", "--db", f"{tmp.name}/data/catalog.db", "--cache-dir", f"{tmp.name}/cache",
                 "--session-dir", f"{tmp.name}/session"]
+        Path(tmp.name, "data").mkdir()
         with patch.object(onlyone.fcntl, "flock", side_effect=OSError(95, "Operation not supported")), \
-                patch("chitra_sync.server.SyncServer") as server, patch.object(sys, "stdin", open(os.devnull)) as stdin, \
-                patch.object(sys, "stderr"), patch.object(sys, "stdout"), patch.object(signal, "signal"):
-            self.addCleanup(stdin.close)
-            server.return_value.run_forever.return_value = 0
-            self.assertEqual(cli.main([*args, "--downloads-only"]), 4)
-            server.assert_not_called()
-            self.assertEqual(cli.main(args), 0)
-            server.assert_called_once()
+                patch("chitra_sync.starter._start_server") as start_server, \
+                patch("chitra_sync.starter._print_log") as log, patch.object(signal, "signal"):
+            self.assertEqual(cli.main(args), 4)
+            start_server.assert_not_called()
+        self.assertIn(b"Operation not supported", log.call_args.args[0])
 
 
 if __name__ == "__main__":

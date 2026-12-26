@@ -170,6 +170,8 @@ class ZoneState:
     details_backfill_rowid: int = 0
     people_backfilled: bool = False
     people_sync_token: str | None = None
+    faces_backfilled: bool = False
+    faces_sync_token: str | None = None
 
 
 @dataclass(frozen=True)
@@ -197,6 +199,25 @@ class FaceCropRow:
     checksum: str = ""
     size_bytes: int = 0
     modified_epoch_ms: int = 0
+
+
+@dataclass(frozen=True)
+class AssetFace:
+    """A person's face that somebody confirmed or corrected in a photo (020)."""
+
+    person_id: str
+    center_x: float
+    center_y: float  # from the top
+    size: float
+    not_person_id: str = ""
+
+
+# Of an assets row ``a``: the photo is gone for good. Deleted and not in Recently Deleted, as the
+# last listing of its zone's Recently Deleted said: until a listing, a row from before migration
+# 016 is never in it, and a Shared Library photo restored from there needn't bring its faces back.
+_GONE_FOR_GOOD = ("a.is_deleted = 1 AND a.in_recently_deleted = 0 AND EXISTS (SELECT 1 FROM sync_zones z"
+                  " WHERE z.source_id = a.source_id AND z.zone_name = a.zone_name || ':RecentlyDeleted'"
+                  " AND z.initial_crawl_done = 1)")
 
 
 def _upsert_sql(table: str, row: type, extra: str = "") -> str:
@@ -259,12 +280,17 @@ class SyncDatabase:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode = WAL;")
             self._conn.execute("PRAGMA synchronous = NORMAL;")
+            self._deleted_albums = {  # see delete_album()
+                str(r[0]) for r in self._conn.execute("SELECT album_id FROM albums WHERE is_deleted = 2")}
             self._conn.execute("PRAGMA busy_timeout = 5000;")
             self._conn.execute("PRAGMA foreign_keys = ON;")
 
     @contextlib.contextmanager
-    def _write(self) -> Iterator[sqlite3.Cursor]:
-        """One write transaction; commits on success, rolls back on any error."""
+    def _write(self, on_rollback: Callable[[], None] | None = None) -> Iterator[sqlite3.Cursor]:
+        """One write transaction; commits on success, rolls back on any error.
+
+        ``on_rollback`` undoes what the transaction set beside the catalog, still under the lock.
+        """
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("BEGIN IMMEDIATE;")
@@ -273,7 +299,11 @@ class SyncDatabase:
                 yield cur
                 self._conn.commit()
             except BaseException:
-                self._conn.rollback()
+                try:
+                    self._conn.rollback()
+                finally:
+                    if on_rollback:
+                        on_rollback()
                 raise
             finally:
                 held_ms = (time.perf_counter() - started) * 1000.0
@@ -370,6 +400,7 @@ class SyncDatabase:
         self._delete_in_chunks("asset_details", mine, key="source_id, asset_id")  # WITHOUT ROWID
         self._delete_in_chunks("people", mine, key="source_id, person_id")
         self._delete_in_chunks("face_crops", mine, key="source_id, crop_id")
+        self._delete_in_chunks("asset_faces", mine, key="source_id, asset_id, n")
         self.drop_unused_cache_entries()
 
     def drop_unused_cache_entries(self) -> None:
@@ -427,7 +458,8 @@ class SyncDatabase:
                 """
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
                        last_sync_epoch_ms, crawl_offset, media_kinds_backfilled, media_kinds_backfill_rowid,
-                       details_backfilled, details_backfill_rowid, people_backfilled, people_sync_token
+                       details_backfilled, details_backfill_rowid, people_backfilled, people_sync_token,
+                       faces_backfilled, faces_sync_token
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -447,6 +479,8 @@ class SyncDatabase:
             details_backfill_rowid=int(row["details_backfill_rowid"] or 0),
             people_backfilled=bool(row["people_backfilled"]),
             people_sync_token=row["people_sync_token"],
+            faces_backfilled=bool(row["faces_backfilled"]),
+            faces_sync_token=row["faces_sync_token"],
         )
 
     def upsert_zone_state(
@@ -512,7 +546,7 @@ class SyncDatabase:
             )
 
     def note_synced(self) -> None:
-        """The catalog has everything that was in iCloud a moment ago."""
+        """The catalog has the photos as they were in iCloud a moment ago; the albums may follow."""
         self.upsert_zone_state(LAST_SYNC_KEY, sync_token=None, total_remote_count=0, initial_crawl_done=True)
 
     def synced_within(self, seconds: float) -> bool:
@@ -1158,6 +1192,8 @@ class SyncDatabase:
             if a.album_id
         ]
         with self._write() as cur:
+            batch = [a for a in batch if a.album_id not in self._deleted_albums]
+            params = [p for p in params if p[1] not in self._deleted_albums]
             before = self._conn.total_changes
             if source_id == "icloud":
                 known = {str(r[0]) for r in cur.execute(
@@ -1208,18 +1244,42 @@ class SyncDatabase:
                     params,
                 )
             if gone_ids:
-                gone_json = json.dumps(gone_ids)
-                cur.execute(
-                    "DELETE FROM album_assets WHERE source_id = ? AND album_id IN (SELECT value FROM json_each(?))",
-                    (source_id, gone_json),
-                )
-                cur.execute(
-                    "UPDATE albums SET is_deleted = 1"
-                    " WHERE source_id = ? AND is_deleted = 0 AND album_id IN (SELECT value FROM json_each(?))",
-                    (source_id, gone_json),
-                )
+                self._mark_albums_deleted_locked(cur, source_id, gone_ids)
             changed = self._conn.total_changes - before
         return changed
+
+    @staticmethod
+    def _mark_albums_deleted_locked(cur: sqlite3.Cursor, source_id: str, album_ids: list[str]) -> None:
+        ids = json.dumps(album_ids)
+        cur.execute(
+            "DELETE FROM album_assets WHERE source_id = ? AND album_id IN (SELECT value FROM json_each(?))",
+            (source_id, ids),
+        )
+        cur.execute(
+            "UPDATE albums SET is_deleted = 1"
+            " WHERE source_id = ? AND is_deleted = 0 AND album_id IN (SELECT value FROM json_each(?))",
+            (source_id, ids),
+        )
+
+    def delete_album(self, album_id: str) -> None:
+        """A user album Chitra just deleted in iCloud. Its photos stay.
+
+        An album's id never returns, so from here on nothing puts it or its members back: not a
+        listing that began before the deletion or lags it (#272), nor a crawl or an add under way.
+        Its ``is_deleted`` is 2, not the 1 of an album that a listing lacked, so that this also
+        holds after a restart.
+        """
+        # If the catalog can't keep it, it still has the album, and a listing may settle it.
+        with self._write(on_rollback=lambda: self._deleted_albums.discard(album_id)) as cur:
+            self._deleted_albums.add(album_id)
+            self._mark_albums_deleted_locked(cur, "icloud", [album_id])
+            cur.execute("UPDATE albums SET is_deleted = 2 WHERE source_id = 'icloud' AND album_id = ?",
+                        (album_id,))
+
+    def deleted_here(self, album_id: str) -> bool:
+        """Whether Chitra deleted this album (see delete_album())."""
+        with self._lock:
+            return album_id in self._deleted_albums
 
     @staticmethod
     def _refresh_one_album_summary_locked(
@@ -1308,6 +1368,8 @@ class SyncDatabase:
         """
         rows = [m for m in members if m.asset_id]
         with self._write() as cur:
+            if album_id in self._deleted_albums:
+                return 0, ""
             before = self._conn.total_changes
             if only_replace_zone:
                 cur.execute(
@@ -1379,6 +1441,7 @@ class SyncDatabase:
             return 0, {}
         covers: dict[str, str] = {}
         with self._write() as cur:
+            up_list = [(alb_id, m) for alb_id, m in up_list if alb_id not in self._deleted_albums]
             before = self._conn.total_changes
             if del_list:
                 cur.executemany(
@@ -1657,6 +1720,72 @@ class SyncDatabase:
                             (zone_name,))
         return lost
 
+    # The faces confirmed in Apple Photos (020)
+    def owe_faces(self, zone_name: str, *, from_start: bool = False) -> None:
+        """Have the zone's faces read, from where the last reading ended or from the start."""
+        with self._write() as cur:
+            cur.execute(
+                """
+                UPDATE sync_zones SET faces_backfilled = 0,
+                                      faces_sync_token = CASE WHEN ? THEN NULL ELSE faces_sync_token END
+                WHERE source_id = 'icloud' AND zone_name = ?
+                """,
+                (from_start, zone_name),
+            )
+
+    def faces_done(self, zone_name: str) -> None:
+        with self._write() as cur:
+            cur.execute("UPDATE sync_zones SET faces_backfilled = 1 WHERE source_id = 'icloud' AND zone_name = ?",
+                        (zone_name,))
+
+    def store_faces_page(self, zone_name: str, sync_token: str, faces: dict[str, list[AssetFace]],
+                         deleted: Iterable[str] = ()) -> int:
+        """Make each of these photos have exactly these faces, and move the zone's position past
+        the page that said so. Returns how many photos that changed.
+
+        A photo gone for good (deleted, and not in Recently Deleted) has none, whatever its record
+        says: a Shared Library photo's record in the Personal zone may outlive it. The ``deleted``
+        records lose theirs unless they are a photo that is live, whose deletion waits for the
+        mass-delete guard (drop_faces_of_gone_photos), or in Recently Deleted; their faces may have
+        come before the photo."""
+        with self._write() as cur:
+            gone = cur.execute(
+                "SELECT value FROM json_each(?1) WHERE"
+                " (value IN (SELECT value FROM json_each(?2)) AND NOT EXISTS (SELECT 1 FROM assets a"
+                "  WHERE a.source_id = 'icloud' AND a.asset_id = value AND (a.is_deleted = 0 OR a.in_recently_deleted = 1)))"
+                f" OR EXISTS (SELECT 1 FROM assets a WHERE a.source_id = 'icloud' AND a.asset_id = value AND {_GONE_FOR_GOOD})",
+                (json.dumps(list(faces) + list(deleted)), json.dumps(list(deleted)))).fetchall()
+            faces = faces | {r[0]: [] for r in gone}
+            stored: dict[str, list[AssetFace]] = {}
+            for asset_id, *face in cur.execute(
+                    "SELECT asset_id, person_id, center_x, center_y, size, not_person_id FROM asset_faces"
+                    " WHERE source_id = 'icloud' AND asset_id IN (SELECT value FROM json_each(?))"
+                    " ORDER BY asset_id, n", (json.dumps(list(faces)),)):
+                stored.setdefault(asset_id, []).append(AssetFace(*face))
+            changed = [asset_id for asset_id, now in faces.items() if now != stored.get(asset_id, [])]
+            cur.executemany("DELETE FROM asset_faces WHERE source_id = 'icloud' AND asset_id = ?",
+                            [(asset_id,) for asset_id in changed])
+            cur.executemany("INSERT INTO asset_faces (source_id, asset_id, n, person_id, center_x, center_y, size,"
+                            " not_person_id) VALUES ('icloud', ?, ?, ?, ?, ?, ?, ?)",
+                            [(asset_id, n, *astuple(face)) for asset_id in changed
+                             for n, face in enumerate(faces[asset_id])])
+            cur.execute("UPDATE sync_zones SET faces_sync_token = ? WHERE source_id = 'icloud' AND zone_name = ?",
+                        (sync_token, zone_name))
+        return len(changed)
+
+    def drop_faces_of_gone_photos(self) -> int:
+        """Drop the faces of photos that iCloud no longer has, not even in Recently Deleted. The
+        photo's record needn't say so: a Shared Library photo's faces come from another record.
+        Returns how many photos had any."""
+        with self._write() as cur:  # one transaction: a sync may restore a photo meanwhile
+            gone = cur.execute(  # from the few faces to their photos, not the other way round
+                "SELECT DISTINCT f.asset_id FROM asset_faces f CROSS JOIN assets a"
+                f" ON a.source_id = f.source_id AND a.asset_id = f.asset_id WHERE f.source_id = 'icloud' AND {_GONE_FOR_GOOD}"
+            ).fetchall()
+            cur.executemany("DELETE FROM asset_faces WHERE source_id = 'icloud' AND asset_id = ?",
+                            [(r[0],) for r in gone])
+        return len(gone)
+
     def record_cache_entry(self, cache_key: str, tier: str, rel_path: str, size_bytes: int, *,
                            make_way: bool = False) -> None:
         """Record a cached file as used now. ``make_way``: as used long ago, before anything the
@@ -1747,6 +1876,8 @@ class SyncDatabase:
         """``add_album_member`` for several photos, in one transaction."""
         now_ms = int(time.time() * 1000)
         with self._write() as cur:
+            if album_id in self._deleted_albums:
+                return
             cur.executemany("INSERT INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms,"
                             " awaiting_listing) VALUES ('icloud', ?1, ?2, 1024, ?3, NOT EXISTS (SELECT 1 FROM assets"
                             " WHERE source_id = 'icloud' AND asset_id = ?2 AND substr(zone_name, 1, 10) = 'SharedSync'))"
@@ -1755,10 +1886,10 @@ class SyncDatabase:
                             [(album_id, asset_id, now_ms) for asset_id in asset_ids])
 
     def album_candidates(self, asset_ids: Iterable[str]) -> set[str]:
-        """Those of these photos that a user album can take: live, not hidden, not reported
+        """Those of these photos that a user album may take: live, not hidden, not reported
         deleted (a deletion waits in pending_deletions first), in the Personal or the Shared
-        Library. A Shared Library photo has a record of the same name in the Personal zone, which
-        is what Photos' own album relations name (#627). Shared Albums' photos are in another source."""
+        Library. A Shared Library photo also needs a record in the Personal zone, which only iCloud
+        can tell (``add_batch_to_album``, #684). Shared Albums' photos are in another source."""
         with self._lock:
             return {asset_id for asset_id in asset_ids if self._conn.execute(
                 "SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ?"

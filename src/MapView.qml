@@ -89,6 +89,22 @@ Item {
         root.searchPopupOpen = hits.length > 0
     }
 
+    // Lists the results again once it is known where each one is. The highlight stays on its
+    // place; if that was a repeated town, now gone, it goes to the one of that name next to it.
+    Connections {
+        target: root.controller
+        function onPlaceDetailsReady() {
+            if (!root.searchPopupOpen)
+                return
+            const chosen = root.searchResults[root.searchIndex]
+            const hits = root.controller.searchPlaces(placeSearchInput.text)
+            const away = hit => hit.kind === chosen.kind && hit.name === chosen.name
+                ? Math.abs(hit.lat - chosen.lat) + Math.abs(hit.lon - chosen.lon) : Infinity
+            root.searchResults = hits
+            root.searchIndex = hits.reduce((best, hit, i) => away(hit) < away(hits[best]) ? i : best, 0)
+        }
+    }
+
     function jumpToSearchResult(item) {
         if (!root.controller || !item)
             return
@@ -187,7 +203,7 @@ Item {
                     visible: root.width >= 680
                     text: {
                         const _l = root.languageKey
-                        return qsTr("%Ln geotagged photos", "", root.controller ? root.controller.totalGeoCount : 0)
+                        return qsTr("%Ln photos with a location", "", root.controller ? root.controller.totalGeoCount : 0)
                     }
                     font.pixelSize: 13
                     color: root.mutedColor
@@ -299,6 +315,10 @@ Item {
                                     visible: !placeSearchInput.length && !placeSearchInput.preeditText
                                 }
 
+                                onActiveFocusChanged: {
+                                    if (activeFocus && root.controller)
+                                        root.controller.preparePlaceSearch()
+                                }
                                 onTextEdited: root.runPlaceSearch(text)
                                 onAccepted: {
                                     if (root.searchResults.length > 0)
@@ -1081,7 +1101,7 @@ Item {
                             horizontalAlignment: Text.AlignHCenter
                             text: {
                                 const _l = root.languageKey
-                                return qsTr("No photos with location yet")
+                                return qsTr("No photos with a location yet")
                             }
                             font.pixelSize: 16
                             font.bold: true
@@ -1096,7 +1116,7 @@ Item {
                             color: root.mutedColor
                             text: {
                                 const _l = root.languageKey
-                                return qsTr("Photos with GPS coordinates from iCloud appear here automatically as your library syncs.")
+                                return qsTr("Photos with a location appear here as your library syncs.")
                             }
                         }
                     }
@@ -1343,10 +1363,10 @@ Item {
         visible: searchContainer.visible && root.searchPopupOpen && root.searchResults.length > 0
         x: toolbarRow.x + searchContainer.x + (LayoutMirroring.enabled ? 0 : searchContainer.width - width)
         y: toolbarRow.y + searchContainer.y + searchContainer.height + 6
-        width: Math.max(searchContainer.width, 230)
-        height: Math.min(260, searchResultsCol.implicitHeight + 8)
+        width: 320
+        height: searchResultsCol.implicitHeight + 8
         radius: Math.min(10, root.cornerRadius + 2)
-        color: root.hudBg
+        color: Qt.alpha(root.hudBg, 1) // or the map's own names show between these
         border.color: root.hudBorder
         border.width: 1
         z: 80
@@ -1371,6 +1391,11 @@ Item {
                     radius: 6
                     Accessible.role: Accessible.ListItem
                     Accessible.name: modelData.name
+                    Accessible.description: {
+                        const kind = root.placeKindLabel(modelData.kind)
+                        if (!modelData.detail) return kind
+                        return modelData.kind === "city" ? modelData.detail : modelData.detail + ", " + kind
+                    }
                     Accessible.selected: root.searchIndex === index
                     Accessible.onPressAction: root.jumpToSearchResult(modelData)
                     color: root.searchIndex === index ? root.selectionColor : "transparent"
@@ -1382,17 +1407,23 @@ Item {
                         spacing: 8
 
                         Label {
+                            objectName: "mapSearchResultName"
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
                             text: srItem.modelData.name
+                            horizontalAlignment: Text.AlignLeft // mirrored, whatever script the name is in
                             font.pixelSize: 12
                             color: root.foregroundColor
                             elide: Text.ElideRight
                         }
                         Label {
-                            text: root.placeKindLabel(srItem.modelData.kind)
+                            objectName: "mapSearchResultDetail"
+                            Layout.maximumWidth: srItem.width * 0.6
+                            textFormat: Text.PlainText
+                            text: srItem.modelData.detail || root.placeKindLabel(srItem.modelData.kind)
                             font.pixelSize: 10
                             color: root.mutedColor
+                            elide: Text.ElideRight
                         }
                     }
 

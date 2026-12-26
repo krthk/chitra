@@ -160,7 +160,7 @@ PR pass. Invariants:
 | `share/omarchy/icons/`, `tools/icon/build_icon.py` | App icon: Omarchy's themed templates (papercraft is the drawing; the arcade pixel map lives in the script), which the script turns into `share/chitra.svg`, the icon other desktops show. Edit the template or map, then run the script |
 | `tools/demo/build_demo.py` | Builds `build/demo/`, the sample library `chitra --demo` opens (51 CC0 items with synthetic EXIF and a ready catalog), installed to `share/chitra/demo` |
 | `share/index/chitra_index.py` | The image index worker (search by description, likeness, the text in photos and the people in them): a standalone `uv run --script` program that the app starts for what needs a model (`src/indexreader.*` reads the index itself), and through `chitra index` to get search ready. Contract in [architecture.md](docs/architecture.md#image-index-435-445); tests in `tests/test_index*.py` |
-| `sync/` | `chitra-sync` sidecar (uv project): `relay.py` (`serve`, one per client), `hub.py` (the library's server and its clients), `server.py` (protocol + sync), `records.py` (stateless CloudKit record parsing), `downloader.py` (download queue and workers), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
+| `sync/` | `chitra-sync` sidecar (uv project): `starter.py` (`start` and `sync`: start the library's server when none listens), `hub.py` (the library's server and its clients, which connect to its socket), `server.py` (protocol + sync), `records.py` (stateless CloudKit record parsing), `downloader.py` (download queue and workers), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
 | `tests/` | `chitra_tests_<domain>.cpp` (backend/model) and `ui_tests_<domain>.cpp` (real window input against `Main.qml`), one test class each, with shared helpers in `*_test_support.h` ([which is which](docs/qa.md#qt-test-suites)); `migration_tests.cpp`, `test_qa.py` |
 | `fixtures/cc0/` | Curated 100-item CC0 1.0 media pack (92 photos, 4 Live Photos, 4 videos + `manifest.json`) used by `./bin/qa shot`, `./bin/qa try`, `./bin/qa pr`/`release` showcase PNGs, docs, and the build's demo sample library |
 | `fixtures/portraits/` | Twelve painted portraits of people long dead, with a manifest of sources, for the real-model test of `search --person`. Never add pictures of living people |
@@ -277,7 +277,7 @@ Rules that keep this cheap and honest:
   section in `PreferencesSheet.qml` (a UI test fails without one), and the settings
   table in `docs/guide.md`. `settings.ini` in the data directory holds the app's own
   state only. Offer new behaviour toggles in `config.toml` rather than inventing a new mechanism.
-- Sidecar protocol (stdio JSON lines) changes must update `docs/sync-protocol.md`
+- Sidecar protocol (JSON lines over the library's socket) changes must update `docs/sync-protocol.md`
   (and `architecture.md` §6 if the summary changes) and both ends' contract tests.
   New iCloud write actions bind to the sidecar's capability flags
   (`backend.canFavorite` …), never a hard-coded `true`.
@@ -288,6 +288,26 @@ Rules that keep this cheap and honest:
   feature or the install command changes (it is the landing page; keep it short),
   and `architecture.md` when a contract changes; close the issue (`Closes #N`) when you
   finish it.
+
+### Text in the app
+
+Readers know computers, but don't write software and haven't seen the code.
+
+- Say what happened to their photos and what to do next, not how Chitra works. No "sidecar",
+  "catalog", "geotagged", exit codes or raw errors: those go to Diagnostics. "Cache" is fine for the
+  setting, "downloaded" is better for photos.
+- One idea in a sentence, one sentence where one will do. A setting has a short name, and help that says what changes for the
+  user. Leave out what the control already shows.
+- One word for one thing: **sync** (not updates or refresh), **scan** photos and **prepare search**, **upload**, **thumbnail** (in the grid)
+  and **preview** (its small stand-in), **Diagnostics**, **Retry**.
+- Buttons and menu items are verbs in Title Case and say what they do (**Remove**, not **Apply**).
+  Everything else is in sentence case. "…" ends an item that asks for more, and work under way.
+- Contractions, curly quotes and apostrophes (“ ” ’), US spelling, no "please". An error says "Couldn’t …"
+  and then the way out.
+- A tooltip is one short line. What needs more goes in the menu or sheet it opens.
+- What Chitra repairs by itself gets no message over the photos (Q62).
+
+`python3 scripts/i18n.py check` catches the part a script can.
 
 ## Finish and converge
 

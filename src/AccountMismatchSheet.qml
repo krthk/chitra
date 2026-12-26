@@ -33,7 +33,7 @@ ColumnLayout {
         wrapMode: Text.Wrap
         font.pixelSize: 13
         textFormat: Text.PlainText
-        text: qsTr("You signed in as %1, but the photos on this computer belong to another Apple Account. Chitra keeps one account per library.").arg(root.appleId)
+        text: qsTr("You signed in as %1, but the photos on this computer belong to a different Apple Account. Chitra works with one account at a time.").arg(root.appleId)
     }
 
     Label {

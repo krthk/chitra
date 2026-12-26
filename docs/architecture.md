@@ -16,7 +16,7 @@ Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily
 2. **Optimize Storage model:** Sync metadata + small JPEG thumbnails newest-first into a local cache (~1–2 GB for 50k items). Fetch full-resolution originals on demand inside a bounded LRU cache.
 3. **Never block the GUI thread:** All network I/O, disk hashing, thumbnail decoding, and SQLite writes happen off the GUI thread (in `chitra-sync` or a bounded `QThreadPool`).
 4. **Offline first:** The UI renders directly from local SQLite + disk cache, so Chitra stays useful read-only with no network or if Apple temporarily breaks web auth.
-5. **Guarded iCloud writes:** Favorite/unfavorite updates `CPLAsset.isFavorite` and single-item delete moves a photo or video to iCloud Recently Deleted via `CPLAsset.isDeleted = 1` (never permanently expunged); files dropped, pasted or imported upload through a persistent sidecar queue and show at once as placeholders that the image provider draws from the files themselves (`UploadController`, [sync-protocol.md](sync-protocol.md#uploads-v8)), into the Library or a user album; hide and other album edits remain unavailable. Every write sits behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
+5. **Guarded iCloud writes:** Favorite/unfavorite updates `CPLAsset.isFavorite` and single-item delete moves a photo or video to iCloud Recently Deleted via `CPLAsset.isDeleted = 1` (never permanently expunged); files dropped, pasted or imported upload through a persistent sidecar queue and show at once as placeholders that the image provider draws from the files themselves (`UploadController`, [sync-protocol.md](sync-protocol.md#uploads-v8)), into the Library or a user album; user albums can be created and deleted; hide and other album edits remain unavailable. Every write sits behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
 6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling; what is running when the window closes is finished, then no process is left), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers and app chooser, keyboard-first navigation.
 
 ### Verified Live Probe Findings (M0)
@@ -33,7 +33,7 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 | Decision | Choice | Rejected Alternative(s) | Rationale |
 |---|---|---|---|
 | **UI Stack** | **C++ / Qt Quick (CMake)** | Tauri (Rust + WebKitGTK), GTK4 | Sub-0.3s startup, GPU Scene Graph, zero IPC copy for 50k thumbnails, low RAM, native live Omarchy theme/rounding/language/launcher integration. Avoids WebKitGTK Wayland compositing overhead. |
-| **iCloud Sync Runtime** | **Python sidecar (`chitra-sync` on `pyicloud` 2026+)** | In-process C++ SRP/CloudKit; Rust sidecar on day 1 | Apple changes `idmsa.apple.com` SRP/headers ~yearly. Sync is 95%+ network-bound, so Python has negligible speed cost while inheriting community auth fixes quickly. Clean stdio JSON + SQLite WAL boundary makes a future Rust swap drop-in. |
+| **iCloud Sync Runtime** | **Python sidecar (`chitra-sync` on `pyicloud` 2026+)** | In-process C++ SRP/CloudKit; Rust sidecar on day 1 | Apple changes `idmsa.apple.com` SRP/headers ~yearly. Sync is 95%+ network-bound, so Python has negligible speed cost while inheriting community auth fixes quickly. Clean JSON-lines socket + SQLite WAL boundary makes a future Rust swap drop-in. |
 | **Grid Virtualization** | **C++ flattened row model (`QAbstractListModel`) + QML `ListView` (`reuseItems: true`)** | QML `GridView`; `QSqlQueryModel` | `GridView` does not support date section headers; `QSqlQueryModel` stutters on `fetchMore`. Loading ~50k lightweight structs `(id, local_day, flags)` takes ~2 MB RAM and recomputes rows in <1 ms on resize. |
 | **Disk Caching** | **Retained previews + thumbnails + LRU images under one disk-sized limit** | Unified LRU cache | A unified LRU causes scrolling to evict just-opened originals and vice versa. One user-facing limit (`cachelimit.h`, Q20) splits instead: thumbnails may take 75% and keep the newest (always the newest year), removing the oldest first, which re-download when shown (`ThumbnailCap`); Tier 2 LRU gets the rest. Auto is 10% of the cache disk, lowered (never below 2 GB) when other files leave less than 10% free. Measured in F0.8c: real iCloud thumbnails average ~100 KB, so ~5 GB per 50k and ~30 GB at 300k, which fits on most disks. |
 | **HEIC & Color Handling** | **Apple edited JPEG derivatives first; `kimageformats`/`libheif` in-process; Display P3 → sRGB via `QColorSpace`** | Spawning `ffmpeg` per image | Apple serves edited JPEG derivatives directly for viewer/clipboard; "Export Original" is a raw byte copy. `ffmpeg` subprocesses add spawn latency and drop ICC/Display P3 profiles. |
@@ -46,7 +46,7 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 ## 3. High-Level System Architecture & Process Boundaries
 
 Chitra is split across the **UI process** and the **sidecar**, communicating over two strict contracts:
-1. **Control plane:** newline-delimited JSON (`JSONL`) between `SyncBridge` (C++) and `chitra-sync` (Python). `SyncBridge` starts `chitra-sync serve` and speaks over its `stdin`/`stdout`. That small process relays the lines to the library's one sidecar server over a Unix socket, and starts the server when there is none (#617).
+1. **Control plane:** newline-delimited JSON (`JSONL`) between `SyncBridge` (C++) and `chitra-sync` (Python), over the Unix socket of the library's one sidecar server (#617). `SyncBridge` connects to it itself, and runs the short `chitra-sync start` to start the server when nobody listens there (#661).
 2. **Data plane:** shared **SQLite database in WAL mode** (bulk writer: `chitra-sync`; the C++ UI reads and makes short writes off the GUI thread) + atomic files in the two-tier disk cache.
 
 **Single instance (F0.5).** A third contract keeps one UI process per catalog: the first `chitra` owns a session-bus name and exports the freedesktop.org `Application` interface (`Activate`, `Open`) at the matching path (`SingleInstance`). A later launch calls `Open(uris, platform_data)` (or `Activate` without arguments), carrying `XDG_ACTIVATION_TOKEN` as `activation-token`, and exits before it builds a window or opens the catalog. The running instance raises its window with that token and emits `openRequested(uris)`: a `chitra:show/<percent-encoded source|id>` URI opens that photo in the viewer (`chitra show`, #18; a first launch with that argument does the same), and other URIs wait for the file-manager entry (#238). The same object also exports `org.chitra.Library`, with `ProposeAlbum(title, ids, platform_data) -> json` for `chitra propose album` (see [Album proposals](#album-proposals)). Any program on the bus can call these, so they check `CatalogDb::mayLeaveApp` themselves: a hidden, deleted (also one still held) or unknown photo is never shown or proposed for them. A proposal stays on screen for the user to answer. Commands that need a file or a link from iCloud don't ask the app: they [share its sidecar](#downloads-for-the-commands-500-619). The account's own catalog (`~/.local/share/chitra` under the login's home from the password database, not `$HOME`) takes the plain name `org.chitra.Chitra`, so a file manager can later activate Chitra by name (#238). Any other data directory (a sandboxed `XDG_DATA_HOME` or `HOME`, a QA run, a bench, a test) takes `org.chitra.Chitra.i<hash of the data directory>`, so it never reaches the installed app. No session bus, or a name holder that does not answer, means the app simply starts alone.
@@ -59,7 +59,7 @@ flowchart LR
         RowModel["PhotoRowModel (Flattened Header + Tile Rows)"]
         ImgProv["ThumbImageProvider (QQuickAsyncImageProvider + QCache)"]
         CacheMgr["CacheManager (Thumb Lookup + Originals LRU)"]
-        SyncBridge["SyncBridge (QProcess JSONL Client)"]
+        SyncBridge["SyncBridge (socket JSONL client)"]
         Theme["Theme & Translator (Omarchy Live)"]
         Portal["PortalFilePicker, PortalRequest (xdg-desktop-portal)"]
 
@@ -82,13 +82,13 @@ flowchart LR
     end
 
     subgraph SyncProc["chitra-sync (Python Sidecar)"]
-        Relay["serve: relay (relay.py), one per client"]
+        Starter["start: starts the server when none listens (starter.py)"]
         CLI["Server: clients and JSONL dispatch (hub.py)"]
         Auth["Apple SRP-6a + 2FA + PCS/ADP Handler"]
         CKSync["CloudKit Sync Engine (PrimarySync + SharedSync)"]
         Downloader["Concurrent Asset Downloader"]
 
-        Relay <-- "Unix socket" --> CLI
+        Starter -- "starts" --> CLI
         CLI --> Auth
         CLI --> CKSync
         CLI --> Downloader
@@ -103,7 +103,8 @@ flowchart LR
     RowModel -- "Read-only SQL" --> DB
     CacheMgr -- "Read/Write + LRU evict" --> ThumbDir
     CacheMgr -- "Read/Write + LRU evict" --> OrigDir
-    SyncBridge <-- "Control Plane: stdio JSONL" --> Relay
+    SyncBridge <-- "Control Plane: JSONL over a Unix socket" --> CLI
+    SyncBridge -. "runs when nobody listens" .-> Starter
     CKSync -- "Write SQL (WAL batches)" --> DB
     Downloader -- "Atomic rename" --> ThumbDir
     Downloader -- "Atomic rename" --> OrigDir
@@ -247,6 +248,7 @@ erDiagram
     ASSETS ||--o{ CACHE_ENTRIES : "cached as"
     ASSETS ||--o| ASSET_DETAILS : "described by"
     PEOPLE ||--o{ FACE_CROPS : "shown in"
+    ASSETS ||--o{ ASSET_FACES : "shows"
 
     SOURCES {
         text source_id PK "icloud, icloud_shared or upload"
@@ -333,6 +335,17 @@ erDiagram
         int cached "1 while the file is in faces/"
     }
 
+    ASSET_FACES {
+        text source_id PK
+        text asset_id PK "The photo: Faces confirmed in Apple Photos, below (020)"
+        int n PK "Its place among the record's faces of people, from 0"
+        text person_id "CPLPerson recordName; may since be merged into another"
+        real center_x "0..1 from the left"
+        real center_y "0..1 from the top"
+        real size "iCloud's number, a share of the picture"
+        text not_person_id "Whom somebody said it is not, or empty"
+    }
+
     PENDING_DELETIONS {
         text source_id PK
         text asset_id PK "A live photo iCloud reports deleted (015)"
@@ -386,7 +399,8 @@ video and Live Photo bits. Fresh crawls store every bit directly and skip it.
 This pass, then the one for [asset details](#asset-details-migration-017), run last in a
 sync, after `idle`, and give way: a sync requested meanwhile is queued, the pass stops at its
 next batch with the cursor saved, and goes on at the end of that sync. The iCloud menu shows them
-(`background_progress`), but they never count as a sync. Both ask only for the
+(`background_progress`), but they never count as a sync. The [people](#people-and-face-crops-migration-019)
+and [faces](#faces-confirmed-in-apple-photos-migration-020) passes come after them. Both ask only for the
 fields they read. pyicloud rejects a whole response over one value it can't parse, so an
 unrelated field could otherwise fail the same batch at every sync. Media types show in the
 sidebar, so their pass still sends `catalog_batch`. The UI reads those like any other batch,
@@ -441,8 +455,8 @@ asked for them alone (`desiredRecordTypes`). The app keeps only the few people w
 [People](#people-in-the-app-466) shows them. A merge is stored as
 sent (`merge_target`) and resolved by the reader, so a split in iCloud undoes it.
 
-**Reading.** One pass does the first reading and every later update. It runs last in a sync,
-after `idle`, stores each page with the position after it (`sync_zones.people_sync_token`, apart
+**Reading.** One pass does the first reading and every later update. It runs late in a sync,
+after `idle` (only the faces' comes after it), stores each page with the position after it (`sync_zones.people_sync_token`, apart
 from the photos' own token), and gives way like the passes above. `people_backfilled` is 0 while
 there is something to read or download. The photo delta receives these records too, but
 pyicloud passes on only their names, so the delta sets the flag back to 0 before its token
@@ -463,6 +477,41 @@ After three other failures the pass stops until the next sync, which tries those
 library is removed or replaced. Nothing else deletes people: not a failed or refused request,
 signing out, an answer without them, or a position iCloud no longer accepts (the pass then reads
 from the start and only adds and updates, so a deletion missed meanwhile stays).
+
+### Faces confirmed in Apple Photos (migration 020)
+
+`asset_faces` holds the faces somebody confirmed or corrected in Apple Photos (#695): who is in
+the photo and where, and whom a corrected face is not. Few photos have any, and they are read on
+demand. Pets' faces are left out. They come from the `faces` field (ENCRYPTED_BYTES, a protobuf
+message) of the photo's `CPLAsset` in the Personal Library's zone; `records.py` reads it
+(`_confirmed_faces`), and bytes that aren't such a message hold no faces for that photo. iCloud
+counts the centre's y from the bottom; the table counts from the top. A Shared Library photo has
+its faces in the record of the same name that iCloud keeps of it in `PrimarySync` (the photo delta
+passes it over: it has no master), so they are stored under the Shared Library photo's
+`asset_id`. Shared Library zones aren't read for faces: two records of one name would each replace
+the other's rows.
+
+**Reading.** A pass like the people's: last in a sync, after `idle`, from `changes/zone` with
+only `CPLAsset` records and only the `faces` field, each page stored with the position after it
+(`sync_zones.faces_sync_token`), and giving way like the passes above. It is the
+`faces` phase of `background_progress`, after `people`: the app looks at new pictures of people
+when the people pass ends, and the first faces pass can take long. Each record in a page
+replaces its photo's rows, so a record without the field takes them away. `faces_backfilled` is 0 while there is something to read: migration 020 and a crawl
+leave it so, and a photo delta that changes or deletes a photo in `PrimarySync` sets it back to
+0 before its token moves on. The first reading goes through every photo record, which takes many
+minutes for a large library; later ones go only through what changed. A position iCloud refuses is dropped and the next pass reads from the start, which
+replaces rows and deletes none it isn't told of. The app is told once a pass, if any photo's
+faces changed (`catalog_batch`).
+
+**Deleting.** A live photo's deletion is left to the photo's: when it is gone for good (deleted,
+and not in Recently Deleted as the last listing of its zone's Recently Deleted said; a photo
+deleted before migration 016 waits for one), its faces go when the deletions are settled or the user
+applies the ones the mass-delete guard held, so the guard holds them too. The app hears of
+those rows, but a sync's answer (`sync_ended`) doesn't count them as changes. A pass stores no
+faces for a photo already gone for good, though the Personal zone's record of a Shared Library
+photo may outlive it. A deletion in the faces' feed takes a record's faces at once if no photo
+that is live or in Recently Deleted has its name: faces can come before their photo does, so rows without a photo are
+otherwise kept. Removing or replacing the library deletes them all.
 
 ### Library switcher (Both, Personal, Shared)
 
@@ -491,9 +540,10 @@ on the whole library (`CatalogCounts.wholeLibrary`), because that is what gets c
 `chitra search|info|albums|people|stats` run in the `chitra` binary before any GUI object exists
 (`cli::isCliInvocation`): no window, sidecar or network. `query::Catalog`
 (`src/catalogquery.*`) returns JSON and `src/clicatalog.cpp` parses and prints. The
-catalog is opened with `CatalogDb::openReadOnly`, which never creates or migrates it and
-refuses any schema but this build's. (SQLite may leave an empty `-wal` and a `-shm` beside
-a WAL database that no one else has open.) Hidden and deleted photos are excluded in
+catalog is opened with `query::Catalog::open(…, Upgrade::WhenAlone)`
+(`CatalogDb::upgradeAndOpenReadOnly`), which never creates it, upgrades an older one when nothing else uses
+the library ([who migrates](#schema-migrations-f03), #704) and refuses a newer one. It reads on a
+read-only connection. (SQLite may leave an empty `-wal` and a `-shm` beside a WAL database that no one else has open.) Hidden and deleted photos are excluded in
 every query. Filters that no index covers (camera, lens) scan the visible assets once,
 looking each one's details up by primary key.
 `search` orders by capture day and time, newest first; `--oldest` (`oldest` in MCP) is the
@@ -504,15 +554,17 @@ exact reverse, from the same index, and with `--person` replaces the surest-firs
 `--by person` and `--person` [read the index](#reading-the-index-559-560).
 
 `--place` with a country or state matches its outline: `Regions` (`src/regions.*`) reads
-the embedded `share/regions/world.crg` on first use (about 15 ms and 8 MB; the GUI never
-does), and is called from SQL as `chitra_in_region()` after a bounding-box prefilter on
-`idx_assets_geo`, so totals and pages come from the same query. A country is the union of
+the embedded `share/regions/world.crg` on first use (about 15 ms and 8 MB; the GUI only
+for the search field in Places, off its main thread, until Places closes), and is called
+from SQL as `chitra_in_region()` after a bounding-box prefilter on `idx_assets_geo`, so totals and pages come from the same query. A country is the union of
 its states. A point outside every outline belongs to the nearest one within 15 km:
 simplified coastlines and GPS drift put beaches and piers in the sea.
 
 Names match whole, or else by their beginning (`matchesPlace` in `src/placedata.h`), unlike
 the map's own search field, which lists every place that contains the letters while you type
-(`Basemap::searchPlaces`). A name that is no country, state or city label is looked up in
+(`Basemap::searchPlaces`). `MapController::searchPlaces` adds the state and country each result
+is in, and lists a town that the map data has twice (Natural Earth and GeoNames, or GeoNames
+alone) once. A name that is no country, state or city label is looked up in
 `Places` (`src/places.*`), which reads the embedded `share/places/world.cpl` on first use
 (about 10 ms and 2.6 MB; the GUI never does): parks, islands, lakes and other features by
 outline, tested in SQL as `chitra_in_feature()`, and other names of cities, at the position
@@ -543,9 +595,9 @@ original, the sidecar caches the next best version under the photo's own key ins
 
 ### Downloads for the commands (#500, #619)
 
-`export`, `index --fetch` and the MCP server's `get` start `chitra-sync serve --downloads-only`
-(`src/clifetch.cpp`, on the same `ICloudSource` as the app) for the length of one request, whether
-or not the app runs, and never ask the app. The command still never talks to Apple. That makes it
+`export`, `index --fetch` and the MCP server's `get` connect to the library's sidecar as guests
+(`src/clifetch.cpp`, on the same `ICloudSource` as the app, which runs `chitra-sync start` when none
+listens) for the length of one request, whether or not the app runs, and never ask the app. The command still never talks to Apple. That makes it
 a *guest* of the library's sidecar, which
 resumes the saved session for it, downloads and looks up links, and refuses it every other
 command but [a sync](#reads-that-sync-621): a guest can't sign in, send a code or write to iCloud, and what the app's start
@@ -555,31 +607,32 @@ needs the libraries opens them, and the only thing recorded in the catalog for a
 files it cached. An answer that needs the user ends the whole
 request with one reason that names the fix; nothing is tried again.
 
-**Not on every file system.** The sidecar can only be shared where the data directory has file
-locks and sockets. Elsewhere the app serves itself, alone, and a command can't download, also while
-the app is open: it says that the folder can't be shared, and the index ends its downloads as
-`not_shareable`. This is accepted: the alternative is a second path, through the app, for a rare setup.
-Where there are locks but no sockets, the open app holds the lock, so a command waits for it and
-times out instead.
+**Not on every file system.** The sidecar needs file locks and sockets in the data directory.
+Elsewhere neither the app nor a command syncs or downloads (#661): the app shows its photos read-only
+and says the library's drive can't sync it, a command says the folder can't be shared, and the
+index ends its downloads as `not_shareable`. SQLite's WAL mode, which the catalog needs, wants
+local locking anyway; until #661 the app served itself there, a second path for a rare setup.
 
 ### Reads that sync (#621)
 
 A command that answers from the catalog, and so each such tool of the MCP server, looks at when the last sync was
 (`freshness()` in `src/clisync.cpp`): one row of `sync_zones`. Within `kSyncEverySec` (5 minutes) that is all it costs. After
-that, it starts `chitra sync` detached and answers from what is there. That process is a guest of the sidecar, like the
-downloads above, and ends with its sync. Nothing is resident, and nothing starts it but a read.
+that, it starts `chitra-sync sync` detached and answers from what is there. That short process asks the library's server for a sync,
+starts one if there is none, and ends. Nothing waits for the sync, which
+the server finishes by itself, albums included, and then ends. Nothing is resident, and nothing starts it but a read.
 
-- **At most one, and not again at once.** The process holds a record lock on `command-sync.lock` beside the catalog, so a read
-  sees that one runs. Its text says why the last one came to nothing, if it did, and the file's time when, so a sync
-  that fails isn't tried again by reads for the same 5 minutes. A process that a read started (`--for-read`) looks at both again
-  once it has the lock, and ends if it is too late. One that a waiting `chitra sync` starts as its timeout runs out (`--go-on`)
-  joins the sync before that one leaves (`startDetached()`). The sidecar has the last word: it counts the app's syncs
-  too, and makes one of two that are asked for at once ([protocol](sync-protocol.md#a-guests-sync-v20)). While no server runs,
-  `chitra sync` sees by itself that the last sync was recent: starting one would have Apple check the session for nothing.
+- **At most one, and not again at once.** The sidecar has the last word: it counts the app's syncs too, and makes one of two that
+  are asked for at once ([protocol](sync-protocol.md#a-guests-sync-v20)). To save a process, a read first asks the socket whether a sync
+  runs, or sees that a server is being started. The server notes in `sync-attempt` why a sync came to nothing, and reads start none
+  for the same 5 minutes after that.
+- **`chitra sync`** waits as a guest, like the downloads above, and tries whatever that note says. If its timeout runs out before the
+  session was resumed, it leaves the request behind as a read does. While no server runs,
+  it sees by itself that the last sync was recent: starting one would have Apple check the session for nothing.
 - **A refused session is asked once.** The sidecar leaves `sign-in-needed`, and while that is there neither a read nor
   `chitra sync` starts anything, nor does a download for a command (`Fetcher::start`). Only a sign-in in the app, or a session that works again there, removes it. The same goes for a pause, a removal and `CHITRA_OFFLINE`.
-- **The index** catches up as after the window: once the sync has ended, `chitra sync` starts `index-after-close`
-  under the same conditions (`startAfterSync()`), unless the app is open, which looks for itself. A sync without the app
+- **The index** catches up as after the window: once the sync it waited for has ended, `chitra sync` starts `index-after-close`
+  under the same conditions (`startAfterSync()`), unless the app is open, which looks for itself. After a sync that a read started, or that
+  outlived `--timeout`, nothing does (#650). A sync without the app
   downloads no thumbnails, and neither does the index for a photo without any image here: its `Thumbnails` step only replaces
   previews that are too small to find faces in (`larger`), and a preview is made by the app. So a photo that arrived this way waits
   for the app. The run is for what else a sync changes, and what was left: reference pictures of people, photos that have an image.
@@ -589,11 +642,12 @@ downloads above, and ends with its sync. Nothing is resident, and nothing starts
   It counts vectors, so `--ocr` and people leave it out: text and faces are looked at after those.
 
 **One sidecar per library (#617).** One server process serves the app and every command, over
-the socket `chitra-sync.sock` beside the catalog. Each `serve` is a relay between its own stdio
-and that socket (`relay.py`), and the first one starts the server, in a session of its own so that
-it outlives its starter. The server holds a lock on `chitra-sync.lock` from before it opens the
+the socket `chitra-sync.sock` beside the catalog. Each client connects to it itself (`ICloudSource`
+in `syncbridge.cpp`, #661), and when nobody welcomes it runs the short `chitra-sync start`
+(`starter.py`), which starts the server in a session of its own so that it outlives its starter,
+and exits once it listens. So no Python process runs per client. The server holds a lock on `chitra-sync.lock` from before it opens the
 catalog until its process is gone; the kernel releases it even after a crash. A server on its way
-out takes no more clients, and a relay that comes then waits for the lock without polling, and
+out takes no more clients, and a `start` that comes then waits for the lock without polling, and
 stops waiting when whoever started it closes its stdin. The server ends when it has neither a
 client nor work it may do without one. The clients' commands run one at a time (`hub.py`), and an answer goes to the client that
 asked. A download two clients want is done once and answered to both, and one of them giving up or
@@ -603,7 +657,11 @@ has the details.
 
 **Work after the window has closed (#620).** With `icloud.work_after_close` on, a running sync with its
 passes and the released uploads go on when the app leaves. `SyncServer.works_alone()` is the one
-place that says whether anything is left to do without a client. The hub asks it when a client has gone and
+place that says whether anything is left to do without a client. A sync that a command asked for is, until it has read the albums, whatever the setting says (#660); without the app,
+its passes then go on too if the command read the setting as on (`work_after_close` of `sync_start`, #707; a
+settings file it can't read counts as off), so a pass that a command's sync interrupted, or that the window left owed,
+ends without the window. That keeps the server for the sync only (`_guest_passes`): uploads that the window left
+waiting go on only by its own setting (`_working_on`). The hub asks it when a client has gone and
 whenever a sync or the upload queue ends, so nothing polls. Paused, signed out, or with a library removal
 under way, everything stops as the app leaves. A refused session ends the work, whatever request was refused: nothing signs in or asks again
 without the app. A sync without the app queues no thumbnails, and an upload doesn't seed the
@@ -616,9 +674,10 @@ client (`syncserver.cpp`), so they never start one; without a server, `status` a
 catalog and from `sign-in-needed`, a file beside it that says a sign-in is due. `stop`
 waits on a pidfd until the process, and with it the lock, is gone.
 
-The relay and the server compare a build id: the version, and a checksum of the names, sizes and times of
-the sidecar's files. So a server that was left running by an update is replaced by the next client,
-which goes on from what the catalog says.
+The server compares the build id of the sidecar's files on disk (the version, and a checksum of their names,
+sizes and times, about 30 µs) with the one it started with, whenever a client or a sync request comes. So a
+server that was left running by an update ends instead of welcoming the next client, whose `start` starts one
+of the new build, which goes on from what the catalog says.
 
 Before each request the command checks `mayLeaveApp`: a hidden, deleted (also one still held) or
 unknown photo is neither downloaded nor linked to. Its downloads (`priority: "export"`) wait behind
@@ -742,19 +801,38 @@ the sheet closes, so a sync or another selection changes neither. `AlbumPickerSh
 loaded while it is open. Only a row in it (`album_add`) or its Create button (`album_create`,
 then `album_add` if there are photos) leads to a write; the menus, `A` and the buttons only open it.
 
-Photos of the Shared Library are taken like Personal ones (#627). Albums belong to the Personal
-library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for every
-Shared Library photo (it has `linkedShareZoneName` and no media). Photos' relation for such a
+Dragging photos onto a sidebar album (#574) is the other way in: `Backend::dropDragOnAlbum` adds
+what was fixed when the drag began (the selection if the pressed photo is in it, else that photo,
+or the viewer's) through `AlbumPicker::addDropped`, with the same checks and no sheet.
+
+Photos of the Shared Library are taken too, if they can be (#627). Albums belong to the Personal
+library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for some
+Shared Library photos (it has `linkedShareZoneName` and no media). Photos' relation for such a
 member is a `CPLContainerRelation` in `PrimarySync` named `<asset>-IN-<album>`, with the fields
 of a Personal photo's, so the sidecar writes the one record for both. Read on a real account,
 2026-12-24. Such a member never awaits a listing (below): no listing shows it, and the relation
 feed alone adds and removes it.
+
+Other Shared Library photos, recent ones above all, have no record in `PrimarySync`. iCloud takes a
+relation to one, but Apple's devices then mark it deleted, and the photo leaves the album (#684).
+So the sidecar looks the photos up in `PrimarySync` before it writes, sends nothing for those
+without a live record, and answers `not_addable` for them. The app counts them as not added. How
+Photos stores such a membership isn't known yet.
 
 `AlbumWrite` (`src/albumwrite.*`) sends those commands for both the picker and the proposal, and
 sorts the reply into added, not added and not confirmed. It never sends anything again: a sidecar that exits, or a create
 that fails, may have changed iCloud all the same, and the message says to check. The two take
 turns: while one looks up photos, asks or writes, the other is refused. When `canAlbums`
 goes, the sheet stays but can't send while the app is still connecting, and closes otherwise.
+
+### Deleting an album
+
+**Delete Album…** in the menu of a user album's sidebar row asks in `DeleteAlbumSheet.qml`, then
+`Backend::deleteAlbum()` sends one `album_delete` (#672). Folders and Shared Albums have no menu.
+The album stays in the sidebar until iCloud confirms, then leaves it, and the Library takes its
+place if it was open; Back and Forward skip an album that isn't in the list. If the sidecar stops or
+the user signs out before the answer, the message says to check. The sidecar keeps a stale listing from
+[bringing it back](sync-protocol.md#deleting-an-album-v24).
 
 ### First-sync discovery order
 
@@ -797,11 +875,12 @@ the next sync asks again.
 The schema is defined only by the numbered SQL files in `share/migrations/NNN_name.sql`. `PRAGMA user_version` records the last one applied. Both processes run the same files with the same rules: C++ `SchemaMigrations` (`src/schemamigrations.*`, called from `CatalogDb::open`) and Python `chitra_sync.schema` (called from `SyncDatabase.__init__`).
 
 - **Shipping the SQL:** CMake embeds `share/migrations/*.sql` into `chitra_core` as `:/migrations/*` through a glob, so the binary needs no installed data files. `sync/src/chitra_sync/migrations/` holds one relative symlink per file. The wheel that `uv sync --no-editable` builds (CI and PKGBUILD) stores them as regular files. The release tarball copies them with `cp -rL`. A new migration needs its symlink. `chitra_migration_tests` and `test_schema.py` fail if the embedded files, the packaged files and `share/migrations` disagree, or if the two runners produce different schemas or data.
-- **Who migrates:** normally the UI. `Backend::initialize` opens the catalog before it starts `chitra-sync`, so the sidecar finds the schema current and only reads the version. The sidecar migrates when it is started on its own or races with the UI. If a step is pending and a server is still running from before an update, for an app that has closed, the UI stops it first (`CatalogDb::open`), with SIGTERM if it doesn't know the request; no other start looks for one. If it can't be stopped, or something else holds `chitra-sync.lock`, the migration fails with nothing changed.
+- **Who migrates:** normally the UI. `Backend::initialize` opens the catalog before it starts `chitra-sync`, so the sidecar finds the schema current and only reads the version. The sidecar migrates when it is started on its own or races with the UI. If a step is pending and a server is still running from before an update, for an app that has closed, the UI stops it first (`CatalogDb::open`), with SIGTERM if it doesn't know the request, and an index run too; no other start looks for one. If it can't be stopped, or something else holds `chitra-sync.lock`, the migration fails with nothing changed.
+- **Commands and `chitra mcp` (#704):** a command that reads the catalog, and `chitra mcp` as it starts, upgrade it with the same runner (backup, lock, version read again under it), but only alone: `whatElseUsesTheLibrary` first looks for a window (`SingleInstance`, sidecar or not; without a session bus one can't be ruled out, so the command doesn't upgrade), a `chitra-sync` server that answers, holds `chitra-sync.lock` or is being started, and index work: a run after the window closed (`index-after-close.lock`) or a build's worker (`index.lock`, also of a `chitra index` run by hand). With any of them the command stops nothing, changes nothing and refuses with one line naming it (`MigrationOutcome::Status::Busy`). `chitra index` started by an index run therefore never upgrades. `chitra mcp` then starts anyway and each tool asks again; an upgrade that ran and failed ends it with status 1 at its start, and later answers every call with the same error, as each try would take a backup. Only the commands opt in (`query::Catalog::Upgrade::WhenAlone`); the app's own readers (search, people) use `CatalogDb::openReadOnly`, which never migrates.
 - **Concurrency:** if a migration is pending, the runner switches to WAL and takes `BEGIN IMMEDIATE`, waiting up to 60 s for the lock. It then reads `user_version` again: a process that lost the race finds the work done and skips. All pending steps and the version bumps commit in that one transaction.
 - **Baseline:** `007_baseline.sql` is the schema every v0.1 release shipped; migrations 001–007 were squashed into it in December 2026. A new database runs it and lands at version 7, and a v0.1 catalog, already at 7, skips it. The files after it must follow without gaps. A database at 1–6 comes from a build older than the first release: it is refused untouched, with a "could not upgrade" error that says to open it once with Chitra 0.1.1.
 - **Backups:** before it changes a database that already has tables, the runner copies the last committed state, WAL included. A second connection runs `VACUUM INTO` while the migrating connection holds the write lock. The copy goes to `backups/catalog-<UTC yyyyMMdd-HHmmss-zzz>-v<from>.db` (0600, in a 0700 folder), and only the newest 3 copies are kept. A new, empty database is not backed up.
-- **Failure:** the transaction rolls back, so no step is partly applied, and the backup is kept. The UI shows a persistent error naming the step and the backup, and does not start the sidecar. `chitra-sync serve` emits `{"event":"error","code":"schema_migration_failed"}` and exits with status 3.
+- **Failure:** the transaction rolls back, so no step is partly applied, and the backup is kept. The UI shows a persistent error naming the step and the backup, and does not start the sidecar; a command prints the same and exits 1. The sidecar's server emits `{"event":"error","code":"schema_migration_failed"}` and exits with status 3, and so does `chitra-sync start`.
 - **Newer schema than this build knows (downgrade):** the runner checks the version before any write or `PRAGMA`. The database is not modified and no backup is made. The UI shows "made by a newer version of Chitra". The sidecar emits `code: "schema_too_new"` and exits with status 3.
 
 ### Two-Tier Cache Directory Layout
@@ -816,7 +895,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 ├── backups/                    # Newest 3 pre-migration copies of catalog.db (F0.3)
 ├── index.db, index.lock        # The image index, if the user built one; safe to delete
 ├── index-after-close.lock, .log  # The run that goes on without the window (#641): held while it runs; its last messages
-├── command-sync.lock           # Held by the `chitra sync` that runs (#621)
+├── sync-attempt                # Why the last sync came to nothing, if it did (#660); its time is when
 ├── models/                     # The models it is built with (795 MB); safe to delete
 └── icloud-session/             # 0700 permissions; pyicloud session & trust cookies
 
@@ -913,8 +992,9 @@ otherwise contact Microsoft. The worker is the only one that writes
   into 128 numbers with SFace (Apache 2.0), both from OpenCV's model zoo, pinned and
   downloaded like the first model. Two pictures of one person give similar vectors. iCloud says who
   has a name and keeps a few reference pictures of their face ([People](#people-and-face-crops-migration-019)),
-  but not which photos they are in. That is [worked out by each question](#reading-the-index-559-560), so a person
-  named, merged or given another picture needs no second look at any photo, only at the picture.
+  but not which photos they are in. The end of each build [names every face](#names-679) from those pictures and the
+  faces somebody confirmed in Apple Photos, so a person named, merged or given another picture needs no second look at
+  any photo, only at the picture and a new naming.
   - *Which photos and files:* every photo but not videos, from the same file as text: the cached
     medium size, else a readable original of an unedited photo, else the thumbnail. A photo looked at in its thumbnail is
     looked at again once a larger file is cached.
@@ -936,7 +1016,8 @@ otherwise contact Microsoft. The worker is the only one that writes
     reference pictures of people with a name; `file` says which one was looked at, by its size and time. One that arrived
     or was replaced since counts after the next build (`faces.crops` in `status` says how many do not yet). `meta` has a row `faces` once the stage has begun. An older
     index gains all of it without redoing the rest, and an edit removes a photo's faces as it does its text.
-  - *A match:* a face belongs to the person with the reference picture most similar to it, among everyone with a
+  - *A match* (today's rule, for a face no name reaches, and for every face of an index without names): a face belongs
+    to the person with the reference picture most similar to it, among everyone with a
     name (merged people are one, and people sharing a name are searched as one), if the cosine similarity is at
     least 0.46. `--min-person` moves that bar, never whom the face belongs to. SFace's authors use 0.363,
     chosen for comparing two pictures; a library compares each person with every face in it. With 60 people
@@ -948,6 +1029,53 @@ otherwise contact Microsoft. The worker is the only one that writes
     The default is 0.46 rather than 0.42 because on a real library most faces between the two were too small
     or unclear to judge. When a person's best match anywhere in the index is under 0.50, `chitra search` says
     the matches are unsure. iCloud's pets (`people.detection_type` 3) are left out of matching altogether.
+  - <a id="names-679"></a>*Names (#679):* one picture of a person, or several of them as a baby, is too little to go by
+    on its own: with today's rule one of two siblings was given the other's baby photos.
+    Somebody's own corrections in Apple Photos reach iCloud as confirmed faces (`asset_faces`, #695). So the last
+    step of a `build` without `--photo`, and `name` after builds of some photos, names every face at once
+    (`name_faces` in the worker, in numpy). Without a reference picture or a confirmed face it has nothing to start
+    from and doesn't read the faces.
+    1. Each face with a date is linked to the 10 faces most like it, 0.65 or more, among those of photos taken within
+       half a year, never of its own photo. The step compares 512 faces with 8,192 of their window at a time and keeps
+       10 links a face: one child's thousands of faces in a year, all alike, once made a version that kept every pair
+       above a bar run the machine out of memory.
+    2. Names start at the confirmed faces (weight 1), each placed on the index's face of that photo whose centre is
+       nearest, if within 0.08 of the picture, and at the 5 faces most like each reference picture (0.6 or more,
+       weighted by likeness), leaving out faces confirmed as someone else or said not to be that person: the
+       look-alikes somebody corrected are often the very faces most like a picture. They spread along the links (label propagation: 0.9 kept a round, 40 rounds), for as
+       many people at a time as 16 M numbers hold (55 at 300,000 faces): one person's name doesn't change another's.
+       A face takes a name that holds half or more of what reaches it.
+    3. A face no name reaches goes by today's rule. A face somebody said is not someone ("Not Ana") is never theirs.
+       A confirmed face is its person.
+    4. A person is in a photo once: the surest face keeps the name (a confirmed one first, then one a name reached,
+       then by the pictures), the others take their next best by the pictures, or nobody. A face a name reached that
+       loses it takes another person only at 0.65 or more (as alike as a link), since it already lost the name the
+       links gave it; a face no name reached, at 0.46 or more. This goes a photo at a time.
+
+    Likeness to the pictures is worked out for pieces of faces of at most 8 M numbers, never as a matrix of every face
+    by every person, so what the step holds doesn't grow with the people named.
+
+    `face_names(photo, n, person, score)` holds the faces with a name: `person` is the `people.person_id` they went to,
+    merges followed then; `score` is the likeness search reports and `--min-person` compares:
+    - 1 for a confirmed face;
+    - for a face that kept the name that reached it and has links, its strongest link to a face with that name, at
+      least 0.65 (not its likeness to a picture, which can be higher);
+    - for any other (one no name reached, a face most like a picture without a link, one that took its next best in a
+      photo), its likeness to the person's nearest reference picture.
+
+    Faces under 0.46 have no name, so a lower `--min-person` finds no more. `meta` holds `names` (the face model they are of) and `names_inputs`, a fingerprint of the named
+    people and their merges, the reference pictures with their vectors, the confirmed faces, and the dates and sizes
+    (by which confirmed faces are placed) of the photos with faces that a build keeps: hiding or deleting one changes
+    it. The step names only the faces of those photos, read in the same transaction as the fingerprint. Faces that change when a photo is looked at again (found, gone or moved) remove its names and
+    that fingerprint; the same faces, or none again, change nothing. A build names again only when
+    the fingerprint differs, and `status` says `faces.names_due` then, which the app counts as work for a build of its
+    own (as it does `faces.crops`), after its steps that fetch: those run with `--no-names`, as each can find more
+    faces. It looks again when a sync's people pass or its faces pass ends. Measured on faces confirmed by hand in a real library, with a fifth of them hidden
+    at a time: wrong names 24% → 2%, none 15% → 9%, a person twice in a photo 3.8% → 0. Windows of 3, 6 and 12
+    months gave the same within a point or two; links of 0.6 named one of two siblings twice in 7% to 9% of their
+    photos. For about 300,000 faces the step took some 3 minutes and under 1 GB on a busy desktop; the time grows
+    with the faces in a window, and with the people named whose names spread. Its `start` and `progress` events
+    (`stage` `names`, in steps: link pieces, then rounds) let the app stop it, as any stage, when it runs on battery.
   - *Privacy:* the vectors exist only in `index.db`. Only people named in iCloud can be searched for;
     nothing groups or names the faces of others.
 - **What is in it:** `icloud` photos and videos that are neither hidden nor deleted and have a
@@ -962,8 +1090,9 @@ otherwise contact Microsoft. The worker is the only one that writes
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
-| `build [--limit N] [--batch B] [--cpu] [--photo ID]...` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text and finds the faces where a file large enough or a better one is cached now. It indexes nothing new, so `indexed`, `pending` and `skipped_no_image` are 0, and without the model, which it doesn't download, it embeds nothing |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text), `found`, the faces in those `read`, and `crops`, the reference pictures of people with a name that a build has yet to look at |
+| `build [--limit N] [--batch B] [--cpu] [--photo ID]... [--no-names]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting`, `needs_larger` and `no_image` in the whole index as in `status`, `provider`, `seconds`. `done.names`: the faces `named` and those `confirmed` in Apple Photos that were placed on one, `seconds`; null when the [names](#names-679) were current, and always with `--photo` or `--no-names`: `chitra index --fetch` and `--fetch-thumbnails` build with `--no-names` and run `name` once they are done (the app's steps pass `--no-names` to them, and name in a build when no fetching is left). `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text and finds the faces where a file large enough or a better one is cached now. It indexes nothing new, so `indexed`, `pending` and `skipped_no_image` are 0, and without the model, which it doesn't download, it embeds nothing |
+| `name` | The [names](#names-679), if what they are named from changed, at a lower priority as `build`: `start` and `progress` (`stage` `names`), then `done` with `names` as in `build` |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with nothing larger than a preview cached), `no_image` (as for text), `found`, the faces in those `read`, `crops`, the reference pictures of people with a name that a build has yet to look at, and `names_due`: whether the next `build` names the faces again |
 | `embed --text T` | `{"model", "revision", "vector"}`: the description's vector as `embeddings` stores those of photos, in base64. It needs the model, not the index |
 | `embed --serve` | The same for each line `{"text": T}` it reads from standard input, one line each, in order. [Ends by itself](#the-description-helper-561) |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
@@ -982,11 +1111,11 @@ stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `size`, `medium` or `thumb`: `start` (`stage`: `fetch`, `total`), `progress` (`stage`, `done`, `total`,
 `failed`) after each batch and within one after each download (`medium`) or every 10 (`thumb`), and last
 `fetch_done` (`outcome`, `requested`, `fetched`, `failed`, `read`, `faces_read`, `faces_found`, `remaining`, `failures`:
-`[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch (`images`, `text`, `faces`). `requested` counts downloads that ended, `read` and `faces_read` the photos read and
+`[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch (`images`, `text`, `faces`), and before the last `fetch_done` those of naming the faces (`names`), which `name` does once at the end. `requested` counts downloads that ended, `read` and `faces_read` the photos read and
 looked at since, and `remaining` is what `larger` would still list. With both flags `medium` comes first, and
 `thumb` follows only if its `outcome` is `done`. `outcome` is `done`, `offline` (nothing can be
 downloaded now, signed out included), `not_shareable` ([the library's folder can't be shared](#downloads-for-the-commands-500-619), so
-only the app can download), both with a `reason`, or `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
+nothing can download), both with a `reason`, or `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
 is built. A worker that fails or is stopped ends the output with its `error` and exit code.
 
 `tests/test_index.py` and `tests/test_index_faces.py` cover all of this with stand-in models. `tests/test_index_model.py`
@@ -1043,7 +1172,11 @@ unless there is a description to turn into a vector. It reads these tables and n
   least score to show, stay about the photo alone, so nothing is left out for it, and the scores printed don't
   only go down. The best 300 are compared and put in order among themselves, whatever page is asked for; the others follow by
   score. A photo without a date is of no moment.
-- `face_crops`, `face_photos` and `faces`: who is in which photo, by the rule under *A match* above. Who has a name,
+- `face_names`, when `meta` has `names` of the current face model: who is in which photo is looked up, one row a named
+  face, and the score is the stored one. Someone merged since the build counts under whom they were merged into (`Catalog::people`
+  gives the ids merged into each); someone named since has no faces until the next build, which the change starts by
+  itself. Someone with a confirmed face but no usable reference picture can be found too.
+- Else `face_crops`, `face_photos` and `faces`: who is in which photo, by the rule under *A match* above. Who has a name,
   who is merged with whom and which pictures iCloud has of them comes from `Catalog::people`, and where a picture is cached from
   `CacheManager`. A row of `face_crops` counts while the cached file is the one it was made from, or that has left the
   cache. Only faces that the current model found count. They are read in order, one photo's at a time, and
@@ -1052,10 +1185,10 @@ unless there is a description to turn into a vector. It reads these tables and n
 A name is matched whole, ignoring case, or an id. With several names after one `--person`, any of those people will
 do; repeated, all of them must be in the photo, whose score is that of the least sure one. A pet is refused
 (`pets_not_supported`), as is a name iCloud doesn't have (`unknown_person`) and someone without a reference picture that
-shows a face (`no_face_crops`), or whose pictures no build has looked at yet (`face_crops_unread`).
+shows a face (`no_face_crops`) and no named face, or whose pictures no build has looked at yet (`face_crops_unread`).
 
-`stats --by person` compares each face with everyone's pictures once (`countPeople`), however many people have a name, by the
-same rule and threshold as `--person`. A photo counts for each person in it, so groups can add up to more than
+`stats --by person` reads each face's name once (`countPeople`), or without names compares each face with everyone's pictures
+once, however many people have a name, by the same rule and threshold as `--person`. A photo counts for each person in it, so groups can add up to more than
 `total`. One with nobody found, or not looked at yet, is in the unnamed group. Someone in no photo, or without a usable
 reference picture, has no group. `stats --person` first finds those photos, as `search` does, and counts only them.
 
@@ -1142,7 +1275,7 @@ reached again, and once when the first thumbnail arrives on a computer without a
   Search and People finding no usable index asks for one more look per start.
 - **Steps**: photos on this computer, then at most 5,000 thumbnails for faces, then at most 500 larger images for text,
   each followed by another look and `status`: photos that arrived meanwhile are looked at, too. A download step that
-  ended normally but gave the index nothing (iCloud has no such image, the cache dropped it, or only the app can download) isn't repeated for an
+  ended normally but gave the index nothing (iCloud has no such image, the cache dropped it, or the library's folder can't be shared) isn't repeated for an
   hour or until the next start: a time compared the next time it looks. Nothing is remembered as done that wasn't: a
   dropped connection only ends the pass, and the next one goes on.
 - **`waitingFor`** says why it rests although photos may wait (none here yet, iCloud offline, the setting, no room in the
@@ -1151,7 +1284,7 @@ reached again, and once when the first thumbnail arrives on a computer without a
 - **Progress counts the library**, not the run: `IndexJob` adds what `status` said was looked at before. Photos looked at
   again count once, and a step with nothing but those (`again` in the worker's `start`) counts only them.
 - **The sheet comes first.** While its plan is open or its run goes on, this waits, and looks again after either.
-- **It holds** after Stop (also of the sheet's run) and after a failure until the next start (or Continue / Try again), and on battery
+- **It holds** after Stop (also of the sheet's run) and after a failure until the next start (or Continue / Retry), and on battery
   (`/sys/class/power_supply`, read as part of the look) until the next one. While a step runs, its progress has the
   power supply read again, at most every 30 seconds; unplugged, the step is stopped, unless the user chose Continue. An index
   found missing by a search overrides what was remembered, not the battery. A removal of the library cancels all of it. `IndexJob` runs it at nice 19 and
@@ -1249,7 +1382,7 @@ parsing, validation and saving all read it. Precedence is **environment variable
   sheet, since translations need literal strings; a UI test checks every schema entry
   has its row. A setting away from its default, and a section with one, offer a reset
   (built from the schema too), which sends `setSetting(id, null)`: that always removes
-  the line, even one that spells out the default. *Open config file* (Q34) runs
+  the line, even one that spells out the default. *Open Config File* (Q34) runs
   `config::Writer::createDefaults` on the I/O pool, under the save lock: a missing file
   is written beside its place and `link()`ed in, so it appears whole and never replaces
   a file (one that appears meanwhile included). Settings still waiting to be saved go
@@ -1273,17 +1406,17 @@ parsing, validation and saving all read it. Precedence is **environment variable
 
 ## 6. Sidecar Control Plane Protocol (`chitra` ↔ `chitra-sync`)
 
-`chitra-sync serve --db <path> --cache-dir <path>` reads one JSON object per line from `stdin` and writes one JSON event/response object per line to `stdout`, relaying both to the library's server. All stderr logs pass through `redact_text()`.
+Each client (`ICloudSource` in `src/syncbridge.cpp`) connects to the library's server at `chitra-sync.sock` beside the catalog, sends one JSON line that says who it is, and after the server's `welcome` sends one JSON command per line and reads one JSON event per line, with log lines and its exit status on the same connection. When nobody welcomes it, it runs `chitra-sync start --db <path> --cache-dir <path> --session-dir <path>`, which starts the server, and connects again. All logs pass through `redact_text()`.
 
-In `sync/src/chitra_sync/`, `relay.py` is `serve`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
+In `sync/src/chitra_sync/`, `starter.py` is `start` and `sync`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, sync and the resolver that looks assets up for downloads; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
-The full contract, **Sync Protocol v20**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v24**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. `hello` carries the pause (v17), so a sidecar that starts while paused asks for no sync of its own either, as after an upload it can't read back. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
 - **Mass-delete guard (v10).** Deletions iCloud reports are recorded in `pending_deletions` before the sync token passes them, and decided once per sync, after every zone is read: up to max(500, 5% of the library) are applied, more are held until the user chooses Apply. `settle_deletions()` in `db.py` decides. See [Held deletions](sync-protocol.md#held-deletions-v10).
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_accepted`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `album_deleted`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
 - Video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   The sidecar downloads the video into the cache and an ephemeral loopback range
@@ -1361,7 +1494,7 @@ sequenceDiagram
     User->>UI: Launch chitra (window opens < 0.3s)
     UI->>DB: Day skeleton + counts + newest 2,000 photos (worker thread); rest streams in
     DB-->>UI: Immediate offline grid from cached thumbs
-    UI->>Sync: spawn chitra-sync serve + auth_resume
+    UI->>Sync: connect to chitra-sync.sock (run chitra-sync start if none listens) + auth_resume
 
     alt Cached trusted session is valid
         Sync->>Apple: Validate session token
@@ -1497,6 +1630,13 @@ costs no disk space; file systems without reflinks (ext4) get a full copy, never
 link, so an app that edits a dropped file cannot change the cached original. Releasing
 while files are being staged stops before the next file and removes the batch. A drag
 needing more than 50 downloads is refused in favour of Export.
+
+The same drag can end on a sidebar album (#574). Until the system drag starts it is the
+window's own and needs no files: releasing over an album adds the photos and cancels the
+downloads only this drag asked for, and if the files can't be handed out (too many, a failed
+download) while there is an album to drop on, the reason waits for a release elsewhere. Once it
+has started, the window's drop area knows it by its source (`Backend`), takes it over the
+sidebar's rows alone and uploads nothing of it.
 
 Open with… (#17) takes one photo or video and hands out its original, as Export does. The
 I/O pool copies it (`handout::create`, reflink or full copy) to

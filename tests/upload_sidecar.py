@@ -74,6 +74,9 @@ for line in sys.stdin:
     elif command == "sign_out":
         emit({"event": "auth_state", "state": "needs_login"})
         emit({"event": "capabilities"})
+    elif command in ("fetch_assets", "cancel_fetches"):  # never answered; kept apart from the writes
+        with script.with_suffix(".fetches").open("a") as f:
+            f.write(json.dumps(message) + "\n")
     elif command == "upload":
         log(message)
         # As uploads._files() marks them: a video by its extension.
@@ -131,6 +134,26 @@ for line in sys.stdin:
         emit({"event": "albums_updated"})
         emit({"event": "album_added", "id": message["id"], "album_id": message["album_id"], "ok": added == ids,
               "added": added, "failed": [{"asset_id": i, "code": c} for i, c in zip(ids[len(added):], codes)]})
+    elif command == "album_delete":
+        # Like the real one: gone from the catalog (and announced) before the answer. "delete_exits"
+        # crashes before it; "delete_fails:<code>" turns it down; "delete_raises" fails as a command;
+        # "delete_silent" never answers.
+        log(message)
+        mode_file = script.with_suffix(".mode")
+        mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if mode == "delete_exits":
+            mode_file.unlink()
+            sys.exit(3)
+        reply = {"event": "album_deleted", "id": message["id"], "album_id": message["album_id"]}
+        if mode.startswith("delete_fails:"):
+            emit({**reply, "ok": False, "code": mode.partition(":")[2]})
+        elif mode == "delete_raises":  # as the hub answers a command that raised before it was sent
+            emit({"event": "error", "id": message["id"], "code": "command_failed",
+                  "message": "album_delete failed: TypeError"})
+        elif mode != "delete_silent":
+            db.delete_album(message["album_id"])
+            emit({"event": "albums_updated"})
+            emit({**reply, "ok": True})
     elif command in ("upload_release", "upload_retry"):
         log(message)
         for row in db.requeue_uploads(message["upload_ids"],
@@ -154,6 +177,10 @@ for line in sys.stdin:
             emit({"event": "library_cleared"})
         elif mode == "libraries_closed":  # canAlbums goes off, and may come back
             emit({"event": "capabilities", "canUpload": enabled})
+        elif mode == "albums_only":
+            emit({"event": "capabilities", "canAlbums": enabled})
+        elif mode == "albums_updated":  # the test changed them in the catalog
+            emit({"event": "albums_updated"})
         elif mode == "libraries_fail":  # as when discovery times out: still signed in
             emit({"event": "libraries_failed"})
         elif mode == "exit":

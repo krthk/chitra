@@ -99,6 +99,7 @@
 #include "translator.h"
 
 #include "fixture_assets.h"
+#include "standin.h"
 #include "search_worker.h"
 #include "indexreader.h"
 #include "thumbwatchers.h"
@@ -497,7 +498,7 @@ struct ExportHarness {
             return false;
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = fakeSync;
+        opts.syncExecutable = standIn(fakeSync);
         opts.portalService = portalService;
         opts.openUrl = openUrl;
         if (!QDir().mkpath(opts.handoutDir))
@@ -880,7 +881,7 @@ inline QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath
     const auto executable = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
     const bool ok = write(mock, QByteArray(
         "#!/usr/bin/env python3\n"
-        "import json, os, sqlite3, sys\n"
+        "import json, os, sqlite3, sys, threading, time\n"
         "db_path, batch_dir = sys.argv[sys.argv.index('--db') + 1], sys.argv[sys.argv.index('--batches') + 1]\n"
         "n = 1\n"
         "def emit(o):\n"
@@ -926,14 +927,25 @@ inline QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath
         "            con.executescript(open(people).read())\n"
         "            con.close()\n"
         "            os.remove(people)\n"
-        "            emit({'event': 'background_progress', 'phase': '', 'done': 0, 'total': 0})\n"
+        "            faces = os.path.exists(os.path.join(batch_dir, 'faces-pending'))\n" // a faces pass that goes on
+        "            emit({'event': 'background_progress', 'phase': 'faces' if faces else '', 'done': 0, 'total': 0})\n"
+        "            if faces and os.path.exists(os.path.join(batch_dir, 'faces-later')):\n" // ...until faces.sql comes
+        "                def faces_pass():\n"
+        "                    path = os.path.join(batch_dir, 'faces.sql')\n"
+        "                    while not os.path.exists(path): time.sleep(0.02)\n"
+        "                    con = sqlite3.connect(db_path, isolation_level=None)\n"
+        "                    con.executescript(open(path).read())\n"
+        "                    con.close()\n"
+        "                    os.remove(path)\n"
+        "                    emit({'event': 'background_progress', 'phase': '', 'done': 0, 'total': 0})\n"
+        "                threading.Thread(target=faces_pass, daemon=True).start()\n"
         "    elif cmd == 'shutdown':\n"
         "        break\n"))
         && QFile::setPermissions(mock, executable)
         && write(launcher, ("#!/bin/bash\nexec python3 '" + mock + "' --db '" + dbPath + "' --batches '"
                             + dir.path() + (idleFirst ? "' --idle-first" : "'") + " \"$@\"\n").toUtf8())
         && QFile::setPermissions(launcher, executable);
-    return ok ? launcher : QString();
+    return ok ? standIn(launcher) : QString();
 }
 
 
@@ -1265,7 +1277,7 @@ struct ViewportThumbFixture {
         QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = wrapper;
+        opts.syncExecutable = standIn(wrapper);
     }
 
     QString logPath() const { return dir.filePath("sidecar_cmds.jsonl"); }
@@ -1289,10 +1301,20 @@ struct ViewportThumbFixture {
 namespace cliq = chitra::query;
 
 // A small catalog with every case `chitra search` has to tell apart (#18). Returns false
-// with the SQLite message on stderr.
-inline bool writeCliCatalog(const QString &dataDir) {
+// with the SQLite message on stderr. oneSchemaBehind: as the build before the last migration
+// left it, for a command to upgrade (#704).
+inline bool writeCliCatalog(const QString &dataDir, bool oneSchemaBehind = false) {
     const QString dbPath = QDir(dataDir).filePath(QStringLiteral("catalog.db"));
-    {
+    if (oneSchemaBehind) {
+        QVector<chitra::MigrationStep> steps = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory());
+        steps.removeLast();
+        sqlite3 *raw = nullptr;
+        const bool made = sqlite3_open(dbPath.toUtf8().constData(), &raw) == SQLITE_OK
+            && chitra::SchemaMigrations::migrate(raw, dbPath, steps).status == chitra::MigrationOutcome::Status::Migrated;
+        sqlite3_close(raw);
+        if (!made)
+            return false;
+    } else {
         chitra::CatalogDb db(dbPath);
         QString error;
         if (!db.open(&error)) {
@@ -1403,6 +1425,24 @@ inline QStringList cliGroups(const QJsonObject &result) {
     return groups;
 }
 
+// A session bus of its own at runtimeDir/bus, which is where a process with that XDG_RUNTIME_DIR and no
+// DBUS_SESSION_BUS_ADDRESS looks for one. Without any, a command won't upgrade a library (#704): it can't
+// tell whether a window has it open.
+struct PrivateBus {
+    QProcess daemon;
+    bool start(const QString &runtimeDir) {
+        if (!QDir().mkpath(runtimeDir)) // first: the daemon binds its socket there
+            return false;
+        daemon.start("dbus-daemon", {"--config-file=" CHITRA_SOURCE_DIR "/tests/session-bus.conf", "--nofork",
+                                     "--address=unix:path=" + runtimeDir + "/bus", "--print-address=1"});
+        return daemon.waitForStarted() && daemon.waitForReadyRead(10000) && daemon.readLine().startsWith("unix:");
+    }
+    ~PrivateBus() {
+        daemon.terminate();
+        daemon.waitForFinished();
+    }
+};
+
 // `chitra mcp` over its pipes, on the library under `home`, with no desktop session to reach.
 struct McpClient {
     QProcess server;
@@ -1468,8 +1508,8 @@ struct McpClient {
 struct ProposalRig {
     QTemporaryDir dir;
     chitra::Backend::Options opts;
+    QList<QJsonObject> answers; // before backend: its last answers can come as it stops
     std::unique_ptr<chitra::Backend> backend;
-    QList<QJsonObject> answers;
 
     bool start(const QByteArray &mode) {
         opts = backendOptions(dir);
@@ -1484,7 +1524,7 @@ struct ProposalRig {
         qputenv("CHITRA_TEST_SYNC_SRC",
                 QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         if (!execSql(dbPath, "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
                              "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
                              " VALUES ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912),"
@@ -1507,9 +1547,10 @@ struct ProposalRig {
 struct AlbumRig {
     QTemporaryDir dir;
     chitra::Backend::Options opts;
-    std::unique_ptr<chitra::Backend> backend;
+    // Before backend, which outlives them: answers to a write still under way come as it stops.
     QStringList said; // every notice and error, in order
     int asked = 0;    // how often the sheet came up
+    std::unique_ptr<chitra::Backend> backend;
 
     QString dbPath() const { return QDir(opts.dataDir).filePath("catalog.db"); }
     bool start(const QByteArray &mode = {}, const QByteArray &extraSql = {}, bool writes = true) {
@@ -1525,7 +1566,7 @@ struct AlbumRig {
         qputenv("CHITRA_TEST_SYNC_SRC",
                 QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = script;
+        opts.syncExecutable = standIn(script);
         const QByteArray sql =
             "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
             " ('icloud_shared', 'icloud_shared', 'Shared'), ('upload', 'upload', 'Uploads');"

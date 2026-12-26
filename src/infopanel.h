@@ -63,6 +63,8 @@ public:
     void clearSubject();
     // A photo's thumbnail (where its EXIF lives) just arrived: read it again if it was read without.
     void thumbnailArrived(const QString &compositeKey);
+    // The albums changed: what was read of every photo may name an album that is gone or renamed.
+    void albumsChanged();
     // Re-formats visible dates and numbers after a live locale/language change.
     void reformatDates();
 
@@ -106,7 +108,7 @@ private:
     Fetched fetch(const LightAsset &a) const; // worker thread
     void request(const LightAsset &a);
     LightAsset m_subject; // the single photo shown, to read again when its thumbnail arrives
-    void onFetched(const QString &key, const Fetched &f);
+    void onFetched(const QString &key, const Fetched &f, quint64 generation);
     void cachePut(const QString &key, const Fetched &f);
     void publish(QVariantMap details);
     void persistOpen();
@@ -127,6 +129,7 @@ private:
     QHash<QString, Fetched> m_fetched; // LRU by m_fetchOrder
     QStringList m_fetchOrder;
     QSet<QString> m_inFlight;
+    std::atomic<quint64> m_fetchGeneration{0}; // drops reads asked for before albumsChanged() (read by the worker)
 
     int m_peekHoldMs = kPeekHoldMs;
     qint64 m_keyDownAtMs = -1;

@@ -1450,7 +1450,7 @@ private slots:
         QCOMPARE(failures(), settled); // no retry loop
         QCOMPARE(ui.warnings.size(), warningsAfter);
         for (const QString &warning : std::as_const(ui.warnings))
-            QVERIFY2(warning.contains("Photo not cached while offline."), qPrintable(warning));
+            QVERIFY2(warning.contains("This photo isn’t downloaded, and iCloud can’t be reached."), qPrintable(warning));
     }
 
     // 7. Large-library scale fixture (release / CHITRA_QA_SCALE=1):
@@ -1618,7 +1618,7 @@ private slots:
 
         // The photos have no cached thumbnails and sync is off: those image errors are expected.
         for (const QString &warning : std::as_const(ui.warnings))
-            QVERIFY2(warning.contains("Photo not cached while offline."), qPrintable(warning));
+            QVERIFY2(warning.contains("This photo isn’t downloaded, and iCloud can’t be reached."), qPrintable(warning));
     }
 
     // The viewport request covers the rows on screen even when the top or bottom probe of the
@@ -1871,7 +1871,8 @@ private slots:
         audit("context menu");
         pressKey(ui.window, Qt::Key_Escape);
         for (const char *popupName : {"help", "debugDialog", "preferencesDialog", "aboutDialog", "signOutDialog", "applicationMenu", "signInDialog",
-                                       "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "albumProposalDialog", "albumPickerDialog", "deleteDialog"}) {
+                                       "twoFactorDialog", "accountDialog", "uploadConfirmDialog", "albumProposalDialog", "albumPickerDialog", "deleteDialog",
+                                       "deleteAlbumDialog"}) {
             auto *popup = ui.window->findChild<QObject *>(popupName);
             QVERIFY2(popup, popupName);
             QMetaObject::invokeMethod(popup, "open");
@@ -3174,6 +3175,98 @@ private slots:
         return keys;
     }
 
+    // #671: a selection that Ctrl+click starts also takes the current photo, if the user picked it.
+    void ctrlClickTakesThePickedPhoto() {
+        UiHarness ui;
+        QVERIFY(ui.init("ctrl-click-current", "en", false, seedMultiYearCatalog));
+        const QString newest = "icloud|2026-12-0", a = "icloud|2026-12-2", b = "icloud|2026-12-3";
+        QTRY_VERIFY(ui.visibleTile(newest) && ui.visibleTile(a) && ui.visibleTile(b));
+        settle(ui.window);
+        const auto ctrlClick = [&](const QString &key) { click(ui.window, ui.visibleTile(key), Qt::ControlModifier); };
+        const auto focused = [&] { return ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()); };
+
+        // At launch the ring is where the app put it.
+        QVERIFY(focused() != b);
+        ctrlClick(b);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{b});
+
+        // Nor does it count once that selection has ended: by a click, or by Esc.
+        ctrlClick(b);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        ctrlClick(a);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{a});
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        ctrlClick(b);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{b});
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // A clicked photo does, and only when the selection starts.
+        click(ui.window, ui.visibleTile(a));
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        ctrlClick(b);
+        QCOMPARE(selectedKeys(ui.backend), QStringList({a, b}));
+        ctrlClick(a);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{b});
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // On the current photo itself: just that one.
+        click(ui.window, ui.visibleTile(a));
+        ctrlClick(a);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{a});
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // So does one the arrow keys moved to.
+        pressKey(ui.window, Qt::Key_Left);
+        const QString moved = focused();
+        QVERIFY(moved != a && moved != b);
+        ctrlClick(b);
+        QStringList both{moved, b};
+        both.sort();
+        QCOMPARE(selectedKeys(ui.backend), both);
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // Not one that was only right-clicked: its menu was about that photo alone.
+        const QPoint at = sceneRect(ui.visibleTile(a)).center().toPoint();
+        QTest::mouseClick(ui.window, Qt::RightButton, Qt::NoModifier, at);
+        QCOMPARE(focused(), a);
+        QTRY_VERIFY(ui.window->findChild<QObject *>("contextMenu")->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.window->findChild<QObject *>("contextMenu")->property("visible").toBool());
+        ctrlClick(b);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{b});
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // The tick selects its own photo only.
+        click(ui.window, ui.visibleTile(a));
+        QTest::mouseMove(ui.window, sceneRect(ui.visibleTile(b)).center().toPoint());
+        QTRY_VERIFY(named(ui.visibleTile(b), "tileSelectTick"));
+        click(ui.window, named(ui.visibleTile(b), "tileSelectTick"));
+        QCOMPARE(selectedKeys(ui.backend), QStringList{b});
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // A jump puts the ring on a photo nobody picked.
+        click(ui.window, ui.visibleTile(a));
+        ui.backend->jumpToYearMonth(2026, 11);
+        const QString jumped = focused();
+        QVERIFY(jumped != a);
+        QTRY_VERIFY(ui.visibleTile(jumped));
+        ctrlClick(a);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{a});
+        pressKey(ui.window, Qt::Key_Escape);
+
+        // So does the new-photos badge, also when the user had picked the newest photo.
+        click(ui.window, ui.visibleTile(newest));
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        QVERIFY(QMetaObject::invokeMethod(ui.window, "showNewestPhotos"));
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        QTRY_VERIFY(ui.visibleTile(b));
+        settle(ui.window);
+        ctrlClick(b);
+        QCOMPARE(selectedKeys(ui.backend), QStringList{b});
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #496: hovering a tile shows a tick; clicking it selects the photo and does nothing else.
     void hoverTickSelects_data() {
         QTest::addColumn<QString>("language");
@@ -3340,8 +3433,7 @@ private slots:
         QCOMPARE(focused(), b);
         QCOMPARE(ui.backend->selectedCount(), 0);
 
-        click(ui.window, ui.visibleTile(a), Qt::ControlModifier);
-        click(ui.window, ui.visibleTile(b), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile(a), Qt::ControlModifier); // takes b along (#671)
         click(ui.window, ui.visibleTile(d));
         QCOMPARE(selectedKeys(ui.backend), QStringList({a, b, d}));
         QCOMPARE(focused(), d); // the clicked photo is the one keys act on
@@ -3642,6 +3734,7 @@ private slots:
 
         // A selection made here still counts on the cards. The sidecar logs commands in order:
         // this one is the first, so the F pressed with nothing selected sent none.
+        click(ui.window, ui.visibleTile("icloud|sel-000")); // the current photo joins the selection (#671)
         selectTiles(ui, {"sel-000", "sel-003"});
         pressChar(ui.window, cardsKey);
         QTRY_COMPARE(ui.backend->gridGranularity(), granularity);
@@ -3707,9 +3800,9 @@ private slots:
         auto *trash = named(ui.root, "selectionDeleteButton");
         if (language == "en") {
             for (const auto &[name, tip] : QList<QPair<const char *, QString>>{
-                     {"selectionFavoriteButton", "Add 3 photos to favorites (F)"},
-                     {"selectionAlbumButton", "Add 3 photos to an album… (A)"}, {"selectionCopyButton", "Copy 3 photos (Ctrl+C)"},
-                     {"exportButton", "Export 3 Originals… (Ctrl+S)"}, {"selectionDeleteButton", "Delete 3 photos (Del)"}}) {
+                     {"selectionFavoriteButton", "Add 3 Photos to Favorites (F)"},
+                     {"selectionAlbumButton", "Add 3 Photos to an Album… (A)"}, {"selectionCopyButton", "Copy 3 Photos (Ctrl+C)"},
+                     {"exportButton", "Export 3 Originals… (Ctrl+S)"}, {"selectionDeleteButton", "Delete 3 Photos (Del)"}}) {
                 auto *button = named(ui.root, name);
                 QCOMPARE(QQmlProperty(button, "ToolTip.text", qmlContext(button)).read().toString(), tip);
                 QVERIFY(tip.startsWith(QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name)));
@@ -3749,7 +3842,7 @@ private slots:
         QCOMPARE(hearts(), QString("101"));
         QCOMPARE(stored(), QString("101"));
         if (language == "en")
-            QCOMPARE(ui.backend->errorMessage(), QString("Couldn't favorite 1 photo"));
+            QCOMPARE(ui.backend->errorMessage(), QString("Couldn’t favorite 1 photo"));
         ui.backend->clearNotice();
         QVERIFY(mode("success"));
 
@@ -3864,7 +3957,7 @@ private slots:
         QTRY_VERIFY(ui.window->findChild<QObject *>("deleteDialog")->property("opened").toBool());
         click(ui.window, named(ui.root, "deleteConfirmButton"));
         QTRY_COMPARE(ui.backend->totalCount(), 509);
-        QCOMPARE(ui.backend->errorMessage(), QString("Couldn't delete 1 photo"));
+        QCOMPARE(ui.backend->errorMessage(), QString("Couldn’t delete 1 photo"));
         QCOMPARE(ui.backend->rowModel()->indexForKey("icloud|sel-000"), -1);
         QCOMPARE(ui.backend->selectedCount(), 1);
         QVERIFY(ui.backend->isSelected(ui.backend->rowModel()->indexForKey("icloud|sel-001")));

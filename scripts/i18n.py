@@ -527,9 +527,25 @@ def check_catalogs(i18n_dir: Path, desktop_file: Path | None = None) -> list[str
     return problems
 
 
+# The house rules for text that a script can hold (AGENTS.md, "Text in the app").
+HOUSE_RULES = (
+    (re.compile("'"), "a straight apostrophe: write ’"),
+    (re.compile(r"\bCould not\b|\bcannot\b", re.IGNORECASE), "“Could not”: write “Couldn’t”, “can’t”"),
+    (re.compile(r"\b(sidecar|chitra-sync|catalog|cached|geotagged|2FA|2SA)\b", re.IGNORECASE), "a word for developers"),
+    (re.compile(r"\blibrary updates?\b", re.IGNORECASE), "“library updates”: write “sync”"),
+    (re.compile(r"\(s\)"), "“(s)”: use a plural form"),
+)
+
+
+def check_wording(i18n_dir: Path) -> list[str]:
+    english = json.loads((i18n_dir / "en.json").read_text(encoding="utf-8"))
+    return [f"en.json: {key!r}: {why}" for key in english for rule, why in HOUSE_RULES if rule.search(key)]
+
+
 def check_repo(root: Path = ROOT) -> list[str]:
     problems = check_qml_literals(root / "src")
     problems += check_catalogs(root / "src/i18n", root / "share/chitra.desktop")
+    problems += check_wording(root / "src/i18n")
     return problems
 
 

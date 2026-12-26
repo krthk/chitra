@@ -142,8 +142,8 @@ class AlbumDiscoveryTests(unittest.TestCase):
         stream.albums = [album]
         original = self.srv._emit
 
-        def interrupt_after_publication(event):
-            original(event)
+        def interrupt_after_publication(event, *clients):
+            original(event, *clients)
             if event.get("event") == "albums_updated":
                 self.srv._sync_cancel.set()
 
@@ -188,8 +188,8 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.primary._changes = [SimpleNamespace(record_name="late", record_type="CPLAlbum", deleted=False)]
         original_emit = self.srv._emit
 
-        def interrupt_after_rediscovery(event):
-            original_emit(event)
+        def interrupt_after_rediscovery(event, *clients):
+            original_emit(event, *clients)
             if event.get("event") == "albums_updated":
                 self.srv._sync_cancel.set()
 

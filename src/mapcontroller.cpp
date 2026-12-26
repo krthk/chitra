@@ -4,6 +4,8 @@
 #include "translator.h"
 #include "catalogdb.h"
 #include "maptileprovider.h"
+#include "placedata.h"
+#include "regions.h"
 
 #include <QDateTime>
 #include <QEventLoopLocker>
@@ -434,6 +436,7 @@ void MapController::applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit) {
 
 void MapController::clear() {
     m_loadGen.fetch_add(1);
+    m_regions.reset();
     if (m_tileProvider)
         m_tileProvider->clearMemoryCache();
     m_tileModel.clear();
@@ -1075,9 +1078,72 @@ void MapController::openDrawerPhoto(int index) {
 }
 
 QVariantList MapController::searchPlaces(const QString &query) const {
-    if (Basemap *bm = basemap())
-        return bm->searchPlaces(query, 8);
-    return QVariantList();
+    constexpr int kResults = 8;
+    constexpr double kSameTownKm = 15.0;
+    Basemap *bm = basemap();
+    if (!bm)
+        return {};
+    Regions *regions = m_regions && m_regions->isLoaded() ? m_regions.get() : nullptr;
+
+    struct Town {
+        QString name;
+        int state = -1;
+        double lat = 0.0, lon = 0.0;
+    };
+    QVector<Town> towns;
+    QVariantList results;
+    const QVariantList hits = bm->searchPlaces(query, 2 * kResults); // spares for the repeated ones
+    for (const QVariant &hit : hits) {
+        QVariantMap place = hit.toMap();
+        const QString name = place.value(QStringLiteral("name")).toString();
+        const QString kind = place.value(QStringLiteral("kind")).toString();
+        const double lat = place.value(QStringLiteral("lat")).toDouble();
+        const double lon = place.value(QStringLiteral("lon")).toDouble();
+        const bool city = kind == QLatin1String("city");
+
+        QString detail;
+        int state = -1;
+        if (regions && kind != QLatin1String("country")) {
+            const Regions::Location at = regions->at(lat, lon);
+            state = at.state;
+            detail = regions->region(at.country).name;
+            const QString stateName = regions->region(at.state).name;
+            if (city && !stateName.isEmpty() && stateName != detail) // not "Monaco, Monaco"
+                detail = stateName + QStringLiteral(", ") + detail;
+        }
+        if (city) {
+            // Not while the state is unknown: Kansas City is two cities, in two states.
+            const bool repeated = state >= 0 && std::any_of(towns.cbegin(), towns.cend(), [&](const Town &town) {
+                return town.state == state && town.name == name
+                    && haversineKm(town.lat, town.lon, lat, lon) < kSameTownKm;
+            });
+            if (repeated)
+                continue;
+            towns.push_back({name, state, lat, lon});
+        }
+        place.insert(QStringLiteral("detail"), detail);
+        results.push_back(place);
+        if (results.size() == kResults)
+            break;
+    }
+    return results;
+}
+
+void MapController::preparePlaceSearch() {
+    if (m_regions)
+        return;
+    m_regions = std::make_shared<Regions>();
+    if (!m_ioPool) {
+        m_regions->ensureLoaded();
+        emit placeDetailsReady();
+        return;
+    }
+    QPointer<MapController> self(this);
+    m_ioPool->start([self, regions = m_regions] {
+        if (!self || !regions->ensureLoaded())
+            return;
+        QMetaObject::invokeMethod(self.data(), &MapController::placeDetailsReady, Qt::QueuedConnection);
+    });
 }
 
 void MapController::jumpToPlace(double lat, double lon, double zoom) {

@@ -30,7 +30,6 @@ namespace chitra::query {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kEarthRadiusKm = 6371.0;
 
 QString readError(const QString &detail) {
     return QStringLiteral("could not read the photo library: %1").arg(detail);
@@ -55,13 +54,6 @@ int kindBit(const QString &kind) {
 
 QString jsonList(const QStringList &values) {
     return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(values)).toJson(QJsonDocument::Compact));
-}
-
-double haversineKm(double lat1, double lon1, double lat2, double lon2) {
-    constexpr double rad = kPi / 180.0;
-    const double a = std::pow(std::sin((lat2 - lat1) * rad / 2), 2)
-        + std::cos(lat1 * rad) * std::cos(lat2 * rad) * std::pow(std::sin((lon2 - lon1) * rad / 2), 2);
-    return 2 * kEarthRadiusKm * std::asin(std::min(1.0, std::sqrt(a)));
 }
 
 void sqlDistanceKm(sqlite3_context *context, int, sqlite3_value **v) {
@@ -282,8 +274,10 @@ Catalog::Catalog(const QString &dataDir, const QString &cacheDir)
 
 Catalog::~Catalog() = default;
 
-bool Catalog::open(QString *error) {
-    if (!m_db->openReadOnly(error))
+bool Catalog::open(QString *error, Upgrade upgrade) {
+    const QString dataDir = QFileInfo(m_db->dbPath()).absolutePath();
+    if (upgrade == Upgrade::WhenAlone ? !m_db->upgradeAndOpenReadOnly(error, [&] { return whatElseUsesTheLibrary(dataDir); })
+                                      : !m_db->openReadOnly(error))
         return false;
     sqlite3_create_function(m_db->handle(), "chitra_km", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nullptr,
                             sqlDistanceKm, nullptr, nullptr);
@@ -1108,6 +1102,7 @@ struct Catalog::Person {
     bool merged = false;  // into another, who has their crops
     qint64 crops = 0;
     QStringList cached; // those of the crops that are here
+    QStringList others; // who was merged into them
 };
 
 bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
@@ -1116,15 +1111,19 @@ bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
                    QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
                                   "merge_target, detection_type FROM people WHERE source_id = 'icloud'"));
     while (rows.next()) {
-        people->insert(rows.text(0), {rows.text(1), rows.integer(3) == 3, false, 0, {}});
+        people->insert(rows.text(0), {rows.text(1), rows.integer(3) == 3, false, 0, {}, {}});
         targets.insert(rows.text(0), rows.text(2));
     }
     if (!rows.check(error))
         return false;
 
     const auto resolved = [&targets](const QString &id) { return CatalogDb::mergedInto(targets, id); };
-    for (auto person = people->begin(); person != people->end(); ++person)
-        person->merged = resolved(person.key()) != person.key();
+    for (auto person = people->begin(); person != people->end(); ++person) {
+        const QString into = resolved(person.key());
+        person->merged = into != person.key();
+        if (const auto root = people->find(into); person->merged && root != people->end())
+            root->others << person.key();
+    }
     Statement crops(m_db->handle(), QStringLiteral("SELECT person_id, crop_id, cached FROM face_crops WHERE source_id = 'icloud'"));
     while (crops.next()) {
         const auto person = people->find(resolved(crops.text(0)));
@@ -1144,7 +1143,7 @@ bool Catalog::readFaces(const QVector<QStringList> &names, IndexReader &index, I
     QVector<PersonFaces> named;
     for (auto person = all.cbegin(); person != all.cend(); ++person) {
         if (!person->name.isEmpty() && !person->merged)
-            named.append({person.key(), person->name, person->pet, person->crops > person->cached.size(), person->cached});
+            named.append({person.key(), person->name, person->pet, person->crops > person->cached.size(), person->cached, person->others});
     }
     std::sort(named.begin(), named.end(), [](const PersonFaces &a, const PersonFaces &b) { return a.id < b.id; });
     if (index.readPeople(named, m_cacheDir, names, people))

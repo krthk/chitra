@@ -1,4 +1,5 @@
 // Click-through UI tests: library. Run with `chitra_ui_tests LibraryUiTests [testFunction...]`.
+#include <QDrag>
 #include "ui_test_support.h"
 #include "albumpicker.h"
 #include "albumproposal.h"
@@ -1069,7 +1070,7 @@ private slots:
         QVERIFY(ui.snapshot("import-undo"));
         // A placeholder has nothing to copy yet: it says so instead of waiting on a download.
         pressKey(ui.window, Qt::Key_C, Qt::ControlModifier);
-        QTRY_VERIFY2(ui.backend->noticeMessage().contains("on its way"), qPrintable(ui.backend->noticeMessage()));
+        QTRY_VERIFY2(ui.backend->noticeMessage().contains("still uploading"), qPrintable(ui.backend->noticeMessage()));
         QVERIFY(!ui.backend->info()->property("open").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -1467,9 +1468,9 @@ private slots:
     // A window with 12 photos (sel-000…, each its own colour) and, unless `albums` is off, the albums
     // Trip and Tripod, Inner in the folder Travels, and the Shared Album Trip with family.
     static void openWithAlbums(UiHarness &ui, const QString &name, const QString &language = "en", bool albums = true,
-                               const QSize &size = {1280, 800}) {
-        QVERIFY(ui.init(name, language, false, [albums](const QString &dataDir, const QString &rootDir) {
-            return seedSelectable(dataDir, rootDir, 12)
+                               const QSize &size = {1280, 800}, bool light = false, int photos = 12) {
+        QVERIFY(ui.init(name, language, light, [albums, photos](const QString &dataDir, const QString &rootDir) {
+            return seedSelectable(dataDir, rootDir, photos)
                 && (!albums || execCatalog(dataDir,
                     "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
                     "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position) VALUES"
@@ -1482,7 +1483,7 @@ private slots:
         ui.window->resize(size);
         QTRY_COMPARE(ui.root->size().toSize(), size);
         QTRY_VERIFY(ui.backend->canAlbums());
-        QTRY_COMPARE(ui.backend->totalCount(), 12);
+        QTRY_COMPARE(ui.backend->totalCount(), photos);
         QTRY_COMPARE(ui.backend->userAlbums().size(), albums ? 4 : 0);
         ui.backend->setAlbumSortOrder("name_asc");
         QTRY_VERIFY(ui.visibleTile("icloud|sel-005"));
@@ -1533,6 +1534,529 @@ private slots:
     }
     static QString tileName(int i) { return QStringLiteral("icloud|sel-%1").arg(i, 3, 10, QLatin1Char('0')); }
 
+    static QPoint centreOf(const QQuickItem *item) {
+        return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+    }
+    // Presses a tile and carries it to a point, the button still held.
+    static void dragTile(const UiHarness &ui, int photo, const QPoint &to) {
+        auto *tile = ui.visibleTile(tileName(photo));
+        QVERIFY(tile);
+        const QPoint from = centreOf(tile);
+        pressAndDrag(ui.window, tile, to - from);
+    }
+    static void release(const UiHarness &ui, const QPoint &at) {
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+    }
+    static QString dropHint(const UiHarness &ui) {
+        return named(ui.root, "uploadDropHint")->isVisible()
+            ? named(ui.root, "uploadDropHintLabel")->property("text").toString() : QString();
+    }
+    static QByteArray fetches(const UiHarness &ui) { return fixtures::readFile(ui.dir.filePath("upload.fetches")); }
+
+    // #574, while the files are still downloading: the drag is the window's own, and a release
+    // over an album adds the photos without waiting for any of them.
+    void draggedPhotosGoIntoASidebarAlbumBeforeTheirFilesArrive() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        openWithAlbums(ui, "album-drag");
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(QDir(ui.dir.filePath("cache/originals")).removeRecursively());
+        int launches = 0;
+        ui.backend->setDragLauncher([&](const QList<QUrl> &, const QImage &) { ++launches; });
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET zone_name = 'SharedSync-AB' WHERE asset_id = 'sel-002';"
+                                                     "UPDATE assets SET zone_name = 'Elsewhere' WHERE asset_id = 'sel-007';"));
+        for (int i : {4, 2})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+
+        // A selected photo takes the selection, Shared Library photos included.
+        QPoint at = centreOf(albumRow(ui, "TRIP"));
+        dragTile(ui, 2, at);
+        QVERIFY(ui.backend->dragOutPreparing());
+        QTRY_COMPARE(dropHint(ui), QString("Drop to add 2 items to “Trip”"));
+        QVERIFY(named(ui.root, "dragOutGhost")->isVisible());
+        QVERIFY(albumRow(ui, "TRIP")->property("isDropTarget").toBool());
+        QVERIFY(!named(ui.root, "newAlbumDropRow")->isVisible());
+        QTRY_VERIFY(fetches(ui).contains("sel-004"));
+        QVERIFY(ui.snapshot("held"));
+        release(ui, at);
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_add TRIP sel-002,sel-004"});
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("Added 2 photos to “Trip”."));
+        QVERIFY(ui.backend->errorMessage().isEmpty());
+        QVERIFY(!ui.backend->dragOutPreparing());
+        QVERIFY(!albumRow(ui, "TRIP")->property("isDropTarget").toBool());
+        QCOMPARE(dropHint(ui), QString());
+        QTRY_VERIFY(fetches(ui).contains("cancel_fetches")); // nobody else wants them
+
+        // An unselected photo goes alone.
+        at = centreOf(albumRow(ui, "TRIPOD"));
+        dragTile(ui, 5, at);
+        QTRY_COMPARE(dropHint(ui), QString("Drop to add 1 item to “Trip""od”"));
+        release(ui, at);
+        QStringList want{"album_add TRIP sel-002,sel-004", "album_add TRIPOD sel-005"};
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        QCOMPARE(ui.backend->selectedCount(), 2);
+
+        // Elsewhere in the window: nothing to see, nothing written; the files still matter.
+        const QPoint grid = centreOf(ui.visibleTile(tileName(9)));
+        dragTile(ui, 5, grid);
+        QVERIFY(ui.backend->dragOutPreparing());
+        QCOMPARE(dropHint(ui), QString());
+        QVERIFY(!named(ui.root, "newAlbumDropRow")->isVisible());
+        release(ui, grid);
+        QVERIFY(ui.backend->noticeMessage().contains("Still downloading"));
+
+        // Photos that can't be in an album are left out, and said.
+        for (int i : {7})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+        at = centreOf(albumRow(ui, "TRIPOD"));
+        dragTile(ui, 7, at);
+        release(ui, at);
+        want << "album_add TRIPOD sel-002,sel-004";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("Added to “Trip""od”; 1 photo was left out."));
+
+        // A closed folder opens under the pointer; its albums take the drop.
+        ui.backend->toggleAlbumFolder("FOLD");
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 3);
+        settle(ui.window);
+        at = centreOf(albumRow(ui, "FOLD"));
+        dragTile(ui, 5, at);
+        QCOMPARE(dropHint(ui), QString("Folders hold albums, not photos. Drop on an album inside it."));
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 4);
+        settle(ui.window);
+        at = centreOf(albumRow(ui, "INNER"));
+        QTest::mouseMove(ui.window, at);
+        QTRY_COMPARE(dropHint(ui), QString("Drop to add 1 item to “Inner”"));
+        release(ui, at);
+        want << "album_add INNER sel-005";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+
+        // Folders and Shared Albums say why, also after the release.
+        for (const auto &[row, why] : {std::pair{albumRow(ui, "FOLD"), "Folders hold albums"},
+                                       std::pair{named(ui.root, "sharedAlbum_0"), "Shared albums"}}) {
+            QVERIFY(row && row->isVisible());
+            at = centreOf(row);
+            dragTile(ui, 5, at);
+            QVERIFY2(dropHint(ui).startsWith(why), qPrintable(dropHint(ui)));
+            release(ui, at);
+            QVERIFY2(ui.backend->errorMessage().startsWith(why), qPrintable(ui.backend->errorMessage()));
+        }
+
+        // The album that is open has them already.
+        ui.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QTRY_VERIFY(ui.visibleTile(tileName(2)));
+        settle(ui.window);
+        at = centreOf(albumRow(ui, "TRIP"));
+        dragTile(ui, 2, at);
+        QCOMPARE(dropHint(ui), QString("Already in “Trip”."));
+        release(ui, at);
+        QCOMPARE(ui.backend->errorMessage(), QString("Already in “Trip”."));
+        ui.backend->setView("all");
+        QTRY_VERIFY(ui.visibleTile(tileName(5)));
+
+        // Albums turned off: it says so, and sends nothing.
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "libraries_closed"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!ui.backend->canAlbums());
+        settle(ui.window);
+        at = centreOf(albumRow(ui, "TRIP"));
+        dragTile(ui, 5, at);
+        QCOMPARE(dropHint(ui), QString("Can’t add to albums right now"));
+        release(ui, at);
+        QCOMPARE(ui.backend->errorMessage(), QString("Can’t add to albums right now"));
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui), want);
+        QCOMPARE(launches, 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #574 and #573's limits: too many to download for other apps still go into an album, and
+    // more than 500 are refused in the sheet's words.
+    void draggedSelectionsTooLargeForFiles_data() {
+        QTest::addColumn<int>("photos");
+        QTest::newRow("too many downloads") << 60;
+        QTest::newRow("over the album limit") << 501;
+    }
+    void draggedSelectionsTooLargeForFiles() {
+        QFETCH(int, photos);
+        UiHarness ui;
+        openWithAlbums(ui, "album-drag-large", "en", true, {1280, 800}, false, photos);
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(QDir(ui.dir.filePath("cache/originals")).removeRecursively());
+        ui.backend->selectAll();
+        QCOMPARE(ui.backend->selectedCount(), photos);
+        const QString tooMany = "Too many of these photos still need downloading";
+        const auto failed = [&] { return ui.backend->property("dragOutFailed").toBool(); };
+
+        const QPoint grid = centreOf(ui.visibleTile(tileName(9)));
+        dragTile(ui, 2, grid);
+        QTRY_VERIFY(failed());
+        QVERIFY(ui.backend->noticeMessage().isEmpty()); // held while the button is
+        release(ui, grid);
+        QVERIFY2(ui.backend->noticeMessage().startsWith(tooMany), qPrintable(ui.backend->noticeMessage()));
+        ui.backend->clearNotice();
+
+        const QPoint at = centreOf(albumRow(ui, "TRIP"));
+        dragTile(ui, 2, at);
+        QTRY_VERIFY(failed());
+        release(ui, at);
+        if (photos > 500) {
+            const QString limit = "Select up to 500 photos at a time";
+            QCOMPARE(ui.backend->errorMessage(), limit);
+            QTest::qWait(100);
+            QVERIFY(albumWrites(ui).isEmpty());
+        } else {
+            QTRY_COMPARE(albumWrites(ui).size(), 1);
+            QStringList ids;
+            for (int i = 0; i < photos; ++i)
+                ids << QStringLiteral("sel-%1").arg(i, 3, 10, QLatin1Char('0'));
+            QCOMPARE(albumWrites(ui).first(), "album_add TRIP " + ids.join(','));
+            QTRY_COMPARE(ui.backend->noticeMessage(), QString("Added 60 photos to “Trip”."));
+        }
+        QVERIFY(!ui.backend->noticeMessage().startsWith(tooMany));
+    }
+
+    // Opens the viewer on a photo and carries it to a point, the button still held.
+    static void dragViewer(const UiHarness &ui, int photo, const QPoint &to) {
+        ui.backend->openViewer(photo);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        auto *image = named(ui.root, "viewerImage");
+        QVERIFY(image);
+        settle(ui.window);
+        const QPoint from = centreOf(image);
+        pressAndDrag(ui.window, image, to - from);
+    }
+
+    // #574: the drag ends over an album without the button being let go there, so nothing is
+    // added. Qt ends the drag first and says that it was canceled only then, or never.
+    void canceledDragOverAnAlbumAddsNothing_data() {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<bool>("viewer");
+        for (const char *how : {"another item grabs", "window deactivated", "Escape"}) {
+            QTest::addRow("%s, grid", how) << QString(how) << false;
+            QTest::addRow("%s, viewer", how) << QString(how) << true;
+        }
+    }
+    void canceledDragOverAnAlbumAddsNothing() {
+        QFETCH(QString, how);
+        QFETCH(bool, viewer);
+        UiHarness ui;
+        openWithAlbums(ui, "album-drag-canceled");
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(QDir(ui.dir.filePath("cache/originals")).removeRecursively());
+        ui.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        for (int i : {4, 2}) // not what the viewer drags
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+        struct Thief : QObject {
+            QQuickItem *item = nullptr;
+            bool eventFilter(QObject *, QEvent *event) override {
+                if (event->type() == QEvent::MouseMove && item) {
+                    auto *move = static_cast<QMouseEvent *>(event);
+                    move->setExclusiveGrabber(move->point(0), std::exchange(item, nullptr));
+                }
+                return false;
+            }
+        } thief;
+        const auto drag = [&](const QPoint &to) { viewer ? dragViewer(ui, 5, to) : dragTile(ui, 5, to); };
+        const QPoint at = centreOf(albumRow(ui, "TRIP"));
+        drag(at);
+        QTRY_COMPARE(dropHint(ui), QString("Drop to add 1 item to “Trip”"));
+        if (how == "Escape") {
+            pressKey(ui.window, Qt::Key_Escape);
+        } else if (how == "window deactivated") {
+            QEvent deactivate(QEvent::WindowDeactivate);
+            QCoreApplication::sendEvent(ui.window, &deactivate);
+        } else {
+            ui.window->installEventFilter(&thief);
+            thief.item = ui.root;
+            QTest::mouseMove(ui.window, at + QPoint(1, 0));
+            QVERIFY(!thief.item);
+        }
+        QTRY_VERIFY(!ui.backend->dragOutPreparing());
+        QCOMPARE(dropHint(ui), QString());
+        QVERIFY(!albumRow(ui, "TRIP")->property("isDropTarget").toBool());
+        release(ui, at);
+        settle(ui.window);
+        QTest::qWait(100);
+        QVERIFY(ui.backend->albumPicker()->idle());
+        QVERIFY(albumWrites(ui).isEmpty());
+        QCOMPARE(ui.backend->viewerOpen(), viewer); // Escape ended the drag alone
+        QCOMPARE(ui.backend->selectedCount(), 2);
+
+        // Elsewhere, it says that the files are still coming.
+        ui.backend->clearNotice();
+        const QPoint elsewhere(900, 600);
+        drag(elsewhere);
+        QVERIFY(ui.backend->dragOutPreparing());
+        release(ui, elsewhere);
+        QVERIFY(!ui.backend->dragOutPreparing());
+        QVERIFY(ui.backend->noticeMessage().contains("Still downloading"));
+
+        // The next drag is as good as any, and takes the one photo.
+        drag(at);
+        QTRY_COMPARE(dropHint(ui), QString("Drop to add 1 item to “Trip”"));
+        release(ui, at);
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_add TRIP sel-005"});
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #574: what takes the photos is the row under the pointer when the button is let go, also
+    // when the list moved under a still pointer, and after a drag of a single move.
+    void releaseIsReadWhereTheButtonIsLetGo() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-drag-release-point", "en", true, {1280, 420});
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(QDir(ui.dir.filePath("cache/originals")).removeRecursively());
+        ui.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+
+        // A folder that opened under the pointer still says why it takes nothing.
+        ui.backend->toggleAlbumFolder("FOLD");
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 3);
+        settle(ui.window);
+        QPoint at = centreOf(albumRow(ui, "FOLD"));
+        dragTile(ui, 5, at);
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 4);
+        settle(ui.window);
+        release(ui, at);
+        QVERIFY2(ui.backend->errorMessage().startsWith("Folders hold albums"), qPrintable(ui.backend->errorMessage()));
+        ui.backend->clearNotice();
+
+        // The list scrolls under the pointer: the album now under it takes them.
+        auto *scroll = named(ui.root, "sidebarScroll");
+        QVERIFY(scroll);
+        at = centreOf(albumRow(ui, "TRIP"));
+        const int by = centreOf(albumRow(ui, "TRIPOD")).y() - at.y();
+        const qreal end = scroll->property("contentHeight").toReal() - scroll->height();
+        QVERIFY2(by > 0 && scroll->property("contentY").toReal() + by <= end, qPrintable(QStringLiteral("%1 of %2").arg(by).arg(end)));
+        dragTile(ui, 5, at);
+        QTRY_COMPARE(dropHint(ui), QString("Drop to add 1 item to “Trip”"));
+        scroll->setProperty("contentY", scroll->property("contentY").toReal() + by);
+        settle(ui.window);
+        QCOMPARE(centreOf(albumRow(ui, "TRIPOD")), at);
+        release(ui, at);
+        QStringList want{"album_add TRIPOD sel-005"};
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        scroll->setProperty("contentY", 0);
+        settle(ui.window);
+
+        // One move from the photo to the album, then the release.
+        at = centreOf(albumRow(ui, "TRIP"));
+        const QPoint from = centreOf(ui.visibleTile(tileName(4)));
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(ui.window, at);
+        QVERIFY(ui.backend->dragOutPreparing());
+        release(ui, at);
+        want << "album_add TRIP sel-004";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #574: a row scrolled out of the sidebar's view is under its header, and takes nothing there.
+    void albumsScrolledOutOfSightTakeNoDrop() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-drag-scrolled");
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(QDir(ui.dir.filePath("cache/originals")).removeRecursively());
+        ui.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        QVERIFY(execCatalog(ui.dir.filePath("data"),
+                            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30) "
+                            "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id, position) "
+                            "SELECT 'icloud', 'Z' || i, 'PrimarySync', 'album', 'Z ' || i, '', i FROM n;"));
+        // In sight it takes one, and the list is read again: long enough to scroll now.
+        QPoint at = centreOf(albumRow(ui, "TRIP"));
+        dragTile(ui, 5, at);
+        release(ui, at);
+        const QStringList want = {"album_add TRIP sel-005"};
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 34);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        settle(ui.window);
+        auto *scroll = named(ui.root, "sidebarScroll");
+        QVERIFY(scroll);
+        const qreal top = sceneRect(scroll).top();
+        const qreal rowY = sceneRect(albumRow(ui, "TRIP")).center().y();
+        const qreal end = scroll->property("contentHeight").toReal() - scroll->height();
+        const qreal by = rowY - top / 2; // to the middle of the header
+        QVERIFY2(top > 20 && by <= end, qPrintable(QStringLiteral("%1 of %2").arg(by).arg(end)));
+        scroll->setProperty("contentY", by);
+        settle(ui.window);
+        at = centreOf(albumRow(ui, "TRIP"));
+        QVERIFY(at.y() > 0 && at.y() < top);
+        dragTile(ui, 4, at);
+        QVERIFY(ui.backend->dragOutPreparing());
+        QCOMPARE(dropHint(ui), QString());
+        release(ui, at);
+        settle(ui.window);
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui), want);
+    }
+
+    // #574, once the files are ready and the system drag runs: the window takes its own drag
+    // over the sidebar's rows alone, and nothing of it is ever uploaded. The offscreen platform
+    // has no system drag, so there the window gets the events one would send; run with
+    // QT_QPA_PLATFORM=vnc, this goes through a real QDrag, as Backend::launchSystemDrag makes it.
+    void systemDragOfPhotosGoesOnlyIntoSidebarAlbums() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        openWithAlbums(ui, "album-system-drag");
+        if (QTest::currentTestFailed())
+            return;
+        const bool real = QGuiApplication::platformName() != "offscreen";
+        QList<QUrl> urls;
+        Qt::DropAction result = Qt::MoveAction;
+        ui.backend->setDragLauncher([&](const QList<QUrl> &files, const QImage &) {
+            urls = files;
+            if (!real)
+                return;
+            auto *mime = new QMimeData;
+            mime->setUrls(files);
+            auto *drag = new QDrag(ui.backend.get());
+            drag->setMimeData(mime);
+            result = drag->exec(Qt::CopyAction, Qt::CopyAction);
+        });
+        if (!real)
+            QVERIFY(named(ui.root, "uploadDropArea")->setProperty("ownSource", QVariant::fromValue<QObject *>(nullptr)));
+
+        // Where the running drag is, and its end.
+        QMimeData mime;
+        bool entered = false;
+        const auto moveTo = [&](const QPoint &at) {
+            if (real) {
+                QTest::mouseMove(ui.window, at - QPoint(2, 0));
+                QTest::mouseMove(ui.window, at);
+                return;
+            }
+            if (!std::exchange(entered, true)) {
+                QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(ui.window, &enter);
+            }
+            QDragMoveEvent move(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(ui.window, &move);
+        };
+        const auto dropAt = [&](const QPoint &at) {
+            if (real) {
+                release(ui, at);
+                return;
+            }
+            QDropEvent drop(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            drop.ignore();
+            QCoreApplication::sendEvent(ui.window, &drop);
+            result = drop.isAccepted() ? drop.dropAction() : Qt::IgnoreAction;
+            QDragLeaveEvent leave; // as after a drop the window refused
+            QCoreApplication::sendEvent(ui.window, &leave);
+            entered = false;
+        };
+        // Drags a photo until its files are handed to the system, then runs `during`, which ends it.
+        const auto systemDrag = [&](int photo, const std::function<void()> &during) {
+            urls.clear();
+            result = Qt::MoveAction;
+            auto *tile = ui.visibleTile(tileName(photo));
+            const QPoint from = centreOf(tile);
+            bool done = false;
+            QTimer poll;
+            QObject::connect(&poll, &QTimer::timeout, [&] {
+                if (urls.isEmpty() || (real && !ui.backend->findChild<QDrag *>()))
+                    return;
+                poll.stop();
+                during();
+                done = true;
+            });
+            settle(ui.window);
+            QTest::mouseMove(ui.window, from);
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, from);
+            poll.start(10);
+            QTest::mouseMove(ui.window, from + QPoint(20, 20));
+            QTest::mouseMove(ui.window, from + QPoint(30, 30));
+            QVERIFY(QTest::qWaitFor([&] { return done; }));
+            if (real)
+                QTRY_VERIFY(!ui.backend->findChild<QDrag *>());
+            else
+                release(ui, from);
+        };
+        const auto nothingShown = [&] {
+            return dropHint(ui).isEmpty() && !named(ui.root, "newAlbumDropRow")->isVisible();
+        };
+        const QPoint grid = centreOf(ui.visibleTile(tileName(9)));
+        for (int i : {4, 2})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+
+        systemDrag(2, [&] {
+            moveTo(grid);
+            QVERIFY(nothingShown());
+            moveTo(centreOf(albumRow(ui, "TRIP"))); // also after being refused elsewhere
+            QTRY_COMPARE(dropHint(ui), QString("Drop to add 2 items to “Trip”"));
+            QVERIFY(albumRow(ui, "TRIP")->property("isDropTarget").toBool());
+            QVERIFY(!named(ui.root, "newAlbumDropRow")->isVisible());
+            QVERIFY(ui.snapshot("system-over-album"));
+            dropAt(centreOf(albumRow(ui, "TRIP")));
+        });
+        QTRY_COMPARE(result, Qt::CopyAction);
+        QStringList want{"album_add TRIP sel-002,sel-004"};
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("Added 2 photos to “Trip”."));
+        QVERIFY(!albumRow(ui, "TRIP")->property("isDropTarget").toBool());
+        QCOMPARE(dropHint(ui), QString());
+
+        // Dropped back on the grid, after passing over an album.
+        ui.backend->toggleAlbumFolder("FOLD");
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 3);
+        settle(ui.window);
+        systemDrag(5, [&] {
+            moveTo(centreOf(albumRow(ui, "TRIP")));
+            moveTo(grid);
+            QVERIFY(nothingShown());
+            dropAt(grid);
+        });
+        QTRY_COMPARE(result, Qt::IgnoreAction);
+        QVERIFY(!albumRow(ui, "TRIP")->property("isDropTarget").toBool());
+
+        systemDrag(5, [&] {
+            const QPoint at = centreOf(named(ui.root, "sharedAlbum_0"));
+            moveTo(at);
+            QTRY_COMPARE(dropHint(ui), QString("Shared albums can’t take photos from Chitra yet."));
+            dropAt(at);
+        });
+        QTRY_COMPARE(result, Qt::IgnoreAction);
+        QVERIFY(ui.backend->errorMessage().startsWith("Shared albums"));
+
+        systemDrag(5, [&] {
+            const QPoint at = centreOf(albumRow(ui, "FOLD"));
+            moveTo(at);
+            QTRY_COMPARE(dropHint(ui), QString("Folders hold albums, not photos. Drop on an album inside it."));
+            dropAt(at);
+        });
+        QTRY_COMPARE(result, Qt::IgnoreAction);
+        QVERIFY(ui.backend->errorMessage().startsWith("Folders hold albums"));
+        QCOMPARE(albumWrites(ui), want); // no album_add and no upload
+
+        systemDrag(5, [&] {
+            moveTo(centreOf(albumRow(ui, "FOLD")));
+            QTRY_COMPARE(ui.backend->userAlbums().size(), 4);
+            settle(ui.window);
+            moveTo(centreOf(albumRow(ui, "INNER")));
+            dropAt(centreOf(albumRow(ui, "INNER")));
+        });
+        QTRY_COMPARE(result, Qt::CopyAction);
+        want << "album_add INNER sel-005";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #573: select, right-click, Add to album…, type a name, Return.
     void albumPickerAddsTheSelectionToAnAlbum() {
         UiHarness ui;
@@ -1552,12 +2076,12 @@ private slots:
         settle(ui.window);
         auto *item = named(ui.root, "contextMenuItem_addToAlbum");
         QVERIFY(item && item->isVisible() && item->isEnabled());
-        QCOMPARE(QAccessible::queryAccessibleInterface(item)->text(QAccessible::Name), QString("Add 2 photos to an album…"));
+        QCOMPARE(QAccessible::queryAccessibleInterface(item)->text(QAccessible::Name), QString("Add 2 Photos to an Album…"));
         click(ui.window, item);
         QVERIFY(pickerOpens(ui));
         // Albums only, also from the closed folder: no folder and no Shared Album.
         QCOMPARE(pickerRows(ui), (QStringList{"Inner", "Trip", "Tripod"}));
-        QCOMPARE(pickerDialog(ui)->property("title").toString(), QString("Add 2 photos to an album"));
+        QCOMPARE(pickerDialog(ui)->property("title").toString(), QString("Add 2 Photos to an Album"));
         QVERIFY(ui.snapshot("open"));
         // No album is chosen yet: Return right after opening adds to none.
         QCOMPARE(named(ui.root, "albumPickerSheet")->property("highlight").toInt(), -1);
@@ -1952,6 +2476,225 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    static QObject *deleteAlbumDialog(const UiHarness &ui) { return ui.window->findChild<QObject *>("deleteAlbumDialog"); }
+    static QObject *albumMenu(const UiHarness &ui) { return ui.window->findChild<QObject *>("albumContextMenu"); }
+    // The sidebar row of an album in My Albums.
+    static QQuickItem *albumRow(const UiHarness &ui, const QString &albumId) {
+        for (int i = 0; i < ui.backend->userAlbums().size(); ++i)
+            if (auto *row = named(ui.root, QStringLiteral("userAlbum_%1").arg(i));
+                row && mapProperty(row, "modelData").value("albumId").toString() == albumId)
+                return row;
+        return nullptr;
+    }
+    // Right-click, Delete Album…: whether the question is up, with Cancel focused.
+    static bool askToDelete(const UiHarness &ui, const QString &albumId) {
+        rightClick(ui.window, albumRow(ui, albumId));
+        if (!QTest::qWaitFor([&] { return albumMenu(ui)->property("opened").toBool(); }))
+            return false;
+        settle(ui.window);
+        click(ui.window, named(ui.root, "contextMenuItem_deleteAlbum"));
+        const bool asked = QTest::qWaitFor([&] {
+            auto *cancel = named(ui.root, "deleteAlbumCancelButton");
+            return deleteAlbumDialog(ui)->property("opened").toBool() && cancel && cancel->hasActiveFocus();
+        });
+        settle(ui.window);
+        return asked;
+    }
+
+    void deleteAlbumFromTheSidebar_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("dark-en") << "en" << false << QSize(1280, 800);
+        QTest::newRow("light-ar-minimum") << "ar" << true << QSize(720, 480);
+    }
+
+    // #672: right-click, Delete Album…, and only Delete deletes: that album, once.
+    void deleteAlbumFromTheSidebar() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, size);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        openWithAlbums(ui, "delete-album-" + QString::fromLatin1(QTest::currentDataTag()), language, true, {1280, 800}, light);
+        if (QTest::currentTestFailed())
+            return;
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        settle(ui.window);
+        const auto closed = [&] {
+            return QTest::qWaitFor([&] { return !deleteAlbumDialog(ui)->property("visible").toBool(); });
+        };
+        QVERIFY(ui.window->property("deleteAlbumSheet").value<QObject *>() == nullptr); // costs nothing until asked
+
+        // Folders and Shared Albums have no menu.
+        for (auto *row : {albumRow(ui, "FOLD"), named(ui.root, "sharedAlbum_0")}) {
+            rightClick(ui.window, row);
+            settle(ui.window);
+            QVERIFY(!albumMenu(ui)->property("visible").toBool());
+        }
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+
+        rightClick(ui.window, albumRow(ui, "TRIP"));
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        settle(ui.window);
+        for (const char *item : {"addPhotos", "addFolder", "pasteIntoAlbum", "deleteAlbum"})
+            QVERIFY2(named(ui.root, QStringLiteral("contextMenuItem_") + item), item);
+        QVERIFY(ui.snapshot("menu"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!albumMenu(ui)->property("visible").toBool());
+
+        // Return right after it opens, Escape and Cancel all leave the album alone.
+        QVERIFY(askToDelete(ui, "TRIP"));
+        QVERIFY(ui.snapshot("dialog"));
+        QCOMPARE(named(ui.root, "deleteAlbumText")->property("text").toString(),
+                 QCoreApplication::translate("Main", "Delete “%1”?").arg("Trip"));
+        QVERIFY(ui.window->property("dialogTyping").toBool());
+        const bool sidebar = ui.window->property("sidebarOpen").toBool();
+        pressChar(ui.window, 's'); // a shortcut elsewhere
+        QCOMPARE(ui.window->property("sidebarOpen").toBool(), sidebar);
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QVERIFY(askToDelete(ui, "TRIP"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        QVERIFY(askToDelete(ui, "TRIP"));
+        click(ui.window, named(ui.root, "deleteAlbumCancelButton"));
+        QVERIFY(closed());
+        QTest::qWait(100);
+        QVERIFY(albumWrites(ui).isEmpty());
+        QVERIFY(!ui.backend->deletingAlbum() && !ui.backend->viewerOpen());
+
+        // A double click on Delete Album… where Delete comes up asks, and nothing more.
+        QVERIFY(askToDelete(ui, "INNER"));
+        const QPoint confirmAt = sceneRect(named(ui.root, "deleteAlbumConfirmButton")).center().toPoint();
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        rightClick(ui.window, albumRow(ui, "INNER"));
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        settle(ui.window);
+        const QPoint itemAt = sceneRect(named(ui.root, "contextMenuItem_deleteAlbum")).center().toPoint();
+        albumMenu(ui)->setProperty("x", albumMenu(ui)->property("x").toReal() + confirmAt.x() - itemAt.x());
+        albumMenu(ui)->setProperty("y", albumMenu(ui)->property("y").toReal() + confirmAt.y() - itemAt.y());
+        settle(ui.window);
+        QCOMPARE(sceneRect(named(ui.root, "contextMenuItem_deleteAlbum")).center().toPoint(), confirmAt);
+        doubleClickSlowly(ui, confirmAt);
+        QTRY_VERIFY(deleteAlbumDialog(ui)->property("opened").toBool());
+        QTest::qWait(100);
+        QVERIFY(albumWrites(ui).isEmpty());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+
+        // Another album than the open one: the view stays.
+        click(ui.window, albumRow(ui, "TRIP"));
+        QTRY_COMPARE(ui.backend->activeAlbumId(), QString("TRIP"));
+        QVERIFY(askToDelete(ui, "INNER"));
+        doubleClickSlowly(ui, sceneRect(named(ui.root, "deleteAlbumConfirmButton")).center().toPoint());
+        QVERIFY(closed());
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_delete INNER"});
+        QTRY_VERIFY(!albumRow(ui, "INNER"));
+        QTRY_VERIFY(!ui.backend->deletingAlbum());
+        QCOMPARE(ui.backend->activeAlbumId(), QString("TRIP"));
+
+        // The open one: the library shows.
+        QVERIFY(askToDelete(ui, "TRIP"));
+        click(ui.window, named(ui.root, "deleteAlbumConfirmButton"));
+        QVERIFY(closed());
+        QTRY_COMPARE(albumWrites(ui), (QStringList{"album_delete INNER", "album_delete TRIP"}));
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_COMPARE(ui.backend->noticeMessage(), QCoreApplication::translate("Main", "Deleted “%1”.").arg("Trip"));
+        QTRY_VERIFY(!albumRow(ui, "TRIP") && albumRow(ui, "TRIPOD") && albumRow(ui, "FOLD"));
+        QTRY_COMPARE(ui.backend->totalCount(), 12);
+        const QColor want = QColor::fromHsv(9, 200, 200);
+        ui.verifyTileRenderedColor(tileName(1), [&](const QColor &c) { return sameColor(c, want); }, want.name());
+        QVERIFY(ui.snapshot("deleted"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // What the question is about can go away while it is up; and the menu follows what iCloud takes.
+    void deleteAlbumQuestionEndsWithItsAlbumOrTheConnection() {
+        UiHarness ui;
+        openWithAlbums(ui, "delete-album-ends");
+        if (QTest::currentTestFailed())
+            return;
+        const auto sync = [&](const char *mode) {
+            QVERIFY(writeFile(ui.dir.filePath("upload.mode"), mode));
+            ui.backend->refreshNow();
+        };
+        QVERIFY(askToDelete(ui, "TRIP"));
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE albums SET is_deleted = 1 WHERE album_id = 'TRIPOD';"));
+        sync("albums_updated");
+        QTRY_VERIFY(!albumRow(ui, "TRIPOD"));
+        QVERIFY(deleteAlbumDialog(ui)->property("opened").toBool()); // another album's end is nothing to it
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE albums SET is_deleted = 1 WHERE album_id = 'TRIP';"));
+        sync("albums_updated");
+        QTRY_VERIFY(!deleteAlbumDialog(ui)->property("visible").toBool());
+
+        QVERIFY(askToDelete(ui, "INNER"));
+        sync("libraries_closed");
+        QTRY_VERIFY(!deleteAlbumDialog(ui)->property("visible").toBool());
+        QVERIFY(!ui.backend->canAlbums());
+        rightClick(ui.window, albumRow(ui, "INNER"));
+        settle(ui.window);
+        QVERIFY(!albumMenu(ui)->property("visible").toBool());
+
+        // Albums but no uploads: Delete Album… alone. Not while one is being deleted.
+        sync("albums_only");
+        QTRY_VERIFY(ui.backend->canAlbums() && !ui.backend->canUpload());
+        QVERIFY(albumWrites(ui).isEmpty());
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "delete_silent"));
+        rightClick(ui.window, albumRow(ui, "INNER"));
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        settle(ui.window);
+        const auto offered = [&] {
+            QStringList out;
+            for (const QVariant &item : albumMenu(ui)->property("normalizedItems").toList())
+                out << item.toMap().value("id").toString();
+            return out;
+        };
+        QCOMPARE(offered(), QStringList{"deleteAlbum"});
+        click(ui.window, named(ui.root, "contextMenuItem_deleteAlbum"));
+        QTRY_VERIFY(deleteAlbumDialog(ui)->property("opened").toBool());
+        click(ui.window, named(ui.root, "deleteAlbumConfirmButton"));
+        QTRY_VERIFY(ui.backend->deletingAlbum());
+        QCOMPARE(offered(), QStringList());
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_delete INNER"});
+        QVERIFY(albumRow(ui, "INNER")); // until iCloud confirms it
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A title of any length leaves the question and its buttons inside the smallest window.
+    void deleteAlbumQuestionFitsALongTitle() {
+        for (const QString &title : {QString("Summer ").repeated(150), QString(1000, 'W')}) {
+            UiHarness ui;
+            openWithAlbums(ui, "delete-album-long");
+            if (QTest::currentTestFailed())
+                return;
+            ui.window->resize(720, 480);
+            QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+            settle(ui.window);
+            QVERIFY(execCatalog(ui.dir.filePath("data"),
+                                "UPDATE albums SET title = '" + title.toUtf8() + "' WHERE album_id = 'TRIP';"));
+            QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "albums_updated"));
+            ui.backend->refreshNow();
+            QTRY_COMPARE(mapProperty(albumRow(ui, "TRIP"), "modelData").value("title").toString(), title);
+            QVERIFY(askToDelete(ui, "TRIP"));
+            QVERIFY(ui.snapshot(title.startsWith('W') ? "one-word" : "words"));
+            const QRectF window(QPointF(0, 0), QSizeF(720, 480));
+            auto *sheet = named(ui.root, "deleteAlbumSheet");
+            QVERIFY(window.contains(sceneRect(sheet)));
+            auto *text = named(ui.root, "deleteAlbumText"), *detail = named(ui.root, "deleteAlbumDetail");
+            QVERIFY(text->property("truncated").toBool() && !detail->property("truncated").toBool());
+            QVERIFY(text->property("contentWidth").toReal() <= text->width() + 0.5);
+            QVERIFY(sceneRect(text).bottom() <= sceneRect(detail).top());
+            for (const char *button : {"deleteAlbumConfirmButton", "deleteAlbumCancelButton"}) {
+                QVERIFY2(sceneRect(sheet).contains(sceneRect(named(ui.root, button))), button);
+                QVERIFY2(sceneRect(detail).bottom() <= sceneRect(named(ui.root, button)).top(), button);
+            }
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+    }
+
     // Nothing in a title may displace the photos or the buttons, at the smallest window.
     void albumProposalTitleCannotDisplaceTheButtons() {
         UiHarness ui;
@@ -2027,7 +2770,7 @@ private slots:
         QCoreApplication::sendEvent(ui.window, &drop);
         auto *toast = named(ui.root, "noticeToast");
         QTRY_VERIFY(toast->isVisible());
-        QVERIFY2(ui.backend->errorMessage().contains("writes = true"), qPrintable(ui.backend->errorMessage()));
+        QVERIFY2(ui.backend->errorMessage().contains("Allow changes to iCloud"), qPrintable(ui.backend->errorMessage()));
         pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
         QTest::qWait(50);
         QVERIFY(!QFile::exists(ui.dir.filePath("upload.commands")));
@@ -2442,6 +3185,12 @@ private slots:
         QTRY_VERIFY(scan().contains("/typed.png"));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(ui.backend->albumPicker()->idle());
+        // Delete Album: its question.
+        QVERIFY(askToDelete(ui, "mine"));
+        QTRY_COMPARE(scan().count("/mine.png"), 2); // sidebar and question
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!deleteAlbumDialog(ui)->property("visible").toBool());
+        QVERIFY(albumWrites(ui).isEmpty());
         click(ui.window, named(ui.root, "sharedAlbum_0"));
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QTRY_VERIFY(scan().count("/theirs.png") >= 2); // sidebar and heading

@@ -190,10 +190,13 @@ void IndexJob::takeStatus(const QJsonObject &status) {
         const bool text = m_kind == QLatin1String("text");
         const qint64 needed = text ? forText : forFaces;
         const qint64 fetch = std::min<qint64>(needed, text ? indexworker::kFetchLimit : indexworker::kFetchThumbnailsLimit);
-        plan.insert(QStringLiteral("local"), status.value(QStringLiteral("pending")).toInteger() > 0
-                                                 || status.value(QStringLiteral("sharper")).toInteger() > 0
-                                                 || of("text", "waiting") > of("text", "needs_larger") || of("text", "larger_here") > 0
-                                                 || of("faces", "waiting") > of("faces", "needs_larger") || of("faces", "crops") > 0);
+        const bool local = status.value(QStringLiteral("pending")).toInteger() > 0
+                           || status.value(QStringLiteral("sharper")).toInteger() > 0
+                           || of("text", "waiting") > of("text", "needs_larger") || of("text", "larger_here") > 0
+                           || of("faces", "waiting") > of("faces", "needs_larger") || of("faces", "crops") > 0;
+        const bool names = status.value(QStringLiteral("faces"))[QLatin1String("names_due")].toBool();
+        plan.insert(QStringLiteral("local"), local || names);
+        plan.insert(QStringLiteral("onlyNames"), names && !local); // AutoIndex names once its fetching is done
         if (m_kind != QLatin1String("all")) {
             plan.insert(QStringLiteral("fetch"), fetch);
             plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);
@@ -239,6 +242,8 @@ void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
                           << QStringLiteral("--fetch-limit") << QString::number(fetch);
     if (fetch > 0 && makeWay && kind == QLatin1String("text"))
         command.arguments << QStringLiteral("--make-way");
+    if (fetch > 0 && makeWay) // AutoIndex's steps: it names once, when no fetching is left
+        command.arguments << QStringLiteral("--no-names");
     m_errorCode.clear();
     m_outcome.clear();
     m_left = 0;
@@ -261,7 +266,7 @@ void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
     emit logged(QStringLiteral("Looking at photos: chitra %1").arg(command.arguments.mid(m_command.size() - 1).join(QLatin1Char(' '))));
     // uv says nothing about what it downloads.
     setStatus(m_plan.value(QStringLiteral("gpu")).toString() == QLatin1String("unknown")
-                  ? tr("Downloading what search needs…") : tr("Getting search ready…"));
+                  ? tr("Downloading search files…") : tr("Preparing search…"));
     m_process->start();
     emit runningChanged();
 }
@@ -302,17 +307,17 @@ void IndexJob::show(const QJsonObject &event) {
     if (m_stopping)
         return;
     if (kind == QLatin1String("download")) {
-        setStatus(tr("Downloading what search needs: %1 of %2")
+        setStatus(tr("Downloading search files: %1 of %2")
                       .arg(sized(event.value(QStringLiteral("done_bytes")).toInteger()),
                            sized(event.value(QStringLiteral("total_bytes")).toInteger())));
     } else if (kind == QLatin1String("gpu_runtime_download")) {
-        setStatus(tr("Downloading what the graphics card needs (%1)…").arg(sized(indexworker::kGpuRuntimeBytes)));
+        setStatus(tr("Downloading graphics card support (%1)…").arg(sized(indexworker::kGpuRuntimeBytes)));
     } else if (kind == QLatin1String("start") || kind == QLatin1String("progress")) {
         const QString stage = event.value(QStringLiteral("stage")).toString();
-        const QString text = stage == QLatin1String("text")    ? tr("Getting search ready, reading text in photos: %1 of %2")
-                             : stage == QLatin1String("faces") ? tr("Getting search ready, looking for faces: %1 of %2")
+        const QString text = stage == QLatin1String("text")    ? tr("Reading text in photos: %1 of %2")
+                             : stage == QLatin1String("faces") ? tr("Finding faces: %1 of %2")
                              : stage == QLatin1String("fetch") ? tr("Downloading photos for search: %1 of %2")
-                                                               : tr("Getting search ready: %1 of %2");
+                                                               : tr("Preparing search: %1 of %2");
         if (stage == QLatin1String("fetch"))
             m_looked.clear(); // what follows is about the downloaded ones
         // Photos looked at again, in a larger image, were counted already; alone, only they are what this step does.
@@ -364,20 +369,20 @@ void IndexJob::finished() {
     }
 
     if (stopped) {
-        emit ended(tr("Stopped. What is done is kept."), false);
+        emit ended(tr("Stopped. Your progress is saved."), false);
         return;
     }
     if (ok) {
         if (m_downloadSkipped || m_outcome == QLatin1String("offline")) // the first as the sheet said: no failure
-            emit ended(tr("Chitra looked at the photos on this computer, but iCloud is offline or signed out."), !m_downloadSkipped);
+            emit ended(tr("The photos on this computer are scanned. The rest need iCloud, which is offline or signed out."), !m_downloadSkipped);
         else if (m_outcome == QLatin1String("timed_out") || isNotShareable())
-            emit ended(tr("Chitra looked at the photos on this computer, but couldn’t download more."), true);
+            emit ended(tr("The photos on this computer are scanned, but more couldn’t be downloaded."), true);
         else if (m_failed > 0)
             emit ended(tr("Done, but %Ln photos couldn’t be downloaded. You can try again later.", nullptr, m_failed), false);
         else if (m_left > 0)
             emit ended(tr("Done. %Ln photos are left for another time.", nullptr, int(m_left)), false);
         else
-            emit ended(m_setup ? tr("Search is ready") : tr("Chitra has looked at more photos"), false);
+            emit ended(m_setup ? tr("Search is ready") : tr("Finished scanning photos"), false);
         return;
     }
     if (m_errorCode.isEmpty())
@@ -385,9 +390,9 @@ void IndexJob::finished() {
                         .arg(process->error() == QProcess::FailedToStart
                                  ? process->errorString()
                                  : QString::fromUtf8(process->readAllStandardError()).trimmed().right(2000)));
-    emit ended(m_errorCode == QLatin1String("locked")            ? tr("Chitra is looking at your photos in a terminal already.")
-               : m_errorCode == QLatin1String("download_failed") ? tr("Couldn’t download what search needs. Check your connection and try again.")
-                                                                 : tr("Looking at your photos didn’t work. The log says why."),
+    emit ended(m_errorCode == QLatin1String("locked")            ? tr("Search is already being prepared from a terminal.")
+               : m_errorCode == QLatin1String("download_failed") ? tr("Couldn’t download search files. Check your connection and try again.")
+                                                                 : tr("Couldn’t scan your photos. See Diagnostics for details."),
                true);
 }
 
