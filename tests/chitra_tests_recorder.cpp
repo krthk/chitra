@@ -53,29 +53,37 @@ QString todayFile(const QString &dir) {
     return QDir(dir).filePath(QDate::currentDate().toString("yyyy-MM-dd") + ".jsonl");
 }
 
-QStringList recoverFiles(const QString &dir) {
-    return QDir(dir).entryList({"ring.recover.*"}, QDir::Files);
-}
+// Where the ring for the recording directory dir is: in XDG_RUNTIME_DIR, which these tests
+// point at a directory of their own.
+QDir ringDir(const QString &dir) { return QDir(rec::ringDirectory(dir)); }
 
-// Restores an environment variable when the test ends.
-struct EnvGuard {
-    QByteArray name, old;
-    bool had;
-    explicit EnvGuard(const char *n) : name(n), old(qgetenv(n)), had(qEnvironmentVariableIsSet(n)) {}
-    ~EnvGuard() {
-        if (had)
-            qputenv(name.constData(), old);
-        else
-            qunsetenv(name.constData());
-    }
-};
+QStringList recoverFiles(const QString &dir) {
+    return ringDir(dir).entryList({"ring.recover.*"}, QDir::Files);
+}
 
 } // namespace
 
 class RecorderTests : public ChitraTestBase {
     Q_OBJECT
 
+    QTemporaryDir m_runtime;
+    const QByteArray m_oldRuntime = qgetenv("XDG_RUNTIME_DIR");
+    const bool m_hadRuntime = qEnvironmentVariableIsSet("XDG_RUNTIME_DIR");
+
 private slots:
+    // The rings go in a runtime directory of the tests' own, removed with it.
+    void init() {
+        QVERIFY(m_runtime.isValid());
+        qputenv("XDG_RUNTIME_DIR", m_runtime.path().toUtf8());
+    }
+
+    void cleanupTestCase() {
+        if (m_hadRuntime)
+            qputenv("XDG_RUNTIME_DIR", m_oldRuntime);
+        else
+            qunsetenv("XDG_RUNTIME_DIR");
+    }
+
     void cleanup() {
         rec::holdWriterForTest(false);
         rec::skipRecoveryForTest(false);
@@ -385,7 +393,7 @@ private slots:
         QCOMPARE(withEv(lines, "ended").size(), 2);
         QCOMPARE(withEv(lines, "session").size(), 3); // the second's own, and the first's from its ring
         QVERIFY(recoverFiles(dir.path()).isEmpty());
-        QCOMPARE(QDir(dir.path()).entryList({"ring*"}, QDir::Files), QStringList({"ring"}));
+        QCOMPARE(ringDir(dir.path()).entryList({"ring*"}, QDir::Files), QStringList()); // written out in full
     }
 
     // A session that crashed before it wrote anything still gets its session line.
@@ -454,10 +462,49 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(rec::start(dir.path(), {}));
         struct stat st{};
-        QCOMPARE(::stat(QFile::encodeName(QDir(dir.path()).filePath("ring")).constData(), &st), 0);
+        QCOMPARE(::stat(QFile::encodeName(ringDir(dir.path()).filePath("ring")).constData(), &st), 0);
         QVERIFY(st.st_size > 0);
         QVERIFY2(qint64(st.st_blocks) * 512 >= qint64(st.st_size), qPrintable(QString::number(st.st_blocks)));
         rec::stop();
+    }
+
+    // The ring is on tmpfs, in the runtime directory, not beside the lines on the disk: one
+    // for each recording directory, the same at every start, gone once written out in full.
+    void ringIsInTheRuntimeDirectory() {
+        QTemporaryDir dir, other;
+        const QString ring = rec::ringDirectory(dir.path());
+        QVERIFY2(ring.startsWith(m_runtime.path() + "/chitra/recording-"), qPrintable(ring));
+        QCOMPARE(rec::ringDirectory(dir.path() + "/"), ring);
+        QVERIFY(rec::ringDirectory(other.path()) != ring);
+        QVERIFY(rec::start(dir.path(), {}));
+        QVERIFY(QFile::exists(ring + "/ring"));
+        QVERIFY(QFile::exists(ring + "/lock"));
+        rec::mark();
+        rec::stop();
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList({todayFile(dir.path()).section('/', -1)}));
+        QVERIFY(!QFile::exists(ring + "/ring"));
+        const auto lines = recordedLines(dir.path());
+        QCOMPARE(withEv(lines, "session").value(0).value("ring").toString(), QString("file"));
+        QCOMPARE(withEv(lines, "mark").size(), 1);
+    }
+
+    // Without a runtime directory (unset, or not a path from the root) the ring is memory.
+    void noRuntimeDirectoryRecordsInMemory() {
+        for (const QByteArray &runtime : {QByteArray(), QByteArray("relative/run")}) {
+            QTemporaryDir dir;
+            if (runtime.isNull())
+                qunsetenv("XDG_RUNTIME_DIR");
+            else
+                qputenv("XDG_RUNTIME_DIR", runtime);
+            QVERIFY(rec::ringDirectory(dir.path()).isEmpty());
+            QVERIFY(rec::start(dir.path(), {}));
+            rec::mark();
+            rec::stop();
+            const auto lines = recordedLines(dir.path());
+            QCOMPARE(withEv(lines, "session").value(0).value("ring").toString(), QString("memory"));
+            QCOMPARE(withEv(lines, "mark").size(), 1);
+        }
+        QVERIFY(!QDir("relative").exists());
     }
 
     // No room for the ring: it lives in memory instead, and the rest works.
@@ -480,7 +527,7 @@ private slots:
         const auto lines = recordedLines(dir.path());
         QCOMPARE(lines.value(0).value("ring").toString(), QString("memory"));
         QCOMPARE(withEv(lines, "mark").size(), 1);
-        QCOMPARE(QDir(dir.path()).entryList({"ring.*"}, QDir::Files), QStringList()); // nothing half made
+        QCOMPARE(ringDir(dir.path()).entryList({"ring.*"}, QDir::Files), QStringList()); // nothing half made
     }
 
     // A long session keeps every text right: the strings move to the other half of their
@@ -731,12 +778,12 @@ private slots:
         QVERIFY(rec::start(dir.path(), {}));
         rec::notice("Left in the ring");
         rec::abandonForTest();
-        const QString ring = QDir(dir.path()).filePath("ring");
+        const QString ring = ringDir(dir.path()).filePath("ring");
         const QByteArray before = readFile(ring);
 
         // Another Chitra records here: this one keeps its events in memory, and says so, and
         // leaves every ring file as it is.
-        const int fd = ::open(QFile::encodeName(QDir(dir.path()).filePath("lock")).constData(), O_RDWR | O_CREAT, 0600);
+        const int fd = ::open(QFile::encodeName(ringDir(dir.path()).filePath("lock")).constData(), O_RDWR | O_CREAT, 0600);
         QVERIFY(fd >= 0);
         auto closeFd = qScopeGuard([fd] { ::close(fd); });
         QCOMPARE(::flock(fd, LOCK_EX | LOCK_NB), 0);
@@ -748,7 +795,7 @@ private slots:
         QCOMPARE(withEv(lines, "mark").size(), 1);
         QVERIFY(withEv(lines, "notice").isEmpty());
         QVERIFY(readFile(ring) == before); // untouched
-        QCOMPARE(QDir(dir.path()).entryList({"ring*"}, QDir::Files), QStringList({"ring"}));
+        QCOMPARE(ringDir(dir.path()).entryList({"ring*"}, QDir::Files), QStringList({"ring"}));
 
         // Once it's gone, the next start recovers the ring.
         closeFd.dismiss();
@@ -887,11 +934,11 @@ private slots:
         QVERIFY(rec::start(dir.path(), {}));
         rec::notice("Left in the ring");
         rec::abandonForTest();
-        const QString ring = QDir(dir.path()).filePath("ring");
+        const QString ring = ringDir(dir.path()).filePath("ring");
         const QByteArray before = readFile(ring);
         quint32 session = 0;
         std::memcpy(&session, before.constData() + 24, 4); // Header::session
-        const QString aside = QDir(dir.path()).filePath(QStringLiteral("ring.recover.%1").arg(session, 8, 16, QLatin1Char('0')));
+        const QString aside = ringDir(dir.path()).filePath(QStringLiteral("ring.recover.%1").arg(session, 8, 16, QLatin1Char('0')));
         QVERIFY(QDir().mkpath(aside + "/in-the-way")); // a directory there: the rename fails
         QVERIFY(rec::start(dir.path(), {}));
         rec::mark();
@@ -900,7 +947,7 @@ private slots:
         QCOMPARE(withEv(lines, "session").last().value("ring").toString(), QString("memory"));
         QCOMPARE(withEv(lines, "mark").size(), 1);
         QVERIFY(readFile(ring) == before);
-        QCOMPARE(QDir(dir.path()).entryList({"ring*"}, QDir::Files), QStringList({"ring"})); // no ring.new
+        QCOMPARE(ringDir(dir.path()).entryList({"ring*"}, QDir::Files), QStringList({"ring"})); // no ring.new
 
         QVERIFY(QDir(aside).removeRecursively());
         QVERIFY(rec::start(dir.path(), {}));
@@ -917,7 +964,7 @@ private slots:
         QVERIFY(rec::start(dir.path(), {}));
         rec::notice("Left in the ring");
         rec::abandonForTest();
-        const QString ring = QDir(dir.path()).filePath("ring");
+        const QString ring = ringDir(dir.path()).filePath("ring");
         const QByteArray before = readFile(ring);
         QVERIFY(QFile::setPermissions(ring, QFileDevice::Permissions()));
         QVERIFY(rec::start(dir.path(), {}));
@@ -979,9 +1026,9 @@ private slots:
         rec::skipRecoveryForTest(false);
         const QStringList left = recoverFiles(dir.path());
         QCOMPARE(left.size(), 1);
-        const QString recover = QDir(dir.path()).filePath(left.first());
+        const QString recover = ringDir(dir.path()).filePath(left.first());
         QVERIFY(QFile::setPermissions(recover, QFileDevice::Permissions()));
-        QVERIFY(writeText(QDir(dir.path()).filePath("ring.recover.junk"), "not a ring"));
+        QVERIFY(writeText(ringDir(dir.path()).filePath("ring.recover.junk"), "not a ring"));
 
         QVERIFY(rec::start(dir.path(), {}));
         rec::stop();

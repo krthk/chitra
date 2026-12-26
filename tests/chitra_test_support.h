@@ -133,6 +133,19 @@ inline bool writeTestImage(const QString &path, const QColor &color, int w = 32,
     return img.save(path);
 }
 
+// Restores an environment variable when the test ends.
+struct EnvGuard {
+    QByteArray name, old;
+    bool had;
+    explicit EnvGuard(const char *n) : name(n), old(qgetenv(n)), had(qEnvironmentVariableIsSet(n)) {}
+    ~EnvGuard() {
+        if (had)
+            qputenv(name.constData(), old);
+        else
+            qunsetenv(name.constData());
+    }
+};
+
 inline QByteArray readFile(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();

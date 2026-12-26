@@ -2,6 +2,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -70,7 +71,7 @@ static_assert(sizeof(Event) == 48, "events stay small");
 static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<uint32_t>::is_always_lock_free,
               "the ring is shared memory: its atomics must be lock-free");
 
-// The start of <dir>/ring. The session line follows at kSessionOffset, the events at
+// The start of the ring file. The session line follows at kSessionOffset, the events at
 // kEventsOffset, the session's strings after them.
 struct Header {
     char magic[8];
@@ -108,7 +109,8 @@ struct Copy {
 
 struct State {
     QString dir;
-    int lockFd = -1; // <dir>/lock, held while recording into the ring file
+    QString ringDir; // ringDirectory(dir), when the ring is a file there
+    int lockFd = -1; // <ringDir>/lock, held while recording into the ring file
     int fd = -1;
     bool fileBacked = false;
     char *map = nullptr;
@@ -865,13 +867,17 @@ void writerMain(State *s) {
     }
 }
 
-// A fresh ring at <dir>/ring, made whole first (allocated, so that a full disk can't fault
-// the mapping later) and then moved into place. An unfinished ring there becomes
+// A fresh ring at <ringDir>/ring, made whole first (allocated, so that a full tmpfs can't
+// fault the mapping later) and then moved into place. An unfinished ring there becomes
 // ring.recover.<session>; s->recoverFiles lists those, oldest first. All of it under
-// <dir>/lock, held for as long as this process records: another Chitra that finds it held
+// <ringDir>/lock, held for as long as this process records: another Chitra that finds it held
 // records in memory and leaves the ring files alone. False: no ring file.
 bool openRing(State *s) {
-    const QDir dir(s->dir);
+    const QString ringDir = ringDirectory(s->dir);
+    if (ringDir.isEmpty() || !QDir().mkpath(ringDir))
+        return false; // no runtime directory
+    const QDir dir(ringDir);
+    s->ringDir = ringDir;
     s->lockFd = ::open(QFile::encodeName(dir.filePath(QStringLiteral("lock"))).constData(),
                        O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (s->lockFd < 0)
@@ -893,7 +899,7 @@ bool openRing(State *s) {
         ::unlink(fresh.constData());
         if (fd >= 0)
             ::close(fd);
-        ::close(s->lockFd); // a full disk: the ring there, if any, waits for a later start
+        ::close(s->lockFd); // a full tmpfs: the ring there, if any, waits for a later start
         s->lockFd = -1;
         return false;
     }
@@ -951,6 +957,10 @@ void end(bool abandon) {
     }
     if (s->writer.joinable())
         s->writer.join();
+    // A ring written out in full has nothing left to recover: its memory (tmpfs) goes now
+    // rather than at the next start. Still under the lock.
+    if (s->fd >= 0 && s->hdr->clean)
+        QFile::remove(QDir(s->ringDir).filePath(QStringLiteral("ring")));
     munmap(s->map, kTotalBytes);
     if (s->fd >= 0)
         ::close(s->fd);
@@ -975,6 +985,18 @@ QString defaultDirectory() {
     return state + QStringLiteral("/chitra/recording");
 }
 
+QString ringDirectory(const QString &dir) {
+    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (!QDir::isAbsolutePath(runtime) || !QFileInfo(runtime).isDir())
+        return {};
+    // A name of its own for each recording directory, the same at every start.
+    QString path = QFileInfo(dir).canonicalFilePath();
+    if (path.isEmpty())
+        path = QFileInfo(dir).absoluteFilePath();
+    const QByteArray hash = QCryptographicHash::hash(QFile::encodeName(path), QCryptographicHash::Sha256).toHex();
+    return runtime + QStringLiteral("/chitra/recording-") + QString::fromLatin1(hash.left(16));
+}
+
 bool start(const QString &dir, const QJsonObject &info) {
     if (g_state || dir.isEmpty() || !QDir().mkpath(dir))
         return false;
@@ -982,7 +1004,8 @@ bool start(const QString &dir, const QJsonObject &info) {
     s->dir = dir;
     s->fileBacked = openRing(s);
     if (!s->fileBacked) {
-        // Another Chitra records into the file, or the disk has no room: memory only.
+        // Another Chitra records into the file, or there is no runtime directory or no room in
+        // it: memory only.
         void *m = mmap(nullptr, kTotalBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (m == MAP_FAILED) {
             delete s;

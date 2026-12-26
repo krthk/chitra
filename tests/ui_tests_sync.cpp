@@ -1,5 +1,6 @@
 // Click-through UI tests: sync. Run with `chitra_ui_tests SyncUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "recorder.h"
 #include "recordprobe.h"
 
 class SyncUiTests : public UiTestBase {
@@ -1377,14 +1378,8 @@ private slots:
     // With the recording on, what is typed into the password and code fields is never kept:
     // only that a key was pressed there, and when.
     void recordingKeepsNoSecrets() {
-        QTemporaryDir recording;
-        const QString dir = QDir(recording.path()).filePath("rec");
-        qputenv("CHITRA_RECORD", "1");
-        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
-        const auto unset = qScopeGuard([] {
-            qunsetenv("CHITRA_RECORD");
-            qunsetenv("CHITRA_RECORD_DIR");
-        });
+        const TestRecording recording;
+        const QString &dir = recording.dir;
         UiHarness ui;
         const QString script = ui.dir.filePath("sidecar.py");
         QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
@@ -1427,6 +1422,10 @@ private slots:
         typeText(ui.window, code);
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        // The ring as the session left it: a ring written out in full is deleted at the end.
+        QFile ring(QDir(chitra::rec::ringDirectory(dir)).filePath("ring"));
+        QVERIFY(ring.open(QIODevice::ReadOnly));
+        const QByteArray bytes = ring.readAll();
         chitra::rec::finish();
 
         QSet<QString> secret; // each character, and the key that types it
@@ -1465,9 +1464,6 @@ private slots:
 
         // Nor are they among the texts the ring kept: its strings fill its last 1 MiB, in two
         // halves of [u32 length][UTF-8, padded to 4 bytes] entries.
-        QFile ring(QDir(dir).filePath("ring"));
-        QVERIFY(ring.open(QIODevice::ReadOnly));
-        const QByteArray bytes = ring.readAll();
         constexpr qsizetype arena = 1 << 20, half = arena / 2;
         QVERIFY(bytes.size() > arena);
         int strings = 0;

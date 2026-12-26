@@ -2435,14 +2435,8 @@ for line in sys.stdin:
     // diagnostics.record (recorder.h): a real click, a photo opened and ! all reach the
     // recording, ! says so in one line, and its row joins the shortcuts.
     void recordingKeepsClicksPhotosAndMarks() {
-        QTemporaryDir recording;
-        const QString dir = QDir(recording.path()).filePath("rec");
-        qputenv("CHITRA_RECORD", "1");
-        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
-        const auto unset = qScopeGuard([] {
-            qunsetenv("CHITRA_RECORD");
-            qunsetenv("CHITRA_RECORD_DIR");
-        });
+        const TestRecording recording;
+        const QString &dir = recording.dir;
         UiHarness ui;
         QVERIFY(ui.init("recording", "en", false,
                         [](const QString &data, const QString &root) { return seedSelectable(data, root, 3); }));
@@ -2535,14 +2529,8 @@ for line in sys.stdin:
 
     // ! marks with a dialog open (Preferences here), and types itself into a text field.
     void recordingMarksInDialogsButNotInFields() {
-        QTemporaryDir recording;
-        const QString dir = QDir(recording.path()).filePath("rec");
-        qputenv("CHITRA_RECORD", "1");
-        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
-        const auto unset = qScopeGuard([] {
-            qunsetenv("CHITRA_RECORD");
-            qunsetenv("CHITRA_RECORD_DIR");
-        });
+        const TestRecording recording;
+        const QString &dir = recording.dir;
         UiHarness ui;
         QVERIFY(ui.init("recording-dialogs", "en", false,
                         [](const QString &data, const QString &root) { return seedSelectable(data, root, 3); }));
@@ -2580,14 +2568,8 @@ for line in sys.stdin:
     // The real probe: a slow pass of the event loop is a busy line, and a scroll's frames a
     // frames line, from the window's own frameSwapped.
     void recordingHearsBusyLoopsAndFrames() {
-        QTemporaryDir recording;
-        const QString dir = QDir(recording.path()).filePath("rec");
-        qputenv("CHITRA_RECORD", "1");
-        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
-        const auto unset = qScopeGuard([] {
-            qunsetenv("CHITRA_RECORD");
-            qunsetenv("CHITRA_RECORD_DIR");
-        });
+        const TestRecording recording;
+        const QString &dir = recording.dir;
         UiHarness ui;
         QVERIFY(ui.init("recording-probe", "en", false, seedMultiYearCatalog));
         QVERIFY(ui.backend->recording());

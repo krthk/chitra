@@ -214,14 +214,8 @@ private slots:
     // The recording keeps the search's chips, not only its words: a chip added or removed
     // while the words stay empty is a new search in the record.
     void recordingKeepsSearchChips() {
-        QTemporaryDir recording;
-        const QString dir = QDir(recording.path()).filePath("rec");
-        qputenv("CHITRA_RECORD", "1");
-        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
-        const auto unset = qScopeGuard([] {
-            qunsetenv("CHITRA_RECORD");
-            qunsetenv("CHITRA_RECORD_DIR");
-        });
+        const TestRecording recording;
+        const QString &dir = recording.dir;
         UiHarness ui;
         QVERIFY(ui.init("search-recorded", "en", false, seedMultiYearCatalog));
         QVERIFY(ui.backend->recording());

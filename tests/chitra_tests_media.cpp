@@ -201,6 +201,8 @@ private slots:
             [&](const QString &, const QString &, chitra::CacheTier, bool) { ++networkRequests; }, {});
         // The recording counts a corrupt preview as a placeholder, a missing one not.
         const QString recDir = dir.filePath("recording");
+        EnvGuard runtime("XDG_RUNTIME_DIR"); // the ring in the test's directory, not the user's
+        qputenv("XDG_RUNTIME_DIR", dir.path().toUtf8());
         QVERIFY(chitra::rec::start(recDir, {}));
         const auto stopRecording = qScopeGuard([] { chitra::rec::stop(); });
         const auto response = requestImage(&provider, "preview/icloud|photo", QSize(192, 192));

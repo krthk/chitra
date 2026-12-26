@@ -8,13 +8,16 @@
 // turns the ring into JSON lines when the window loses focus or hides, the ring is half
 // full, its texts fill three quarters of their half, the user marks a moment (!) or Chitra
 // quits; it never wakes for anything else. The
-// ring is a shared mapping of <dir>/ring, so the next start writes out what a crash left:
-// it renames an unfinished ring to ring.recover.<session> and writes that out from a fresh
-// ring, deleting it once the lines are on disk. A line that couldn't be written stays in
-// memory for the next write (up to 8 MiB), and the ring isn't marked written until it is. A
-// write is all or nothing: one that fails part way is cut back off. <dir>/lock is held while
-// a process records into the ring; another Chitra records in memory meanwhile and touches no
-// ring file.
+// ring is a shared mapping of ring in ringDirectory(dir), on tmpfs (so a store into it never
+// waits for the disk), and the next start writes out what a crash of the app left: it renames
+// an unfinished ring to ring.recover.<session> and writes that out from a fresh ring, deleting
+// it once the lines are on disk. A restart of the computer clears tmpfs, losing what wasn't
+// written out yet. A ring written out in full is deleted when the session ends. Without a
+// runtime directory, or with no room in it, the ring is in memory alone. A line that couldn't
+// be written stays in memory for the next write (up to 8 MiB), and the ring isn't marked
+// written until it is. A write is all or nothing: one that fails part way is cut back off.
+// lock, beside the ring, is held while a process records into it; another Chitra records in
+// memory meanwhile and touches no ring file.
 //
 // JSONL, <dir>/YYYY-MM-DD.jsonl (the local date of the write), files older than 90 days
 // removed at start. The report reads this; keep it stable. Every line has "ev" (the kind),
@@ -25,9 +28,9 @@
 //              commit, exe, installed (exe under ~/.local/lib/chitra/ or /usr/), host, qt,
 //              platform, screens [{w,h,hz,dpr}], cpus, mem_mb, process_start_ms (negative:
 //              before t=0), crash_recovery (an earlier session's events were recovered),
-//              ring ("file", or "memory" when another process holds the ring or the disk
-//              has no room for it: no recovery). Also kept in the ring, so a session that
-//              crashed before writing anything still gets it.
+//              ring ("file", or "memory" when another process holds the ring, or there is no
+//              runtime directory or no room in it: no recovery). Also kept in the ring, so a
+//              session that crashed before writing anything still gets it.
 //   milestone  name: main | qml_loaded | first_frame | catalog_ready
 //   input      kind: click | dblclick | key | wheel; target "outer/inner" objectNames
 //              (at most 4) under the pointer or of the focused item, "(Type)" when none
@@ -93,7 +96,11 @@ void markMainEntry();
 // $CHITRA_RECORD_DIR, else $XDG_STATE_HOME/chitra/recording (~/.local/state/chitra/recording).
 QString defaultDirectory();
 
-// Maps <dir>/ring, writes out what an earlier session left in it, and starts the writer.
+// Where the ring for dir is kept: $XDG_RUNTIME_DIR/chitra/recording-<hash of dir's path>, so
+// each recording directory has a ring of its own. Empty without a usable XDG_RUNTIME_DIR.
+QString ringDirectory(const QString &dir);
+
+// Maps the ring, writes out what an earlier session left there, and starts the writer.
 // info holds what only the GUI thread knows (version, exe, screens…) for the session line.
 // False, and nothing changes, when the directory or ring can't be set up or a recording runs.
 bool start(const QString &dir, const QJsonObject &info);

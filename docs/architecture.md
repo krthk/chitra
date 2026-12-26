@@ -1350,11 +1350,15 @@ anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_D
   with one atomic increment, from any thread, with no lock or allocation. Strings (object names, notice text) are
   interned once, off the hot paths, into one of two halves of a string space: the writer moves to the other half as
   one fills, so long sessions keep their text.
-- **Crashes lose nothing.** The ring is a `MAP_SHARED` mapping of `recording/ring`, allocated in full before it is
-  mapped (with no room on the disk, the ring lives in memory instead and can't be recovered). It holds its session's
-  first line too. A ring that wasn't stopped cleanly becomes `ring.recover.<session>` at the next start; the writer
-  writes it out, marks that session as not ended cleanly, and deletes the file only once the lines are saved. Lines
-  that can't be written wait in memory for the next write, and the ring isn't marked as written until they are.
+- **A crash of the app loses nothing.** The ring is a `MAP_SHARED` mapping of a file on tmpfs,
+  `$XDG_RUNTIME_DIR/chitra/recording-<hash of the recording directory>/ring`, so a store into it never waits for the
+  disk (a page of a file on btrfs being written back can hold a store until the write ends). It is allocated in full
+  before it is mapped; without a runtime directory, or with no room in it, the ring lives in memory instead and can't
+  be recovered. It holds its session's first line too. A ring that wasn't stopped cleanly becomes
+  `ring.recover.<session>` at the next start; the writer writes it out, marks that session as not ended cleanly, and
+  deletes the file only once the lines are saved. A ring written out in full is deleted when the session ends.
+  Restarting the computer clears tmpfs, so a crash of the whole system loses what wasn't written out yet. Lines that
+  can't be written wait in memory for the next write, and the ring isn't marked as written until they are.
 - **No polling.** A writer thread at the lowest priority sleeps until the window goes inactive or hidden, the ring
   is half full, a mark is made or Chitra quits. It then turns events into JSON lines in `recording/YYYY-MM-DD.jsonl`
   and adds a memory and CPU sample. Files older than 90 days are deleted at start.
