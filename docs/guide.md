@@ -778,7 +778,7 @@ to say:
 
 | `outcome` | Exit code | `reason` |
 |---|---|---|
-| `created` | 0 | `incomplete` when some photos weren't added, `unconfirmed` when iCloud didn't say whether some were (they may be in the album: check it before trying again), `waiting` when the only ones left out are added at a later sync; `skipped` lists them, each with its reason |
+| `created` | 0 | `incomplete` when some photos weren't added, `unconfirmed` when iCloud didn't say whether some were (they may be in the album: check it before trying again), `waiting` when every photo sent that isn't in the album yet is added at a later sync (photos left out before sending are only in `skipped`); `skipped` lists them, each with its reason |
 | `cancelled` | 3 | `closed` when Chitra quit before an answer |
 | `unanswered` | 4 | — (`--timeout` ran out: the sheet is still open, or you pressed Create and the album is still being created; `added` and `skipped` aren't known yet) |
 | `failed` | 1 | why iCloud didn't create it, or `interrupted` when Chitra ended while creating it: check whether the album exists |
