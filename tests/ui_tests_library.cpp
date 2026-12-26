@@ -2263,6 +2263,9 @@ private slots:
         QVERIFY(albumWrites(ui).last().startsWith("album_add NEW") && albumWrites(ui).last().endsWith(" sel-000,sel-001"));
         QTRY_VERIFY(ui.backend->albumPicker()->idle());
         QCOMPARE(ui.backend->activeView(), QString("all"));
+        // The albums are read again after the sheet is done (#714). A sheet lists them as they were
+        // when it opened, so one opened before "a q" is in is a row shorter and sits half a row lower.
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 5);
 
         // The second click of a double click on what opened the sheet, landing on an album: adds nothing.
         ui.backend->clearSelection();
