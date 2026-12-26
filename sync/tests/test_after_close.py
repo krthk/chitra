@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Callable
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_shared_server import GUARD_SEC, Client, SharedServerCase
 
@@ -453,6 +453,18 @@ class AfterCloseTests(WorkCase):
         self.assertEqual(self.rows("SELECT COUNT(*) FROM pending_deletions WHERE held = 1"), [(20,)])
         self.open().wait("deletions_held", count=20)
 
+    def test_photos_waiting_to_be_added_to_an_album_keep_no_server_running(self) -> None:
+        """They may wait for hours (#686): only a sync that runs anyway adds them."""
+        self.change("INSERT INTO album_adds_waiting (album_id, asset_id, queued_epoch_ms) VALUES ('AL', 'alice1', 1)")
+        app = self.open()
+        app.wait("album_waiting", count=1)
+        app.settle()
+        server, = self.servers()
+        app.end()
+        self.assert_gone(server)
+        self.assertEqual(self.journal("sync"), [])
+        self.assertEqual(self.rows("SELECT album_id, asset_id FROM album_adds_waiting"), [("AL", "alice1")])
+
     # --- Coming back -----------------------------------------------------------------------------
 
     def test_a_returning_app_is_told_what_goes_on_and_restarts_nothing(self) -> None:
@@ -610,6 +622,37 @@ class BuildIdTests(unittest.TestCase):
                 Path(package, "another.py").touch()
                 self.assertEqual(len({first, second, onlyone.build_id()}), 3)
 
+    def test_chitra_stop_has_its_answer_before_the_main_thread_ends(self) -> None:
+        """The main thread may end the process as soon as it is told to: the answer goes first."""
+        with tempfile.TemporaryDirectory() as folder:
+            server = hub.Hub(Path(folder), {})
+            self.addCleanup(os.close, server._dir)
+            self.addCleanup(server.close)
+            server._server = Mock(report=Mock(return_value={"sync": {}}))
+            mine, theirs = socket.socketpair()
+            self.addCleanup(mine.close)
+            self.addCleanup(theirs.close)
+            theirs.setblocking(False)
+            answered: list[bool] = []
+
+            class Commands:  # the main thread's queue: it may end the process once it has the None
+                def put(self, item: Any) -> None:
+                    if item is None:
+                        try:
+                            answered.append(theirs.recv(4096).endswith(b"\n"))
+                        except BlockingIOError:
+                            answered.append(False)
+
+            server._commands = Commands()
+            # No exit timer: it would end this test process.
+            with patch.object(hub.threading, "Thread") as timer:
+                # stop_syncing() may hang: the exit timer has started before it.
+                timer_started: list[bool] = []
+                server._server.stop_syncing.side_effect = lambda: timer_started.append(timer.return_value.start.called)
+                server._report(hub._Conn(mine), stop=True)
+            self.assertEqual((timer_started, answered), ([True], [True]))
+            timer.return_value.start.assert_called_once()
+
     def test_files_that_go_as_they_are_read_are_an_update(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             server = hub.Hub(Path(folder), {})
@@ -621,8 +664,8 @@ class BuildIdTests(unittest.TestCase):
             conn = hub._Conn(mine)
             stopped = []
             with patch.object(hub, "build_id", side_effect=FileNotFoundError), \
-                    patch.object(server, "_stop", lambda: stopped.append(True)):
+                    patch.object(server, "_stop", lambda why: stopped.append(why)):
                 server._introduce(conn, {"role": "app"})
-            self.assertEqual(stopped, [True])
+            self.assertEqual(stopped, ["updated"])
             self.assertTrue(conn.done)
             self.assertFalse(conn.known)

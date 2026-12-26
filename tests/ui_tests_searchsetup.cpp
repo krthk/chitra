@@ -510,7 +510,6 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchStateTitle") && named(ui.root, "searchStateTitle")->isVisible(), kWorkerMs);
         QCOMPARE(named(ui.root, "searchStateTitle")->property("text").toString(), QString("No photos match"));
         QCOMPARE(named(ui.root, "searchStateText")->property("text").toString(), "Try other words, or remove a part of the search.\n" + rest);
-        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

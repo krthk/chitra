@@ -5,17 +5,37 @@
   "Couldn’t update favorite in iCloud. Try again.": "iCloudでお気に入りを更新できませんでした。もう一度お試しください。",
   "%1 thumbnails saved. Thumbnails for all %2 photos would take about %3 GB.": "ディスクに保存済みのサムネイル: %1 件。全 %2 枚分では約 %3 GB になります。",
   "%1%": "%1%",
-  "%Ln months with photos": { "other": "写真がある月: %Ln か月" },
-  "%Ln columns": { "other": "%Ln 列" },
-  "%Ln photos with a location": { "other": "位置情報のある写真 %Ln 枚" },
-  "%Ln items": { "other": "%Ln 項目" },
+  "%Ln months with photos": {
+    "other": "写真がある月: %Ln か月"
+  },
+  "%Ln columns": {
+    "other": "%Ln 列"
+  },
+  "%Ln photos with a location": {
+    "other": "位置情報のある写真 %Ln 枚"
+  },
+  "%Ln items": {
+    "other": "%Ln 項目"
+  },
   "Show newest photos": "最新の写真を表示",
-  "%Ln new": { "other": "%Ln 件の新着" },
-  "%Ln photos": { "other": "写真 %Ln 枚" },
-  "%Ln photos at this location": { "other": "この場所の写真 %Ln 枚" },
-  "%Ln photos in view": { "other": "表示中の写真 %Ln 枚" },
-  "%Ln selected": { "other": "%Ln 件選択中" },
-  "%Ln videos": { "other": "ビデオ %Ln 本" },
+  "%Ln new": {
+    "other": "%Ln 件の新着"
+  },
+  "%Ln photos": {
+    "other": "写真 %Ln 枚"
+  },
+  "%Ln photos at this location": {
+    "other": "この場所の写真 %Ln 枚"
+  },
+  "%Ln photos in view": {
+    "other": "表示中の写真 %Ln 枚"
+  },
+  "%Ln selected": {
+    "other": "%Ln 件選択中"
+  },
+  "%Ln videos": {
+    "other": "ビデオ %Ln 本"
+  },
   "6-digit code": "6桁のコード",
   "A backup is at %1.": "バックアップは %1 にあります。",
   "Added": "追加日",
@@ -62,7 +82,9 @@
   "Diagnostics and cache": "診断とキャッシュ",
   "Dismiss": "閉じる",
   "Download failed.": "ダウンロードに失敗しました。",
-  "Downloading %Ln originals for export…": { "other": "書き出し用にオリジナル %Ln 件をダウンロード中…" },
+  "Downloading %Ln originals for export…": {
+    "other": "書き出し用にオリジナル %Ln 件をダウンロード中…"
+  },
   "Downloading original for export…": "書き出し用にオリジナルをダウンロード中…",
   "Downloading photo for clipboard…": "クリップボード用に写真をダウンロード中…",
   "Downloading video for clipboard…": "クリップボード用にビデオをダウンロード中…",
@@ -76,8 +98,12 @@
   "Export Original": "オリジナルを書き出す",
   "Export originals": "オリジナルの写真を書き出す",
   "Exported %1": "%1 を書き出しました",
-  "Exported %1 of %Ln photos. %2": { "other": "%Ln 枚中 %1 枚の写真を書き出しました。%2" },
-  "Exported %Ln photos": { "other": "写真 %Ln 枚を書き出しました" },
+  "Exported %1 of %Ln photos. %2": {
+    "other": "%Ln 枚中 %1 枚の写真を書き出しました。%2"
+  },
+  "Exported %Ln photos": {
+    "other": "写真 %Ln 枚を書き出しました"
+  },
   "Favorite": "お気に入り",
   "Favorites": "お気に入り",
   "File": "ファイル",
@@ -198,13 +224,15 @@
   "VIDEO": "ビデオ",
   "This video isn’t downloaded, and iCloud can’t be reached.": "このビデオは未ダウンロードで、iCloudに接続できません。",
   "Video, %1": "ビデオ、%1",
-  "View %Ln in area": { "other": "この範囲の %Ln 件を表示" },
+  "View %Ln in area": {
+    "other": "この範囲の %Ln 件を表示"
+  },
   "View Months →": "月別を表示 →",
   "Years": "年別",
   "Yesterday": "昨日",
   "Larger, smaller or automatic thumbnails": "サムネイルを大きく・小さく・自動にする",
   "→ Days": "→ 日別",
-  "\u2192 All Photos": "→ すべての写真",
+  "→ All Photos": "→ すべての写真",
   "→ Months": "→ 月別",
   "→ Years": "→ 年別",
   "Zoom in": "拡大",
@@ -234,7 +262,9 @@
   "Not Now": "今はしない",
   "Deleted from iCloud": "iCloudから削除された項目",
   "No deletions to review": "確認する削除はありません",
-  "%Ln photos were deleted from iCloud. Remove them here too?": { "other": "%Ln 枚の写真がiCloudから削除されました。このコンピュータからも削除しますか？" },
+  "%Ln photos were deleted from iCloud. Remove them here too?": {
+    "other": "%Ln 枚の写真がiCloudから削除されました。このコンピュータからも削除しますか？"
+  },
   "iCloud is offline or signed out.": "iCloudはオフラインまたはサインアウト状態です。",
   "iCloud needs attention": "iCloudの確認が必要です",
   "Syncing with iCloud": "iCloudと同期中",
@@ -268,10 +298,18 @@
   "Library removed. %1 freed.": "ライブラリを削除しました。%1を解放しました。",
   "Library removed from this computer.": "このコンピュータからライブラリを削除しました。",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "このコンピュータからライブラリ全体を削除できませんでした。次回Chitraの起動時にもう一度試します。",
-  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": { "other": "%Ln 枚の写真をオフラインで閲覧できます。このコンピュータのアカウントを使う人は引き続き写真を見られます。" },
-  "%Ln photos waiting to upload will continue when you sign in again.": { "other": "アップロード待機中の写真 %Ln 枚は、もう一度サインインすると再開します。" },
-  "%Ln photos waiting to upload will be canceled.": { "other": "アップロード待機中の写真 %Ln 枚はキャンセルされます。" },
-  "%Ln were pasted into Chitra and may have no other copy.": { "other": "%Ln 枚はChitraにペーストされたもので、ほかにコピーがない可能性があります。" },
+  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
+    "other": "%Ln 枚の写真をオフラインで閲覧できます。このコンピュータのアカウントを使う人は引き続き写真を見られます。"
+  },
+  "%Ln photos waiting to upload will continue when you sign in again.": {
+    "other": "アップロード待機中の写真 %Ln 枚は、もう一度サインインすると再開します。"
+  },
+  "%Ln photos waiting to upload will be canceled.": {
+    "other": "アップロード待機中の写真 %Ln 枚はキャンセルされます。"
+  },
+  "%Ln were pasted into Chitra and may have no other copy.": {
+    "other": "%Ln 枚はChitraにペーストされたもので、ほかにコピーがない可能性があります。"
+  },
   "Choose…": "選択…",
   "Apple Account (email)": "Apple Account（メール）",
   "Chitra %1": "Chitra %1",
@@ -303,7 +341,9 @@
   "Get Info": "情報を見る",
   "Hide Info": "情報を隠す",
   "Export Original…": "オリジナルを書き出す…",
-  "Export %Ln Originals…": { "other": "%Ln 件のオリジナルを書き出す…" },
+  "Export %Ln Originals…": {
+    "other": "%Ln 件のオリジナルを書き出す…"
+  },
   "Select": "選択",
   "Deselect": "選択解除",
   "Select Day": "この日を選択",
@@ -340,42 +380,62 @@
   "Recently Added": "最近追加した項目",
   "Utilities": "ユーティリティ",
   "Recently Deleted": "最近削除した項目",
-  "%Ln days": { "other": "%Ln 日" },
+  "%Ln days": {
+    "other": "%Ln 日"
+  },
   "No recently deleted photos": "最近削除した写真はありません",
   "No photos added in the last 30 days": "過去30日間に追加された写真はありません",
   "%1 is already in iCloud.": "%1 はすでにiCloudにあります。",
   "Add": "追加",
   "Add Folder to iCloud": "フォルダをiCloudに追加",
-  "Adding %Ln files to iCloud": { "other": "%Ln 件のファイルをiCloudに追加中" },
+  "Adding %Ln files to iCloud": {
+    "other": "%Ln 件のファイルをiCloudに追加中"
+  },
   "Changes to iCloud are off. Turn on “Allow changes to iCloud” in Preferences, then restart Chitra.": "iCloudへの変更はオフです。設定で「iCloudへの変更を許可」をオンにして、Chitraを再起動してください。",
   "Some settings in config.toml aren’t valid. See Diagnostics for details.": "config.toml に無効な設定があります。詳細は「診断」をご覧ください。",
   "Can’t add to iCloud right now": "現在iCloudに追加できません",
-  "Add %Ln files from “%1” to iCloud?": { "other": "「%1」から %Ln 件のファイルをiCloudに追加しますか？" },
-  "Add %Ln files to iCloud?": { "other": "%Ln 件のファイルをiCloudに追加しますか？" },
+  "Add %Ln files from “%1” to iCloud?": {
+    "other": "「%1」から %Ln 件のファイルをiCloudに追加しますか？"
+  },
+  "Add %Ln files to iCloud?": {
+    "other": "%Ln 件のファイルをiCloudに追加しますか？"
+  },
   "Add photos and videos from this computer to iCloud": "このコンピュータの写真やビデオをiCloudに追加",
   "Add photos and videos to iCloud (Ctrl+Shift+I)": "写真とビデオをiCloudに追加 (Ctrl+Shift+I)",
   "Add to iCloud": "iCloudに追加",
   "Can’t add photos while iCloud isn’t connected. Sign in or check the connection, then try again.": "iCloud未接続のため写真を追加できません。サインインまたは接続を確認して、もう一度お試しください。",
   "Couldn’t add these files to iCloud.": "これらのファイルをiCloudに追加できませんでした。",
   "Couldn’t save the pasted image.": "ペーストした画像を保存できませんでした。",
-  "Didn’t add %Ln files.": { "other": "%Ln 件のファイルを追加しませんでした。" },
+  "Didn’t add %Ln files.": {
+    "other": "%Ln 件のファイルを追加しませんでした。"
+  },
   "Discard Failed Uploads": "失敗したアップロードを破棄",
   "Discard Upload": "アップロードを破棄",
   "Don’t add these files (Ctrl+Z)": "これらのファイルを追加しない (Ctrl+Z)",
   "iCloud didn’t accept this file.": "iCloudはこのファイルを受け付けませんでした。",
   "Import…": "読み込む…",
   "Import Folder…": "フォルダを読み込む…",
-  "%Ln files couldn’t be uploaded": { "other": "%Ln 件のファイルをアップロードできませんでした" },
-  "%Ln uploads waiting for iCloud": { "other": "iCloudへのアップロード待ち: %Ln 件" },
-  "%Ln files waiting to upload": { "other": "%Ln 件のファイルがアップロード待機中" },
-  "%Ln uploads waiting: changes to iCloud are off": { "other": "アップロード待ち %Ln 件: iCloudへの変更はオフです" },
+  "%Ln files couldn’t be uploaded": {
+    "other": "%Ln 件のファイルをアップロードできませんでした"
+  },
+  "%Ln uploads waiting for iCloud": {
+    "other": "iCloudへのアップロード待ち: %Ln 件"
+  },
+  "%Ln files waiting to upload": {
+    "other": "%Ln 件のファイルがアップロード待機中"
+  },
+  "%Ln uploads waiting: changes to iCloud are off": {
+    "other": "アップロード待ち %Ln 件: iCloudへの変更はオフです"
+  },
   "No photos or videos to add.": "追加する写真やビデオがありません。",
   "Nothing to paste. Copy a photo or a photo file first.": "ペーストできる項目がありません。先に写真または画像ファイルをコピーしてください。",
   "Only files on this computer can be added. Save the image first, then add the file.": "このコンピュータ上のファイルのみ追加できます。先に画像を保存してからファイルを追加してください。",
   "Pasted image": "ペーストした画像",
   "Retry Failed Uploads": "失敗したアップロードを再試行",
   "Retry Upload": "アップロードを再試行",
-  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": { "other": "%1 と他 %Ln 件をスキップしました: iCloudはこの種類のファイルに対応していません。" },
+  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
+    "other": "%1 と他 %Ln 件をスキップしました: iCloudはこの種類のファイルに対応していません。"
+  },
   "Skipped %1: iCloud doesn’t take this kind of file.": "%1 をスキップしました: iCloudはこの種類のファイルに対応していません。",
   "Still adding the last files. Try again in a moment.": "前のファイルを追加中です。少し待ってからもう一度お試しください。",
   "The file is no longer there.": "ファイルが見つかりません。",
@@ -383,13 +443,17 @@
   "Undo": "取り消す",
   "Upload failed": "アップロードに失敗",
   "Uploading": "アップロード中",
-  "Uploading %Ln files to iCloud…": { "other": "%Ln 件のファイルをiCloudにアップロード中…" },
+  "Uploading %Ln files to iCloud…": {
+    "other": "%Ln 件のファイルをiCloudにアップロード中…"
+  },
   "Waiting to upload": "アップロード待機中",
   "Undo adding files": "ファイルの追加を取り消す",
   "This file is still uploading to iCloud.": "このファイルはiCloudへ送信中です。",
   "Paste": "ペースト",
   "Upload paused": "アップロード一時停止",
-  "Drop to add %Ln items to iCloud Photos": { "other": "ドロップして %Ln 項目をiCloud写真に追加" },
+  "Drop to add %Ln items to iCloud Photos": {
+    "other": "ドロップして %Ln 項目をiCloud写真に追加"
+  },
   "This album can’t take photos. Choose an album of your own.": "このアルバムには写真を追加できません。ご自身のアルバムを選択してください。",
   "Shared albums can’t take photos from Chitra yet.": "共有アルバムには Chitra からまだ写真を追加できません。",
   "Folders hold albums, not photos. Drop on an album inside it.": "フォルダには写真ではなくアルバムを入れます。中のアルバムにドロップしてください。",
@@ -406,19 +470,35 @@
   "Deleted “%1”.": "「%1」を削除しました。",
   "Couldn’t delete “%1”. Try again.": "「%1」を削除できませんでした。もう一度お試しください。",
   "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "「%1」の削除を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。",
-  "Add %Ln files to “%1”?": { "other": "%Ln 件のファイルを「%1」に追加しますか？" },
-  "Add %Ln files from “%1” to “%2”?": { "other": "「%1」から %Ln 件のファイルを「%2」に追加しますか？" },
-  "Adding %Ln files to “%1”": { "other": "%Ln 件のファイルを「%1」に追加中" },
-  "Drop to add %Ln items to “%1”": { "other": "ドロップして %Ln 項目を「%1」に追加" },
+  "Add %Ln files to “%1”?": {
+    "other": "%Ln 件のファイルを「%1」に追加しますか？"
+  },
+  "Add %Ln files from “%1” to “%2”?": {
+    "other": "「%1」から %Ln 件のファイルを「%2」に追加しますか？"
+  },
+  "Adding %Ln files to “%1”": {
+    "other": "%Ln 件のファイルを「%1」に追加中"
+  },
+  "Drop to add %Ln items to “%1”": {
+    "other": "ドロップして %Ln 項目を「%1」に追加"
+  },
   "Answer the open question first, then add these files again.": "表示中の確認に回答してから、これらのファイルをもう一度追加してください。",
-  "Skipped %Ln files still uploading to iCloud.": { "other": "iCloudへ送信中の %Ln 件のファイルを除外しました。" },
+  "Skipped %Ln files still uploading to iCloud.": {
+    "other": "iCloudへ送信中の %Ln 件のファイルを除外しました。"
+  },
   "iCloud can’t take new albums from Chitra right now.": "現在、Chitra からiCloudに新しいアルバムを作成できません。",
-  "Add %Ln files to a new album?": { "other": "%Ln 件のファイルを新しいアルバムに追加しますか？" },
+  "Add %Ln files to a new album?": {
+    "other": "%Ln 件のファイルを新しいアルバムに追加しますか？"
+  },
   "Creating “%1” in iCloud…": "iCloudに「%1」を作成中…",
   "Couldn’t create “%1” in iCloud. Nothing was added.": "iCloudに「%1」を作成できませんでした。何も追加されていません。",
-  "Drop to add %Ln items to a new album": { "other": "ドロップして %Ln 項目を新しいアルバムに追加" },
+  "Drop to add %Ln items to a new album": {
+    "other": "ドロップして %Ln 項目を新しいアルバムに追加"
+  },
   "Album name": "アルバム名",
-  "Another app wants to create this album in iCloud with %Ln items.": { "other": "別のプログラムが、%Ln 項目を含むこのアルバムをiCloudに作成しようとしています。" },
+  "Another app wants to create this album in iCloud with %Ln items.": {
+    "other": "別のプログラムが、%Ln 項目を含むこのアルバムをiCloudに作成しようとしています。"
+  },
   "%Ln proposed items can’t be added and are left out.": {
     "other": "提案された %Ln 項目は追加できないため除外されます。"
   },
@@ -529,7 +609,6 @@
   "Kind: %1": "種類: %1",
   "Camera: %1": "カメラ: %1",
   "Change how this is understood": "解釈のしかたを変更",
-  "Change how a word is understood": "検索語の解釈のしかたを変更",
   "Searching…": "検索中…",
   "Remove %1": "%1 を取り除く",
   "Search photos": "写真を検索",
@@ -556,7 +635,9 @@
   "Press Esc to go back to your photos.": "Esc を押すと写真に戻ります。",
   "Search": "検索",
   "Search photos, or places in Places": "写真を検索（「場所」では場所を検索）",
-  "Best %Ln matches": { "other": "上位 %Ln 件" },
+  "Best %Ln matches": {
+    "other": "上位 %Ln 件"
+  },
   "People": "ピープル",
   "Scanned %1 of %2 photos for faces so far": "顔のスキャン: これまでに %2 枚中 %1 枚",
   "Couldn’t count each person’s photos": "人物ごとの写真の枚数を数えられませんでした",
@@ -580,7 +661,9 @@
   "Downloading graphics card support (%1)…": "グラフィックカード対応ファイルをダウンロード中 (%1)…",
   "Downloads about %1 first.": "最初に約 %1 をダウンロードします。",
   "Downloads up to %1 first.": "最初に最大 %1 をダウンロードします。",
-  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {"other": "完了しましたが、%Ln 枚の写真をダウンロードできませんでした。後でもう一度お試しください。"},
+  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {
+    "other": "完了しましたが、%Ln 枚の写真をダウンロードできませんでした。後でもう一度お試しください。"
+  },
   "Preparing search…": "検索を準備中…",
   "Search isn’t ready yet": "検索の準備がまだできていません",
   "Chitra is scanning your photos. You can keep using it meanwhile, and your photos stay on this computer.": "写真をスキャンしています。その間もChitraは使えます。写真はこのコンピュータから外に出ません。",
@@ -602,7 +685,9 @@
   "Manual": "手動",
   "No photos here yet. They’ll be scanned as they arrive.": "ここにはまだ写真がありません。届きしだいスキャンします。",
   "Some photos aren’t downloaded, and automatic downloads for search are off.": "一部の写真は未ダウンロードで、検索用の自動ダウンロードはオフになっています。",
-  "%Ln photos to download for search": { "other": "検索用にダウンロードする写真: %Ln枚" },
+  "%Ln photos to download for search": {
+    "other": "検索用にダウンロードする写真: %Ln枚"
+  },
   "With a supported NVIDIA graphics card, it’s faster and downloads another %1.": "対応するNVIDIAのグラフィックカードがあれば処理が速くなり、追加で %1 をダウンロードします。",
   "Downloads up to %1 more to use your NVIDIA graphics card.": "NVIDIAのグラフィックカードを使うため、追加で最大 %1 をダウンロードします。",
   "Scan more photos?": "写真をさらにスキャンしますか？",
@@ -623,28 +708,68 @@
   "This can take a while in a large library.": "ライブラリが大きいと、時間がかかることがあります。",
   "Chitra scans your photos once, so you can search by what’s in them. Your photos stay on this computer.": "写真の内容で検索できるように、Chitraが写真を一度だけスキャンします。写真はこのコンピュータから外に出ません。",
   "Your photos stay on this computer. You can stop at any time and continue later.": "写真はこのコンピュータから外に出ません。いつでも中止して、後で続けられます。",
-  "%Ln more are left for another time.": {"other": "残りの %Ln 枚は次の機会に調べます。"},
-  "About %Ln hours left in this step": {"other": "この手順は残り約 %Ln 時間です"},
-  "About %Ln minutes left in this step": {"other": "この手順は残り約 %Ln 分です"},
-  "Done. %Ln photos are left for another time.": {"other": "完了しました。%Ln 枚の写真は次の機会に調べます。"},
-  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": { "other": "文字を読み取るため、%Ln 枚の写真の大きいバージョン（各数MB）をiCloudからダウンロードします。" },
-  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": { "other": "顔を検出するため、%Ln 枚の写真のサムネイル（約 %1）をiCloudからダウンロードします。" },
-  "Add %Ln Photos to Favorites": { "other": "写真 %Ln 枚をお気に入りに追加" },
-  "Remove %Ln Photos from Favorites": { "other": "写真 %Ln 枚をお気に入りから削除" },
-  "Copy %Ln Photos": { "other": "写真 %Ln 枚をコピー" },
-  "Delete %Ln Photos": { "other": "写真 %Ln 枚を削除" },
-  "Select up to %Ln photos at a time": { "other": "一度に選択できるのは写真 %Ln 枚までです" },
-  "Move %Ln photos to Recently Deleted?": { "other": "写真 %Ln 枚を「最近削除した項目」に移動しますか？" },
+  "%Ln more are left for another time.": {
+    "other": "残りの %Ln 枚は次の機会に調べます。"
+  },
+  "About %Ln hours left in this step": {
+    "other": "この手順は残り約 %Ln 時間です"
+  },
+  "About %Ln minutes left in this step": {
+    "other": "この手順は残り約 %Ln 分です"
+  },
+  "Done. %Ln photos are left for another time.": {
+    "other": "完了しました。%Ln 枚の写真は次の機会に調べます。"
+  },
+  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": {
+    "other": "文字を読み取るため、%Ln 枚の写真の大きいバージョン（各数MB）をiCloudからダウンロードします。"
+  },
+  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": {
+    "other": "顔を検出するため、%Ln 枚の写真のサムネイル（約 %1）をiCloudからダウンロードします。"
+  },
+  "Add %Ln Photos to Favorites": {
+    "other": "写真 %Ln 枚をお気に入りに追加"
+  },
+  "Remove %Ln Photos from Favorites": {
+    "other": "写真 %Ln 枚をお気に入りから削除"
+  },
+  "Copy %Ln Photos": {
+    "other": "写真 %Ln 枚をコピー"
+  },
+  "Delete %Ln Photos": {
+    "other": "写真 %Ln 枚を削除"
+  },
+  "Select up to %Ln photos at a time": {
+    "other": "一度に選択できるのは写真 %Ln 枚までです"
+  },
+  "Move %Ln photos to Recently Deleted?": {
+    "other": "写真 %Ln 枚を「最近削除した項目」に移動しますか？"
+  },
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "これらはすべてのデバイスのiCloud写真ライブラリから削除されます。30日間は iCloud.com またはAppleデバイスの「最近削除した項目」から復元できます。",
-  "Couldn’t favorite %Ln photos": { "other": "写真 %Ln 枚をお気に入りに追加できませんでした" },
-  "Couldn’t unfavorite %Ln photos": { "other": "写真 %Ln 枚をお気に入りから削除できませんでした" },
-  "Skipped %Ln photos that can’t be changed": { "other": "変更できない写真 %Ln 枚をスキップしました" },
-  "Couldn’t delete %Ln photos": { "other": "写真 %Ln 枚を削除できませんでした" },
-  "%Ln photos deleted": { "other": "写真 %Ln 枚を削除しました" },
+  "Couldn’t favorite %Ln photos": {
+    "other": "写真 %Ln 枚をお気に入りに追加できませんでした"
+  },
+  "Couldn’t unfavorite %Ln photos": {
+    "other": "写真 %Ln 枚をお気に入りから削除できませんでした"
+  },
+  "Skipped %Ln photos that can’t be changed": {
+    "other": "変更できない写真 %Ln 枚をスキップしました"
+  },
+  "Couldn’t delete %Ln photos": {
+    "other": "写真 %Ln 枚を削除できませんでした"
+  },
+  "%Ln photos deleted": {
+    "other": "写真 %Ln 枚を削除しました"
+  },
   "Too many photos to copy at once. Export them instead.": "写真が多すぎて一度にコピーできません。代わりに書き出してください。",
-  "Downloading %Ln photos…": { "other": "写真 %Ln 枚をダウンロード中…" },
-  "Couldn’t copy %Ln photos": { "other": "写真 %Ln 枚をコピーできませんでした" },
-  "Copied %Ln photos": { "other": "写真 %Ln 枚をコピーしました" },
+  "Downloading %Ln photos…": {
+    "other": "写真 %Ln 枚をダウンロード中…"
+  },
+  "Couldn’t copy %Ln photos": {
+    "other": "写真 %Ln 枚をコピーできませんでした"
+  },
+  "Copied %Ln photos": {
+    "other": "写真 %Ln 枚をコピーしました"
+  },
   "Move around": "移動",
   "Views": "表示",
   "Photos": "写真",
@@ -666,7 +791,6 @@
   "Seek in a playing video": "再生中のビデオをシーク",
   "One frame back or forward": "1コマ戻るまたは進む",
   "Zoom to fit, then close": "ウインドウに合わせてから閉じる",
-  "Clear the search": "検索を終了",
   "Add photos to iCloud": "iCloudに写真を追加",
   "Add copied photos or files": "コピーした写真やファイルを追加",
   "Filter shortcuts": "ショートカットを絞り込む",
@@ -684,22 +808,46 @@
   "Still adding the last photos. Try again in a moment.": "前の写真をまだ追加しています。しばらくしてからもう一度試してください。",
   "Add photos to an album": "写真をアルバムに追加",
   "Select photos in the library and press A, or drop files here.": "ライブラリで写真を選択して A を押すか、ここにファイルをドロップしてください。",
-  "Add %Ln Photos to an Album…": { "other": "写真 %Ln 枚をアルバムに追加…" },
-  "Add %Ln Photos to an Album": { "other": "写真 %Ln 枚をアルバムに追加" },
-  "%Ln photos can’t be added to albums and are left out.": { "other": "写真 %Ln 枚はアルバムに追加できないため除外されます。" },
-  "%Ln photos will be added to it.": { "other": "写真 %Ln 枚が追加されます。" },
-  "Adding %Ln photos to “%1”…": { "other": "写真 %Ln 枚を「%1」に追加中…" },
-  "Added %Ln photos to “%1”.": { "other": "写真 %Ln 枚を「%1」に追加しました。" },
+  "Add %Ln Photos to an Album…": {
+    "other": "写真 %Ln 枚をアルバムに追加…"
+  },
+  "Add %Ln Photos to an Album": {
+    "other": "写真 %Ln 枚をアルバムに追加"
+  },
+  "%Ln photos can’t be added to albums and are left out.": {
+    "other": "写真 %Ln 枚はアルバムに追加できないため除外されます。"
+  },
+  "%Ln photos will be added to it.": {
+    "other": "写真 %Ln 枚が追加されます。"
+  },
+  "Adding %Ln photos to “%1”…": {
+    "other": "写真 %Ln 枚を「%1」に追加中…"
+  },
+  "Added %Ln photos to “%1”.": {
+    "other": "写真 %Ln 枚を「%1」に追加しました。"
+  },
   "Already in “%1”.": "すでに「%1」にあります。",
   "Still saving your last change. Try again in a moment.": "直前の変更をまだ保存しています。少し待ってからもう一度お試しください。",
-  "Added to “%1”; %Ln photos were left out.": {"other": "「%1」に追加しました。%Ln枚の写真は除外されました。"},
-  "%Ln photos couldn’t be added to “%1”.": { "other": "写真 %Ln 枚を「%1」に追加できませんでした。" },
-  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": { "other": "写真 %Ln 枚の「%1」への追加を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。" },
+  "Added to “%1”; %Ln photos were left out.": {
+    "other": "「%1」に追加しました。%Ln枚の写真は除外されました。"
+  },
+  "%Ln photos couldn’t be added to “%1”.": {
+    "other": "写真 %Ln 枚を「%1」に追加できませんでした。"
+  },
+  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": {
+    "other": "写真 %Ln 枚の「%1」への追加を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。"
+  },
   "Up to date": "最新の状態です",
   "Checked just now": "たった今確認",
-  "Checked %Ln minutes ago": { "other": "%Ln 分前に確認" },
-  "Checked %Ln hours ago": { "other": "%Ln 時間前に確認" },
-  "Checked %Ln days ago": { "other": "%Ln 日前に確認" },
+  "Checked %Ln minutes ago": {
+    "other": "%Ln 分前に確認"
+  },
+  "Checked %Ln hours ago": {
+    "other": "%Ln 時間前に確認"
+  },
+  "Checked %Ln days ago": {
+    "other": "%Ln 日前に確認"
+  },
   "Couldn’t finish syncing": "同期を完了できませんでした",
   "Chitra will try again at the next sync.": "次の同期でもう一度試します。",
   "Can’t reach iCloud right now.": "現在iCloudに接続できません。",
@@ -723,11 +871,63 @@
   "Posting to “%1”…": "「%1」に投稿中…",
   "Stop Posting": "投稿を停止",
   "“%1” doesn’t take posts any more.": "「%1」には投稿できなくなりました。",
-  "Post %Ln Photos to “%1”?": { "other": "写真 %Ln 枚を「%1」に投稿しますか？" },
-  "Posting %Ln photos to “%1”…": { "other": "写真 %Ln 枚を「%1」に投稿中…" },
-  "Posted %Ln photos to “%1”.": { "other": "写真 %Ln 枚を「%1」に投稿しました。" },
-  "Stopped: %Ln photos were posted to “%1”.": { "other": "停止しました: 写真 %Ln 枚を「%1」に投稿しました。" },
-  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "other": "写真 %Ln 枚の「%1」への投稿を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。" },
-  "“%1” is full: %Ln photos weren’t posted.": { "other": "「%1」は上限に達しています: 写真 %Ln 枚は投稿されませんでした。" },
-  "%Ln photos couldn’t be posted to “%1”.": { "other": "写真 %Ln 枚を「%1」に投稿できませんでした。" }
+  "Post %Ln Photos to “%1”?": {
+    "other": "写真 %Ln 枚を「%1」に投稿しますか？"
+  },
+  "Posting %Ln photos to “%1”…": {
+    "other": "写真 %Ln 枚を「%1」に投稿中…"
+  },
+  "Posted %Ln photos to “%1”.": {
+    "other": "写真 %Ln 枚を「%1」に投稿しました。"
+  },
+  "Stopped: %Ln photos were posted to “%1”.": {
+    "other": "停止しました: 写真 %Ln 枚を「%1」に投稿しました。"
+  },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": {
+    "other": "写真 %Ln 枚の「%1」への投稿を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。"
+  },
+  "“%1” is full: %Ln photos weren’t posted.": {
+    "other": "「%1」は上限に達しています: 写真 %Ln 枚は投稿されませんでした。"
+  },
+  "%Ln photos couldn’t be posted to “%1”.": {
+    "other": "写真 %Ln 枚を「%1」に投稿できませんでした。"
+  },
+  "to": "から",
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "最近の検索: %1",
+  "%1, in %Ln photos with %2": { "other": "%1、%2 と一緒の写真 %Ln 枚" },
+  "%1, %Ln photos": { "other": "%1、写真 %Ln 枚" },
+  "Dates…": "日付…",
+  "Suggestions": "候補",
+  "Remove from Recent Searches": "最近の検索から削除",
+  "and %1": "かつ %1",
+  "or %1": "または %1",
+  "and": "かつ",
+  "or": "または",
+  "%1 or %2": "%1または%2",
+  "Photos by month": "月ごとの写真",
+  "Go to suggestions, or read a word another way": "候補に移動、または語を別の意味で読む",
+  "Choose a suggestion": "候補を選ぶ",
+  "Remove a recent search": "最近の検索を削除",
+  "Stretch the chosen dates": "選んだ期間を広げる",
+  "Go back, close suggestions, or clear the search": "戻る、候補を閉じる、または検索を終了",
+  "%Ln photos will be added to “%1” later.": {
+    "other": "写真 %Ln 枚は後で「%1」に追加されます。"
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "other": "「%1」に追加しました。%Ln枚の写真は後で追加されます。"
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "other": "「%1」を作成しました。%Ln 項目は後で追加されます。"
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "other": "写真 %Ln 枚が「%1」への追加待ちです"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "other": "写真 %Ln 枚がアルバムへの追加待ちです"
+  },
+  "Cancel Adding": "追加をキャンセル",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "other": "写真 %Ln 枚は後で「%1」に追加されます。ほかの写真は除外されました。"
+  }
 }

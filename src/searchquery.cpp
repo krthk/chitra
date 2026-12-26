@@ -1,7 +1,10 @@
 #include "searchquery.h"
 
 #include "datequery.h"
+#include "translator.h"
 
+#include <QCoreApplication>
+#include <QDate>
 #include <QHash>
 #include <QMap>
 #include <QRegularExpression>
@@ -16,6 +19,13 @@ namespace chitra {
 namespace {
 
 constexpr int kFirstYear = 1900; // a smaller number is more likely part of a description
+// Words: two whole dates and the one between them, in the language that needs most for them,
+// "12 de septiembre de 2025 a 8 de noviembre de 2025".
+constexpr qsizetype kLongestDate = 2 * 5 + 1;
+
+struct Text {
+    Q_DECLARE_TR_FUNCTIONS(SearchQuery)
+};
 
 // Without regard to case, nor to accents: those on Latin, Greek and Cyrillic letters, as marks of other
 // scripts (Hindi's vowels, Japanese's voiced sounds) make another word.
@@ -73,6 +83,10 @@ const QSet<QString> &joiningWords() {
 constexpr QLatin1String kBreak("\n");
 
 DateQuery readDate(QString text, const QLocale &locale, int thisYear) {
+    // A month or day as ISO 8601 writes it ("9999-12", "1850-01-31") is a date whatever its year: what a date chip
+    // turns back into (dateChip()), also of a camera's clock in 9999. A year alone keeps to the years photos have.
+    static const QRegularExpression isoDay(QStringLiteral("^\\d{4}-\\d{1,2}(?:-\\d{1,2})?$"));
+    const bool iso = isoDay.match(text).hasMatch();
     // 2021年6月14日 and 2021년 6월, then "junio de 2021".
     static const QRegularExpression eastAsian(
         QStringLiteral("^(\\d{4})\\s*[\u5e74\ub144](?:\\s*(\\d{1,2})\\s*[\u6708\uc6d4](?:\\s*(\\d{1,2})\\s*[\u65e5\u53f7\u865f\uc77c])?)?$"));
@@ -87,12 +101,102 @@ DateQuery readDate(QString text, const QLocale &locale, int thisYear) {
             if (word == QLatin1String("de") || word == QLatin1String("of") || word == QLatin1String("del"))
                 words.removeAt(i);
         }
+        // What the language writes after a year, as the app shows dates: Russian's "2025 г.".
+        static const QRegularExpression afterYear(QStringLiteral("y+\\s*'([^']+)'(\\.?)"), QRegularExpression::UseUnicodePropertiesOption);
+        if (const auto after = afterYear.match(locale.dateFormat(QLocale::LongFormat)); after.hasMatch() && words.size() > 1
+            && fold(words.last()) == fold(after.captured(1) + after.captured(2)))
+            words.removeLast();
         text = words.join(QLatin1Char(' '));
         while (text.endsWith(QLatin1Char(',')) || text.endsWith(QLatin1Char('.')) || text.endsWith(QLatin1Char(';')))
             text.chop(1);
     }
     const DateQuery query = parseDateQuery(text, locale);
-    return query.isValid() && query.year >= kFirstYear && query.year <= thisYear + 1 ? query : DateQuery{};
+    return query.isValid() && (iso || (query.year >= kFirstYear && query.year <= thisYear + 1)) ? query : DateQuery{};
+}
+
+// A day, month or year, or a stretch from one to another: "sep – nov 2025", "2019 to 2021".
+std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, int thisYear) {
+    if (const DateQuery one = readDate(text, locale, thisYear); one.isValid())
+        return SearchChip{SearchChip::Date, describeDateQuery(one, locale), {}, {}, one.firstLocalDay(), one.lastLocalDay()};
+    // Two years joined by a hyphen: "2023-2025" (one with a month, "2023-11", was read above).
+    static const QRegularExpression yearToYear(QStringLiteral("^(\\d{4})\\s*-\\s*(\\d{4})$"), QRegularExpression::UseUnicodePropertiesOption);
+    if (const auto match = yearToYear.match(text); match.hasMatch()) {
+        const DateQuery start = readDate(match.captured(1), locale, thisYear), end = readDate(match.captured(2), locale, thisYear);
+        if (!start.isValid() || !end.isValid())
+            return std::nullopt;
+        return dateChip(std::min(start.firstLocalDay(), end.firstLocalDay()), std::max(start.lastLocalDay(), end.lastLocalDay()), locale);
+    }
+    // What joins the ends: one of these, once.
+    QStringList joints{QStringLiteral("\u2013"), QStringLiteral("\u2014"), QStringLiteral(".."), QStringLiteral(" - "), QStringLiteral(" to ")};
+    const QString to = Text::tr("to", "between two dates in a search");
+    const bool spaced = std::any_of(to.cbegin(), to.cend(), [](QChar c) { return c.isLetter(); }) && !isUnspaced(to);
+    if (to != QLatin1String("to"))
+        joints << (spaced ? QLatin1Char(' ') + to + QLatin1Char(' ') : to);
+    qsizetype at = -1, length = 0;
+    for (const QString &joint : std::as_const(joints)) {
+        const qsizetype found = text.indexOf(joint, 0, Qt::CaseInsensitive);
+        if (found < 0)
+            continue;
+        if (at >= 0 || text.indexOf(joint, found + 1, Qt::CaseInsensitive) >= 0)
+            return std::nullopt;
+        at = found;
+        length = joint.size();
+    }
+    if (at <= 0)
+        return std::nullopt;
+    const QString left = text.left(at).trimmed(), right = text.mid(at + length).trimmed();
+    if (left.isEmpty() || right.isEmpty())
+        return std::nullopt;
+    DateQuery start = readDate(left, locale, thisYear), end = readDate(right, locale, thisYear);
+    // A year in front, and how it is written there: "2025年", "2025년 ", "2025 ".
+    static const QRegularExpression leadingYear(QStringLiteral("^\\d{4}(\\s*[\u5e74\ub144]?\\s*)"), QRegularExpression::UseUnicodePropertiesOption);
+    if (!start.isValid() && end.isValid()) {
+        // The first end has the year of the second: "sep – nov 2025", or "dec – jan 2026" the one before; in front, as
+        // the second has it, where a sign says it is the year: "9月12日 – 2025年11月8日".
+        const auto lead = leadingYear.match(right);
+        const bool marked = lead.hasMatch() && !lead.captured(1).trimmed().isEmpty();
+        const auto inYear = [&](int year) {
+            return readDate(marked ? QString::number(year) + lead.captured(1) + left : left + QLatin1Char(' ') + QString::number(year),
+                            locale, thisYear);
+        };
+        start = inYear(end.year);
+        if (!start.isValid() || start.firstLocalDay() > end.lastLocalDay()) // or a leap day: "feb 29 – jan 2025"
+            start = inYear(end.year - 1);
+    } else if (start.isValid() && !end.isValid()) {
+        // The second has the year of the first, where the year comes first: "2025年9月 – 11月", "2025 sep – nov"; or else
+        // "sep 2025 – nov". "2025年12月 – 1月" ends in the year after.
+        const auto lead = leadingYear.match(left);
+        const auto inYear = [&](int year) {
+            return readDate(lead.hasMatch() ? QString::number(year) + lead.captured(1) + right : right + QLatin1Char(' ') + QString::number(year),
+                            locale, thisYear);
+        };
+        end = inYear(start.year);
+        if (!end.isValid() || end.lastLocalDay() < start.firstLocalDay()) // or a leap day: "dec 2023 – feb 29"
+            end = inYear(start.year + 1);
+    }
+    if (!start.isValid() || !end.isValid())
+        return std::nullopt;
+    // Either way round.
+    return dateChip(std::min(start.firstLocalDay(), end.firstLocalDay()), std::max(start.lastLocalDay(), end.lastLocalDay()), locale);
+}
+
+// Which group of the bar a chip is in, in its order.
+int groupOf(SearchChip::Kind kind) {
+    switch (kind) {
+    case SearchChip::Person:
+        return 0;
+    case SearchChip::Place:
+        return 1;
+    case SearchChip::Date:
+        return 2;
+    case SearchChip::Album:
+    case SearchChip::MediaType:
+    case SearchChip::Camera:
+        return 3;
+    case SearchChip::Words:
+        break;
+    }
+    return 4;
 }
 
 struct Token {
@@ -107,6 +211,58 @@ struct Token {
 };
 
 } // namespace
+
+void groupChips(QVector<SearchChip> *chips) {
+    std::stable_sort(chips->begin(), chips->end(), [](const SearchChip &a, const SearchChip &b) { return groupOf(a.kind) < groupOf(b.kind); });
+}
+
+SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale) {
+    if (firstDay > lastDay)
+        std::swap(firstDay, lastDay);
+    const QDate first(firstDay / 10000, firstDay / 100 % 100, firstDay % 100), last(lastDay / 10000, lastDay / 100 % 100, lastDay % 100);
+    // The largest of a year, a month and a day that both ends fit.
+    const bool years = first.month() == 1 && first.day() == 1 && last.month() == 12 && last.day() == 31;
+    const bool months = first.day() == 1 && last.day() == last.daysInMonth();
+    const auto end = [&](QDate day) {
+        return years ? DateQuery{DateQuery::Year, day.year()} : months ? DateQuery{DateQuery::Month, day.year(), day.month()}
+                                                                       : DateQuery{DateQuery::Day, day.year(), day.month(), day.day()};
+    };
+    // What it turns back into, as readDate() reads it: years as such, but one it wouldn't read as a year (a camera's
+    // clock in 9999) as its months.
+    const bool typedYears = years && first.year() >= kFirstYear && last.year() <= QDate::currentDate().year() + 1;
+    const auto typed = [&](QDate day) {
+        return typedYears ? QString::number(day.year())
+            : years || months ? QString::asprintf("%04d-%02d", day.year(), day.month())
+                              : QString::asprintf("%04d-%02d-%02d", day.year(), day.month(), day.day());
+    };
+    const DateQuery from = end(first), to = end(last);
+    const bool stretch = from.year != to.year || from.month != to.month || from.day != to.day;
+    SearchChip chip{SearchChip::Date, describeDateQuery(from, locale), typed(first), {}, firstDay, lastDay};
+    if (typed(first) != typed(last))
+        chip.typed = typed(first) + QStringLiteral(" \u2013 ") + typed(last);
+    if (stretch) {
+        // Months and days with short names, and the year once where both ends share it: "Sep 12 – Nov 8, 2025".
+        const bool oneYear = first.year() == last.year(), yearFirst = Translator::yearPrecedesMonth(locale);
+        QString a, b;
+        if (years) {
+            a = describeDateQuery(from, locale);
+            b = describeDateQuery(to, locale);
+        } else if (months) {
+            a = oneYear && !yearFirst ? locale.standaloneMonthName(first.month(), QLocale::ShortFormat) : Translator::formatYearMonth(locale, first);
+            b = oneYear && yearFirst ? locale.standaloneMonthName(last.month(), QLocale::ShortFormat) : Translator::formatYearMonth(locale, last);
+        } else {
+            a = Translator::formatShortDay(locale, first, !oneYear || yearFirst);
+            b = Translator::formatShortDay(locale, last, !oneYear || !yearFirst);
+        }
+        chip.label = Text::tr("%1 \u2013 %2").arg(a, b);
+    }
+    return chip;
+}
+
+std::optional<SearchChip> SearchNames::place(int region) const {
+    const auto found = m_places.constFind(region);
+    return found == m_places.cend() ? std::nullopt : std::optional(*found);
+}
 
 const SearchChip *SearchQuery::date() const {
     for (const SearchChip &chip : chips) {
@@ -175,6 +331,8 @@ void SearchNames::add(const QStringList &names, const SearchChip &meaning) {
         m_longest = std::max(m_longest, parts.size());
         addUnspaced(name.simplified());
     }
+    if (meaning.kind == SearchChip::Place)
+        m_places.insert(meaning.id, meaning);
 }
 
 QVector<SearchTurn> SearchReading::turned(int index, QVector<SearchTurn> turns) const {
@@ -259,9 +417,9 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
             digit = digit || tokens[k].digit;
         }
         const QString words = wordsAt(from, count);
-        if (!dated && digit && count <= 5) {
-            if (const DateQuery query = readDate(words, locale, thisYear); query.isValid())
-                meanings << SearchChip{SearchChip::Date, describeDateQuery(query, locale), {}, {}, query.firstLocalDay(), query.lastLocalDay()};
+        if (!dated && digit && count <= kLongestDate) {
+            if (const std::optional<SearchChip> date = readDates(words, locale, thisYear))
+                meanings << *date;
         }
         meanings += names.meanings(keys.join(QLatin1Char(' ')));
         for (SearchChip &meaning : meanings)
@@ -281,9 +439,9 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
     };
 
     for (const SearchTurn &turn : turns) {
-        if (!turn.plain)
-            continue;
         const QStringList words = turn.words.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (!turn.plain || words.isEmpty()) // nothing to keep as it is
+            continue;
         int nth = 0;
         for (qsizetype i = 0; i + words.size() <= tokens.size(); ++i) {
             if (!standsAt(words, i) || nth++ != turn.nth)
@@ -298,7 +456,7 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
 
     // Longest first, and within a length from the left.
     QVector<SearchChip> read;
-    for (qsizetype count = std::min(std::max<qsizetype>(5, names.longest()), tokens.size()); count > 0; --count) {
+    for (qsizetype count = std::min(std::max(kLongestDate, names.longest()), tokens.size()); count > 0; --count) {
         for (qsizetype from = 0; from + count <= tokens.size(); ++from) {
             if (std::any_of(tokens.cbegin() + from, tokens.cbegin() + from + count, [](const Token &token) { return token.taken; }))
                 continue;

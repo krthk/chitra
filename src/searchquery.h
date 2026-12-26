@@ -25,7 +25,7 @@ struct SearchChip {
     QString label;     // as shown: "Anna", "June 2021", "green market"
     QString typed;     // what the user wrote for it, to turn it back into text
     // Person: any of these people, by their full names, or one by id (openPerson). Album: any of these
-    // ids, which share the title. Camera: its "make model".
+    // ids, which share the title. Camera: its "make model". Place: its Regions::key(), which outlasts its id.
     QStringList names;
     int firstDay = 0;  // Date: the days it covers, as local_day (yyyymmdd)
     int lastDay = 0;
@@ -38,6 +38,15 @@ struct SearchChip {
             && (kind != Words || label == other.label);
     }
 };
+
+// The chips in the order the bar shows them (#697): people, places, dates, then albums, kinds and cameras,
+// then quoted words; within a group in the order they came.
+void groupChips(QVector<SearchChip> *chips);
+
+// The Date chip for these days (local_day, yyyymmdd): a day, month or year, or a stretch of them, described by
+// the largest of those that its ends fit, a stretch with short names ("Dec 2025 – Jan 2026", "Sep 12 – Nov 8, 2025").
+// Its `typed` reads back as the same days.
+SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale);
 
 struct SearchQuery {
     QVector<SearchChip> chips; // all must match
@@ -60,10 +69,13 @@ public:
     qsizetype longest() const { return m_longest; } // in words
     // In scripts without spaces, where a name can be anywhere in a run of characters. Longest first.
     const QStringList &unspaced() const { return m_unspaced; }
+    // The Place chip for a Regions id; none when no photo of the library is there.
+    std::optional<SearchChip> place(int region) const;
 
 private:
     void addUnspaced(const QString &name);
     QHash<QString, QVector<SearchChip>> m_called; // by nameKey()
+    QHash<int, SearchChip> m_places; // by region
     qsizetype m_longest = 1;
     QStringList m_unspaced;
 };
@@ -98,7 +110,8 @@ struct SearchReading {
     QVector<SearchTurn> turned(int part, QVector<SearchTurn> turns) const;
 };
 
-// Reads `text` typed after `before`'s chips, which stay; a new date replaces theirs.
+// Reads `text` typed after `before`'s chips, which stay; a new date replaces theirs. A date can also be a
+// stretch, its ends joined by "–", " - ", "..", or "to" in the app's language or English ("sep – nov 2025").
 SearchReading readSearch(const QString &text, const QVector<SearchChip> &before, const SearchNames &names,
                          const QLocale &locale, int thisYear, const QVector<SearchTurn> &turns = {});
 
@@ -111,6 +124,7 @@ struct SearchResult {
     QString person; // NoPicture: of whom
     bool weak = false; // nobody searched for has a match that is more than a guess
     Library library = Library::Both; // the one searched
+    QString cover{}; // a photo it found, as "source|id"; empty: none, or a view filter
 };
 using SearchResultPtr = std::shared_ptr<const SearchResult>;
 

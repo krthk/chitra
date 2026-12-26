@@ -100,7 +100,8 @@ QList<QQuickItem *> childrenAt(QQuickItem *item, const QPointF &scene) {
     std::reverse(children.begin(), children.end());
     std::stable_sort(children.begin(), children.end(), [](QQuickItem *a, QQuickItem *b) { return a->z() > b->z(); });
     children.removeIf([&](QQuickItem *child) {
-        if (!child->isVisible() || child->opacity() <= 0)
+        // Nor one that only watches the presses on what is under it.
+        if (!child->isVisible() || child->opacity() <= 0 || child->property("watchesOnly").toBool())
             return true;
         // Sizeless items often only hold others: look inside them anyway.
         return child->width() > 0 && child->height() > 0 && !child->contains(child->mapFromScene(scene));

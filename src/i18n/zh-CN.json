@@ -5,11 +5,15 @@
   "Couldn’t update favorite in iCloud. Try again.": "无法在 iCloud 中更新个人收藏。请重试。",
   "%1 thumbnails saved. Thumbnails for all %2 photos would take about %3 GB.": "已保存 %1 张缩略图。全部 %2 张照片的缩略图约需 %3 GB。",
   "%1%": "%1%",
-  "%Ln months with photos": { "other": "%Ln 个月有照片" },
+  "%Ln months with photos": {
+    "other": "%Ln 个月有照片"
+  },
   "%Ln columns": {
     "other": "%Ln 列"
   },
-  "%Ln photos with a location": { "other": "%Ln 张带位置信息的照片" },
+  "%Ln photos with a location": {
+    "other": "%Ln 张带位置信息的照片"
+  },
   "%Ln items": {
     "other": "%Ln 个项目"
   },
@@ -228,7 +232,7 @@
   "Yesterday": "昨天",
   "Larger, smaller or automatic thumbnails": "放大、缩小缩略图或设为自动",
   "→ Days": "→ 日",
-  "\u2192 All Photos": "→ 所有照片",
+  "→ All Photos": "→ 所有照片",
   "→ Months": "→ 月",
   "→ Years": "→ 年",
   "Zoom in": "放大",
@@ -258,7 +262,9 @@
   "Not Now": "以后",
   "Deleted from iCloud": "已从 iCloud 删除",
   "No deletions to review": "没有要查看的删除",
-  "%Ln photos were deleted from iCloud. Remove them here too?": { "other": "%Ln 张照片已从 iCloud 删除。要从这台电脑上也移除吗？" },
+  "%Ln photos were deleted from iCloud. Remove them here too?": {
+    "other": "%Ln 张照片已从 iCloud 删除。要从这台电脑上也移除吗？"
+  },
   "iCloud is offline or signed out.": "iCloud 已离线或已退出登录。",
   "iCloud needs attention": "iCloud 需要处理",
   "Syncing with iCloud": "正在与 iCloud 同步",
@@ -292,11 +298,15 @@
   "Library removed. %1 freed.": "图库已移除，释放了 %1。",
   "Library removed from this computer.": "已从此电脑上移除图库。",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "无法从此电脑上移除整个图库。Chitra 会在下次启动时重试。",
-  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": { "other": "可离线浏览 %Ln 张照片。使用此电脑账户的任何人仍可看到它们。" },
+  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
+    "other": "可离线浏览 %Ln 张照片。使用此电脑账户的任何人仍可看到它们。"
+  },
   "%Ln photos waiting to upload will continue when you sign in again.": {
     "other": "%Ln 张等待上传的照片会在你再次登录后继续上传。"
   },
-  "%Ln photos waiting to upload will be canceled.": { "other": "%Ln 张等待上传的照片将被取消。" },
+  "%Ln photos waiting to upload will be canceled.": {
+    "other": "%Ln 张等待上传的照片将被取消。"
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "other": "其中 %Ln 张是粘贴到 Chitra 的，可能没有其他副本。"
   },
@@ -370,7 +380,9 @@
   "Recently Added": "最近添加",
   "Utilities": "更多项目",
   "Recently Deleted": "最近删除",
-  "%Ln days": { "other": "%Ln 天" },
+  "%Ln days": {
+    "other": "%Ln 天"
+  },
   "No recently deleted photos": "没有最近删除的照片",
   "No photos added in the last 30 days": "最近 30 天内未添加照片",
   "%1 is already in iCloud.": "%1 已在 iCloud 中。",
@@ -406,18 +418,24 @@
   "%Ln files couldn’t be uploaded": {
     "other": "%Ln 个文件无法上传"
   },
-  "%Ln uploads waiting for iCloud": { "other": "%Ln 个上传任务正在等待 iCloud" },
+  "%Ln uploads waiting for iCloud": {
+    "other": "%Ln 个上传任务正在等待 iCloud"
+  },
   "%Ln files waiting to upload": {
     "other": "%Ln 个文件正在等待上传"
   },
-  "%Ln uploads waiting: changes to iCloud are off": { "other": "%Ln 个上传任务正在等待：对 iCloud 的更改已关闭" },
+  "%Ln uploads waiting: changes to iCloud are off": {
+    "other": "%Ln 个上传任务正在等待：对 iCloud 的更改已关闭"
+  },
   "No photos or videos to add.": "没有可添加的照片或视频。",
   "Nothing to paste. Copy a photo or a photo file first.": "没有可粘贴的内容。请先复制照片或照片文件。",
   "Only files on this computer can be added. Save the image first, then add the file.": "只能添加这台电脑上的文件。请先保存图像，再添加文件。",
   "Pasted image": "粘贴的图像",
   "Retry Failed Uploads": "重试失败的上传",
   "Retry Upload": "重试上传",
-  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": { "other": "已跳过 %1 以及另外 %Ln 个文件：iCloud 不接受这些文件类型。" },
+  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
+    "other": "已跳过 %1 以及另外 %Ln 个文件：iCloud 不接受这些文件类型。"
+  },
   "Skipped %1: iCloud doesn’t take this kind of file.": "已跳过 %1：iCloud 不接受此文件类型。",
   "Still adding the last files. Try again in a moment.": "仍在添加上一批文件。请稍后重试。",
   "The file is no longer there.": "文件已不存在。",
@@ -465,7 +483,9 @@
     "other": "松开以将 %Ln 个项目添加到“%1”"
   },
   "Answer the open question first, then add these files again.": "请先回应当前打开的提示，然后再重新添加这些文件。",
-  "Skipped %Ln files still uploading to iCloud.": { "other": "已排除 %Ln 个仍在上传至 iCloud 的文件。" },
+  "Skipped %Ln files still uploading to iCloud.": {
+    "other": "已排除 %Ln 个仍在上传至 iCloud 的文件。"
+  },
   "iCloud can’t take new albums from Chitra right now.": "目前无法通过 Chitra 在 iCloud 中创建新相簿。",
   "Add %Ln files to a new album?": {
     "other": "要将 %Ln 个文件添加到新相簿吗？"
@@ -476,7 +496,9 @@
     "other": "松开以将 %Ln 个项目添加到新相簿"
   },
   "Album name": "相簿名称",
-  "Another app wants to create this album in iCloud with %Ln items.": { "other": "另一个程序请求在 iCloud 中创建此相簿，包含 %Ln 个项目。" },
+  "Another app wants to create this album in iCloud with %Ln items.": {
+    "other": "另一个程序请求在 iCloud 中创建此相簿，包含 %Ln 个项目。"
+  },
   "%Ln proposed items can’t be added and are left out.": {
     "other": "%Ln 个建议的项目无法添加，已排除。"
   },
@@ -587,7 +609,6 @@
   "Kind: %1": "类型：%1",
   "Camera: %1": "相机：%1",
   "Change how this is understood": "更改理解方式",
-  "Change how a word is understood": "更改搜索词的理解方式",
   "Searching…": "正在搜索…",
   "Remove %1": "移除%1",
   "Search photos": "搜索照片",
@@ -614,7 +635,9 @@
   "Press Esc to go back to your photos.": "按 Esc 返回照片。",
   "Search": "搜索",
   "Search photos, or places in Places": "搜索照片，或在“地点”中搜索地点",
-  "Best %Ln matches": { "other": "最匹配的 %Ln 张" },
+  "Best %Ln matches": {
+    "other": "最匹配的 %Ln 张"
+  },
   "People": "人物",
   "Scanned %1 of %2 photos for faces so far": "目前已扫描 %1 / %2 张照片中的面孔",
   "Couldn’t count each person’s photos": "无法统计每个人的照片数量",
@@ -638,7 +661,9 @@
   "Downloading graphics card support (%1)…": "正在下载显卡支持组件（%1）…",
   "Downloads about %1 first.": "首先需下载约 %1。",
   "Downloads up to %1 first.": "首先需下载最多 %1。",
-  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {"other": "已完成，但有 %Ln 张照片无法下载。你可以稍后重试。"},
+  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {
+    "other": "已完成，但有 %Ln 张照片无法下载。你可以稍后重试。"
+  },
   "Preparing search…": "正在准备搜索…",
   "Search isn’t ready yet": "搜索尚未就绪",
   "Chitra is scanning your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra 正在扫描你的照片。期间你可以照常使用，照片只保留在这台电脑上。",
@@ -660,7 +685,9 @@
   "Manual": "手动",
   "No photos here yet. They’ll be scanned as they arrive.": "这里还没有照片。照片到达后会进行扫描。",
   "Some photos aren’t downloaded, and automatic downloads for search are off.": "部分照片尚未下载，且用于搜索的自动下载已关闭。",
-  "%Ln photos to download for search": { "other": "还有 %Ln 张照片需要为搜索下载" },
+  "%Ln photos to download for search": {
+    "other": "还有 %Ln 张照片需要为搜索下载"
+  },
   "With a supported NVIDIA graphics card, it’s faster and downloads another %1.": "如果有受支持的 NVIDIA 显卡，速度会更快，并另外下载 %1。",
   "Downloads up to %1 more to use your NVIDIA graphics card.": "为使用你的 NVIDIA 显卡，还需下载最多 %1。",
   "Scan more photos?": "要扫描更多照片吗？",
@@ -681,28 +708,68 @@
   "This can take a while in a large library.": "图库较大时，可能需要一段时间。",
   "Chitra scans your photos once, so you can search by what’s in them. Your photos stay on this computer.": "Chitra 只需扫描一次照片，之后你就可以按照片内容搜索。照片只保留在这台电脑上。",
   "Your photos stay on this computer. You can stop at any time and continue later.": "照片只保留在这台电脑上。你可以随时停止，以后再继续。",
-  "%Ln more are left for another time.": {"other": "还有 %Ln 张留待下次。"},
-  "About %Ln hours left in this step": {"other": "此步骤大约还需 %Ln 小时"},
-  "About %Ln minutes left in this step": {"other": "此步骤大约还需 %Ln 分钟"},
-  "Done. %Ln photos are left for another time.": {"other": "已完成。还有 %Ln 张照片留待下次。"},
-  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": { "other": "将从 iCloud 下载 %Ln 张照片的较大版本（每张几 MB），以读取其中的文字。" },
-  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": { "other": "将从 iCloud 下载 %Ln 张照片的缩略图（约 %1），用于查找面孔。" },
-  "Add %Ln Photos to Favorites": { "other": "将 %Ln 张照片添加到个人收藏" },
-  "Remove %Ln Photos from Favorites": { "other": "从个人收藏移除 %Ln 张照片" },
-  "Copy %Ln Photos": { "other": "复制 %Ln 张照片" },
-  "Delete %Ln Photos": { "other": "删除 %Ln 张照片" },
-  "Select up to %Ln photos at a time": { "other": "一次最多选择 %Ln 张照片" },
-  "Move %Ln photos to Recently Deleted?": { "other": "要将 %Ln 张照片移到“最近删除”吗？" },
+  "%Ln more are left for another time.": {
+    "other": "还有 %Ln 张留待下次。"
+  },
+  "About %Ln hours left in this step": {
+    "other": "此步骤大约还需 %Ln 小时"
+  },
+  "About %Ln minutes left in this step": {
+    "other": "此步骤大约还需 %Ln 分钟"
+  },
+  "Done. %Ln photos are left for another time.": {
+    "other": "已完成。还有 %Ln 张照片留待下次。"
+  },
+  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": {
+    "other": "将从 iCloud 下载 %Ln 张照片的较大版本（每张几 MB），以读取其中的文字。"
+  },
+  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": {
+    "other": "将从 iCloud 下载 %Ln 张照片的缩略图（约 %1），用于查找面孔。"
+  },
+  "Add %Ln Photos to Favorites": {
+    "other": "将 %Ln 张照片添加到个人收藏"
+  },
+  "Remove %Ln Photos from Favorites": {
+    "other": "从个人收藏移除 %Ln 张照片"
+  },
+  "Copy %Ln Photos": {
+    "other": "复制 %Ln 张照片"
+  },
+  "Delete %Ln Photos": {
+    "other": "删除 %Ln 张照片"
+  },
+  "Select up to %Ln photos at a time": {
+    "other": "一次最多选择 %Ln 张照片"
+  },
+  "Move %Ln photos to Recently Deleted?": {
+    "other": "要将 %Ln 张照片移到“最近删除”吗？"
+  },
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "这会将它们从你所有设备上的 iCloud 照片图库中移除。你可以在 30 天内通过 iCloud.com 或 Apple 设备上的“最近删除”恢复它们。",
-  "Couldn’t favorite %Ln photos": { "other": "无法将 %Ln 张照片添加到个人收藏" },
-  "Couldn’t unfavorite %Ln photos": { "other": "无法从个人收藏移除 %Ln 张照片" },
-  "Skipped %Ln photos that can’t be changed": { "other": "已跳过 %Ln 张照片（无法更改）" },
-  "Couldn’t delete %Ln photos": { "other": "无法删除 %Ln 张照片" },
-  "%Ln photos deleted": { "other": "已删除 %Ln 张照片" },
+  "Couldn’t favorite %Ln photos": {
+    "other": "无法将 %Ln 张照片添加到个人收藏"
+  },
+  "Couldn’t unfavorite %Ln photos": {
+    "other": "无法从个人收藏移除 %Ln 张照片"
+  },
+  "Skipped %Ln photos that can’t be changed": {
+    "other": "已跳过 %Ln 张照片（无法更改）"
+  },
+  "Couldn’t delete %Ln photos": {
+    "other": "无法删除 %Ln 张照片"
+  },
+  "%Ln photos deleted": {
+    "other": "已删除 %Ln 张照片"
+  },
   "Too many photos to copy at once. Export them instead.": "照片太多，无法一次拷贝。请改用导出。",
-  "Downloading %Ln photos…": { "other": "正在下载 %Ln 张照片…" },
-  "Couldn’t copy %Ln photos": { "other": "无法复制 %Ln 张照片" },
-  "Copied %Ln photos": { "other": "已复制 %Ln 张照片" },
+  "Downloading %Ln photos…": {
+    "other": "正在下载 %Ln 张照片…"
+  },
+  "Couldn’t copy %Ln photos": {
+    "other": "无法复制 %Ln 张照片"
+  },
+  "Copied %Ln photos": {
+    "other": "已复制 %Ln 张照片"
+  },
   "Move around": "浏览",
   "Views": "视图",
   "Photos": "照片",
@@ -724,7 +791,6 @@
   "Seek in a playing video": "快进或快退正在播放的视频",
   "One frame back or forward": "后退或前进一帧",
   "Zoom to fit, then close": "缩放以适合窗口，再关闭",
-  "Clear the search": "结束搜索",
   "Add photos to iCloud": "将照片添加到 iCloud",
   "Add copied photos or files": "添加拷贝的照片或文件",
   "Filter shortcuts": "筛选快捷键",
@@ -742,22 +808,46 @@
   "Still adding the last photos. Try again in a moment.": "上一批照片仍在添加中。请稍后再试。",
   "Add photos to an album": "将照片添加到相簿",
   "Select photos in the library and press A, or drop files here.": "在图库中选择照片并按 A，或将文件拖放到此处。",
-  "Add %Ln Photos to an Album…": { "other": "将 %Ln 张照片添加到相簿…" },
-  "Add %Ln Photos to an Album": { "other": "将 %Ln 张照片添加到相簿" },
-  "%Ln photos can’t be added to albums and are left out.": { "other": "%Ln 张照片无法添加到相簿，已排除。" },
-  "%Ln photos will be added to it.": { "other": "将添加 %Ln 张照片。" },
-  "Adding %Ln photos to “%1”…": { "other": "正在将 %Ln 张照片添加到“%1”…" },
-  "Added %Ln photos to “%1”.": { "other": "已将 %Ln 张照片添加到“%1”。" },
+  "Add %Ln Photos to an Album…": {
+    "other": "将 %Ln 张照片添加到相簿…"
+  },
+  "Add %Ln Photos to an Album": {
+    "other": "将 %Ln 张照片添加到相簿"
+  },
+  "%Ln photos can’t be added to albums and are left out.": {
+    "other": "%Ln 张照片无法添加到相簿，已排除。"
+  },
+  "%Ln photos will be added to it.": {
+    "other": "将添加 %Ln 张照片。"
+  },
+  "Adding %Ln photos to “%1”…": {
+    "other": "正在将 %Ln 张照片添加到“%1”…"
+  },
+  "Added %Ln photos to “%1”.": {
+    "other": "已将 %Ln 张照片添加到“%1”。"
+  },
   "Already in “%1”.": "已在“%1”中。",
   "Still saving your last change. Try again in a moment.": "仍在保存上一次更改，请稍后再试。",
-  "Added to “%1”; %Ln photos were left out.": {"other": "已添加到“%1”；%Ln 张照片未添加。"},
-  "%Ln photos couldn’t be added to “%1”.": { "other": "%Ln 张照片无法添加到“%1”。" },
-  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": { "other": "iCloud 未确认将 %Ln 张照片添加到“%1”。请先查看相簿，再重试。" },
+  "Added to “%1”; %Ln photos were left out.": {
+    "other": "已添加到“%1”；%Ln 张照片未添加。"
+  },
+  "%Ln photos couldn’t be added to “%1”.": {
+    "other": "%Ln 张照片无法添加到“%1”。"
+  },
+  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": {
+    "other": "iCloud 未确认将 %Ln 张照片添加到“%1”。请先查看相簿，再重试。"
+  },
   "Up to date": "已是最新",
   "Checked just now": "刚刚检查过",
-  "Checked %Ln minutes ago": { "other": "%Ln 分钟前检查过" },
-  "Checked %Ln hours ago": { "other": "%Ln 小时前检查过" },
-  "Checked %Ln days ago": { "other": "%Ln 天前检查过" },
+  "Checked %Ln minutes ago": {
+    "other": "%Ln 分钟前检查过"
+  },
+  "Checked %Ln hours ago": {
+    "other": "%Ln 小时前检查过"
+  },
+  "Checked %Ln days ago": {
+    "other": "%Ln 天前检查过"
+  },
   "Couldn’t finish syncing": "无法完成同步",
   "Chitra will try again at the next sync.": "Chitra 会在下次同步时重试。",
   "Can’t reach iCloud right now.": "目前无法连接 iCloud。",
@@ -781,11 +871,63 @@
   "Posting to “%1”…": "正在发布到“%1”…",
   "Stop Posting": "停止发布",
   "“%1” doesn’t take posts any more.": "“%1”不再接受发布内容。",
-  "Post %Ln Photos to “%1”?": { "other": "将 %Ln 张照片发布到“%1”？" },
-  "Posting %Ln photos to “%1”…": { "other": "正在将 %Ln 张照片发布到“%1”…" },
-  "Posted %Ln photos to “%1”.": { "other": "已将 %Ln 张照片发布到“%1”。" },
-  "Stopped: %Ln photos were posted to “%1”.": { "other": "已停止：%Ln 张照片已发布到“%1”。" },
-  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "other": "iCloud 未确认将 %Ln 张照片发布到“%1”。请先查看相簿，再重试。" },
-  "“%1” is full: %Ln photos weren’t posted.": { "other": "“%1”已满：%Ln 张照片未发布。" },
-  "%Ln photos couldn’t be posted to “%1”.": { "other": "%Ln 张照片无法发布到“%1”。" }
+  "Post %Ln Photos to “%1”?": {
+    "other": "将 %Ln 张照片发布到“%1”？"
+  },
+  "Posting %Ln photos to “%1”…": {
+    "other": "正在将 %Ln 张照片发布到“%1”…"
+  },
+  "Posted %Ln photos to “%1”.": {
+    "other": "已将 %Ln 张照片发布到“%1”。"
+  },
+  "Stopped: %Ln photos were posted to “%1”.": {
+    "other": "已停止：%Ln 张照片已发布到“%1”。"
+  },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": {
+    "other": "iCloud 未确认将 %Ln 张照片发布到“%1”。请先查看相簿，再重试。"
+  },
+  "“%1” is full: %Ln photos weren’t posted.": {
+    "other": "“%1”已满：%Ln 张照片未发布。"
+  },
+  "%Ln photos couldn’t be posted to “%1”.": {
+    "other": "%Ln 张照片无法发布到“%1”。"
+  },
+  "to": "至",
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "最近搜索：%1",
+  "%1, in %Ln photos with %2": { "other": "%1，与%2同在 %Ln 张照片中" },
+  "%1, %Ln photos": { "other": "%1，%Ln 张照片" },
+  "Dates…": "日期…",
+  "Suggestions": "建议",
+  "Remove from Recent Searches": "从最近搜索中移除",
+  "and %1": "且 %1",
+  "or %1": "或 %1",
+  "and": "且",
+  "or": "或",
+  "%1 or %2": "%1或%2",
+  "Photos by month": "各月照片",
+  "Go to suggestions, or read a word another way": "转到建议，或换一种方式理解某个词",
+  "Choose a suggestion": "选择一个建议",
+  "Remove a recent search": "移除一条最近搜索",
+  "Stretch the chosen dates": "扩展所选日期",
+  "Go back, close suggestions, or clear the search": "返回、关闭建议或结束搜索",
+  "%Ln photos will be added to “%1” later.": {
+    "other": "%Ln 张照片将稍后添加到“%1”。"
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "other": "已添加到“%1”；%Ln 张照片将稍后添加。"
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "other": "已创建“%1”；%Ln 个项目将稍后添加。"
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "other": "%Ln 张照片等待添加到“%1”"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "other": "%Ln 张照片等待添加到相册"
+  },
+  "Cancel Adding": "取消添加",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "other": "%Ln 张照片将稍后添加到“%1”；其他照片未添加。"
+  }
 }

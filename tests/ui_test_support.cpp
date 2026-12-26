@@ -9,6 +9,7 @@
 namespace chitra_test {
 
 UiHarness::~UiHarness() {
+    QObject::disconnect(noticeWatch);
     chitra::rec::finish(); // as main() does: before the window and Backend go
     if (backend) {
         backend->detachImageProvider();
@@ -90,6 +91,11 @@ bool UiHarness::init(const QString &prefix,
         return openerWorks;
     };
     backend = std::make_unique<chitra::Backend>(options, &picker);
+    // noticeChanged also tells of errors, which leave the notice as it was: only a new text counts.
+    noticeWatch = QObject::connect(backend.get(), &chitra::Backend::noticeChanged, backend.get(), [this, shown = QString()]() mutable {
+        if (const QString now = backend->noticeMessage(); now != std::exchange(shown, now) && !now.isEmpty())
+            notices << now;
+    });
     // As main() does: CHITRA_RECORD=1 records the test's window into CHITRA_RECORD_DIR. Only into a
     // directory the test gave: a CHITRA_RECORD=1 left in the shell must not reach the user's own recording.
     if (!qEnvironmentVariableIsEmpty("CHITRA_RECORD_DIR"))
@@ -98,8 +104,12 @@ bool UiHarness::init(const QString &prefix,
         backend->rowModel(), QAbstractItemModelTester::FailureReportingMode::QtTest);
 
     QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &errors) {
-        for (const auto &error : errors)
-            warnings << error.toString();
+        for (const auto &error : errors) {
+            // The fixtures' face pictures that are gone from the cache (seedPeopleCatalog, SearchWorker::faces):
+            // the app shows an initial for them, wherever faces are drawn.
+            if (!error.toString().contains(QLatin1String("image://face/crop-lost")))
+                warnings << error.toString();
+        }
     });
     engine.addImageProvider("chitra", backend->createImageProvider());
     engine.addImageProvider("maptile", backend->createMapTileProvider());

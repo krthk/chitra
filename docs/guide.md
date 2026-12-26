@@ -67,7 +67,8 @@ opens Chitra's sign-in.
     memory (about 0.3 GB) until you haven't searched that way for 90 seconds, or close Chitra.
   - The name of someone you named in iCloud Photos finds photos of them. A first name is
     enough; if several people share it, photos of any of them count.
-  - A year, a month and year or a full date keeps to those days: `2019`, `June 2021`.
+  - A year, a month and year or a full date keeps to those days: `2019`, `June 2021`, and so does a
+    stretch of them: `sep 12 2025 to nov 8 2025`, `sep – nov 2025`.
   - A country, state or province where you took photos keeps to those from there: `Japan`, `Bavaria`.
     These are the names on Chitra's map, which are in English. Cities are found in **Places**.
   - The title of one of your albums keeps to its photos (a Shared Album's doesn't: search covers your library).
@@ -84,7 +85,23 @@ opens Chitra's sign-in.
   meaning, or press `↓` for the last such part (`Tab` reaches them all). The last meaning is always the
   plain word. `Enter` searches for what the bar says.
 
-  Names, dates and quoted words become chips, and everything has to match: `Anna 2019 snow`.
+  While the field is in use, a shelf of pictures opens under the bar, and the photos move down for it:
+  your recent searches of two chips or more (one for each search, as you last left it with photos found), the
+  people you named (those in most photos first), places, years and **Dates…**. As many fit as the window is wide, and while you type only the names that start
+  with the last word you typed are left. A click adds the chip, in place of the words that found it, and searches at
+  once, with the rest of what you typed, and the shelf stays for the next one. People and places keep their places whatever you choose; after someone,
+  the people shown are those in photos with them. **Dates…** shows the
+  months as pictures in one row across the years (the wheel scrolls it), with a timeline of the whole
+  library under it: click a month for its days, or drag across pictures or along the timeline to choose
+  a stretch, also over New Year (`Shift`+click extends it). Click a date chip to choose again, or reach it with
+  `Shift`+`Tab` and press `Enter`. Remove a
+  recent search with `Del` or its right-click menu. Typing while the keyboard is in the shelf goes on in the
+  field. `Enter`, `Esc` or a click anywhere outside the bar and the shelf closes it, and the click does what it
+  does there; a double-click on a photo opens the photo the first click was on. Signing out and removing the library forgets your recent searches too.
+
+  Names, dates and quoted words become chips, and everything has to match: `Anna 2019 snow`. Several
+  people must all be in the photo; several places mean any of them. The bar says so: *and* between
+  people, *or* between places.
   Remove one with its `×`, or press `Backspace` before the text to turn the last one back
   into words; a name or date turned back this way counts as a plain word until you turn it with `↓`.
   `Esc` ends the search and goes back to where you were. Descriptions, quoted
@@ -230,9 +247,10 @@ effect at the next start. With writes on, you can:
   on the photo you're on or the selected ones, up to 500 at a time, also in search results.
   Type to narrow the albums down or press `↓`, then press `Enter`, or click an album. Photos that
   can't go into an album, such as those of a Shared Album or one still uploading, are left out,
-  and the sheet says how many. A photo of the Shared Library can be added only if iCloud also has
-  a record of it in your Personal Library, which recent ones may lack. Chitra asks iCloud when
-  you add them, leaves out those without one, and says how many couldn't be added.
+  and the sheet says how many. iCloud isn't ready to put the newest photos of the Shared Library
+  in an album until some hours after they're taken (an Apple device has to see them first). Chitra
+  keeps those waiting and adds them at a later sync. The iCloud menu shows how many are waiting,
+  and **Cancel Adding** there leaves them out.
 - **Drag photos onto an album** in the sidebar: the selected photos if you drag one of them,
   otherwise just the one you drag (also the photo in the viewer). A closed folder opens when you
   hold over it. Originals that aren't on this computer don't need to download for it, and the
@@ -295,7 +313,10 @@ between fit and full detail.
 | `+` / `-` / `0` / `1` | Zoom gallery tiles, a photo, or the map: in, out, auto/fit, or 100% (`Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` also work in the gallery) |
 | `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
 | `/` or `Ctrl+F` | [Search](#find-photos) your photos, or places when in Places |
-| `↓` in the search field | Read the last part with several meanings [another way](#find-photos) |
+| `↓` in the search field | Go to the suggestions under the bar, or read a word with several meanings [another way](#find-photos) |
+| `←` `→`, `Enter`, `↑` in the shelf | Move between suggestions, choose one, go back to the field (`Tab` from the field also reaches the shelf; typing goes on in the field) |
+| `Del` in the shelf | Remove a recent search |
+| `←` `→`, `Shift+←` `→`, `Enter` in Dates… | Move between months or days, stretch the chosen dates, choose one (a month shows its days) |
 | `Ctrl+G` | Go to a date: type `2019`, `2019-07`, `Jul 2019`, `2019-07-14` or `14 July 2019` |
 | `T` | Switch timeline rail style |
 | `Enter` / `Space` | Open or close viewer; play/pause video |
@@ -327,7 +348,7 @@ between fit and full detail.
 | `D` | Diagnostics and cache usage |
 | `!` | Mark that something just felt wrong, while [recording](#recording-how-chitra-performs) is on |
 | `Ctrl+,` | Preferences |
-| `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search or leave People |
+| `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search or leave People (in the search field: go back, close the suggestions, or clear the search) |
 | `?` | Show or hide the shortcuts |
 | `Q` | Quit |
 
@@ -741,9 +762,9 @@ that adds to an existing album, or that favorites, hides or deletes photos.
 - Photos of your Personal Library and of the Shared Library can be added. Photos in a Shared
   Album and unknown, hidden or deleted ids are left out and reported.
   If none is left, nothing is shown.
-- A photo of the Shared Library can be added only if iCloud also has a record of it in your
-  Personal Library, which recent ones may lack. Those without one are left out after you press
-  **Create**, and reported too.
+- The newest photos of the Shared Library may not be ready to go into an album yet. Chitra adds
+  them at a later sync; they are listed in `skipped` with the reason "will be added later, once
+  iCloud is ready for it", and `reason` is `waiting` when nothing else went wrong.
 - It needs iCloud writes turned on and a signed-in, online Chitra. If the connection fails
   while Chitra asks, the sheet closes and nothing is written.
 - One proposal at a time: a second one is refused while the first is open.
@@ -757,7 +778,7 @@ to say:
 
 | `outcome` | Exit code | `reason` |
 |---|---|---|
-| `created` | 0 | `incomplete` when some photos weren't added, `unconfirmed` when iCloud didn't say whether some were (they may be in the album: check it before trying again); `skipped` lists them, each with its reason |
+| `created` | 0 | `incomplete` when some photos weren't added, `unconfirmed` when iCloud didn't say whether some were (they may be in the album: check it before trying again), `waiting` when every photo sent that isn't in the album yet is added at a later sync (photos left out before sending are only in `skipped`); `skipped` lists them, each with its reason |
 | `cancelled` | 3 | `closed` when Chitra quit before an answer |
 | `unanswered` | 4 | — (`--timeout` ran out: the sheet is still open, or you pressed Create and the album is still being created; `added` and `skipped` aren't known yet) |
 | `failed` | 1 | why iCloud didn't create it, or `interrupted` when Chitra ended while creating it: check whether the album exists |
@@ -995,6 +1016,10 @@ nothing is sent anywhere. While recording is on, files older than 90 days are de
 Turning it off keeps what was recorded until you delete it. Quit Chitra first, then delete that folder (the one you
 set, if you changed it) and what a crash may have left unsaved:
 `rm -rf ~/.local/state/chitra/recording "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/chitra"`.
+
+The record covers sync too: how long each sync took, what iCloud was slow to answer or refused, photos it couldn't
+read, and downloads that failed, also while sync and uploads go on after you close the window, and while search is
+prepared after it closes. What sync records never includes your password, Apple ID or sign-in.
 
 When something feels wrong, press `!`: the moment is marked, so whoever reads the record looks there first.
 `python3 scripts/recording_report.py`, from a copy of Chitra's source, prints a summary of the record.

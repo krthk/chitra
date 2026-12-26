@@ -1,5 +1,7 @@
 #include "recorder.h"
 
+#include "config.h"
+
 #include <QDate>
 #include <QDateTime>
 #include <QCryptographicHash>
@@ -49,7 +51,7 @@ constexpr qsizetype kUnwrittenMax = 8 << 20; // lines kept for a write that fail
 
 enum Kind : uint16_t {
     kMilestone = 1, kInput, kInputFrame, kFrames, kBusy, kView, kImage, kNotice, kError, kLog,
-    kQt, kQtCapped, kSync, kFocus, kMark, kStringsFull,
+    kQt, kQtCapped, kSync, kFocus, kMark, kStringsFull, kIndex, kShelf,
 };
 
 // One slot of the ring. seq is idx + 1 once the event idx is complete, written last; 0 while
@@ -509,11 +511,25 @@ struct Converter {
             begin("focus", c.t);
             word("state", focusName(c.a));
             break;
+        case kShelf:
+            begin("shelf", c.t);
+            str("action", c.s0);
+            if (c.s1)
+                str(c.a ? "kind" : "reason", c.s1);
+            break;
         case kMark:
             begin("mark", c.t);
             break;
         case kStringsFull:
             begin("strings_full", c.t);
+            break;
+        case kIndex:
+            begin("index", c.t);
+            word("state", c.a ? "end" : "start");
+            if (c.a) {
+                str("why", c.s0);
+                num("ms", c.n0); // whole ms: a run can take hours
+            }
             break;
         default:
             return; // a kind this build doesn't know
@@ -997,6 +1013,11 @@ QString ringDirectory(const QString &dir) {
     return runtime + QStringLiteral("/chitra/recording-") + QString::fromLatin1(hash.left(16));
 }
 
+bool configured(const QString &configPath) {
+    QString error;
+    return config::resolve(config::readText(configPath, &error)).value(QStringLiteral("diagnostics.record")).toBool();
+}
+
 bool start(const QString &dir, const QJsonObject &info) {
     if (g_state || dir.isEmpty() || !QDir().mkpath(dir))
         return false;
@@ -1162,6 +1183,13 @@ void sync(const QString &phase) {
         put(u.s, kSync, now(), 0, 0, internLocked(u.s, phase));
 }
 
+void shelf(const QString &action, const QString &detail) {
+    if (!on())
+        return;
+    if (Use u; u)
+        put(u.s, kShelf, now(), action == QLatin1String("pick"), 0, internLocked(u.s, action), internLocked(u.s, detail));
+}
+
 void focus(Focus state) {
     if (!on())
         return;
@@ -1174,6 +1202,18 @@ void mark() {
         return;
     if (Use u; u)
         put(u.s, kMark, now());
+}
+
+void indexRun(int64_t began, const char *why) {
+    if (!on())
+        return;
+    if (Use u; u) {
+        if (began == 0)
+            put(u.s, kIndex, now());
+        else
+            put(u.s, kIndex, began, 1, 0, internLocked(u.s, QString::fromLatin1(why)), 0, 0,
+                uint32_t(std::clamp<int64_t>((now() - began) / 1000000, 0, UINT32_MAX)));
+    }
 }
 
 bool FrameBursts::swapped(int64_t t, int64_t began, uint32_t refreshMilliHz, Burst *done) {

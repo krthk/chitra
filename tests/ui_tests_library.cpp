@@ -2263,6 +2263,9 @@ private slots:
         QVERIFY(albumWrites(ui).last().startsWith("album_add NEW") && albumWrites(ui).last().endsWith(" sel-000,sel-001"));
         QTRY_VERIFY(ui.backend->albumPicker()->idle());
         QCOMPARE(ui.backend->activeView(), QString("all"));
+        // The albums are read again after the sheet is done (#714). A sheet lists them as they were
+        // when it opened, so one opened before "a q" is in is a row shorter and sits half a row lower.
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 5);
 
         // The second click of a double click on what opened the sheet, landing on an album: adds nothing.
         ui.backend->clearSelection();
@@ -2644,6 +2647,79 @@ private slots:
         QTRY_COMPARE(ui.backend->errorMessage(),
                      QString("3 photos couldn’t be posted to “%1…”.").arg(QString(79, u'x')));
         QVERIFY(ui.backend->albumPicker()->idle());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #686: photos iCloud isn't ready to put in an album wait for a later sync. The iCloud menu says
+    // so until then, and its Cancel, reached from the keyboard, sends one command and clears the line.
+    void waitingAddsShowInTheICloudMenuAndCancel() {
+        UiHarness ui;
+        openWithAlbums(ui, "album-waiting");
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "add_waits:2"));
+        for (int i : {4, 2})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        typeText(ui.window, "inner");
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(pickerClosed(ui));
+        QStringList want{"album_add INNER sel-002,sel-004"};
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("2 photos will be added to “Inner” later."));
+        auto *header = named(ui.root, "syncHeader");
+        QTRY_COMPARE(header->property("waitingText").toString(), QString("2 photos waiting to be added to “Inner”"));
+        QCOMPARE(header->property("coreState").toString(), QString("connected")); // nothing runs meanwhile
+
+        auto *status = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        status->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        auto *label = popup->findChild<QQuickItem *>("waitingAddsLabel");
+        QVERIFY(label && label->isVisible());
+        QCOMPARE(label->property("text").toString(), QString("2 photos waiting to be added to “Inner”"));
+        auto *cancel = popup->findChild<QQuickItem *>("cancelWaitingAddsAction");
+        QTRY_VERIFY(cancel && cancel->isVisible() && cancel->hasActiveFocus()); // the first in the menu
+        QCOMPARE(cancel->property("text").toString(), QString("Cancel Adding"));
+        settle(ui.window);
+        QVERIFY(ui.snapshot("menu"));
+        // A sync adds them while the menu is open: the focus goes to what is still there.
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "waiting_added"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!cancel->isVisible());
+        QVERIFY(popup->property("opened").toBool());
+        auto *refresh = popup->findChild<QQuickItem *>("syncRefreshAction");
+        QTRY_VERIFY(refresh && refresh->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        // Waiting again; Cancel Adding sends the cancel.
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "add_waits:2"));
+        QTRY_COMPARE(ui.backend->selectedCount(), 2); // still the two of the first add
+        pressChar(ui.window, 'a');
+        QVERIFY(pickerOpens(ui));
+        typeText(ui.window, "inner");
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(pickerClosed(ui));
+        want << "album_add INNER sel-002,sel-004";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->waitingAlbumAdds(), 2);
+        status->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_VERIFY(cancel->isVisible() && cancel->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        want << "album_waiting_cancel";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QTRY_COMPARE(ui.backend->waitingAlbumAdds(), 0);
+        QCOMPARE(header->property("waitingText").toString(), QString());
+        click(ui.window, status);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QVERIFY(!label->isVisible() && !cancel->isVisible());
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui), want);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

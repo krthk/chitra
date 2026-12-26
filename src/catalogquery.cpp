@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <set>
 
@@ -513,12 +514,12 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
     }
     const std::optional<LatLon> center = place.center;
     bool located = center.has_value(); // idx_assets_geo narrows the search
-    // Anywhere in an outline: contains is the SQL function that tests it.
-    const auto within = [&](const QVector<Regions::Box> &boxes, QLatin1String contains, int id) {
+    // Anywhere in an outline: contains is the SQL function that tests it. Of `in`, which takes the values, in order.
+    const auto within = [&](const QVector<Regions::Box> &boxes, QLatin1String contains, int id, QStringList *in) {
         if (boxes.isEmpty()) {
             // A disputed area whose land the outlines give to a neighbor (Bir Tawil): no photo
             // is in it, just as none has it as its country.
-            where << QStringLiteral("0");
+            *in << QStringLiteral("0");
             return;
         }
         located = true;
@@ -532,19 +533,32 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
             anyBox << QStringLiteral("(a.latitude BETWEEN ? AND ? AND a.longitude BETWEEN ? AND ?)");
             bounds << box.south << box.north << box.west << box.east;
         }
-        where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
-                                "AND a.latitude BETWEEN ? AND ? AND (%1) "
-                                "AND %2(a.latitude, a.longitude, ?)")
-                     .arg(anyBox.join(QStringLiteral(" OR ")), contains);
+        *in << QStringLiteral("(a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
+                              "AND a.latitude BETWEEN ? AND ? AND (%1) "
+                              "AND %2(a.latitude, a.longitude, ?))")
+                   .arg(anyBox.join(QStringLiteral(" OR ")), contains);
         scope->values << south << north << bounds << id;
     };
-    QVector<int> regions = f.regions;
+    // Places typed together mean either one (#697). Around all of them, what idx_assets_geo goes by.
+    QStringList anyRegion;
+    double south = 90.0, north = -90.0;
+    for (const int id : f.regions) {
+        const QVector<Regions::Box> boxes = m_regions->boxes(id);
+        for (const Regions::Box &box : boxes) {
+            south = std::min(south, box.south);
+            north = std::max(north, box.north);
+        }
+        within(boxes, QLatin1String("chitra_in_region"), id, &anyRegion);
+    }
+    if (!anyRegion.isEmpty()) {
+        where << QLatin1Char('(') + anyRegion.join(QStringLiteral(" OR ")) + QLatin1Char(')');
+        where << QStringLiteral("a.latitude IS NOT NULL AND a.longitude IS NOT NULL AND a.latitude BETWEEN ? AND ?");
+        scope->values << south << north;
+    }
     if (place.region >= 0)
-        regions << place.region;
-    for (const int id : std::as_const(regions))
-        within(m_regions->boxes(id), QLatin1String("chitra_in_region"), id);
+        within(m_regions->boxes(place.region), QLatin1String("chitra_in_region"), place.region, &where);
     if (place.feature >= 0)
-        within(m_places->boxes(place.feature), QLatin1String("chitra_in_feature"), place.feature);
+        within(m_places->boxes(place.feature), QLatin1String("chitra_in_feature"), place.feature, &where);
     if (center) {
         // A bounding box for idx_assets_geo, then the exact distance.
         // A hair wider than the circle, so that rounding can't leave its edge out.
@@ -724,7 +738,7 @@ Names Catalog::names(QString *error) {
             continue;
         const bool alone = region.isCountry() || sharing[region.name] == 1;
         const QString label = alone ? region.name : region.name + QStringLiteral(", ") + m_regions->region(region.country).name;
-        out.places.append({id, label, QStringList{region.name, label} + region.searchNames});
+        out.places.append({id, m_regions->key(id), label, QStringList{region.name, label} + region.searchNames});
     }
     return out;
 }
@@ -1111,6 +1125,122 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
     return result;
 }
 
+Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, bool places, bool byPerson,
+                     const std::function<bool()> &stopped, QString *error) {
+    const ReadTransaction transaction(*m_db);
+    constexpr QLatin1String kColumns("a.source_id, a.asset_id, a.local_day, a.capture_epoch_ms, a.latitude, a.longitude");
+    QString sql;
+    QVariantList values;
+    if (!wanted.people.isEmpty() || !wanted.words.isEmpty()) {
+        // Those the index finds, then each by its row.
+        IndexSearch found;
+        found.people = wanted.people;
+        found.words = wanted.words;
+        const Matches matches = matchInRead(filters, *index, found, {std::numeric_limits<int>::max(), 0}, error);
+        if (!error->isEmpty())
+            return {};
+        QJsonArray rows;
+        for (const Matches::Match &photo : matches.photos)
+            rows << photo.rowid;
+        sql = QStringLiteral("SELECT %1 FROM json_each(?) j CROSS JOIN assets a ON a.rowid = j.value").arg(kColumns);
+        values << QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
+    } else {
+        Scope scope;
+        if (!resolve(filters, &scope, error))
+            return {};
+        sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3").arg(kColumns, scope.from, scope.where);
+        values = scope.values;
+    }
+
+    // Each group's count, and its newest photo as the grid orders them (kNewestFirst).
+    struct Tally {
+        qint64 photos = 0;
+        int day = -1;
+        qint64 ms = 0;
+        qsizetype newest = -1;
+    };
+    PhotoKeys photos;
+    std::vector<std::pair<int, qint64>> when; // of each photo: its day and time
+    const auto count = [&](Tally &tally, qsizetype at) {
+        ++tally.photos;
+        const auto [day, ms] = when[size_t(at)];
+        if (tally.newest < 0 || std::pair(day, ms) > std::pair(tally.day, tally.ms)
+            || (std::pair(day, ms) == std::pair(tally.day, tally.ms) && photos.id(at) > photos.id(tally.newest)))
+            tally = {tally.photos, day, ms, at};
+    };
+    std::map<int, Tally> days;
+    QHash<int, Tally> regions;
+    Statement rows(m_db->handle(), sql, values);
+    while (!stopped() && rows.next()) {
+        const qsizetype at = photos.size();
+        photos.add(rows.bytes(0), rows.bytes(1));
+        when.emplace_back(int(rows.integer(2)), rows.integer(3));
+        count(days[int(rows.integer(2))], at);
+        if (places && !rows.isNull(4) && !rows.isNull(5)) {
+            const Regions::Location location = m_regions->at(rows.real(4), rows.real(5));
+            for (const int id : {location.country, location.state}) {
+                if (id >= 0)
+                    count(regions[id], at);
+            }
+        }
+    }
+    if (stopped() || !rows.check(error))
+        return {};
+    // A state with all of its country's photos says no more than the country.
+    for (auto it = regions.begin(); it != regions.end();) {
+        const int country = m_regions->region(it.key()).country;
+        if (country >= 0 && regions.value(country).photos == it->photos)
+            it = regions.erase(it);
+        else
+            ++it;
+    }
+
+    QHash<QString, Tally> people;
+    if (byPerson && index) {
+        // As stats() counts them: people whose names --person takes for one are one, under the first one's spelling.
+        IndexReader::People everyone;
+        if (!readFaces({}, *index, &everyone, error))
+            return {};
+        QHash<QString, QString> spelling;
+        for (const IndexReader::People::Person &person : std::as_const(everyone.all)) {
+            if (!spelling.contains(person.plainName))
+                spelling.insert(person.plainName, person.name);
+        }
+        QHash<QString, qsizetype> last; // the photo counted last for each: one of two of them counts once
+        IndexReader::PeopleCounts counts;
+        if (!index->countPeople(everyone, photos, {}, &counts, [&](qsizetype at, int person) {
+                const QString &name = spelling[everyone.all[person].plainName];
+                const auto seen = last.find(name);
+                if (seen != last.end() && std::exchange(*seen, at) == at)
+                    return;
+                if (seen == last.end())
+                    last.insert(name, at);
+                count(people[name], at);
+            })) {
+            *error = index->failure().message;
+            return {};
+        }
+        // Everyone it could count is there, also in none of them: one who isn't has no reference picture to go by.
+        for (const IndexReader::People::Person &person : std::as_const(everyone.all)) {
+            if (person.known && !people.contains(spelling[person.plainName]))
+                people.insert(spelling[person.plainName], {});
+        }
+    }
+
+    const auto group = [&](const Tally &tally) {
+        return Shelf::Group{tally.photos, toString(photos.source(tally.newest)) + QLatin1Char('|') + toString(photos.id(tally.newest))};
+    };
+    Shelf out;
+    out.total = photos.size();
+    for (const auto &[day, tally] : days)
+        out.days.emplace(day, group(tally));
+    for (auto it = regions.cbegin(); it != regions.cend(); ++it)
+        out.regions.insert(it.key(), group(*it));
+    for (auto it = people.cbegin(); it != people.cend(); ++it)
+        out.people.insert(it.key(), {it->photos, {}});
+    return out;
+}
+
 QJsonArray Catalog::albums(QString *error) {
     const ReadTransaction transaction(*m_db);
     QJsonArray out;
@@ -1344,6 +1474,21 @@ CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QSt
     if (!cacheError.isEmpty())
         *error = readError(cacheError);
     return file;
+}
+
+QSet<QString> Catalog::visible(const QStringList &keys, Library library, QString *error) {
+    const ReadTransaction transaction(*m_db);
+    const QString sql = QStringLiteral("SELECT 1 FROM assets a WHERE a.source_id = ? AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0")
+        + librarySql(library, QLatin1String("a."));
+    QSet<QString> out;
+    for (const QString &key : keys) {
+        Statement row(m_db->handle(), sql, {key.section(QLatin1Char('|'), 0, 0), key.section(QLatin1Char('|'), 1)});
+        if (row.next())
+            out.insert(key);
+        else if (!row.check(error))
+            return {};
+    }
+    return out;
 }
 
 QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) {

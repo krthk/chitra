@@ -8,8 +8,14 @@ import threading
 from typing import Any, Iterable, TextIO
 
 _EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})")
-_ICLOUD_CDN_RE = re.compile(r"(https?://[A-Za-z0-9.-]*icloud-content\.com(?:\.cn)?)/[^\s\"']+")
+# Hosts that serve photos and their files (the CDN, Shared Albums' streams): a path is signed or
+# names a file, so only the host stays.
+_ICLOUD_CDN_RE = re.compile(
+    r"(https?://(?:[A-Za-z0-9.-]*icloud-content\.com|[A-Za-z0-9.-]*sharedstreams\.icloud\.com)(?:\.cn)?)/[^\s\"']+")
 _URL_QUERY_RE = re.compile(r"(https?://[^\s?#]+)\?[^\s\"']+")
+# A request's URL relative to its host, as urllib3 names it ("Max retries exceeded with url:
+# /B/<signed>/photo.jpg?o=…"): its path can be signed or name a file, its query a token.
+_RELATIVE_URL_RE = re.compile(r"(?i)(\burl:\s*)/[^\s\"']*")
 
 _SECRET_KEY_NAMES = (
     r"(?:session[_-]?token|trust[_-]?token|access[_-]?token|pcs[_-]?token|"
@@ -85,9 +91,11 @@ def redact_path(path: str) -> str:
 
 
 def redact_text(text: str) -> str:
-    """Scrub CloudKit CDN signed paths, URL query strings, token headers, JSON secrets, and emails."""
+    """Scrub CloudKit CDN signed paths, URL query strings, relative request URLs, token headers,
+    JSON secrets, and emails."""
     out = _ICLOUD_CDN_RE.sub(r"\1/<redacted>", text)
     out = _URL_QUERY_RE.sub(r"\1?<redacted>", out)
+    out = _RELATIVE_URL_RE.sub(r"\1/<redacted>", out)
     out = _QUOTED_KV_DQ_RE.sub(r'\1"<redacted>"', out)
     out = _QUOTED_KV_SQ_RE.sub(r"\1'<redacted>'", out)
     out = _QUOTED_KEY_SCALAR_RE.sub(r"\1<redacted>", out)

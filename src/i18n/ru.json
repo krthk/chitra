@@ -5,17 +5,67 @@
   "Couldn’t update favorite in iCloud. Try again.": "Не удалось обновить статус «Избранное» в iCloud. Повторите попытку.",
   "%1 thumbnails saved. Thumbnails for all %2 photos would take about %3 GB.": "Сохранено миниатюр: %1. Миниатюры всех фото (%2) займут около %3 ГБ.",
   "%1%": "%1%",
-  "%Ln months with photos": { "one": "%Ln месяц с фото", "few": "%Ln месяца с фото", "many": "%Ln месяцев с фото", "other": "%Ln месяца с фото" },
-  "%Ln columns": { "one": "%Ln столбец", "few": "%Ln столбца", "many": "%Ln столбцов", "other": "%Ln столбца" },
-  "%Ln photos with a location": { "one": "%Ln фото с местом съёмки", "few": "%Ln фото с местом съёмки", "many": "%Ln фото с местом съёмки", "other": "%Ln фото с местом съёмки" },
-  "%Ln items": { "one": "%Ln объект", "few": "%Ln объекта", "many": "%Ln объектов", "other": "%Ln объектов" },
+  "%Ln months with photos": {
+    "one": "%Ln месяц с фото",
+    "few": "%Ln месяца с фото",
+    "many": "%Ln месяцев с фото",
+    "other": "%Ln месяца с фото"
+  },
+  "%Ln columns": {
+    "one": "%Ln столбец",
+    "few": "%Ln столбца",
+    "many": "%Ln столбцов",
+    "other": "%Ln столбца"
+  },
+  "%Ln photos with a location": {
+    "one": "%Ln фото с местом съёмки",
+    "few": "%Ln фото с местом съёмки",
+    "many": "%Ln фото с местом съёмки",
+    "other": "%Ln фото с местом съёмки"
+  },
+  "%Ln items": {
+    "one": "%Ln объект",
+    "few": "%Ln объекта",
+    "many": "%Ln объектов",
+    "other": "%Ln объектов"
+  },
   "Show newest photos": "Показать новейшие фото",
-  "%Ln new": { "one": "%Ln новое", "few": "%Ln новых", "many": "%Ln новых", "other": "%Ln новых" },
-  "%Ln photos": { "one": "%Ln фото", "few": "%Ln фото", "many": "%Ln фото", "other": "%Ln фото" },
-  "%Ln photos at this location": { "one": "%Ln фото в этом месте", "few": "%Ln фото в этом месте", "many": "%Ln фото в этом месте", "other": "%Ln фото в этом месте" },
-  "%Ln photos in view": { "one": "%Ln фото в области просмотра", "few": "%Ln фото в области просмотра", "many": "%Ln фото в области просмотра", "other": "%Ln фото в области просмотра" },
-  "%Ln selected": { "one": "Выбрано: %Ln", "few": "Выбрано: %Ln", "many": "Выбрано: %Ln", "other": "Выбрано: %Ln" },
-  "%Ln videos": { "one": "%Ln видео", "few": "%Ln видео", "many": "%Ln видео", "other": "%Ln видео" },
+  "%Ln new": {
+    "one": "%Ln новое",
+    "few": "%Ln новых",
+    "many": "%Ln новых",
+    "other": "%Ln новых"
+  },
+  "%Ln photos": {
+    "one": "%Ln фото",
+    "few": "%Ln фото",
+    "many": "%Ln фото",
+    "other": "%Ln фото"
+  },
+  "%Ln photos at this location": {
+    "one": "%Ln фото в этом месте",
+    "few": "%Ln фото в этом месте",
+    "many": "%Ln фото в этом месте",
+    "other": "%Ln фото в этом месте"
+  },
+  "%Ln photos in view": {
+    "one": "%Ln фото в области просмотра",
+    "few": "%Ln фото в области просмотра",
+    "many": "%Ln фото в области просмотра",
+    "other": "%Ln фото в области просмотра"
+  },
+  "%Ln selected": {
+    "one": "Выбрано: %Ln",
+    "few": "Выбрано: %Ln",
+    "many": "Выбрано: %Ln",
+    "other": "Выбрано: %Ln"
+  },
+  "%Ln videos": {
+    "one": "%Ln видео",
+    "few": "%Ln видео",
+    "many": "%Ln видео",
+    "other": "%Ln видео"
+  },
   "6-digit code": "6-значный код",
   "A backup is at %1.": "Резервная копия находится в %1.",
   "Added": "Добавлено",
@@ -62,7 +112,12 @@
   "Diagnostics and cache": "Диагностика и кэш",
   "Dismiss": "Закрыть",
   "Download failed.": "Ошибка загрузки.",
-  "Downloading %Ln originals for export…": { "one": "Загрузка %Ln оригинала для экспорта…", "few": "Загрузка %Ln оригиналов для экспорта…", "many": "Загрузка %Ln оригиналов для экспорта…", "other": "Загрузка %Ln оригиналов для экспорта…" },
+  "Downloading %Ln originals for export…": {
+    "one": "Загрузка %Ln оригинала для экспорта…",
+    "few": "Загрузка %Ln оригиналов для экспорта…",
+    "many": "Загрузка %Ln оригиналов для экспорта…",
+    "other": "Загрузка %Ln оригиналов для экспорта…"
+  },
   "Downloading original for export…": "Загрузка оригинала для экспорта…",
   "Downloading photo for clipboard…": "Загрузка фото для буфера обмена…",
   "Downloading video for clipboard…": "Загрузка видео для буфера обмена…",
@@ -76,8 +131,18 @@
   "Export Original": "Экспортировать оригинал",
   "Export originals": "Экспортировать оригиналы фото",
   "Exported %1": "Экспортировано: %1",
-  "Exported %1 of %Ln photos. %2": { "one": "Экспортировано %1 из %Ln фото. %2", "few": "Экспортировано %1 из %Ln фото. %2", "many": "Экспортировано %1 из %Ln фото. %2", "other": "Экспортировано %1 из %Ln фото. %2" },
-  "Exported %Ln photos": { "one": "Экспортировано %Ln фото", "few": "Экспортировано %Ln фото", "many": "Экспортировано %Ln фото", "other": "Экспортировано %Ln фото" },
+  "Exported %1 of %Ln photos. %2": {
+    "one": "Экспортировано %1 из %Ln фото. %2",
+    "few": "Экспортировано %1 из %Ln фото. %2",
+    "many": "Экспортировано %1 из %Ln фото. %2",
+    "other": "Экспортировано %1 из %Ln фото. %2"
+  },
+  "Exported %Ln photos": {
+    "one": "Экспортировано %Ln фото",
+    "few": "Экспортировано %Ln фото",
+    "many": "Экспортировано %Ln фото",
+    "other": "Экспортировано %Ln фото"
+  },
   "Favorite": "Избранное",
   "Favorites": "Избранное",
   "File": "Файл",
@@ -204,13 +269,18 @@
   "VIDEO": "ВИДЕО",
   "This video isn’t downloaded, and iCloud can’t be reached.": "Это видео не загружено, а iCloud недоступен.",
   "Video, %1": "Видео, %1",
-  "View %Ln in area": { "one": "Показать %Ln в области", "few": "Показать %Ln в области", "many": "Показать %Ln в области", "other": "Показать %Ln в области" },
+  "View %Ln in area": {
+    "one": "Показать %Ln в области",
+    "few": "Показать %Ln в области",
+    "many": "Показать %Ln в области",
+    "other": "Показать %Ln в области"
+  },
   "View Months →": "Месяцы →",
   "Years": "Годы",
   "Yesterday": "Вчера",
   "Larger, smaller or automatic thumbnails": "Крупнее, мельче или автоматический размер миниатюр",
   "→ Days": "→ Дни",
-  "\u2192 All Photos": "→ Все фото",
+  "→ All Photos": "→ Все фото",
   "→ Months": "→ Месяцы",
   "→ Years": "→ Годы",
   "Zoom in": "Увеличить",
@@ -240,7 +310,12 @@
   "Not Now": "Не сейчас",
   "Deleted from iCloud": "Удалено из iCloud",
   "No deletions to review": "Нет удалений для просмотра",
-  "%Ln photos were deleted from iCloud. Remove them here too?": { "one": "%Ln фото удалено из iCloud. Удалить его и здесь?", "few": "%Ln фото удалены из iCloud. Удалить их и здесь?", "many": "%Ln фото удалено из iCloud. Удалить их и здесь?", "other": "%Ln фото удалено из iCloud. Удалить их и здесь?" },
+  "%Ln photos were deleted from iCloud. Remove them here too?": {
+    "one": "%Ln фото удалено из iCloud. Удалить его и здесь?",
+    "few": "%Ln фото удалены из iCloud. Удалить их и здесь?",
+    "many": "%Ln фото удалено из iCloud. Удалить их и здесь?",
+    "other": "%Ln фото удалено из iCloud. Удалить их и здесь?"
+  },
   "iCloud is offline or signed out.": "iCloud не в сети или выполнен выход.",
   "iCloud needs attention": "Требуется внимание iCloud",
   "Syncing with iCloud": "Синхронизация с iCloud",
@@ -274,10 +349,30 @@
   "Library removed. %1 freed.": "Медиатека удалена. Освобождено %1.",
   "Library removed from this computer.": "Медиатека удалена с этого компьютера.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Не удалось полностью удалить медиатеку с этого компьютера. Chitra повторит попытку при следующем запуске.",
-  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": { "one": "Просмотр %Ln фото офлайн. Его по-прежнему увидит любой, кто пользуется этой учётной записью компьютера.", "few": "Просмотр %Ln фото офлайн. Их по-прежнему увидит любой, кто пользуется этой учётной записью компьютера.", "many": "Просмотр %Ln фото офлайн. Их по-прежнему увидит любой, кто пользуется этой учётной записью компьютера.", "other": "Просмотр %Ln фото офлайн. Их по-прежнему увидит любой, кто пользуется этой учётной записью компьютера." },
-  "%Ln photos waiting to upload will continue when you sign in again.": { "one": "Выгрузка %Ln фото продолжится, когда вы снова войдёте.", "few": "Выгрузка %Ln фото продолжится, когда вы снова войдёте.", "many": "Выгрузка %Ln фото продолжится, когда вы снова войдёте.", "other": "Выгрузка %Ln фото продолжится, когда вы снова войдёте." },
-  "%Ln photos waiting to upload will be canceled.": { "one": "Выгрузка %Ln фото будет отменена.", "few": "Выгрузка %Ln фото будет отменена.", "many": "Выгрузка %Ln фото будет отменена.", "other": "Выгрузка %Ln фото будет отменена." },
-  "%Ln were pasted into Chitra and may have no other copy.": { "one": "%Ln фото вставлено в Chitra, и другой копии может не быть.", "few": "%Ln фото вставлены в Chitra, и других копий может не быть.", "many": "%Ln фото вставлены в Chitra, и других копий может не быть.", "other": "%Ln фото вставлены в Chitra, и других копий может не быть." },
+  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
+    "one": "Просмотр %Ln фото офлайн. Его по-прежнему увидит любой, кто пользуется этой учётной записью компьютера.",
+    "few": "Просмотр %Ln фото офлайн. Их по-прежнему увидит любой, кто пользуется этой учётной записью компьютера.",
+    "many": "Просмотр %Ln фото офлайн. Их по-прежнему увидит любой, кто пользуется этой учётной записью компьютера.",
+    "other": "Просмотр %Ln фото офлайн. Их по-прежнему увидит любой, кто пользуется этой учётной записью компьютера."
+  },
+  "%Ln photos waiting to upload will continue when you sign in again.": {
+    "one": "Выгрузка %Ln фото продолжится, когда вы снова войдёте.",
+    "few": "Выгрузка %Ln фото продолжится, когда вы снова войдёте.",
+    "many": "Выгрузка %Ln фото продолжится, когда вы снова войдёте.",
+    "other": "Выгрузка %Ln фото продолжится, когда вы снова войдёте."
+  },
+  "%Ln photos waiting to upload will be canceled.": {
+    "one": "Выгрузка %Ln фото будет отменена.",
+    "few": "Выгрузка %Ln фото будет отменена.",
+    "many": "Выгрузка %Ln фото будет отменена.",
+    "other": "Выгрузка %Ln фото будет отменена."
+  },
+  "%Ln were pasted into Chitra and may have no other copy.": {
+    "one": "%Ln фото вставлено в Chitra, и другой копии может не быть.",
+    "few": "%Ln фото вставлены в Chitra, и других копий может не быть.",
+    "many": "%Ln фото вставлены в Chitra, и других копий может не быть.",
+    "other": "%Ln фото вставлены в Chitra, и других копий может не быть."
+  },
   "Choose…": "Выбрать…",
   "Apple Account (email)": "Аккаунт Apple (email)",
   "Chitra %1": "Chitra %1",
@@ -309,7 +404,12 @@
   "Get Info": "Свойства",
   "Hide Info": "Скрыть свойства",
   "Export Original…": "Экспортировать оригинал…",
-  "Export %Ln Originals…": { "one": "Экспортировать %Ln оригинал…", "few": "Экспортировать %Ln оригинала…", "many": "Экспортировать %Ln оригиналов…", "other": "Экспортировать %Ln оригиналов…" },
+  "Export %Ln Originals…": {
+    "one": "Экспортировать %Ln оригинал…",
+    "few": "Экспортировать %Ln оригинала…",
+    "many": "Экспортировать %Ln оригиналов…",
+    "other": "Экспортировать %Ln оригиналов…"
+  },
   "Select": "Выбрать",
   "Deselect": "Снять выбор",
   "Select Day": "Выбрать день",
@@ -346,42 +446,92 @@
   "Recently Added": "Недавно добавленные",
   "Utilities": "Утилиты",
   "Recently Deleted": "Недавно удалённые",
-  "%Ln days": { "one": "%Ln день", "few": "%Ln дня", "many": "%Ln дней", "other": "%Ln дня" },
+  "%Ln days": {
+    "one": "%Ln день",
+    "few": "%Ln дня",
+    "many": "%Ln дней",
+    "other": "%Ln дня"
+  },
   "No recently deleted photos": "Нет недавно удалённых фото",
   "No photos added in the last 30 days": "За последние 30 дней фото не добавлялись",
   "%1 is already in iCloud.": "%1 уже есть в iCloud.",
   "Add": "Добавить",
   "Add Folder to iCloud": "Добавить папку в iCloud",
-  "Adding %Ln files to iCloud": { "one": "Добавление %Ln файла в iCloud", "few": "Добавление %Ln файлов в iCloud", "many": "Добавление %Ln файлов в iCloud", "other": "Добавление %Ln файлов в iCloud" },
+  "Adding %Ln files to iCloud": {
+    "one": "Добавление %Ln файла в iCloud",
+    "few": "Добавление %Ln файлов в iCloud",
+    "many": "Добавление %Ln файлов в iCloud",
+    "other": "Добавление %Ln файлов в iCloud"
+  },
   "Changes to iCloud are off. Turn on “Allow changes to iCloud” in Preferences, then restart Chitra.": "Изменения в iCloud отключены. Включите «Разрешить изменения в iCloud» в «Настройках» и перезапустите Chitra.",
   "Some settings in config.toml aren’t valid. See Diagnostics for details.": "Некоторые параметры в config.toml неверны. Подробности — в «Диагностике».",
   "Can’t add to iCloud right now": "Сейчас нельзя добавить в iCloud",
-  "Add %Ln files from “%1” to iCloud?": { "one": "Добавить %Ln файл из «%1» в iCloud?", "few": "Добавить %Ln файла из «%1» в iCloud?", "many": "Добавить %Ln файлов из «%1» в iCloud?", "other": "Добавить %Ln файлов из «%1» в iCloud?" },
-  "Add %Ln files to iCloud?": { "one": "Добавить %Ln файл в iCloud?", "few": "Добавить %Ln файла в iCloud?", "many": "Добавить %Ln файлов в iCloud?", "other": "Добавить %Ln файлов в iCloud?" },
+  "Add %Ln files from “%1” to iCloud?": {
+    "one": "Добавить %Ln файл из «%1» в iCloud?",
+    "few": "Добавить %Ln файла из «%1» в iCloud?",
+    "many": "Добавить %Ln файлов из «%1» в iCloud?",
+    "other": "Добавить %Ln файлов из «%1» в iCloud?"
+  },
+  "Add %Ln files to iCloud?": {
+    "one": "Добавить %Ln файл в iCloud?",
+    "few": "Добавить %Ln файла в iCloud?",
+    "many": "Добавить %Ln файлов в iCloud?",
+    "other": "Добавить %Ln файлов в iCloud?"
+  },
   "Add photos and videos from this computer to iCloud": "Добавить фото и видео с этого компьютера в iCloud",
   "Add photos and videos to iCloud (Ctrl+Shift+I)": "Добавить фото и видео в iCloud (Ctrl+Shift+I)",
   "Add to iCloud": "Добавить в iCloud",
   "Can’t add photos while iCloud isn’t connected. Sign in or check the connection, then try again.": "Нельзя добавить фото без подключения к iCloud. Войдите или проверьте подключение и повторите попытку.",
   "Couldn’t add these files to iCloud.": "Не удалось добавить эти файлы в iCloud.",
   "Couldn’t save the pasted image.": "Не удалось сохранить вставленное изображение.",
-  "Didn’t add %Ln files.": { "one": "Добавление %Ln файла отменено.", "few": "Добавление %Ln файлов отменено.", "many": "Добавление %Ln файлов отменено.", "other": "Добавление %Ln файлов отменено." },
+  "Didn’t add %Ln files.": {
+    "one": "Добавление %Ln файла отменено.",
+    "few": "Добавление %Ln файлов отменено.",
+    "many": "Добавление %Ln файлов отменено.",
+    "other": "Добавление %Ln файлов отменено."
+  },
   "Discard Failed Uploads": "Удалить неудавшиеся выгрузки",
   "Discard Upload": "Отменить выгрузку",
   "Don’t add these files (Ctrl+Z)": "Не добавлять эти файлы (Ctrl+Z)",
   "iCloud didn’t accept this file.": "iCloud не принял этот файл.",
   "Import…": "Импортировать…",
   "Import Folder…": "Импортировать папку…",
-  "%Ln files couldn’t be uploaded": { "one": "Не удалось выгрузить %Ln файл", "few": "Не удалось выгрузить %Ln файла", "many": "Не удалось выгрузить %Ln файлов", "other": "Не удалось выгрузить %Ln файлов" },
-  "%Ln uploads waiting for iCloud": { "one": "%Ln выгрузка ждёт iCloud", "few": "%Ln выгрузки ждут iCloud", "many": "%Ln выгрузок ждут iCloud", "other": "%Ln выгрузки ждут iCloud" },
-  "%Ln files waiting to upload": { "one": "%Ln файл ожидает выгрузки", "few": "%Ln файла ожидают выгрузки", "many": "%Ln файлов ожидают выгрузки", "other": "%Ln файлов ожидают выгрузки" },
-  "%Ln uploads waiting: changes to iCloud are off": { "one": "%Ln выгрузка ждёт: изменения в iCloud отключены", "few": "%Ln выгрузки ждут: изменения в iCloud отключены", "many": "%Ln выгрузок ждут: изменения в iCloud отключены", "other": "%Ln выгрузки ждут: изменения в iCloud отключены" },
+  "%Ln files couldn’t be uploaded": {
+    "one": "Не удалось выгрузить %Ln файл",
+    "few": "Не удалось выгрузить %Ln файла",
+    "many": "Не удалось выгрузить %Ln файлов",
+    "other": "Не удалось выгрузить %Ln файлов"
+  },
+  "%Ln uploads waiting for iCloud": {
+    "one": "%Ln выгрузка ждёт iCloud",
+    "few": "%Ln выгрузки ждут iCloud",
+    "many": "%Ln выгрузок ждут iCloud",
+    "other": "%Ln выгрузки ждут iCloud"
+  },
+  "%Ln files waiting to upload": {
+    "one": "%Ln файл ожидает выгрузки",
+    "few": "%Ln файла ожидают выгрузки",
+    "many": "%Ln файлов ожидают выгрузки",
+    "other": "%Ln файлов ожидают выгрузки"
+  },
+  "%Ln uploads waiting: changes to iCloud are off": {
+    "one": "%Ln выгрузка ждёт: изменения в iCloud отключены",
+    "few": "%Ln выгрузки ждут: изменения в iCloud отключены",
+    "many": "%Ln выгрузок ждут: изменения в iCloud отключены",
+    "other": "%Ln выгрузки ждут: изменения в iCloud отключены"
+  },
   "No photos or videos to add.": "Нет фото или видео для добавления.",
   "Nothing to paste. Copy a photo or a photo file first.": "Нечего вставлять. Сначала скопируйте фото или файл изображения.",
   "Only files on this computer can be added. Save the image first, then add the file.": "Можно добавлять только файлы с этого компьютера. Сначала сохраните изображение, затем добавьте файл.",
   "Pasted image": "Вставленное изображение",
   "Retry Failed Uploads": "Повторить неудавшиеся выгрузки",
   "Retry Upload": "Повторить выгрузку",
-  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": { "one": "Пропущены %1 и ещё %Ln файл: iCloud не поддерживает файлы этого типа.", "few": "Пропущены %1 и ещё %Ln файла: iCloud не поддерживает файлы этого типа.", "many": "Пропущены %1 и ещё %Ln файлов: iCloud не поддерживает файлы этого типа.", "other": "Пропущены %1 и ещё %Ln файлов: iCloud не поддерживает файлы этого типа." },
+  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
+    "one": "Пропущены %1 и ещё %Ln файл: iCloud не поддерживает файлы этого типа.",
+    "few": "Пропущены %1 и ещё %Ln файла: iCloud не поддерживает файлы этого типа.",
+    "many": "Пропущены %1 и ещё %Ln файлов: iCloud не поддерживает файлы этого типа.",
+    "other": "Пропущены %1 и ещё %Ln файлов: iCloud не поддерживает файлы этого типа."
+  },
   "Skipped %1: iCloud doesn’t take this kind of file.": "Пропущен файл %1: iCloud не поддерживает файлы этого типа.",
   "Still adding the last files. Try again in a moment.": "Предыдущие файлы ещё добавляются. Повторите через мгновение.",
   "The file is no longer there.": "Файл больше не существует.",
@@ -389,13 +539,23 @@
   "Undo": "Отменить",
   "Upload failed": "Ошибка выгрузки",
   "Uploading": "Выгрузка",
-  "Uploading %Ln files to iCloud…": { "one": "Выгрузка %Ln файла в iCloud…", "few": "Выгрузка %Ln файлов в iCloud…", "many": "Выгрузка %Ln файлов в iCloud…", "other": "Выгрузка %Ln файлов в iCloud…" },
+  "Uploading %Ln files to iCloud…": {
+    "one": "Выгрузка %Ln файла в iCloud…",
+    "few": "Выгрузка %Ln файлов в iCloud…",
+    "many": "Выгрузка %Ln файлов в iCloud…",
+    "other": "Выгрузка %Ln файлов в iCloud…"
+  },
   "Waiting to upload": "Ожидание выгрузки",
   "Undo adding files": "Отменить добавление файлов",
   "This file is still uploading to iCloud.": "Этот файл ещё отправляется в iCloud.",
   "Paste": "Вставить",
   "Upload paused": "Выгрузка приостановлена",
-  "Drop to add %Ln items to iCloud Photos": { "one": "Отпустите, чтобы добавить %Ln объект в Фото iCloud", "few": "Отпустите, чтобы добавить %Ln объекта в Фото iCloud", "many": "Отпустите, чтобы добавить %Ln объектов в Фото iCloud", "other": "Отпустите, чтобы добавить %Ln объектов в Фото iCloud" },
+  "Drop to add %Ln items to iCloud Photos": {
+    "one": "Отпустите, чтобы добавить %Ln объект в Фото iCloud",
+    "few": "Отпустите, чтобы добавить %Ln объекта в Фото iCloud",
+    "many": "Отпустите, чтобы добавить %Ln объектов в Фото iCloud",
+    "other": "Отпустите, чтобы добавить %Ln объектов в Фото iCloud"
+  },
   "This album can’t take photos. Choose an album of your own.": "В этот альбом нельзя добавлять фото. Выберите собственный альбом.",
   "Shared albums can’t take photos from Chitra yet.": "Chitra пока не может добавлять фото в общие альбомы.",
   "Folders hold albums, not photos. Drop on an album inside it.": "Папки содержат альбомы, а не фото. Перетащите на альбом внутри папки.",
@@ -412,19 +572,59 @@
   "Deleted “%1”.": "Альбом «%1» удалён.",
   "Couldn’t delete “%1”. Try again.": "Не удалось удалить «%1». Повторите попытку.",
   "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "iCloud не подтвердил удаление «%1». Проверьте свои альбомы, прежде чем повторить попытку.",
-  "Add %Ln files to “%1”?": { "one": "Добавить %Ln файл в «%1»?", "few": "Добавить %Ln файла в «%1»?", "many": "Добавить %Ln файлов в «%1»?", "other": "Добавить %Ln файлов в «%1»?" },
-  "Add %Ln files from “%1” to “%2”?": { "one": "Добавить %Ln файл из «%1» в «%2»?", "few": "Добавить %Ln файла из «%1» в «%2»?", "many": "Добавить %Ln файлов из «%1» в «%2»?", "other": "Добавить %Ln файлов из «%1» в «%2»?" },
-  "Adding %Ln files to “%1”": { "one": "Добавление %Ln файла в «%1»", "few": "Добавление %Ln файлов в «%1»", "many": "Добавление %Ln файлов в «%1»", "other": "Добавление %Ln файлов в «%1»" },
-  "Drop to add %Ln items to “%1”": { "one": "Отпустите, чтобы добавить %Ln объект в «%1»", "few": "Отпустите, чтобы добавить %Ln объекта в «%1»", "many": "Отпустите, чтобы добавить %Ln объектов в «%1»", "other": "Отпустите, чтобы добавить %Ln объектов в «%1»" },
+  "Add %Ln files to “%1”?": {
+    "one": "Добавить %Ln файл в «%1»?",
+    "few": "Добавить %Ln файла в «%1»?",
+    "many": "Добавить %Ln файлов в «%1»?",
+    "other": "Добавить %Ln файлов в «%1»?"
+  },
+  "Add %Ln files from “%1” to “%2”?": {
+    "one": "Добавить %Ln файл из «%1» в «%2»?",
+    "few": "Добавить %Ln файла из «%1» в «%2»?",
+    "many": "Добавить %Ln файлов из «%1» в «%2»?",
+    "other": "Добавить %Ln файлов из «%1» в «%2»?"
+  },
+  "Adding %Ln files to “%1”": {
+    "one": "Добавление %Ln файла в «%1»",
+    "few": "Добавление %Ln файлов в «%1»",
+    "many": "Добавление %Ln файлов в «%1»",
+    "other": "Добавление %Ln файлов в «%1»"
+  },
+  "Drop to add %Ln items to “%1”": {
+    "one": "Отпустите, чтобы добавить %Ln объект в «%1»",
+    "few": "Отпустите, чтобы добавить %Ln объекта в «%1»",
+    "many": "Отпустите, чтобы добавить %Ln объектов в «%1»",
+    "other": "Отпустите, чтобы добавить %Ln объектов в «%1»"
+  },
   "Answer the open question first, then add these files again.": "Сначала ответьте на открытый запрос, затем добавьте эти файлы снова.",
-  "Skipped %Ln files still uploading to iCloud.": { "one": "Пропущен %Ln файл, который ещё отправляется в iCloud.", "few": "Пропущены %Ln файла, которые ещё отправляются в iCloud.", "many": "Пропущено %Ln файлов, которые ещё отправляются в iCloud.", "other": "Пропущено %Ln файлов, которые ещё отправляются в iCloud." },
+  "Skipped %Ln files still uploading to iCloud.": {
+    "one": "Пропущен %Ln файл, который ещё отправляется в iCloud.",
+    "few": "Пропущены %Ln файла, которые ещё отправляются в iCloud.",
+    "many": "Пропущено %Ln файлов, которые ещё отправляются в iCloud.",
+    "other": "Пропущено %Ln файлов, которые ещё отправляются в iCloud."
+  },
   "iCloud can’t take new albums from Chitra right now.": "Сейчас iCloud не может создавать новые альбомы из Chitra.",
-  "Add %Ln files to a new album?": { "one": "Добавить %Ln файл в новый альбом?", "few": "Добавить %Ln файла в новый альбом?", "many": "Добавить %Ln файлов в новый альбом?", "other": "Добавить %Ln файлов в новый альбом?" },
+  "Add %Ln files to a new album?": {
+    "one": "Добавить %Ln файл в новый альбом?",
+    "few": "Добавить %Ln файла в новый альбом?",
+    "many": "Добавить %Ln файлов в новый альбом?",
+    "other": "Добавить %Ln файлов в новый альбом?"
+  },
   "Creating “%1” in iCloud…": "Создание «%1» в iCloud…",
   "Couldn’t create “%1” in iCloud. Nothing was added.": "Не удалось создать «%1» в iCloud. Ничего не добавлено.",
-  "Drop to add %Ln items to a new album": { "one": "Отпустите, чтобы добавить %Ln объект в новый альбом", "few": "Отпустите, чтобы добавить %Ln объекта в новый альбом", "many": "Отпустите, чтобы добавить %Ln объектов в новый альбом", "other": "Отпустите, чтобы добавить %Ln объектов в новый альбом" },
+  "Drop to add %Ln items to a new album": {
+    "one": "Отпустите, чтобы добавить %Ln объект в новый альбом",
+    "few": "Отпустите, чтобы добавить %Ln объекта в новый альбом",
+    "many": "Отпустите, чтобы добавить %Ln объектов в новый альбом",
+    "other": "Отпустите, чтобы добавить %Ln объектов в новый альбом"
+  },
   "Album name": "Название альбома",
-  "Another app wants to create this album in iCloud with %Ln items.": { "one": "Другая программа просит создать этот альбом в iCloud с %Ln объектом.", "few": "Другая программа просит создать этот альбом в iCloud с %Ln объектами.", "many": "Другая программа просит создать этот альбом в iCloud с %Ln объектами.", "other": "Другая программа просит создать этот альбом в iCloud с %Ln объекта." },
+  "Another app wants to create this album in iCloud with %Ln items.": {
+    "one": "Другая программа просит создать этот альбом в iCloud с %Ln объектом.",
+    "few": "Другая программа просит создать этот альбом в iCloud с %Ln объектами.",
+    "many": "Другая программа просит создать этот альбом в iCloud с %Ln объектами.",
+    "other": "Другая программа просит создать этот альбом в iCloud с %Ln объекта."
+  },
   "%Ln proposed items can’t be added and are left out.": {
     "one": "%Ln предложенный объект нельзя добавить, он будет пропущен.",
     "few": "%Ln предложенных объекта нельзя добавить, они будут пропущены.",
@@ -547,7 +747,6 @@
   "Kind: %1": "Тип: %1",
   "Camera: %1": "Камера: %1",
   "Change how this is understood": "Изменить, как это понимается",
-  "Change how a word is understood": "Изменить, как понимается слово из запроса",
   "Searching…": "Поиск…",
   "Remove %1": "Убрать: %1",
   "Search photos": "Поиск фото",
@@ -574,7 +773,12 @@
   "Press Esc to go back to your photos.": "Нажмите Esc, чтобы вернуться к фото.",
   "Search": "Поиск",
   "Search photos, or places in Places": "Поиск фото или мест в разделе «Места»",
-  "Best %Ln matches": { "one": "%Ln лучший результат", "few": "%Ln лучших результата", "many": "%Ln лучших результатов", "other": "%Ln лучших результата" },
+  "Best %Ln matches": {
+    "one": "%Ln лучший результат",
+    "few": "%Ln лучших результата",
+    "many": "%Ln лучших результатов",
+    "other": "%Ln лучших результата"
+  },
   "People": "Люди",
   "Scanned %1 of %2 photos for faces so far": "Поиск лиц: пока проанализировано %1 из %2 фото",
   "Couldn’t count each person’s photos": "Не удалось подсчитать фото каждого человека",
@@ -598,7 +802,12 @@
   "Downloading graphics card support (%1)…": "Загрузка поддержки видеокарты (%1)…",
   "Downloads about %1 first.": "Сначала загружается около %1.",
   "Downloads up to %1 first.": "Сначала загружается до %1.",
-  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {"one": "Готово, но %Ln фото не удалось загрузить. Можно повторить попытку позже.", "few": "Готово, но %Ln фото не удалось загрузить. Можно повторить попытку позже.", "many": "Готово, но %Ln фото не удалось загрузить. Можно повторить попытку позже.", "other": "Готово, но %Ln фото не удалось загрузить. Можно повторить попытку позже."},
+  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {
+    "one": "Готово, но %Ln фото не удалось загрузить. Можно повторить попытку позже.",
+    "few": "Готово, но %Ln фото не удалось загрузить. Можно повторить попытку позже.",
+    "many": "Готово, но %Ln фото не удалось загрузить. Можно повторить попытку позже.",
+    "other": "Готово, но %Ln фото не удалось загрузить. Можно повторить попытку позже."
+  },
   "Preparing search…": "Подготовка поиска…",
   "Search isn’t ready yet": "Поиск ещё не готов",
   "Chitra is scanning your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra анализирует ваши фото. Можно продолжать им пользоваться; фото остаются на этом компьютере.",
@@ -620,7 +829,12 @@
   "Manual": "Вручную",
   "No photos here yet. They’ll be scanned as they arrive.": "Здесь пока нет фото. Они будут проанализированы по мере появления.",
   "Some photos aren’t downloaded, and automatic downloads for search are off.": "Некоторые фото не загружены, а автоматическая загрузка для поиска отключена.",
-  "%Ln photos to download for search": { "one": "Для поиска осталось загрузить %Ln фото", "few": "Для поиска осталось загрузить %Ln фото", "many": "Для поиска осталось загрузить %Ln фото", "other": "Для поиска осталось загрузить %Ln фото" },
+  "%Ln photos to download for search": {
+    "one": "Для поиска осталось загрузить %Ln фото",
+    "few": "Для поиска осталось загрузить %Ln фото",
+    "many": "Для поиска осталось загрузить %Ln фото",
+    "other": "Для поиска осталось загрузить %Ln фото"
+  },
   "With a supported NVIDIA graphics card, it’s faster and downloads another %1.": "С поддерживаемой видеокартой NVIDIA всё работает быстрее, но загружается ещё %1.",
   "Downloads up to %1 more to use your NVIDIA graphics card.": "Чтобы использовать видеокарту NVIDIA, загружается ещё до %1.",
   "Scan more photos?": "Проанализировать ещё фото?",
@@ -641,28 +855,128 @@
   "This can take a while in a large library.": "В большой медиатеке это может занять некоторое время.",
   "Chitra scans your photos once, so you can search by what’s in them. Your photos stay on this computer.": "Chitra анализирует ваши фото один раз, чтобы вы могли искать по тому, что на них изображено. Фото остаются на этом компьютере.",
   "Your photos stay on this computer. You can stop at any time and continue later.": "Ваши фото остаются на этом компьютере. Можно остановить в любой момент и продолжить позже.",
-  "%Ln more are left for another time.": {"one": "Ещё %Ln останется на другой раз.", "few": "Ещё %Ln останутся на другой раз.", "many": "Ещё %Ln останутся на другой раз.", "other": "Ещё %Ln останутся на другой раз."},
-  "About %Ln hours left in this step": {"one": "На этом шаге остался примерно %Ln час", "few": "На этом шаге осталось примерно %Ln часа", "many": "На этом шаге осталось примерно %Ln часов", "other": "На этом шаге осталось примерно %Ln часа"},
-  "About %Ln minutes left in this step": {"one": "На этом шаге осталась примерно %Ln минута", "few": "На этом шаге осталось примерно %Ln минуты", "many": "На этом шаге осталось примерно %Ln минут", "other": "На этом шаге осталось примерно %Ln минуты"},
-  "Done. %Ln photos are left for another time.": {"one": "Готово. %Ln фото осталось на другой раз.", "few": "Готово. %Ln фото остались на другой раз.", "many": "Готово. %Ln фото остались на другой раз.", "other": "Готово. %Ln фото остались на другой раз."},
-  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": { "one": "Из iCloud загружается увеличенная версия %Ln фото, по нескольку МБ, чтобы прочитать текст.", "few": "Из iCloud загружаются увеличенные версии %Ln фото, по нескольку МБ каждая, чтобы прочитать текст.", "many": "Из iCloud загружаются увеличенные версии %Ln фото, по нескольку МБ каждая, чтобы прочитать текст.", "other": "Из iCloud загружаются увеличенные версии %Ln фото, по нескольку МБ каждая, чтобы прочитать текст." },
-  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": { "one": "Из iCloud загружается миниатюра %Ln фото, около %1, чтобы найти лица.", "few": "Из iCloud загружаются миниатюры %Ln фото, около %1, чтобы найти лица.", "many": "Из iCloud загружаются миниатюры %Ln фото, около %1, чтобы найти лица.", "other": "Из iCloud загружаются миниатюры %Ln фото, около %1, чтобы найти лица." },
-  "Add %Ln Photos to Favorites": { "one": "Добавить %Ln фото в избранное", "few": "Добавить %Ln фото в избранное", "many": "Добавить %Ln фото в избранное", "other": "Добавить %Ln фото в избранное" },
-  "Remove %Ln Photos from Favorites": { "one": "Удалить %Ln фото из избранного", "few": "Удалить %Ln фото из избранного", "many": "Удалить %Ln фото из избранного", "other": "Удалить %Ln фото из избранного" },
-  "Copy %Ln Photos": { "one": "Скопировать %Ln фото", "few": "Скопировать %Ln фото", "many": "Скопировать %Ln фото", "other": "Скопировать %Ln фото" },
-  "Delete %Ln Photos": { "one": "Удалить %Ln фото", "few": "Удалить %Ln фото", "many": "Удалить %Ln фото", "other": "Удалить %Ln фото" },
-  "Select up to %Ln photos at a time": { "one": "Выберите не больше %Ln фото за раз", "few": "Выберите не больше %Ln фото за раз", "many": "Выберите не больше %Ln фото за раз", "other": "Выберите не больше %Ln фото за раз" },
-  "Move %Ln photos to Recently Deleted?": { "one": "Переместить %Ln фото в «Недавно удалённые»?", "few": "Переместить %Ln фото в «Недавно удалённые»?", "many": "Переместить %Ln фото в «Недавно удалённые»?", "other": "Переместить %Ln фото в «Недавно удалённые»?" },
+  "%Ln more are left for another time.": {
+    "one": "Ещё %Ln останется на другой раз.",
+    "few": "Ещё %Ln останутся на другой раз.",
+    "many": "Ещё %Ln останутся на другой раз.",
+    "other": "Ещё %Ln останутся на другой раз."
+  },
+  "About %Ln hours left in this step": {
+    "one": "На этом шаге остался примерно %Ln час",
+    "few": "На этом шаге осталось примерно %Ln часа",
+    "many": "На этом шаге осталось примерно %Ln часов",
+    "other": "На этом шаге осталось примерно %Ln часа"
+  },
+  "About %Ln minutes left in this step": {
+    "one": "На этом шаге осталась примерно %Ln минута",
+    "few": "На этом шаге осталось примерно %Ln минуты",
+    "many": "На этом шаге осталось примерно %Ln минут",
+    "other": "На этом шаге осталось примерно %Ln минуты"
+  },
+  "Done. %Ln photos are left for another time.": {
+    "one": "Готово. %Ln фото осталось на другой раз.",
+    "few": "Готово. %Ln фото остались на другой раз.",
+    "many": "Готово. %Ln фото остались на другой раз.",
+    "other": "Готово. %Ln фото остались на другой раз."
+  },
+  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": {
+    "one": "Из iCloud загружается увеличенная версия %Ln фото, по нескольку МБ, чтобы прочитать текст.",
+    "few": "Из iCloud загружаются увеличенные версии %Ln фото, по нескольку МБ каждая, чтобы прочитать текст.",
+    "many": "Из iCloud загружаются увеличенные версии %Ln фото, по нескольку МБ каждая, чтобы прочитать текст.",
+    "other": "Из iCloud загружаются увеличенные версии %Ln фото, по нескольку МБ каждая, чтобы прочитать текст."
+  },
+  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": {
+    "one": "Из iCloud загружается миниатюра %Ln фото, около %1, чтобы найти лица.",
+    "few": "Из iCloud загружаются миниатюры %Ln фото, около %1, чтобы найти лица.",
+    "many": "Из iCloud загружаются миниатюры %Ln фото, около %1, чтобы найти лица.",
+    "other": "Из iCloud загружаются миниатюры %Ln фото, около %1, чтобы найти лица."
+  },
+  "Add %Ln Photos to Favorites": {
+    "one": "Добавить %Ln фото в избранное",
+    "few": "Добавить %Ln фото в избранное",
+    "many": "Добавить %Ln фото в избранное",
+    "other": "Добавить %Ln фото в избранное"
+  },
+  "Remove %Ln Photos from Favorites": {
+    "one": "Удалить %Ln фото из избранного",
+    "few": "Удалить %Ln фото из избранного",
+    "many": "Удалить %Ln фото из избранного",
+    "other": "Удалить %Ln фото из избранного"
+  },
+  "Copy %Ln Photos": {
+    "one": "Скопировать %Ln фото",
+    "few": "Скопировать %Ln фото",
+    "many": "Скопировать %Ln фото",
+    "other": "Скопировать %Ln фото"
+  },
+  "Delete %Ln Photos": {
+    "one": "Удалить %Ln фото",
+    "few": "Удалить %Ln фото",
+    "many": "Удалить %Ln фото",
+    "other": "Удалить %Ln фото"
+  },
+  "Select up to %Ln photos at a time": {
+    "one": "Выберите не больше %Ln фото за раз",
+    "few": "Выберите не больше %Ln фото за раз",
+    "many": "Выберите не больше %Ln фото за раз",
+    "other": "Выберите не больше %Ln фото за раз"
+  },
+  "Move %Ln photos to Recently Deleted?": {
+    "one": "Переместить %Ln фото в «Недавно удалённые»?",
+    "few": "Переместить %Ln фото в «Недавно удалённые»?",
+    "many": "Переместить %Ln фото в «Недавно удалённые»?",
+    "other": "Переместить %Ln фото в «Недавно удалённые»?"
+  },
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Они будут удалены из медиатеки Фото iCloud на всех ваших устройствах. Их можно восстановить из раздела «Недавно удалённые» на iCloud.com или устройстве Apple в течение 30 дней.",
-  "Couldn’t favorite %Ln photos": { "one": "Не удалось добавить %Ln фото в избранное", "few": "Не удалось добавить %Ln фото в избранное", "many": "Не удалось добавить %Ln фото в избранное", "other": "Не удалось добавить %Ln фото в избранное" },
-  "Couldn’t unfavorite %Ln photos": { "one": "Не удалось удалить %Ln фото из избранного", "few": "Не удалось удалить %Ln фото из избранного", "many": "Не удалось удалить %Ln фото из избранного", "other": "Не удалось удалить %Ln фото из избранного" },
-  "Skipped %Ln photos that can’t be changed": { "one": "Пропущено %Ln фото: его нельзя изменить", "few": "Пропущено %Ln фото: их нельзя изменить", "many": "Пропущено %Ln фото: их нельзя изменить", "other": "Пропущено %Ln фото: их нельзя изменить" },
-  "Couldn’t delete %Ln photos": { "one": "Не удалось удалить %Ln фото", "few": "Не удалось удалить %Ln фото", "many": "Не удалось удалить %Ln фото", "other": "Не удалось удалить %Ln фото" },
-  "%Ln photos deleted": { "one": "Удалено %Ln фото", "few": "Удалено %Ln фото", "many": "Удалено %Ln фото", "other": "Удалено %Ln фото" },
+  "Couldn’t favorite %Ln photos": {
+    "one": "Не удалось добавить %Ln фото в избранное",
+    "few": "Не удалось добавить %Ln фото в избранное",
+    "many": "Не удалось добавить %Ln фото в избранное",
+    "other": "Не удалось добавить %Ln фото в избранное"
+  },
+  "Couldn’t unfavorite %Ln photos": {
+    "one": "Не удалось удалить %Ln фото из избранного",
+    "few": "Не удалось удалить %Ln фото из избранного",
+    "many": "Не удалось удалить %Ln фото из избранного",
+    "other": "Не удалось удалить %Ln фото из избранного"
+  },
+  "Skipped %Ln photos that can’t be changed": {
+    "one": "Пропущено %Ln фото: его нельзя изменить",
+    "few": "Пропущено %Ln фото: их нельзя изменить",
+    "many": "Пропущено %Ln фото: их нельзя изменить",
+    "other": "Пропущено %Ln фото: их нельзя изменить"
+  },
+  "Couldn’t delete %Ln photos": {
+    "one": "Не удалось удалить %Ln фото",
+    "few": "Не удалось удалить %Ln фото",
+    "many": "Не удалось удалить %Ln фото",
+    "other": "Не удалось удалить %Ln фото"
+  },
+  "%Ln photos deleted": {
+    "one": "Удалено %Ln фото",
+    "few": "Удалено %Ln фото",
+    "many": "Удалено %Ln фото",
+    "other": "Удалено %Ln фото"
+  },
   "Too many photos to copy at once. Export them instead.": "Слишком много фото, чтобы скопировать за раз. Лучше экспортируйте их.",
-  "Downloading %Ln photos…": { "one": "Загрузка %Ln фото…", "few": "Загрузка %Ln фото…", "many": "Загрузка %Ln фото…", "other": "Загрузка %Ln фото…" },
-  "Couldn’t copy %Ln photos": { "one": "Не удалось скопировать %Ln фото", "few": "Не удалось скопировать %Ln фото", "many": "Не удалось скопировать %Ln фото", "other": "Не удалось скопировать %Ln фото" },
-  "Copied %Ln photos": { "one": "Скопировано %Ln фото", "few": "Скопировано %Ln фото", "many": "Скопировано %Ln фото", "other": "Скопировано %Ln фото" },
+  "Downloading %Ln photos…": {
+    "one": "Загрузка %Ln фото…",
+    "few": "Загрузка %Ln фото…",
+    "many": "Загрузка %Ln фото…",
+    "other": "Загрузка %Ln фото…"
+  },
+  "Couldn’t copy %Ln photos": {
+    "one": "Не удалось скопировать %Ln фото",
+    "few": "Не удалось скопировать %Ln фото",
+    "many": "Не удалось скопировать %Ln фото",
+    "other": "Не удалось скопировать %Ln фото"
+  },
+  "Copied %Ln photos": {
+    "one": "Скопировано %Ln фото",
+    "few": "Скопировано %Ln фото",
+    "many": "Скопировано %Ln фото",
+    "other": "Скопировано %Ln фото"
+  },
   "Move around": "Перемещение",
   "Views": "Виды",
   "Photos": "Фото",
@@ -684,7 +998,6 @@
   "Seek in a playing video": "Перемотка воспроизводимого видео",
   "One frame back or forward": "На кадр назад или вперёд",
   "Zoom to fit, then close": "Вписать в окно, затем закрыть",
-  "Clear the search": "Завершить поиск",
   "Add photos to iCloud": "Добавить фото в iCloud",
   "Add copied photos or files": "Добавить скопированные фото или файлы",
   "Filter shortcuts": "Фильтр сочетаний клавиш",
@@ -702,22 +1015,82 @@
   "Still adding the last photos. Try again in a moment.": "Предыдущие фото ещё добавляются. Повторите попытку чуть позже.",
   "Add photos to an album": "Добавить фото в альбом",
   "Select photos in the library and press A, or drop files here.": "Выберите фото в медиатеке и нажмите A или перетащите файлы сюда.",
-  "Add %Ln Photos to an Album…": { "one": "Добавить %Ln фото в альбом…", "few": "Добавить %Ln фото в альбом…", "many": "Добавить %Ln фото в альбом…", "other": "Добавить %Ln фото в альбом…" },
-  "Add %Ln Photos to an Album": { "one": "Добавить %Ln фото в альбом", "few": "Добавить %Ln фото в альбом", "many": "Добавить %Ln фото в альбом", "other": "Добавить %Ln фото в альбом" },
-  "%Ln photos can’t be added to albums and are left out.": { "one": "%Ln фото нельзя добавить в альбомы, оно будет пропущено.", "few": "%Ln фото нельзя добавить в альбомы, они будут пропущены.", "many": "%Ln фото нельзя добавить в альбомы, они будут пропущены.", "other": "%Ln фото нельзя добавить в альбомы, они будут пропущены." },
-  "%Ln photos will be added to it.": { "one": "В него будет добавлено %Ln фото.", "few": "В него будет добавлено %Ln фото.", "many": "В него будет добавлено %Ln фото.", "other": "В него будет добавлено %Ln фото." },
-  "Adding %Ln photos to “%1”…": { "one": "Добавление %Ln фото в «%1»…", "few": "Добавление %Ln фото в «%1»…", "many": "Добавление %Ln фото в «%1»…", "other": "Добавление %Ln фото в «%1»…" },
-  "Added %Ln photos to “%1”.": { "one": "%Ln фото добавлено в «%1».", "few": "%Ln фото добавлено в «%1».", "many": "%Ln фото добавлено в «%1».", "other": "%Ln фото добавлено в «%1»." },
+  "Add %Ln Photos to an Album…": {
+    "one": "Добавить %Ln фото в альбом…",
+    "few": "Добавить %Ln фото в альбом…",
+    "many": "Добавить %Ln фото в альбом…",
+    "other": "Добавить %Ln фото в альбом…"
+  },
+  "Add %Ln Photos to an Album": {
+    "one": "Добавить %Ln фото в альбом",
+    "few": "Добавить %Ln фото в альбом",
+    "many": "Добавить %Ln фото в альбом",
+    "other": "Добавить %Ln фото в альбом"
+  },
+  "%Ln photos can’t be added to albums and are left out.": {
+    "one": "%Ln фото нельзя добавить в альбомы, оно будет пропущено.",
+    "few": "%Ln фото нельзя добавить в альбомы, они будут пропущены.",
+    "many": "%Ln фото нельзя добавить в альбомы, они будут пропущены.",
+    "other": "%Ln фото нельзя добавить в альбомы, они будут пропущены."
+  },
+  "%Ln photos will be added to it.": {
+    "one": "В него будет добавлено %Ln фото.",
+    "few": "В него будет добавлено %Ln фото.",
+    "many": "В него будет добавлено %Ln фото.",
+    "other": "В него будет добавлено %Ln фото."
+  },
+  "Adding %Ln photos to “%1”…": {
+    "one": "Добавление %Ln фото в «%1»…",
+    "few": "Добавление %Ln фото в «%1»…",
+    "many": "Добавление %Ln фото в «%1»…",
+    "other": "Добавление %Ln фото в «%1»…"
+  },
+  "Added %Ln photos to “%1”.": {
+    "one": "%Ln фото добавлено в «%1».",
+    "few": "%Ln фото добавлено в «%1».",
+    "many": "%Ln фото добавлено в «%1».",
+    "other": "%Ln фото добавлено в «%1»."
+  },
   "Already in “%1”.": "Уже в альбоме «%1».",
   "Still saving your last change. Try again in a moment.": "Последнее изменение ещё сохраняется. Повторите попытку чуть позже.",
-  "Added to “%1”; %Ln photos were left out.": {"one": "Добавлено в «%1»; %Ln фото пропущено.", "few": "Добавлено в «%1»; %Ln фото пропущено.", "many": "Добавлено в «%1»; %Ln фото пропущено.", "other": "Добавлено в «%1»; %Ln фото пропущено."},
-  "%Ln photos couldn’t be added to “%1”.": { "one": "%Ln фото не удалось добавить в «%1».", "few": "%Ln фото не удалось добавить в «%1».", "many": "%Ln фото не удалось добавить в «%1».", "other": "%Ln фото не удалось добавить в «%1»." },
-  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud не подтвердил добавление %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.", "few": "iCloud не подтвердил добавление %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.", "many": "iCloud не подтвердил добавление %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.", "other": "iCloud не подтвердил добавление %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку." },
+  "Added to “%1”; %Ln photos were left out.": {
+    "one": "Добавлено в «%1»; %Ln фото пропущено.",
+    "few": "Добавлено в «%1»; %Ln фото пропущено.",
+    "many": "Добавлено в «%1»; %Ln фото пропущено.",
+    "other": "Добавлено в «%1»; %Ln фото пропущено."
+  },
+  "%Ln photos couldn’t be added to “%1”.": {
+    "one": "%Ln фото не удалось добавить в «%1».",
+    "few": "%Ln фото не удалось добавить в «%1».",
+    "many": "%Ln фото не удалось добавить в «%1».",
+    "other": "%Ln фото не удалось добавить в «%1»."
+  },
+  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": {
+    "one": "iCloud не подтвердил добавление %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.",
+    "few": "iCloud не подтвердил добавление %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.",
+    "many": "iCloud не подтвердил добавление %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.",
+    "other": "iCloud не подтвердил добавление %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку."
+  },
   "Up to date": "Всё актуально",
   "Checked just now": "Проверено только что",
-  "Checked %Ln minutes ago": { "one": "Проверено %Ln минуту назад", "few": "Проверено %Ln минуты назад", "many": "Проверено %Ln минут назад", "other": "Проверено %Ln минуты назад" },
-  "Checked %Ln hours ago": { "one": "Проверено %Ln час назад", "few": "Проверено %Ln часа назад", "many": "Проверено %Ln часов назад", "other": "Проверено %Ln часа назад" },
-  "Checked %Ln days ago": { "one": "Проверено %Ln день назад", "few": "Проверено %Ln дня назад", "many": "Проверено %Ln дней назад", "other": "Проверено %Ln дня назад" },
+  "Checked %Ln minutes ago": {
+    "one": "Проверено %Ln минуту назад",
+    "few": "Проверено %Ln минуты назад",
+    "many": "Проверено %Ln минут назад",
+    "other": "Проверено %Ln минуты назад"
+  },
+  "Checked %Ln hours ago": {
+    "one": "Проверено %Ln час назад",
+    "few": "Проверено %Ln часа назад",
+    "many": "Проверено %Ln часов назад",
+    "other": "Проверено %Ln часа назад"
+  },
+  "Checked %Ln days ago": {
+    "one": "Проверено %Ln день назад",
+    "few": "Проверено %Ln дня назад",
+    "many": "Проверено %Ln дней назад",
+    "other": "Проверено %Ln дня назад"
+  },
   "Couldn’t finish syncing": "Не удалось завершить синхронизацию",
   "Chitra will try again at the next sync.": "Chitra повторит попытку при следующей синхронизации.",
   "Can’t reach iCloud right now.": "Сейчас iCloud недоступен.",
@@ -741,11 +1114,102 @@
   "Posting to “%1”…": "Публикация в «%1»…",
   "Stop Posting": "Остановить публикацию",
   "“%1” doesn’t take posts any more.": "Альбом «%1» больше не принимает публикации.",
-  "Post %Ln Photos to “%1”?": { "one": "Опубликовать %Ln фото в «%1»?", "few": "Опубликовать %Ln фото в «%1»?", "many": "Опубликовать %Ln фото в «%1»?", "other": "Опубликовать %Ln фото в «%1»?" },
-  "Posting %Ln photos to “%1”…": { "one": "Публикация %Ln фото в «%1»…", "few": "Публикация %Ln фото в «%1»…", "many": "Публикация %Ln фото в «%1»…", "other": "Публикация %Ln фото в «%1»…" },
-  "Posted %Ln photos to “%1”.": { "one": "%Ln фото опубликовано в «%1».", "few": "%Ln фото опубликовано в «%1».", "many": "%Ln фото опубликовано в «%1».", "other": "%Ln фото опубликовано в «%1»." },
-  "Stopped: %Ln photos were posted to “%1”.": { "one": "Остановлено: %Ln фото опубликовано в «%1».", "few": "Остановлено: %Ln фото опубликовано в «%1».", "many": "Остановлено: %Ln фото опубликовано в «%1».", "other": "Остановлено: %Ln фото опубликовано в «%1»." },
-  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": { "one": "iCloud не подтвердил публикацию %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.", "few": "iCloud не подтвердил публикацию %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.", "many": "iCloud не подтвердил публикацию %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.", "other": "iCloud не подтвердил публикацию %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку." },
-  "“%1” is full: %Ln photos weren’t posted.": { "one": "Альбом «%1» заполнен: %Ln фото не опубликовано.", "few": "Альбом «%1» заполнен: %Ln фото не опубликовано.", "many": "Альбом «%1» заполнен: %Ln фото не опубликовано.", "other": "Альбом «%1» заполнен: %Ln фото не опубликовано." },
-  "%Ln photos couldn’t be posted to “%1”.": { "one": "%Ln фото не удалось опубликовать в «%1».", "few": "%Ln фото не удалось опубликовать в «%1».", "many": "%Ln фото не удалось опубликовать в «%1».", "other": "%Ln фото не удалось опубликовать в «%1»." }
+  "Post %Ln Photos to “%1”?": {
+    "one": "Опубликовать %Ln фото в «%1»?",
+    "few": "Опубликовать %Ln фото в «%1»?",
+    "many": "Опубликовать %Ln фото в «%1»?",
+    "other": "Опубликовать %Ln фото в «%1»?"
+  },
+  "Posting %Ln photos to “%1”…": {
+    "one": "Публикация %Ln фото в «%1»…",
+    "few": "Публикация %Ln фото в «%1»…",
+    "many": "Публикация %Ln фото в «%1»…",
+    "other": "Публикация %Ln фото в «%1»…"
+  },
+  "Posted %Ln photos to “%1”.": {
+    "one": "%Ln фото опубликовано в «%1».",
+    "few": "%Ln фото опубликовано в «%1».",
+    "many": "%Ln фото опубликовано в «%1».",
+    "other": "%Ln фото опубликовано в «%1»."
+  },
+  "Stopped: %Ln photos were posted to “%1”.": {
+    "one": "Остановлено: %Ln фото опубликовано в «%1».",
+    "few": "Остановлено: %Ln фото опубликовано в «%1».",
+    "many": "Остановлено: %Ln фото опубликовано в «%1».",
+    "other": "Остановлено: %Ln фото опубликовано в «%1»."
+  },
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": {
+    "one": "iCloud не подтвердил публикацию %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.",
+    "few": "iCloud не подтвердил публикацию %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.",
+    "many": "iCloud не подтвердил публикацию %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку.",
+    "other": "iCloud не подтвердил публикацию %Ln фото в «%1». Проверьте альбом, прежде чем повторить попытку."
+  },
+  "“%1” is full: %Ln photos weren’t posted.": {
+    "one": "Альбом «%1» заполнен: %Ln фото не опубликовано.",
+    "few": "Альбом «%1» заполнен: %Ln фото не опубликовано.",
+    "many": "Альбом «%1» заполнен: %Ln фото не опубликовано.",
+    "other": "Альбом «%1» заполнен: %Ln фото не опубликовано."
+  },
+  "%Ln photos couldn’t be posted to “%1”.": {
+    "one": "%Ln фото не удалось опубликовать в «%1».",
+    "few": "%Ln фото не удалось опубликовать в «%1».",
+    "many": "%Ln фото не удалось опубликовать в «%1».",
+    "other": "%Ln фото не удалось опубликовать в «%1»."
+  },
+  "to": "по",
+  "%1 – %2": "%1 – %2",
+  "Recent search: %1": "Недавний поиск: %1",
+  "%1, in %Ln photos with %2": { "one": "%1: %Ln фото, где есть и %2", "few": "%1: %Ln фото, где есть и %2", "many": "%1: %Ln фото, где есть и %2", "other": "%1: %Ln фото, где есть и %2" },
+  "%1, %Ln photos": { "one": "%1, %Ln фото", "few": "%1, %Ln фото", "many": "%1, %Ln фото", "other": "%1, %Ln фото" },
+  "Dates…": "Даты…",
+  "Suggestions": "Подсказки",
+  "Remove from Recent Searches": "Удалить из недавних поисков",
+  "and %1": "и %1",
+  "or %1": "или %1",
+  "and": "и",
+  "or": "или",
+  "%1 or %2": "%1 или %2",
+  "Photos by month": "Фото по месяцам",
+  "Go to suggestions, or read a word another way": "Перейти к подсказкам или прочитать слово иначе",
+  "Choose a suggestion": "Выбрать подсказку",
+  "Remove a recent search": "Удалить недавний поиск",
+  "Stretch the chosen dates": "Расширить выбранные даты",
+  "Go back, close suggestions, or clear the search": "Назад, закрыть подсказки или завершить поиск",
+  "%Ln photos will be added to “%1” later.": {
+    "one": "%Ln фото будет добавлено в «%1» позже.",
+    "few": "%Ln фото будут добавлены в «%1» позже.",
+    "many": "%Ln фото будут добавлены в «%1» позже.",
+    "other": "%Ln фото будут добавлены в «%1» позже."
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "one": "Добавлено в «%1»; %Ln фото будет добавлено позже.",
+    "few": "Добавлено в «%1»; %Ln фото будут добавлены позже.",
+    "many": "Добавлено в «%1»; %Ln фото будут добавлены позже.",
+    "other": "Добавлено в «%1»; %Ln фото будут добавлены позже."
+  },
+  "Created “%1”; %Ln items will be added later.": {
+    "one": "Альбом «%1» создан; %Ln объект будет добавлен позже.",
+    "few": "Альбом «%1» создан; %Ln объекта будут добавлены позже.",
+    "many": "Альбом «%1» создан; %Ln объектов будут добавлены позже.",
+    "other": "Альбом «%1» создан; %Ln объекта будут добавлены позже."
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "one": "%Ln фото ждёт добавления в «%1»",
+    "few": "%Ln фото ждут добавления в «%1»",
+    "many": "%Ln фото ждут добавления в «%1»",
+    "other": "%Ln фото ждут добавления в «%1»"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "one": "%Ln фото ждёт добавления в альбомы",
+    "few": "%Ln фото ждут добавления в альбомы",
+    "many": "%Ln фото ждут добавления в альбомы",
+    "other": "%Ln фото ждут добавления в альбомы"
+  },
+  "Cancel Adding": "Отменить добавление",
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "one": "%Ln фото будет добавлено в «%1» позже; остальные пропущены.",
+    "few": "%Ln фото будут добавлены в «%1» позже; остальные пропущены.",
+    "many": "%Ln фото будут добавлены в «%1» позже; остальные пропущены.",
+    "other": "%Ln фото будут добавлены в «%1» позже; остальные пропущены."
+  }
 }

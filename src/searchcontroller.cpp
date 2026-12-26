@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QQmlEngine>
 
 #include <algorithm>
 #include <limits>
@@ -13,6 +14,8 @@
 
 #include "indexreader.h"
 #include "indexworker.h"
+#include "recorder.h"
+#include "searchsuggestions.h"
 
 namespace chitra {
 
@@ -85,7 +88,7 @@ SearchNames searchNames(const query::Names &found) {
     for (const QString &person : found.people)
         names.addPerson(person);
     for (const query::Names::Place &place : found.places)
-        names.add(place.names, {SearchChip::Place, place.label, {}, {}, 0, 0, place.region});
+        names.add(place.names, {SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
     for (const query::Names::Album &album : found.albums)
         names.add({album.title}, {SearchChip::Album, album.title.simplified(), {}, {album.id}});
     addKinds(&names);
@@ -113,10 +116,57 @@ SearchController::~SearchController() {
     m_namesPool.waitForDone();
 }
 
+SearchSuggestions *SearchController::suggestions() {
+    if (!m_suggestions) {
+        m_suggestions = std::make_unique<SearchSuggestions>(m_paths, this); // a child too, so that it can be found
+        m_suggestions->setLibrary(m_library);
+        m_suggestions->setNamed(m_named);
+        m_suggestions->setNames(m_names);
+        m_suggestions->setChips(m_query.chips);
+        connect(m_suggestions.get(), &SearchSuggestions::logged, this, &SearchController::logged);
+        connect(m_suggestions.get(), &SearchSuggestions::activeChanged, this, [this] {
+            if (m_suggestions->isActive())
+                prepare(); // the names of its places, should the catalog have changed while it was closed
+        });
+        QQmlEngine::setObjectOwnership(m_suggestions.get(), QQmlEngine::CppOwnership);
+        prepare(); // the names of places
+    }
+    return m_suggestions.get();
+}
+
+QObject *SearchController::suggestionsObject() {
+    return suggestions();
+}
+
+bool SearchController::forgetLibrary() {
+    m_named.clear();
+    m_names.reset();
+    m_namesOutdated = true;
+    ++m_namesEpoch; // names still being read are of the library that went
+    if (!m_suggestions)
+        return false; // nothing to make now: making it would read the library being removed
+    m_suggestions->setNamed({});
+    m_suggestions->setNames(nullptr);
+    m_suggestions->forgetLibrary();
+    return true;
+}
+
+void SearchController::setNamed(const QVector<NamedPerson> &named) {
+    m_named = named;
+    if (m_suggestions)
+        m_suggestions->setNamed(named);
+}
+
 QVariantList SearchController::chips() const {
     QVariantList list;
-    for (const SearchChip &chip : m_query.chips)
-        list << QVariantMap{{QStringLiteral("kind"), QLatin1String(kindKey(chip.kind))}, {QStringLiteral("label"), chip.label}};
+    for (const SearchChip &chip : m_query.chips) {
+        QVariantMap entry{{QStringLiteral("kind"), QLatin1String(kindKey(chip.kind))}, {QStringLiteral("label"), chip.label}};
+        if (chip.kind == SearchChip::Date) { // the date picker opens on them
+            entry.insert(QStringLiteral("firstDay"), chip.firstDay);
+            entry.insert(QStringLiteral("lastDay"), chip.lastDay);
+        }
+        list << entry;
+    }
     return list;
 }
 
@@ -145,14 +195,27 @@ QString SearchController::byFace() const {
 void SearchController::setLibrary(Library library) {
     const bool before = isOutdated();
     m_library = library;
+    if (m_suggestions)
+        m_suggestions->setLibrary(library);
     if (isOutdated() != before)
         emit resultChanged();
 }
 
 void SearchController::catalogChanged() {
     m_namesOutdated = true;
-    if (m_typed)
-        prepare(); // what is on the line may be read another way now
+    if (m_suggestions)
+        m_suggestions->catalogChanged();
+    if (wantsNames())
+        prepare(); // what is on the line may be read another way now, and the shelf have other places
+}
+
+void SearchController::indexChanged() {
+    if (m_suggestions)
+        m_suggestions->indexChanged(); // the people's numbers, and their order
+}
+
+bool SearchController::wantsNames() const {
+    return m_typed || (m_suggestions && m_suggestions->isActive());
 }
 
 void SearchController::prepare() {
@@ -197,14 +260,22 @@ void SearchController::loadNames() {
     if (std::exchange(m_loadingNames, true))
         return;
     m_namesOutdated = false;
-    m_namesPool.start([this, paths = m_paths] {
+    m_namesPool.start([this, paths = m_paths, epoch = m_namesEpoch] {
         QString error;
         query::Names found;
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
         if (catalog.open(&error))
             found = catalog.names(&error);
         auto names = error.isEmpty() ? std::make_shared<const SearchNames>(searchNames(found)) : nullptr;
-        QMetaObject::invokeMethod(this, [this, names = std::move(names), error] { namesLoaded(names, error); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, names = std::move(names), error, epoch] {
+            if (epoch == m_namesEpoch) {
+                namesLoaded(names, error);
+                return;
+            }
+            m_loadingNames = false; // read before the library was removed: read again, if they are wanted
+            if (wantsNames() || m_waiting)
+                prepare();
+        }, Qt::QueuedConnection);
     });
 }
 
@@ -214,12 +285,15 @@ void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, con
         m_names = std::move(names);
     else
         m_namesOutdated = true; // for the next keystroke or search
+    // The shelf waits for them to show its lists; without any, it names no place.
+    if (m_suggestions)
+        m_suggestions->setNames(m_names ? m_names : std::make_shared<const SearchNames>());
     if (m_typed && m_names)
         setReading(readNow(*m_typed, m_query.chips));
     // The catalog changed while these were read. A search waits for one more reading only, or a
     // sync that brings batch after batch would hold it up.
     const bool again = m_waiting && m_namesOutdated && error.isEmpty() && !std::exchange(m_waiting->again, true);
-    if (error.isEmpty() && (m_typed || again))
+    if (error.isEmpty() && (wantsNames() || again))
         prepare();
     if (again && m_loadingNames)
         return;
@@ -233,33 +307,100 @@ void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, con
     }
 }
 
+// These three start from what was picked last, also before it is in the field: a pick and then at once Enter, a
+// chip's × or Backspace keep it.
 void SearchController::run(const QString &text) {
-    start(text, m_query.chips);
+    start(text, picked().chips);
 }
 
 void SearchController::removeChip(int index, const QString &text) {
-    QVector<SearchChip> chips = m_query.chips;
-    if (index < 0 || index >= chips.size())
+    if (index < 0 || index >= m_query.chips.size())
         return;
-    chips.remove(index);
+    QVector<SearchChip> chips = picked().chips;
+    const SearchChip going = m_query.chips[index]; // as the field shows them
+    chips.removeIf([&](const SearchChip &chip) { return chip.sameAs(going); });
     start(text, chips);
 }
 
 QString SearchController::takeLastChipAsText() {
-    if (m_query.chips.isEmpty())
+    SearchQuery query = picked();
+    if (query.chips.isEmpty())
         return {};
     stop();
     emit superseded();
-    SearchQuery query = m_query;
     const SearchChip chip = query.chips.takeLast();
+    // A chip from the shelf, or from a recent search kept before chips had them, may have no typed words: its name then.
+    const QString words = chip.typed.simplified().isEmpty() ? chip.label : chip.typed;
     if (chip.kind != SearchChip::Words) { // quotes say what is meant: those are read again
         // It goes in front of the text.
         for (SearchTurn &turn : m_turns)
-            turn.nth += turn.words == chip.typed;
-        m_turns << SearchTurn{chip.typed, 0, true, {}};
+            turn.nth += turn.words == words;
+        m_turns << SearchTurn{words, 0, true, {}};
     }
     setQuery(query);
-    return chip.typed;
+    return words;
+}
+
+const SearchQuery &SearchController::picked() const {
+    return m_picked ? *m_picked : m_query;
+}
+
+QVariantMap SearchController::pickedDates() const {
+    const SearchChip *date = picked().date();
+    return date ? QVariantMap{{QStringLiteral("firstDay"), date->firstDay}, {QStringLiteral("lastDay"), date->lastDay}} : QVariantMap();
+}
+
+bool SearchController::pick(SearchQuery query) {
+    groupChips(&query.chips);
+    const SearchQuery &before = picked();
+    if (query.text == before.text && query.chips.size() == before.chips.size()
+        && std::equal(query.chips.cbegin(), query.chips.cend(), before.chips.cbegin(), [](const SearchChip &a, const SearchChip &b) { return a.sameAs(b); }))
+        return false;
+    start(query);
+    m_picked = query; // the next pick adds to it, also before it is in the field
+    return true;
+}
+
+bool SearchController::pick(const SearchChip &chip, const QVariant &typed) {
+    SearchQuery query = picked();
+    if (typed.typeId() == QMetaType::QString) {
+        // Typed in place of the description: read with the chips, as Enter would read it, before the pick, which
+        // wins over what it says (a month chosen in the picker over the year typed).
+        const QString text = typed.toString();
+        query = m_names ? readNow(text, query.chips).query : SearchQuery{query.chips, text.simplified()};
+    }
+    if (chip.kind == SearchChip::Date) // in place of the date there is
+        query.chips.removeIf([](const SearchChip &other) { return other.kind == SearchChip::Date; });
+    if (std::none_of(query.chips.cbegin(), query.chips.cend(), [&](const SearchChip &other) { return other.sameAs(chip); }))
+        query.chips << chip;
+    return pick(query);
+}
+
+bool SearchController::pickPerson(const QString &name, const QVariant &typed) {
+    return !people(picked()).contains(QStringList{name}) && pick(SearchChip{SearchChip::Person, name, name, {name}}, typed);
+}
+
+bool SearchController::pickPlace(int id, const QVariant &typed) {
+    std::optional<SearchChip> place = m_names ? m_names->place(id) : std::nullopt;
+    if (!place || std::any_of(picked().chips.cbegin(), picked().chips.cend(), [&](const SearchChip &chip) { return chip.sameAs(*place); }))
+        return false;
+    place->typed = place->label; // what Backspace turns it back into
+    return pick(*place, typed);
+}
+
+bool SearchController::pickDates(int firstDay, int lastDay, const QVariant &typed) {
+    if (!dateOf(firstDay).isValid() || !dateOf(lastDay).isValid())
+        return false;
+    return pick(dateChip(firstDay, lastDay, QLocale()), typed);
+}
+
+void SearchController::recordShelf(const QString &action, const QString &detail) const {
+    rec::shelf(action, detail);
+}
+
+bool SearchController::pickRecent(int index) {
+    const SearchSuggestions::Recent *recent = m_suggestions ? m_suggestions->recent(index) : nullptr;
+    return recent && pick(recent->query);
 }
 
 void SearchController::openPerson(const QString &personId, const QString &name) {
@@ -295,6 +436,12 @@ void SearchController::cancel() {
 
 void SearchController::setQuery(const SearchQuery &query) {
     m_query = query;
+    groupChips(&m_query.chips);
+    if (m_suggestions) {
+        m_suggestions->setChips(m_query.chips);
+        if (m_query.chips.isEmpty()) // the next chip begins another search, with a recent search of its own
+            m_suggestions->endSearch();
+    }
     emit queryChanged();
     if (m_typed)
         read(*m_typed); // after these chips
@@ -307,6 +454,7 @@ void SearchController::setRunning(bool running) {
 
 void SearchController::stop() {
     ++m_generation;
+    m_picked.reset();
     m_again = false;
     m_found.reset();
     m_waiting.reset();
@@ -314,7 +462,8 @@ void SearchController::stop() {
     setRunning(false);
 }
 
-void SearchController::start(const QString &text, const QVector<SearchChip> &chips) {
+// Both take their own copies: what they are given may be the pick, which stop() forgets.
+void SearchController::start(const QString &text, QVector<SearchChip> chips) {
     const QString words = text.simplified();
     m_turns.removeIf([&](const SearchTurn &turn) { return !words.contains(turn.words); });
     prepare();
@@ -329,15 +478,15 @@ void SearchController::start(const QString &text, const QVector<SearchChip> &chi
     stop();
     emit superseded();
     setRunning(true);
-    m_waiting = Waiting{text, chips};
+    m_waiting = Waiting{text, std::move(chips)};
 }
 
-void SearchController::start(const SearchQuery &query) {
+void SearchController::start(SearchQuery query) {
     stop();
     emit superseded();
     const int generation = m_generation;
     setRunning(true);
-    m_pool.start([this, generation, query, paths = m_paths] {
+    m_pool.start([this, generation, query = std::move(query), paths = m_paths] {
         QString error;
         // Only a description needs the worker, for its vector.
         const bool asks = !query.text.isEmpty(), byWords = has(query, SearchChip::Words);
@@ -383,15 +532,14 @@ void SearchController::start(const SearchQuery &query) {
     });
 }
 
-query::Filters SearchController::filters() const {
+query::Filters SearchController::filtersFor(const QVector<SearchChip> &chips, Library library) {
     query::Filters filters;
-    filters.library = m_library;
-    if (const SearchChip *date = m_query.date()) {
-        filters.from = dateOf(date->firstDay);
-        filters.to = dateOf(date->lastDay);
-    }
-    for (const SearchChip &chip : m_query.chips) {
-        if (chip.kind == SearchChip::Place)
+    filters.library = library;
+    for (const SearchChip &chip : chips) {
+        if (chip.kind == SearchChip::Date) {
+            filters.from = dateOf(chip.firstDay);
+            filters.to = dateOf(chip.lastDay);
+        } else if (chip.kind == SearchChip::Place)
             filters.regions << chip.id;
         else if (chip.kind == SearchChip::Album)
             filters.albums << chip.names;
@@ -403,6 +551,13 @@ query::Filters SearchController::filters() const {
             filters.mediaKinds << chip.id;
     }
     return filters;
+}
+
+query::IndexSearch SearchController::lookedFor(const QVector<SearchChip> &chips) {
+    query::IndexSearch wanted;
+    wanted.words = quoted({chips, {}});
+    wanted.people = people({chips, {}});
+    return wanted;
 }
 
 void SearchController::findInIndex(const QByteArray &described) {
@@ -452,14 +607,20 @@ void SearchController::showHits(int generation, const query::Matches &matches, b
     for (const query::Matches::Match &photo : matches.photos)
         keys << QJsonArray{photo.source, photo.id};
     const auto hits = std::make_shared<const SearchHits>(SearchHits{QJsonDocument(keys).toJson(QJsonDocument::Compact), ranked});
-    QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak = !matches.weakPeople.isEmpty(), error] {
+    const QString cover = matches.photos.isEmpty() ? QString() : matches.photos.first().source + QLatin1Char('|') + matches.photos.first().id;
+    QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak = !matches.weakPeople.isEmpty(), error, cover] {
         if (generation != m_generation)
             return;
         if (!error.isEmpty())
             end(IndexProblem::Failed, error);
         else
-            endWith({m_query, hits, capped, IndexProblem::None, {}, weak});
+            endWith({m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover});
     }, Qt::QueuedConnection);
+}
+
+void SearchController::viewFiltered(const SearchResultPtr &result, const QString &cover) {
+    if (result && !result->hits && result->query.chips.size() >= 2 && result->problem == IndexProblem::None && !cover.isEmpty())
+        suggestions()->remember(result->query, cover);
 }
 
 void SearchController::end(IndexProblem problem, const QString &detail) {
@@ -484,6 +645,10 @@ void SearchController::endWith(SearchResult result) {
         return;
     }
     result.library = m_library;
+    // Something to search for again, from the shelf, once it found photos. Those of a filter for the view
+    // (no hits) are found as the grid reads them: viewFiltered().
+    if (result.query.chips.size() >= 2 && result.problem == IndexProblem::None && result.hits && !result.cover.isEmpty())
+        suggestions()->remember(result.query, result.cover);
     m_found = std::make_shared<const SearchResult>(std::move(result));
     emit found(SearchResultPtr(m_found)); // a copy: whoever gets it may stop this
 }

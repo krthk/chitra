@@ -196,7 +196,7 @@ public:
             if (e.value(QStringLiteral("failed")).toInteger() > 0)
                 line(QStringLiteral("%1 could not be read").arg(number(e, "failed")));
             if (e.value(QStringLiteral("skipped_no_image")).toInteger() > 0)
-                line(QStringLiteral("%1 have no thumbnail or preview on this computer, so they can't be indexed")
+                line(QStringLiteral("%1 have no thumbnail or preview on this computer to index yet")
                          .arg(number(e, "skipped_no_image")));
             if (e.value(QStringLiteral("pending")).toInteger() > 0)
                 line(QStringLiteral("%1 are left to index").arg(number(e, "pending")));
@@ -221,8 +221,6 @@ public:
                 line(QStringLiteral("%1 could not be looked at for faces").arg(number(faces, "failed")));
             if (const qint64 left = readable(faces); left > 0)
                 line(QStringLiteral("%1 are left to look at for faces").arg(QLocale(QLocale::English).toString(left)));
-            if (faces.value(QStringLiteral("no_image")).toInteger() > 0)
-                line(QStringLiteral("%1 have no image on this computer to find faces in").arg(number(faces, "no_image")));
         }
         std::fflush(stdout);
     }
@@ -245,8 +243,8 @@ public:
             line(QStringLiteral("%1 could be read better from a larger image: `chitra index --fetch` downloads them")
                      .arg(number(text, "thumbnail_only")));
         if (forFaces && faces.value(QStringLiteral("needs_larger")).toInteger() > 0)
-            line(QStringLiteral("%1 have only a preview too small to find faces in: `chitra index --fetch-thumbnails` downloads "
-                                "larger ones").arg(number(faces, "needs_larger")));
+            line(QStringLiteral("%1 have no thumbnail on this computer to find faces in: `chitra index --fetch-thumbnails` "
+                                "downloads them").arg(number(faces, "needs_larger")));
     }
 
 private:
@@ -278,11 +276,11 @@ private:
             line(QStringLiteral("%1 could not be downloaded (the first: %2)")
                      .arg(number(e, "failed"), failures.first()[QStringLiteral("reason")].toString()));
         if (e.value(QStringLiteral("remaining")).toInteger() > 0)
-            line((isThumbnails(e) ? QStringLiteral("%1 still have only a preview too small to find faces in")
+            line((isThumbnails(e) ? QStringLiteral("%1 still have no thumbnail to find faces in")
                                   : QStringLiteral("%1 with text still have only a thumbnail or preview"))
                      .arg(number(e, "remaining")));
         else if (outcome == QLatin1String("done"))
-            line(isThumbnails(e) ? QStringLiteral("No photo is left with only a preview too small to find faces in")
+            line(isThumbnails(e) ? QStringLiteral("No photo is left without a thumbnail to find faces in")
                                  : QStringLiteral("No photo with text is left with only a thumbnail or preview"));
     }
 
@@ -321,10 +319,9 @@ void printStatus(const QJsonObject &s) {
             .arg(number(text, "read"), number(text, "thumbnail_only"), number(text, "waiting"), number(text, "needs_larger"),
                  number(text, "no_image"), number(text, "skipped"), number(text, "failed")));
     const QJsonObject faces = s.value(QStringLiteral("faces")).toObject();
-    out(QStringLiteral("Faces:     %1 in %2 photos, %3 left to look at (%4 of them for a larger image), %5 without an image, "
-                       "%6 unreadable")
+    out(QStringLiteral("Faces:     %1 in %2 photos, %3 left to look at (%4 of them for a thumbnail), %5 unreadable")
             .arg(number(faces, "found"), number(faces, "read"), number(faces, "waiting"), number(faces, "needs_larger"),
-                 number(faces, "no_image"), number(faces, "failed")));
+                 number(faces, "failed")));
     out(QStringLiteral("Model:     %1, %2").arg(clean(s.value(QStringLiteral("model")).toString()),
             s.value(QStringLiteral("model_downloaded")).toBool() ? QStringLiteral("downloaded")
                                                                  : QStringLiteral("not downloaded (756 MB)")));
@@ -553,7 +550,7 @@ int runIndex(const QStringList &args) {
             "  --fetch             Screen-size images of photos that seem to hold text: first those with\n"
             "                      only a preview, which can't be read, then those read from a thumbnail,\n"
             "                      for small print. A few MB each\n"
-            "  --fetch-thumbnails  Thumbnails of photos with only a preview, to find faces in. About 100 kB each,\n"
+            "  --fetch-thumbnails  Thumbnails of photos that have none here, to find faces in. About 100 kB each,\n"
             "                      so 10,000 are about 1 GB\n"
             "  --fetch-limit       Download at most this many of each in one run, newest first (default 500,\n"
             "                      up to 5000; thumbnails alone 5000, up to 100000)"));

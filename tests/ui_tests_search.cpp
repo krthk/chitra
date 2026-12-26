@@ -299,8 +299,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 2, kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 1, kWorkerMs);
 
-        // Backspace: back to its words, to edit; then to nothing, which ends the search.
-        pressChar(ui.window, '/');
+        // Backspace: back to its words, to edit; then to nothing, which ends the search. The × left the keyboard in
+        // the field.
+        QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Backspace);
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 0, kWorkerMs);
         QCOMPARE(text(), QString("\"exit\""));
@@ -320,6 +321,13 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchChipRemove0")->hasActiveFocus(), kWorkerMs);
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        // The only chip gone, the keyboard is still in the field, as after a click on its × (#710). Esc closes the
+        // shelf under it, and then leaves the field.
+        QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.root->property("searchShelfOpen").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
 
         // In Places both keys go to its own field.
         pressChar(ui.window, 'P');
@@ -427,11 +435,14 @@ private slots:
         const auto before = photos();
         QVERIFY(before.first > 1000);
         pressChar(ui.window, '/');
-        settle(ui.window);
+        // The shelf under the bar (#697) moves the photos down once, as the field is used, and then never.
+        const qreal shelf = waitForSearchShelf(ui.window, ui.root);
         auto *count = named(ui.root, "photoCountLabel");
         QVERIFY(count->isVisible());
         const QRectF field = sceneRect(named(ui.root, "searchBox")), counted = sceneRect(count);
-        QCOMPARE(photos(), before);
+        const auto open = photos();
+        QCOMPARE(open.first, before.first);
+        QCOMPARE(open.second, before.second.adjusted(0, shelf, 0, 0));
 
         const QList<std::pair<QString, QString>> steps{
             {"rose", "Person: Rose Carter"},
@@ -451,7 +462,7 @@ private slots:
                 QVERIFY(!readingPieces(ui).isEmpty());
                 QVERIFY(!count->isVisible());
                 settle(ui.window);
-                QCOMPARE(photos(), before);
+                QCOMPARE(photos(), open);
                 QCOMPARE(sceneRect(named(ui.root, "searchBox")), field);
             }
             QCOMPARE(readingShown(ui), line);
@@ -508,7 +519,7 @@ private slots:
             return ids;
         };
         const auto start = [&](const QString &typed, const QString &line) {
-            pressKey(ui.window, Qt::Key_Escape);
+            clearSearch(ui.window, ui.root);
             pressChar(ui.window, '/');
             typeText(ui.window, typed);
             QTRY_COMPARE_WITH_TIMEOUT(readingShown(ui), line, kWorkerMs);
@@ -947,7 +958,6 @@ private slots:
             QTest::keyClick(ui.window, Qt::Key_Left, Qt::AltModifier);
             QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
         }
-        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1127,9 +1137,9 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
             pressChar(ui.window, '/');
         }
-        // The field keeps the keyboard, to change the search or leave it.
+        // The field keeps the keyboard, to change the search or leave it (after closing the shelf "/" opened).
         QVERIFY(named(ui.root, "searchInput")->hasActiveFocus());
-        pressKey(ui.window, Qt::Key_Escape);
+        clearSearch(ui.window, ui.root);
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QCOMPARE(ui.backend->totalCount(), 648);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
@@ -1185,7 +1195,6 @@ private slots:
             QCOMPARE(text("searchStateText"), QString("Try other words, or remove a part of the search."));
         pressKey(ui.window, Qt::Key_Escape);
         QCOMPARE(ui.backend->activeView(), QString("all"));
-        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1221,7 +1230,6 @@ private slots:
                                   QString("The photos on this computer are scanned. The rest need iCloud, which is offline or signed out."), kWorkerMs);
         QCOMPARE(ui.backend->errorMessage(), QString());
         QVERIFY(worker.asked().contains("index --json"));
-        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1391,7 +1399,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(back(), kWorkerMs);
         pressChar(ui.window, '/');
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchInput")->hasActiveFocus(), kWorkerMs);
-        pressKey(ui.window, Qt::Key_Escape);
+        clearSearch(ui.window, ui.root); // the shelf's Esc, then the field's
         QTRY_VERIFY_WITH_TIMEOUT(back(), kWorkerMs);
         pressKey(ui.window, Qt::Key_Escape);
         QCOMPARE(ui.backend->activeView(), QString("all"));
@@ -1406,7 +1414,6 @@ private slots:
         QCOMPARE(named(ui.root, "peopleGrid")->property("contentY").toReal(), scrolled);
         QCOMPARE(ui.backend->people()->property("focused").toString(), QString("p-washington"));
         QCOMPARE(worker.asked(), QStringList()); // no process, all this time (#560)
-        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1454,7 +1461,6 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 1, kWorkerMs);
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "peopleGrid") && named(ui.root, "peopleGrid")->hasActiveFocus(), kWorkerMs);
-        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1473,7 +1479,6 @@ private slots:
         pressKey(ui.window, Qt::Key_Left);
         QCOMPARE(ui.backend->people()->property("focused").toString(), QString("p-jefferson"));
         ui.snapshot("grid");
-        ui.warnings.removeIf([](const QString &line) { return line.contains("image://face/crop-lost"); }); // its file is gone
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1583,7 +1588,6 @@ private slots:
         QCOMPARE(worker.stopped(), 1);
         QCOMPARE(ui.backend->noticeMessage(), QString("Stopped. Your progress is saved."));
         QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleNote")->property("text").toString(), QString("Scanned 620 of 648 photos for faces so far"), kWorkerMs);
-        ui.warnings.removeIf([](const QString &warning) { return warning.contains("crop-lost"); }); // the fixture's lost picture
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1785,7 +1789,12 @@ private slots:
             QCOMPARE(resting, 240.0);
         const QRectF title = sceneRect(heading);
         const qreal photosAt = area->mapToScene(QPointF()).y();
+        auto *subBar = named(ui.root, "granularitySubBar"); // narrow: the views' buttons under the bar
+        const qreal subBarHeight = subBar->isVisible() ? subBar->height() : 0;
+        QCOMPARE(subBarHeight > 0, !wide);
         const auto atRest = [&] {
+            // (After a click into the photos, once a second click of a double-click can't come any more.)
+            QTRY_COMPARE(area->mapToScene(QPointF()).y(), photosAt);
             settle(ui.window);
             QCOMPARE(box->width(), resting);
             QVERIFY(badge->isVisible());
@@ -1794,6 +1803,8 @@ private slots:
         };
         // From the last thing of the title to the first icon, but for the bar's own spacing.
         const auto fills = [&](bool typing) {
+            // The shelf under the bar while the field is in use (#697) moves the photos down by itself, and only by that.
+            const qreal shelf = typing ? waitForSearchShelf(ui.window, ui.root) : 0;
             settle(ui.window);
             QVERIFY(!badge->isVisible());
             QVERIFY(!switcher->isVisible());
@@ -1806,7 +1817,8 @@ private slots:
             QVERIFY2(typing ? lead >= 100 : lead >= 0 && lead <= 12, qPrintable(QString::number(lead)));
             QVERIFY2(trail >= 0 && trail <= 12, qPrintable(QString::number(trail)));
             QVERIFY2(typing ? field.width() >= 200 : field.width() > resting, qPrintable(QString::number(field.width())));
-            QCOMPARE(area->mapToScene(QPointF()).y(), photosAt); // the photos never move for it
+            // The field never moves the photos; the shelf takes the place of the views' buttons, which searching hides.
+            QCOMPARE(area->mapToScene(QPointF()).y(), photosAt + (typing ? shelf - subBarHeight : 0));
         };
         atRest();
         if (QTest::currentTestFailed())
@@ -1861,7 +1873,8 @@ private slots:
         typeText(ui.window, "cats");
         click(ui.window, named(ui.root, "searchClearButton"));
         QVERIFY(input->property("text").toString().isEmpty());
-        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(input->hasActiveFocus());
+        clearSearch(ui.window, ui.root); // Esc closes the shelf (#697), and another leaves the field
         atRest();
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }

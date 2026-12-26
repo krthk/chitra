@@ -371,6 +371,32 @@ inline void pressKey(QQuickWindow *window, Qt::Key key, Qt::KeyboardModifiers mo
     QTest::keyClick(window, key, modifiers);
 }
 
+// Esc until the search is over and the field has let go of the keyboard: the first Esc may only close the shelf
+// under the field (#697). Fails here if four don't.
+inline void clearSearch(QQuickWindow *window, QQuickItem *root) {
+    QQuickItem *input = named(root, "searchInput"); // none until the field is first used
+    if (!input)
+        return;
+    const auto inUse = [&] {
+        return input->hasActiveFocus() || !input->property("text").toString().isEmpty() || named(root, "searchChip0");
+    };
+    for (int i = 0; i < 4 && inUse(); ++i)
+        pressKey(window, Qt::Key_Escape);
+    QVERIFY2(!inUse(), qPrintable(QString("still in use after four Esc: \"%1\", focused %2, chips %3")
+                                      .arg(input->property("text").toString())
+                                      .arg(input->hasActiveFocus())
+                                      .arg(named(root, "searchChip0") != nullptr)));
+}
+
+// The field is in use and the shelf under the bar has opened (#697), once its first lists were counted: from
+// then on the photos stay where they are while the field is typed in. Its height, by which they moved down.
+inline qreal waitForSearchShelf(QQuickWindow *window, QQuickItem *root) {
+    QQuickItem *shelf = nullptr;
+    [&] { QTRY_VERIFY_WITH_TIMEOUT((shelf = named(root, "searchShelf")) && shelf->property("shown").toBool(), 30000); }();
+    settle(window);
+    return shelf && shelf->property("shown").toBool() ? shelf->height() : -1;
+}
+
 inline void pressChar(QQuickWindow *window, char ch, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     if (!window->isActive()) {
         window->requestActivate();
@@ -546,6 +572,10 @@ struct UiHarness {
     std::unique_ptr<QAbstractItemModelTester> modelTester;
     QQmlApplicationEngine engine;
     QStringList warnings;
+    // Every notice shown, in order. A notice hides itself after a few seconds, so a test that
+    // waits for something else first reads this, not backend->noticeMessage().
+    QStringList notices;
+    QMetaObject::Connection noticeWatch; // cut first as the harness goes: ~Backend clears its notice
     QQuickWindow *window = nullptr;
     QQuickItem *root = nullptr;
     QString artifactPrefix;

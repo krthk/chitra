@@ -46,6 +46,10 @@ public:
 
     int count();
     Region region(int id);
+    // A name for a region that stays when the file is built again, as its id may not (states go by size): its name,
+    // and a state's country's after a line break ("Ontario\nCanada"). "" for a nameless one.
+    QString key(int id);
+    int byKey(const QString &key); // -1: none
     Location at(double lat, double lon);
     bool contains(int id, double lat, double lon);
     // Regions with this name, ignoring case and accents: countries, then states, largest

@@ -26,6 +26,9 @@ public:
         QString createProblem;
         QString albumId;
         int added = 0;
+        // Shared Library photos that iCloud isn't ready to put in an album yet: a later sync adds
+        // them (#686), in the order asked. Not in left.
+        QStringList waiting;
         // The photos iCloud didn't confirm, in the order asked, each with why: a code of
         // docs/sync-protocol.md, where not_confirmed is one that may be in the album.
         QVector<std::pair<QString, QString>> left;
@@ -53,7 +56,8 @@ private:
     enum class State { Idle, Creating, Adding };
 
     void onCreated(int requestId, bool ok, const QString &albumId, const QString &code);
-    void onAdded(int requestId, const QStringList &added, const QMap<QString, QString> &failed, const QString &code);
+    void onAdded(int requestId, const QStringList &added, const QStringList &waiting,
+                 const QMap<QString, QString> &failed, const QString &code);
     void notSent(const QString &code = {});
     bool begin(int request, const QString &albumId, const QStringList &assetIds);
     void finish(const Result &result);

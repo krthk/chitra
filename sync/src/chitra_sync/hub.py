@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Hashable, Iterable, NamedTuple
 
+from . import recording
 from .onlyone import SOCKET_NAME, build_id, peer_is_us, socket_path
 from .redact import redact_text
 
@@ -64,6 +65,8 @@ class _Conn:
         self.done = False  # to be closed once it has been sent what is left
         self.received = b""
         self.unsent = bytearray()
+        self.role = ""  # app or guest, once welcomed
+        self.recorded = False  # its arrival is in the recording
 
 
 class Hub:
@@ -198,6 +201,7 @@ class Hub:
             server._log(f"Unhandled thread error in {args.thread}: {args.exc_type.__name__}: {args.exc_value}")
 
         threading.excepthook = log_thread_error
+        recording.on_start = self._record_clients
         threading.Thread(target=self._serve_sockets, daemon=True, name="chitra-clients").start()
         while (item := self._commands.get()) is not None:
             conn, msg = item
@@ -305,8 +309,9 @@ class Hub:
             ready = dict(poll.poll(wait))
             woken_by = os.read(self._woken, 4096) if self._woken in ready else b""
             late = not ready and listener is not None
-            if any(signum in woken_by for signum in STOP_SIGNALS) or (late and (first_client_by or not self._goes_on())):
-                self._stop()
+            signalled = any(signum in woken_by for signum in STOP_SIGNALS)
+            if signalled or (late and (first_client_by or not self._goes_on())):
+                self._stop("signal" if signalled else "no_client" if first_client_by else "done")
                 first_client_by = self._decide_by = None
             elif late:  # the main thread is still busy: only nobody waits for it any longer
                 for conn in [conn for conn in self._conns if conn.known and not conn.reading]:
@@ -328,7 +333,7 @@ class Hub:
         if not any(not conn.reading for conn in known):
             self._decide_by = None
         if not known and self._early_log is None and not self._goes_on():
-            self._stop()
+            self._stop("done")
             return
         for conn in gone:
             self._end(conn, 0)
@@ -416,7 +421,7 @@ class Hub:
             # Chitra was updated. The client gets no welcome and starts a server of the files on
             # disk now, which waits until this one is gone.
             self._left(conn)
-            self._stop()
+            self._stop("updated")
             return
         if any(not isinstance(msg.get(name), str) or os.path.realpath(msg[name]) != path
                for name, path in self._paths.items()):
@@ -442,13 +447,28 @@ class Hub:
             return
         with self._lock:
             self._write_locked(conn, b"welcome\n")
-            conn.known = True
+            conn.known, conn.role = True, role
             if role == "app":
                 conn.client = None
                 self._app = conn
             early, self._early_log = self._early_log or (), None
             for line in early:
                 self._log_locked(conn, line)
+            self._record_client_locked(conn)
+
+    def _record_clients(self) -> None:
+        """Recording has started: the clients already here came before it. Usually the one whose
+        hello started it is among them."""
+        with self._lock:
+            for conn in self._conns:
+                if conn.known and conn.reading:
+                    self._record_client_locked(conn)
+
+    def _record_client_locked(self, conn: _Conn) -> None:
+        if recording.on and not conn.recorded:
+            conn.recorded = True
+            recording.event("server", what="client", kind=conn.role,
+                            clients=sum(c.known and c.reading for c in self._conns))
 
     def _start_sync(self, conn: _Conn, msg: dict[str, Any]) -> None:
         """A read of an old catalog wants a sync, and waits for nothing: no client."""
@@ -456,7 +476,10 @@ class Hub:
             early, self._early_log = self._early_log or (), None
         for line in early:
             self.write(line)
+        if msg.get("record") is True:  # `chitra-sync sync --record`: its diagnostics.record
+            self._server._start_recording()
         running = self._server.report()["sync"]["reading"]
+        recording.event("server", what="client", kind="read", running=running)
         self._queue(conn, msg)
         with self._lock:
             self._write_locked(conn, b'{"sync":"%s"}\n' % (b"running" if running else b"started"))
@@ -465,13 +488,16 @@ class Hub:
     def _report(self, conn: _Conn, *, stop: bool) -> None:
         """Say what goes on, and first stop if asked to. With the app here that is for the app."""
         app = self._app is not None and self._app.reading
-        if stop and not app and self._listener is not None:
-            self._stop()  # first: from here on this process ends, whatever the next line waits for
+        stopping = stop and not app and self._listener is not None
+        if stopping:
+            self._stop("stop", end=False)  # first: from here on this process ends, whatever the next line waits for
             self._server.stop_syncing()
         report = {**self._server.report(), "app": app, "stopping": self._listener is None}
         with self._lock:
             self._write_locked(conn, json.dumps(report, separators=(",", ":")).encode() + b"\n")
         self._left(conn)
+        if stopping:
+            self._commands.put(None)  # only now: an idle main thread ends the process at once
 
     def _refuse(self, conn: _Conn, code: str, message: str) -> None:
         """Turn away a client that no other server would serve either; it ends with status 1."""
@@ -487,14 +513,20 @@ class Hub:
             return
         self._commands.put((conn, None))
         with self._lock:
-            last = not any(c.known and c.reading for c in self._conns)
+            clients = sum(c.known and c.reading for c in self._conns)
+            last = not clients
+        recording.event("server", what="left", kind="app" if conn.client is None else "guest", clients=clients)
         if last:
             self._decide_by = time.monotonic() + EXIT_SEC
 
-    def _stop(self) -> None:
-        """Take no more clients, and end once the commands that came before this are done."""
+    def _stop(self, why: str, *, end: bool = True) -> None:
+        """Take no more clients, and end once the commands that came before this are done. ``why``:
+        the recording's exit reason. Without ``end`` the caller tells the main thread to end itself,
+        once it has nothing more to send."""
         if self._listener is None:
             return
+        recording.event("server", what="exit", why=why)
+        recording.flush()
         self.close()
 
         def leave() -> None:
@@ -505,7 +537,9 @@ class Hub:
                     if conn.known and not conn.done:
                         with contextlib.suppress(OSError):
                             conn.sock.send(conn.unsent + b"=0\n", socket.MSG_DONTWAIT)
+            recording.stop()  # os._exit() runs no atexit
             os._exit(0)
 
         threading.Thread(target=leave, daemon=True, name="chitra-exit").start()
-        self._commands.put(None)
+        if end:
+            self._commands.put(None)

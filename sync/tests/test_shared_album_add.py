@@ -767,6 +767,41 @@ class SharedAlbumAddTests(unittest.TestCase):
                 names = [e["event"] for e in self.events()]  # the UI gives a write up when the session ends
                 self.assertLess(names.index("shared_album_added"), names.index("auth_state"))
 
+    def test_a_lookup_icloud_fails_is_not_a_photo_without_a_file(self) -> None:
+        """#720: an outage ends the run with what is left not sent; one failed lookup is asked again."""
+        for name, failures, codes, added in (
+                ("outage", 9, {"P1": "not_sent", "P2": "not_sent", "P3": "not_sent"}, []),
+                ("once", 1, {}, ["P1", "P2", "P3"])):
+            with self.subTest(name):
+                self.doCleanups()
+                self.setUp()
+                for photo in ("P1", "P2", "P3"):
+                    self.photo(photo, cached=False)
+                self.hosts.failures["records/lookup"] = [(500, {"serverErrorCode": "INTERNAL_ERROR"})] * failures
+                reply = self.add("P1", "P2", "P3")
+                self.assertEqual((reply["added"], self.codes(reply)), (added, codes))
+                if failures > 1:  # the first photo's two tries, then nothing more is asked
+                    self.assertEqual(len(self.hosts.failures["records/lookup"]), failures - 2)
+                    self.assertEqual(self.hosts.posts(), [])
+                self.assertEqual(self.events("auth_state"), [])
+
+    def test_a_lookup_that_fails_after_one_that_answered_leaves_the_run_going(self) -> None:
+        """The second lookup of a photo whose file couldn't be had: iCloud answered the first."""
+        self.photo("P1", cached=False)
+        self.photo("P2", cached=False)
+        del self.hosts.files["P1"]
+        real, asked = self.srv._lookup_live_asset, []
+
+        def lookup(asset_id: str, **options: Any) -> Any:
+            asked.append(asset_id)
+            if asked == ["P1", "P1"]:
+                raise requests.ConnectionError("gone")
+            return real(asset_id, **options)
+        with patch.object(self.srv, "_lookup_live_asset", side_effect=lookup):
+            reply = self.add("P1", "P2")
+        self.assertEqual((reply["added"], self.codes(reply)), (["P2"], {"P1": "no_file"}))
+        self.assertEqual(asked[:3], ["P1", "P1", "P2"])  # then the post, read back
+
     def test_a_session_refused_by_the_listing_or_a_download_sends_nothing(self) -> None:
         for where in ("listing", "download"):
             with self.subTest(where):
@@ -916,6 +951,85 @@ class SharedAlbumAddTests(unittest.TestCase):
         self.forget()
         self.srv._sync_shared_albums(self.srv._shared_stream_lib)
         self.assertEqual(self.events("albums_updated"), [])
+
+    def test_stalled_shared_album_listing_before_post_times_out_cleanly(self) -> None:
+        from chitra_sync import sessionguard
+        from test_timeouts import BOUND_SEC, SHORT_TIMEOUT, StallingHost
+
+        self.photo("P1")
+        host = StallingHost()
+        self.addCleanup(host.close)
+        api = SimpleNamespace(session=self.hosts.photos.session, photos=self.hosts.photos)
+        with patch.object(sessionguard, "DEFAULT_TIMEOUT", SHORT_TIMEOUT):
+            guard = self.srv._claim_session(api)
+            self.assertIsNotNone(guard)
+            self.srv._api, self.srv._api_guard = api, guard
+        self.srv._shared_stream_lib = PhotoStreamLibrary(self.hosts.photos, f"{host.base_url}/webgetalbumslist")
+
+        self.srv.handle_command({"cmd": "shared_album_add", "id": 42, "album_id": "MINE", "asset_ids": ["P1"]})
+        done = threading.Event()
+        def wait_reply() -> None:
+            while not self.events("shared_album_added") and not done.is_set():
+                done.wait(0.02)
+        t = threading.Thread(target=wait_reply, daemon=True)
+        t.start()
+        t.join(timeout=BOUND_SEC)
+        done.set()
+        replies = self.events("shared_album_added")
+        self.assertTrue(replies, "shared_album_add stalled instead of timing out")
+        reply = replies[-1]
+        self.assertTrue(host.accepted.is_set())
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["code"], "shared_album_add_failed")
+        self.assertEqual(reply["added"], [])
+        self.assertEqual(reply["failed"], [{"asset_id": "P1", "code": "not_sent"}])
+        self.assertEqual(self.hosts.posts(), [])
+        self.assertTrue(self.srv._auth_ready.is_set())
+
+    def test_stalled_shared_album_readback_after_post_times_out_without_reposting(self) -> None:
+        from chitra_sync import sessionguard
+        from test_timeouts import BOUND_SEC, SHORT_TIMEOUT, StallingHost
+
+        self.photo("P1")
+        host = StallingHost()
+        self.addCleanup(host.close)
+        api = SimpleNamespace(session=self.hosts.photos.session, photos=self.hosts.photos)
+        with patch.object(sessionguard, "DEFAULT_TIMEOUT", SHORT_TIMEOUT):
+            guard = self.srv._claim_session(api)
+            self.assertIsNotNone(guard)
+            self.srv._api, self.srv._api_guard = api, guard
+
+        calls = 0
+        real_list = self.srv._list_shared_albums
+
+        def list_then_stall(shared_lib: Any) -> list[Any] | None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_list(shared_lib)
+            return real_list(PhotoStreamLibrary(self.hosts.photos, f"{host.base_url}/webgetalbumslist"))
+
+        with patch.object(self.srv, "_list_shared_albums", list_then_stall), \
+                patch.object(self.srv, "_sync_after_upload"):
+            self.srv.handle_command({"cmd": "shared_album_add", "id": 43, "album_id": "MINE", "asset_ids": ["P1"]})
+            done = threading.Event()
+            def wait_reply() -> None:
+                while not self.events("shared_album_added") and not done.is_set():
+                    done.wait(0.02)
+            t = threading.Thread(target=wait_reply, daemon=True)
+            t.start()
+            t.join(timeout=BOUND_SEC)
+            done.set()
+
+        replies = self.events("shared_album_added")
+        self.assertTrue(replies, "shared_album_add readback stalled instead of timing out")
+        reply = replies[-1]
+        self.assertTrue(host.accepted.is_set())
+        self.assertTrue(reply["ok"])
+        self.assertEqual(reply["added"], ["P1"])
+        self.assertEqual(reply["failed"], [])
+        self.assertEqual(len(self.hosts.posts()), 1)
+        self.assertTrue(self.srv._auth_ready.is_set())
 
 
 if __name__ == "__main__":

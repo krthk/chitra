@@ -663,4 +663,30 @@ posted is the photo at about screen size with its Photos edits, or the video; a 
 as a still. iCloud passes on the location saved in a file, so the question says that location is
 shared too; Chitra doesn't strip it. Later: taking a post back, and dropping files on a Shared Album.
 
+**Q66. How does the search field help you start (#697)?** ✅ **Decided (2026-12-25):** A shelf of pictures,
+chosen after click-through web prototypes of three ways (suggestions in the bar, a shelf under it, four
+fields Who / Where / When / What). While the field is in use the shelf opens under the bar and the photos
+move down; nothing covers them.
+- **What it holds:** recent searches first, then people (faces, most photos first), places, years and
+  *Dates…*. People and places keep that order: what was searched for doesn't move them. How many tiles of
+  each kind follows the window's width, the first of every kind before a second of any.
+- **Recent searches** are combinations of two or more chips; one person or one place is a tile already.
+- **Dates…** shows the months as pictures in one row that runs across years (a month's days when one is
+  clicked), with a timeline of the whole library under it. Drag across either to choose a stretch, also
+  over New Year. Ranges can be typed: "sep 12 2025 to nov 8 2025", "sep – nov 2025".
+- **Several people:** all of them must be in the photo. Once someone is chosen, the shelf first offers the
+  people in photos with them, counted by the photos they share.
+- **Places:** two typed places mean either one; the shelf offers one place.
+- **The bar says how chips combine:** chips keep to groups (people, places, dates, the rest), with "and"
+  between people and "or" between places, and nothing between chips of different kinds.
+- **Not built:** anything for pets (the word "dog" describes the picture), suggestions of things in the
+  photos (later), leaving someone out.
+
+**Q67. Can the app add a Shared Library photo that iCloud isn't ready to put in an album yet (#686)?**
+✅ **Decided (2026-12-26):** Yes, later. The record Photos needs for that is made by an Apple device some
+hours after the photo is taken, and an album relation without it is deleted again (#684). Chitra keeps
+such a photo waiting and adds it at a later sync, through the same guarded write as any add. The iCloud
+menu shows what waits and lets the user cancel. Waiting keeps nothing running and starts no sync, and
+Chitra never makes that record itself.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

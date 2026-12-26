@@ -1,17 +1,21 @@
 // Read-only catalog queries for the command line (#18): search, info, albums, people and stats,
 // each returned as JSON. Hidden and deleted photos are never returned. Nothing here
-// writes. The search field (SearchController) uses people() and match(), and People countPhotos(), off the GUI thread.
+// writes. The search field (SearchController) uses people() and match(), its shelf (SearchSuggestions) shelf(), and People
+// countPhotos(), off the GUI thread.
 
 #pragma once
 
 #include <QByteArray>
 #include <QDate>
+#include <QHash>
+#include <QSet>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 
+#include <map>
 #include <memory>
 #include <functional>
 #include <optional>
@@ -57,7 +61,7 @@ struct Filters {
     bool noLocation = false; // only photos without one, which `place` and `near` never find
     Library library = Library::Both;
     // What the search field reads (#566): not looked up by name again, and every entry must match.
-    QVector<int> regions;        // Regions ids
+    QVector<int> regions;        // Regions ids: a photo in any one of them (#697)
     QVector<QStringList> albums; // ids in the library; a photo is in any one of those that share a title
     QVector<int> mediaKinds;     // MediaKind bits
     QStringList cameras;         // the whole "make model", as Names::Camera has it
@@ -67,6 +71,7 @@ struct Filters {
 struct Names {
     struct Place {
         int region = -1;
+        QString key;       // Regions::key(), which a later build of the regions file keeps
         QString label;     // with its country where another place here has that name
         QStringList names;
     };
@@ -121,6 +126,21 @@ struct Matches {
     qsizetype total = 0;   // how many matched
     QJsonObject area;    // what place or near turned out to mean
     QStringList weakPeople; // the names of whom all matches are doubtful
+};
+
+// What the search field's shelf offers (#697), among the photos of a search: how many each day, country or
+// state, and person has, and the newest photo of each for its picture.
+struct Shelf {
+    struct Group {
+        qint64 photos = 0;
+        QString cover; // the newest, as "source|id"; none for people
+    };
+    qint64 total = 0;
+    std::map<int, Group> days;    // by local_day, 0: no date
+    QHash<int, Group> regions;    // Regions ids: countries, and states but those with all of their country's photos;
+                                  // only when asked for
+    QHash<QString, Group> people; // by name, as stats() groups them; only with the index. A photo counts for each in it.
+                                  // Everyone the index can count is in it, 0 when in none: one missing can't be counted
 };
 
 enum class StatsBy { Camera, Lens, Year, Month, Day, Kind, Country, State, Place, Person };
@@ -181,6 +201,11 @@ public:
     // whose failure() says why when it is the one that can't answer. "person_weak" as in search().
     QJsonObject stats(StatsBy by, const Filters &filters, QString *error, IndexReader *index = nullptr,
                       const QVector<QStringList> &people = {});
+    // The shelf of the photos that the filters, and wanted.people and wanted.words, allow, in one read of each: their
+    // places and people only when asked for. The people and those of `wanted` need the index, whose failure() says
+    // why when it is the one that can't answer. Whoever no longer wants it gets nothing.
+    Shelf shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, bool places, bool people,
+                const std::function<bool()> &stopped, QString *error);
     QJsonArray albums(QString *error);
     // {"people": [...]}: the people iCloud names, or with `unnamed` everyone, by name. One
     // merged into another isn't listed; their face crops count for the other.
@@ -188,6 +213,8 @@ public:
     // {"assets": [...]} in the order asked; an unknown id (also: hidden or deleted) is
     // {"id", "found": false}.
     QJsonObject info(const QStringList &ids, bool withGps, QString *error);
+    // Which of these photos, as "source|id", are neither hidden nor deleted, in that library.
+    QSet<QString> visible(const QStringList &keys, Library library, QString *error);
     // The first of `tiers` that is cached. No tiers: only whether the photo exists.
     CachedFile find(const QString &id, const QVector<CacheTier> &tiers, QString *error);
 

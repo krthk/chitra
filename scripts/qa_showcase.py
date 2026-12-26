@@ -93,6 +93,9 @@ VIEW_PRESETS: dict[str, dict] = {
                "found": (74, 65, 71, 73, 76, 5, 98, 1, 91, 18, 75, 72, 8, 100, 35)},
     # Typed and not entered: how it is read.
     "search-typing": {"keys": "", "delay_ms": 1800, "info_open": False, "type": "eleanor garden japan 2024", "people": True},
+    # The shelf under the field while it is in use (a space typed opens it), and its date picker (#697).
+    "search-shelf": {"keys": "", "delay_ms": 2200, "info_open": False, "type": " ", "people": True},
+    "search-dates": {"keys": "", "delay_ms": 2600, "info_open": False, "type": " ", "people": True, "open": "searchDates"},
     "search-person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Anna", "found": (32, 83, 4, 97, 96)},
     "search-no-index": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea"},
     # Setting it up: the sheet that asks, and the iCloud menu while it runs ("index": what the worker's

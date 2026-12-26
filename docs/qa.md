@@ -105,6 +105,7 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 ./bin/qa shot --view app-menu                           # the Chitra menu
 ./bin/qa shot --view preferences                        # the Preferences sheet
 ./bin/qa shot --view search --view search-person --view search-typing --view search-no-index  # results by description and by person, how typed words are read, and no index yet
+./bin/qa shot --view search-shelf --view search-dates --theme both  # the shelf under the search field, and its date picker
 ./bin/qa shot --view index-setup --view index-more --view index-progress  # setting up search, looking at more photos, and how far it is
 ./bin/qa shot --view index-notice --view index-notice-total               # the notice when search gets ready by itself, before and after the total is known
 ./bin/qa shot --view people --view person               # People (painted portraits), and the photos of one of them
@@ -132,6 +133,12 @@ snapshot's version. Toolchain updates (Qt, Mesa, fonts, compilers) therefore arr
 as a PR that bumps `ci/arch-snapshot`, never as a surprise on an unrelated PR. Each
 scorecard names the snapshot and a hash of the installed package list
 (`packages.txt` in the evidence); host runs say "unpinned".
+
+The image's fonts differ from a host's, so text-sized layout can sit on half pixels in CI
+where it lands on whole ones on the host: a UI test that reads positions can fail only in
+CI (#714). While the host's Qt is the snapshot's version, one test of a host build runs in
+the image in seconds: `podman run --rm --userns=keep-id -v "$PWD:$PWD" -w "$PWD/build"
+-e QT_QPA_PLATFORM=offscreen localhost/chitra-ci:<tag> ./chitra_ui_tests <Class> <function>`.
 
 CI caches the downloaded packages (`/var/cache/pacman/pkg`) so a job rarely needs
 archive.archlinux.org. The floating `archlinux:base` image moves, so which packages must
@@ -307,6 +314,9 @@ run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the 
 hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
 suite rather than raising it again (#247). Suites queue when there
 are more of them than CPUs, so the whole `tests` step gets four times the guard (`step_timeout`).
+After the `tests` step, `results.json` lists the five slowest suites. A suite that took
+more than 60% of its guard is also named in a warning on the console and in
+`scorecard.md`: split its class into more parts or slim it. The warning never fails the run.
 The two C++ suites run as one CTest entry per domain class, long classes as several
 ([Qt test suites](#qt-test-suites)).
 The sanitizer profile does not substitute for a leak investigation or a thread sanitizer. Run it separately from performance
@@ -328,6 +338,31 @@ boundaries. `QAbstractItemModelTester` checks the row model during UI operations
 If future exploration needs remote control, evaluate Qt automation tools such as
 Spix or Squish before maintaining a custom socket protocol.
 
+### Flake hunt
+
+A new test runs once on its PR, so a race in it tends to show up later
+on `master`. On a PR, the sanitizer profile therefore runs each Qt test function the PR
+adds or changes again (`flake-hunt`, [scripts/qa_hunt.py](../scripts/qa_hunt.py)): 10
+times, pinned to one core beside a busy loop, stopping at the first failure. ASan/UBSan on
+a starved core reproduced flakes that a quiet or merely loaded machine didn't (#747).
+`GestureUiTests` runs in real time and is left out. No run starts after 240 s; what
+wasn't reached shows as NOT_RUN in `flake-hunt.log` and doesn't fail the step. CI sets
+`CHITRA_HUNT_BASE` (the revision to compare with) to turn the step on.
+
+To reproduce a flake, build with the sanitizer's flags and name the function:
+
+```sh
+cmake -S . -B build/asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS="-O1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
+  -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined
+cmake --build build/asan --target chitra_tests -j6
+python3 scripts/qa_hunt.py --build build/asan --runs 50 SearchShelfTests::aRecountWaitsForTheNewNamesOfPlaces
+```
+
+How often a race shows depends on the machine and what else runs on it, so a pass doesn't
+prove there is none: raise `--runs` and `--budget`. `--changed-against origin/master`
+picks the functions your branch changes.
+
 ## Qt test suites
 
 `chitra_tests` (core) and `chitra_ui_tests` (window input against `Main.qml`) are one executable
@@ -341,6 +376,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/chitra_tests_export.cpp` | `ExportTests` | export, drag out, Open with, portals |
 | `tests/chitra_tests_media.cpp` | `MediaTests` | images, caches, video, slideshow, map |
 | `tests/chitra_tests_search.cpp` | `SearchTests` | search, people, the image index |
+| `tests/chitra_tests_searchshelf.cpp` | `SearchShelfTests` | the shelf under the search field, the order of chips, places and stretches of dates |
 | `tests/chitra_tests_settings.cpp` | `SettingsTests` | config, theme, translations, app startup |
 | `tests/chitra_tests_sync.cpp` | `SyncTests` | sidecar protocol, sign-in and out, uploads, downloads, demo |
 | `tests/ui_tests_app.cpp` | `AppUiTests` | menus, Preferences, dialogs, Go to Date |
@@ -349,6 +385,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/ui_tests_library.cpp` | `LibraryUiTests` | sidebar, albums, uploads, actions on photos |
 | `tests/ui_tests_map.cpp` | `MapUiTests` | Places |
 | `tests/ui_tests_search.cpp` | `SearchUiTests` | search, people |
+| `tests/ui_tests_searchshelf.cpp` | `SearchShelfUiTests` | the shelf under the search field and the date picker |
 | `tests/ui_tests_searchsetup.cpp` | `SearchSetupUiTests` | getting search ready |
 | `tests/ui_tests_sync.cpp` | `SyncUiTests` | sign-in and out, sync status, held deletions |
 | `tests/ui_tests_timeline.cpp` | `TimelineUiTests` | the timeline rail |
@@ -389,6 +426,11 @@ write a file that another test also writes: the 2x run (`chitra_ui_tests_hidpi`,
 in `CMakeLists.txt`) names its screenshots `…@2x.png`. Tests that replay wheel or touchpad input in
 real time and assert on the speed the app measured need a quiet CPU: put them in `GestureUiTests`,
 which runs alone.
+
+A test or fake that asks whether another process still runs reads `/proc/<pid>/stat` of a process
+that may be exiting at that moment: the file can vanish between two reads, a read can fail with
+`ESRCH`, and the state can be `Z` or `X`. All of those mean gone. Use `SearchWorker::lives()`, or
+in Python treat any `OSError` and the states `Z` and `X` as gone (#705).
 
 ## Shipping a Release
 
