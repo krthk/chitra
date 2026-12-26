@@ -1447,7 +1447,7 @@ def embed_crops(session: Session, cache: Path, crops: list[str]) -> Iterator[tup
 # person is in a photo once. Measured on faces confirmed by hand: wrong names 24% -> 2%. Windows of 3 to 12 months
 # gave the same within a point or two; links weaker than 0.65 let one sibling be named twice in a photo.
 
-NAMING = "names-4"  # change it with anything that changes who a face is, or how sure
+NAMING = "names-5"  # change it with anything that changes who a face is, or how sure
 NAME_WINDOW = 0.5   # years
 NAME_LINKS = 10     # links a face keeps, the strongest
 NAME_STRONG = 0.65  # the least likeness of a link
@@ -1644,8 +1644,13 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
             for p, mass in start[face].items():
                 if p in col:
                     first[r, col[p]] = mass
+        not_pairs = [(face, col[p]) for face, p in nots if p in col]
+        not_f = np.array([f for f, _ in not_pairs], np.int64) if not_pairs else None
+        not_c = np.array([c for _, c in not_pairs], np.int64) if not_pairs else None
         state = np.zeros((n, len(group)), np.float32)
         state[starts] = first
+        if not_f is not None:
+            state[not_f, not_c] = 0
         per_step = max(1, NAME_PIECE // len(group))
         for _ in range(NAME_ROUNDS):
             if len(src):
@@ -1659,10 +1664,9 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
                 state = new
                 state *= NAME_KEEP
                 state[starts] += (1 - NAME_KEEP) * first
+                if not_f is not None:
+                    state[not_f, not_c] = 0
             step()
-        for face, p in nots:
-            if p in col:
-                state[face, col[p]] = 0
         most = state.max(1)
         surer = most > top
         spread[surer] = group[state.argmax(1)[surer]]
