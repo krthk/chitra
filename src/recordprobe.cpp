@@ -268,6 +268,7 @@ protected:
                 // string space switches halves during the hold.
                 m_pressTarget = targetPath(itemAt(m_window->contentItem(), mouse->scenePosition(), mouse->button()));
                 m_pressPending = true;
+                m_pressFrozen = false;
                 inputPress(m_pressKind, intern(m_pressTarget), m_pressTime);
                 awaitFrame();
             }
@@ -278,7 +279,7 @@ protected:
                 && static_cast<QMouseEvent *>(event)->button() == m_pressButton) {
                 const int64_t t = now();
                 m_pressPending = false;
-                input(m_pressKind, intern(m_pressTarget), 0, 0, false, t, pressFrameMicros(t), true,
+                input(m_pressKind, intern(m_pressTarget), 0, 0, false, t, pressHalf(t), true,
                       uint32_t(std::clamp<int64_t>((t - m_pressTime) / 1000, 0, UINT32_MAX)));
                 awaitFrame();
             }
@@ -290,6 +291,7 @@ protected:
                 m_lastWheel = t;
                 if (first) {
                     const auto *wheel = static_cast<QWheelEvent *>(event);
+                    freezePress();
                     // What a click there would reach.
                     input(InputKind::Wheel,
                           intern(targetPath(itemAt(m_window->contentItem(), wheel->scenePosition(), Qt::LeftButton))), 0, 0,
@@ -339,18 +341,29 @@ private:
         return took < 0 ? 0 : uint32_t(std::clamp<int64_t>(took / 1000, 1, UINT32_MAX));
     }
 
+    // The flag is shared: a key or wheel during the hold would take the frame the press drew,
+    // or give the press its own. So the press half stops where it stood when one came.
+    void freezePress() {
+        if (m_pressPending && !m_pressFrozen) {
+            m_pressFrozenMicros = pressFrameMicros(now());
+            m_pressFrozen = true;
+        }
+    }
+    uint32_t pressHalf(int64_t until) const { return m_pressFrozen ? m_pressFrozenMicros : pressFrameMicros(until); }
+
     // A press whose release never reached the window (another press came, or the recording
     // ends): recorded as it stands. A key or wheel during a hold leaves the press waiting.
     void endUnreleasedPress() {
         if (!m_pressPending)
             return;
         m_pressPending = false;
-        input(m_pressKind, intern(m_pressTarget), 0, 0, false, m_pressTime, pressFrameMicros(now()), false);
+        input(m_pressKind, intern(m_pressTarget), 0, 0, false, m_pressTime, pressHalf(now()), false);
     }
 
     void recordKey(const QKeyEvent *key) {
         if (modifierOnly(key->key()) || !m_window)
             return;
+        freezePress();
         const int64_t t = now();
         const QString text = key->text();
         const bool printable = text.size() == 1 && text.at(0).isPrint();
@@ -481,6 +494,8 @@ private:
     InputKind m_pressKind = InputKind::Click;
     Qt::MouseButton m_pressButton = Qt::NoButton;
     QString m_pressTarget;
+    bool m_pressFrozen = false; // a key or wheel came during the hold
+    uint32_t m_pressFrozenMicros = 0;
     const QEvent *m_lastKey = nullptr;
     quint64 m_lastKeyTime = 0;
     bool m_hidden = false;
