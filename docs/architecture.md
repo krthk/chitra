@@ -547,6 +547,7 @@ the library ([who migrates](#schema-migrations-f03), #704) and refuses a newer o
 read-only connection. (SQLite may leave an empty `-wal` and a `-shm` beside a WAL database that no one else has open.) Hidden and deleted photos are excluded in
 every query. Filters that no index covers (camera, lens) scan the visible assets once,
 looking each one's details up by primary key.
+`--no-location` keeps only photos that lack a latitude or a longitude, so it can't be used with `--place` or `--near`.
 `search` orders by capture day and time, newest first; `--oldest` (`oldest` in MCP) is the
 exact reverse, from the same index, and with `--person` replaces the surest-first order.
 `stats --by month|day` lists its groups in date order; the other groupings by count.
@@ -1200,6 +1201,19 @@ shows a face (`no_face_crops`) and no named face, or whose pictures no build has
 once, however many people have a name, by the same rule and threshold as `--person`. A photo counts for each person in it, so groups can add up to more than
 `total`. One with nobody found, or not looked at yet, is in the unnamed group. Someone in no photo, or without a usable
 reference picture, has no group. `stats --person` first finds those photos, as `search` does, and counts only them.
+
+The filters come first, so a search cannot find what they leave out: a photo without a location is in no place, and a
+saved picture may carry the day it was saved. The first page for a description (`--text`, in MCP `text`) therefore says so, each
+as `{"total", "best_score"}` and as a line on standard error, which the MCP server passes on (#663). Photos count from
+`query::kMinDescriptionScore` (0.09, also the least the search field shows), or from the least score asked for if that is higher:
+
+- `no_location`, with a place or a point: the photos without a location that the other filters allow. `--no-location`
+  (`no_location` in MCP) lists them.
+- `without_place_and_dates`, with a place, a point or dates, when no result reaches that score: the photos that the filters allow
+  without those.
+
+The first costs one more ranking, of the photos without a location; the second one more, of what the other filters allow, and only
+when the search found nothing at that score.
 
 One question is one read transaction, so a build that writes meanwhile changes nothing in it.
 `Catalog::search` and `Catalog::match` apply all filters, and leave out hidden and deleted photos, **before** the

@@ -18,14 +18,6 @@ namespace chitra {
 
 namespace {
 
-// The least a photo must score for a description to show it here: a floor on the cosine similarity,
-// measured in #475, and again for the current model (SigLIP 2 base, 384 px) in #596, where it stayed.
-// To be measured again if the model changes. Below it is mostly noise; above it is no proof of a match.
-// Not for scores of other things (faces, text in photos), and `chitra search` has no floor unless asked.
-// Nor is there one when quoted text is searched for too: that has already narrowed the photos, so the
-// description only orders them.
-constexpr double kMinDescriptionScore = 0.09;
-
 QDate dateOf(int localDay) {
     return QDate(localDay / 10000, localDay / 100 % 100, localDay % 100);
 }
@@ -418,8 +410,10 @@ void SearchController::findInIndex(const QByteArray &described) {
     wanted.words = quoted(m_query);
     wanted.people = people(m_query);
     wanted.description = m_query.text;
+    // No floor when quoted text is searched for too: that has already narrowed the photos, so the
+    // description only orders them.
     if (wanted.words.isEmpty())
-        wanted.minScore = kMinDescriptionScore;
+        wanted.minScore = query::kMinDescriptionScore;
     const bool ranked = !m_query.text.isEmpty();
     m_pool.start([this, generation = m_generation.load(), ranked, filters = filters(), wanted, described, paths = m_paths]() mutable {
         QString error;

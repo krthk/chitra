@@ -196,6 +196,40 @@ class CliIndexTest(unittest.TestCase):
         page = self.search(*text, "--offset", "9")
         self.assertEqual((page["assets"], page["total"]), ([], 5))
 
+    def test_a_description_says_what_a_place_and_the_dates_leave_out(self):
+        self.build()
+        text = ("--text", "1 0 0 0")
+        score = {a["id"]: a["score"] for a in self.search(*text)["assets"]}
+
+        def notes(*args: str) -> list[str]:
+            printed = [[line for line in self.run_cli("search", *text, *args, *form).stderr.splitlines() if "best score" in line]
+                       for form in ((), ("--json",))]
+            self.assertEqual(printed[0], printed[1])
+            return printed[0]
+
+        may = ("--from", "2024-05-01", "--to", "2024-05-31")
+        result = self.search(*text, "--place", "France", *may)
+        self.assertEqual((result["assets"], result["no_location"], result["without_place_and_dates"]),
+                         ([], {"total": 1, "best_score": score["video"]}, {"total": 4, "best_score": score["best"]}))
+        self.assertEqual(notes("--place", "France"),
+                         [f"chitra: 2 photos without a location match the description too (best score {score['video']:g}): "
+                          "--no-location in place of --place lists them"])
+        self.assertEqual(notes("--near", "48.857,2.352", *may),
+                         [f"chitra: 1 photo without a location matches the description too (best score {score['video']:g}): "
+                          "--no-location in place of --near lists it",
+                          f"chitra: nothing here scores 0.09 or more; without --near, --from and --to 4 photos do (best score {score['best']:g})"])
+        # --radius can't stay without them.
+        self.assertEqual(notes("--near", "48.857,2.352", "--radius", "5", *may),
+                         [f"chitra: 1 photo without a location matches the description too (best score {score['video']:g}): "
+                          "--no-location in place of --near and --radius lists it",
+                          f"chitra: nothing here scores 0.09 or more; without --near, --radius, --from and --to 4 photos do (best score {score['best']:g})"])
+        self.assertEqual(notes("--place", "France", "--to", "2022-12-31"),
+                         [f"chitra: nothing here scores 0.09 or more; without --place and --to 4 photos do (best score {score['best']:g})"])
+        self.assertEqual(notes("--to", "2022-12-31", "--min-score", "0.99"),
+                         [f"chitra: nothing here scores 0.99 or more; without --to 1 photo does (best score {score['best']:g})"])
+        self.assertEqual(notes("--from", "2024-01-01"), [])
+        self.assertEqual(notes(), [])
+
     def test_the_mcp_server_keeps_a_helper_for_descriptions(self):
         self.build()
         pids = self.root / "helpers"
@@ -284,6 +318,7 @@ class CliIndexTest(unittest.TestCase):
                     call(2, text="1 0 0 0", limit=2), call(3, text="a", like="best"),
                     call(4, like="weak", min_score=-1.0), call(5, like="hidden"),
                     call(6, person="bo", min_score=0.8), call(7, person="Zed"),
+                    call(15, text="1 0 0 0", place="France", to="2023-12-31", min_score=0.8), call(16, text="1 0 0 0", no_location=True),
                     call(9, person=["bo"], min_score=0.8), call(10, person=["bo", "Zed"]), call(11, person=[]),
                     {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "people", "arguments": {"photos": True}}},
                     *({"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {"name": "stats", "arguments": arguments}}
@@ -316,6 +351,11 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(data(12)["groups"], [{"key": None, "count": 4, "favorites": 1}, {"key": "Bo", "count": 1, "favorites": 0}])
         self.assertEqual(data(13)["groups"], [{"key": "photo", "count": 1, "favorites": 0}])
         self.assertIn("no person named Zed", results[14]["content"][0]["text"])
+        best = ranked["assets"][0]["score"]
+        self.assertEqual(data(15)["without_place_and_dates"], {"total": 2, "best_score": best})
+        self.assertEqual([block["text"] for block in results[15]["content"][1:]],
+                         [f"Note: nothing here scores 0.8 or more; without --place and --to 2 photos do (best score {best:g})"])
+        self.assertEqual([a["id"] for a in data(16)["assets"]], ["video", "weak", "opposite"])
 
     def add_receipts(self):
         screenshot = {"media_kinds": 1 << 7}

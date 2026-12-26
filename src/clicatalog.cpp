@@ -249,6 +249,8 @@ void printHelp(const QString &command) {
             "                                      or lake, or near a city\n"
             "  --near <lat>,<lon>\n"
             "  --radius <km>                       Around a city or --near (default 25)\n"
+            "  --no-location                       Only photos without a location, which --place and --near\n"
+            "                                      never find\n"
             "  --library personal|shared|all       Default: all")
             .arg(query::kindNames().join(QLatin1Char('|'))));
 }
@@ -299,6 +301,7 @@ int runCatalogCommand(const QStringList &args) {
         for (const char *name : {"from", "to", "album", "kind", "camera", "lens", "place", "near", "radius", "library"})
             option(name);
         flag("favorite");
+        flag("no-location");
     }
     if (isSearch) {
         for (const char *name : {"text", "like", "min-score"})
@@ -382,6 +385,9 @@ int runCatalogCommand(const QStringList &args) {
         }
         if (given("near") && given("place"))
             return usageError(command, QStringLiteral("use --place or --near, not both"));
+        filters.noLocation = given("no-location");
+        if (filters.noLocation && (given("place") || given("near")))
+            return usageError(command, QStringLiteral("--no-location can't be used with --place or --near"));
         if (given("radius")) {
             bool ok = false;
             filters.radiusKm = value("radius").toDouble(&ok);
@@ -564,6 +570,34 @@ int runCatalogCommand(const QStringList &args) {
         note(QStringLiteral("matched the %1 %2; also --place %3")
                  .arg(areaKind, area.value(QStringLiteral("name")).toString(),
                       others.join(QStringLiteral(" or "))));
+    }
+    // What a place and the dates left out.
+    const QJsonObject unlocated = result.value(QStringLiteral("no_location")).toObject();
+    if (!unlocated.isEmpty()) {
+        const qint64 total = unlocated.value(QStringLiteral("total")).toInteger();
+        // --radius goes too: it needs one of the two.
+        note(QStringLiteral("%1 without a location %2 the description too (best score %3): --no-location in place of --%4%5 lists %6")
+                 .arg(total == 1 ? QStringLiteral("1 photo") : QStringLiteral("%1 photos").arg(total),
+                      total == 1 ? QStringLiteral("matches") : QStringLiteral("match"),
+                      QString::number(unlocated.value(QStringLiteral("best_score")).toDouble()),
+                      filters.near ? QStringLiteral("near") : QStringLiteral("place"),
+                      parser.isSet(QStringLiteral("radius")) ? QStringLiteral(" and --radius") : QString(),
+                      total == 1 ? QStringLiteral("it") : QStringLiteral("them")));
+    }
+    const QJsonObject elsewhere = result.value(QStringLiteral("without_place_and_dates")).toObject();
+    if (!elsewhere.isEmpty()) {
+        QStringList left;
+        for (const char *name : {"place", "near", "radius", "from", "to"}) {
+            if (parser.isSet(QLatin1String(name)))
+                left << QStringLiteral("--") + QLatin1String(name);
+        }
+        const QString last = left.takeLast();
+        const qint64 total = elsewhere.value(QStringLiteral("total")).toInteger();
+        note(QStringLiteral("nothing here scores %1 or more; without %2 %3 (best score %4)")
+                 .arg(QString::number(std::max(query::kMinDescriptionScore, minScore.value_or(query::kMinDescriptionScore))),
+                      left.isEmpty() ? last : left.join(QStringLiteral(", ")) + QStringLiteral(" and ") + last,
+                      total == 1 ? QStringLiteral("1 photo does") : QStringLiteral("%1 photos do").arg(total),
+                      QString::number(elsewhere.value(QStringLiteral("best_score")).toDouble())));
     }
 
     const auto printWeak = [&] {

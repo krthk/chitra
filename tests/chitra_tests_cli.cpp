@@ -161,6 +161,16 @@ private slots:
         QCOMPARE(a2.value("duration_s").toDouble(), 12.5);
         QCOMPARE(a2.value("latitude").toDouble(), 51.507);
 
+        // Half a location is none.
+        QVERIFY(execSql(dir.filePath("catalog.db"), "UPDATE assets SET longitude=NULL WHERE asset_id IN ('a2', 'west')"));
+        QCOMPARE(ids([](auto &f) { f.noLocation = true; }), (QStringList{"a2", "a4", "west"}));
+        QCOMPARE(ids([](auto &f) { f.noLocation = true; f.from = QDate(2022, 1, 1); }), (QStringList{"a2", "a4"}));
+        QCOMPARE(ids([](auto &f) { f.noLocation = true; f.kind = "photo"; }), (QStringList{"a4", "west"}));
+        cliq::Filters unlocated;
+        unlocated.noLocation = true;
+        unlocated.to = QDate(2022, 12, 31);
+        QCOMPARE(cliGroups(catalog.stats(cliq::StatsBy::Year, unlocated, &error)), (QStringList{"2021:1:0", "2022:1:0"}));
+
         cliq::Filters unknown;
         unknown.place = "Zzyzxqq";
         QVERIFY(catalog.search(unknown, {}, &error).isEmpty());
@@ -966,6 +976,15 @@ private slots:
                                  "    1          1  Yvelines, France\n2 matching\n"));
         QCOMPARE(run({"stats", "--by=place", "--favorite", "--json"}), 0);
         QCOMPARE(cliGroups(json().object()), (QStringList{"Paris:1:1", "Versailles:1:1"}));
+        QCOMPARE(run({"search", "--no-location", "--kind", "photo", "--json"}), 0);
+        QCOMPARE(cliIds(json().object()), QStringList{"a4"});
+        QCOMPARE(run({"stats", "--by=year", "--no-location", "--json"}), 0);
+        QCOMPARE(cliGroups(json().object()), QStringList{"2022:1:0"});
+        for (const QStringList &usage : {QStringList{"search", "--no-location", "--place", "Paris"}, QStringList{"search", "--no-location", "--near", "1,2"},
+                                         QStringList{"stats", "--no-location", "--place", "Paris"}, QStringList{"stats", "--no-location", "--near", "1,2"}}) {
+            QCOMPARE(run(usage), 2);
+            QVERIFY2(out.isEmpty() && err.contains("--no-location can't be used with --place or --near"), err.constData());
+        }
         // Catalog text reaches a terminal without its control characters.
         QCOMPARE(run({"info", "a1"}), 0);
         QVERIFY2(out.contains("IMG [31m.HEIC") && !out.contains('\x1b'), out.constData());
@@ -1317,6 +1336,8 @@ private slots:
                      !QStringList({"sync", "show", "propose_album"}).contains(names.last()));
             if (names.last() == "search")
                 QCOMPARE(properties.value("oldest").toObject().value("type").toString(), QString("boolean"));
+            if (names.last() == "search" || names.last() == "stats")
+                QCOMPARE(properties.value("no_location").toObject().value("type").toString(), QString("boolean"));
             if (names.last() == "stats") {
                 QCOMPARE(properties.value("by").toObject().value("enum").toArray(),
                          (QJsonArray{"camera", "lens", "year", "month", "day", "kind", "country", "state", "place", "person"}));
@@ -1358,6 +1379,9 @@ private slots:
                  (QStringList{"east", "west"}));
         QCOMPARE(cliIds(data(call("search", {{"album", "Trip"}, {"from", "2024-05-01"}, {"to", "2024-05-01"}}))),
                  QStringList{"a2"});
+        QCOMPARE(cliIds(data(call("search", {{"no_location", true}, {"from", "2022-01-01"}}))), QStringList{"a4"});
+        QCOMPARE(cliGroups(data(call("stats", {{"by", "year"}, {"no_location", true}}))), QStringList{"2022:1:0"});
+        QVERIFY(errorText(call("search", {{"no_location", true}, {"place", "Paris"}})).contains("--no-location can't be used"));
         // What --place matched is passed on.
         const QJsonObject georgia = call("search", {{"place", "Georgia"}});
         QVERIFY(georgia.value("content").toArray().at(1).toObject().value("text").toString().contains("United States"));

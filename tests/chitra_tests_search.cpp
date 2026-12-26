@@ -2280,6 +2280,105 @@ private slots:
         }
     }
 
+    // #663: the first page for a description says what a place and the dates left out.
+    void descriptionSaysWhatFiltersLeaveOut() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        const QStringList ids{"london", "saved", "savedLongAgo", "half", "paris", "savedToo", "savedWeak", "parisWeak"};
+        const QList<double> scores{0.2, 0.15, 0.14, 0.12, 0.11, 0.1, 0.08, 0.05};
+        const QList<QDate> days{{2025, 1, 4}, {2025, 1, 8}, {2024, 12, 1}, {2025, 1, 5}, {2025, 1, 10}, {2025, 1, 7}, {2025, 1, 6}, {2025, 1, 9}};
+        QVector<SyncRow> rows;
+        for (qsizetype i = 0; i < ids.size(); ++i)
+            rows.append({ids[i], dayNumber(days[i]), QDateTime(days[i], QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch()});
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 48.857, longitude = 2.352 WHERE asset_id IN ('paris', 'parisWeak');"
+                                "UPDATE assets SET latitude = 51.507, longitude = -0.128 WHERE asset_id = 'london';"
+                                "UPDATE assets SET latitude = 48.857 WHERE asset_id = 'half';")); // no location either
+        SearchWorker worker(opts.dataDir);
+        worker.find(ids, scores);
+        namespace query = chitra::query;
+        query::Catalog catalog(opts.dataDir, opts.cacheDir);
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        chitra::IndexReader index(opts.dataDir);
+        QVERIFY(index.open(false));
+        const qfloat16 one[4] = {qfloat16(1.f), qfloat16(0.f), qfloat16(0.f), qfloat16(0.f)};
+        query::IndexSearch wanted;
+        wanted.vector = QByteArray(reinterpret_cast<const char *>(one), sizeof(one));
+        wanted.description = "dogs";
+        const auto search = [&](const query::Filters &filters, std::optional<double> minScore = {}, const query::Page &page = {}) {
+            wanted.minScore = minScore;
+            const QJsonObject result = catalog.search(filters, page, index, wanted, &error);
+            if (!error.isEmpty())
+                qFatal("%s", qPrintable(error));
+            return result;
+        };
+        const auto left = [&](int total, const QString &best) { // the score as the index has it
+            const float score = float(qfloat16(float(scores[ids.indexOf(best)])));
+            return QJsonValue(QJsonObject{{"total", total}, {"best_score", chitra::IndexReader::rounded(score)}});
+        };
+        const QString unlocated = "no_location", elsewhere = "without_place_and_dates";
+        const QJsonValue absent(QJsonValue::Undefined);
+
+        query::Filters paris, near;
+        paris.place = "Paris";
+        near.near = query::LatLon{48.857, 2.352};
+        for (query::Filters filters : {paris, near}) {
+            QJsonObject found = search(filters);
+            QCOMPARE(cliIds(found), (QStringList{"paris", "parisWeak"}));
+            QCOMPARE(found.value(unlocated), left(4, "saved"));
+            QCOMPARE(found.value(elsewhere), absent);
+            QCOMPARE(search(filters, 0.01).value(unlocated), left(4, "saved")); // the floor stays
+            QCOMPARE(search(filters, 0.105).value(unlocated), left(3, "saved"));
+            QCOMPARE(search(filters, 0.105).value(elsewhere), absent);
+            filters.from = QDate(2025, 1, 1); // the other filters count
+            QCOMPARE(search(filters).value(unlocated), left(3, "saved"));
+            filters.to = QDate(2025, 1, 7);
+            QCOMPARE(search(filters).value(unlocated), left(2, "half"));
+            filters.from = filters.to = QDate(2025, 1, 6); // only one below the floor
+            QCOMPARE(search(filters).value(unlocated), absent);
+
+            // Nothing good in the place on that day.
+            filters.from = filters.to = QDate(2025, 1, 9);
+            found = search(filters);
+            QCOMPARE(cliIds(found), QStringList{"parisWeak"});
+            QCOMPARE(found.value(unlocated), absent);
+            QCOMPARE(found.value(elsewhere), left(6, "london"));
+            QCOMPARE(search(filters, 0.01).value(elsewhere), left(6, "london"));
+            QCOMPARE(search(filters, 0.09).value(elsewhere), left(6, "london")); // an empty result
+            QCOMPARE(search(filters, 0.13).value(elsewhere), left(3, "london"));
+            QCOMPARE(search(filters, 0.3).value(elsewhere), absent);
+            filters.favorite = true;
+            QCOMPARE(search(filters).value(elsewhere), absent);
+        }
+        QCOMPARE(search(paris, 0.13).value(elsewhere), left(3, "london")); // "paris" itself is below that
+
+        // Dates alone.
+        query::Filters day;
+        day.from = day.to = QDate(2025, 1, 6);
+        QJsonObject found = search(day);
+        QCOMPARE(cliIds(found), QStringList{"savedWeak"});
+        QCOMPARE(found.value(unlocated), absent);
+        QCOMPARE(found.value(elsewhere), left(6, "london"));
+        day.noLocation = true; // which stays
+        QCOMPARE(search(day).value(elsewhere), left(4, "saved"));
+        day.noLocation = false;
+        day.to = QDate(2025, 1, 7); // "savedToo" is good
+        QCOMPARE(search(day).value(elsewhere), absent);
+
+        // Not on a later page, nor without a place and dates, nor for a likeness.
+        const auto silent = [&](const QJsonObject &result) { return !result.contains(unlocated) && !result.contains(elsewhere); };
+        day.to = day.from;
+        QVERIFY(silent(search(paris, {}, {1, 1})));
+        QVERIFY(silent(search(day, {}, {1, 1})));
+        QVERIFY(silent(search({}, 0.3)));
+        wanted.description.clear();
+        QVERIFY(silent(search(paris)));
+        QVERIFY(silent(search(day)));
+    }
+
     // As the worker rounds: with halves to even.
     void indexScoresRoundHalvesToEven() {
         QTemporaryDir dir;
