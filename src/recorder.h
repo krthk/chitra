@@ -86,8 +86,9 @@
 //              timed from then, though seen, changed and deleted count the whole run
 //   zone       one step of a run in one zone, at its start: zone, how (changes | crawl |
 //              albums_listed | albums | recently_deleted | a backfill phase), ms, seen;
-//              complete: false when the step raised, the run's stop or failure cut it short,
-//              or a pass gave way to a queued sync
+//              complete: false when the step raised, gave up before its work was done (a
+//              lookup that failed, left to the next sync; a delta not read to its end), the
+//              run's stop or failure cut it short, or a pass gave way to a queued sync
 //   request    one HTTP request to Apple: endpoint (an API's operation, the last two parts of
 //              a CloudKit, sign-in or setup path such as records/query; "asset" for a file on
 //              iCloud's servers; else the host alone), zone, ms, status, bytes, attempt and

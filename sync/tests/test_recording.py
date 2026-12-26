@@ -21,7 +21,7 @@ from typing import Any
 from unittest.mock import patch
 
 import requests
-from fake_cloudkit import FakeTransport, FakeZone, real_session
+from fake_cloudkit import Fault, FakeTransport, FakeZone, real_session
 from pyicloud.common.cloudkit.models import CKZoneIDReq
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from scale_harness import make_server
@@ -447,6 +447,47 @@ class ServerTests(RecordingCase):
             finally:
                 srv._sync_running = False
         self.assertEqual(sorted(e["what"] for e in self.of("stall")), ["downloads", "sync"])
+
+    def test_a_delta_whose_token_expired_is_no_whole_step(self) -> None:
+        """iCloud no longer knows the zone's token: the delta reads nothing and a crawl follows."""
+        srv = self.server()
+        srv._run_sync("incremental")
+        with contextlib.closing(sqlite3.connect(self.tmp / "catalog.db")) as conn, conn:
+            conn.execute("UPDATE sync_zones SET sync_token = 'tok-PrimarySync-99999' WHERE zone_name = 'PrimarySync'")
+        srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+        srv._run_sync("incremental")
+        (changes,) = self.of("zone", how="changes")
+        self.assertIs(changes["complete"], False)
+        (crawl,) = self.of("zone", how="crawl")
+        self.assertNotIn("complete", crawl)
+        self.assertEqual(self.of("run", phase="end")[0]["outcome"], "done")
+
+    def test_a_backfill_whose_lookup_failed_is_no_whole_step(self) -> None:
+        """The details pass leaves a batch iCloud didn't answer to the next sync, and ends."""
+        zone = FakeZone(count=30)
+        srv = self.server(zone)
+        srv._run_sync("incremental")
+        with contextlib.closing(sqlite3.connect(self.tmp / "catalog.db")) as conn, conn:
+            conn.execute("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0")
+        srv.handle_command({"cmd": "hello", "id": 1, "record": True})
+        backfill = srv._backfill_zone_details
+
+        def refuse(kind: str, offset: int) -> None:
+            if kind == "lookup":
+                raise Fault("connection reset")
+
+        def unanswered(*args: Any) -> Any:
+            zone.fault_hook = refuse
+            try:
+                return backfill(*args)
+            finally:
+                zone.fault_hook = None
+
+        with patch.object(srv, "_backfill_zone_details", unanswered):
+            srv._run_sync("incremental")
+        (details,) = self.of("zone", how="details")
+        self.assertIs(details["complete"], False)
+        self.assertNotIn("complete", self.of("zone", how="changes")[0])
 
     def test_an_album_read_page_by_page_is_no_stall(self) -> None:
         """A big album's members come a page at a time; each page is progress."""

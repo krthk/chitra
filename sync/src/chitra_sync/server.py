@@ -533,6 +533,7 @@ class SyncServer:
         self._applying = False  # between the user's Apply and its answer
         self._held_announced = previous._held_announced if previous else (0, 0)  # what the UI knows of
         self._delta_read_to_end = False
+        self._step_short = False  # the running zone step ended before its work was done (_ended_short)
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False
         self._album_delete_busy = False
@@ -3095,15 +3096,24 @@ class SyncServer:
         """Whether the run's passes give way to a sync queued meanwhile, so end short."""
         return self._sync_backfilling and self._sync_next_mode is not None
 
+    def _ended_short(self) -> None:
+        """The running zone step gives up before its work is done, with no stop or failure of the
+        sync to say so (a failed lookup it leaves to the next sync, say): its time is no step's."""
+        self._step_short = True
+
     def _zone_step(self, how: str, zone_name: str, step: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
-        """One step of a run for one zone, timed in the recording. One that raised, or that the run's
-        stop or failure cut short, or a pass that gave way to a queued sync, is marked
-        ``complete: false``: its time isn't the step's."""
+        """One step of a run for one zone, timed in the recording. One that raised, ended short
+        (_ended_short, or a delta not read to its end), or that the run's stop or failure cut short,
+        or a pass that gave way to a queued sync, is marked ``complete: false``: its time isn't the
+        step's."""
         began = recording.clock()
         seen, failure, complete = self._run_seen, self._sync_failure, False
+        self._step_short = False
         try:
             result = step(*args, **kwargs)
-            complete = not self._sync_stopping() and self._sync_failure == failure and not self._yielded()
+            short = self._step_short or (how == "changes" and not self._delta_read_to_end)
+            complete = (not short and not self._sync_stopping() and self._sync_failure == failure
+                        and not self._yielded())
             return result
         finally:
             recording.timed("zone", began, zone=zone_name, how=how, seen=self._run_seen - seen,
@@ -3693,6 +3703,7 @@ class SyncServer:
         except Exception as exc:
             if not self._sync_lost_session(exc):
                 self._log(f"Recently Deleted listing failed for {zone_name}; nothing changed: {exc}")
+            self._ended_short()
             return
         finally:
             # A query moves the library's token; the zone's saved position is the delta's.
@@ -4095,6 +4106,7 @@ class SyncServer:
                 return None
             # The albums wait for the next sync, which lists them again; the photos still sync.
             self._log(f"Album listing failed in {zone_name}: {exc}")
+            self._ended_short()
             self._emit({"event": "error", "code": "network", "reason": "sync_failed",
                         "message": redact_text(f"Album sync error: {_sync_error_text(exc)}")})
             return None
@@ -4114,6 +4126,7 @@ class SyncServer:
                 if self._sync_lost_session(exc):
                     return None
                 self._log(f"Album lookup failed in {zone_name}: {exc}")
+                self._ended_short()
         if self._sync_stopping():
             return None
         changed = self.db.sync_albums_metadata("icloud", album_rows, gone=gone)
@@ -4145,6 +4158,7 @@ class SyncServer:
             if self._sync_lost_session(exc):
                 return None
             self._log(f"Album member lookup failed in {zone_name}: {exc}")
+            self._ended_short()
             return False
         gone = [member for name, member in awaiting.items() if answers.get(name)]
         if self.db.merge_album_relations("icloud", [], gone)[0] > 0:
@@ -4211,6 +4225,7 @@ class SyncServer:
                 if self._sync_lost_session(exc):
                     return
                 self._log(f"Album member sync failed for {album_id}: {exc}")
+                self._ended_short()
             self._emit_sync_progress(zone_name, idx + 1, len(albums_to_populate), "albums")
 
         if unchanged and not self._sync_stopping():  # a cover may have been deleted since
@@ -4327,6 +4342,7 @@ class SyncServer:
                         pending_ops.clear()
                         continue
                     self._log(f"Album relation changes/zone error: {z.get('serverErrorCode')}")
+                    self._ended_short()
                     return False
 
                 for rec in z.get("records") or ():
@@ -4402,6 +4418,7 @@ class SyncServer:
                     pass
             if not self._sync_lost_session(exc):
                 self._log(f"Album relation backfill failed in {zone_name}: {exc}")
+            self._ended_short()
             return False
         return True
 
@@ -4510,6 +4527,7 @@ class SyncServer:
             if self._sync_lost_session(exc):
                 return None
             self._log(f"Shared Albums listing failed: {exc}")
+            self._ended_short()
             return None
 
         album_rows: list[AlbumRow] = []
@@ -4618,6 +4636,7 @@ class SyncServer:
                 if self._sync_lost_session(exc):
                     return
                 self._log(f"Shared Album sync failed for {aid}: {exc}")
+                self._ended_short()
 
         if all_ok and not self._sync_stopping() and need_count_verify:
             self.db.upsert_zone_state(
@@ -4700,6 +4719,7 @@ class SyncServer:
                 if self._sync_lost_session(exc):
                     return
                 self._log(f"Media type backfill lookup failed in {zone_name}: {exc}")
+                self._ended_short()
                 return
 
             by_name: dict[str, Any] = {}
@@ -4711,6 +4731,7 @@ class SyncServer:
                     # Throttled inside a successful response: stop before the cursor
                     # moves, so the next sync looks this batch up again.
                     self._log(f"Media type backfill paused in {zone_name}: records/lookup {code}")
+                    self._ended_short()
                     return
                 if code or getattr(rec, "deleted", None):
                     continue  # e.g. deleted since: nothing to classify
@@ -4784,12 +4805,14 @@ class SyncServer:
                 except Exception as exc:
                     if not self._sync_lost_session(exc):
                         self._log(f"Details backfill lookup failed in {zone_name}: {exc}")
+                    self._ended_short()
                     return
                 for rec in getattr(resp, "records", None) or []:
                     code = getattr(rec, "serverErrorCode", None)
                     if code in RETRYABLE_RECORD_ERRORS:
                         # Before the cursor moves, so the next sync looks this batch up again.
                         self._log(f"Details backfill paused in {zone_name}: records/lookup {code}")
+                        self._ended_short()
                         return
                     if not code and not getattr(rec, "deleted", None):  # a tombstone has no fields
                         by_name[str(getattr(rec, "recordName", ""))] = rec
@@ -4830,12 +4853,15 @@ class SyncServer:
                         # Maybe the position is too old. Reading again from the start updates
                         # and adds, and deletes nothing that it isn't told of.
                         start_over()
+                self._ended_short()
                 return
             if page is None:  # an answer without the zone
+                self._ended_short()
                 return
             for rec in page.records:
                 if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
                     self._log(f"Reading {what} paused in {zone_name}: {rec.serverErrorCode}")
+                    self._ended_short()
                     return
             self._run_pages += 1
             yield page
@@ -4890,6 +4916,8 @@ class SyncServer:
             more = bool(page.moreComing)
             self._download_face_crops(lib, zone_name, {c: urls[c] for c in missing}, failed)
         if more:
+            if failed:  # crops left for a later sync
+                self._ended_short()
             return
 
         # What an earlier pass stored but didn't get to download. Those that failed before come
@@ -4899,11 +4927,15 @@ class SyncServer:
             after = ""
             while batch := self.db.uncached_face_crops(after, LOOKUP_BATCH_ASSETS):
                 if self._people_interrupted(failed):
+                    if failed:
+                        self._ended_short()
                     return
                 after = batch[-1]
                 wanted = [c for c in batch if (c in put_off) == retry]
                 self._download_face_crops(lib, zone_name, dict.fromkeys(wanted), failed)
-        if not failed and not self._people_interrupted(failed):
+        if failed:
+            self._ended_short()
+        elif not self._people_interrupted(failed):
             self.db.people_done(zone_name)
 
     def _people_interrupted(self, failed: set[str]) -> bool:
