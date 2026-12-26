@@ -625,7 +625,15 @@
     "other": "أفلت لإضافة %Ln عنصر إلى صور iCloud"
   },
   "This album can’t take photos. Choose an album of your own.": "لا يمكن إضافة صور إلى هذا الألبوم. اختر أحد ألبوماتك الخاصة.",
-  "Shared albums can’t take photos from Chitra yet.": "لا تقبل الألبومات المشتركة صورًا من Chitra بعد.",
+  "Post %Ln files to “%1”?": {
+    "zero": "هل تريد نشر %Ln ملف في «%1»؟",
+    "one": "هل تريد نشر ملف واحد في «%1»؟",
+    "two": "هل تريد نشر ملفين في «%1»؟",
+    "few": "هل تريد نشر %Ln ملفات في «%1»؟",
+    "many": "هل تريد نشر %Ln ملفًا في «%1»؟",
+    "other": "هل تريد نشر %Ln ملف في «%1»؟"
+  },
+  "They’re also added to your iCloud Photos library.": "وتُضاف أيضًا إلى مكتبة صور iCloud.",
   "Folders hold albums, not photos. Drop on an album inside it.": "تحتوي المجلدات على ألبومات، لا صور. أفلت على ألبوم بداخلها.",
   "Untitled Album": "ألبوم بلا عنوان",
   "%1 was added to iCloud, but not to the album.": "تمت إضافة %1 إلى iCloud، ولكن ليس إلى الألبوم.",
@@ -1341,6 +1349,7 @@
   "Marked. What just happened is kept for review.": "تم التعليم. ما حدث للتو محفوظ للمراجعة.",
   "Mark something that felt slow or wrong": "تعليم شيء بدا بطيئًا أو خاطئًا",
   "Post": "نشر",
+  "Post to Shared Album": "النشر في ألبوم مشترك",
   "Everyone in this album will see them.": "سيراها كل من في هذا الألبوم.",
   "The location saved in a photo is shared with it.": "تتم مشاركة الموقع المحفوظ في الصورة معها.",
   "Posting %1 of %2 to “%3”…": "جارٍ نشر %1 من %2 في «%3»…",
@@ -1403,6 +1412,15 @@
     "many": "تعذر نشر %Ln صورة في «%1».",
     "other": "تعذر نشر %Ln صورة في «%1»."
   },
+  "%1 couldn’t be posted to “%2”.": "تعذر نشر %1 في «%2».",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "zero": "تعذر نشر %1 و%Ln آخرين في «%2».",
+    "one": "تعذر نشر %1 وملف آخر واحد في «%2».",
+    "two": "تعذر نشر %1 وملفين آخرين في «%2».",
+    "few": "تعذر نشر %1 و%Ln ملفات أخرى في «%2».",
+    "many": "تعذر نشر %1 و%Ln ملفًا آخر في «%2».",
+    "other": "تعذر نشر %1 و%Ln ملف آخر في «%2»."
+  },
   "to": "إلى",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "بحث سابق: %1",
@@ -1432,6 +1450,14 @@
     "few": "ستُضاف %Ln صور إلى «%1» لاحقًا.",
     "many": "ستُضاف %Ln صورة إلى «%1» لاحقًا.",
     "other": "ستُضاف %Ln صورة إلى «%1» لاحقًا."
+  },
+  "%Ln photos will be posted to “%1” later.": {
+    "zero": "ستُنشر %Ln صورة في «%1» لاحقًا.",
+    "one": "ستُنشر صورة واحدة في «%1» لاحقًا.",
+    "two": "ستُنشر صورتان في «%1» لاحقًا.",
+    "few": "ستُنشر %Ln صور في «%1» لاحقًا.",
+    "many": "ستُنشر %Ln صورة في «%1» لاحقًا.",
+    "other": "ستُنشر %Ln صورة في «%1» لاحقًا."
   },
   "Added to “%1”; %Ln photos will be added later.": {
     "zero": "أُضيفت إلى «%1»؛ ستُضاف %Ln صورة لاحقًا.",

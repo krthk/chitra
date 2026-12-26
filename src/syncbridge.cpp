@@ -92,6 +92,7 @@ void ICloudSource::start(bool autoResume) {
     m_stopping = false;
     m_videoStreaming = false;
     m_assetLinks = false;
+    m_uploadPosts = false;
     m_schemaErrorReported = false;
     m_alreadyOpen = false;
     m_endedUnexpectedly = false;
@@ -320,14 +321,14 @@ void ICloudSource::finishAssetWrite(const QStringList &done) {
         emit favoriteFinished(done);
 }
 
-int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albumId) {
+int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albumId, bool post) {
     if (!m_icloudWrites || !m_capabilities.upload || !isRunning() || files.isEmpty()
-        || (!albumId.isEmpty() && !m_capabilities.albums))
+        || (!albumId.isEmpty() && !(post ? m_capabilities.sharedAlbums && m_uploadPosts : m_capabilities.albums)))
         return 0;
     const int id = m_nextId;
     QJsonObject args{{QStringLiteral("files"), files}, {QStringLiteral("hold"), hold}};
     if (!albumId.isEmpty())
-        args.insert(QStringLiteral("album_id"), albumId);
+        args.insert(post ? QStringLiteral("post_album_id") : QStringLiteral("album_id"), albumId);
     sendCommand(QStringLiteral("upload"), args);
     return id;
 }
@@ -710,6 +711,9 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     if (event == QLatin1String("hello")) {
         m_videoStreaming = obj.value(QStringLiteral("video_streaming")).toBool(false);
         m_assetLinks = obj.value(QStringLiteral("asset_links")).toBool(false);
+        const bool uploadPosts = obj.value(QStringLiteral("upload_posts")).toBool(false);
+        if (std::exchange(m_uploadPosts, uploadPosts) != uploadPosts)
+            emit capabilitiesChanged(); // which Shared Albums take dropped files
         return;
     }
 
@@ -748,6 +752,15 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         return;
     }
 
+    const bool fromUpload = obj.value(QStringLiteral("from_upload")).toBool(false); // v30
+    if (event == QLatin1String("shared_album_progress") && fromUpload) {
+        // One sent before the sign-out was read: no answer may follow to end the posting it would show.
+        if (m_authState != QLatin1String("authenticated"))
+            return;
+        emit uploadPostProgress(obj.value(QStringLiteral("album_id")).toString(), obj.value(QStringLiteral("done")).toInt(),
+                                obj.value(QStringLiteral("total")).toInt());
+        return;
+    }
     if (event == QLatin1String("shared_album_progress")) {
         emit sharedAlbumProgress(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("done")).toInt(),
                                  obj.value(QStringLiteral("total")).toInt());
@@ -760,8 +773,20 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             added << id.toString();
         for (const QJsonValue &id : obj.value(QStringLiteral("waiting")).toArray())
             waiting << id.toString();
-        emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failures(obj),
-                        obj.value(QStringLiteral("code")).toString());
+        if (fromUpload && event == QLatin1String("shared_album_added")) {
+            QMap<QString, QString> names; // the files the user dropped, which the line about them names
+            for (const QJsonValue &value : obj.value(QStringLiteral("failed")).toArray()) {
+                const QString name = value.toObject().value(QStringLiteral("filename")).toString();
+                if (!name.isEmpty())
+                    names.insert(value.toObject().value(QStringLiteral("asset_id")).toString(), name);
+            }
+            emit uploadPostFinished(obj.value(QStringLiteral("album_id")).toString(), added, waiting, failures(obj),
+                                    names, obj.value(QStringLiteral("code")).toString(),
+                                    obj.value(QStringLiteral("last")).toBool(false));
+        } else {
+            emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failures(obj),
+                            obj.value(QStringLiteral("code")).toString());
+        }
         return;
     }
 

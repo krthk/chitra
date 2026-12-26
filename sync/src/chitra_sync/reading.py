@@ -616,6 +616,12 @@ class CloudKitReading:
             if (every_zone_read and not self._sync_failure and self._albums_listed and self._scope_unlisted is None
                     and not self._sync_stopping()):
                 self._add_waiting()
+            # Photos uploaded to be posted to a Shared Album (#670): those the read-back missed are in the
+            # catalog now, if this run read every library.
+            if not self._sync_stopping():
+                self._start_post_waiting(
+                    read_since_ms=self._run_began_ms if (every_zone_read and not self._sync_failure
+                                                         and self._scope_unlisted is None) else 0)
 
             # Media types, then details, for zones crawled before they were stored
             # (migrations 008 and 017). Media types first: the sidebar counts them.

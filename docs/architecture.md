@@ -250,6 +250,9 @@ erDiagram
     PEOPLE ||--o{ FACE_CROPS : "shown in"
     ASSETS ||--o{ ASSET_FACES : "shows"
     ASSETS ||--o| ASSET_TOWNS : "named after"
+    ALBUMS ||--o{ ALBUM_ADDS_WAITING : "awaits"
+    ALBUMS ||--o{ UPLOAD_QUEUE : "receives"
+    ALBUMS ||--o{ SHARED_POSTS_WAITING : "awaits"
 
     SOURCES {
         text source_id PK "icloud, icloud_shared or upload"
@@ -367,6 +370,28 @@ erDiagram
         text rel_path "Sharded relative path on disk"
         int size_bytes
         int last_access_epoch_ms "Used by originals LRU evictor"
+    }
+
+    UPLOAD_QUEUE {
+        int upload_id PK "Its placeholder is the upload asset u<upload_id> (011)"
+        text path "The file on this computer"
+        text album_id "A user album to add the photo to, or NULL"
+        text post_album_id "A Shared Album to post the photo to once uploaded, or NULL (025)"
+        text state "held | queued | failed"
+        text error_code
+        int created_ms
+    }
+
+    ALBUM_ADDS_WAITING {
+        text album_id PK "A user album (022)"
+        text asset_id PK "A Shared Library photo without its Personal-zone record yet"
+        int queued_epoch_ms
+    }
+
+    SHARED_POSTS_WAITING {
+        text album_id PK "A Shared Album (025)"
+        text asset_id PK "An uploaded photo whose post waits; gone right before the post is sent"
+        int queued_epoch_ms
     }
 ```
 
@@ -819,8 +844,23 @@ Dragging photos onto a sidebar album (#574) is the other way in: `Backend::dropD
 what was fixed when the drag began (the selection if the pressed photo is in it, else that photo,
 or the viewer's) through `AlbumPicker::addDropped`, with the same checks and no sheet. A drop on a
 Shared Album the sheet would offer (#779) stops short of that: the picker stays asking with
-`dropPost` set, and the sheet opens at its Post step, so Post alone sends, as below. Files dropped
-from other apps are still refused there (#670).
+`dropPost` set, and the sheet opens at its Post step, so Post alone sends, as below.
+
+Files dropped from other apps on a Shared Album that takes posts, imported into one or pasted while
+one is open, are uploaded first and then posted (#670, Q73): a Shared Album keeps only a screen-size
+copy, so the library is what keeps the full-quality file. `UploadController` always asks first (Post,
+or Cancel, which sends nothing; no Undo window), then sends one `upload` with `post_album_id`. Once
+iCloud holds a photo, the sidecar keeps its post in `shared_posts_waiting` (migration 025), in the same
+transaction that removes its queue row. When the queue has nothing left to send, and after each sync,
+`_post_waiting` posts what waits through the same run as `shared_album_add` (`_post_run`), holding its
+slot, and passes over an album while files dropped on it still upload. Each photo leaves the list right
+before the request that makes its post, so none is posted twice, even after a crash; one the run never
+got to, whose post failed before that request, or that the catalog doesn't have yet, waits for the next
+pass. Its
+`shared_album_progress` and `shared_album_added` carry `from_upload`: `AlbumPicker` shows them in the
+iCloud menu (with no Stop Posting) and says how they went as for the sheet's posts, naming a file
+whose post failed by the `filename` its answer gives. It adds up an album's answers until the pass marks
+one `last`, and then says how many still wait to be posted, if any.
 
 Photos of the Shared Library are taken too, if they can be (#627). Albums belong to the Personal
 library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for some
@@ -1589,7 +1629,7 @@ Each client (`ICloudSource` in `src/syncbridge.cpp`) connects to the library's s
 
 In `sync/src/chitra_sync/`, `starter.py` is `start` and `sync`, `hub.py` the server's side of the socket with its clients and roles, and `onlyone.py` the locks; `server.py` runs the protocol, sign-in, the start and end of each sync, writes and the resolver that looks assets up for downloads; `reading.py` (`CloudKitReading`, a part of `SyncServer`) is what a sync reads from iCloud: the crawl, `changes/zone`, Recently Deleted, albums, Shared Albums, and the media, details and people passes; `downloader.py` owns the download queue, its workers and cancellation, under its own lock; and `records.py` turns CloudKit records into catalog rows and URLs without making a request.
 
-The full contract, **Sync Protocol v29**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
+The full contract, **Sync Protocol v30**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
 - Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `album_waiting_cancel`, `album_remove`, `shared_album_add`, `shared_album_remove`, `shared_album_cancel`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.

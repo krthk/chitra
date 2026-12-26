@@ -523,7 +523,12 @@
     "other": "Solte para adicionar %Ln itens ao Fotos do iCloud"
   },
   "This album can’t take photos. Choose an album of your own.": "Este álbum não aceita fotos. Escolha um dos seus álbuns.",
-  "Shared albums can’t take photos from Chitra yet.": "Álbuns compartilhados ainda não aceitam fotos do Chitra.",
+  "Post %Ln files to “%1”?": {
+    "one": "Publicar %Ln arquivo em “%1”?",
+    "many": "Publicar %Ln arquivos em “%1”?",
+    "other": "Publicar %Ln arquivos em “%1”?"
+  },
+  "They’re also added to your iCloud Photos library.": "Eles também são adicionados à sua fototeca do Fotos do iCloud.",
   "Folders hold albums, not photos. Drop on an album inside it.": "Pastas contêm álbuns, não fotos. Solte em um álbum dentro dela.",
   "Untitled Album": "Álbum Sem Título",
   "%1 was added to iCloud, but not to the album.": "%1 foi adicionado ao iCloud, mas não ao álbum.",
@@ -1074,6 +1079,7 @@
   "Marked. What just happened is kept for review.": "Marcado. O que acabou de acontecer fica guardado para revisão.",
   "Mark something that felt slow or wrong": "Marcar algo que pareceu lento ou errado",
   "Post": "Publicar",
+  "Post to Shared Album": "Publicar em Álbum Compartilhado",
   "Everyone in this album will see them.": "Todas as pessoas neste álbum as verão.",
   "The location saved in a photo is shared with it.": "A localização salva em uma foto é compartilhada com ela.",
   "Posting %1 of %2 to “%3”…": "Publicando %1 de %2 em “%3”…",
@@ -1115,6 +1121,12 @@
     "many": "Não foi possível publicar %Ln fotos em “%1”.",
     "other": "Não foi possível publicar %Ln fotos em “%1”."
   },
+  "%1 couldn’t be posted to “%2”.": "Não foi possível publicar %1 em “%2”.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "Não foi possível publicar %1 e mais %Ln arquivo em “%2”.",
+    "many": "Não foi possível publicar %1 e mais %Ln de arquivos em “%2”.",
+    "other": "Não foi possível publicar %1 e mais %Ln arquivos em “%2”."
+  },
   "to": "a",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Busca recente: %1",
@@ -1141,6 +1153,11 @@
     "one": "%Ln foto será adicionada a “%1” mais tarde.",
     "many": "%Ln fotos serão adicionadas a “%1” mais tarde.",
     "other": "%Ln fotos serão adicionadas a “%1” mais tarde."
+  },
+  "%Ln photos will be posted to “%1” later.": {
+    "one": "%Ln foto será publicada em “%1” mais tarde.",
+    "many": "%Ln fotos serão publicadas em “%1” mais tarde.",
+    "other": "%Ln fotos serão publicadas em “%1” mais tarde."
   },
   "Added to “%1”; %Ln photos will be added later.": {
     "one": "Adicionado a “%1”; %Ln foto será adicionada mais tarde.",

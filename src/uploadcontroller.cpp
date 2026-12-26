@@ -1,5 +1,6 @@
 #include "uploadcontroller.h"
 
+#include "albumwrite.h"
 #include "exifreader.h"
 #include "syncbridge.h"
 
@@ -265,6 +266,7 @@ void UploadController::reset() {
     m_confirmFiles.clear();
     m_confirmAlbum.clear();
     m_confirmAlbumName.clear();
+    m_confirmPost = false;
     setConfirm({});
     if (m_create) { // its album, if made, belongs to the old account
         m_create = 0;
@@ -305,6 +307,10 @@ qint64 UploadController::uploadIdForAsset(const QString &assetId) const {
 QString UploadController::pathForAsset(const QString &assetId) const {
     const qint64 id = uploadIdForAsset(assetId);
     return id ? m_items.value(id).path : QString();
+}
+
+bool UploadController::isPost(const QString &albumId) const {
+    return !albumId.isEmpty() && albumId != uploads::kNewAlbum && m_hooks.postsTo(albumId);
 }
 
 bool UploadController::refuse(const QString &albumId) {
@@ -481,7 +487,9 @@ void UploadController::scanned(const uploads::Scan &scan, const QString &albumId
         dropPasted(files);
         return;
     }
-    if (albumId == uploads::kNewAlbum || !scan.folderName.isEmpty() || files.size() > uploads::kConfirmOver) {
+    // Other people see a post as soon as it is made: always asked, with no Undo window (#670).
+    const bool post = isPost(albumId);
+    if (post || albumId == uploads::kNewAlbum || !scan.folderName.isEmpty() || files.size() > uploads::kConfirmOver) {
         if (!m_confirmFiles.isEmpty()) { // one question at a time
             m_hooks.notice(tr("Answer the open question first, then add these files again."));
             dropPasted(files);
@@ -495,9 +503,12 @@ void UploadController::scanned(const uploads::Scan &scan, const QString &albumId
             setConfirm(tr("Add %Ln files to a new album?", "", n));
             return;
         }
-        QString unused;
-        const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
-        if (album.isEmpty()) {
+        QString unused; // a title from iCloud has up to 4096 bytes; the sheet's buttons must stay in the window
+        const QString album = albumId.isEmpty() ? QString() : shortAlbumTitle(m_hooks.albumTitle(albumId, &unused));
+        if (post) {
+            m_confirmPost = true;
+            setConfirm(tr("Post %Ln files to “%1”?", "", n).arg(album));
+        } else if (album.isEmpty()) {
             setConfirm(scan.folderName.isEmpty() ? tr("Add %Ln files to iCloud?", "", n)
                                                  : tr("Add %Ln files from “%1” to iCloud?", "", n).arg(scan.folderName));
         } else {
@@ -514,6 +525,7 @@ void UploadController::confirm(bool accepted, const QString &albumName) {
     const QVector<uploads::File> files = std::exchange(m_confirmFiles, {});
     const QString albumId = std::exchange(m_confirmAlbum, {});
     m_confirmAlbumName.clear();
+    m_confirmPost = false;
     setConfirm({});
     if (!accepted || files.isEmpty() || refuse(albumId))
         dropPasted(files);
@@ -585,9 +597,9 @@ void UploadController::send(const QVector<uploads::File> &files, bool hold, cons
         }
         json.append(o);
     }
-    m_request = m_source ? m_source->upload(json, hold, albumId) : 0;
+    m_request = m_source ? m_source->upload(json, hold, albumId, isPost(albumId)) : 0;
     if (!m_request) {
-        refuse();
+        refuse(albumId);
         dropPasted(files);
         return;
     }
@@ -603,27 +615,30 @@ void UploadController::onQueued(int requestId, bool ok, const QString &code, con
         return;
     m_request = 0;
     const QVector<uploads::File> files = std::exchange(m_requestFiles, {});
+    const bool hold = std::exchange(m_requestHold, false);
+    const QString albumId = std::exchange(m_requestAlbum, {});
+    const bool post = isPost(albumId);
     if (!ok) {
         dropPasted(files);
         if (code == QLatin1String("writes_unavailable"))
-            refuse();
+            refuse(albumId);
         else if (code == QLatin1String("album_unavailable"))
-            m_hooks.error(tr("This album can’t take photos. Choose an album of your own."));
+            m_hooks.error(post ? tr("This Shared Album doesn’t take photos from Chitra.")
+                               : tr("This album can’t take photos. Choose an album of your own."));
         else
             m_hooks.error(tr("Couldn’t add these files to iCloud."));
         return;
     }
-    const bool hold = std::exchange(m_requestHold, false);
-    const QString albumId = std::exchange(m_requestAlbum, {});
     // The sidecar answers in the order it was asked, so ids line up with the files.
     for (int i = 0; i < ids.size() && i < files.size(); ++i)
         m_items.insert(ids.at(i), {files.at(i).path, hold ? QStringLiteral("held") : QStringLiteral("queued"), {}});
     update();
-    const bool outOfView = m_hooks.showsSharedLibraryOnly();
+    // A post is seen in its album whichever library is on show.
+    const bool outOfView = !post && m_hooks.showsSharedLibraryOnly();
     if (!hold && !outOfView)
         return;
     QString unused;
-    const QString album = albumId.isEmpty() ? QString() : m_hooks.albumTitle(albumId, &unused);
+    const QString album = albumId.isEmpty() ? QString() : shortAlbumTitle(m_hooks.albumTitle(albumId, &unused));
     const int n = int(ids.size());
     // Uploads go to the Personal Library (Q29). Say so where they won't show up (#22).
     const QString text = outOfView

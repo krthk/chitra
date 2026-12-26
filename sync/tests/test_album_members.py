@@ -280,6 +280,8 @@ class AlbumMembersTests(unittest.TestCase):
                 self.srv = None
                 before = self.stored()
                 self.sql("ALTER TABLE albums DROP COLUMN members_pending")
+                self.sql("DROP TABLE shared_posts_waiting")  # 025
+                self.sql("ALTER TABLE upload_queue DROP COLUMN post_album_id")
                 self.sql("ALTER TABLE album_assets DROP COLUMN can_remove")  # 024
                 self.sql("DROP TABLE album_removals")
                 self.sql("DROP TABLE album_adds_waiting")  # 022

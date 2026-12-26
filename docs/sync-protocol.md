@@ -1,4 +1,4 @@
-# Sync Protocol v29 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v30 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync`'s server, `sync/src/chitra_sync/hub.py` and `server.py`). The UI never talks to Apple;
@@ -145,6 +145,7 @@ locking anyway (v23; until v22 the app was served alone there).
 | 27 | `hello.record`, and `record` on the socket's `sync` line |
 | 28 | `album_added.waiting`; `album_waiting`; `album_waiting_cancel`. A Shared Library photo without its record in `PrimarySync` waits instead of being `not_addable` |
 | 29 | `album_remove`, `shared_album_remove`; correlated `album_removed`, `shared_album_removed` |
+| 30 | `upload.post_album_id`: files uploaded to the library, then posted to a Shared Album; `shared_album_progress` and `shared_album_added` with `from_upload`, `waiting` and `last`; `hello.upload_posts` |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), v22, which dropped an event, and v23,
@@ -160,9 +161,9 @@ extra fields and event fields they don't know, so either side can be older:
 
 A change that would break an older peer (renaming or removing anything, changing a
 field's meaning) needs a new major design, not a version bump. Any change here must also
-update both ends' contract tests: `SharedServerTests` in `sync/tests/test_shared_server.py`, `AfterCloseTests` in `sync/tests/test_after_close.py`, `GuestSyncTests` in `sync/tests/test_sync_for_guests.py`, `CliSyncTests` in `tests/test_cli_sync.py`, `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` and `BatchWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `SharedAlbumAddTests` in `sync/tests/test_shared_album_add.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
+update both ends' contract tests: `SharedServerTests` in `sync/tests/test_shared_server.py`, `AfterCloseTests` in `sync/tests/test_after_close.py`, `GuestSyncTests` in `sync/tests/test_sync_for_guests.py`, `CliSyncTests` in `tests/test_cli_sync.py`, `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` and `BatchWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `UploadPostTests` in `sync/tests/test_upload_posts.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `SharedAlbumAddTests` in `sync/tests/test_shared_album_add.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
-`pauseSyncStopsCatalogSyncAndSurvivesRestart`, `workAfterCloseIsToldAndARunningSyncShown`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided` `uploadsShowAtOnceWaitForUndoAndRetryFailures` and `selectionFavoriteAndDeleteFollowEachPhotosAnswer` in
+`pauseSyncStopsCatalogSyncAndSurvivesRestart`, `workAfterCloseIsToldAndARunningSyncShown`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided`, `uploadsShowAtOnceWaitForUndoAndRetryFailures`, `filesForASharedAlbumAskThenUploadAndPost` and `selectionFavoriteAndDeleteFollowEachPhotosAnswer` in
 `tests/chitra_tests_sync.cpp`, and `favoritePhotoAndVideoWriteAndRollback` and `uploadDropPasteImportAndUndoInTheWindow`
 in `tests/ui_tests_library.cpp`, `selectionActions` in `tests/ui_tests_grid.cpp` and `otherAccountKeepsOrClearsTheLibrary` in
 `tests/ui_tests_sync.cpp`.
@@ -238,7 +239,7 @@ file-based paths. There is no adaptive quality.
 | `album_remove` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v29. Take photos out of a live user album; they stay in the library (needs `canAlbums`); see [Removing photos from an album](#removing-photos-from-an-album-v29). Replies `album_removed`. Not for guests |
 | `shared_album_remove` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v29. Delete posts of a Shared Album, for everyone in it (needs `canSharedAlbums`); see the same section. Replies `shared_album_removed`. Not for guests |
 | `shared_album_cancel` | `id` (that of the `shared_album_add`) | v26. Stop that command before its next post. No reply of its own; ignored when no such command runs |
-| `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool), optional `album_id` | v8. Queue files for upload to the Personal library, and into a user album with `album_id` (needs `canAlbums`); see [Uploads](#uploads-v8). Replies `upload_queued` |
+| `upload` | `files` (each: `path`, and optional ints `capture_ms`, `tz_offset_sec`, `width`, `height`), `hold` (bool), optional `album_id` or `post_album_id` (v30) | v8. Queue files for upload to the Personal library, and into a user album with `album_id` (needs `canAlbums`), or to be posted to a Shared Album with `post_album_id` (needs `canSharedAlbums`); see [Uploads](#uploads-v8). Replies `upload_queued` |
 | `upload_release` | `upload_ids` | v8. The Undo window closed: held files may upload |
 | `upload_retry` | `upload_ids` | v8. Queue failed uploads again |
 | `upload_discard` | `upload_ids` | v8. Forget held, queued or failed uploads (Undo, Discard; never the one uploading). The files are untouched |
@@ -373,6 +374,47 @@ before it sends the command, and no post is ever sent twice.
   `album_add` and the other writes, which go to other lists on another host.
 - A session that iCloud refuses is reported after the answer. Upload links and receipts are never logged.
 
+**Posts of uploaded files (v30, #670).** Files the user dropped on a Shared Album are uploaded to the
+library first, which keeps them at full quality, and posted after: `upload` with `post_album_id`
+([Uploads](#uploads-v8)). Once iCloud holds a photo (`done` or `duplicate`), its post waits in the
+catalog's `shared_posts_waiting`, kept in the same transaction that removes the upload's queue row, so a
+crash loses neither and no post waits for a photo that isn't there. A failed or discarded upload posts
+nothing. One that iCloud stored without naming its photo, which the read-back didn't find either, can't be
+posted: it is `done` (or `duplicate`) with `code` `album_failed`, or, with no app connected, `failed` with
+that code, and a retry posts it. One pass posts what waits when the upload queue has nothing left that it may
+send now, when an `upload_discard` takes files out of the queue, after each sync, and when the libraries open and `canSharedAlbums` turns on (after a restart with sync paused,
+say); a pass asked for while a `shared_album_add` runs follows it. It runs only with `canSharedAlbums`, and once the app has left only while its work goes on (as the uploads, or a guest's
+sync that hands its passes on). It takes the `shared_album_add` slot, so the app's own gets `write_busy`
+meanwhile, and the other way round; `shared_album_cancel` doesn't stop it. A Shared Album at a time, in
+batches of at most 500, it posts as `shared_album_add` does, with the same listing, files, codes and
+read-back. It passes over an album while files dropped on it are still held or queued to upload, the
+one uploading included (failed ones don't count): two copies of one photo in a drop are then one post.
+**Each photo leaves the list right before the request that makes its post** (`webputasset`; asking for
+an upload URL and sending the bytes make none): none is posted twice, even after a crash, which may lose
+the post that was out. If the pass may not post any more by the time the photo is off the list (the app
+left meanwhile, and its work doesn't go on), the photo goes back where it was and the request isn't sent. A photo goes on waiting only when its post certainly wasn't sent: the run ended
+before it (`not_sent`, `cancelled`), a request before that one failed (`not_sent`: it neither reads the
+album again nor starts a sync, whose own pass would fail the same way), or
+the catalog doesn't have the photo yet (the upload's read-back failed, and no sync has brought it),
+unless a sync that listed and read every photo library and began after the upload still lacks it. Any other code
+drops it. A Shared Album that takes no posts any more drops every photo waiting for it, and so does one
+that is full: they are reported as `not_sent` (`code: album_unavailable`) or `album_full`, those of later
+batches too. After a batch with an unclear answer (`not_confirmed`) or an error, the pass ends; the next
+one goes on. Removing the library forgets them all. The pass ends, before its next post, at the end of the
+session, when writes are switched off, when the sidecar ends, at a sign-out, and when the app leaves unless
+its work goes on. It answers nobody: its `shared_album_progress` and `shared_album_added` have `"id": null`
+and `"from_upload": true`, and `failed` leaves out the photos that go on waiting, which are in `waiting`
+instead (not failures, and not posted yet: `ok` is as without them). Each entry of its `failed`
+also has `filename`, the photo's file name in the catalog, when the catalog has one: the user dropped files,
+and the app names them. Every batch that began gets a `shared_album_added`, also when the pass fails
+after its posts (`code: shared_album_add_failed`, the photos taken and not added as `not_confirmed`).
+An album's last answer in the pass has `"last": true`, the others `false`, whatever ends its part: its
+last batch, an early end, an album that is closed or full, an error, or a pass that stops before its
+next batch (the app left, or files dropped on it are still to be uploaded), which then sends one more
+answer with nothing `added` or `failed`. A last answer's `waiting` also holds the album's photos that
+the pass didn't get to. The app adds up an album's answers until the last one, and says what became of
+them then. Logs give counts, never ids or names.
+
 ### Removing photos from an album (v29)
 
 `album_remove` takes photos out of a live user album (#33). They stay in the library. For each it deletes the
@@ -466,7 +508,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 
 | Event | Fields | Meaning |
 |---|---|---|
-| `hello` | `id`, `protocol` (the sidecar's version), `ok`, `video_streaming`, `asset_links` (v15) (bools) | Handshake reply |
+| `hello` | `id`, `protocol` (the sidecar's version), `ok`, `video_streaming`, `asset_links` (v15), `upload_posts` (v30) (bools) | Handshake reply. The app sends `upload` with `post_album_id` only after `upload_posts: true`: an older sidecar would upload the files and post none |
 | `libraries_failed` | — | v13. Opening the libraries ended without a Personal library that takes albums (offline, a timeout, or only the shared ones opened), while the session stays signed in. `canAlbums` is off and no longer about to turn on by itself; a later sync or `libraries_open` may still open them, and `capabilities` then says so |
 | `favorite_result` | `id`, `source_id`, `favorite`, `ok` (bool: every photo was changed), `done` (asset ids), `failed` (each: `asset_id`, `code`: `unavailable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `write_busy`, `favorite_failed`) | v5; per photo since v16. One terminal result for `set_favorite`. Every photo is in `done` or `failed` once the command was accepted; those in `done` are already in the catalog |
 | `delete_result` | `id`, `source_id`, `ok`, `done`, `failed` and `code` as in `favorite_result` (`delete_failed` in place of `favorite_failed`) | v7; per photo since v16. One terminal result for `delete_asset` |
@@ -476,8 +518,8 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `album_deleted` | `id`, `album_id`, `ok`, and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_delete_failed`, `not_confirmed`) | v24. Reply to `album_delete`. On success the album is already gone from the catalog (`albums_updated` comes first). `not_confirmed`: iCloud may have deleted it |
 | `album_removed` | `id`, `album_id`, `ok`, `removed` (asset ids), `failed` (each: `asset_id`, `code`: `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_remove_failed`) | v29. Reply to `album_remove`. What is in `removed` has left the catalog's album (`albums_updated` comes first) |
 | `shared_album_removed` | The same, and in `failed` also `not_yours`; `code` may be `shared_album_remove_failed` | v29. Reply to `shared_album_remove` |
-| `shared_album_progress` | `id`, `album_id`, `done`, `total` (photos) | v26. How far a `shared_album_add` is: once before its first post, then after each photo that was posted or failed on its own. `total` leaves out the `not_addable` ones; a run that ends early never reaches it |
-| `shared_album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `failed` (each: `asset_id`, `code`: `not_addable` \| `no_file` \| `refused` \| `album_full` \| `not_confirmed` \| `not_sent` \| `cancelled`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `shared_album_add_failed`) | v26. Reply to `shared_album_add`, once for the whole command. Every photo is in `added` or `failed` once the command was accepted; the codes are explained [above](#posting-to-a-shared-album-v26) |
+| `shared_album_progress` | `id`, `album_id`, `done`, `total` (photos), `from_upload` (v30) | v26. How far a `shared_album_add` is: once before its first post, then after each photo that was posted or failed on its own. `total` leaves out the `not_addable` ones; a run that ends early never reaches it. With `from_upload: true` and `id` null, a run of the posts of uploaded files ([above](#posting-to-a-shared-album-v26)) |
+| `shared_album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `failed` (each: `asset_id`, `code`: `not_addable` \| `no_file` \| `refused` \| `album_full` \| `not_confirmed` \| `not_sent` \| `cancelled`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `shared_album_add_failed`), `from_upload` (v30) | v26. Reply to `shared_album_add`, once for the whole command. Every photo is in `added` or `failed` once the command was accepted; the codes are explained [above](#posting-to-a-shared-album-v26). With `from_upload: true` and `id` null, the end of a batch of the posts of uploaded files: `failed` lists only the photos that wait no more, each with its `filename` when the catalog has one; `waiting` those that wait on; `last` true on the album's last answer in the pass |
 | `upload_queued` | `id`, `ok`, `uploads` (`upload_id`, `path` each, in order) or `code` (`invalid_request`, `writes_unavailable`, `album_unavailable`) | v8. Reply to `upload`. Nothing is queued unless `ok` |
 | `upload_state` | `upload_id`, `path`, `state`, `code` (optional), `asset_id` (with `done` and `duplicate`) | v8. One upload changed state; see [Uploads](#uploads-v8) |
 | `capabilities` | `canFavorite`, `canHide`, `canDelete`, `canUpload`, `canAlbums`, `canSharedAlbums` (v26) (bools) | v2. The writes the UI may offer right now. See below |
@@ -653,7 +695,7 @@ pending work survives restarts, crashes and lost sessions.
   `normal` fetches (background thumbnails, the viewer's read-ahead) never hold the queue.
 - **States** (`upload_state.state`): `uploading`; `done` and `duplicate` (with the
   `asset_id` iCloud holds; the row and placeholder are gone); `failed` (with `code`
-  `upload_failed`, `file_missing` or, with no app connected, `album_failed`: the photo is in iCloud, and a retry only adds it to the album; waits for `upload_retry` or `upload_discard`);
+  `upload_failed`, `file_missing` or, with no app connected, `album_failed`: the photo is in iCloud, and a retry only adds it to the album or posts it; waits for `upload_retry` or `upload_discard`);
   `queued` (after a release or retry, or when the queue stops: `code` `network` or
   `unavailable`, or no code when the session expired); `discarded`. A file that can't be
   read when its turn comes fails as `file_missing`. `upload_discard` never takes the file
@@ -670,6 +712,10 @@ pending work survives restarts, crashes and lost sessions.
   since it was sent isn't kept. If the read-back fails, `done` comes without the records
   and the sidecar starts an incremental sync to bring the photo in, unless syncing
   are paused.
+- **Shared Albums (v30)**: with `post_album_id`, each photo is posted to that Shared Album once iCloud
+  holds it ([Posting to a Shared Album](#posting-to-a-shared-album-v26)). It must be one the last listing
+  marked `can_post`, else the whole command is `album_unavailable`; without `canSharedAlbums` it is
+  `writes_unavailable`, and with `album_id` too `invalid_request`. The UI asks before it sends it.
 - **Albums**: with `album_id`, each placeholder is also a member of that album (an
   `album_assets` row of the `upload` source), and after upload the photo joins the album in
   iCloud (a `CPLContainerRelation`, then an `albums_updated`). The album must be a live user
@@ -684,5 +730,5 @@ pending work survives restarts, crashes and lost sessions.
 - **Duplicates**: a file iCloud already holds is not stored twice; `duplicate` names the
   existing asset. This is also what makes a retry safe after an unclear outcome (a
   timeout after iCloud stored the file, or a crash): the file comes back as a duplicate.
-- **Account switch**: `clear_library` empties the queue and its placeholders, so nothing
-  meant for the old account goes to the new one. The files themselves are never touched.
+- **Account switch**: `clear_library` empties the queue and its placeholders, and the posts that wait,
+  so nothing meant for the old account goes to the new one. The files themselves are never touched.

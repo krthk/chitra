@@ -39,6 +39,9 @@ public:
         int count(const char *code) const; // of those left
     };
     using Done = std::function<void(const Result &)>;
+    // An answer about the photos asked for, in that order: what became of each.
+    static Result resultOf(const QStringList &asked, const QStringList &added, const QStringList &waiting,
+                           const QMap<QString, QString> &failed, const QString &code);
 
     // done is called once per write that started.
     AlbumWrite(ICloudSource *source, Done done, QObject *parent = nullptr);

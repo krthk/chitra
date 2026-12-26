@@ -660,7 +660,7 @@ account took a JPEG, a HEIC and a MOV; iCloud keeps a reduced copy). The Add to 
 the Shared Albums you may post to below your own. Because a post reaches other people, picking a Shared Album asks once more before anything is sent. What is
 posted is the photo at about screen size with its Photos edits, or the video; a Live Photo goes
 as a still. iCloud passes on the location saved in a file, so the question says that location is
-shared too; Chitra doesn't strip it. Later: dropping files on a Shared Album. Q69 adds taking a post back.
+shared too; Chitra doesn't strip it. Later: dropping files on a Shared Album, decided in Q73. Q69 adds taking a post back.
 
 **Q66. How does the search field help you start (#697)?** ✅ **Decided (2026-12-25):** A shelf of pictures,
 chosen after click-through web prototypes of three ways (suggestions in the bar, a shelf under it, four
@@ -729,5 +729,12 @@ library's server knows of it. The newer window then changes nothing, says "Chitr
 library." and offers **Retry**, which starts it again, to upgrade once the older window has closed. Commands say
 the same and change nothing either. Not chosen: upgrading under the older window, whose app and sidecar would then
 meet a schema they don't know.
+
+**Q73. What happens to files from other apps dropped on a Shared Album (#670)?**
+✅ **Decided (2026-12-26):** They are uploaded to the user's library first, then posted to that album. A Shared
+Album keeps only a screen-size copy, so the library is what keeps the full-quality file in iCloud. The same goes
+for files imported into a Shared Album or pasted while one is open. It always asks first, whatever the number of
+files, and Post is the only way on: other people see a post as soon as it is made. The post is the
+same as one of a library photo (#668): its screen-size file, or else the full-size one.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

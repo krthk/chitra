@@ -88,7 +88,8 @@ from . import recording
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
 from .shared_album_writes import (
-    DELETE_BATCH, IN_PROGRESS, SharedAlbumRefused, delete_assets, may_post, new_guid, post_file, wait_for_jobs,
+    DELETE_BATCH, IN_PROGRESS, PostNotSent, SharedAlbumRefused, delete_assets, may_post, new_guid, post_file,
+    wait_for_jobs,
 )
 from .uploads import PERSONAL_ZONE, Uploader
 from .writes import (
@@ -103,7 +104,7 @@ SHARED_STREAM_RESOLVE_WINDOW = 50   # 100 items per targeted webgetassets window
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 29
+PROTOCOL_VERSION = 30
 # All that a guest (a command's connection, docs/sync-protocol.md) may do. No sign-in and no code: what needs the user
 # waits for the app. No write to iCloud either, and a sync only when _refuse_sync has nothing against it.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link",
@@ -114,6 +115,7 @@ ASSET_WRITE_MAX = 500  # photos one set_favorite or delete_asset takes; the UI o
 ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
 SHARED_ALBUM_ADD_MAX = 500  # photos one shared_album_add takes
 ALBUM_REMOVE_MAX = 500  # photos one album_remove or shared_album_remove takes
+_UPLOAD_POSTS = object()  # holds the shared_album_add slot for the posts that wait for uploads: no request's id
 # How long a post's processing in iCloud is waited for (on a real account: seconds), and how often it is asked about.
 SHARED_POST_WAIT_S = 120.0
 SHARED_POST_VIDEO_WAIT_S = 900.0
@@ -359,6 +361,9 @@ class SyncServer(CloudKitReading):
         self._shared_album_add: tuple[Any, threading.Event] | None = None
         # The user's id in the Shared Albums, and the session's service that it was asked of.
         self._shared_caller: tuple[Any, str] | None = None
+        # A pass of the posts that wait for their uploads (#670) asked for while that slot was taken: it
+        # runs once the slot is free, with the time the newest sync that read every library began (or 0).
+        self._posts_owed: int | None = None
         self._uploader = Uploader(self)
         # Confirmed writes during this sync override records fetched before the write.
         # Cleared before the next sync, whose fresh server reads are authoritative.
@@ -412,6 +417,7 @@ class SyncServer(CloudKitReading):
         self._run_lock = threading.Lock()
         self._run_mode: str | None = None
         self._run_began = 0
+        self._run_began_ms = 0  # wall clock: posts queued before it are in the catalog once the run read every library
         self._run_partial = False
         # The running sync's session, for _sync_lost_session and _sync_loop. Only the sync thread uses it.
         self._sync_session: Session = (None, None)
@@ -879,7 +885,7 @@ class SyncServer(CloudKitReading):
             # A v1 UI sends no icloud_writes, so writes stay off for it.
             self._icloud_writes = msg.get("icloud_writes") is True
             self._emit({"event": "hello", "id": req_id, "protocol": PROTOCOL_VERSION, "ok": True,
-                        "video_streaming": True, "asset_links": True})
+                        "video_streaming": True, "asset_links": True, "upload_posts": True})
             self._emit_capabilities()
             self._tell_what_goes_on()
             if not self._swept:
@@ -2180,6 +2186,9 @@ class SyncServer(CloudKitReading):
         caps = self.capabilities()
         if caps != before:  # the libraries decide canAlbums and canSharedAlbums
             self._emit_capabilities()
+            if caps["canSharedAlbums"] and not before["canSharedAlbums"]:
+                # Posts that waited, across a restart say: nothing else may come to start them (#670).
+                self._start_post_waiting()
         if self._icloud_writes and self._auth_ready.is_set() and not caps["canAlbums"]:
             self._emit({"event": "libraries_failed"})  # e.g. only the shared ones opened
         return dict(cloudkit_libs), shared_stream, (api, guard)
@@ -2804,19 +2813,57 @@ class SyncServer(CloudKitReading):
             raise
 
     def _write_shared_album_add(self, reply: dict[str, Any], ids: list[str], cancelled: threading.Event) -> None:
-        """Post photos and videos of the library to a Shared Album, one at a time.
+        """Post photos and videos of the library to a Shared Album, one at a time (``_post_run``), and
+        answer the app's command."""
+        session = self._current_session()  # before any request
+        added: list[str] = []
+        failed: dict[str, str] = {}
+        closed = False
+        refusal: Exception | None = None
+        owed = None
+        try:
+            added, failed, closed, refusal = self._post_run(reply["album_id"], ids, request_id=reply["id"],
+                                                            cancelled=cancelled, session=session)
+        finally:
+            for asset_id in ids:
+                if asset_id not in added:
+                    failed.setdefault(asset_id, "not_sent")
+            with self._favorite_lock:
+                self._shared_album_add = None
+                owed, self._posts_owed = self._posts_owed, None
+            code = "album_unavailable" if closed else "shared_album_add_failed"
+            self._emit({**reply, "ok": not failed, **({"code": code} if failed else {}),
+                        "added": added, "failed": [{"asset_id": i, "code": failed[i]} for i in ids if i in failed]})
+            try:
+                if refusal:
+                    # After the answer, as in _write_assets: the UI gives a write up when the session ends.
+                    self._report_refused(session, refusal)
+            finally:
+                if owed is not None:  # the posts that waited for this run
+                    self._start_post_waiting(read_since_ms=owed)
+                self._work_ended()  # last: with the app gone the server may end now
 
-        Every photo ends in ``added`` (iCloud took the post and processed it) or in ``failed``.
-        Other people see a post, so none is ever sent again: after a failure that leaves open
-        whether one was taken, the run ends.
+    def _post_run(self, album_id: str, ids: list[str], *, request_id: Any, cancelled: threading.Event,
+                  session: Session, from_upload: bool = False,
+                  may_write: Callable[[], bool] | None = None,
+                  before_commit: Callable[[str], bool] | None = None) -> tuple[list[str], dict[str, str], bool, Exception | None]:
+        """Post photos and videos of the library to a Shared Album, one at a time: of a
+        ``shared_album_add``, or of the posts that waited for their uploads (``from_upload``, #670).
+
+        Returns the photos added (iCloud took the post and processed it), the others with their codes,
+        whether the album is gone or takes no posts any more, and what ended the run if it failed.
+        Other people see a post, so none is ever sent again: after a failure that leaves open whether
+        one was taken, the run ends. ``may_write``: whether posts may go out once the app has left.
+        ``before_commit(asset_id)`` is asked right before the request that makes a photo's post
+        (``post_file``); with False it isn't sent, and the photo fails as ``not_sent``. With it, a
+        photo that fails before it is asked is ``not_sent`` too: asking for the upload URL or sending
+        the bytes makes no post, so it neither reads the album again nor starts a sync.
         """
-        album_id = reply["album_id"]
         added: list[str] = []
         failed: dict[str, str] = {}
         rest = "not_sent"  # the code of the photos that the run doesn't get to
         closed = False  # the album is gone, or takes no posts any more
         refusal: Exception | None = None
-        session = self._current_session()  # before any request
         api = session[0]
         with self._state_lock:
             shared_lib = self._shared_stream_lib if self._api is api else None
@@ -2834,8 +2881,8 @@ class SyncServer(CloudKitReading):
                 album = self._album_to_post_to(shared_lib, album_id)
                 closed = album is None
             if album is not None:
-                progress = {"event": "shared_album_progress", "id": reply["id"], "album_id": album_id,
-                            "total": len(wanted)}
+                progress = {"event": "shared_album_progress", "id": request_id, "album_id": album_id,
+                            "total": len(wanted), **({"from_upload": True} if from_upload else {})}
                 self._emit({**progress, "done": 0})
 
                 def settle(asset_id: str, code: str) -> None:
@@ -2846,7 +2893,7 @@ class SyncServer(CloudKitReading):
                     self._emit({**progress, "done": len(added) + len(failed) - (len(ids) - len(wanted))})
 
                 with self._posting_folder() as folder:
-                    rest = self._post_each(album, wanted, folder, settle, usable, cancelled)
+                    rest = self._post_each(album, wanted, folder, settle, usable, cancelled, may_write, before_commit)
                 if rest == "album_unavailable":
                     rest, closed = "not_sent", True
         except Exception as exc:
@@ -2886,17 +2933,169 @@ class SyncServer(CloudKitReading):
                     self._sync_after_upload()
                 except Exception as exc:  # the next sync reads the album anyway: still answer
                     self._log(f"Shared Album post: could not start a sync: {type(exc).__name__}")
+        return added, failed, closed, refusal
+
+    def _start_post_waiting(self, *, read_since_ms: int = 0) -> None:
+        """Post the photos that were uploaded to be posted to a Shared Album (#670), on a thread of its
+        own: when the upload queue has nothing left to send now, and after each sync. ``read_since_ms``:
+        when the sync that read every library began, so that a photo queued before it that the catalog
+        still lacks won't come. Takes turns with ``shared_album_add``: if one runs, this pass runs once
+        it has ended. Nothing else starts it, and waiting posts keep no server running."""
+        try:
+            if not self.db.waiting_posts():
+                return
+        except sqlite3.Error as exc:  # the next sync tries again
+            self._log(f"Could not read the photos waiting to be posted: {type(exc).__name__}")
+            return
+        if not self.capabilities()["canSharedAlbums"] or not self._may_write_waiting():
+            return
+        cancelled = threading.Event()  # nobody stops it but the end of the session or the sidecar
+        with self._favorite_lock:
+            if self._stop_event.is_set():
+                return
+            if self._shared_album_add is not None:
+                self._posts_owed = max(self._posts_owed or 0, read_since_ms)
+                return
+            self._shared_album_add = (_UPLOAD_POSTS, cancelled)
+        try:
+            threading.Thread(target=self._post_waiting, args=(read_since_ms, cancelled), daemon=True,
+                             name="chitra-post-waiting").start()
+        except Exception as exc:  # nothing was sent: the next sync tries again
             with self._favorite_lock:
                 self._shared_album_add = None
-            code = "album_unavailable" if closed else "shared_album_add_failed"
-            self._emit({**reply, "ok": not failed, **({"code": code} if failed else {}),
-                        "added": added, "failed": [{"asset_id": i, "code": failed[i]} for i in ids if i in failed]})
+            self._log(f"Could not start posting the waiting photos: {type(exc).__name__}")
+
+    def _post_waiting(self, read_since_ms: int, cancelled: threading.Event) -> None:
+        """One pass of the posts that wait for their uploads (#670), a Shared Album at a time, in
+        batches as ``shared_album_add`` takes them. Each photo leaves the list right before the request
+        that makes its post, so none is posted twice, even after a crash. One the run didn't get to
+        waits on, and so does one whose post failed before that request, and one the catalog doesn't
+        have yet, unless a sync that read every library since its upload didn't bring it. An album
+        waits while files dropped on it are still to be uploaded: two copies of one photo, say, are
+        then one post. Its answers go to the app as ``from_upload``; an album's last in the pass is
+        ``last``, whatever ends its part, so the app knows where its account of the pass ends."""
+        session = self._current_session()  # before any request
+        api = session[0]
+        refusal: Exception | None = None
+        owed = None
+        # The batch under way, until it is answered: its album, photos, those taken off the list, those
+        # added, and the album's photos after it.
+        open_batch: tuple[str, list[str], set[str], list[str], list[str]] | None = None
+        # An album whose answers so far weren't its last: its id, and the photos it didn't get to, which wait.
+        unended: tuple[str, list[str]] | None = None
+
+        def may_go_on() -> bool:
+            return (self._api is api and self.capabilities()["canSharedAlbums"] and not self._stop_event.is_set()
+                    and self._may_write_waiting())
+
+        def entries(failed: dict[str, str]) -> list[dict[str, str]]:
+            # Each with its file's name, which the app says: the user dropped files, not photos.
             try:
-                if refusal:
-                    # After the answer, as in _write_assets: the UI gives a write up when the session ends.
+                names = self.db.file_names(failed) if failed else {}
+            except sqlite3.Error:  # still answer: the app counts them instead
+                names = {}
+            return [{"asset_id": i, "code": c, **({"filename": names[i]} if i in names else {})}
+                    for i, c in failed.items()]
+
+        def answer(album_id: str, added: list[str], failed: dict[str, str], code: str, *,
+                   waiting: list[str] | None = None, last: bool = True) -> None:
+            self._emit({"event": "shared_album_added", "id": None, "album_id": album_id, "from_upload": True,
+                        "ok": not failed, **({"code": code} if failed else {}), "added": added,
+                        "failed": entries(failed), "waiting": waiting or [], "last": last})
+
+        def end_album() -> None:  # its answers so far weren't its last: one more says so
+            nonlocal unended
+            if unended is not None:
+                album_id, rest = unended
+                unended = None
+                answer(album_id, [], {}, "", waiting=rest)
+
+        try:
+            for album_id, queued in self.db.waiting_posts().items():
+                ids = list(queued)
+                for start in range(0, len(ids), SHARED_ALBUM_ADD_MAX):
+                    if not may_go_on():
+                        return
+                    if self.db.uploads_to_post(album_id):
+                        break  # the end of the upload queue starts the next pass
+                    if not self.db.takes_posts(album_id):
+                        if dropped := self.db.drop_waiting_posts(album_id):
+                            answer(album_id, [], dict.fromkeys(dropped, "not_sent"), "album_unavailable")
+                            unended = None
+                            self._log("Shared Album post: waiting photos dropped, their album takes no posts any more")
+                        break
+                    batch = ids[start:start + SHARED_ALBUM_ADD_MAX]
+                    taken: set[str] = set()
+
+                    def take(asset_id: str, album_id: str = album_id, taken: set[str] = taken,
+                             queued: dict[str, int] = queued) -> bool:
+                        got = self.db.take_waiting_posts(album_id, [asset_id])
+                        if got and not may_go_on():  # the app left or the session ended while it waited
+                            self.db.wait_again(album_id, asset_id, queued[asset_id])
+                            return False
+                        taken.update(got)
+                        return bool(got)  # else it waits no more (the library was removed)
+
+                    rest = ids[start + SHARED_ALBUM_ADD_MAX:]
+                    open_batch = (album_id, batch, taken, [], rest)
+                    added, failed, closed, refusal = self._post_run(
+                        album_id, batch, request_id=None, cancelled=cancelled, session=session, from_upload=True,
+                        may_write=self._may_write_waiting, before_commit=take)
+                    open_batch = (album_id, batch, taken, added, rest)
+                    full = "album_full" in failed.values()
+                    present = self.db.in_catalog(i for i, code in failed.items() if code == "not_addable")
+                    # Taken, a photo waits no more: its post may be out. Else it waits if it surely wasn't.
+                    later = set() if closed or full else {
+                        i for i, code in failed.items() if i not in taken and (
+                            code in ("not_sent", "cancelled")
+                            or (code == "not_addable" and i not in present and queued[i] >= read_since_ms))}
+                    told = {i: failed[i] for i in batch if i in failed and i not in later}
+                    if not self._retired:  # signed out meanwhile: this catalog is someone else's now
+                        if closed or full:  # and so is every photo after these
+                            told |= {i: "not_sent" if closed else "album_full"
+                                     for i in self.db.drop_waiting_posts(album_id) if i not in told}
+                        else:  # those dropped before their post; a taken one's row now is a later upload's
+                            self.db.take_waiting_posts(album_id, [i for i in batch if i not in taken and i not in later])
+                        if later:
+                            self._log(f"Shared Album post: {len(later)} photos wait to be posted later")
+                    # The run ended early, or iCloud's answer was unclear: the next pass goes on.
+                    stop = (refusal is not None or "not_confirmed" in failed.values()
+                            or any(failed[i] in ("not_sent", "cancelled") for i in later))
+                    last = stop or closed or full or not rest
+                    # Those that go on waiting, and after the album's last answer, also those it didn't get to.
+                    waiting = [i for i in batch if i in later] + (rest if last and not (closed or full) else [])
+                    answer(album_id, added, told, "album_unavailable" if closed else "shared_album_add_failed",
+                           waiting=waiting, last=last)
+                    open_batch = None
+                    unended = None if last else (album_id, rest)
+                    if stop:
+                        return
+                    if closed or full:
+                        break
+                end_album()  # passed over: files dropped on it are still to be uploaded
+        except Exception as exc:  # a photo taken off the list and not settled stays off: its post may be out
+            self._log(f"Posting the waiting photos stopped: {type(exc).__name__}")
+            if open_batch is not None:  # the app shows it posting until it hears the end
+                album_id, batch, taken, added, rest = open_batch
+                unended = None
+                with contextlib.suppress(Exception):
+                    self._emit({"event": "shared_album_added", "id": None, "album_id": album_id, "from_upload": True,
+                                "ok": False, "code": "shared_album_add_failed", "added": added,
+                                "failed": entries({i: "not_confirmed" for i in batch if i in taken and i not in added}),
+                                "waiting": [i for i in batch if i not in taken] + rest, "last": True})
+        finally:
+            with contextlib.suppress(Exception):  # the pass ended in an album that the app was last told of
+                end_album()
+            with self._favorite_lock:
+                self._shared_album_add = None
+                owed, self._posts_owed = self._posts_owed, None
+            try:
+                if refusal is not None:
                     self._report_refused(session, refusal)
             finally:
-                self._work_ended()  # last: with the app gone the server may end now
+                if owed is not None:
+                    self._start_post_waiting(read_since_ms=owed)
+                self._work_ended()
 
     def _start_shared_album_remove(self, msg: dict[str, Any]) -> None:
         album_id, ids = msg.get("album_id"), msg.get("asset_ids")
@@ -2998,27 +3197,43 @@ class SyncServer(CloudKitReading):
         return next((a for a in self._list_shared_albums(shared_lib) or [] if a.id == album_id and may_post(a)), None)
 
     def _post_each(self, album: Any, asset_ids: list[str], folder: Path, settle: Callable[[str, str], None],
-                   usable: Callable[[], bool], cancelled: threading.Event) -> str:
+                   usable: Callable[[], bool], cancelled: threading.Event,
+                   may_write: Callable[[], bool] | None = None,
+                   before_commit: Callable[[str], bool] | None = None) -> str:
         """Post each photo and wait until iCloud has processed it. ``settle(asset_id, code)`` hears
         what became of it, with no code once it is in the album. Returns the code of the photos it
         didn't settle, for which nothing was posted, or "album_unavailable" once iCloud says that the
-        album is gone or takes none. Raises what ends the run otherwise, after
-        settling the photo if its post may be out.
+        album is gone or takes none. Raises what ends the run otherwise, after settling the photo:
+        as ``not_confirmed`` if its post may be out, or as ``not_sent`` if it failed before
+        ``before_commit`` let the post go.
         """
         service, location = album.service, album._album_location
         batch_guid = new_guid()
         denied = False  # the last request asked about never left
+        committed = False  # before_commit let the photo's post go out
+
+        def unclear() -> str:
+            # Without before_commit, a failure may be of the request that makes the post. With it, one
+            # before it ran is of the upload URL or the bytes, which make no post: the photo waits.
+            return "not_confirmed" if before_commit is None or committed else "not_sent"
+
+        def commit(asset_id: str) -> bool:
+            nonlocal committed
+            committed = bool(before_commit(asset_id))  # type: ignore[misc]
+            return committed
 
         def allowed() -> bool:
             nonlocal denied
             # Once the app has left, only if its work is to go on, whoever else keeps the server.
-            denied = cancelled.is_set() or not usable() or not (self._app_here or self._app_work_goes_on)
+            denied = (cancelled.is_set() or not usable()
+                      or not (may_write() if may_write else self._app_here or self._app_work_goes_on))
             return not denied
 
         for asset_id in asset_ids:
             if not allowed():
                 break
             path = None
+            committed = False
             try:
                 path, filename, wait_s = self._file_to_post(asset_id, folder)
                 if path is None:
@@ -3028,7 +3243,11 @@ class SyncServer(CloudKitReading):
                     continue
                 try:
                     posted = post_file(service, location, album.id, path, filename=filename, batch_guid=batch_guid,
-                                       asset_guid=new_guid(), authorize=allowed)
+                                       asset_guid=new_guid(), authorize=allowed,
+                                       before_commit=(lambda a=asset_id: commit(a)) if before_commit else None)
+                except PostNotSent:
+                    settle(asset_id, "not_sent")  # never sent: off the list for good, or back on it
+                    continue
                 except FileNotFoundError:  # someone emptied the cache's folder; nothing was posted yet
                     settle(asset_id, "no_file")
                     continue
@@ -3041,12 +3260,12 @@ class SyncServer(CloudKitReading):
                         return "album_full"
                     if exc.code in ("not_allowed", "album_gone"):
                         return "album_unavailable"
-                    settle(asset_id, "not_confirmed")  # busy, which doesn't say that nothing was posted
+                    settle(asset_id, unclear())  # busy, which doesn't say that nothing was posted
                     return "not_sent"
                 except Exception:
                     if denied:
                         break
-                    settle(asset_id, "not_confirmed")
+                    settle(asset_id, unclear())
                     raise
                 try:  # also after a stop: the post is out
                     job = wait_for_jobs(service, location, [posted.job_id], timeout_s=wait_s, interval_s=SHARED_POST_POLL_S,
@@ -3131,6 +3350,7 @@ class SyncServer(CloudKitReading):
         with self._run_lock:
             self._run_mode, self._run_partial = mode, False
             self._run_began = recording.clock()
+            self._run_began_ms = int(time.time() * 1000)
             recording.event("run", phase="start", mode=mode, why=self._sync_why, window=self._app_here)
         outcome = "error"
         try:

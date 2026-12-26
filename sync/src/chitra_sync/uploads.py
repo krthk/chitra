@@ -56,19 +56,24 @@ class Uploader:
         if files is None or type(msg.get("hold", False)) is not bool:
             self._s._emit({**reply, "ok": False, "code": "invalid_request"})
             return
-        album_id = msg.get("album_id")
-        if album_id is not None and (not isinstance(album_id, str) or not album_id):
+        album_id, post_album_id = msg.get("album_id"), msg.get("post_album_id")
+        if (any(a is not None and (not isinstance(a, str) or not a) for a in (album_id, post_album_id))
+                or (album_id and post_album_id)):
             self._s._emit({**reply, "ok": False, "code": "invalid_request"})
             return
         caps = self._s.capabilities()
-        if not caps["canUpload"] or (album_id and not caps["canAlbums"]):
+        if (not caps["canUpload"] or (album_id and not caps["canAlbums"])
+                or (post_album_id and not caps["canSharedAlbums"])):
             self._s._emit({**reply, "ok": False, "code": "writes_unavailable"})
             return
-        if album_id and not self._s.db.upload_album(album_id):
-            # Shared albums, folders and smart albums can't take photos; nor can a deleted album.
+        if ((album_id and not self._s.db.upload_album(album_id))
+                or (post_album_id and not self._s.db.takes_posts(post_album_id))):
+            # Shared albums, folders and smart albums can't take uploads, nor can a deleted album; a
+            # Shared Album takes posts only if the last listing said so.
             self._s._emit({**reply, "ok": False, "code": "album_unavailable"})
             return
-        rows = self._s.db.enqueue_uploads(files, hold=msg.get("hold", False), album_id=album_id)
+        rows = self._s.db.enqueue_uploads(files, hold=msg.get("hold", False), album_id=album_id,
+                                          post_album_id=post_album_id)
         self._s._emit({**reply, "ok": True,
                        "uploads": [{"upload_id": r["upload_id"], "path": r["path"]} for r in rows]})
         self._catalog_changed(inserted=len(rows))
@@ -95,6 +100,8 @@ class Uploader:
             self._state(row, "discarded")
         if gone:
             self._catalog_changed(deleted=len(gone))
+            # A held or queued one kept its Shared Album's posts waiting: they may go now (#670).
+            self._s._start_post_waiting()
 
     def announce(self) -> None:
         """Tell a (re)connected UI what is still waiting, so it can show it.
@@ -139,6 +146,8 @@ class Uploader:
                         row = self._s.db.next_queued_upload()
                         self.current = row["upload_id"] if row is not None else None
                     if row is None:
+                        # Nothing left to send now: post what waits for that (#670).
+                        self._s._start_post_waiting()
                         break
                     try:
                         if not self._upload_one(row):
@@ -228,12 +237,17 @@ class Uploader:
             # Through the server, so a favorite or delete confirmed meanwhile isn't undone.
             self._s._upsert_asset_batch([catalog_row])
         album_code = self._add_to_album(row, lib, asset_id if asset is not None else "", api, session)
+        if row.get("post_album_id") and not asset_id:
+            # iCloud named no photo, nor did the read-back find one: there is nothing to post (#670).
+            album_code = "album_failed"
         if album_code and not self._s._app_here:
             # Nobody would hear of it. Kept as failed: a retry finds the photo in iCloud, and adds it.
             self._catalog_changed(inserted=int(asset is not None))
             self._fail(row, album_code)
         else:
-            self._s.db.remove_uploads([row["upload_id"]])
+            # With the post it waits for, if it was dropped on a Shared Album (#670). The photo is in
+            # the catalog now, or a sync brings it.
+            self._s.db.finish_upload(row["upload_id"], asset_id)
             self._catalog_changed(inserted=int(asset is not None), deleted=1)
             self._state(row, "duplicate" if duplicate else "done", album_code, asset_id=asset_id)
             if not self._s._app_here:

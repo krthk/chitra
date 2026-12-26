@@ -285,6 +285,10 @@ effect at the next start. With writes on, you can:
   this can't be undone. Folders and Shared Albums can't be deleted in Chitra.
 - **Add photos and videos**: drop files or folders anywhere on the window, paste with
   `Ctrl+V`, or use the **+** above the photos (`Ctrl+Shift+I`).
+- **Add files to a Shared Album** you may post to: drop them on it in the sidebar, or drop, paste
+  or import them while it is open. Chitra asks first, then uploads them to your library, which
+  keeps them at full quality, and posts each to the album once it is in iCloud, as above. The
+  iCloud menu shows the posts going out.
 
 New files go to the open album, otherwise the Library. To add them to a particular
 album, drop on it in the sidebar or use its right-click menu (**Add Photos…**,

@@ -4,6 +4,7 @@
 #include <QPointer>
 #include <QThreadPool>
 
+#include <algorithm>
 #include <utility>
 
 #include "albumproposal.h"
@@ -24,6 +25,57 @@ AlbumPicker::AlbumPicker(QThreadPool *pool, CatalogDb *db, ICloudSource *source,
         m_postTotal = total;
         emit postChanged();
     });
+    connect(source, &ICloudSource::uploadPostProgress, this, &AlbumPicker::uploadPostProgress);
+    connect(source, &ICloudSource::uploadPostFinished, this, &AlbumPicker::uploadPostFinished);
+    connect(source, &ICloudSource::workStopped, this, [this] { // its answer won't come
+        const auto run = std::exchange(m_uploadPost, {});
+        if (!run.running)
+            return;
+        emit postChanged();
+        // Some may be in the album, as after the sheet's post: said after what else is said about a
+        // sidecar that stopped, which would replace it.
+        AlbumWrite::Result unsure;
+        unsure.left.fill({QString(), QStringLiteral("not_confirmed")}, run.total);
+        const QString problem = postProblem(unsure, run.title);
+        if (!problem.isEmpty())
+            QMetaObject::invokeMethod(this, [this, problem] { m_hooks.error(problem); }, Qt::QueuedConnection);
+    });
+}
+
+void AlbumPicker::uploadPostProgress(const QString &albumId, int done, int total) {
+    m_uploadPost.running = true;
+    m_uploadPost.done = done;
+    m_uploadPost.total = total;
+    m_uploadPost.title = shortAlbumTitle(m_hooks.albumTitle(albumId));
+    emit postChanged();
+}
+
+// Said as after a post from the sheet, for the album's batches in the pass so far: a later one's success
+// leaves an earlier one's failures said. After the album's last answer, a later pass is said on its own.
+void AlbumPicker::uploadPostFinished(const QString &albumId, const QStringList &added, const QStringList &waiting,
+                                     const QMap<QString, QString> &failed, const QMap<QString, QString> &names,
+                                     const QString &code, bool last) {
+    if (std::exchange(m_uploadPost.running, false))
+        emit postChanged();
+    auto &run = m_uploadPost;
+    run.asked += added + waiting + failed.keys();
+    run.added += added;
+    run.waiting += waiting;
+    run.failed.insert(failed);
+    run.names.insert(names);
+    if (!code.isEmpty())
+        run.code = code;
+    const AlbumWrite::Result result = AlbumWrite::resultOf(run.asked, run.added, run.waiting, run.failed, run.code);
+    const QString title = shortAlbumTitle(m_hooks.albumTitle(albumId));
+    const QString problem = postProblem(result, title, run.names);
+    if (last)
+        m_uploadPost = {};
+    if (!problem.isEmpty())
+        m_hooks.error(problem);
+    else if (last && !result.waiting.isEmpty()) // the next sync, upload or sign-in posts them
+        m_hooks.notice(tr("%Ln photos will be posted to “%1” later.", "", int(result.waiting.size())).arg(title));
+    else if (result.added > 0)
+        m_hooks.notice(tr("Posted %Ln photos to “%1”.", "", result.added).arg(title));
 }
 
 QString AlbumPicker::blocked() const {
@@ -219,7 +271,9 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
     }
     QString problem;
     if (posting) {
-        problem = postProblem(result, title);
+        // Turned down while the sidecar posts files dropped on a Shared Album: nothing was sent.
+        problem = result.code == QLatin1String("write_busy") ? tr("Still adding the last photos. Try again in a moment.")
+                                                              : postProblem(result, title);
     } else if (result.createProblem == QLatin1String("interrupted")
         || result.createProblem == QLatin1String("album_create_failed")) {
         // iCloud may have made it all the same.
@@ -264,7 +318,8 @@ void AlbumPicker::written(const AlbumWrite::Result &result) {
     }
 }
 
-QString AlbumPicker::postProblem(const AlbumWrite::Result &result, const QString &title) {
+QString AlbumPicker::postProblem(const AlbumWrite::Result &result, const QString &title,
+                                 const QMap<QString, QString> &names) {
     const int missing = int(result.left.size()); // each line counts all that aren't known to be posted
     if (missing == 0)
         return {};
@@ -274,7 +329,13 @@ QString AlbumPicker::postProblem(const AlbumWrite::Result &result, const QString
         return tr("“%1” is full: %Ln photos weren’t posted.", "", missing).arg(title);
     if (result.code == QLatin1String("album_unavailable"))
         return tr("“%1” doesn’t take posts any more.").arg(title);
-    return tr("%Ln photos couldn’t be posted to “%1”.", "", missing).arg(title);
+    const auto named = std::find_if(result.left.cbegin(), result.left.cend(),
+                                    [&names](const auto &left) { return names.contains(left.first); });
+    if (named == result.left.cend())
+        return tr("%Ln photos couldn’t be posted to “%1”.", "", missing).arg(title);
+    const QString name = names.value(named->first);
+    return missing == 1 ? tr("%1 couldn’t be posted to “%2”.").arg(name, title)
+                        : tr("%1 and %Ln others couldn’t be posted to “%2”.", "", missing - 1).arg(name, title);
 }
 
 void AlbumPicker::reset() {

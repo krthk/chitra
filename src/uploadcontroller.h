@@ -2,7 +2,8 @@
 // Files come in by drop, Import, or paste; each batch is read off the GUI thread (what to
 // skip, capture date, size), then handed to the sidecar, which shows every file as a
 // placeholder in the grid at once. Ordinary batches wait out a 5-second Undo window before
-// anything is sent; folders and big batches ask first instead. Progress and failures live
+// anything is sent; folders, big batches, new albums and Shared Albums ask first instead. Files for a
+// Shared Album upload to the library, and the sidecar then posts them (#670, Q73). Progress and failures live
 // in the iCloud status popup and on the placeholders. See docs/sync-protocol.md#uploads-v8.
 
 #pragma once
@@ -73,6 +74,8 @@ class UploadController : public QObject {
     Q_PROPERTY(QString confirmText READ confirmText NOTIFY confirmChanged)
     // Set when the question creates an album: the name to suggest in its name field.
     Q_PROPERTY(QString confirmAlbumName READ confirmAlbumName NOTIFY confirmChanged)
+    // The question is about posting to a Shared Album, which other people see.
+    Q_PROPERTY(bool confirmPost READ confirmPost NOTIFY confirmChanged)
 public:
     struct Hooks {
         std::function<bool()> canUpload;     // the sidecar's canUpload, right now
@@ -82,12 +85,14 @@ public:
         // Open a file dialog; false when one is already open.
         std::function<bool()> pickFiles;
         std::function<bool()> pickFolder;
-        // An album's title if uploads can go into it, else "" with *why set (shared albums,
-        // folders, albums that are gone, or album writes unavailable).
+        // An album's title if files can go into it, else "" with *why set (folders, albums that are
+        // gone, Shared Albums that take no posts, or album writes unavailable).
         std::function<QString(const QString &albumId, QString *why)> albumTitle;
         std::function<bool()> canAlbums; // the sidecar's canAlbums: adding to and creating albums
         // Only the Shared Library is on show, so files bound for the Personal one won't appear.
         std::function<bool()> showsSharedLibraryOnly;
+        // A Shared Album: its files upload to the library, then each is posted to it (#670, Q73).
+        std::function<bool(const QString &albumId)> postsTo;
     };
 
     UploadController(QThreadPool *pool, const QString &pasteDir, Hooks hooks, QObject *parent = nullptr);
@@ -106,9 +111,10 @@ public:
     QString undoText() const { return m_undoText; }
     QString confirmText() const { return m_confirmText; }
     QString confirmAlbumName() const { return m_confirmAlbumName; }
+    bool confirmPost() const { return m_confirmPost; }
 
-    // Ways in, into the Library or (albumId) a user album. Each refuses with the reason, and
-    // sends nothing, while uploads (or that album) are unavailable.
+    // Ways in, into the Library or (albumId) a user album or a Shared Album, which always asks first.
+    // Each refuses with the reason, and sends nothing, while uploads (or that album) are unavailable.
     Q_INVOKABLE void addUrls(const QList<QUrl> &urls, const QString &albumId = {}); // a drop
     // A drop on New Album: always asks first, with a name field (Q29, #237). Add creates the
     // album in iCloud, then queues the files into it; Cancel sends nothing.
@@ -136,7 +142,8 @@ public:
     Q_INVOKABLE bool undo();
     // While the pointer rests on the Undo toast its time stands still; leaving restarts it.
     Q_INVOKABLE void holdUndo(bool held);
-    // Answers the question a folder, a big batch or a new album asked; albumName names the new album.
+    // Answers the question a folder, a big batch, a new album or a Shared Album asked; albumName names
+    // the new album.
     Q_INVOKABLE void confirm(bool accepted, const QString &albumName = {});
     // Failed uploads by id; every failed one when ids is empty.
     Q_INVOKABLE void retry(const QVariantList &uploadIds = {});
@@ -159,6 +166,7 @@ private:
     };
 
     bool refuse(const QString &albumId = {});
+    bool isPost(const QString &albumId) const;
     void update();
     void reset();
     bool isPasted(const QString &path) const;
@@ -196,6 +204,7 @@ private:
     QString m_confirmAlbum;
     QString m_confirmText;
     QString m_confirmAlbumName;
+    bool m_confirmPost = false;
     int m_create = 0;                     // the album_create awaiting albumCreated
     QVector<uploads::File> m_createFiles; // what goes into it once it exists
     QString m_createTitle;

@@ -489,7 +489,11 @@
     "other": "Loslassen, um %Ln Objekte zu iCloud-Fotos hinzuzufügen"
   },
   "This album can’t take photos. Choose an album of your own.": "Dieses Album kann keine Fotos aufnehmen. Wähle ein eigenes Album.",
-  "Shared albums can’t take photos from Chitra yet.": "Geteilte Alben können noch keine Fotos aus Chitra aufnehmen.",
+  "Post %Ln files to “%1”?": {
+    "one": "%Ln Datei in „%1“ posten?",
+    "other": "%Ln Dateien in „%1“ posten?"
+  },
+  "They’re also added to your iCloud Photos library.": "Sie werden auch zu deiner iCloud-Fotos-Mediathek hinzugefügt.",
   "Folders hold albums, not photos. Drop on an album inside it.": "Ordner enthalten Alben, keine Fotos. Auf einem Album darin ablegen.",
   "Untitled Album": "Unbenanntes Album",
   "%1 was added to iCloud, but not to the album.": "%1 wurde zu iCloud hinzugefügt, aber nicht zum Album.",
@@ -985,6 +989,7 @@
   "Marked. What just happened is kept for review.": "Markiert. Was gerade passiert ist, wird zur Prüfung aufbewahrt.",
   "Mark something that felt slow or wrong": "Etwas markieren, das langsam oder falsch wirkte",
   "Post": "Posten",
+  "Post to Shared Album": "In geteiltem Album posten",
   "Everyone in this album will see them.": "Alle in diesem Album werden sie sehen.",
   "The location saved in a photo is shared with it.": "Der in einem Foto gespeicherte Standort wird mit ihm geteilt.",
   "Posting %1 of %2 to “%3”…": "%1 von %2 wird in „%3“ gepostet…",
@@ -1019,6 +1024,11 @@
     "one": "%Ln Foto konnte nicht in „%1“ gepostet werden.",
     "other": "%Ln Fotos konnten nicht in „%1“ gepostet werden."
   },
+  "%1 couldn’t be posted to “%2”.": "%1 konnte nicht in „%2“ gepostet werden.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "%1 und %Ln weitere Datei konnten nicht in „%2“ gepostet werden.",
+    "other": "%1 und %Ln weitere Dateien konnten nicht in „%2“ gepostet werden."
+  },
   "to": "bis",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Letzte Suche: %1",
@@ -1044,6 +1054,10 @@
   "%Ln photos will be added to “%1” later.": {
     "one": "%Ln Foto wird später zu „%1“ hinzugefügt.",
     "other": "%Ln Fotos werden später zu „%1“ hinzugefügt."
+  },
+  "%Ln photos will be posted to “%1” later.": {
+    "one": "%Ln Foto wird später in „%1“ gepostet.",
+    "other": "%Ln Fotos werden später in „%1“ gepostet."
   },
   "Added to “%1”; %Ln photos will be added later.": {
     "one": "Zu „%1“ hinzugefügt; %Ln Foto wird später hinzugefügt.",

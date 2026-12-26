@@ -25,7 +25,7 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 29;
+inline constexpr int kSyncProtocolVersion = 30;
 // Photos one setFavorite(), deleteAssets(), removeFromAlbum() or removeFromSharedAlbum() takes (the sidecar
 // refuses more).
 inline constexpr int kMaxAssetWrite = 500;
@@ -72,6 +72,9 @@ public:
     // Signed in, and the sidecar hasn't said that opening the libraries failed (canAlbums waits
     // for them). False once it failed, although a later sync may still open them.
     bool librariesOpening() const { return m_librariesOpening; }
+    // The sidecar's hello said it posts uploaded files to a Shared Album (v30): an older one would
+    // upload them and post nothing.
+    bool uploadPosts() const { return m_uploadPosts; }
 
     // Translates structured sidecar auth hint / error codes, falling back to the raw text.
     static QString localizedAuthHint(const QString &hintCode, const QString &fallback);
@@ -126,8 +129,9 @@ public:
     bool deleteAssets(const QStringList &assetIds);
     // Uploads (v8, docs/sync-protocol.md#uploads-v8). upload() returns the request id that
     // its uploadQueued answer carries, or 0 when nothing was sent.
-    // albumId: a user album to add the files to (needs canAlbums), else the Library.
-    int upload(const QJsonArray &files, bool hold, const QString &albumId = {});
+    // albumId: a user album to add the files to (needs canAlbums), else the Library. With post, a
+    // Shared Album to post each photo to once iCloud holds it (v30, needs canSharedAlbums and uploadPosts).
+    int upload(const QJsonArray &files, bool hold, const QString &albumId = {}, bool post = false);
     // Creates a user album at the top of the Personal library (needs canAlbums). Returns the
     // request id its albumCreated answer carries, or 0 when nothing was sent.
     int createAlbum(const QString &title);
@@ -197,6 +201,14 @@ signals:
     void albumRemoved(int requestId, const QStringList &removed, const QMap<QString, QString> &failed,
                       const QString &code);
     void sharedAlbumProgress(int requestId, int done, int total);
+    // The same for the photos uploaded to be posted to a Shared Album (v30, #670), which no request
+    // of this process asked for: how far a batch is, and how it ended (as albumAdded, with the file
+    // names of the failed photos that the catalog has, and the photos that wait to be posted later).
+    // last: the album's last answer in the sidecar's pass.
+    void uploadPostProgress(const QString &albumId, int done, int total);
+    void uploadPostFinished(const QString &albumId, const QStringList &added, const QStringList &waiting,
+                            const QMap<QString, QString> &failed, const QMap<QString, QString> &names,
+                            const QString &code, bool last);
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
     void uploadReplaced(qint64 uploadId, const QString &assetId);
@@ -255,6 +267,7 @@ private:
     int m_videoStreamRequest = 0;
     bool m_videoStreaming = false;
     bool m_assetLinks = false;
+    bool m_uploadPosts = false;
     bool m_stopping = false;
     bool m_schemaErrorReported = false;
     bool m_alreadyOpen = false; // the server turned this app away: another one is connected

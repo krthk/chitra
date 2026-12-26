@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from chitra_sync import schema
@@ -439,6 +440,33 @@ class MigrateTests(unittest.TestCase):
                 self.assertEqual(query(db, "SELECT album_id, asset_id, position, can_remove FROM album_assets"
                                            " ORDER BY 1"),
                                  [("friends", "S", 4, 0), ("trip", "A", 3, 0)])
+
+    def test_shared_posts_step_keeps_queued_uploads_and_posts_none_of_them(self) -> None:
+        for start in (11, 24):  # from the first catalog with an upload queue
+            with self.subTest(start):
+                db = self.tmp / f"posts-from-{start}.db"
+                schema.migrate(db, migrations=migration_set(self.tmp, start))
+                make_rows = sqlite3.connect(str(db))
+                make_rows.executescript(SAMPLE_ROWS)
+                make_rows.execute("INSERT INTO upload_queue (path, album_id, state, created_ms)"
+                                  " VALUES ('/synthetic/a.jpg', NULL, 'queued', 1), ('/synthetic/b.jpg', 'trip', 'failed', 2)")
+                make_rows.commit()
+                make_rows.close()
+                data_before = data_dump(db)
+                self.assertIn(25, schema.migrate(db).applied)
+                self.assertEqual(query(db, "SELECT path, album_id, post_album_id, state FROM upload_queue ORDER BY 1"),
+                                 [("/synthetic/a.jpg", None, None, "queued"), ("/synthetic/b.jpg", "trip", None, "failed")])
+                self.assertEqual(query(db, "SELECT * FROM shared_posts_waiting"), [])
+                self.assertEqual(data_dump(db), data_before)
+                catalog = SyncDatabase(db)
+                try:
+                    (row,) = catalog.enqueue_uploads([{"path": "/synthetic/c.jpg"}], post_album_id="friends")
+                    self.assertTrue(catalog.finish_upload(row["upload_id"], "A_c"))
+                    self.assertEqual(catalog.waiting_posts(), {"friends": {"A_c": unittest.mock.ANY}})
+                    catalog.clear_icloud_library()
+                    self.assertEqual(catalog.waiting_posts(), {})
+                finally:
+                    catalog.close()
 
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)

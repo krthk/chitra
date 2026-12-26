@@ -455,7 +455,10 @@
     "other": "放開以將 %Ln 個項目加入 iCloud 照片"
   },
   "This album can’t take photos. Choose an album of your own.": "這本相簿無法加入照片。請選擇您自己的相簿。",
-  "Shared albums can’t take photos from Chitra yet.": "共享相簿尚不支援透過 Chitra 加入照片。",
+  "Post %Ln files to “%1”?": {
+    "other": "要將 %Ln 個檔案發佈到「%1」嗎？"
+  },
+  "They’re also added to your iCloud Photos library.": "它們也會加入您的 iCloud 照片圖庫。",
   "Folders hold albums, not photos. Drop on an album inside it.": "資料夾用來整理相簿，不能直接放置照片。請拖放到其中的相簿上。",
   "Untitled Album": "未命名相簿",
   "%1 was added to iCloud, but not to the album.": "%1 已加入 iCloud，但未加入該相簿。",
@@ -896,6 +899,7 @@
   "Marked. What just happened is kept for review.": "已標記。剛才發生的情況會保留以供檢查。",
   "Mark something that felt slow or wrong": "標記感覺緩慢或不對的地方",
   "Post": "發佈",
+  "Post to Shared Album": "發佈到共享相簿",
   "Everyone in this album will see them.": "這本相簿中的所有人都會看到。",
   "The location saved in a photo is shared with it.": "照片中儲存的位置會隨照片一起分享。",
   "Posting %1 of %2 to “%3”…": "正在發佈到「%3」：%1 / %2…",
@@ -923,6 +927,10 @@
   "%Ln photos couldn’t be posted to “%1”.": {
     "other": "%Ln 張照片無法發佈到「%1」。"
   },
+  "%1 couldn’t be posted to “%2”.": "%1 無法發佈到「%2」。",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "other": "%1 以及另外 %Ln 個檔案無法發佈到「%2」。"
+  },
   "to": "至",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "最近搜尋：%1",
@@ -947,6 +955,9 @@
   "No location": "無位置資訊",
   "%Ln photos will be added to “%1” later.": {
     "other": "%Ln 張照片將稍後加入「%1」。"
+  },
+  "%Ln photos will be posted to “%1” later.": {
+    "other": "%Ln 張照片將稍後發佈到「%1」。"
   },
   "Added to “%1”; %Ln photos will be added later.": {
     "other": "已加入「%1」；%Ln 張照片將稍後加入。"
