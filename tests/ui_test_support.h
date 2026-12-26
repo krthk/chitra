@@ -546,6 +546,9 @@ struct UiHarness {
     std::unique_ptr<QAbstractItemModelTester> modelTester;
     QQmlApplicationEngine engine;
     QStringList warnings;
+    // Every notice shown, in order. A notice hides itself after a few seconds, so a test that
+    // waits for something else first reads this, not backend->noticeMessage().
+    QStringList notices;
     QQuickWindow *window = nullptr;
     QQuickItem *root = nullptr;
     QString artifactPrefix;

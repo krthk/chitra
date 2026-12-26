@@ -90,6 +90,10 @@ bool UiHarness::init(const QString &prefix,
         return openerWorks;
     };
     backend = std::make_unique<chitra::Backend>(options, &picker);
+    QObject::connect(backend.get(), &chitra::Backend::noticeChanged, backend.get(), [this] {
+        if (!backend->noticeMessage().isEmpty())
+            notices << backend->noticeMessage();
+    });
     // As main() does: CHITRA_RECORD=1 records the test's window into CHITRA_RECORD_DIR. Only into a
     // directory the test gave: a CHITRA_RECORD=1 left in the shell must not reach the user's own recording.
     if (!qEnvironmentVariableIsEmpty("CHITRA_RECORD_DIR"))
