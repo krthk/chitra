@@ -111,8 +111,9 @@ public:
     SearchSuggestions *suggestions();
     QObject *suggestionsObject();
     void setNamed(const QVector<NamedPerson> &named); // the people of the catalog, for the shelf's faces
-    // The library was removed: the shelf keeps nothing of it, nor its recent searches.
-    void forgetLibrary();
+    // The library was removed: the shelf keeps nothing of it, nor its recent searches. False if no shelf
+    // was made in this run (its recent searches in settings.ini are then for the caller to forget).
+    bool forgetLibrary();
 
     // What the catalog and the index are asked for these chips: the filters, and the people and quoted words.
     static query::Filters filtersFor(const QVector<SearchChip> &chips, Library library);

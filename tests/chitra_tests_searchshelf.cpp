@@ -516,6 +516,16 @@ private slots:
         QSignalSpy loaded(&again, &chitra::SearchSuggestions::recentsChanged);
         QVERIFY(loaded.wait(kWorkerMs));
         QCOMPARE(again.recents(), QVariantList());
+
+        // Recent searches of an earlier run go too when this run never opened the search field.
+        QSettings(ini, QSettings::IniFormat).setValue("search/recents", QStringLiteral("[]"));
+        {
+            chitra::Backend backend(library.opts, nullptr);
+            QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("authenticated"), kWorkerMs);
+            backend.signOut(true);
+            QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QString("needs_login"), kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!QSettings(ini, QSettings::IniFormat).contains("search/recents"), kWorkerMs);
+        }
     }
 
     // What would find nothing new is not offered: someone in none of the photos, the one year all of them are in,

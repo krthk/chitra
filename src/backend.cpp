@@ -54,6 +54,7 @@
 #include "previewpreparation.h"
 #include "recorder.h"
 #include "searchcontroller.h"
+#include "searchsuggestions.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
@@ -6054,7 +6055,9 @@ void Backend::onLibraryCleared() {
     m_namedPeople.clear();
     if (m_people)
         m_people->clear();
-    search()->forgetLibrary(); // what the shelf under the search field offers, and recent searches
+    // What the shelf under the search field offers, and recent searches, without making either now.
+    if (!(m_search && m_search->forgetLibrary()))
+        SearchSuggestions::forgetRecents(m_ioPool, m_opts.dataDir);
     if (!m_favoriteAssets.isEmpty())
         clearFavoriteWrite();
     if (!m_deleteKeys.isEmpty()) {

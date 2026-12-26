@@ -428,16 +428,20 @@ void SearchSuggestions::addRecent(const Recent &recent) {
         m_recents.resize(kMaxRecents);
 }
 
+void SearchSuggestions::forgetRecents(QThreadPool &pool, const QString &dataDir) {
+    pool.start([path = QDir(dataDir).filePath(QStringLiteral("settings.ini"))] {
+        QSettings settings(path, QSettings::IniFormat);
+        settings.remove(kRecentsKey);
+    });
+}
+
 void SearchSuggestions::forgetLibrary() {
     // The recent searches, here and in settings.ini, also those still being read.
     ++m_recentsEpoch;
     m_saved.reset();
     m_early.clear();
     const bool hadRecents = !std::exchange(m_recents, {}).isEmpty();
-    m_ioPool.start([path = QDir(m_paths.dataDir).filePath(QStringLiteral("settings.ini"))] {
-        QSettings settings(path, QSettings::IniFormat);
-        settings.remove(kRecentsKey);
-    });
+    forgetRecents(m_ioPool, m_paths.dataDir);
     if (hadRecents)
         emit recentsChanged();
     // The lists, their pictures and faces, and what was counted for them.

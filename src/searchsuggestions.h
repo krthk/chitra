@@ -98,6 +98,8 @@ public:
     void endSearch();
     // The library was removed: nothing of it stays, here or in settings.ini.
     void forgetLibrary();
+    // The same for settings.ini alone, when no shelf was made in this run: on pool, never on the GUI thread.
+    static void forgetRecents(QThreadPool &pool, const QString &dataDir);
     struct Recent {
         SearchQuery query;
         QString cover;

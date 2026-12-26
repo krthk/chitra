@@ -141,13 +141,16 @@ QObject *SearchController::suggestionsObject() {
     return suggestions();
 }
 
-void SearchController::forgetLibrary() {
+bool SearchController::forgetLibrary() {
     m_named.clear();
     m_names.reset();
     m_namesOutdated = true;
-    suggestions()->setNamed({});
-    suggestions()->setNames(nullptr);
-    suggestions()->forgetLibrary();
+    if (!m_suggestions)
+        return false; // nothing to make now: making it would read the library being removed
+    m_suggestions->setNamed({});
+    m_suggestions->setNames(nullptr);
+    m_suggestions->forgetLibrary();
+    return true;
 }
 
 void SearchController::setNamed(const QVector<NamedPerson> &named) {
