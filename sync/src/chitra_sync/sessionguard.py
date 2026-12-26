@@ -9,6 +9,11 @@ from typing import Any, Callable
 import requests
 from pyicloud.session import PyiCloudSession
 
+# Default (connect, read) timeout in seconds for pyicloud requests that omit one
+# (auth_resume, Shared Albums webgetalbumslist/webgetassets, album listings, etc.).
+# Callers that pass an explicit timeout (uploads, downloads, video streaming) keep theirs.
+DEFAULT_TIMEOUT: tuple[float, float] = (15.0, 60.0)
+
 
 class SessionGuard:
     """Decides whether one pyicloud session may still use the network and its files.
@@ -17,10 +22,11 @@ class SessionGuard:
     finishes after sign-out would put them back. Wrap the session before its first request.
     """
 
-    def __init__(self, api: Any) -> None:
+    def __init__(self, api: Any, *, timeout: tuple[float, float] | float | None = None) -> None:
         self._lock = threading.Lock()
         self._persist = True
         self._closed = False
+        request_timeout = DEFAULT_TIMEOUT if timeout is None else timeout
         session = getattr(api, "session", None)
         if not isinstance(session, PyiCloudSession):
             return
@@ -29,6 +35,8 @@ class SessionGuard:
         def guarded_send(request: Any, **kwargs: Any) -> Any:
             if self._closed:
                 raise requests.ConnectionError("Signed out")
+            if kwargs.get("timeout") is None:
+                kwargs["timeout"] = request_timeout
             response = send(request, **kwargs)
             if self._closed:
                 response.close()
