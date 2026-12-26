@@ -699,7 +699,11 @@ private slots:
             const double t = o.value("t").toDouble() - double(code);
             if (offset < 0)
                 offset = t;
-            QVERIFY2(std::abs(t - offset) < 0.01, qPrintable(QJsonDocument(o).toJson(QJsonDocument::Compact)));
+            QVERIFY2(std::abs(t - offset) < 0.01,
+                     qPrintable(QStringLiteral("offset=%1 t=%2 %3")
+                                    .arg(offset, 0, 'f', 3)
+                                    .arg(t, 0, 'f', 3)
+                                    .arg(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)))));
             ++seen;
         }
         for (const QJsonObject &o : withEv(lines, "dropped"))

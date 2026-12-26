@@ -379,7 +379,7 @@ void MapController::loadFromCatalog(bool autoFit, Library library) {
     if (!m_ioPool) {
         CatalogDb db(m_dbPath);
         QVector<GeoAsset> loaded;
-        if (db.open())
+        if (db.openReadOnly())
             loaded = db.loadGeoAssets(db.effectiveLibrary(library));
         applyLoadedAssets(std::move(loaded), autoFit);
         return;
@@ -404,7 +404,7 @@ void MapController::loadFromCatalog(bool autoFit, Library library) {
         QVector<GeoAsset> loaded;
         qint64 revision = 0;
         Library read = library;
-        if (db.open()) {
+        if (db.openReadOnly()) {
             db.beginRead();
             read = db.effectiveLibrary(library);
             revision = db.revision();

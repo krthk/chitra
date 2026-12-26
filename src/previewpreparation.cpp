@@ -70,7 +70,7 @@ void PreviewPreparation::assetReady(const QString &sourceId, const QString &asse
         CatalogDb db(m_dbPath);
         bool saved = false;
         bool writeFailed = false;
-        if (!m_stopping.load() && db.open()) {
+        if (!m_stopping.load() && db.openExisting()) {
             CacheManager cache(&db, m_cacheRoot);
             // The asset's checksum may have changed since this batch was read.
             // Only accept a working file recorded under the captured fingerprint;
@@ -126,7 +126,7 @@ void PreviewPreparation::advance() {
         CatalogDb db(m_dbPath);
         sqlite3 *reader = nullptr;
         sqlite3_stmt *scan = nullptr;
-        if (!db.open(&failure)) {
+        if (!db.openExisting(&failure)) {
             exhausted = true;
         } else if (after == 0 && (revision = db.revision()) != 0 && revision == prepared) {
             exhausted = true; // nothing was added or changed since, and no preview removed
