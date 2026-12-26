@@ -1027,7 +1027,8 @@ otherwise contact Microsoft. The worker is the only one that writes
        above a bar run the machine out of memory.
     2. Names start at the confirmed faces (weight 1), each placed on the index's face of that photo whose centre is
        nearest, if within 0.08 of the picture, and at the 5 faces most like each reference picture (0.6 or more,
-       weighted by likeness). They spread along the links (label propagation: 0.9 kept a round, 40 rounds), for as
+       weighted by likeness), leaving out faces confirmed as someone else or said not to be that person: the
+       look-alikes somebody corrected are often the very faces most like a picture. They spread along the links (label propagation: 0.9 kept a round, 40 rounds), for as
        many people at a time as 16 M numbers hold (55 at 300,000 faces): one person's name doesn't change another's.
        A face takes a name that holds half or more of what reaches it.
     3. A face no name reaches goes by today's rule. A face somebody said is not someone ("Not Ana") is never theirs.

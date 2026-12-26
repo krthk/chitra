@@ -3383,6 +3383,21 @@ private slots:
                                            "status", "index --json", "status"}));
     }
 
+    // A fetch can read photos again without the library looking any different to the app (a thumbnail that was
+    // already counted): the names its faces need still come, though a local step ran for that look before.
+    void autoIndexNamesAfterAFetchThatChangesNothingItSees() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        QJsonObject unnamed = lib.status(0, 0);
+        unnamed["faces"] = QJsonObject{{"waiting", 0}, {"needs_larger", 0}, {"names_due", true}};
+        lib.worker->statuses({lib.status(1000, 0, 3), lib.status(1000, 0), unnamed, lib.status(0, 0)});
+        QVERIFY(lib.startConnected());
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= 7 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), (QStringList{"status", "index --json", "status", "index --json --fetch-thumbnails --fetch-limit 1000 --no-names",
+                                           "status", "index --json", "status"}));
+    }
+
     // Photos that arrive while those here are looked at aren't left for another change to bring up.
     void autoIndexSeesWhatArrivesMeanwhile() {
         AutoIndexed lib;

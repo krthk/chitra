@@ -1443,7 +1443,7 @@ def embed_crops(session: Session, cache: Path, crops: list[str]) -> Iterator[tup
 # person is in a photo once. Measured on faces confirmed by hand: wrong names 24% -> 2%. Windows of 3 to 12 months
 # gave the same within a point or two; links weaker than 0.65 let one sibling be named twice in a photo.
 
-NAMING = "names-3"  # change it with anything that changes who a face is, or how sure
+NAMING = "names-4"  # change it with anything that changes who a face is, or how sure
 NAME_WINDOW = 0.5   # years
 NAME_LINKS = 10     # links a face keeps, the strongest
 NAME_STRONG = 0.65  # the least likeness of a link
@@ -1561,6 +1561,12 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
         return nobody  # no name to start from
     likeness = Likeness(vec, refs, ref_person, people)
     everyone = np.arange(n)
+    not_of: dict[int, set[int]] = {}
+    for face, p in nots:
+        not_of.setdefault(face, set()).add(p)
+    label_of = dict(labels)
+    corrected = np.array(sorted(not_of.keys() | label_of.keys()), np.int64)
+    picture_of = np.asarray(ref_person, np.int64)[likeness.order]  # whose each picture is, in likeness.refs' order
     # Each face's nearest person by the pictures, and the faces most like each picture.
     fallback, fallback_like = np.full(n, -1, np.int64), np.full(n, -9, np.float32)
     seed_like = np.full((NAME_SEEDS, len(refs)), -np.inf, np.float32)  # of each picture (in likeness.refs' order)
@@ -1569,15 +1575,19 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
         if each.shape[1]:
             fallback[some] = likeness.persons[each.argmax(1)]
             fallback_like[some] = each.max(1)
+            # A face somebody said is someone else, or not this person, starts no name of theirs: the look-alikes
+            # corrected in Photos are often the very faces most like a picture.
+            for r in np.flatnonzero(np.isin(some, corrected)):
+                face = int(some[r])
+                if face in label_of:
+                    like[r, picture_of != label_of[face]] = -np.inf
+                like[r, np.isin(picture_of, list(not_of.get(face, ())))] = -np.inf
             # The faces most like each picture: of these, and of those before.
             top = np.argpartition(-like, min(NAME_SEEDS, len(like)) - 1, axis=0)[:NAME_SEEDS]
             seed_like = np.concatenate([seed_like, np.take_along_axis(like, top, axis=0)])
             seed_face = np.concatenate([seed_face, some[top]])
             best = np.lexsort((seed_face, seed_like), axis=0)[-NAME_SEEDS:]
             seed_like, seed_face = np.take_along_axis(seed_like, best, axis=0), np.take_along_axis(seed_face, best, axis=0)
-    not_of: dict[int, set[int]] = {}
-    for face, p in nots:
-        not_of.setdefault(face, set()).add(p)
     for some, full in likeness.of(np.array(sorted(not_of), np.int64)):  # a few: their nearest but whom they aren't
         for face, row in zip(some, full):
             row[list(not_of[face])] = -9
@@ -1585,7 +1595,7 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     fallback[fallback_like < FACE_THRESHOLD] = -1
 
     start: dict[int, dict[int, float]] = {}  # face: person: how much of a name starts there
-    for k, p in enumerate(np.asarray(ref_person, np.int64)[likeness.order]):
+    for k, p in enumerate(picture_of):
         for like, face in zip(seed_like[:, k].tolist(), seed_face[:, k].tolist()):
             if like >= NAME_SEED_LEAST:
                 start.setdefault(face, {})[int(p)] = max(start.get(face, {}).get(int(p), 0), like)
@@ -1671,7 +1681,6 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     mine = mine[np.lexsort((owner[mine], photo[mine]))]
     twice = (photo[mine][1:] == photo[mine][:-1]) & (owner[mine][1:] == owner[mine][:-1])
     mine = mine[np.isin(photo[mine], photo[mine][1:][twice])]
-    label_of = dict(labels)
 
     def settle(faces, rows) -> None:
         """Of one photo's faces, and their likeness to everyone: who keeps whom, surest first."""

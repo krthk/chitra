@@ -189,6 +189,27 @@ class NameFacesTest(unittest.TestCase):
         self.assertEqual(list(owner[[first, second]]), [0, 1])
         self.assertAlmostEqual(float(score[second]), 0.5, places=5)
 
+    def test_faces_corrected_away_from_someone_start_no_name_of_theirs(self):
+        # The five faces most like A's picture were all corrected in Photos ("Not A", or confirmed as B). A's own
+        # look-alike, less like the picture, starts A's name, and it reaches a face of A that is more like B's picture.
+        for correction in ("not", "someone else"):
+            with self.subTest(correction):
+                faces = Faces()
+                faces.ref(axis(0), 0)
+                faces.ref(axis(1), 1)
+                corrected = [faces.add(like(axis(0), 0.95, axis(2 + i)), 2020.0) for i in range(5)]
+                seed = faces.add(like(axis(0), 0.65, axis(10)), 2020.0)
+                reached = faces.add(0.4 * axis(0) + 0.5 * axis(1) + np.sqrt(1 - 0.16 - 0.25) * axis(10), 2020.0)
+                self.assertGreater(float(faces.vectors[reached] @ faces.vectors[seed]), 0.65)
+                if correction == "not":
+                    owner, score = faces.name(nots=[(f, 0) for f in corrected])
+                else:
+                    owner, score = faces.name(labels=[(f, 1) for f in corrected])
+                self.assertEqual(list(owner[[seed, reached]]), [0, 0])
+                self.assertNotIn(0, set(owner[corrected].tolist()))
+                link = float(faces.vectors[reached] @ faces.vectors[seed])
+                self.assertAlmostEqual(float(score[reached]), link, places=5)  # by its link to the seed
+
     def test_how_sure_a_name_is(self):
         faces = Faces()
         faces.ref(axis(0), 0)

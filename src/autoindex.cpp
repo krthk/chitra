@@ -491,6 +491,8 @@ void AutoIndex::ended(const QString &message, bool failed) {
         m_noDownloads = true;
     else if (job->photosRead() == 0) // iCloud has none, each failed, the cache dropped them unread, or the library's folder can't hold chitra-sync
         (m_lastStep == QLatin1String("faces") ? m_facesAgain : m_textAgain).setRemainingTime(m_host.downloadsAgainMs);
+    if (m_lastStep != QLatin1String("local") && job->photosRead() > 0)
+        m_localDone.clear(); // what it read may need naming, whether or not the library looks different
     begin();
 }
 

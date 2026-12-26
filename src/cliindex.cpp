@@ -584,7 +584,8 @@ int runIndex(const QStringList &args) {
     const bool fetching = std::any_of(std::begin(kFetches), std::end(kFetches),
                                       [&](const Fetch &kind) { return parser.isSet(QLatin1String(kind.flag)); });
     QStringList arguments{what, isBuild ? QStringLiteral("--json-progress") : QStringLiteral("--json")};
-    if (isBuild && fetching) // the photos looked at again can change them: named once, at the end
+    // With a fetch the photos looked at again can change the names: they come once, at the end.
+    if (isBuild && (fetching || parser.isSet(QStringLiteral("no-names"))))
         arguments << QStringLiteral("--no-names");
     if (parser.isSet(QStringLiteral("cpu")))
         arguments << QStringLiteral("--cpu");
@@ -656,6 +657,13 @@ int runIndex(const QStringList &args) {
         showSummary();
         for (const auto &[text, event] : failed)
             show(text, event);
+        if (code != 0 && failed.isEmpty() && json) { // it crashed or didn't start: stderr says how
+            const QJsonObject error{{QStringLiteral("error"),
+                                     QJsonObject{{QStringLiteral("code"), code == kCancelled ? QStringLiteral("cancelled")
+                                                                                             : QStringLiteral("internal")},
+                                                 {QStringLiteral("message"), QStringLiteral("Naming the faces failed")}}}};
+            show(QJsonDocument(error).toJson(QJsonDocument::Compact) + '\n', error);
+        }
     } else {
         showSummary();
     }
