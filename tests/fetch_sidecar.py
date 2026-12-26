@@ -11,6 +11,8 @@ line for each step ("PID step ..."), and these files steer it:
   work     while it exists, the server has work that goes on without the app
   outdated  if it exists, the server knows no "status" and "stop", as before #620
   room     how many images it keeps of each size, as a full cache would: the newest downloads
+  starting  while it exists, a server that has started waits before it opens the library, as a slow one
+           does: the app that started it gives up on it and leaves it to end by itself (#666)
 Nothing ever comes of "slow", and "bad" can't be had.
 """
 
@@ -201,6 +203,8 @@ def arrive(hub, conn, msg, introduce=Hub._introduce):
 Hub._introduce = arrive
 hub = Hub(args.db.parent, paths)
 log("start")
+while (home / "starting").exists():
+    time.sleep(0.02)
 server = Server(args, hub)
 with contextlib.suppress(BrokenPipeError):
     print("ready", flush=True)
