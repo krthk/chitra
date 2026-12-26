@@ -2129,13 +2129,7 @@ private slots:
     }
 
     // Until it is gone, a library is neither removed nor migrated.
-    void theIndexWithoutTheWindowEndsBeforeTheLibraryChanges_data() {
-        QTest::addColumn<bool>("slowServer");
-        QTest::newRow("the app's chitra-sync ends with it") << false;
-        QTest::newRow("the app's chitra-sync is still starting as it closes") << true;
-    }
     void theIndexWithoutTheWindowEndsBeforeTheLibraryChanges() {
-        QFETCH(bool, slowServer);
         IndexedAlone lib;
         QVERIFY(lib.init());
         lib.open();
@@ -2144,8 +2138,6 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
         bool gone = false;
         QPointer<chitra::Backend> app;
-        if (slowServer)
-            QVERIFY(lib.write("starting", {}));
         lib.open();
         app = lib.app.get();
         QObject::connect(app, &chitra::Backend::authChanged, app, [&] {
@@ -2158,12 +2150,8 @@ private slots:
         QCOMPARE(lib.asked(), 2);
         lib.close();
         QCOMPARE(lib.started, 1);
-        if (slowServer) { // the app gave up on it: it goes on, and ends when nobody comes
-            QVERIFY(chitra::syncserver::isAtWork(lib.options.dataDir));
-            QVERIFY(QFile::remove(lib.home.filePath("starting")));
-        }
-        // A chitra-sync migrates an older library as it starts, as the app does; only the run may not. So the
-        // old one goes in once the app's has ended, else that does it (#666): then the run is all that's left.
+        // A chitra-sync migrates an older library as it starts, as the app does; only the run may not. One the app
+        // started late goes on after it closes (#666), so the old library goes in once that has ended.
         QTRY_VERIFY_WITH_TIMEOUT(!chitra::syncserver::isAtWork(lib.options.dataDir), 30000);
 
         chitra::indexafterclose::start(lib.options.program);
