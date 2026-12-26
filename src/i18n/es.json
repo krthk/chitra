@@ -558,6 +558,12 @@
     "many": "Suelta para añadir %Ln de elementos a “%1”",
     "other": "Suelta para añadir %Ln elementos a “%1”"
   },
+  "Drop to post %Ln items to “%1”": {
+    "one": "Suelta para publicar %Ln elemento en “%1”",
+    "many": "Suelta para publicar %Ln de elementos en “%1”",
+    "other": "Suelta para publicar %Ln elementos en “%1”"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "Este álbum compartido no admite fotos desde Chitra.",
   "Answer the open question first, then add these files again.": "Responde primero a la pregunta abierta y vuelve a añadir estos archivos.",
   "Skipped %Ln files still uploading to iCloud.": {
     "one": "Se omitió %Ln archivo que aún se está subiendo a iCloud.",

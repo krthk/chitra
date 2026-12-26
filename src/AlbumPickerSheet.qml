@@ -53,12 +53,20 @@ Item {
         return picker ? picker.postBlocked : ""
     }
 
-    // Once the dialog is open.
+    // Once the dialog is open. Photos dropped on a Shared Album start at the step to confirm.
     function start() {
-        if (picker.count > 0)
+        const dropped = picker.dropPost === "" ? -1 : albums.findIndex(a => a.shared && a.albumId === picker.dropPost)
+        if (dropped >= 0)
+            confirmPost(albums[dropped])
+        else if (picker.count > 0)
             filter.forceActiveFocus(Qt.TabFocusReason)
         else
             nameAlbum("")
+    }
+    function confirmPost(album: var) {
+        postAlbum = album
+        const button = postButton.enabled ? postButton : postCancelButton
+        button.forceActiveFocus(Qt.TabFocusReason)
     }
     function nameAlbum(suggested: string) {
         naming = true
@@ -73,9 +81,7 @@ Item {
         } else if (!matches[index].shared) {
             picker.addTo(matches[index].albumId)
         } else if (blocked === "") {
-            postAlbum = matches[index]
-            const button = postButton.enabled ? postButton : postCancelButton
-            button.forceActiveFocus(Qt.TabFocusReason)
+            confirmPost(matches[index])
         }
     }
     function post() {

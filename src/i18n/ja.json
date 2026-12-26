@@ -482,6 +482,10 @@
   "Drop to add %Ln items to “%1”": {
     "other": "ドロップして %Ln 項目を「%1」に追加"
   },
+  "Drop to post %Ln items to “%1”": {
+    "other": "ドロップして %Ln 項目を「%1」に投稿"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "この共有アルバムには Chitra から写真を追加できません。",
   "Answer the open question first, then add these files again.": "表示中の確認に回答してから、これらのファイルをもう一度追加してください。",
   "Skipped %Ln files still uploading to iCloud.": {
     "other": "iCloudへ送信中の %Ln 件のファイルを除外しました。"

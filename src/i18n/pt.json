@@ -558,6 +558,12 @@
     "many": "Largue para adicionar %Ln elementos a “%1”",
     "other": "Largue para adicionar %Ln elementos a “%1”"
   },
+  "Drop to post %Ln items to “%1”": {
+    "one": "Largue para publicar %Ln elemento em “%1”",
+    "many": "Largue para publicar %Ln elementos em “%1”",
+    "other": "Largue para publicar %Ln elementos em “%1”"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "Este álbum partilhado não aceita fotografias a partir do Chitra.",
   "Answer the open question first, then add these files again.": "Responda primeiro à pergunta aberta e volte a adicionar estes ficheiros.",
   "Skipped %Ln files still uploading to iCloud.": {
     "one": "Ficou de fora %Ln ficheiro ainda a caminho de iCloud.",

@@ -1646,9 +1646,9 @@ private slots:
         QTRY_COMPARE(albumWrites(ui), want);
         QTRY_VERIFY(ui.backend->albumPicker()->idle());
 
-        // Folders and Shared Albums say why, also after the release.
+        // Folders and Shared Albums that take no posts say why, also after the release.
         for (const auto &[row, why] : {std::pair{albumRow(ui, "FOLD"), "Folders hold albums"},
-                                       std::pair{named(ui.root, "sharedAlbum_0"), "Shared albums"}}) {
+                                       std::pair{named(ui.root, "sharedAlbum_0"), "This Shared Album doesn’t"}}) {
             QVERIFY(row && row->isVisible());
             at = centreOf(row);
             dragTile(ui, 5, at);
@@ -1922,9 +1922,12 @@ private slots:
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
         });
-        openWithAlbums(ui, "album-system-drag");
+        openWithAlbums(ui, "album-system-drag", "en", true, {1280, 800}, false, 12,
+                       "INSERT INTO albums (source_id, album_id, zone_name, kind, title, can_post) VALUES"
+                       " ('icloud_shared', 'PARTY', '', 'shared', 'Party', 1);");
         if (QTest::currentTestFailed())
             return;
+        QTRY_VERIFY(ui.backend->canSharedAlbums() && ui.backend->sharedAlbums().size() == 2);
         const bool real = QGuiApplication::platformName() != "offscreen";
         QList<QUrl> urls;
         Qt::DropAction result = Qt::MoveAction;
@@ -2034,14 +2037,44 @@ private slots:
         QTRY_COMPARE(result, Qt::IgnoreAction);
         QVERIFY(!albumRow(ui, "TRIP")->property("isDropTarget").toBool());
 
+        // #779: a Shared Album that takes the user's posts asks first, as the sheet does; only Post sends.
+        const auto dropOnParty = [&] {
+            systemDrag(5, [&] {
+                const QPoint at = centreOf(sharedRow(ui, "PARTY"));
+                moveTo(at);
+                QTRY_COMPARE(dropHint(ui), QString("Drop to post 1 item to “Party”"));
+                dropAt(at);
+            });
+            QTRY_COMPARE(result, Qt::CopyAction);
+            QVERIFY(pickerOpens(ui, "albumPickerPostButton"));
+            QCOMPARE(pickerDialog(ui)->property("title").toString(), QString("Post 1 Photo to “Party”?"));
+            QVERIFY(named(ui.root, "albumPickerPostAudience")->isVisible());
+            QVERIFY(!named(ui.root, "albumPickerFilter")->isVisible());
+        };
+        dropOnParty();
+        if (QTest::currentTestFailed())
+            return;
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(pickerClosed(ui));
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui), want);
+        dropOnParty();
+        if (QTest::currentTestFailed())
+            return;
+        click(ui.window, named(ui.root, "albumPickerPostButton"));
+        QVERIFY(pickerClosed(ui));
+        want << "shared_album_add PARTY sel-005";
+        QTRY_COMPARE(albumWrites(ui), want);
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("Posted 1 photo to “Party”."));
+
         systemDrag(5, [&] {
-            const QPoint at = centreOf(named(ui.root, "sharedAlbum_0"));
+            const QPoint at = centreOf(sharedRow(ui, "SH1")); // takes no posts
             moveTo(at);
-            QTRY_COMPARE(dropHint(ui), QString("Shared albums can’t take photos from Chitra yet."));
+            QTRY_COMPARE(dropHint(ui), QString("This Shared Album doesn’t take photos from Chitra."));
             dropAt(at);
         });
         QTRY_COMPARE(result, Qt::IgnoreAction);
-        QVERIFY(ui.backend->errorMessage().startsWith("Shared albums"));
+        QCOMPARE(ui.backend->errorMessage(), QString("This Shared Album doesn’t take photos from Chitra."));
 
         systemDrag(5, [&] {
             const QPoint at = centreOf(albumRow(ui, "FOLD"));
@@ -2801,6 +2834,13 @@ private slots:
     static QQuickItem *albumRow(const UiHarness &ui, const QString &albumId) {
         for (int i = 0; i < ui.backend->userAlbums().size(); ++i)
             if (auto *row = named(ui.root, QStringLiteral("userAlbum_%1").arg(i));
+                row && mapProperty(row, "modelData").value("albumId").toString() == albumId)
+                return row;
+        return nullptr;
+    }
+    static QQuickItem *sharedRow(const UiHarness &ui, const QString &albumId) {
+        for (int i = 0; i < ui.backend->sharedAlbums().size(); ++i)
+            if (auto *row = named(ui.root, QStringLiteral("sharedAlbum_%1").arg(i));
                 row && mapProperty(row, "modelData").value("albumId").toString() == albumId)
                 return row;
         return nullptr;

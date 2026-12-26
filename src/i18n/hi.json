@@ -520,6 +520,11 @@
     "one": "“%1” में %Ln आइटम जोड़ने के लिए छोड़ें",
     "other": "“%1” में %Ln आइटम जोड़ने के लिए छोड़ें"
   },
+  "Drop to post %Ln items to “%1”": {
+    "one": "“%1” में %Ln आइटम पोस्ट करने के लिए छोड़ें",
+    "other": "“%1” में %Ln आइटम पोस्ट करने के लिए छोड़ें"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "इस शेयर किए गए ऐल्बम में Chitra से फ़ोटो नहीं जोड़े जा सकते।",
   "Answer the open question first, then add these files again.": "पहले खुले प्रश्न का उत्तर दें, फिर ये फ़ाइलें दोबारा जोड़ें।",
   "Skipped %Ln files still uploading to iCloud.": {
     "one": "%Ln फ़ाइल छोड़ दी गई जो अभी iCloud पर भेजी जा रही है।",

@@ -672,6 +672,15 @@
     "many": "أفلت لإضافة %Ln عنصرًا إلى «%1»",
     "other": "أفلت لإضافة %Ln عنصر إلى «%1»"
   },
+  "Drop to post %Ln items to “%1”": {
+    "zero": "أفلت لنشر %Ln عنصر في «%1»",
+    "one": "أفلت لنشر عنصر واحد في «%1»",
+    "two": "أفلت لنشر عنصرين في «%1»",
+    "few": "أفلت لنشر %Ln عناصر في «%1»",
+    "many": "أفلت لنشر %Ln عنصرًا في «%1»",
+    "other": "أفلت لنشر %Ln عنصر في «%1»"
+  },
+  "This Shared Album doesn’t take photos from Chitra.": "لا يقبل هذا الألبوم المشترك صورًا من Chitra.",
   "Answer the open question first, then add these files again.": "أجب عن السؤال المفتوح أولًا، ثم أضف هذه الملفات مجددًا.",
   "Skipped %Ln files still uploading to iCloud.": {
     "zero": "تم استبعاد %Ln ملف لا يزال في طريقه إلى iCloud.",

@@ -83,7 +83,7 @@ void AlbumPicker::open() {
     lookUp(target.ids);
 }
 
-bool AlbumPicker::addDropped(const QString &albumId, const Target &target) {
+bool AlbumPicker::addDropped(const QString &albumId, bool shared, const Target &target) {
     if (m_state == State::Checking) { // an earlier drop's photos are being looked up
         m_hooks.notice(tr("Still adding the last photos. Try again in a moment."));
         return false;
@@ -93,6 +93,7 @@ bool AlbumPicker::addDropped(const QString &albumId, const Target &target) {
     m_state = State::Checking;
     m_leftOut = target.leftOut;
     m_dropAlbum = albumId;
+    m_dropShared = shared;
     emit changed();
     lookUp(target.ids);
     return true;
@@ -122,7 +123,15 @@ void AlbumPicker::checked(const QVector<CatalogDb::AlbumCandidate> &candidates) 
     }
     m_albums = m_hooks.albums();
     m_state = State::Asking;
-    if (!m_dropAlbum.isEmpty()) {
+    if (m_dropShared) {
+        if (!offered(m_dropAlbum, true)) { // it stopped taking posts while the photos were looked up
+            m_hooks.error(m_hooks.canSharedAlbums() ? tr("This Shared Album doesn’t take photos from Chitra.")
+                                                    : notConnected());
+            reset();
+            return;
+        }
+        m_dropPost = m_dropAlbum; // other people will see them: the sheet asks first
+    } else if (!m_dropAlbum.isEmpty()) {
         addTo(m_dropAlbum);
         if (m_state == State::Asking) { // not sent
             m_hooks.error(m_hooks.canAlbums() ? tr("This album can’t take photos. Choose an album of your own.")
@@ -282,6 +291,8 @@ void AlbumPicker::reset() {
     m_albums.clear();
     m_title.clear();
     m_dropAlbum.clear();
+    m_dropShared = false;
+    m_dropPost.clear();
     m_creating = false;
     m_postDone = m_postTotal = 0;
     m_stopping = false;
