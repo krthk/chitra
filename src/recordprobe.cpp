@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <thread>
 
 namespace chitra::rec {
 
@@ -263,8 +264,9 @@ protected:
                 m_pressTime = now();
                 m_pressKind = event->type() == QEvent::MouseButtonDblClick ? InputKind::DoubleClick : InputKind::Click;
                 m_pressButton = mouse->button();
-                m_pressTarget =
-                    intern(targetPath(itemAt(m_window->contentItem(), mouse->scenePosition(), mouse->button())));
+                // Interned at release: an id held outside the ring could be reused when the
+                // string space switches halves during the hold.
+                m_pressTarget = targetPath(itemAt(m_window->contentItem(), mouse->scenePosition(), mouse->button()));
                 m_pressPending = true;
                 awaitFrame();
             }
@@ -275,7 +277,7 @@ protected:
                 && static_cast<QMouseEvent *>(event)->button() == m_pressButton) {
                 const int64_t t = now();
                 m_pressPending = false;
-                input(m_pressKind, m_pressTarget, 0, 0, false, t, pressFrameMicros());
+                input(m_pressKind, intern(m_pressTarget), 0, 0, false, t, pressFrameMicros());
                 awaitFrame();
             }
             break;
@@ -323,7 +325,14 @@ private:
     uint32_t pressFrameMicros() const {
         if (m_awaitingFrame.load(std::memory_order_acquire))
             return 0;
-        const int64_t took = m_lastAwaitedFrame.load(std::memory_order_acquire) - m_pressTime;
+        int64_t frame = m_lastAwaitedFrame.load(std::memory_order_acquire);
+        // The render thread clears the flag before it reads the clock and publishes the time:
+        // a frame caught between the two is the press's, so give it a moment to say when.
+        for (int i = 0; frame < m_pressTime && i < 64; ++i) {
+            std::this_thread::yield();
+            frame = m_lastAwaitedFrame.load(std::memory_order_acquire);
+        }
+        const int64_t took = frame - m_pressTime;
         return took < 0 ? 0 : uint32_t(std::clamp<int64_t>(took / 1000, 1, UINT32_MAX));
     }
 
@@ -333,7 +342,7 @@ private:
         if (!m_pressPending)
             return;
         m_pressPending = false;
-        input(m_pressKind, m_pressTarget, 0, 0, false, m_pressTime, pressFrameMicros(), false);
+        input(m_pressKind, intern(m_pressTarget), 0, 0, false, m_pressTime, pressFrameMicros(), false);
     }
 
     void recordKey(const QKeyEvent *key) {
@@ -469,7 +478,7 @@ private:
     int64_t m_pressTime = 0;
     InputKind m_pressKind = InputKind::Click;
     Qt::MouseButton m_pressButton = Qt::NoButton;
-    uint32_t m_pressTarget = 0;
+    QString m_pressTarget;
     const QEvent *m_lastKey = nullptr;
     quint64 m_lastKeyTime = 0;
     bool m_hidden = false;
