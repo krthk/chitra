@@ -41,7 +41,7 @@ void CatalogLoader::startAlbumsRead(Library library) {
         m.kind = Message::Kind::Albums;
         if (!m_albumDb) {
             m_albumDb = std::make_unique<CatalogDb>(m_dbPath);
-            m_albumDb->open(&m.error);
+            m_albumDb->openReadOnly(&m.error);
         }
         if (m_albumDb->isOpen())
             m.albums = m_albumDb->listAlbums(QString(), m_albumDb->effectiveLibrary(m_albumLibrary.load()));
@@ -54,9 +54,9 @@ void CatalogLoader::startAlbumsRead(Library library) {
 bool CatalogLoader::ensureOpen(QString *error) {
     if (m_db && m_db->isOpen())
         return true;
-    // The GUI's CatalogDb has already applied migrations, so this only reads user_version.
+    // The GUI's CatalogDb has already applied migrations; keep background loaders read-only (#735).
     m_db = std::make_unique<CatalogDb>(m_dbPath);
-    return m_db->open(error);
+    return m_db->openReadOnly(error);
 }
 
 CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs,

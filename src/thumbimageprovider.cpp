@@ -709,7 +709,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
                         // A busy sidecar writer must not hold the shared reader's
                         // mutex while invalidation waits for the WAL write lock.
                         CatalogDb writer(m_db->dbPath());
-                        if (writer.open())
+                        if (writer.openExisting())
                             writer.removeCacheEntry(previewKey, CacheTier::Preview, rel);
                     }
                 }

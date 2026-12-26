@@ -238,5 +238,8 @@ uint64_t flushesForTest();
 uint32_t capacityForTest();
 // Tests: while held, a ring half full doesn't wake the writer.
 void holdWriterForTest(bool hold);
+// Tests: optional hook called inside put() right before claiming a slot (claimed=false) and
+// right after claiming it (claimed=true), to exercise lapped/contended interleavings (#753).
+void setPutPauseHookForTest(void (*hook)(uint64_t idx, bool claimed));
 
 } // namespace chitra::rec

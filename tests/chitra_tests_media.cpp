@@ -1039,6 +1039,31 @@ private slots:
         QVERIFY(!cache.lookupPath("thumb-photo", chitra::CacheTier::Preview, false).isEmpty());
     }
 
+    // Background preview preparation opens the catalog without migrating it (#735).
+    void previewPreparationLeavesOldCatalogUntouched() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QString root = dir.filePath("cache");
+        QVector<chitra::MigrationStep> steps = chitra::SchemaMigrations::load(chitra::SchemaMigrations::defaultDirectory());
+        QVERIFY(steps.size() >= 2);
+        steps.removeLast();
+        const int oldVersion = steps.last().version;
+        sqlite3 *raw = nullptr;
+        QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &raw), SQLITE_OK);
+        QCOMPARE(chitra::SchemaMigrations::migrate(raw, dbPath, steps).status, chitra::MigrationOutcome::Status::Migrated);
+        QCOMPARE(sqlite3_close(raw), SQLITE_OK);
+
+        chitra::PreviewPreparation prep(dbPath, root);
+        QSignalSpy finished(&prep, &chitra::PreviewPreparation::finished);
+        prep.setEnabled(true);
+        QTRY_COMPARE(finished.size(), 1);
+
+        QCOMPARE(sqlite3_open_v2(dbPath.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+        QCOMPARE(chitra::SchemaMigrations::userVersion(raw), oldVersion);
+        QCOMPARE(sqlite3_close(raw), SQLITE_OK);
+        QVERIFY(!QDir(chitra::SchemaMigrations::backupDirectory(dbPath)).exists());
+    }
+
     void cacheLimitSettingIsAutoByDefault() {
         using chitra::cachelimit::fixedBytes;
         for (const QVariant &off : {QVariant(), QVariant(0.0), QVariant(-1.0), QVariant("abc"), QVariant("")})

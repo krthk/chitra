@@ -471,11 +471,11 @@ private slots:
         waitForClicks(ui);
 
         // A click on a month: its days, and that month alone. The second click of a double-click there isn't one on
-        // what came under the pointer. Long enough for whatever this machine does in between (#743).
+        // what came under the pointer. Long enough to outlast the waits below with headroom (#743).
         {
             QStyleHints *hints = QGuiApplication::styleHints();
             const int interval = hints->mouseDoubleClickInterval();
-            hints->setMouseDoubleClickInterval(10000);
+            hints->setMouseDoubleClickInterval(kWorkerMs * 3);
             const auto restore = qScopeGuard([&] { hints->setMouseDoubleClickInterval(interval); });
             auto *decemberMonth = named(pictures, "searchDatesPicture_20251201");
             const QPoint at = decemberMonth->mapToScene(QPointF(decemberMonth->width() / 2, 20)).toPoint();
@@ -1095,8 +1095,8 @@ private slots:
         seedFaces(worker);
         QStyleHints *hints = QGuiApplication::styleHints();
         const int interval = hints->mouseDoubleClickInterval();
-        // Long enough for the search and shelf refresh on a slow sanitizer runner (#743).
-        hints->setMouseDoubleClickInterval(10000);
+        // Exceeds the combined kWorkerMs waits between the first click and the clicksPaused check (#743).
+        hints->setMouseDoubleClickInterval(kWorkerMs * 3);
         const auto restore = qScopeGuard([&] { hints->setMouseDoubleClickInterval(interval); });
         QVERIFY(openShelf(ui));
         auto *adams = named(ui.root, "searchShelfTile_person_0");
