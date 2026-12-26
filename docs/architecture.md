@@ -801,13 +801,19 @@ Dragging photos onto a sidebar album (#574) is the other way in: `Backend::dropD
 what was fixed when the drag began (the selection if the pressed photo is in it, else that photo,
 or the viewer's) through `AlbumPicker::addDropped`, with the same checks and no sheet.
 
-Photos of the Shared Library are taken like Personal ones (#627). Albums belong to the Personal
-library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for every
-Shared Library photo (it has `linkedShareZoneName` and no media). Photos' relation for such a
+Photos of the Shared Library are taken too, if they can be (#627). Albums belong to the Personal
+library alone, and iCloud keeps a `CPLAsset` of the same record name in `PrimarySync` for some
+Shared Library photos (it has `linkedShareZoneName` and no media). Photos' relation for such a
 member is a `CPLContainerRelation` in `PrimarySync` named `<asset>-IN-<album>`, with the fields
 of a Personal photo's, so the sidecar writes the one record for both. Read on a real account,
 2026-12-24. Such a member never awaits a listing (below): no listing shows it, and the relation
 feed alone adds and removes it.
+
+Other Shared Library photos, recent ones above all, have no record in `PrimarySync`. iCloud takes a
+relation to one, but Apple's devices then mark it deleted, and the photo leaves the album (#684).
+So the sidecar looks the photos up in `PrimarySync` before it writes, sends nothing for those
+without a live record, and answers `not_addable` for them. The app counts them as not added. How
+Photos stores such a membership isn't known yet.
 
 `AlbumWrite` (`src/albumwrite.*`) sends those commands for both the picker and the proposal, and
 sorts the reply into added, not added and not confirmed. It never sends anything again: a sidecar that exits, or a create

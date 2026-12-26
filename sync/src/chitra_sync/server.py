@@ -2583,7 +2583,8 @@ class SyncServer:
 
     def _write_album_add(self, reply: dict[str, Any], ids: list[str]) -> None:
         """Put photos of the Personal or the Shared Library in an album of the Personal library, a
-        batch at a time. The relation goes to the Personal zone for both, as Photos writes it.
+        batch at a time. The relation goes to the Personal zone for both, and only for photos that
+        have a record there: a Shared Library photo may have none (#684).
 
         Every photo ends in ``added`` (iCloud confirmed it, and it is in the catalog) or in
         ``failed``. The first request that fails as a whole, or whose answer leaves a photo out,
@@ -2600,6 +2601,10 @@ class SyncServer:
             if not self._retired:  # signed out meanwhile: this catalog is someone else's now
                 self.db.add_album_members(album_id, confirmed)
 
+        def leave_out(unavailable: list[str]) -> None:
+            failed.update(dict.fromkeys(unavailable, "not_addable"))
+            self._log(f"Album add: {len(unavailable)} photos have no live record in the Personal zone; not sent")
+
         try:
             mine = self.db.album_candidates(ids)
             failed = {i: "not_addable" for i in ids if i not in mine}
@@ -2610,6 +2615,7 @@ class SyncServer:
             for start in range(0, len(wanted), ALBUM_ADD_BATCH):
                 refused = add_batch_to_album(
                     lib, wanted[start:start + ALBUM_ADD_BATCH], album_id, on_added=record,
+                    on_unavailable=leave_out,
                     authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
                     and not self._stop_event.is_set(),
                     on_busy=lambda code: self._log(f"Album add: iCloud was busy ({code}); sending again shortly"))

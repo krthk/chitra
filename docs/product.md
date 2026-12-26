@@ -583,7 +583,8 @@ album. It is offered only while iCloud takes album changes, for photos of your P
 500 at a time, and nothing is sent before an album or Create is chosen; no album is highlighted
 until you type or press an arrow key, so `A` then `Enter` adds nothing. Dragging photos onto a sidebar album
 adds them too (2026-12-25, #574). Not chosen, or later: an Undo window and a submenu of albums. Renaming
-albums and removing photos from them stay with Q15 (#33); Q63 adds deleting.
+albums and removing photos from them stay with Q15 (#33); Q63 adds deleting. A Shared Library photo goes in only if
+iCloud has a record of it in the Personal zone, which recent ones may lack; the rest are left out and counted (#684).
 
 **Q55. Do unquoted words count in the text of photos (#594)?** ✅ **Decided (2026-12-24):** Yes, when
 the match is strong. Several rare words of a description that are in the text read in a photo add
