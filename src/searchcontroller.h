@@ -96,6 +96,8 @@ public:
     Q_INVOKABLE QString takeLastChipAsText();
     // How many chips those three start from: the field's, or a pick's that is not in the field yet.
     Q_INVOKABLE int pickedChips() const { return int(picked().chips.size()); }
+    // Their date: {"firstDay", "lastDay"}, or {} without one. Shift and the picker go on from a pick's.
+    Q_INVOKABLE QVariantMap pickedDates() const;
 
     // From the shelf: the chips there are, and the description searched for, with one more, searched for at once
     // as Enter would. `typed`, when the field was typed in since its search: what it has, without the words the pick

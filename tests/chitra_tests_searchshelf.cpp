@@ -331,6 +331,26 @@ private slots:
         }
     }
 
+    // Dates the picker offers outside the years a number typed is read as (a camera's clock in 9999, a scan dated
+    // 1850) turn back into words that read as the same days: months and days as ISO 8601 writes them, of any year.
+    // A number alone is still a year only among the years photos have (#710).
+    void datesOfAnyYearReadBack() {
+        const QLocale en("en_US");
+        const auto chip = [&](int first, int last) {
+            const chitra::SearchChip date = chitra::dateChip(first, last, en);
+            return date.label + " | " + date.typed + " | " + described(parseSearch(date.typed, {}, {}, en, 2026));
+        };
+        QCOMPARE(chip(99990101, 99991231), QStringLiteral("9999 | 9999-01 \u2013 9999-12 | date(99990101-99991231)"));
+        QCOMPARE(chip(99991201, 99991231), QStringLiteral("December 9999 | 9999-12 | date(99991201-99991231)"));
+        QCOMPARE(chip(99991231, 99991231), QStringLiteral("Friday, December 31, 9999 | 9999-12-31 | date(99991231-99991231)"));
+        QCOMPARE(chip(18500101, 18501231), QStringLiteral("1850 | 1850-01 \u2013 1850-12 | date(18500101-18501231)"));
+        QCOMPARE(chip(19700101, 99991231), QStringLiteral("1970 \u2013 9999 | 1970-01 \u2013 9999-12 | date(19700101-99991231)"));
+        QCOMPARE(chip(99981101, 99990131), QStringLiteral("Nov 9998 \u2013 Jan 9999 | 9998-11 \u2013 9999-01 | date(99981101-99990131)"));
+        QCOMPARE(chip(20250101, 20251231), QStringLiteral("2025 | 2025 | date(20250101-20251231)")); // as before
+        for (const char *typed : {"9999 sunset", "1850 cards", "0001-01 trip"})
+            QCOMPARE(described(parseSearch(typed, {}, {}, en, 2026)).startsWith("text("), strcmp(typed, "0001-01 trip") != 0);
+    }
+
     // The shelf: who and where, and when, among the photos of the chips, each with a photo of theirs.
     void shelfOffersWhatNarrowsTheSearch() {
         ShelfLibrary library;
@@ -839,7 +859,7 @@ private slots:
         const int begun = shelf->countsBegun();
         library.worker->holdIndex(true);
         for (int i = 0; i < 5; ++i)
-            shelf->catalogChanged();
+            backend.search()->catalogChanged();
         QVERIFY(shelf->isCounting());
         QCOMPARE(shelf->countsBegun(), begun + 1);
         library.worker->holdIndex(false);
@@ -849,7 +869,7 @@ private slots:
 
         shelf->setActive(false);
         for (int i = 0; i < 3; ++i)
-            shelf->catalogChanged();
+            backend.search()->catalogChanged();
         QVERIFY(!shelf->isCounting());
         QVERIFY(!shelf->isReady());
         QCOMPARE(shelf->countsBegun(), begun + 2);
@@ -1147,6 +1167,70 @@ private slots:
         shelf.setNames(placeNames(library.opts));
         QVERIFY(shelf.isReady());
         QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2"));
+    }
+
+    // A count that comes before the names of the places after a change to the catalog waits for them: the lists stay
+    // as they were until both are there, and a new place doesn't come after the others under the pointer (#710).
+    void aRecountWaitsForTheNewNamesOfPlaces() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::SearchSuggestions shelf({library.opts.dataDir, library.opts.cacheDir, false});
+        shelf.setNames(placeNames(library.opts));
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.isCounting(), kWorkerMs);
+        const QString before = ShelfLibrary::listed(shelf.places(), {"label", "photos"});
+        QCOMPARE(before, QString("Canada 5, Japan 5, Chile 2"));
+        // Photos in Lima, which the names read before don't know.
+        QByteArray sql;
+        for (int row = 20; row < 26; ++row)
+            sql += "UPDATE assets SET latitude = -12.05, longitude = -77.04 WHERE asset_id = '" + library.rows[row].id.toUtf8() + "';";
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"), sql));
+        QSignalSpy changed(&shelf, &chitra::SearchSuggestions::changed);
+        shelf.catalogChanged();
+        QTRY_VERIFY_WITH_TIMEOUT(!shelf.isCounting(), kWorkerMs); // counted, and the names not read yet
+        QVERIFY(!shelf.isReady());
+        QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), before);
+        QCOMPARE(changed.size(), 1); // only the covers, held until a count had checked them
+        shelf.setNames(placeNames(library.opts));
+        QVERIFY(shelf.isReady());
+        QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label", "photos"}), QString("Peru 6, Canada 5, Japan 5, Chile 2"));
+    }
+
+    // A recent search's picture in the other library than the one chosen isn't shown, nor forgotten: it shows again
+    // when both are (#710).
+    void recentPicturesFollowTheLibrary() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
+                        "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id = '" + library.rows[0].id.toUtf8() + "';"));
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchSuggestions *shelf = backend.search()->suggestions();
+        QSignalSpy loaded(shelf, &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(loaded.wait(kWorkerMs));
+        using Chip = chitra::SearchChip;
+        const Chip anna{Chip::Person, "Anna", "anna", {"Anna"}}, ben{Chip::Person, "Ben", "ben", {"Ben"}};
+        shelf->remember({{anna, ben}, {}}, "icloud|" + library.rows[0].id); // in the Shared Library
+        shelf->endSearch();
+        shelf->remember({{anna, chitra::dateChip(20260101, 20261231, QLocale())}, {}}, "icloud|" + library.rows[1].id);
+        shelf->endSearch();
+        const auto covers = [&] { return ShelfLibrary::listed(shelf->recents(), {"cover"}); };
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QCOMPARE(covers(), thumb(library.rows[1].id) + ", " + thumb(library.rows[0].id));
+
+        backend.setLibrary("personal");
+        QCOMPARE(covers(), QString(", ")); // until they are checked
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QCOMPARE(covers(), thumb(library.rows[1].id) + ", ");
+        backend.setLibrary("shared");
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QCOMPARE(covers(), ", " + thumb(library.rows[0].id));
+        backend.setLibrary("both");
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        QCOMPARE(covers(), thumb(library.rows[1].id) + ", " + thumb(library.rows[0].id));
+        QVERIFY(QSettings(QDir(library.opts.dataDir).filePath("settings.ini"), QSettings::IniFormat)
+                    .value("search/recents").toString().contains(library.rows[0].id)); // kept all along
     }
 
     // A recent search's picture that was hidden or deleted since is not shown, here or after a restart: checked on

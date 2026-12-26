@@ -43,7 +43,11 @@ FocusScope {
     readonly property bool hasContent: Boolean(suggestions) && (suggestions.people.length > 0 || suggestions.places.length > 0
                                                                || suggestions.years.length > 0 || suggestions.months.length > 0
                                                                || suggestions.recents.length > 0)
-    readonly property bool shown: (open || lingering) && everReady && hasContent
+    readonly property bool filled: everReady && hasContent
+    readonly property bool shown: (open || lingering) && filled
+    // Emptied (a recount found nothing to offer) while it has the keyboard: the keyboard goes back to the field, or the
+    // arrows and Enter would work a shelf no longer on screen.
+    onFilledChanged: if (!filled && activeFocus) focusField()
     // Closed, but kept on screen a moment longer: linger().
     property bool lingering: false
     // Esc closes it, also before it is drawn: what one Esc does doesn't depend on how fast the lists came.
@@ -84,6 +88,12 @@ FocusScope {
     }
     readonly property bool clicksPaused: clickPause.running
 
+    // A shortcut that edits text (Ctrl+V, Ctrl+Z, Ctrl+Backspace…) is the field's too: the keyboard goes there first,
+    // and the field takes the key as its own.
+    function edits(event) {
+        return [StandardKey.Paste, StandardKey.Cut, StandardKey.Copy, StandardKey.SelectAll, StandardKey.Undo, StandardKey.Redo,
+                StandardKey.DeleteStartOfWord, StandardKey.DeleteEndOfWord].some(key => event.matches(key))
+    }
     // A key that types, or Backspace, goes to the field with the keyboard.
     function types(event) {
         if (!field || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
@@ -97,8 +107,16 @@ FocusScope {
         field.typeFromShelf(event.key === Qt.Key_Backspace ? "" : event.text)
         return true
     }
-    // Before the window's shortcuts: "?" is typed here as in the field, not the shortcuts.
-    Keys.onShortcutOverride: event => event.accepted = types(event)
+    // Before the window's shortcuts: "?" is typed here as in the field, not the shortcuts. An editing shortcut's key
+    // comes next to where the keyboard is then: the field.
+    Keys.onShortcutOverride: event => {
+        if (field && edits(event)) {
+            focusField()
+            event.accepted = true
+        } else {
+            event.accepted = types(event)
+        }
+    }
 
     function setActive() {
         if (suggestions)
@@ -436,6 +454,13 @@ FocusScope {
     property int pendingLast: 0
     readonly property int chosenFirst: pendingFirst > 0 ? pendingFirst : dateChip ? dateChip.firstDay : 0
     readonly property int chosenLast: pendingFirst > 0 ? pendingLast : dateChip ? dateChip.lastDay : 0
+
+    // The stretch Shift goes on from: the last pick's, also while its photos are still on their way and the field
+    // doesn't have it yet; or null.
+    function pickedDates() {
+        const picked = search ? search.pickedDates() : null
+        return picked && picked.firstDay > 0 ? picked : null
+    }
 
     function dateOf(day) {
         return new Date(Math.floor(day / 10000), Math.floor(day / 100) % 100 - 1, day % 100)
@@ -1050,16 +1075,16 @@ FocusScope {
             anchors.fill: pictures
             property int from: -1
             property int to: -1
-            property bool extending: false
+            property var base: null // with Shift: the stretch chosen, which it goes on from
             cursorShape: Qt.PointingHandCursor
 
             function pend() {
                 const a = root.pictureModel[Math.min(from, to)], b = root.pictureModel[Math.max(from, to)]
                 if (!a || !b)
                     return
-                if (extending && root.dateChip) {
-                    root.pendingFirst = Math.min(root.dateChip.firstDay, a.firstDay)
-                    root.pendingLast = Math.max(root.dateChip.lastDay, b.lastDay)
+                if (base) {
+                    root.pendingFirst = Math.min(base.firstDay, a.firstDay)
+                    root.pendingLast = Math.max(base.lastDay, b.lastDay)
                 } else {
                     root.pendingFirst = a.firstDay
                     root.pendingLast = b.lastDay
@@ -1067,7 +1092,7 @@ FocusScope {
             }
             onPressed: mouse => {
                 from = to = root.pictureAt(mouse.x)
-                extending = (mouse.modifiers & Qt.ShiftModifier) && root.dateChip !== null
+                base = (mouse.modifiers & Qt.ShiftModifier) ? root.pickedDates() : null
                 if (from >= 0) {
                     pictures.currentIndex = from
                     pictureKeys.anchorIndex = -1
@@ -1083,21 +1108,22 @@ FocusScope {
                 const at = root.pictureAt(Math.max(0, Math.min(width - 1, mouse.x)))
                 if (at >= 0 && at !== to)
                     to = at
-                if (to !== from || extending)
+                if (to !== from || base)
                     pend()
             }
             onReleased: mouse => {
                 const first = from, last = to
-                const wasExtending = extending
+                const extended = base
                 from = to = -1
+                base = null
                 root.pendingFirst = root.pendingLast = 0
                 if (first < 0)
                     return
                 const a = root.pictureModel[Math.min(first, last)], b = root.pictureModel[Math.max(first, last)]
                 if (!a || !b)
                     return
-                if (wasExtending && root.dateChip) // all it went over, with the stretch chosen: as it showed
-                    root.pickStretch(Math.min(root.dateChip.firstDay, a.firstDay), Math.max(root.dateChip.lastDay, b.lastDay))
+                if (extended) // all it went over, with the stretch chosen: as it showed
+                    root.pickStretch(Math.min(extended.firstDay, a.firstDay), Math.max(extended.lastDay, b.lastDay))
                 else if (first === last) {
                     // A month opens its days under the pointer: the second click of a double-click isn't one of them.
                     const at = mapToItem(null, mouse.x, mouse.y)
@@ -1114,6 +1140,7 @@ FocusScope {
                 if (from < 0)
                     return
                 from = to = -1
+                base = null
                 root.pendingFirst = root.pendingLast = 0
             }
         }

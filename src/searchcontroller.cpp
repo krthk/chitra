@@ -352,6 +352,11 @@ const SearchQuery &SearchController::picked() const {
     return m_picked ? *m_picked : m_query;
 }
 
+QVariantMap SearchController::pickedDates() const {
+    const SearchChip *date = picked().date();
+    return date ? QVariantMap{{QStringLiteral("firstDay"), date->firstDay}, {QStringLiteral("lastDay"), date->lastDay}} : QVariantMap();
+}
+
 bool SearchController::pick(SearchQuery query) {
     groupChips(&query.chips);
     const SearchQuery &before = picked();

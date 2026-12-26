@@ -1442,13 +1442,13 @@ CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QSt
     return file;
 }
 
-QSet<QString> Catalog::visible(const QStringList &keys, QString *error) {
+QSet<QString> Catalog::visible(const QStringList &keys, Library library, QString *error) {
     const ReadTransaction transaction(*m_db);
+    const QString sql = QStringLiteral("SELECT 1 FROM assets a WHERE a.source_id = ? AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0")
+        + librarySql(library, QLatin1String("a."));
     QSet<QString> out;
     for (const QString &key : keys) {
-        Statement row(m_db->handle(),
-                      QStringLiteral("SELECT 1 FROM assets a WHERE a.source_id = ? AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0"),
-                      {key.section(QLatin1Char('|'), 0, 0), key.section(QLatin1Char('|'), 1)});
+        Statement row(m_db->handle(), sql, {key.section(QLatin1Char('|'), 0, 0), key.section(QLatin1Char('|'), 1)});
         if (row.next())
             out.insert(key);
         else if (!row.check(error))

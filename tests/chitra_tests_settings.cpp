@@ -1110,13 +1110,13 @@ private slots:
 
     void listsFollowTheLanguage() {
         const QLocale before;
+        const auto restore = qScopeGuard([&] { QLocale::setDefault(before); }); // also when a comparison fails
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language", dir.path());
         QLocale::setDefault(QLocale(QStringLiteral("en_US")));
         QCOMPARE(translator.formatList({"Anna", "Ben", "Cy"}), QString("Anna, Ben, and Cy"));
         QLocale::setDefault(QLocale(QStringLiteral("de_DE")));
         QCOMPARE(translator.formatList({"Anna", "Ben"}), QString("Anna und Ben"));
-        QLocale::setDefault(before);
     }
 
     void monthLabelsFollowLocaleOrder() {

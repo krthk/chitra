@@ -72,7 +72,8 @@ class SearchSuggestions : public QObject {
     Q_PROPERTY(QVariantList days READ days NOTIFY daysChanged)
     // [{"label", "cover", "chips"}]: searches of two chips or more, newest first, at most 8, kept between runs.
     // "label" lists their chips (and the description, if there was one); "chips" is how many there were. Each count
-    // checks the pictures: one hidden or deleted since goes ("").
+    // checks the pictures: one hidden or deleted since goes (""). One in the other library than that chosen shows none
+    // until it is chosen again, and is kept.
     // Once the catalog changes, every "cover" of these lists is "" until a count since has checked them: a photo hidden
     // or deleted in the meantime is never shown, while the lists keep their places.
     Q_PROPERTY(QVariantList recents READ recents NOTIFY recentsChanged)
@@ -108,7 +109,8 @@ public:
     // empty names, and no place is offered.
     void setNames(std::shared_ptr<const SearchNames> names);
     // The catalog or the image index changed. A count under way finishes, and one more follows it for all the
-    // changes it may have missed; while the shelf is closed, the lists are only marked old.
+    // changes it may have missed; while the shelf is closed, the lists are only marked old. After a change to the
+    // catalog, SearchController reads the names again: the lists stay as they were until both are here.
     void catalogChanged();
     // The same for the index, which may count the people of the whole library otherwise: their order too.
     void indexChanged();
@@ -156,6 +158,7 @@ private:
         bool guessed = false; // without the index: of the chips but the people, so their numbers aren't those of the search
         QStringList checkedCovers;   // of the recent searches, as "source|id"
         QSet<QString> visibleCovers; // those of them neither hidden nor deleted
+        QSet<QString> libraryCovers; // and of those, the ones in the library counted
     };
     static QVector<Bar> barsOf(const std::map<int, query::Shelf::Group> &days); // `bars`
     // On the counting thread: what the chips find, or nothing and *error.
@@ -181,6 +184,7 @@ private:
     QVector<SearchChip> m_chips;
     QVector<NamedPerson> m_named;
     std::shared_ptr<const SearchNames> m_names;
+    bool m_namesOld = false; // the catalog changed since they came, and they are read again
     bool m_active = false;
     bool m_ready = false;
     bool m_outdated = true; // the lists aren't those of the chips and the catalog now
@@ -201,6 +205,7 @@ private:
     int m_recentsEpoch = 0; // a read of settings.ini begun before forgetLibrary() is for nothing
     int m_catalogEpoch = 0; // one more for each change to the catalog
     bool m_coversHeld = false; // it changed, and no count since has checked the covers
+    QSet<QString> m_libraryCovers; // the recent searches' covers known to be in the library chosen, when it is one
     std::atomic<int> m_generation = 0; // changed on the main thread only
     int m_countsBegun = 0;
     QThreadPool m_pool; // one thread, for counts; settings.ini has another, never behind a count

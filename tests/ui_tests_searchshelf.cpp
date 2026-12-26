@@ -4,6 +4,7 @@
 #include "searchcontroller.h"
 #include "searchsuggestions.h"
 
+#include <QClipboard>
 #include <QFontMetricsF>
 #include <QSignalSpy>
 #include <QStyleHints>
@@ -1095,6 +1096,101 @@ private slots:
         QVERIFY(input->hasActiveFocus());
         QCOMPARE(input->property("text").toString(), QString("thom"));
         QTRY_VERIFY(!named(ui.root, "searchDatesPictures")->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Ctrl+V and the other shortcuts that edit text, pressed in the shelf, are the field's: the keyboard goes there and
+    // the field takes the key (#710).
+    void editingKeysInTheShelfGoToTheField() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-paste", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(openShelf(ui));
+        auto *input = named(ui.root, "searchInput");
+        QGuiApplication::clipboard()->setText("sunset");
+        const auto cleared = qScopeGuard([] { QGuiApplication::clipboard()->clear(); });
+        pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(named(ui.root, "searchShelfTiles")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_V, Qt::ControlModifier);
+        QVERIFY(input->hasActiveFocus());
+        QCOMPARE(input->property("text").toString(), QString("sunset"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A recount that leaves nothing to offer hides the shelf: the keyboard it had goes back to the field, where the
+    // arrows and Enter are the field's again rather than those of a shelf no longer on screen (#710).
+    void anEmptiedShelfGivesBackTheKeyboard() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-emptied", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        auto *input = named(ui.root, "searchInput");
+        auto *tiles = named(ui.root, "searchShelfTiles");
+        // Washington, by keyboard: his one photo is all the shelf has to offer then, its month.
+        typeText(ui.window, "wash");
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"person", "dates"}));
+        pressKey(ui.window, Qt::Key_Down);
+        QVERIFY(tiles->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:George Washington"), kWorkerMs);
+        waitForLists(ui);
+        QVERIFY(shelf->property("shown").toBool());
+        QVERIFY(tiles->hasActiveFocus());
+
+        // It is hidden: nothing is left.
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE assets SET is_hidden = 1 WHERE asset_id = '2022-02-0';"));
+        ui.backend->search()->catalogChanged();
+        QTRY_VERIFY_WITH_TIMEOUT(suggestions(ui)->isReady() && !suggestions(ui)->isCounting(), kWorkerMs);
+        QTRY_VERIFY(!shelf->property("shown").toBool());
+        QVERIFY(input->hasActiveFocus());
+        QVERIFY(!shelf->property("holdsKeyboard").toBool());
+        pressKey(ui.window, Qt::Key_Down); // nothing to go down to
+        QVERIFY(input->hasActiveFocus());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Shift and a click go on from a stretch picked a moment before, while its photos are still on their way: the field
+    // doesn't have its chip yet (#710).
+    void shiftClickGoesOnFromAPickOnItsWay() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-shift-pending", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Home); // John Adams
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John Adams"), kWorkerMs);
+        waitForLists(ui);
+        pressKey(ui.window, Qt::Key_End);
+        pressKey(ui.window, Qt::Key_Return);
+        auto *pictures = named(ui.root, "searchDatesPictures");
+        QTRY_VERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
+        QCOMPARE(pictures->property("count").toInt(), 4); // March 2019, May 2020, December 2025, January 2026
+        QTRY_COMPARE(pictures->property("currentIndex").toInt(), 3);
+        QQuickItem *may = named(pictures, "searchDatesPicture_20200501");
+        QVERIFY(may && inViewport(may, pictures));
+        const QPointF at = may->mapToScene(QPointF(may->width() / 2, 20));
+        QTest::mouseMove(ui.window, at.toPoint());
+        settle(ui.window);
+        // Sent at once, without events between: the first pick's answer can't come before the click.
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_Left, Qt::ShiftModifier), release(QEvent::KeyRelease, Qt::Key_Left, Qt::ShiftModifier);
+        QCoreApplication::sendEvent(ui.window, &press); // December 2025 to January 2026
+        QCoreApplication::sendEvent(ui.window, &release);
+        QVERIFY(ui.backend->search()->isRunning());
+        QCOMPARE(chipsOf(ui), QString("person:John Adams")); // not in the field yet
+        for (const QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent event(type, at, at, ui.window->mapToGlobal(at), Qt::LeftButton,
+                              type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::ShiftModifier);
+            QCoreApplication::sendEvent(ui.window, &event);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QCOMPARE(chipsOf(ui), QString("person:John Adams, date:May 2020 \u2013 Jan 2026"));
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2020-05-0", "2025-12-0", "2026-01-0"}), kWorkerMs);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

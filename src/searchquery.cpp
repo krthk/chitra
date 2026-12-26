@@ -83,6 +83,10 @@ const QSet<QString> &joiningWords() {
 constexpr QLatin1String kBreak("\n");
 
 DateQuery readDate(QString text, const QLocale &locale, int thisYear) {
+    // A month or day as ISO 8601 writes it ("9999-12", "1850-01-31") is a date whatever its year: what a date chip
+    // turns back into (dateChip()), also of a camera's clock in 9999. A year alone keeps to the years photos have.
+    static const QRegularExpression isoDay(QStringLiteral("^\\d{4}-\\d{1,2}(?:-\\d{1,2})?$"));
+    const bool iso = isoDay.match(text).hasMatch();
     // 2021年6月14日 and 2021년 6월, then "junio de 2021".
     static const QRegularExpression eastAsian(
         QStringLiteral("^(\\d{4})\\s*[\u5e74\ub144](?:\\s*(\\d{1,2})\\s*[\u6708\uc6d4](?:\\s*(\\d{1,2})\\s*[\u65e5\u53f7\u865f\uc77c])?)?$"));
@@ -107,7 +111,7 @@ DateQuery readDate(QString text, const QLocale &locale, int thisYear) {
             text.chop(1);
     }
     const DateQuery query = parseDateQuery(text, locale);
-    return query.isValid() && query.year >= kFirstYear && query.year <= thisYear + 1 ? query : DateQuery{};
+    return query.isValid() && (iso || (query.year >= kFirstYear && query.year <= thisYear + 1)) ? query : DateQuery{};
 }
 
 // A day, month or year, or a stretch from one to another: "sep – nov 2025", "2019 to 2021".
@@ -223,14 +227,20 @@ SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale) {
         return years ? DateQuery{DateQuery::Year, day.year()} : months ? DateQuery{DateQuery::Month, day.year(), day.month()}
                                                                        : DateQuery{DateQuery::Day, day.year(), day.month(), day.day()};
     };
-    const auto typed = [](const DateQuery &date) {
-        return date.kind == DateQuery::Year ? QString::number(date.year)
-            : date.kind == DateQuery::Month ? QString::asprintf("%04d-%02d", date.year, date.month)
-                                            : QString::asprintf("%04d-%02d-%02d", date.year, date.month, date.day);
+    // What it turns back into, as readDate() reads it: years as such, but one it wouldn't read as a year (a camera's
+    // clock in 9999) as its months.
+    const bool typedYears = years && first.year() >= kFirstYear && last.year() <= QDate::currentDate().year() + 1;
+    const auto typed = [&](QDate day) {
+        return typedYears ? QString::number(day.year())
+            : years || months ? QString::asprintf("%04d-%02d", day.year(), day.month())
+                              : QString::asprintf("%04d-%02d-%02d", day.year(), day.month(), day.day());
     };
     const DateQuery from = end(first), to = end(last);
-    SearchChip chip{SearchChip::Date, describeDateQuery(from, locale), typed(from), {}, firstDay, lastDay};
-    if (typed(from) != typed(to)) {
+    const bool stretch = from.year != to.year || from.month != to.month || from.day != to.day;
+    SearchChip chip{SearchChip::Date, describeDateQuery(from, locale), typed(first), {}, firstDay, lastDay};
+    if (typed(first) != typed(last))
+        chip.typed = typed(first) + QStringLiteral(" \u2013 ") + typed(last);
+    if (stretch) {
         // Months and days with short names, and the year once where both ends share it: "Sep 12 – Nov 8, 2025".
         const bool oneYear = first.year() == last.year(), yearFirst = Translator::yearPrecedesMonth(locale);
         QString a, b;
@@ -245,7 +255,6 @@ SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale) {
             b = Translator::formatShortDay(locale, last, !oneYear || !yearFirst);
         }
         chip.label = Text::tr("%1 \u2013 %2").arg(a, b);
-        chip.typed = typed(from) + QStringLiteral(" \u2013 ") + typed(to);
     }
     return chip;
 }

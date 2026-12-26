@@ -114,6 +114,10 @@ void SearchSuggestions::setLibrary(Library library) {
         return;
     m_unchosen.reset();
     m_order.reset();
+    // A recent search's picture may be in the other library: none shows until a count has checked them.
+    m_libraryCovers.clear();
+    if (std::any_of(m_recents.cbegin(), m_recents.cend(), [](const Recent &recent) { return !recent.cover.isEmpty(); }))
+        emit recentsChanged();
     refresh();
 }
 
@@ -142,6 +146,7 @@ void SearchSuggestions::findChosenFace() {
 
 void SearchSuggestions::setNames(std::shared_ptr<const SearchNames> names) {
     m_names = std::move(names);
+    m_namesOld = false;
     rebuild();
     if (m_names && m_answer && !m_outdated && !m_counting)
         setReady(true); // the count was there first
@@ -160,6 +165,9 @@ void SearchSuggestions::catalogChanged() {
         if (std::any_of(m_recents.cbegin(), m_recents.cend(), [](const Recent &recent) { return !recent.cover.isEmpty(); }))
             emit recentsChanged();
     }
+    // Places may have come or gone: a count that is there first waits for their names, or new places would show later
+    // and move the tiles under the pointer.
+    m_namesOld = m_names != nullptr;
     countAgain();
 }
 
@@ -313,7 +321,9 @@ void SearchSuggestions::startCount() {
             // The recent searches' pictures, should one have been hidden or deleted since.
             query::Catalog catalog(paths.dataDir, paths.cacheDir);
             if (catalog.open(&error))
-                answer->visibleCovers = catalog.visible(covers, &error);
+                answer->visibleCovers = catalog.visible(covers, Library::Both, &error);
+            if (error.isEmpty())
+                answer->libraryCovers = library == Library::Both ? answer->visibleCovers : catalog.visible(covers, library, &error);
             if (error.isEmpty())
                 answer->checkedCovers = covers;
         }
@@ -363,16 +373,29 @@ void SearchSuggestions::take(std::shared_ptr<const Answer> answer, bool current)
     }
     if (covered)
         saveRecents();
+    // One in the other library is kept, and not shown.
+    bool shown = false;
+    for (const QString &key : m_answer->checkedCovers) {
+        const bool here = m_answer->libraryCovers.contains(key);
+        if (here != m_libraryCovers.contains(key)) {
+            if (here)
+                m_libraryCovers.insert(key);
+            else
+                m_libraryCovers.remove(key);
+            shown = m_library != Library::Both;
+        }
+    }
     // Checked since the catalog changed: the covers show again.
     const bool released = current && std::exchange(m_coversHeld, false);
-    if (covered || released)
+    if (covered || shown || released)
         emit recentsChanged();
     rebuild();
-    setReady(m_names != nullptr); // the places are named, or not at all: not one after the other under the pointer
+    // The places are named, or not at all: not one after the other under the pointer.
+    setReady(m_names != nullptr && !m_namesOld);
 }
 
 void SearchSuggestions::rebuild() {
-    if (!m_answer)
+    if (!m_answer || m_namesOld) // the lists as they were, until the names of the catalog now are here too
         return;
     const Answer &answer = *m_answer;
     const QLocale locale;
@@ -566,7 +589,8 @@ QVariantList SearchSuggestions::recents() const {
         if (!recent.query.text.isEmpty())
             parts << recent.query.text;
         list << QVariantMap{{QStringLiteral("label"), locale.createSeparatedList(parts)},
-                            {QStringLiteral("cover"), cover(recent.cover)}, {QStringLiteral("chips"), recent.query.chips.size()}};
+                            {QStringLiteral("cover"), m_library == Library::Both || m_libraryCovers.contains(recent.cover) ? cover(recent.cover) : QString()},
+                            {QStringLiteral("chips"), recent.query.chips.size()}};
     }
     return list;
 }
@@ -584,6 +608,7 @@ void SearchSuggestions::remember(const SearchQuery &query, const QString &cover)
         return; // one chip is a tile already
     // One recent search for each search: this one's last state in place of the one before.
     const std::optional<SearchQuery> before = std::exchange(m_saved, query);
+    m_libraryCovers.insert(cover); // the search found it in the library chosen
     if (!m_recentsLoaded) {
         if (before)
             m_early.removeIf([&](const Recent &other) { return sameQuery(other.query, *before); });
@@ -628,6 +653,7 @@ void SearchSuggestions::forgetLibrary() {
     m_answer.reset();
     m_unchosen.reset();
     m_order.reset();
+    m_libraryCovers.clear();
     m_firstDay = 0;
     m_lastDay = -1;
     const bool hadLists = !m_people.isEmpty() || !m_places.isEmpty() || !m_years.isEmpty() || !m_months.isEmpty() || !m_bars.isEmpty();
