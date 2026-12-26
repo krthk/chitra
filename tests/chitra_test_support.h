@@ -1470,8 +1470,8 @@ struct McpClient {
 struct ProposalRig {
     QTemporaryDir dir;
     chitra::Backend::Options opts;
+    QList<QJsonObject> answers; // before backend: its last answers can come as it stops
     std::unique_ptr<chitra::Backend> backend;
-    QList<QJsonObject> answers;
 
     bool start(const QByteArray &mode) {
         opts = backendOptions(dir);
@@ -1509,9 +1509,10 @@ struct ProposalRig {
 struct AlbumRig {
     QTemporaryDir dir;
     chitra::Backend::Options opts;
-    std::unique_ptr<chitra::Backend> backend;
+    // Before backend, which outlives them: answers to a write still under way come as it stops.
     QStringList said; // every notice and error, in order
     int asked = 0;    // how often the sheet came up
+    std::unique_ptr<chitra::Backend> backend;
 
     QString dbPath() const { return QDir(opts.dataDir).filePath("catalog.db"); }
     bool start(const QByteArray &mode = {}, const QByteArray &extraSql = {}, bool writes = true) {
