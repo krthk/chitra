@@ -94,7 +94,8 @@ of the new build. Work under way resumes there as after any restart, from the ca
 "stop"}` get one line of JSON and the end of the connection. They don't check the build and start nothing:
 `{"sync": {"running", "phase", "done", "total"}, "background": {"phase", "done", "total"},
 "uploading", "posting", "auth", "app", "stopping"}`, where `posting` (v26) says whether a `shared_album_add` runs and `app` says whether the app is connected. `stop` ends the server,
-except while `app` is true. `chitra status`, `chitra stop`, `chitra-sync start` and the app, before it migrates the
+except while `app` is true. A server that was already ending may close the connection without an answer: a client
+then treats it as stopping, and `chitra stop` waits for its process to end. `chitra status`, `chitra stop`, `chitra-sync start` and the app, before it migrates the
 catalog, use them. A `sync` that is owed to a command counts as running, also while its session is still being resumed. `sync.reading` (v22) says that the photos' changes are being read or will be, by this sync or the one queued after it: a read that sees it asks for nothing, and one that sees a sync in its later passes asks.
 
 **Asking for a sync and leaving (v22).** `{"role": "sync", "unless_within": N, "work_after_close": bool (v25), "db", "cache_dir",
