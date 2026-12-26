@@ -602,6 +602,7 @@ void memLine(const Converter &c, const char *reason) {
     c.num("user_s", ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6, 2);
     c.num("sys_s", ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6, 2);
     c.word("reason", reason);
+    c.num("wall", double(QDateTime::currentMSecsSinceEpoch()));
     c.end();
 }
 
@@ -814,6 +815,7 @@ void flush(State *s, const char *reason, bool final) {
     memLine(c, reason);
     if (final) {
         c.begin("quit", now());
+        c.num("wall", double(QDateTime::currentMSecsSinceEpoch()));
         c.end();
     }
     if (writeOut(s, out)) {
@@ -823,6 +825,10 @@ void flush(State *s, const char *reason, bool final) {
         s->hdr->done.store(idx, std::memory_order_release);
         if (final)
             s->hdr->clean = 1;
+    } else {
+        // The texts can't move on until a write works: the next one to fill them may try again.
+        std::lock_guard<std::mutex> lock(s->internMutex);
+        s->stringsWakeSent = false;
     }
     if (!final)
         maybeSwitchHalves(s, idx);
@@ -896,17 +902,27 @@ bool openRing(State *s) {
         s->lockFd = -1;
         return false;
     }
+    // An unfinished ring moves aside, and the new one takes its place. If either fails, the old
+    // ring stays where it is for a later start, and this one records in memory.
     Header h{};
+    bool moved = true;
     if (const int old = ::open(path.constData(), O_RDONLY | O_CLOEXEC); old >= 0) {
         struct stat st{};
         if (::fstat(old, &st) == 0 && size_t(st.st_size) == kTotalBytes
             && ::pread(old, &h, sizeof h, 0) == ssize_t(sizeof h) && validHeader(&h) && !h.clean) {
             const QString name = QStringLiteral("ring.recover.%1").arg(h.session, 8, 16, QLatin1Char('0'));
-            ::rename(path.constData(), QFile::encodeName(dir.filePath(name)).constData());
+            moved = ::rename(path.constData(), QFile::encodeName(dir.filePath(name)).constData()) == 0;
         }
         ::close(old);
     }
-    ::rename(fresh.constData(), path.constData());
+    if (!moved || ::rename(fresh.constData(), path.constData()) != 0) {
+        munmap(m, kTotalBytes);
+        ::close(fd);
+        ::unlink(fresh.constData());
+        ::close(s->lockFd);
+        s->lockFd = -1;
+        return false;
+    }
     const QFileInfoList recover =
         dir.entryInfoList({QStringLiteral("ring.recover.*")}, QDir::Files, QDir::Time | QDir::Reversed);
     for (const QFileInfo &info : recover)
@@ -1137,8 +1153,9 @@ bool FrameBursts::swapped(int64_t t, int64_t began, uint32_t refreshMilliHz, Bur
     constexpr int64_t kGapNs = 100000000; // a pause this long ends a burst...
     constexpr uint32_t kMaxFrames = 1000; // ...and a burst this long goes out in parts
     const int64_t gap = t - m_last;
-    // Late: more than one and a half refresh intervals.
-    const bool late = gap * int64_t(refreshMilliHz) > int64_t(1500000000000);
+    // Late: more than one and a half refresh intervals (1.5e12 / mHz ns; gap can be anything
+    // on the first frame, so it isn't multiplied).
+    const bool late = gap > int64_t(1500000000000) / int64_t(std::max<uint32_t>(refreshMilliHz, 1));
     bool finished = false;
     if (m_burst.frames > 0 && gap > kGapNs) {
         // A frame that took most of the pause to make is a stutter in the burst, not its end.

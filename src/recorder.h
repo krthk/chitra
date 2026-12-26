@@ -38,7 +38,8 @@
 //              that frame took at least half the gap: then it is a late frame of the same
 //              burst. late counts intervals over 1.5x the refresh interval
 //   busy       ms: one pass of the GUI event loop over 8 ms
-//   view       view, album, viewer, index, search
+//   view       view, album, viewer, index, search (the query: each chip as [kind:label],
+//              then the words)
 //   image      tier: thumb | preview | display | region; asset (composite key); from:
 //              memory | disk | download; ms (asked to delivered or failed); decode_ms; w;
 //              h; ok; placeholder: true when a stand-in was shown for a file that couldn't
@@ -50,11 +51,12 @@
 //              one qt_capped line)
 //   sync       phase            focus   state: active | inactive | hidden | shown
 //   mark       the user pressed ! to keep what just happened
-//   mem        rss_mb, hwm_mb, user_s, sys_s, reason: written with each flush
+//   mem        rss_mb, hwm_mb, user_s, sys_s, reason, wall (ms since the epoch, now: t stops
+//              while the computer sleeps, so wall places the events around it): with each flush
 //   dropped    n: events lost because the ring filled faster than it was written out; with
 //              reason "write", lines given up because writing kept failing
 //   strings_full  the session's texts no longer fit: later ones read "(full)"
-//   quit       the session ended normally
+//   quit       the session ended normally; wall as in mem
 //   ended      clean: false; the session's events were recovered after it didn't quit
 
 #pragma once

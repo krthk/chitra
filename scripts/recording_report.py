@@ -31,6 +31,8 @@ SLOW_MS = 50.0  # an input over this, to its frame, is slow
 WORSE_RATIO = 1.5  # what got worse: at least this many times the earlier value...
 WORSE_MS = 10.0  # ...and at least this much more
 MIN_SAMPLES = 5
+MIN_FRAMELESS = 10  # inputs of a target before its share without a frame is compared
+NO_FRAME_MS = float("inf")  # an input with no frame within 1 s
 MARK_WINDOW_MS = 30000.0
 LONG_TEXT = 60
 
@@ -73,11 +75,22 @@ class Session:
         return max(0.0, max(times, default=0.0) - start) / 3_600_000
 
     def when(self, t: float) -> str:
-        """The wall time of an event at t, or t itself when the session's start is unknown."""
+        """The wall time of an event at t, or t itself when the session's start is unknown.
+        t stops while the computer sleeps, so it is placed by the wall time written with the
+        nearest write-out at or after it (mem and quit lines; a sleep usually follows the
+        write-out of the window going inactive), else the last one before, else the start."""
         wall = self.wall
         if wall is None:
             return f"t={t / 1000:.1f}s"
-        return (wall + timedelta(milliseconds=t)).strftime("%Y-%m-%d %H:%M:%S")
+        anchors = sorted((float(e["t"]), float(e["wall"])) for e in self.events
+                         if e.get("ev") in ("mem", "quit") and isinstance(e.get("t"), (int, float))
+                         and isinstance(e.get("wall"), (int, float)))
+        anchor = next((a for a in anchors if a[0] >= t), anchors[-1] if anchors else None)
+        if anchor is not None:
+            at = datetime.fromtimestamp((anchor[1] + t - anchor[0]) / 1000, tz=wall.tzinfo)
+        else:
+            at = wall + timedelta(milliseconds=t)
+        return at.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def default_dir() -> Path:
@@ -336,6 +349,21 @@ def section_worse(sessions: list[Session]) -> str:
     out += "### Input to frame (ms)\n\n" + table(["", "target", "samples", "p50", "p90", "p90 ×"], rows[:ROWS],
                                                   len(rows) - ROWS)
 
+    # Inputs with no frame within 1 s have no time to compare: their share is compared instead.
+    a, b = frameless(old), frameless(new)
+    rows = []
+    for key in set(a) | set(b):
+        (na, za), (nb, zb) = a.get(key, (0, 0)), b.get(key, (0, 0))
+        if za == 0 and zb == 0:
+            continue
+        flag = na >= MIN_FRAMELESS and nb >= MIN_FRAMELESS and za / na < 0.05 and zb / nb >= 0.2
+        rows.append((flag, zb / nb if nb else 0.0, ["**worse**" if flag else "", key, f"{na}/{nb}",
+                                                    f"{share(za, na)} → {share(zb, nb)}"]))
+    rows.sort(key=lambda r: (not r[0], -r[1]))
+    out += (f"\n### Inputs with no frame within 1 s\n\n**worse**: under 5% before, at least 20% now, "
+            f"with {MIN_FRAMELESS} samples each.\n\n"
+            + table(["", "target", "samples", "no frame"], [r[2] for r in rows[:ROWS]], len(rows) - ROWS))
+
     def images(group: list[Session]) -> dict[str, list[float]]:
         d: dict[str, list[float]] = defaultdict(list)
         for s in group:
@@ -381,20 +409,40 @@ def section_slowest(sessions: list[Session]) -> str:
         for e in s.of("input"):
             if isinstance(e.get("frame_ms"), (int, float)):
                 samples[input_key(e)].append((float(e["frame_ms"]), s, e))
+            elif "frame_ms" in e:  # no frame within 1 s: slower than any time
+                samples[input_key(e)].append((NO_FRAME_MS, s, e))
     rows = []
     for key, values in samples.items():
-        times = [v for v, _, _ in values]
+        times = [v for v, _, _ in values if v != NO_FRAME_MS]
+        none = len(values) - len(times)
         slow = [v for v in times if v > SLOW_MS]
-        if not slow:
+        if not slow and not none:
             continue
         p90 = percentile(times, 0.9)
         worst, s, e = max(values, key=lambda v: v[0])
-        rows.append((len(slow) * p90, [key, str(len(times)), str(len(slow)), fmt(percentile(times, 0.5)), fmt(p90),
-                                       fmt(worst), f"{s.when(e.get('t', 0))} `{s.sid}`"]))
+        rows.append(((len(slow) + none) * (NO_FRAME_MS if none else p90),
+                     [key, str(len(values)), str(len(slow)), str(none), fmt(percentile(times, 0.5)), fmt(p90),
+                      "no frame" if worst == NO_FRAME_MS else fmt(worst), f"{s.when(e.get('t', 0))} `{s.sid}`"]))
     rows.sort(key=lambda r: -r[0])
-    return (f"## Slowest interactions\n\nInputs whose next frame took over {SLOW_MS:.0f} ms, by count × p90.\n\n"
-            + table(["target", "samples", "slow", "p50 ms", "p90 ms", "worst ms", "worst at"],
+    return (f"## Slowest interactions\n\nInputs whose next frame took over {SLOW_MS:.0f} ms, or didn't come within "
+            f"1 s (no frame), by count × p90.\n\n"
+            + table(["target", "samples", "slow", "no frame", "p50 ms", "p90 ms", "worst ms", "worst at"],
                     [r[1] for r in rows[:ROWS]], len(rows) - ROWS))
+
+
+def frameless(group: list[Session]) -> dict[str, tuple[int, int]]:
+    """Per input target: inputs, and those with no frame within 1 s."""
+    d: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for s in group:
+        for e in s.of("input"):
+            if "frame_ms" in e:
+                d[input_key(e)][0] += 1
+                d[input_key(e)][1] += e["frame_ms"] is None
+    return {k: (v[0], v[1]) for k, v in d.items()}
+
+
+def share(part: int, whole: int) -> str:
+    return f"{100 * part / whole:.0f}%" if whole else "–"
 
 
 def describe(e: dict) -> str | None:

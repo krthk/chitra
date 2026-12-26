@@ -806,7 +806,7 @@
   "Couldn’t sign in to iCloud. See Diagnostics for details.": "iCloud में साइन इन नहीं हो सका। विवरण के लिए डायग्नोस्टिक्स देखें।",
   "Couldn’t clear the old library. See Diagnostics for details.": "पुरानी लाइब्रेरी साफ़ नहीं हो सकी। विवरण के लिए डायग्नोस्टिक्स देखें।",
   "Record how Chitra performs": "Chitra का प्रदर्शन रिकॉर्ड करें",
-  "Kept on this computer, to find slow spots and bugs.": "इसी कंप्यूटर पर रखा जाता है, धीमी जगहें और बग ढूँढने के लिए।",
+  "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "आपके क्लिक, टाइप किया हुआ और खोजें इसी कंप्यूटर पर रखता है, धीमी जगहें और बग ढूँढने के लिए।",
   "Marked. What just happened is kept for review.": "चिह्नित किया गया। अभी जो हुआ, वह समीक्षा के लिए रखा गया है।",
   "Mark something that felt slow or wrong": "जो धीमा या गलत लगा, उसे चिह्नित करें"
 }

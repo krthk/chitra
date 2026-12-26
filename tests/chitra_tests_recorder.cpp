@@ -4,6 +4,8 @@
 #include "recordprobe.h"
 #include "thumbimageprovider.h"
 
+#include <QQmlApplicationEngine>
+
 #include <csignal>
 #include <thread>
 
@@ -259,6 +261,10 @@ private slots:
         QVERIFY(mem.value("hwm_mb").toDouble() >= mem.value("rss_mb").toDouble());
         QVERIFY(mem.value("user_s").isDouble());
         QCOMPARE(mem.value("reason").toString(), QString("quit"));
+        // The wall clock beside the session's own (which stops while the computer sleeps).
+        const qint64 wall = mem.value("wall").toInteger();
+        QVERIFY2(std::abs(wall - QDateTime::currentMSecsSinceEpoch()) < 86400000, qPrintable(QString::number(wall)));
+        QVERIFY(lines.last().value("wall").toInteger() >= wall);
         QVERIFY(withEv(lines, "ended").isEmpty());
         QVERIFY(withEv(lines, "dropped").isEmpty());
     }
@@ -693,6 +699,19 @@ private slots:
         // A flurry of fewer than 3 frames is no burst.
         QVERIFY(!next(frame, -1));
         QVERIFY(!next(500 * ms, -1));
+
+        // The first frame at any time (its gap from nothing is huge): no overflow, nothing late.
+        rec::FrameBursts fresh;
+        const int64_t far = INT64_MAX / 2;
+        constexpr int64_t frame240 = 4166667;
+        QVERIFY(!fresh.swapped(far, 0, 240000, &done));
+        for (int i = 1; i < 5; ++i)
+            QVERIFY(!fresh.swapped(far + i * frame240, 0, 240000, &done));
+        QVERIFY(!fresh.swapped(far + 4 * frame240 + 7 * ms, 0, 240000, &done)); // late at 240 Hz
+        QVERIFY(fresh.swapped(far + 4 * frame240 + 507 * ms, 0, 240000, &done));
+        QCOMPARE(done.frames, 6u);
+        QCOMPARE(done.late, 1u);
+        QVERIFY(!fresh.swapped(INT64_MAX, 0, 0, &done)); // a rate of 0 Hz is no division by zero
     }
 
     // A line a crash cut off doesn't swallow the next session's first line.
@@ -836,6 +855,92 @@ private slots:
         const auto notices = withEv(lines, "notice");
         QCOMPARE(notices.size(), 1);
         QCOMPARE(notices.first().value("text").toString(), QString("after"));
+    }
+
+    // The writer woken by the texts filling, whose write then failed, is woken again by the
+    // next text once writes work: the texts move on rather than run out.
+    void textsWakeTheWriterAgainAfterAFailedWrite() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(todayFile(dir.path()))); // no write works
+        QVERIFY(rec::start(dir.path(), {}));
+        const QString pad(900, u'q');
+        uint64_t n = rec::flushesForTest();
+        int k = 0;
+        for (; k < 450; ++k) // past three quarters of a half
+            rec::notice(QString::number(k) + pad);
+        QTRY_VERIFY(rec::flushesForTest() > n); // woken; the write failed
+        QVERIFY(QDir(todayFile(dir.path())).removeRecursively());
+        n = rec::flushesForTest();
+        rec::notice(QString::number(k++) + pad);
+        QTRY_VERIFY(rec::flushesForTest() > n); // woken again by one more
+        for (int end = k + 400; k < end; ++k) // fits only if the texts moved to the other half
+            rec::notice(QString::number(k) + pad);
+        rec::stop();
+        const auto lines = recordedLines(dir.path());
+        QVERIFY(withEv(lines, "strings_full").isEmpty());
+        const auto notices = withEv(lines, "notice");
+        QCOMPARE(notices.size(), k);
+        for (int i = 0; i < k; ++i)
+            QCOMPARE(notices.at(i).value("text").toString(), QString::number(i) + pad);
+    }
+
+    // An unfinished ring that can't be moved aside stays where it is, and this start records
+    // in memory; the next start that can move it recovers it.
+    void ringThatCantMoveStays() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::notice("Left in the ring");
+        rec::abandonForTest();
+        const QString ring = QDir(dir.path()).filePath("ring");
+        const QByteArray before = readFile(ring);
+        quint32 session = 0;
+        std::memcpy(&session, before.constData() + 24, 4); // Header::session
+        const QString aside = QDir(dir.path()).filePath(QStringLiteral("ring.recover.%1").arg(session, 8, 16, QLatin1Char('0')));
+        QVERIFY(QDir().mkpath(aside + "/in-the-way")); // a directory there: the rename fails
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::mark();
+        rec::stop();
+        auto lines = recordedLines(dir.path());
+        QCOMPARE(withEv(lines, "session").last().value("ring").toString(), QString("memory"));
+        QCOMPARE(withEv(lines, "mark").size(), 1);
+        QVERIFY(readFile(ring) == before);
+        QCOMPARE(QDir(dir.path()).entryList({"ring*"}, QDir::Files), QStringList({"ring"})); // no ring.new
+
+        QVERIFY(QDir(aside).removeRecursively());
+        QVERIFY(rec::start(dir.path(), {}));
+        rec::stop();
+        lines = recordedLines(dir.path());
+        QCOMPARE(withEv(lines, "notice").value(0).value("text").toString(), QString("Left in the ring"));
+    }
+
+    // What Backend said before the probe attached (the recording starts before the QML loads)
+    // is recorded once when it does: the notice showing, and the Diagnostics log so far.
+    void probeRecordsWhatCameBefore() {
+        EnvGuard record("CHITRA_RECORD"), recordDir("CHITRA_RECORD_DIR");
+        QTemporaryDir dir;
+        const QString recDir = QDir(dir.path()).filePath("recording");
+        qputenv("CHITRA_RECORD", "1");
+        qputenv("CHITRA_RECORD_DIR", recDir.toUtf8());
+        chitra::Backend backend(backendOptions(dir));
+        QVERIFY(rec::startIfWanted(backend));
+        backend.refreshNow(); // a line in the Diagnostics log
+        backend.markRecording();
+        const QString notice = backend.noticeMessage();
+        QVERIFY(!notice.isEmpty());
+        const QStringList logs = backend.debugLogs();
+        QVERIFY(!logs.isEmpty());
+        QQmlApplicationEngine engine; // no window: the probe hears Backend only
+        rec::install(engine, backend);
+        rec::finish();
+        const auto lines = recordedLines(recDir);
+        const auto notices = withEv(lines, "notice");
+        QCOMPARE(notices.size(), 1);
+        QCOMPARE(notices.first().value("text").toString(), notice);
+        QStringList logged;
+        for (const QJsonObject &o : withEv(lines, "log"))
+            logged << o.value("text").toString();
+        QCOMPARE(logged.size(), logs.size());
+        QVERIFY2(logs.last().endsWith(logged.last()), qPrintable(logged.last()));
     }
 
     // A ring left to recover that can't be read now stays for a later start; a file that

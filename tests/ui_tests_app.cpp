@@ -2629,11 +2629,19 @@ for line in sys.stdin:
         auto *grid = named(ui.root, "gridList");
         QVERIFY(grid);
         QSignalSpy swapped(ui.window, &QQuickWindow::frameSwapped);
-        QElapsedTimer clock;
-        clock.start();
-        std::atomic<qint64> lastFrame{0};
-        connect(ui.window, &QQuickWindow::frameSwapped, this, [&] { lastFrame = clock.elapsed(); },
-                Qt::DirectConnection);
+        // Set on the render thread: shared with the connection, which a late frame may still
+        // be calling when this test returns, and disconnected when it does.
+        struct Clock {
+            QElapsedTimer clock;
+            std::atomic<qint64> lastFrame{0};
+            qint64 sinceLastFrame() const { return clock.elapsed() - lastFrame; }
+        };
+        const auto frameClock = std::make_shared<Clock>();
+        frameClock->clock.start();
+        const QMetaObject::Connection watch = connect(
+            ui.window, &QQuickWindow::frameSwapped, this,
+            [frameClock] { frameClock->lastFrame = frameClock->clock.elapsed(); }, Qt::DirectConnection);
+        const auto unwatch = qScopeGuard([watch] { QObject::disconnect(watch); });
         for (int i = 0; i < 4; ++i) {
             wheel(ui.window, grid, -360);
             QTest::qWait(30);
@@ -2641,7 +2649,7 @@ for line in sys.stdin:
         QTRY_VERIFY(!grid->property("moving").toBool());
         QVERIFY2(swapped.size() >= 3, qPrintable(QString::number(swapped.size())));
         // The pause: no frame for 300 ms (thumbnails fade in after a scroll). Then one more.
-        QTRY_VERIFY_WITH_TIMEOUT(clock.elapsed() - lastFrame > 300, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(frameClock->sinceLastFrame() > 300, 10000);
         ui.window->update();
         QVERIFY(swapped.wait(2000));
         chitra::rec::finish();

@@ -107,7 +107,7 @@ Item {
             "diagnostics.record": {
                 section: "diagnostics",
                 title: qsTr("Record how Chitra performs"),
-                help: qsTr("Kept on this computer, to find slow spots and bugs.")
+                help: qsTr("Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.")
             }
         }
     }

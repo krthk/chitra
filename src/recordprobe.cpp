@@ -213,8 +213,13 @@ public:
             });
             m_connections << connect(backend, &Backend::syncChanged, this, [this] { recordSync(); });
             m_connections << connect(backend, &Backend::catalogUpdated, this, [this] { recordCatalog(); });
-            m_lastNotice = backend->noticeMessage();
-            m_lastError = backend->errorMessage();
+            // What Backend said before this attached (the recording started before the QML
+            // loaded): recorded now, once.
+            m_lastNotice.clear();
+            m_lastError.clear();
+            recordNotice();
+            for (const QString &line : backend->debugLogs())
+                log(line);
             m_lastPhase = backend->syncPhase();
             recordView();
             recordCatalog();
@@ -318,17 +323,32 @@ private:
 
     // The render thread's: frames come in bursts, each written once it is over or long.
     void onFrameSwapped() {
+        // Taken before the time: an input that comes between them waits for the next frame,
+        // rather than being given one that swapped before it.
+        const bool awaited = m_awaitingFrame.load(std::memory_order_relaxed)
+            && m_awaitingFrame.exchange(false, std::memory_order_acq_rel);
         const int64_t t = now();
         if (!m_firstFrame) {
             m_firstFrame = true;
             milestone(Milestone::FirstFrame, t);
         }
-        if (m_awaitingFrame.load(std::memory_order_relaxed) && m_awaitingFrame.exchange(false, std::memory_order_acq_rel))
+        if (awaited)
             inputFrame(t);
         const uint32_t milliHz = m_refreshMilliHz.load(std::memory_order_relaxed);
         FrameBursts::Burst done;
         if (m_bursts.swapped(t, m_frameBegan.load(std::memory_order_relaxed), milliHz, &done))
             frames(done.start, done.frames, done.duration, done.late, done.worst, milliHz);
+    }
+
+    // The query as recorded: each chip (a date, a person, an album…) as [kind:label], then the words.
+    static QString searchQuery(const SearchController &search) {
+        QString query;
+        for (const QVariant &chip : search.chips()) {
+            const QVariantMap c = chip.toMap();
+            query += QLatin1Char('[') + c.value(QStringLiteral("kind")).toString() + QLatin1Char(':')
+                + c.value(QStringLiteral("label")).toString() + QStringLiteral("] ");
+        }
+        return query + search.text();
     }
 
     void recordView() {
@@ -341,7 +361,7 @@ private:
         }
         const SearchController *search = m_backend->existingSearch();
         const QString view = m_backend->activeView(), album = m_backend->activeAlbumId();
-        const QString query = search ? search->text() : QString();
+        const QString query = search ? searchQuery(*search) : QString();
         const bool viewer = m_backend->viewerOpen();
         const int index = viewer ? m_backend->viewerIndex() : -1;
         if (m_haveView && view == m_view && album == m_album && query == m_search && viewer == m_viewer

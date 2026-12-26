@@ -189,6 +189,40 @@ class RecordingReportTests(unittest.TestCase):
         sessions = self.section(rr.report(self.dir, None, HOST, False, True), "## Sessions")
         self.assertIn("core dump: /opt/x/chitra signal 11", sessions)
 
+    def test_times_after_a_sleep_follow_the_wall_clock(self):
+        # The computer slept for an hour after the first write-out: t stood still meanwhile.
+        sid = "abcd0003"
+        start = datetime.fromisoformat("2026-12-11T10:00:00+05:30")
+        ms = start.timestamp() * 1000
+        self.write("2026-12-11", [session(sid, "1111111", start.isoformat(), pid=77),
+                                  {"ev": "mark", "s": sid, "t": 500},
+                                  {"ev": "mem", "s": sid, "t": 1000, "wall": ms + 1000, "hwm_mb": 1},
+                                  {"ev": "mark", "s": sid, "t": 2000},
+                                  {"ev": "mem", "s": sid, "t": 3000, "wall": ms + 3000 + 3_600_000, "hwm_mb": 1}])
+        marks = self.section(self.run_report(), "## Around each mark")
+        self.assertIn("### 2026-12-11 10:00:00", marks)  # before the sleep
+        self.assertIn("### 2026-12-11 11:00:02", marks)  # after it
+        # Without an anchor, from the session's start.
+        self.assertIn("2026-12-11 10:00:00 (1111111)", self.section(self.run_report(), "## Sessions"))
+
+    def test_inputs_that_stop_drawing_are_worse(self):
+        # The newest build stopped drawing after a third of the clicks on navRecent.
+        for sid, commit, wall, frames in (
+                ("aaaa0009", "1111111", "2026-12-01T10:00:00+05:30", [20.0] * 12),
+                ("bbbb0009", "2222222", "2026-12-10T10:00:00+05:30", [20.0] * 8 + [None] * 4)):
+            self.write(wall[:10], [session(sid, commit, wall)] + clicks(sid, "sidebar/navRecent", frames)
+                       + [{"ev": "quit", "s": sid, "t": 99999}])
+        text = self.run_report()
+        frameless = self.section(text, "### Inputs with no frame within 1 s")
+        row = next(line for line in frameless.splitlines() if "navRecent" in line)
+        self.assertIn("**worse**", row)
+        self.assertIn("0% → 33%", row)
+        slowest = self.section(text, "## Slowest interactions")
+        row = next(line for line in slowest.splitlines() if "navRecent" in line)
+        cells = [c.strip() for c in row.split("|")[1:-1]]
+        self.assertEqual(cells[3], "4")  # no frame
+        self.assertEqual(cells[6], "no frame")  # the worst
+
     def test_sessions_that_did_not_quit_newest_first(self):
         # The newer build's 10 sessions are all newer than the older build's 10.
         for i in range(20):

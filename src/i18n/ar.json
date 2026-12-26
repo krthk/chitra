@@ -946,7 +946,7 @@
   "Couldn’t sign in to iCloud. See Diagnostics for details.": "تعذّر تسجيل الدخول إلى iCloud. راجع «التشخيص» للتفاصيل.",
   "Couldn’t clear the old library. See Diagnostics for details.": "تعذّر مسح المكتبة القديمة. راجع «التشخيص» للتفاصيل.",
   "Record how Chitra performs": "تسجيل أداء Chitra",
-  "Kept on this computer, to find slow spots and bugs.": "يُحفظ على هذا الكمبيوتر، للعثور على مواضع البطء والأخطاء.",
+  "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "يحفظ نقراتك وكتابتك وعمليات بحثك على هذا الكمبيوتر، للعثور على مواضع البطء والأخطاء.",
   "Marked. What just happened is kept for review.": "تم التعليم. ما حدث للتو محفوظ للمراجعة.",
   "Mark something that felt slow or wrong": "تعليم شيء بدا بطيئًا أو خاطئًا"
 }
