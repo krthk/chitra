@@ -2949,7 +2949,7 @@ class SyncServer:
     def _file_to_post(self, asset_id: str, folder: Path) -> tuple[Path | None, str, float]:
         """Download what may be posted of a photo or video into ``folder``. Returns the file, the
         name to post it under, and how long iCloud may take to process it. No file if there is none
-        to be had; a refused session raises, and so does a lookup that fails twice (#720): iCloud
+        to be had; a refused session raises, and so does a photo whose every lookup failed (#720): iCloud
         couldn't be asked, which says nothing about the photo, and the next photos would fail alike.
 
         Never one from the cache: that doesn't say which version of the photo it is.
@@ -2959,7 +2959,7 @@ class SyncServer:
         stem = Path(str(info.get("filename") or "")).stem or ("video" if video else "photo")
         wait_s = SHARED_POST_VIDEO_WAIT_S if video else SHARED_POST_WAIT_S
         tier = "original" if video else "display"  # which refuses a video, and reports no progress
-        failure: Exception | None = None
+        failures: list[Exception] = []
         for _ in range(2):
             try:
                 # Asked anew: the photo may have been edited since the last lookup.
@@ -2969,9 +2969,8 @@ class SyncServer:
                 if _is_refusal(exc):
                     raise
                 self._log(f"Shared Album post: lookup failed: {type(exc).__name__}")
-                failure = exc
+                failures.append(exc)
                 continue
-            failure = None
             for url, ext in _files_to_post(found[1], video) if found else ():
                 # Named as a partial file, which the app's start sweeps away after a crash.
                 path = folder / f"{PARTIAL_PREFIX}post{ext}"
@@ -2984,8 +2983,8 @@ class SyncServer:
                     if _is_refusal(exc):
                         raise
                     self._log(f"Shared Album post: download failed: {exc}")
-        if failure is not None:
-            raise failure
+        if len(failures) == 2:  # one that answered says that iCloud is there
+            raise failures[-1]
         return None, "", wait_s
 
     @contextlib.contextmanager

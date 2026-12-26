@@ -785,6 +785,23 @@ class SharedAlbumAddTests(unittest.TestCase):
                     self.assertEqual(self.hosts.posts(), [])
                 self.assertEqual(self.events("auth_state"), [])
 
+    def test_a_lookup_that_fails_after_one_that_answered_leaves_the_run_going(self) -> None:
+        """The second lookup of a photo whose file couldn't be had: iCloud answered the first."""
+        self.photo("P1", cached=False)
+        self.photo("P2", cached=False)
+        del self.hosts.files["P1"]
+        real, asked = self.srv._lookup_live_asset, []
+
+        def lookup(asset_id: str, **options: Any) -> Any:
+            asked.append(asset_id)
+            if asked == ["P1", "P1"]:
+                raise requests.ConnectionError("gone")
+            return real(asset_id, **options)
+        with patch.object(self.srv, "_lookup_live_asset", side_effect=lookup):
+            reply = self.add("P1", "P2")
+        self.assertEqual((reply["added"], self.codes(reply)), (["P2"], {"P1": "no_file"}))
+        self.assertEqual(asked[:3], ["P1", "P1", "P2"])  # then the post, read back
+
     def test_a_session_refused_by_the_listing_or_a_download_sends_nothing(self) -> None:
         for where in ("listing", "download"):
             with self.subTest(where):
