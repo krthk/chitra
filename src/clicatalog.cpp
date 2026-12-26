@@ -235,7 +235,7 @@ void printHelp(const QString &command) {
             "                                      0.46 unless given, higher for fewer mistakes.\n"
             "                                      Give it again for photos with all of them in\n"
             "\n"
-            "By the text in photos, newest first (or with --text or --like, best match first):\n"
+            "By the text in photos, best match first (or with --oldest, oldest first):\n"
             "  --ocr <words>                       All of them, each at the start of a word, any case.\n"
             "                                      '\"green market\"' finds those words together\n"));
     out(QStringLiteral(
@@ -508,6 +508,7 @@ int runCatalogCommand(const QStringList &args) {
         if (!byContent)
             wanted.minPerson = minScore;
         wanted.surestFirst = byPerson && !page.oldestFirst;
+        wanted.bestTextFirst = byText && !byContent && !byPerson && !page.oldestFirst;
         wanted.description = text;
         QByteArray vector;
         if (described) {

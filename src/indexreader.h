@@ -88,6 +88,7 @@ public:
         qint64 row = 0; // for textAround()
         QString source;
         QString id;
+        double rank = 0; // FTS5 bm25(): more negative is more relevant
     };
     // All words must appear, each at the start of a word; "quoted words" as they stand. In no order.
     bool findText(const QString &words, QVector<TextMatch> *matches);

@@ -388,10 +388,10 @@ bool IndexReader::findText(const QString &words, QVector<TextMatch> *matches) {
     const QByteArray query = ftsQuery(words);
     if (query.isEmpty())
         return fail("usage", QStringLiteral("--ocr needs a word to look for"));
-    Statement rows(m_db, "SELECT o.id, o.source_id, o.asset_id FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid WHERE ocr_text MATCH ?");
+    Statement rows(m_db, "SELECT o.id, o.source_id, o.asset_id, bm25(ocr_text) FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid WHERE ocr_text MATCH ?");
     rows.bind(1, view(query));
     while (rows.next())
-        matches->append({rows.integer(0), rows.string(1), rows.string(2)});
+        matches->append({rows.integer(0), rows.string(1), rows.string(2), rows.real(3)});
     return rows.failed() ? failRead() : true;
 }
 

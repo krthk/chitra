@@ -371,14 +371,15 @@ class CliIndexTest(unittest.TestCase):
     def test_ocr_finds_photos_by_the_text_in_them(self):
         self.add_receipts()
         result = self.search("--ocr", "TOTAL market")
+        # Ranked by FTS5 bm25(): the tighter match ("old", 4 words) outranks the longer one ("new", 6 words).
         self.assertEqual([(a["id"], a["ocr"]) for a in result["assets"]],
-                         [("new", "Total for the green harbour market"), ("old", "GREEN MARKET Total 30.66")])
-        self.assertEqual((result["order"], result["total"]), ("date", 2))
+                         [("old", "GREEN MARKET Total 30.66"), ("new", "Total for the green harbour market")])
+        self.assertEqual((result["order"], result["total"]), ("content", 2))
         self.assertNotIn("score", result["assets"][0])
         self.assertEqual(self.ids("--ocr", '"green market"'), ["old"])
         self.assertEqual(self.ids("--ocr", "total", "--favorite"), ["old"])
         self.assertEqual(self.ids("--ocr", "total", "--from", "2024-01-01", "--kind", "screenshot"), ["new"])
-        self.assertEqual(self.ids("--ocr", "total", "--limit", "1", "--offset", "1"), ["old"])
+        self.assertEqual(self.ids("--ocr", "total", "--limit", "1", "--offset", "1"), ["new"])
         self.assertEqual(self.ids("--ocr", "nowhere"), [])
         oldest = self.search("--ocr", "total", "--oldest")
         self.assertEqual(([a["id"] for a in oldest["assets"]], oldest["order"]), (["old", "new"], "date"))

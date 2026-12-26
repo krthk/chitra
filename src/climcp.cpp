@@ -144,8 +144,9 @@ constexpr Param kSearch[] = {
     {"ocr", Type::String,
      "Words written in the photo itself (screenshots, receipts, signs, documents): every word must "
      "appear, a word matches the start of a word, and a part in double quotes is an exact phrase. "
-     "Each result then carries an \"ocr\" snippet. Works alone, with every filter, and with text or "
-     "like. Only photos the user's `chitra index` has read are found."},
+     "Alone, the best text matches come first (use oldest for date order); with text, like or person, "
+     "their order stands. Each result then carries an \"ocr\" snippet. Works alone, with every filter, "
+     "and with text or like. Only photos the user's `chitra index` has read are found."},
     {"person", Type::Strings,
      "Only photos with this person's face: a name from the people tool, whole, any case. With several "
      "names, only photos with all of them in. Alone (or with "
@@ -163,7 +164,7 @@ constexpr Param kSearch[] = {
     {"limit", Type::Integer, "Results per page, default 50.", nullptr, 1, kMaxSearch},
     {"offset", Type::Integer, "Results to skip, to page through total."},
     {"oldest", Type::Boolean,
-     "First taken first instead of newest first (with person: instead of surest first). Photos without a date "
+     "First taken first instead of newest first (with person or ocr: instead of best match first). Photos without a date "
      "come first. Not together with text or like."},
     kWithGps,
 };

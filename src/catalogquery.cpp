@@ -904,7 +904,8 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     // The photos the filters allow come first, and only those are ranked: none is missed for ranking
     // low in the library, and none that is hidden or deleted by now takes part.
     const bool byWords = !wanted.words.isEmpty(), byPeople = !wanted.people.isEmpty();
-    const bool ranked = !wanted.vector.isEmpty(), bySurest = !ranked && wanted.surestFirst, byDate = !ranked && !bySurest;
+    const bool ranked = !wanted.vector.isEmpty(), bySurest = !ranked && wanted.surestFirst;
+    const bool byBestText = !ranked && !bySurest && wanted.bestTextFirst, byDate = !ranked && !bySurest && !byBestText;
     Scope scope;
     if (!resolve(filters, &scope, error, byWords || byPeople ? Among::Ranked : Among::Indexed))
         return {};
@@ -917,6 +918,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     struct Found {
         qint64 textRow = 0;
         double person = 0;
+        double textRank = 0;
     };
     std::vector<Found> inIndex;
     if (byWords || byPeople) {
@@ -943,10 +945,10 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
             const QByteArray source = photo.source.toUtf8(), id = photo.id.toUtf8();
             const qsizetype at = byPeople ? faces.photos.find({source.constData(), size_t(source.size())}, {id.constData(), size_t(id.size())}) : -1;
             if (!byPeople || at >= 0)
-                add(photo.source, photo.id, {photo.row, at < 0 ? 0 : faces.scores[size_t(at)]});
+                add(photo.source, photo.id, {photo.row, at < 0 ? 0 : faces.scores[size_t(at)], photo.rank});
         }
         for (qsizetype at = 0; !byWords && at < faces.photos.size(); ++at)
-            add(toString(faces.photos.source(at)), toString(faces.photos.id(at)), {0, faces.scores[size_t(at)]});
+            add(toString(faces.photos.source(at)), toString(faces.photos.id(at)), {0, faces.scores[size_t(at)], 0});
         sql.prepend(kWithRanked);
         values.prepend(QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact)));
     }
@@ -954,7 +956,7 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
         sql += QLatin1String(" AND a.asset_id != ?");
         values << wanted.withoutId;
     }
-    if (byDate)
+    if (byDate || byBestText)
         sql += QLatin1String(" ORDER BY ") + (page.oldestFirst ? kOldestFirst : kNewestFirst);
 
     struct Row {
@@ -991,16 +993,20 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
     }
     out.total = keys.size();
     std::vector<qsizetype> order;
-    if (bySurest) {
+    if (bySurest || byBestText) {
         order.resize(allowed.size());
         std::iota(order.begin(), order.end(), 0);
         std::partial_sort(order.begin(), order.begin() + std::min(end, out.total), order.end(), [&](qsizetype a, qsizetype b) {
-            const double left = allowed[size_t(a)].found.person, right = allowed[size_t(b)].found.person;
-            return left != right ? left > right : std::pair(keys.source(a), keys.id(a)) < std::pair(keys.source(b), keys.id(b));
+            if (bySurest) {
+                const double left = allowed[size_t(a)].found.person, right = allowed[size_t(b)].found.person;
+                return left != right ? left > right : std::pair(keys.source(a), keys.id(a)) < std::pair(keys.source(b), keys.id(b));
+            }
+            const double left = allowed[size_t(a)].found.textRank, right = allowed[size_t(b)].found.textRank;
+            return left != right ? left < right : a < b; // bm25() is lower-is-better; ties stay newest first
         });
     }
     for (qsizetype at = page.offset; at < std::min(end, out.total); ++at)
-        add(bySurest ? order[size_t(at)] : at);
+        add(bySurest || byBestText ? order[size_t(at)] : at);
     return out;
 }
 
@@ -1019,7 +1025,7 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReade
     }
     if (!error->isEmpty())
         return {};
-    QJsonObject out = pageOf(matches, page, wanted.vector.isEmpty() && !wanted.surestFirst, error);
+    QJsonObject out = pageOf(matches, page, wanted.vector.isEmpty() && !wanted.surestFirst && !wanted.bestTextFirst, error);
     if (!matches.weakPeople.isEmpty() && !matches.photos.isEmpty())
         out.insert(QStringLiteral("person_weak"), QJsonArray::fromStringList(matches.weakPeople));
     if (wanted.description.isEmpty() || page.offset > 0 || !error->isEmpty())

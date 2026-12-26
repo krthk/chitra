@@ -115,6 +115,7 @@ struct IndexSearch {
     QVector<QStringList> people{}; // all of these: for each, the names or ids of whom it may be
     std::optional<double> minPerson{}; // how alike a face must be; the usual if not given
     bool surestFirst = false;        // without a vector: by how alike the faces are, and not by date
+    bool bestTextFirst = false;      // without a vector or surestFirst: by FTS5 bm25() relevance, ties newest first
     QString description{}; // the vector is of this: its words count in the text of photos too, and a photo
                            // comes later for each better one of the same moment
 };
