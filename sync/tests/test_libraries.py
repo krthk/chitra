@@ -1575,6 +1575,19 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual((self.live_albums(), self.members(album), self.events("auth_state")), ({}, [], []))
         self.assertEqual(self.srv.db.pending_uploads(), [])
 
+    def test_a_session_refused_as_its_album_is_deleted_still_ends(self) -> None:
+        album = self.album_with_photos()
+        self.hosts.failures["records/modify"] = [(401, {"serverErrorCode": "AUTHENTICATION_FAILED"})]
+
+        def deleted_as_it_is_refused(endpoint: str, body: dict[str, Any]) -> None:
+            if endpoint == "records/modify" and body["operations"][0]["record"]["recordType"] == "CPLContainerRelation":
+                self.hosts.on_answered = lambda endpoint, body: None
+                self.assertTrue(self.delete(album)["ok"])
+        self.hosts.on_answered = deleted_as_it_is_refused
+        self.assertTrue(self.upload_into(album, "N1")["ok"])
+        self.assertEqual(self.events("upload_state")[-1]["state"], "done")  # the photo is in iCloud
+        self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")  # nothing more under it
+
     def relation_writes(self) -> list[dict[str, Any]]:
         """The album memberships written to iCloud."""
         return [op["record"] for _, ep, body in self.hosts.requests if ep.endswith("/records/modify")
