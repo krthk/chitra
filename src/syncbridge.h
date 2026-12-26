@@ -25,7 +25,7 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 25;
+inline constexpr int kSyncProtocolVersion = 26;
 // Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
@@ -132,7 +132,7 @@ public:
     // Deletes a user album, not its photos (v24, needs canAlbums). Returns the request id its
     // albumDeleted answer carries, or 0 when nothing was sent.
     int deleteAlbum(const QString &albumId);
-    // Posts them to a Shared Album (v25, needs canSharedAlbums), where other people see them. Returns
+    // Posts them to a Shared Album (v26, needs canSharedAlbums), where other people see them. Returns
     // the request id that sharedAlbumProgress and its albumAdded answer carry, or 0 when nothing was sent.
     int postToSharedAlbum(const QString &albumId, const QStringList &assetIds);
     // Has that request stop before its next post. Its albumAdded still comes.
