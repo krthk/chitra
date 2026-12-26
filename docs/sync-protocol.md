@@ -1,4 +1,4 @@
-# Sync Protocol v27 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v28 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync`'s server, `sync/src/chitra_sync/hub.py` and `server.py`). The UI never talks to Apple;
@@ -231,7 +231,7 @@ file-based paths. There is no adaptive quality.
 | `deletions_apply` | `revision` (int) | v10. Follow the deletions the mass-delete guard holds. If it holds another set than `revision` by now, nothing is applied and `deletions_held` asks again. Changes only the catalog, so it works signed out; see [Held deletions](#held-deletions-v10) |
 | `album_create` | `title` (non-blank, no control characters, at most 4096 bytes) | v8. Create a user album at the top of the Personal library (needs `canAlbums`). Replies `album_created` |
 | `album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v13. Add photos already in the Personal or the Shared Library to a live user album of the Personal library (needs `canAlbums`); see [Adding photos to an album](#adding-photos-to-an-album-v13). Replies `album_added` |
-| `album_waiting_cancel` | — | v27. Forget every photo waiting to be added to an album; nothing is sent for them. Replies `album_waiting`. Not for guests |
+| `album_waiting_cancel` | — | v28. Forget every photo waiting to be added to an album; nothing is sent for them. Replies `album_waiting`. Not for guests |
 | `album_delete` | `album_id` | v24. Delete a live user album of the Personal library, not the photos in it (needs `canAlbums`); see [Deleting an album](#deleting-an-album-v22). Replies `album_deleted` |
 | `shared_album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v26. Post photos and videos of the Personal or the Shared Library to a Shared Album that takes the user's posts (needs `canSharedAlbums`); see [Posting to a Shared Album](#posting-to-a-shared-album-v26). Sends `shared_album_progress`, then replies `shared_album_added` |
 | `shared_album_cancel` | `id` (that of the `shared_album_add`) | v26. Stop that command before its next post. No reply of its own; ignored when no such command runs |
@@ -273,7 +273,7 @@ Shared Library photo may have no such record, recent ones above all: an Apple de
 the photo is taken. iCloud takes a relation to a photo without one all the same, and Apple's devices then delete
 it (#684). So before each batch a `records/lookup` in `PrimarySync` asks for its photos, and nothing is sent for
 one without a live `CPLAsset` there. A Personal Library photo without one is `not_addable` (it was deleted). A
-Shared Library photo without one is in `waiting` (v27): it is kept in the catalog's `album_adds_waiting`, and a
+Shared Library photo without one is in `waiting` (v28): it is kept in the catalog's `album_adds_waiting`, and a
 later sync adds it (below). Both stay so even if the request for the others fails. If the lookup fails, none of
 the batch is sent and none waits, and the command ends as after a failed request (below).
 A record iCloud was too busy for is sent again as above, alone; one that
@@ -283,7 +283,7 @@ so are a request's photos when it fails without any answer per record. Either en
 after that batch: iCloud may have stored those photos, so they are never sent again, and the
 batches not sent yet are `not_confirmed` too. The next album sync shows which are in. One `album_add` or `album_delete` runs at a time; another gets `write_busy`.
 
-**Photos that wait (v27, #686).** At the end of each sync that read every photo library's changes, whose
+**Photos that wait (v28, #686).** At the end of each sync that read every photo library's changes, whose
 discovery listed every library (a scope it couldn't list skips the pass), and whose listing of the user
 albums, if it ran, succeeded, with `canAlbums` on, the photos in `album_adds_waiting` get one pass. Once
 the app has left, the pass writes only while its work goes on as the uploads' does (`work_after_close`,
@@ -442,8 +442,8 @@ requests, and stops requesting further batches while hidden, paused or offline.
 | `favorite_result` | `id`, `source_id`, `favorite`, `ok` (bool: every photo was changed), `done` (asset ids), `failed` (each: `asset_id`, `code`: `unavailable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `write_busy`, `favorite_failed`) | v5; per photo since v16. One terminal result for `set_favorite`. Every photo is in `done` or `failed` once the command was accepted; those in `done` are already in the catalog |
 | `delete_result` | `id`, `source_id`, `ok`, `done`, `failed` and `code` as in `favorite_result` (`delete_failed` in place of `favorite_failed`) | v7; per photo since v16. One terminal result for `delete_asset` |
 | `album_created` | `id`, `title`, `ok`, `album_id` or `code` (`invalid_request`, `writes_unavailable`, `write_busy`, `album_create_failed`) | v8. Reply to `album_create`. On success the album is already in the catalog (`albums_updated` comes first), so an `upload` with this `album_id` is accepted at once. A failed create is never retried by the sidecar: iCloud may have made the album anyway, and the next album sync shows it if so. The sidecar sends the create pyicloud would send, under a record name it chooses. A reply that lacks something pyicloud checks (iCloud leaves `isDeleted` out of album records) is settled by looking that record up: a live album with the exact title is the new album, and anything else is `album_create_failed` |
-| `album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `waiting` (asset ids, v27), `failed` (each: `asset_id`, `code`: `not_addable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_add_failed`) | v13. Reply to `album_add`, once for the whole command. Every photo is in `added`, `waiting` or `failed` once the command was accepted; `ok` is true when none failed. Photos in `added` are already in the catalog's album (`albums_updated` comes first); those in `waiting` are Shared Library photos that a later sync adds ([above](#adding-photos-to-an-album-v13)), and `album_waiting` comes first when they changed what waits |
-| `album_waiting` | `count` (photos waiting in all), `albums` (each: `album_id`, `count`) | v27. The Shared Library photos waiting to be added to albums: sent at the app's `hello`, and whenever they change (an `album_add`, a sync's pass, `album_waiting_cancel`, which always gets one) |
+| `album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `waiting` (asset ids, v28), `failed` (each: `asset_id`, `code`: `not_addable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_add_failed`) | v13. Reply to `album_add`, once for the whole command. Every photo is in `added`, `waiting` or `failed` once the command was accepted; `ok` is true when none failed. Photos in `added` are already in the catalog's album (`albums_updated` comes first); those in `waiting` are Shared Library photos that a later sync adds ([above](#adding-photos-to-an-album-v13)), and `album_waiting` comes first when they changed what waits |
+| `album_waiting` | `count` (photos waiting in all), `albums` (each: `album_id`, `count`) | v28. The Shared Library photos waiting to be added to albums: sent at the app's `hello`, and whenever they change (an `album_add`, a sync's pass, `album_waiting_cancel`, which always gets one) |
 | `album_deleted` | `id`, `album_id`, `ok`, and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_delete_failed`, `not_confirmed`) | v24. Reply to `album_delete`. On success the album is already gone from the catalog (`albums_updated` comes first). `not_confirmed`: iCloud may have deleted it |
 | `shared_album_progress` | `id`, `album_id`, `done`, `total` (photos) | v26. How far a `shared_album_add` is: once before its first post, then after each photo that was posted or failed on its own. `total` leaves out the `not_addable` ones; a run that ends early never reaches it |
 | `shared_album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `failed` (each: `asset_id`, `code`: `not_addable` \| `no_file` \| `refused` \| `album_full` \| `not_confirmed` \| `not_sent` \| `cancelled`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `shared_album_add_failed`) | v26. Reply to `shared_album_add`, once for the whole command. Every photo is in `added` or `failed` once the command was accepted; the codes are explained [above](#posting-to-a-shared-album-v26) |

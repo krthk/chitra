@@ -161,7 +161,7 @@ class Client:
         self.wait("error", id=10_000 + self.test.barriers)
 
     def start(self, **fields: Any) -> Client:
-        self.send("hello", protocol=27, icloud_writes=True, **fields)
+        self.send("hello", protocol=28, icloud_writes=True, **fields)
         self.wait("hello")
         return self
 
