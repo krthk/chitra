@@ -1131,6 +1131,34 @@ private slots:
         QVERIFY(shelf->isReady());
     }
 
+    // Names read before a sync and still on their way when the shelf opens again are of the catalog before it: the
+    // shelf has them read once more and waits for those, rather than leave out a place the sync brought (#738).
+    void namesReadBeforeASyncAreReadAgainForTheShelf() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting() && !shelf->places().isEmpty(), kWorkerMs);
+        QCOMPARE(ShelfLibrary::listed(shelf->places(), {"label"}), QString("Canada, Japan, Chile"));
+        shelf->setActive(false);
+        // Names are read, and on their way to this thread, when a sync brings a photo in Lima.
+        search->catalogChanged();
+        search->prepare();
+        QDeadlineTimer deadline(kWorkerMs);
+        while (search->isLoadingNames() && !deadline.hasExpired())
+            QTest::qSleep(5); // no events: what they bring waits
+        QVERIFY(!search->isLoadingNames());
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
+                        "UPDATE assets SET latitude = -12.05, longitude = -77.04 WHERE asset_id = '" + library.rows[30].id.toUtf8() + "';"));
+        search->catalogChanged();
+        shelf->setActive(true); // they come, and are read again
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf->places(), {"label", "photos"}), QString("Canada 5, Japan 5, Chile 2, Peru 1"), kWorkerMs);
+        QVERIFY(shelf->isReady());
+    }
+
     // A date chosen in the picker wins over one typed and not searched for yet (#710).
     void aPickedDateWinsOverATypedOne() {
         ShelfLibrary library;
