@@ -110,9 +110,9 @@ FocusScope {
             next.forceActiveFocus(Qt.TabFocusReason)
     }
 
-    // A tile of the shelf took the last word typed: the chip is there now. The rest is still read.
-    function takeLastWord() {
-        const rest = input.text.replace(/\s*\S+\s*$/, "")
+    // A tile of the shelf took the words typed from this place in the text: the chip is there now. The rest is still read.
+    function takeTypedFrom(at) {
+        const rest = input.text.slice(0, at).replace(/\s+$/, "")
         if (rest === "") {
             edited = false
             search.stopReading()

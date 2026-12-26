@@ -1191,6 +1191,8 @@ private:
     bool m_snapshotComplete = false; // the current snapshot has every row
     ReloadKind m_pendingReload = ReloadKind::None;
     bool m_batchSinceIdle = false; // a catalog_batch came after the last idle: the next one verifies
+    // Search was told of a catalog_batch since the counts were last read: counts that changed with it say nothing new.
+    bool m_searchToldOfBatch = false;
     bool m_hasLoadedFirstBatch = false;
     bool m_budgetEnforceRunning = false;
     bool m_budgetEnforcePending = false;

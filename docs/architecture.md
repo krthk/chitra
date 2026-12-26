@@ -1246,9 +1246,11 @@ go by date like any view.
 **The shelf under the field** (#697, `SearchSuggestions`, made when the QML first reads `search.suggestions`) offers
 people, places, years, the months and days of the date picker, and recent searches. `Catalog::shelf` counts them for the
 chips in the field on a thread of its own, in one read of the photos (and one of the index for people), with the newest
-photo of each group for its picture; a newer question stops it. It counts only while the shelf is open, again when the
-chips or the catalog change, and keeps the answer without chips until the catalog changes. The main thread only builds
-the lists from the answer. Searches of two chips or more are kept in `settings.ini` (`search/recents`), read and written
+photo of each group for its picture; other chips, or the shelf closing, stop it. It counts only while the shelf is open,
+again when the chips, the catalog or the image index change, and keeps the answer without chips until they do. A change
+while it counts lets that count finish and brings one more for all changes meanwhile, so a sync's batches can't keep
+the shelf from an answer; Backend tells it once for each batch. People and places keep the order of the last answer
+without chips (Q63); the first count with chips counts that too. The main thread only builds the lists from the answer. Searches of two chips or more are kept in `settings.ini` (`search/recents`), read and written
 on a thread of their own.
 
 A search is one step of the history however often it changes. The grid it began from is parked

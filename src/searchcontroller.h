@@ -121,6 +121,11 @@ public:
 
     // Names may have come or gone, or (kinds) be in another language.
     void catalogChanged();
+    // A build of the image index ended: the shelf's people may be counted otherwise.
+    void indexChanged();
+    // The grid has the photos of a filter for the view (a result without hits), and this one of them first, as
+    // "source|id": there is something to search for again.
+    void viewFiltered(const SearchResultPtr &result, const QString &cover);
 
     // The same search again: the library it is held to changed.
     void rerun();
@@ -146,6 +151,7 @@ private:
     void start(const QString &text, const QVector<SearchChip> &chips);
     void start(const SearchQuery &query);
     void loadNames();
+    bool wantsNames() const; // something is typed, or the shelf is open
     void namesLoaded(std::shared_ptr<const SearchNames> names, const QString &error);
     SearchReading readNow(const QString &text, const QVector<SearchChip> &chips) const;
     void setReading(const SearchReading &reading);
@@ -158,12 +164,14 @@ private:
     void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error);
     query::Filters filters() const { return filtersFor(m_query.chips, m_library); }
     bool pick(SearchQuery query); // searches for it, if it is another
+    const SearchQuery &picked() const; // what the shelf's picks add to
     void end(IndexProblem problem, const QString &detail = {});
     void endWith(SearchResult result);
 
     const IndexQuestion::Paths m_paths;
     Library m_library = Library::Both;
     SearchQuery m_query;   // in the field
+    std::optional<SearchQuery> m_picked; // the last pick, searched for and not in the field yet
     QVector<SearchTurn> m_turns; // words read as the user says
     std::optional<QString> m_typed; // while the user types
     SearchReading m_reading;        // of it

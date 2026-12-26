@@ -131,6 +131,10 @@ SearchSuggestions *SearchController::suggestions() {
         m_suggestions->setNames(m_names);
         m_suggestions->setChips(m_query.chips);
         connect(m_suggestions.get(), &SearchSuggestions::logged, this, &SearchController::logged);
+        connect(m_suggestions.get(), &SearchSuggestions::activeChanged, this, [this] {
+            if (m_suggestions->isActive())
+                prepare(); // the names of its places, should the catalog have changed while it was closed
+        });
         QQmlEngine::setObjectOwnership(m_suggestions.get(), QQmlEngine::CppOwnership);
         prepare(); // the names of places
     }
@@ -207,8 +211,17 @@ void SearchController::catalogChanged() {
     m_namesOutdated = true;
     if (m_suggestions)
         m_suggestions->catalogChanged();
-    if (m_typed)
-        prepare(); // what is on the line may be read another way now
+    if (wantsNames())
+        prepare(); // what is on the line may be read another way now, and the shelf have other places
+}
+
+void SearchController::indexChanged() {
+    if (m_suggestions)
+        m_suggestions->catalogChanged(); // the people's numbers
+}
+
+bool SearchController::wantsNames() const {
+    return m_typed || (m_suggestions && m_suggestions->isActive());
 }
 
 void SearchController::prepare() {
@@ -277,7 +290,7 @@ void SearchController::namesLoaded(std::shared_ptr<const SearchNames> names, con
     // The catalog changed while these were read. A search waits for one more reading only, or a
     // sync that brings batch after batch would hold it up.
     const bool again = m_waiting && m_namesOutdated && error.isEmpty() && !std::exchange(m_waiting->again, true);
-    if (error.isEmpty() && (m_typed || again))
+    if (error.isEmpty() && (wantsNames() || again))
         prepare();
     if (again && m_loadingNames)
         return;
@@ -310,36 +323,45 @@ QString SearchController::takeLastChipAsText() {
     emit superseded();
     SearchQuery query = m_query;
     const SearchChip chip = query.chips.takeLast();
+    // A chip from the shelf, or from a recent search kept before chips had them, may have no typed words: its name then.
+    const QString words = chip.typed.simplified().isEmpty() ? chip.label : chip.typed;
     if (chip.kind != SearchChip::Words) { // quotes say what is meant: those are read again
         // It goes in front of the text.
         for (SearchTurn &turn : m_turns)
-            turn.nth += turn.words == chip.typed;
-        m_turns << SearchTurn{chip.typed, 0, true, {}};
+            turn.nth += turn.words == words;
+        m_turns << SearchTurn{words, 0, true, {}};
     }
     setQuery(query);
-    return chip.typed;
+    return words;
+}
+
+const SearchQuery &SearchController::picked() const {
+    return m_picked ? *m_picked : m_query;
 }
 
 bool SearchController::pick(SearchQuery query) {
     groupChips(&query.chips);
-    if (query.text == m_query.text && query.chips.size() == m_query.chips.size()
-        && std::equal(query.chips.cbegin(), query.chips.cend(), m_query.chips.cbegin(), [](const SearchChip &a, const SearchChip &b) { return a.sameAs(b); }))
+    const SearchQuery &before = picked();
+    if (query.text == before.text && query.chips.size() == before.chips.size()
+        && std::equal(query.chips.cbegin(), query.chips.cend(), before.chips.cbegin(), [](const SearchChip &a, const SearchChip &b) { return a.sameAs(b); }))
         return false;
     start(query);
+    m_picked = query; // the next pick adds to it, also before it is in the field
     return true;
 }
 
 bool SearchController::pickPerson(const QString &name) {
-    SearchQuery query = m_query;
+    SearchQuery query = picked();
     query.chips << SearchChip{SearchChip::Person, name, name, {name}};
-    return !people(m_query).contains(QStringList{name}) && pick(query);
+    return !people(picked()).contains(QStringList{name}) && pick(query);
 }
 
 bool SearchController::pickPlace(int id) {
-    const std::optional<SearchChip> place = m_names ? m_names->place(id) : std::nullopt;
-    if (!place || std::any_of(m_query.chips.cbegin(), m_query.chips.cend(), [&](const SearchChip &chip) { return chip.sameAs(*place); }))
+    std::optional<SearchChip> place = m_names ? m_names->place(id) : std::nullopt;
+    if (!place || std::any_of(picked().chips.cbegin(), picked().chips.cend(), [&](const SearchChip &chip) { return chip.sameAs(*place); }))
         return false;
-    SearchQuery query = m_query;
+    place->typed = place->label; // what Backspace turns it back into
+    SearchQuery query = picked();
     query.chips << *place;
     return pick(query);
 }
@@ -347,7 +369,7 @@ bool SearchController::pickPlace(int id) {
 bool SearchController::pickDates(int firstDay, int lastDay) {
     if (!dateOf(firstDay).isValid() || !dateOf(lastDay).isValid())
         return false;
-    SearchQuery query = m_query;
+    SearchQuery query = picked();
     query.chips.removeIf([](const SearchChip &chip) { return chip.kind == SearchChip::Date; });
     query.chips << dateChip(firstDay, lastDay, QLocale());
     return pick(query);
@@ -409,6 +431,7 @@ void SearchController::setRunning(bool running) {
 
 void SearchController::stop() {
     ++m_generation;
+    m_picked.reset();
     m_again = false;
     m_found.reset();
     m_waiting.reset();
@@ -569,6 +592,11 @@ void SearchController::showHits(int generation, const query::Matches &matches, b
     }, Qt::QueuedConnection);
 }
 
+void SearchController::viewFiltered(const SearchResultPtr &result, const QString &cover) {
+    if (result && !result->hits && result->query.chips.size() >= 2 && result->problem == IndexProblem::None && !cover.isEmpty())
+        suggestions()->remember(result->query, cover);
+}
+
 void SearchController::end(IndexProblem problem, const QString &detail) {
     if (problem == IndexProblem::Failed || problem == IndexProblem::NoRuntime)
         emit logged(QStringLiteral("Search failed: %1").arg(detail));
@@ -591,8 +619,9 @@ void SearchController::endWith(SearchResult result) {
         return;
     }
     result.library = m_library;
-    // Something to search for again, from the shelf: with photos, or a filter for the view.
-    if (result.query.chips.size() >= 2 && result.problem == IndexProblem::None && (!result.hits || !result.cover.isEmpty()))
+    // Something to search for again, from the shelf, once it found photos. Those of a filter for the view
+    // (no hits) are found as the grid reads them: viewFiltered().
+    if (result.query.chips.size() >= 2 && result.problem == IndexProblem::None && result.hits && !result.cover.isEmpty())
         suggestions()->remember(result.query, result.cover);
     m_found = std::make_shared<const SearchResult>(std::move(result));
     emit found(SearchResultPtr(m_found)); // a copy: whoever gets it may stop this

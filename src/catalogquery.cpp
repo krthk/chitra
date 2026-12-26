@@ -1186,6 +1186,11 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
             *error = index->failure().message;
             return {};
         }
+        // Everyone it could count is there, also in none of them: one who isn't has no reference picture to go by.
+        for (const IndexReader::People::Person &person : std::as_const(everyone.all)) {
+            if (person.known && !people.contains(spelling[person.plainName]))
+                people.insert(spelling[person.plainName], {});
+        }
     }
 
     const auto group = [&](const Tally &tally) {

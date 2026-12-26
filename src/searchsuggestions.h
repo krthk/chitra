@@ -15,6 +15,7 @@
 #include <QVector>
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -34,13 +35,15 @@ class SearchSuggestions : public QObject {
     // first), and new ones are on their way: show the old ones, or nothing at first, rather than half of either.
     Q_PROPERTY(bool ready READ isReady NOTIFY readyChanged)
     // [{"name", "face", "photos", "together"}]. Without a person chip: everyone named in some of the photos of the
-    // chips, those in most first. With person chips ("together" is true): those in photos with all of them, and the
-    // other chips, by how many such photos they share; the chosen are left out. "photos" counts the photos of the
-    // chips the person is in; -1 when the image index can't say, and then everyone named is listed, by name, and
-    // "together" is false. Pets are never listed: their names are words.
+    // chips, in the order of the whole library (those in most of its photos first), whatever the chips. With person
+    // chips ("together" is true): those in photos with all of them, and the other chips, by how many such photos they
+    // share; the chosen are left out. "photos" counts the photos of the chips the person is in; -1 when the image
+    // index can't say, and then "together" is false: for everyone without the index, and then everyone named is
+    // listed, by name; or for one with no reference picture to go by, who is listed but with person chips. Pets are
+    // never listed: their names are words.
     Q_PROPERTY(QVariantList people READ people NOTIFY changed)
-    // [{"id", "label", "photos", "cover"}]: countries and states, those with most photos first, at most 40; "id"
-    // is for pickPlace(). A place that has every photo of the chips narrows nothing and is left out, and so is a
+    // [{"id", "label", "photos", "cover"}]: countries and states, those with most photos in the whole library first
+    // whatever the chips (Q63: they stay put), at most 40; "id" is for pickPlace(). A place that has every photo of the chips narrows nothing and is left out, and so is a
     // state that has all of its country's. Empty when a place is chosen: the shelf offers one, though two can be typed.
     // Without the image index, the places and dates of what the chips but the people find, and "photos" -1 in
     // these lists, `months` and `days`: the people's photos can't be known.
@@ -90,6 +93,8 @@ public:
     void setLibrary(Library library);
     void setNamed(const QVector<NamedPerson> &named);
     void setNames(std::shared_ptr<const SearchNames> names); // for places by their region
+    // The catalog or the image index changed. A count under way finishes, and one more follows it for all the
+    // changes it may have missed; while the shelf is closed, the lists are only marked old.
     void catalogChanged();
     // What a search found photos for, kept if it has two chips or more. `cover`: a photo it found, as "source|id".
     // One search keeps one recent search, its last state: from a field without chips to one without again
@@ -105,6 +110,9 @@ public:
         QString cover;
     };
     const Recent *recent(int index) const;
+    // For tests: whether a count runs on its thread now, and how many were begun.
+    bool isCounting() const { return m_pool.activeThreadCount() > 0; }
+    int countsBegun() const { return m_countsBegun; }
 
 signals:
     void activeChanged();
@@ -123,7 +131,12 @@ private:
         bool counted = false; // the people of `all` were counted
         bool guessed = false; // without the index: of the chips but the people, so their numbers aren't those of the search
     };
-    void refresh();
+    // On the counting thread: what the chips find, or nothing and *error.
+    static std::shared_ptr<Answer> count(const QVector<SearchChip> &chips, Library library, const IndexQuestion::Paths &paths,
+                                         const std::function<bool()> &stop, QString *error);
+    void refresh(); // the chips or the library changed: what is counted now is for nothing
+    void stopCount();
+    void startCount();
     void take(std::shared_ptr<const Answer> answer);
     void rebuild();
     void rebuildDays();
@@ -142,6 +155,10 @@ private:
     bool m_outdated = true; // the lists aren't those of the chips and the catalog now
     std::shared_ptr<const Answer> m_answer;
     std::shared_ptr<const Answer> m_unchosen; // the answer without chips, kept until the catalog changes
+    // The last answer without chips, also of an older catalog: the order people and places keep (Q63).
+    std::shared_ptr<const Answer> m_order;
+    bool m_counting = false; // a count of these chips runs
+    bool m_again = false;    // and the catalog changed since it began: one more follows it
     QVariantList m_people, m_places, m_years, m_months, m_bars, m_days;
     int m_firstDay = 0, m_lastDay = -1; // of `days`
     QVector<Recent> m_recents;
@@ -150,6 +167,7 @@ private:
     std::optional<SearchQuery> m_saved; // remembered by the search under way
     int m_recentsEpoch = 0; // a read of settings.ini begun before forgetLibrary() is for nothing
     std::atomic<int> m_generation = 0; // changed on the main thread only
+    int m_countsBegun = 0;
     QThreadPool m_pool;      // one thread, for counts
     QThreadPool m_ioPool;    // one too, for settings.ini: in order, and never behind a count
 };

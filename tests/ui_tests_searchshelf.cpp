@@ -284,14 +284,29 @@ private slots:
         QVERIFY(named(ui.root, "searchInput")->hasActiveFocus()); // a click leaves the keyboard where it was
         QTRY_VERIFY(named(pictures, "searchDatesPicture_20261201") && inViewport(named(pictures, "searchDatesPicture_20261201"), pictures));
 
-        // The wheel: up to older months, a third of the row a notch, and down again.
-        const qreal newest = pictures->property("contentX").toReal();
-        wheel(ui.window, pictures, 120);
-        QVERIFY2(pictures->property("contentX").toReal() <= newest - pictures->width() / 3 + 1,
-                 qPrintable(QString("%1 from %2").arg(pictures->property("contentX").toReal()).arg(newest)));
-        QTest::qWait(300); // not one fast spin with the next
-        wheel(ui.window, pictures, -120);
-        QCOMPARE(pictures->property("contentX").toReal(), newest);
+        // The wheel, as everywhere in the app (WheelScroller): a notch up to older months, a third of the row, and
+        // down again; over the timeline too. A touchpad follows the fingers.
+        auto *scroller = named(ui.root, "searchDates")->findChild<QObject *>("searchDatesWheelScroller");
+        QVERIFY(scroller);
+        InputClock clock;
+        QVERIFY(clock.drive(scroller));
+        const auto x = [&] { return pictures->property("contentX").toReal(); };
+        const auto notch = [&](QQuickItem *over, int notches) {
+            clock.advance(300); // not one fast spin with the next
+            waylandWheel(ui.window, over, notches);
+            QTRY_VERIFY(scrollStopped(scroller));
+        };
+        const qreal newest = x();
+        notch(pictures, 1);
+        QVERIFY2(qAbs(x() - (newest - pictures->width() / 3)) < 1, qPrintable(QString("%1 from %2").arg(x()).arg(newest)));
+        notch(pictures, -1);
+        QCOMPARE(x(), newest);
+        notch(named(ui.root, "searchDatesTimeline"), 1);
+        QVERIFY2(qAbs(x() - (newest - pictures->width() / 3)) < 1, qPrintable(QString("%1 from %2").arg(x()).arg(newest)));
+        const qreal before = x();
+        touchpadScroll(ui.window, pictures->mapToScene(QPointF(pictures->width() / 2, pictures->height() / 2)), 60, 10, 8, Qt::Horizontal);
+        QTRY_VERIFY(scrollStopped(scroller));
+        QVERIFY2(x() < before - 20, qPrintable(QString("%1 from %2").arg(x()).arg(before)));
 
         // A drag from December 2025 to January 2026, scrolled into sight.
         QQuickItem *december = nullptr, *january = nullptr;
@@ -300,7 +315,7 @@ private slots:
             january = named(pictures, "searchDatesPicture_20260101");
             if (december && january && inViewport(december, pictures) && inViewport(january, pictures))
                 break;
-            wheel(ui.window, pictures, 120);
+            notch(pictures, december && inViewport(december, pictures) ? -1 : 1);
         }
         QVERIFY(december && january && inViewport(december, pictures) && inViewport(january, pictures));
         settle(ui.window);
@@ -326,12 +341,40 @@ private slots:
         // Shift and a click: from the stretch chosen to that month.
         QQuickItem *november = named(pictures, "searchDatesPicture_20251101");
         if (!november || !inViewport(november, pictures)) {
-            wheel(ui.window, pictures, 120);
+            notch(pictures, 1);
             QTRY_VERIFY((november = named(pictures, "searchDatesPicture_20251101")) && inViewport(november, pictures));
         }
         click(ui.window, november, Qt::ShiftModifier);
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Nov 2025 \u2013 Jan 2026"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 18, kWorkerMs);
+
+        // Shift and a drag from past its end back into it: all that the drag went over, with the stretch chosen.
+        QQuickItem *february = nullptr;
+        for (int i = 0; i < 6; ++i) {
+            february = named(pictures, "searchDatesPicture_20260201");
+            december = named(pictures, "searchDatesPicture_20251201");
+            if (february && december && inViewport(february, pictures) && inViewport(december, pictures))
+                break;
+            notch(pictures, february && inViewport(february, pictures) ? 1 : -1);
+        }
+        QVERIFY(february && december && inViewport(february, pictures) && inViewport(december, pictures));
+        waitForClicks(ui);
+        {
+            const QPoint from = february->mapToScene(QPointF(february->width() / 2, 20)).toPoint();
+            const QPoint to = december->mapToScene(QPointF(december->width() / 2, 20)).toPoint();
+            QTest::mouseMove(ui.window, from);
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::ShiftModifier, from);
+            for (int i = 1; i <= 6; ++i) {
+                QTest::mouseMove(ui.window, from + (to - from) * i / 6);
+                QTest::qWait(10);
+            }
+            QCOMPARE(named(ui.root, "searchShelf")->property("chosenFirst").toInt(), 20251101); // what it shows
+            QCOMPARE(named(ui.root, "searchShelf")->property("chosenLast").toInt(), 20260228);
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::ShiftModifier, to);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("date:Nov 2025 \u2013 Feb 2026"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 24, kWorkerMs);
+        waitForClicks(ui);
 
         // A click on a month: its days, and that month alone. The second click of a double-click isn't one on the
         // day that came under the pointer.
@@ -887,6 +930,19 @@ private slots:
         QCOMPARE(frame.pixelColor(edge), named(ui.root, "searchShelf")->property("fg").value<QColor>());
         const QPoint inside = (ring->mapToScene(QPointF(ring->width() / 2, 3)) * frame.devicePixelRatio()).toPoint();
         QCOMPARE(frame.pixelColor(inside), named(ui.root, "searchShelf")->property("accent").value<QColor>());
+        // Home goes to the first, and Shift and an arrow choose from there.
+        pressKey(ui.window, Qt::Key_Home);
+        QCOMPARE(pictures->property("currentIndex").toInt(), 0);
+        pressKey(ui.window, Qt::Key_Right, Qt::ShiftModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:George Washington, date:Nov 2021 \u2013 Feb 2022"), kWorkerMs);
+        // A screen reader chooses a month as a click does.
+        QAccessibleInterface *june = QAccessible::queryAccessibleInterface(named(pictures, "searchDatesPicture_20240601"));
+        QVERIFY(june && june->actionInterface());
+        june->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:George Washington, date:June 2024"), kWorkerMs);
+        QTRY_VERIFY(named(pictures, "searchDatesPicture_20240615")); // its days
+        pressKey(ui.window, Qt::Key_Escape); // back to the months
+        QTRY_VERIFY(named(pictures, "searchDatesPicture_20240601"));
 
         auto *timeline = named(ui.root, "searchDatesTimeline");
         QCOMPARE(accessibleName(timeline), QString("Photos by month"));
@@ -901,6 +957,45 @@ private slots:
                     QVERIFY2(!sceneRect(years[i]).adjusted(-2, 0, 2, 0).intersects(sceneRect(years[j])),
                              qPrintable(QString("%1 and %2 at %3").arg(years[i]->property("text").toString(), years[j]->property("text").toString()).arg(width)));
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A tile found by the words typed last takes all of them, also more than one ("thomas jef" for Thomas
+    // Jefferson), and leaves the words before them (#710).
+    void aPickTakesTheWordsThatFoundIt() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-words", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        typeText(ui.window, "snow thomas jef");
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"person", "dates"}));
+        click(ui.window, named(ui.root, "searchShelfTile_person_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:Thomas Jefferson"), kWorkerMs);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("snow"));
+        // A year, found by its number.
+        typeText(ui.window, " 2021");
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"year", "dates"}));
+        waitForClicks(ui);
+        click(ui.window, named(ui.root, "searchShelfTile_year_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:Thomas Jefferson, date:2021"), kWorkerMs);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("snow"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The faces the shelf kept go with the library (#710).
+    void facesGoWithTheLibrary() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-faces", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        QTRY_VERIFY(!shelf->property("faces").toMap().isEmpty());
+        QVERIFY(ui.backend->search()->forgetLibrary());
+        QCOMPARE(shelf->property("faces").toMap(), QVariantMap());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

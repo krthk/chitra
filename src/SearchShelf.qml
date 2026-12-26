@@ -139,6 +139,7 @@ FocusScope {
         }
         function onChanged() { root.syncMonths() }
         function onDaysChanged() { root.syncDays() }
+        function onForgotten() { root.faces = ({}) } // the library went, and its faces
     }
     Connections {
         target: root.field
@@ -199,6 +200,25 @@ FocusScope {
     function matches(label) {
         const word = typedWord
         return word === "" || String(label).split(/\s+/).some(part => root.fold(part).startsWith(word))
+    }
+    // Where the words typed last that a tile's name begins with start in the field ("thomas jef" for Thomas
+    // Jefferson, "jef" alone too): a pick takes them all. -1: none.
+    function typedPartOf(label) {
+        if (!field)
+            return -1
+        const names = String(label).split(/\s+/).map(part => root.fold(part))
+        const words = []
+        const word = /\S+/g
+        for (let match = word.exec(field.text); match; match = word.exec(field.text))
+            words.push({ text: root.fold(match[0]), at: match.index })
+        for (let first = 0; first < words.length; ++first) {
+            const typed = words.slice(first)
+            for (let at = 0; at + typed.length <= names.length; ++at) {
+                if (typed.every((word, i) => i === typed.length - 1 ? names[at + i].startsWith(word.text) : names[at + i] === word.text))
+                    return words[first].at
+            }
+        }
+        return -1
     }
 
     // The tiles that fit, by kind.
@@ -324,7 +344,15 @@ FocusScope {
             openDates(date ? date.firstDay : 0, date ? date.lastDay : 0, byKeyboard)
             return
         }
-        const typed = typedWord !== ""
+        // The names it was found by, as the lists match them; a recent search shows only with nothing typed.
+        const labels = tile.kind === "person" ? [tile.data.name] : tile.kind === "year" ? [tile.data.year, tile.data.label]
+            : tile.kind === "place" ? [tile.data.label] : []
+        let typed = -1 // where the words it takes start: the most of them
+        for (const label of typedWord !== "" ? labels : []) {
+            const at = typedPartOf(label)
+            if (at >= 0 && (typed < 0 || at < typed))
+                typed = at
+        }
         if (field)
             field.keepsKeyboard = true
         let picked = false
@@ -336,8 +364,8 @@ FocusScope {
             picked = search.pickPlace(tile.data.id)
         else if (tile.kind === "year")
             picked = search.pickDates(tile.data.firstDay, tile.data.lastDay)
-        if (picked && typed && field)
-            field.takeLastWord()
+        if (picked && typed >= 0 && field)
+            field.takeTypedFrom(typed)
     }
 
     function forgetRecent(index, focusAfter) {
@@ -481,17 +509,6 @@ FocusScope {
             showDays(entry.firstDay, entry.lastDay, entry.firstDay)
     }
 
-    // Shift: from the chosen stretch to this one.
-    function extend(index) {
-        const entry = pictureModel[index]
-        if (!entry)
-            return
-        if (chosenFirst <= 0)
-            pickStretch(entry.firstDay, entry.lastDay)
-        else
-            pickStretch(Math.min(chosenFirst, entry.firstDay), Math.max(chosenLast, entry.lastDay))
-    }
-
     // The picture at a point of the row, or -1.
     function pictureAt(x) {
         for (const dx of [0, -pictures.spacing, pictures.spacing]) {
@@ -502,23 +519,6 @@ FocusScope {
         return -1
     }
 
-    // The wheel: a third of the row a notch, down to newer pictures; notches in quick succession go faster, up to
-    // four times, so that years go by quickly too.
-    property double lastWheel: 0
-    property int wheelStreak: 0
-    property int wheelWay: 0
-    function wheelPictures(wheel) {
-        const delta = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : -wheel.angleDelta.x
-        if (delta === 0)
-            return
-        const way = (root.mirrored ? 1 : -1) * Math.sign(delta)
-        const now = Date.now()
-        wheelStreak = way === wheelWay && now - lastWheel < 250 ? wheelStreak + 1 : 0
-        wheelWay = way
-        lastWheel = now
-        const speed = 1 + Math.min(3, wheelStreak / 3)
-        scrollPictures(way * Math.abs(delta) / 120 * pictures.width / 3 * speed)
-    }
     // The row scrolls, by so many pixels to the end (newer).
     function scrollPictures(by) {
         const max = pictures.originX + Math.max(0, pictures.contentWidth - pictures.width)
@@ -877,6 +877,7 @@ FocusScope {
                     pictures.currentIndex = next
                     pictures.positionViewAtIndex(next, ListView.Contain)
                 } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                    anchorIndex = -1
                     pictures.currentIndex = event.key === Qt.Key_Home ? 0 : pictures.count - 1
                     pictures.positionViewAtIndex(pictures.currentIndex, ListView.Contain)
                 } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
@@ -935,6 +936,7 @@ FocusScope {
                 Accessible.selected: chosen
                 Accessible.focusable: true
                 Accessible.focused: current
+                Accessible.onPressAction: root.choose(cell.index)
 
                 Rectangle {
                     objectName: "yearTurn"
@@ -1057,8 +1059,11 @@ FocusScope {
                 root.pendingFirst = root.pendingLast = 0
                 if (first < 0)
                     return
-                if (wasExtending)
-                    root.extend(last)
+                const a = root.pictureModel[Math.min(first, last)], b = root.pictureModel[Math.max(first, last)]
+                if (!a || !b)
+                    return
+                if (wasExtending && root.dateChip) // all it went over, with the stretch chosen: as it showed
+                    root.pickStretch(Math.min(root.dateChip.firstDay, a.firstDay), Math.max(root.dateChip.lastDay, b.lastDay))
                 else if (first === last) {
                     // A month opens its days under the pointer: the second click of a double-click isn't one of them.
                     if (root.clicksPaused)
@@ -1067,13 +1072,28 @@ FocusScope {
                         root.pauseClicks()
                     root.choose(first)
                 } else
-                    root.pickStretch(root.pictureModel[Math.min(first, last)].firstDay, root.pictureModel[Math.max(first, last)].lastDay)
+                    root.pickStretch(a.firstDay, b.lastDay)
             }
             onCanceled: {
                 from = to = -1
                 root.pendingFirst = root.pendingLast = 0
             }
-            onWheel: wheel => root.wheelPictures(wheel)
+        }
+
+        // The wheel over the row and the timeline, as everywhere in the app: a third of the row a notch, further as
+        // the wheel spins faster; a touchpad follows the fingers.
+        WheelScroller {
+            id: picturesWheel
+            objectName: "searchDatesWheelScroller"
+            flickable: pictures
+            scrollOrientation: Qt.Horizontal
+            pixelsPerNotch: pictures.width / 3
+        }
+        WheelHandler {
+            orientation: Qt.Horizontal
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            enabled: picturesWheel.enabled
+            onWheel: event => picturesWheel.scroll(event)
         }
 
         // Photos per month of the whole library, the part the row shows, and the chosen stretch.
@@ -1234,7 +1254,6 @@ FocusScope {
                     anchorBar = endBar = -1
                     root.pendingFirst = root.pendingLast = 0
                 }
-                onWheel: wheel => root.wheelPictures(wheel)
             }
         }
     }

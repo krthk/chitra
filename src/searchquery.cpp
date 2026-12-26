@@ -19,7 +19,9 @@ namespace chitra {
 namespace {
 
 constexpr int kFirstYear = 1900; // a smaller number is more likely part of a description
-constexpr qsizetype kLongestDate = 9; // words: "sep 12 2025 to nov 8 2025"
+// Words: two whole dates and the one between them, in the language that needs most for them,
+// "12 de septiembre de 2025 a 8 de noviembre de 2025".
+constexpr qsizetype kLongestDate = 2 * 5 + 1;
 
 struct Text {
     Q_DECLARE_TR_FUNCTIONS(SearchQuery)
@@ -108,7 +110,7 @@ std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, 
     if (const DateQuery one = readDate(text, locale, thisYear); one.isValid())
         return SearchChip{SearchChip::Date, describeDateQuery(one, locale), {}, {}, one.firstLocalDay(), one.lastLocalDay()};
     // Two years joined by a hyphen: "2023-2025" (one with a month, "2023-11", was read above).
-    static const QRegularExpression yearToYear(QStringLiteral("^(\\d{4})\\s*-\\s*(\\d{4})$"));
+    static const QRegularExpression yearToYear(QStringLiteral("^(\\d{4})\\s*-\\s*(\\d{4})$"), QRegularExpression::UseUnicodePropertiesOption);
     if (const auto match = yearToYear.match(text); match.hasMatch()) {
         const DateQuery start = readDate(match.captured(1), locale, thisYear), end = readDate(match.captured(2), locale, thisYear);
         if (!start.isValid() || !end.isValid())
@@ -403,9 +405,9 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
     };
 
     for (const SearchTurn &turn : turns) {
-        if (!turn.plain)
-            continue;
         const QStringList words = turn.words.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (!turn.plain || words.isEmpty()) // nothing to keep as it is
+            continue;
         int nth = 0;
         for (qsizetype i = 0; i + words.size() <= tokens.size(); ++i) {
             if (!standsAt(words, i) || nth++ != turn.nth)

@@ -83,8 +83,10 @@ void SearchSuggestions::setActive(bool active) {
     if (std::exchange(m_active, active) == active)
         return;
     emit activeChanged();
-    if (m_active && m_outdated)
-        refresh();
+    if (!m_active)
+        stopCount(); // counted again when it opens: the lists are still old
+    else if (m_outdated)
+        startCount();
 }
 
 void SearchSuggestions::setChips(const QVector<SearchChip> &chips) {
@@ -98,6 +100,7 @@ void SearchSuggestions::setLibrary(Library library) {
     if (std::exchange(m_library, library) == library)
         return;
     m_unchosen.reset();
+    m_order.reset();
     refresh();
 }
 
@@ -115,7 +118,13 @@ void SearchSuggestions::setNames(std::shared_ptr<const SearchNames> names) {
 
 void SearchSuggestions::catalogChanged() {
     m_unchosen.reset();
-    refresh();
+    m_outdated = true;
+    if (m_counting) { // it finishes, for an answer at last during a sync that brings batch after batch
+        m_again = true;
+        return;
+    }
+    setReady(false);
+    startCount();
 }
 
 void SearchSuggestions::setReady(bool ready) {
@@ -124,73 +133,111 @@ void SearchSuggestions::setReady(bool ready) {
 }
 
 void SearchSuggestions::refresh() {
+    stopCount();
     m_outdated = true;
-    ++m_generation; // what is counted now is for other chips, or an older catalog
     setReady(false);
+    startCount();
+}
+
+void SearchSuggestions::stopCount() {
+    ++m_generation; // what still comes of it is for nothing, and what reads stops
+    m_counting = false;
+    m_again = false;
+}
+
+std::shared_ptr<SearchSuggestions::Answer> SearchSuggestions::count(const QVector<SearchChip> &chips, Library library,
+                                                                    const IndexQuestion::Paths &paths,
+                                                                    const std::function<bool()> &stop, QString *error) {
+    auto answer = std::make_shared<Answer>();
+    const query::Filters filters = SearchController::filtersFor(chips, library);
+    const query::IndexSearch wanted = SearchController::lookedFor(chips);
+    const bool needsIndex = !wanted.people.isEmpty() || !wanted.words.isEmpty();
+    IndexReader index(paths.dataDir);
+    index.setStop(stop);
+    const bool indexed = !paths.sampleLibrary && index.open(!wanted.words.isEmpty());
+    // Without the index, people can't be counted, nor their photos found; the rest of the chips can, and the
+    // places and dates of those photos are offered without numbers.
+    const bool guessed = needsIndex && !indexed && wanted.words.isEmpty();
+    const bool places = !has(chips, SearchChip::Place);
+    query::Catalog catalog(paths.dataDir, paths.cacheDir);
+    if (guessed && catalog.open(error)) {
+        answer->all = catalog.shelf(filters, nullptr, {}, places, false, stop, error);
+        answer->guessed = true;
+        if (error->isEmpty() && has(chips, SearchChip::Date)) {
+            query::Filters undated = filters;
+            undated.from = undated.to = QDate();
+            answer->undated = catalog.shelf(undated, nullptr, {}, false, false, stop, error);
+        } else {
+            answer->undated = answer->all;
+        }
+    } else if ((indexed || !needsIndex) && catalog.open(error)) {
+        answer->all = catalog.shelf(filters, indexed ? &index : nullptr, wanted, places, indexed, stop, error);
+        answer->counted = indexed && error->isEmpty();
+        // The people can't be counted (an index of the text in photos, without faces): the rest can. Should it be
+        // the chips' own people or words that fail, this fails too.
+        if (!error->isEmpty() && indexed && !stop()) {
+            error->clear();
+            answer->all = catalog.shelf(filters, needsIndex ? &index : nullptr, wanted, places, false, stop, error);
+        }
+        if (error->isEmpty() && has(chips, SearchChip::Date)) {
+            query::Filters undated = filters;
+            undated.from = undated.to = QDate();
+            answer->undated = catalog.shelf(undated, needsIndex ? &index : nullptr, wanted, false, false, stop, error);
+        } else {
+            answer->undated = answer->all;
+        }
+    }
+    if (!stop() && (!error->isEmpty() || (needsIndex && !indexed && !guessed))) {
+        *answer = {}; // nothing found then, as the search itself would find nothing
+        if (error->isEmpty())
+            *error = index.failure().message;
+    }
+    return answer;
+}
+
+void SearchSuggestions::startCount() {
     if (!m_active)
-        return;
+        return; // counted when it opens
     if (m_chips.isEmpty() && m_unchosen) {
         take(m_unchosen);
         return;
     }
-    m_pool.start([this, generation = m_generation.load(), chips = m_chips, library = m_library, paths = m_paths] {
+    m_counting = true;
+    ++m_countsBegun;
+    // The order of people and places is that of the whole library: counted too, the first time there are chips.
+    const bool ordered = !m_chips.isEmpty() && !m_order;
+    m_pool.start([this, generation = m_generation.load(), chips = m_chips, library = m_library, paths = m_paths, ordered] {
         const auto stop = [this, generation] { return generation != m_generation; };
         if (stop())
             return;
-        auto answer = std::make_shared<Answer>();
         QString error;
-        const query::Filters filters = SearchController::filtersFor(chips, library);
-        const query::IndexSearch wanted = SearchController::lookedFor(chips);
-        const bool needsIndex = !wanted.people.isEmpty() || !wanted.words.isEmpty();
-        IndexReader index(paths.dataDir);
-        index.setStop(stop);
-        const bool indexed = !paths.sampleLibrary && index.open(!wanted.words.isEmpty());
-        // Without the index, people can't be counted, nor their photos found; the rest of the chips can, and the
-        // places and dates of those photos are offered without numbers.
-        const bool guessed = needsIndex && !indexed && wanted.words.isEmpty();
-        query::Catalog catalog(paths.dataDir, paths.cacheDir);
-        if (guessed && catalog.open(&error)) {
-            const bool places = !has(chips, SearchChip::Place);
-            answer->all = catalog.shelf(filters, nullptr, {}, places, false, stop, &error);
-            answer->guessed = true;
-            if (error.isEmpty() && has(chips, SearchChip::Date)) {
-                query::Filters undated = filters;
-                undated.from = undated.to = QDate();
-                answer->undated = catalog.shelf(undated, nullptr, {}, false, false, stop, &error);
-            } else {
-                answer->undated = answer->all;
-            }
-        } else if ((indexed || !needsIndex) && catalog.open(&error)) {
-            const bool places = !has(chips, SearchChip::Place);
-            answer->all = catalog.shelf(filters, indexed ? &index : nullptr, wanted, places, indexed, stop, &error);
-            answer->counted = indexed && error.isEmpty();
-            if (!error.isEmpty() && !needsIndex && !stop()) { // the people can't be counted: the rest can
-                error.clear();
-                answer->all = catalog.shelf(filters, nullptr, wanted, places, false, stop, &error);
-            }
-            if (error.isEmpty() && has(chips, SearchChip::Date)) {
-                query::Filters undated = filters;
-                undated.from = undated.to = QDate();
-                answer->undated = catalog.shelf(undated, needsIndex ? &index : nullptr, wanted, false, false, stop, &error);
-            } else {
-                answer->undated = answer->all;
-            }
+        const std::shared_ptr<const Answer> answer = count(chips, library, paths, stop, &error);
+        std::shared_ptr<const Answer> unchosen = chips.isEmpty() && error.isEmpty() ? answer : nullptr;
+        if (ordered && error.isEmpty()) {
+            QString failed;
+            unchosen = count({}, library, paths, stop, &failed);
+            if (!failed.isEmpty())
+                unchosen.reset();
         }
         if (stop())
             return;
-        if (!error.isEmpty() || (needsIndex && !indexed && !guessed)) {
-            *answer = {}; // nothing found then, as the search itself would find nothing
-            if (error.isEmpty())
-                error = index.failure().message;
-        }
-        QMetaObject::invokeMethod(this, [this, generation, answer = std::shared_ptr<const Answer>(std::move(answer)), error, unchosen = chips.isEmpty()] {
+        QMetaObject::invokeMethod(this, [this, generation, answer, unchosen, error] {
             if (generation != m_generation)
                 return;
+            m_counting = false;
             if (!error.isEmpty())
                 emit logged(QStringLiteral("Counting what to offer under the search field failed: %1").arg(error));
-            else if (unchosen)
-                m_unchosen = answer;
+            if (unchosen) {
+                m_order = unchosen;
+                if (!m_again) // else of an older catalog
+                    m_unchosen = unchosen;
+            }
             take(answer);
+            if (std::exchange(m_again, false)) {
+                m_outdated = true;
+                setReady(false);
+                startCount();
+            }
         }, Qt::QueuedConnection);
     });
 }
@@ -228,21 +275,31 @@ void SearchSuggestions::rebuild() {
         // A chip from People has the person's id.
         if (person.pet || person.name.isEmpty() || isChosen(person.name) || isChosen(person.id) || listed.contains(person.name))
             continue;
+        // Missing from what was counted: the index has no reference picture of them to go by.
         const auto counted = answer.all.people.constFind(person.name);
-        const qint64 photos = !answer.counted ? -1 : counted == answer.all.people.cend() ? 0 : counted->photos;
+        const qint64 photos = !answer.counted || counted == answer.all.people.cend() ? -1 : counted->photos;
         if (photos == 0) // in none of them: a tile that would find nothing
+            continue;
+        if (photos < 0 && answer.counted && !chosen.isEmpty()) // not known to be in photos with the chosen
             continue;
         listed.insert(person.name);
         people.append({person.name, FaceImageProvider::urlFor(person), photos});
     }
-    std::sort(people.begin(), people.end(), [](const Person &a, const Person &b) {
-        return a.photos != b.photos ? a.photos > b.photos : a.name.localeAwareCompare(b.name) < 0;
+    // In the order of the whole library, whatever the chips (Q63); but those in photos with the chosen, by those.
+    const Answer &whole = m_chips.isEmpty() || !m_order ? answer : *m_order;
+    const auto inWhole = [&](const QString &name) {
+        const auto counted = whole.all.people.constFind(name);
+        return !whole.counted || counted == whole.all.people.cend() ? -1 : counted->photos;
+    };
+    std::sort(people.begin(), people.end(), [&](const Person &a, const Person &b) {
+        const qint64 x = chosen.isEmpty() ? inWhole(a.name) : a.photos, y = chosen.isEmpty() ? inWhole(b.name) : b.photos;
+        return x != y ? x > y : a.name.localeAwareCompare(b.name) < 0;
     });
     QVariantList peopleList;
-    const bool together = !chosen.isEmpty() && answer.counted; // unknown without the index
     for (const Person &person : std::as_const(people)) {
         peopleList << QVariantMap{{QStringLiteral("name"), person.name}, {QStringLiteral("face"), person.face},
-                                  {QStringLiteral("photos"), person.photos}, {QStringLiteral("together"), together}};
+                                  {QStringLiteral("photos"), person.photos},
+                                  {QStringLiteral("together"), !chosen.isEmpty() && person.photos >= 0}};
     }
 
     // Places, by the names the field has for them.
@@ -259,8 +316,11 @@ void SearchSuggestions::rebuild() {
                 places.append({it.key(), chip->label, &*it});
         }
     }
-    std::sort(places.begin(), places.end(), [](const Place &a, const Place &b) {
-        return a.group->photos != b.group->photos ? a.group->photos > b.group->photos : a.label.localeAwareCompare(b.label) < 0;
+    // In the order of the whole library, whatever the chips (Q63).
+    const auto placeInWhole = [&](int id) { return whole.all.regions.value(id).photos; };
+    std::sort(places.begin(), places.end(), [&](const Place &a, const Place &b) {
+        const qint64 x = placeInWhole(a.id), y = placeInWhole(b.id);
+        return x != y ? x > y : a.label.localeAwareCompare(b.label) < 0;
     });
     QVariantList placeList;
     for (const Place &place : places.mid(0, kMaxPlaces)) {
@@ -447,6 +507,7 @@ void SearchSuggestions::forgetLibrary() {
     // The lists, their pictures and faces, and what was counted for them.
     m_answer.reset();
     m_unchosen.reset();
+    m_order.reset();
     m_firstDay = 0;
     m_lastDay = -1;
     const bool hadLists = !m_people.isEmpty() || !m_places.isEmpty() || !m_years.isEmpty() || !m_months.isEmpty() || !m_bars.isEmpty();

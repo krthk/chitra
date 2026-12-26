@@ -130,7 +130,8 @@ struct Shelf {
     std::map<int, Group> days;    // by local_day, 0: no date
     QHash<int, Group> regions;    // Regions ids: countries, and states but those with all of their country's photos;
                                   // only when asked for
-    QHash<QString, Group> people; // by name, as stats() groups them; only with the index. A photo counts for each in it
+    QHash<QString, Group> people; // by name, as stats() groups them; only with the index. A photo counts for each in it.
+                                  // Everyone the index can count is in it, 0 when in none: one missing can't be counted
 };
 
 enum class StatsBy { Camera, Lens, Year, Month, Day, Kind, Country, State, Place, Person };
