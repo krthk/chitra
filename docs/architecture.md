@@ -824,14 +824,16 @@ Shared Library photo waits (#686, Q67): the reply lists it in `waiting`, it is k
 albums, one pass sends the waiting photos the same way, with the same guards, checked again before each
 batch. One with its record by then is added; one still without waits for the next sync; one that can't be
 added any more, or that iCloud refused or may have taken, waits no more and is never sent twice. Cancel,
-a pause or the session's end stops the pass before its next request; what it never sent keeps waiting.
+a pause, the session's end or the app's leaving (unless its work goes on) stops the pass before its next
+request; what it never sent, or iCloud still turned down as busy, keeps waiting.
 Waiting keeps no process running and starts no sync: it rides along with syncs that run anyway.
 `album_waiting` tells the app what waits, which the iCloud menu shows with a Cancel
 (`album_waiting_cancel`) while the sidecar is connected. A Personal Library photo without a record was deleted:
 `not_addable`, as before. Chitra never makes the record itself.
 
 `AlbumWrite` (`src/albumwrite.*`) sends those commands for both the picker and the proposal, and
-sorts the reply into added, not added and not confirmed. It never sends anything again: a sidecar that exits, or a create
+sorts the reply into added, waiting (a Shared Library photo that a later sync adds, #686), not added
+and not confirmed. It never sends anything again: a sidecar that exits, or a create
 that fails, may have changed iCloud all the same, and the message says to check. The two take
 turns: while one looks up photos, asks or writes, the other is refused. When `canAlbums`
 goes, the sheet stays but can't send while the app is still connecting, and closes otherwise.
@@ -1522,11 +1524,11 @@ In `sync/src/chitra_sync/`, `starter.py` is `start` and `sync`, `hub.py` the ser
 
 The full contract, **Sync Protocol v27**, with every command, event, field and the compatibility rules, is in [sync-protocol.md](sync-protocol.md). In short:
 
-- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `shared_album_add`, `shared_album_cancel`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
+- Commands: `hello`, `auth_resume`, `auth_login`, `auth_2fa`, `sign_out`, `clear_library`, `sync_start`, `sync_stop`, `libraries_open`, `work_after_close`, `fetch_assets`, `cancel_fetches`, `set_favorite`, `delete_asset`, `deletions_apply`, `album_create`, `album_add`, `album_delete`, `album_waiting_cancel`, `shared_album_add`, `shared_album_cancel`, `asset_link`, `shutdown`. Writes use a fresh CloudKit change tag, retry one record conflict, and persist only acknowledged changes.
 - **Favorite (v5) & Delete (v7).** Both take 1 to 500 photos and answer for each one (v16); the sidecar writes them 100 at a time. Favorite overlays the pending hearts without mutating the shared snapshot or writing SQLite; a photo iCloud refuses, auth loss, sidecar exit or timeout rolls back what wasn't confirmed. Delete updates `CPLAsset.isDeleted = 1` (moving to iCloud Recently Deleted, never expunging), and triggers a verify reload after CloudKit confirms. The sidecar preserves confirmed writes against stale reads within an active sync; the next sync reads server state anew. Shared Libraries support both writes; Shared Albums remain read-only.
 - **Pause Sync (v3).** The UI keeps the pause (`icloud/sync_paused` in `settings.ini`): while paused it sends no `sync_start` (sign-in, focus, `R`), and pausing sends `sync_stop`, which ends the running sync at its next checkpoint. `hello` carries the pause (v17), so a sidecar that starts while paused asks for no sync of its own either, as after an upload it can't read back. While paused with writes on and `canAlbums` off, focus and `R` send `libraries_open` (v9) instead, which only opens the libraries a failed discovery after sign-in left closed. On-demand downloads keep working, so the grid still fills in.
 - **Mass-delete guard (v10).** Deletions iCloud reports are recorded in `pending_deletions` before the sync token passes them, and decided once per sync, after every zone is read: up to max(500, 5% of the library) are applied, more are held until the user chooses Apply. `settle_deletions()` in `db.py` decides. A deletion matches only the photo of its own zone: the Personal zone holds a private record, named like the photo, for many Shared Library photos, and its deletion leaves the shared photo as it is (#699). See [Held deletions](sync-protocol.md#held-deletions-v10).
-- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `album_deleted`, `shared_album_progress`, `shared_album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
+- Events: `hello`, `capabilities`, `auth_state`, `sync_progress`, `background_progress`, `catalog_batch`, `albums_updated`, `favorite_result`, `delete_result`, `deletions_held`, `album_created`, `album_added`, `album_waiting`, `album_deleted`, `shared_album_progress`, `shared_album_added`, `libraries_failed`, `asset_ready`, `asset_progress`, `asset_failed`, `asset_link`, `sync_ended`, `library_cleared`, `library_removal`, `shutdown`, `error`.
 - Video playback adds `open_video`/`close_video` and
   `video_stream_ready`/`video_stream_failed`, gated by `hello.video_streaming`.
   The sidecar downloads the video into the cache and an ephemeral loopback range

@@ -1337,6 +1337,129 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.added_requests(), [["busy"]])
         self.assertEqual(self.members(album), ["busy", "fine"])
 
+    def test_a_pass_that_starts_during_cancel_adding_sends_nothing(self) -> None:
+        """Cancel Adding counts and clears in one step: a pass in between can't see the new count
+        with the old queue."""
+        album = self.waiting_album("S1")
+        self.hosts.asset("S1")
+
+        class Watched:  # the lock, and word that a thread waits for it
+            def __init__(self) -> None:
+                self.lock, self.contended = threading.Lock(), threading.Event()
+
+            def __enter__(self) -> None:
+                if not self.lock.acquire(blocking=False):
+                    self.contended.set()
+                    self.lock.acquire()
+
+            def __exit__(self, *exc: Any) -> None:
+                self.lock.release()
+
+        self.srv._waiting_lock = watched = Watched()  # type: ignore[assignment]
+        real = self.srv.db.clear_waiting_adds
+        worker = threading.Thread(target=self.add_waiting)
+
+        def clear() -> None:
+            worker.start()  # a sync's pass starts now: it runs to its end, or waits for Cancel Adding
+            while worker.is_alive() and not watched.contended.wait(0.01):
+                pass
+            real()
+
+        with patch.object(self.srv.db, "clear_waiting_adds", clear):
+            self.srv.handle_command({"cmd": "album_waiting_cancel", "id": 9})
+        worker.join(10)
+        self.assertEqual(self.added_requests(), [])
+        self.assertEqual((self.members(album), self.srv.db.waiting_adds()), ([], {}))
+
+    def test_cancel_adding_during_an_add_queues_none_of_its_photos(self) -> None:
+        """The reply says what the queue holds: the photo can't wait, so it can't be added."""
+        self.seed_photos("P1")
+        self.seed_photos("S1", zone="SharedSync-A")
+        album = self.new_album()
+
+        def cancel(endpoint: str, body: dict[str, Any]) -> None:
+            if endpoint == "records/lookup":
+                self.srv.handle_command({"cmd": "album_waiting_cancel", "id": 9})
+
+        self.hosts.on_answered = cancel
+        reply = self.add(album, "P1", "S1")
+        self.assertEqual((reply["added"], reply["waiting"]), (["P1"], []))
+        self.assertEqual(reply["failed"], [{"asset_id": "S1", "code": "not_addable"}])
+        self.assertEqual(self.srv.db.waiting_adds(), {})
+
+    def test_a_pass_writes_nothing_once_the_app_has_left_unless_its_work_goes_on(self) -> None:
+        """As uploads: a guest's sync, queued meanwhile, keeps this one from stopping when the app
+        leaves, but its pass mustn't write while the setting says to stop."""
+        album = self.waiting_album("S1")
+        self.hosts.asset("S1")
+        real = self.srv._albums_read
+
+        def read_then_leave() -> None:
+            real()
+            self.srv.client_left(None)
+
+        with self.srv._state_lock:  # a guest asked for the next sync
+            self.srv._sync_owed, self.srv._sync_next_mode = True, "incremental"
+        with patch.object(self.srv, "_albums_read", read_then_leave):
+            self.synced()
+        self.assertEqual(self.added_requests(), [])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S1"]})
+
+        self.srv.handle_command({"cmd": "hello", "id": 2, "icloud_writes": True, "work_after_close": True})
+        with self.srv._state_lock:
+            self.srv._sync_owed, self.srv._sync_next_mode = True, "incremental"
+        with patch.object(self.srv, "_albums_read", read_then_leave), \
+                patch.object(self.srv, "_has_work", lambda: True):  # this sync runs
+            self.synced()
+        self.assertTrue(self.srv._working_on)
+        self.assertEqual(self.added_requests(), [["S1"]])
+        self.assertEqual(self.srv.db.waiting_adds(), {})
+
+    def test_a_refusal_in_the_pass_ends_the_session_the_pass_asked_under(self) -> None:
+        self.waiting_album("S1")
+        self.hosts.asset("S1")
+        self.hosts.failures["records/modify"] = [(401, {"serverErrorCode": "AUTHENTICATION_FAILED"})]
+        self.srv._sync_session = (SimpleNamespace(), None)  # the sync began before a sign-in
+        self.srv._add_waiting()
+        self.assertEqual(self.added_requests(), [["S1"]])
+        self.assertEqual([e["state"] for e in self.events("auth_state")], ["session_expired"])
+
+    def test_photos_still_busy_after_the_last_try_wait_and_the_pass_ends(self) -> None:
+        """Busy means nothing was written: they go again at the next sync. A refused one doesn't."""
+        names = ["busy", "refused", *[f"S{n:03}" for n in range(100)]]
+        album = self.waiting_album(*names)
+        for name in names:
+            self.hosts.asset(name)
+        self.hosts.record_errors = {f"refused-IN-{album}": ["BAD_REQUEST"], f"busy-IN-{album}": ["THROTTLED"] * 4}
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.add_waiting()
+        self.assertEqual(self.added_requests(), [names[:100], ["busy"], ["busy"], ["busy"]])  # not the next batch
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["busy", *names[100:]]})
+
+        self.fresh()
+        self.hosts.failures["records/modify"] = [BUSY] * 4  # the whole request, every time
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.add_waiting()
+        self.assertEqual(self.added_requests(), [["busy", *names[100:]]] * 4)
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["busy", *names[100:]]})
+
+        self.fresh()
+        self.add_waiting()
+        self.assertEqual(self.added_requests(), [["busy", *names[100:]]])
+        self.assertEqual(self.srv.db.waiting_adds(), {})
+        self.assertEqual(self.members(album), sorted(n for n in names if n != "refused"))
+
+    def test_a_sync_whose_discovery_left_a_library_out_adds_none(self) -> None:
+        album = self.waiting_album("S1")
+        self.hosts.asset("S1")
+        self.hosts.zones_list_failing = {"shared"}
+        self.synced()
+        self.assertEqual(self.added_requests(), [])
+        self.assertEqual(self.srv.db.waiting_adds(), {album: ["S1"]})
+        self.hosts.zones_list_failing = set()
+        self.synced()
+        self.assertEqual(self.added_requests(), [["S1"]])
+
     def test_a_refusal_in_the_pass_ends_the_sync(self) -> None:
         """What would come after it (the backfills) asks a refused session nothing."""
         album = self.waiting_album("S1")

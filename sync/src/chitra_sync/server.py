@@ -110,7 +110,7 @@ from .sessionguard import SessionGuard
 from .shared_album_writes import IN_PROGRESS, SharedAlbumRefused, may_post, new_guid, post_file, wait_for_jobs
 from .uploads import PERSONAL_ZONE, Uploader
 from .writes import (
-    ALBUM_ADD_BATCH, ASSET_WRITE_BATCH, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, UNAVAILABLE, NotConfirmed,
+    ALBUM_ADD_BATCH, ASSET_WRITE_BATCH, ATOMIC_ERROR, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, UNAVAILABLE, NotConfirmed,
     WritesUnavailable, add_batch_to_album, album_title_ok, busy_code, create_album, delete_album, update_assets,
 )
 
@@ -1131,9 +1131,9 @@ class SyncServer:
             self._start_album_delete(msg)
             return
         if cmd == "album_waiting_cancel":
-            with self._waiting_lock:
+            with self._waiting_lock:  # one change: a pass or an add sees the queue with its count
                 self._waiting_cancels += 1  # a pass under way sends nothing more
-            self.db.clear_waiting_adds()
+                self.db.clear_waiting_adds()
             self._announce_waiting(again=True)
             return
         if cmd == "shared_album_add":
@@ -2723,6 +2723,8 @@ class SyncServer:
         session = self._current_session()  # before any request
         api = session[0]
         began = recording.clock()
+        with self._waiting_lock:
+            cancels = self._waiting_cancels
 
         def record(confirmed: list[str]) -> None:
             added.extend(confirmed)
@@ -2733,8 +2735,11 @@ class SyncServer:
             if not unavailable:
                 return
             later = self.db.in_shared_library(unavailable)  # else it was deleted
-            if later and not self._retired:
-                self.db.wait_to_add(album_id, [i for i in unavailable if i in later])
+            with self._waiting_lock:
+                if self._waiting_cancels != cancels:  # Cancel Adding came since: nothing waits again
+                    later = set()
+                elif later and not self._retired:
+                    self.db.wait_to_add(album_id, [i for i in unavailable if i in later])
             waiting.extend(i for i in unavailable if i in later)
             failed.update({i: "not_addable" for i in unavailable if i not in later})
             self._log(f"Album add: {len(unavailable)} photos have no live record in the Personal zone; not sent,"
@@ -2792,9 +2797,10 @@ class SyncServer:
         """Once a sync has read every photo and album: add the photos that wait for a record in the
         Personal zone (#686), through the same requests as ``album_add``. Those still without one go
         on waiting for the next sync, as do those the pass never sent: it stops at Cancel Adding, a
-        pause or a session's end. Those that can't be added any more (deleted, hidden, the album
-        gone), and those iCloud refused or may have taken without saying so, wait no more: nothing
-        is ever sent twice. Takes turns with ``album_add`` and ``album_delete``; if one runs, the
+        pause, a session's end, or the app's leaving unless its work goes on (`work_after_close`).
+        Those iCloud still turned down as busy after the last try wait too, and the pass ends there.
+        Those that can't be added any more (deleted, hidden, the album gone), and those iCloud
+        refused or may have taken without saying so, wait no more: nothing is ever sent twice. Takes turns with ``album_add`` and ``album_delete``; if one runs, the
         next sync tries again. Nothing else starts this: a photo may wait for hours, and that keeps
         no process running."""
         try:
@@ -2802,7 +2808,7 @@ class SyncServer:
         except sqlite3.Error as exc:  # the next sync tries again
             self._log(f"Could not read the photos waiting to be added: {exc}")
             return
-        if not waiting or not self.capabilities()["canAlbums"]:
+        if not waiting or not self.capabilities()["canAlbums"] or not self._may_write_waiting():
             return
         with self._favorite_lock:
             if self._album_add_busy or self._album_delete_busy or self._stop_event.is_set():
@@ -2818,7 +2824,7 @@ class SyncServer:
 
         def authorize() -> bool:
             return (self._api is api and self.capabilities()["canAlbums"] and not self._stop_event.is_set()
-                    and not self._sync_stopping() and self._waiting_cancels == cancels)
+                    and not self._sync_stopping() and self._waiting_cancels == cancels and self._may_write_waiting())
 
         changed: set[str] = set()
         try:
@@ -2845,6 +2851,8 @@ class SyncServer:
                     if batch and not self._add_waiting_batch(lib, album_id, batch, authorize, changed):
                         return
         except Exception as exc:
+            if not hasattr(exc, "chitra_session"):  # else a discovery's own
+                exc.chitra_session = session  # type: ignore[attr-defined]  # a refusal ends the session that was asked
             if not self._sync_lost_session(exc):  # a refusal ends the sync: nothing after asks a refused session
                 self._log(f"Adding the waiting photos stopped: {exc}")
         finally:
@@ -2857,6 +2865,11 @@ class SyncServer:
             except Exception as exc:  # the photos are in the albums either way
                 self._log(f"Album add: could not refresh the albums: {exc}")
             self._announce_waiting()
+
+    def _may_write_waiting(self) -> bool:
+        """Whether the pass may write now: while the app is here, or once it has left only if its work
+        is to go on, as the uploads (`work_after_close`), or a guest's sync hands its passes on."""
+        return self._app_here or self._working_on or self._guest_passes
 
     def _add_waiting_batch(self, lib: Any, album_id: str, batch: list[str], authorize: Callable[[], bool],
                            changed: set[str]) -> bool:
@@ -2885,15 +2898,19 @@ class SyncServer:
             if not self._retired:
                 self.db.stop_waiting(album_id, [i for i in batch if i not in settled and i not in exc.unsent])
             raise
-        except Exception:
+        except Exception as exc:
+            if busy_code(exc) is not None:  # turned down as busy on the last try: nothing was written
+                self._log("Album add: iCloud was still busy; the waiting photos wait for the next sync")
+                return False
             if looked_up and not self._retired:  # iCloud may have taken them
                 self.db.stop_waiting(album_id, [i for i in batch if i not in settled])
             raise
+        busy = [i for i, code in refused.items() if code in RETRYABLE_RECORD_ERRORS or code == ATOMIC_ERROR]
         if refused and not self._retired:
-            self.db.stop_waiting(album_id, list(refused))
+            self.db.stop_waiting(album_id, [i for i in refused if i not in busy])  # the busy ones weren't written
             self._log(f"Album add: iCloud didn't take {len(refused)} waiting photos:"
                       f" {', '.join(sorted(set(refused.values())))}")
-        return NOT_ACKNOWLEDGED not in refused.values()
+        return NOT_ACKNOWLEDGED not in refused.values() and not busy  # busy: the next sync tries again
 
     def _announce_waiting(self, *, again: bool = False) -> None:
         """Tell the UI which photos wait to be added (#686) when that changed, or ``again``."""
@@ -3438,8 +3455,10 @@ class SyncServer:
             if not self._sync_stopping():
                 self._queue_missing_album_covers()
             self._albums_read()
-            # Shared Library photos whose add waits for iCloud (#686): the photos and albums are current.
-            if every_zone_read and not self._sync_failure and self._albums_listed and not self._sync_stopping():
+            # Shared Library photos whose add waits for iCloud (#686): the photos and albums are current,
+            # and the discovery listed every library (one it left out may be where a photo went).
+            if (every_zone_read and not self._sync_failure and self._albums_listed and self._scope_unlisted is None
+                    and not self._sync_stopping()):
                 self._add_waiting()
 
             # Media types, then details, for zones crawled before they were stored
