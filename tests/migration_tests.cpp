@@ -352,7 +352,20 @@ private slots:
             QVERIFY(!QFile::exists(missing));
             CatalogDb current(path);
             QVERIFY2(current.openExisting(&err), qPrintable(err));
+            chitra::SourceInfo src;
+            src.sourceId = QStringLiteral("icloud");
+            src.kind = QStringLiteral("icloud");
+            src.label = QStringLiteral("iCloud Photos");
+            QVERIFY(current.upsertSource(src));
             QVERIFY(current.setNewPhotosCutoff(QStringLiteral("icloud"), 42));
+            sqlite3 *raw = nullptr;
+            QCOMPARE(sqlite3_open_v2(path.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+            sqlite3_stmt *stmt = nullptr;
+            QCOMPARE(sqlite3_prepare_v2(raw, "SELECT last_opened_epoch_ms FROM sources WHERE source_id = 'icloud';", -1, &stmt, nullptr), SQLITE_OK);
+            QCOMPARE(sqlite3_step(stmt), SQLITE_ROW);
+            QCOMPARE(sqlite3_column_int64(stmt, 0), qint64(42));
+            sqlite3_finalize(stmt);
+            sqlite3_close(raw);
         }
         QVERIFY(!QDir(SchemaMigrations::backupDirectory(path)).exists());
 

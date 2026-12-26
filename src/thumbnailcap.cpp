@@ -228,7 +228,7 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
 
     const qint64 target = qint64(double(capBytes) * kLowWatermark);
     CatalogDb previewDb(dbPath);
-    if (!previewDb.open(&result.error))
+    if (!previewDb.openExisting(&result.error))
         return result;
     CacheManager previews(&previewDb, cacheRoot);
     QVector<Victim> batch;
