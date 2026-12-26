@@ -64,6 +64,7 @@
 #include <thread>
 
 #include "albumpicker.h"
+#include "albumremoval.h"
 #include "backend.h"
 #include "exifreader.h"
 #include "catalogloader.h"
@@ -1644,6 +1645,57 @@ struct AlbumRig {
         for (int i = 0; i < backend->totalCount(); ++i)
             out << backend->rowModel()->assetAt(i).value("assetId").toString();
         return out;
+    }
+};
+
+// AlbumRig with something to remove: Trip also has P1..P3 and SLIB, and Family has four posts, S1..S4, all of
+// which the user may remove.
+struct RemovalRig : AlbumRig {
+    bool start(const QByteArray &mode = {}, const QByteArray &extraSql = {}, bool writes = true) {
+        return AlbumRig::start(mode,
+            "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'TRIP', 'P1'),"
+            " ('icloud', 'TRIP', 'P2'), ('icloud', 'TRIP', 'P3'), ('icloud', 'TRIP', 'SLIB');"
+            "DELETE FROM album_assets WHERE asset_id = 'SALB';"
+            "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
+            " SELECT 'icloud_shared', 'S' || substr(asset_id, 2), 'S' || substr(asset_id, 2), '', capture_epoch_ms, local_day"
+            " FROM assets WHERE asset_id IN ('P1', 'P2', 'P3', 'P4');"
+            "INSERT INTO album_assets (source_id, album_id, asset_id, can_remove)"
+            " SELECT source_id, 'SH1', asset_id, 1 FROM assets WHERE asset_id IN ('S1', 'S2', 'S3', 'S4');" + extraSql, writes);
+    }
+    // With that album open, which has these photos.
+    bool startIn(const QString &album, const QStringList &photos, const QByteArray &mode = {}) {
+        if (!start(mode) || !QTest::qWaitFor([&] {
+                return backend->canAlbums() && backend->canSharedAlbums() && backend->totalCount() == 7
+                    && backend->userAlbums().size() == 3 && backend->sharedAlbums().size() == 2;
+            }))
+            return false;
+        backend->openAlbum(album == "SH1" ? "icloud_shared" : "icloud", album);
+        return QTest::qWaitFor([&] { return shown() == photos; });
+    }
+    chitra::AlbumRemoval *removal() { return backend->albumRemoval(); }
+    static QString key(const QString &id) {
+        return (id.size() == 2 && id.startsWith('S') ? "icloud_shared|" : "icloud|") + id;
+    }
+    int index(const QString &id) { return backend->rowModel()->indexForKey(key(id)); }
+    void select(const QStringList &ids) {
+        backend->clearSelection();
+        for (const QString &id : ids)
+            backend->toggleSelected(index(id));
+    }
+    QString focused() const {
+        return backend->rowModel()->assetAt(backend->focusedIndex()).value("assetId").toString();
+    }
+    // Each write the sidecar got: the command, the album and the photos.
+    QStringList sent() const {
+        QStringList out;
+        for (const QJsonObject &c : commands())
+            out << QStringLiteral("%1 %2 %3").arg(c.value("cmd").toString(), c.value("album_id").toString(), ids(c).join(','));
+        return out;
+    }
+    // iCloud's answer to a removal that "remove_holds" keeps waiting.
+    void answer() {
+        QVERIFY(setMode(""));
+        backend->refreshNow();
     }
 };
 

@@ -370,6 +370,25 @@ void ICloudSource::cancelSharedAlbumPost(int requestId) {
     sendCommand(QStringLiteral("shared_album_cancel"), {{QStringLiteral("id"), requestId}});
 }
 
+int ICloudSource::sendAlbumRemoval(bool shared, const QString &albumId, const QStringList &assetIds) {
+    if (!m_icloudWrites || !(shared ? m_capabilities.sharedAlbums : m_capabilities.albums) || !isRunning()
+        || albumId.isEmpty() || assetIds.isEmpty() || assetIds.size() > kMaxAssetWrite)
+        return 0;
+    const int id = m_nextId;
+    sendCommand(shared ? QStringLiteral("shared_album_remove") : QStringLiteral("album_remove"),
+                {{QStringLiteral("album_id"), albumId},
+                 {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)}});
+    return id;
+}
+
+int ICloudSource::removeFromAlbum(const QString &albumId, const QStringList &assetIds) {
+    return sendAlbumRemoval(false, albumId, assetIds);
+}
+
+int ICloudSource::removeFromSharedAlbum(const QString &albumId, const QStringList &assetIds) {
+    return sendAlbumRemoval(true, albumId, assetIds);
+}
+
 void ICloudSource::cancelWaitingAlbumAdds() {
     sendCommand(QStringLiteral("album_waiting_cancel"));
 }
@@ -677,6 +696,15 @@ void ICloudSource::setCapabilities(const SyncCapabilities &caps) {
     emit capabilitiesChanged();
 }
 
+// The photos an answer names as failed: asset id -> code.
+static QMap<QString, QString> failures(const QJsonObject &answer) {
+    QMap<QString, QString> failed;
+    for (const QJsonValue &value : answer.value(QStringLiteral("failed")).toArray())
+        failed.insert(value.toObject().value(QStringLiteral("asset_id")).toString(),
+                      value.toObject().value(QStringLiteral("code")).toString());
+    return failed;
+}
+
 void ICloudSource::handleMessage(const QJsonObject &obj) {
     const QString event = obj.value(QStringLiteral("event")).toString();
     if (event == QLatin1String("hello")) {
@@ -732,12 +760,17 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             added << id.toString();
         for (const QJsonValue &id : obj.value(QStringLiteral("waiting")).toArray())
             waiting << id.toString();
-        QMap<QString, QString> failed;
-        for (const QJsonValue &value : obj.value(QStringLiteral("failed")).toArray())
-            failed.insert(value.toObject().value(QStringLiteral("asset_id")).toString(),
-                          value.toObject().value(QStringLiteral("code")).toString());
-        emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failed,
+        emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failures(obj),
                         obj.value(QStringLiteral("code")).toString());
+        return;
+    }
+
+    if (event == QLatin1String("album_removed") || event == QLatin1String("shared_album_removed")) {
+        QStringList removed;
+        for (const QJsonValue &id : obj.value(QStringLiteral("removed")).toArray())
+            removed << id.toString();
+        emit albumRemoved(obj.value(QStringLiteral("id")).toInt(), removed, failures(obj),
+                          obj.value(QStringLiteral("code")).toString());
         return;
     }
 

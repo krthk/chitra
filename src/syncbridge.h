@@ -25,8 +25,9 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 28;
-// Photos one setFavorite() or deleteAssets() takes (the sidecar refuses more).
+inline constexpr int kSyncProtocolVersion = 29;
+// Photos one setFavorite(), deleteAssets(), removeFromAlbum() or removeFromSharedAlbum() takes (the sidecar
+// refuses more).
 inline constexpr int kMaxAssetWrite = 500;
 
 // The iCloud writes the sidecar says the UI may offer right now (`capabilities` event).
@@ -141,6 +142,11 @@ public:
     int postToSharedAlbum(const QString &albumId, const QStringList &assetIds);
     // Has that request stop before its next post. Its albumAdded still comes.
     void cancelSharedAlbumPost(int requestId);
+    // Takes photos out of a user album (v29, needs canAlbums); they stay in the library. Returns the
+    // request id its albumRemoved answer carries, or 0 when nothing was sent.
+    int removeFromAlbum(const QString &albumId, const QStringList &assetIds);
+    // The same for posts of a Shared Album (v29, needs canSharedAlbums): they go for everyone in it.
+    int removeFromSharedAlbum(const QString &albumId, const QStringList &assetIds);
     // Forgets the Shared Library photos waiting to be added to albums (v27); albumWaiting answers.
     void cancelWaitingAlbumAdds();
     void releaseUploads(const QList<qint64> &uploadIds);
@@ -185,6 +191,11 @@ signals:
     void albumWaiting(int count, const QStringList &albumIds);
     // code when not ok: not_confirmed if iCloud may have deleted it all the same.
     void albumDeleted(int requestId, const QString &albumId, bool ok, const QString &code);
+    // removed: out of the album, in the catalog too. failed: asset id -> code. Neither has any when the
+    // sidecar turned the whole command down (code) and sent nothing. Answers removeFromAlbum and
+    // removeFromSharedAlbum.
+    void albumRemoved(int requestId, const QStringList &removed, const QMap<QString, QString> &failed,
+                      const QString &code);
     void sharedAlbumProgress(int requestId, int done, int total);
     void uploadStateChanged(qint64 uploadId, const QString &state, const QString &code, const QString &path);
     // The upload's placeholder became this iCloud photo (a new one, or the one iCloud already had).
@@ -217,6 +228,7 @@ private:
     void sendCommand(const QString &cmd, const QJsonObject &extra = {});
     void sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds);
     void handleMessage(const QJsonObject &obj);
+    int sendAlbumRemoval(bool shared, const QString &albumId, const QStringList &assetIds);
     void setCapabilities(const SyncCapabilities &caps);
     bool startAssetWrite(bool deletion, const QStringList &assetIds, QJsonObject args = {});
     void finishAssetWrite(const QStringList &done = {});

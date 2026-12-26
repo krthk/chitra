@@ -107,11 +107,15 @@ from .records import (
 from . import recording
 from .redact import redact_email, redact_text
 from .sessionguard import SessionGuard
-from .shared_album_writes import IN_PROGRESS, SharedAlbumRefused, may_post, new_guid, post_file, wait_for_jobs
+from .shared_album_writes import (
+    DELETE_BATCH, IN_PROGRESS, SharedAlbumRefused, caller_id, delete_assets, may_post, new_guid, post_file,
+    wait_for_jobs,
+)
 from .uploads import PERSONAL_ZONE, Uploader
 from .writes import (
-    ALBUM_ADD_BATCH, ASSET_WRITE_BATCH, ATOMIC_ERROR, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS, UNAVAILABLE, NotConfirmed,
-    WritesUnavailable, add_batch_to_album, album_title_ok, busy_code, create_album, delete_album, update_assets,
+    ALBUM_ADD_BATCH, ALBUM_REMOVE_BATCH, ASSET_WRITE_BATCH, ATOMIC_ERROR, NOT_ACKNOWLEDGED, RETRYABLE_RECORD_ERRORS,
+    UNAVAILABLE, NotConfirmed, WritesUnavailable, add_batch_to_album, album_title_ok, busy_code, create_album,
+    delete_album, remove_batch_from_album, update_assets,
 )
 
 _T = TypeVar("_T")
@@ -137,7 +141,7 @@ GC_COLLECT_EVERY_PAGES = 20
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 28
+PROTOCOL_VERSION = 29
 # All that a guest (a command's connection, docs/sync-protocol.md) may do. No sign-in and no code: what needs the user
 # waits for the app. No write to iCloud either, and a sync only when _refuse_sync has nothing against it.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link",
@@ -147,6 +151,7 @@ LINK_NO_SESSION = "offline or signed out of iCloud"  # why an asset_link has non
 ASSET_WRITE_MAX = 500  # photos one set_favorite or delete_asset takes; the UI offers no more
 ALBUM_ADD_MAX = 500  # photos one album_add takes; the UI never proposes more
 SHARED_ALBUM_ADD_MAX = 500  # photos one shared_album_add takes
+ALBUM_REMOVE_MAX = 500  # photos one album_remove or shared_album_remove takes
 # How long a post's processing in iCloud is waited for (on a real account: seconds), and how often it is asked about.
 SHARED_POST_WAIT_S = 120.0
 SHARED_POST_VIDEO_WAIT_S = 900.0
@@ -155,7 +160,8 @@ POSTING_DIR = "posting"  # in the cache's folder: the file being posted
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums", "canSharedAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
 # for a write it can actually perform (favorite #23, single-asset delete #24, upload #236,
-# albums #237, #573, #672, posting to a Shared Album #632; hide remains unavailable).
+# albums #237, #573, #672, #33, posting to a Shared Album #632 and taking posts back #669; hide
+# remains unavailable).
 WRITE_SUPPORT: dict[str, bool] = {
     key: key in ("canFavorite", "canDelete", "canUpload", "canAlbums", "canSharedAlbums") for key in CAPABILITY_KEYS}
 
@@ -520,6 +526,8 @@ class SyncServer:
         self._favorite_lock = threading.Lock()
         self._asset_write_thread: threading.Thread | None = None
         self._album_delete_thread: threading.Thread | None = None
+        self._album_remove_thread: threading.Thread | None = None
+        self._shared_album_remove_thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
         self._discovery_api: Any | None = None  # the session _discovery_thread was started for
         # A session opening and an older session's failure being reported take turns, so the
@@ -538,8 +546,9 @@ class SyncServer:
         self._delta_read_to_end = False
         self._step_short = False  # the running zone step ended before its work was done (_ended_short)
         self._album_create_busy = False  # under _favorite_lock, like the other writes
-        self._album_add_busy = False
+        self._album_add_busy = False  # an album_add, an album_remove or _add_waiting runs
         self._album_delete_busy = False
+        self._shared_album_remove_busy = False
         # The photos waiting to be added (#686) that the UI knows of, by album. Under _waiting_lock.
         self._waiting_lock = threading.Lock()
         self._waiting_announced: list[dict[str, Any]] | None = None
@@ -547,6 +556,8 @@ class SyncServer:
         self._waiting_cancels = 0  # under _waiting_lock
         # The running shared_album_add, by its request's id, and whether the user stopped it.
         self._shared_album_add: tuple[Any, threading.Event] | None = None
+        # The user's id in the Shared Albums, and the session's service that it was asked of.
+        self._shared_caller: tuple[Any, str] | None = None
         self._uploader = Uploader(self)
         # Confirmed writes during this sync override records fetched before the write.
         # Cleared before the next sync, whose fresh server reads are authoritative.
@@ -924,8 +935,9 @@ class SyncServer:
         self._downloader.join(timeout=0.5)
         if self._asset_write_thread:
             self._asset_write_thread.join(timeout=2.0)
-        if self._album_delete_thread:
-            self._album_delete_thread.join(timeout=2.0)
+        for album_write in (self._album_delete_thread, self._album_remove_thread, self._shared_album_remove_thread):
+            if album_write:
+                album_write.join(timeout=2.0)
         if self._apply_thread:
             self._apply_thread.join(timeout=2.0)
         self._uploader.join(timeout=2.0)
@@ -1142,6 +1154,9 @@ class SyncServer:
         if cmd == "album_delete":
             self._start_album_delete(msg)
             return
+        if cmd == "album_remove":
+            self._start_album_remove(msg)
+            return
         if cmd == "album_waiting_cancel":
             with self._waiting_lock:  # one change: a pass or an add sees the queue with its count
                 self._waiting_cancels += 1  # a pass under way sends nothing more
@@ -1150,6 +1165,9 @@ class SyncServer:
             return
         if cmd == "shared_album_add":
             self._start_shared_album_add(msg)
+            return
+        if cmd == "shared_album_remove":
+            self._start_shared_album_remove(msg)
             return
         if cmd == "shared_album_cancel":
             with self._favorite_lock:
@@ -2520,6 +2538,11 @@ class SyncServer:
     def _upsert_rows(self, rows: list[AssetRow], **kwargs: Any) -> tuple[int, int]:
         # Serialize only the short catalog transaction, never a network request.
         with self._favorite_lock:
+            if posts := [(r.zone_name.removeprefix("SharedStream:"), r.asset_id) for r in rows
+                         if r.source_id == "icloud_shared"]:
+                gone = set(self.db.removed_here(posts, "icloud_shared"))  # a stale listing still has these
+                rows = [r for r in rows if r.source_id != "icloud_shared"
+                        or (r.zone_name.removeprefix("SharedStream:"), r.asset_id) not in gone]
             for row in rows:
                 if row.source_id == "icloud":
                     key = (row.zone_name, row.asset_id)
@@ -2816,9 +2839,10 @@ class SyncServer:
         pause, a session's end, or the app's leaving unless its work goes on (`work_after_close`).
         Those iCloud still turned down as busy after the last try wait too, and the pass ends there.
         Those that can't be added any more (deleted, hidden, the album gone), and those iCloud
-        refused or may have taken without saying so, wait no more: nothing is ever sent twice. Takes turns with ``album_add`` and ``album_delete``; if one runs, the
-        next sync tries again. Nothing else starts this: a photo may wait for hours, and that keeps
-        no process running."""
+        refused or may have taken without saying so, wait no more: nothing is ever sent twice.
+        Takes turns with ``album_add``, ``album_remove`` and ``album_delete``; if one runs, the next
+        sync tries again. Nothing else starts this: a photo may wait for hours, and that keeps no
+        process running."""
         try:
             waiting = self.db.waiting_adds()
         except sqlite3.Error as exc:  # the next sync tries again
@@ -2953,7 +2977,7 @@ class SyncServer:
             code = "writes_unavailable"
         else:
             with self._favorite_lock:
-                # Adds and deletes take turns: photos may be on their way into this very album.
+                # Adds, removals and deletes take turns: photos may be on their way into this very album.
                 if self._album_delete_busy or self._album_add_busy or self._stop_event.is_set():
                     code = "write_busy"
                 elif not self.db.upload_album(album_id):  # nor a folder or a Shared Album: only what takes photos
@@ -3005,6 +3029,103 @@ class SyncServer:
             recording.timed("icloud_write", began, kind="album_delete", n=1, done=int(result["ok"]),
                             failed=int(not result["ok"]), error=result.get("code"))
             self._emit(result)
+
+    def _start_album_remove(self, msg: dict[str, Any]) -> None:
+        album_id, ids = msg.get("album_id"), msg.get("asset_ids")
+        reply = {"event": "album_removed", "id": msg.get("id"), "album_id": album_id}
+        code = ""
+        if not self._removal_ok(album_id, ids):
+            code = "invalid_request"
+        elif not self.capabilities()["canAlbums"]:
+            code = "writes_unavailable"
+        else:
+            with self._favorite_lock:
+                if self._album_add_busy or self._album_delete_busy or self._stop_event.is_set():
+                    code = "write_busy"
+                elif not self.db.upload_album(album_id):  # asked here: a delete may have just ended
+                    code = "album_unavailable"
+                else:
+                    self._album_add_busy = True
+                    worker = threading.Thread(target=self._write_album_remove, args=(reply, list(dict.fromkeys(ids))),
+                                              daemon=True, name="chitra-album-remove")
+                    try:
+                        worker.start()
+                        self._album_remove_thread = worker  # shutdown() waits for it
+                    except BaseException:
+                        self._album_add_busy = False  # nothing was sent; the error goes back as command_failed
+                        raise
+        if code:
+            self._emit({**reply, "ok": False, "code": code, "removed": [], "failed": []})
+
+    @staticmethod
+    def _removal_ok(album_id: Any, ids: Any) -> bool:
+        """Whether an album_remove or shared_album_remove is well formed."""
+        return (isinstance(album_id, str) and bool(album_id) and isinstance(ids, list)
+                and 0 < len(ids) <= ALBUM_REMOVE_MAX and all(isinstance(i, str) and i for i in ids))
+
+    def _write_album_remove(self, reply: dict[str, Any], ids: list[str]) -> None:
+        """Take photos out of a user album in iCloud, then in the catalog, a batch at a time. The
+        photos stay in the library.
+
+        Every photo ends in ``removed`` (iCloud confirmed it, and the catalog has it) or ``failed``.
+        As with an album add, the first request that fails as a whole, or whose answer leaves a photo
+        out, ends the run.
+        """
+        album_id = reply["album_id"]
+        removed: list[str] = []
+        failed: dict[str, str] = {}
+        refusal: Exception | None = None
+        session = self._current_session()  # before any request
+        api = session[0]
+        began = recording.clock()
+
+        def record(confirmed: list[str]) -> None:
+            if not self._retired:  # signed out meanwhile: this catalog is someone else's now
+                self.db.remove_album_members("icloud", album_id, confirmed)
+            removed.extend(confirmed)
+
+        try:
+            lib = self._uploader._personal_library()
+            if lib is None:
+                raise ValueError("iCloud library unavailable")
+            for start in range(0, len(ids), ALBUM_REMOVE_BATCH):
+                refused = remove_batch_from_album(
+                    lib, ids[start:start + ALBUM_REMOVE_BATCH], album_id, on_removed=record,
+                    authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
+                    and not self._stop_event.is_set(),
+                    on_busy=lambda code: self._log(f"Album remove: iCloud was busy ({code}); sending again shortly"))
+                if refused:
+                    self._log(f"Album remove: iCloud didn't take {len(refused)} photos:"
+                              f" {', '.join(sorted(set(refused.values())))}")
+                failed.update({i: "not_confirmed" if code == NOT_ACKNOWLEDGED else "refused"
+                               for i, code in refused.items()})
+                if NOT_ACKNOWLEDGED in refused.values():
+                    break
+        except Exception as exc:
+            refusal = exc
+            self._log(f"Album remove stopped: {exc}")
+        finally:
+            with self._favorite_lock:
+                self._album_add_busy = False
+            self._announce_waiting()  # one that waited to be added no longer does
+            self._answer_removal(reply, ids, removed, failed, began, session, refusal)
+
+    def _answer_removal(self, reply: dict[str, Any], ids: list[str], removed: list[str], failed: dict[str, str],
+                        began: int, session: Session, refusal: Exception | None) -> None:
+        """The end of an album_remove or shared_album_remove: every photo that isn't in ``removed`` has
+        failed, as ``not_confirmed`` if ``failed`` doesn't say otherwise."""
+        done = set(removed)
+        failed = {i: failed.get(i, "not_confirmed") for i in ids if i not in done}
+        kind = "album_remove" if reply["event"] == "album_removed" else "shared_album_remove"
+        recording.timed("icloud_write", began, kind=kind, n=len(ids), done=len(removed), failed=len(failed),
+                        error=type(refusal).__name__ if refusal else None)
+        if removed:
+            self._emit({"event": "albums_updated"})
+        self._emit({**reply, "ok": not failed, **({"code": f"{kind}_failed"} if failed else {}), "removed": removed,
+                    "failed": [{"asset_id": i, "code": code} for i, code in failed.items()]})
+        if refusal:
+            # After the answer, as in _write_assets: the UI gives a write up when the session ends.
+            self._report_refused(session, refusal)
 
     def _start_shared_album_add(self, msg: dict[str, Any]) -> None:
         reply = {"event": "shared_album_added", "id": msg.get("id"), "album_id": msg.get("album_id")}
@@ -3129,6 +3250,101 @@ class SyncServer:
                     self._report_refused(session, refusal)
             finally:
                 self._work_ended()  # last: with the app gone the server may end now
+
+    def _start_shared_album_remove(self, msg: dict[str, Any]) -> None:
+        album_id, ids = msg.get("album_id"), msg.get("asset_ids")
+        reply = {"event": "shared_album_removed", "id": msg.get("id"), "album_id": album_id}
+        code = ""
+        if not self._removal_ok(album_id, ids):
+            code = "invalid_request"
+        elif not self.capabilities()["canSharedAlbums"]:
+            code = "writes_unavailable"
+        elif not self.db.has_shared_album(album_id):
+            code = "album_unavailable"
+        else:
+            with self._favorite_lock:
+                if self._shared_album_remove_busy or self._stop_event.is_set():
+                    code = "write_busy"
+                else:
+                    self._shared_album_remove_busy = True
+                    worker = threading.Thread(
+                        target=self._write_shared_album_remove, args=(reply, list(dict.fromkeys(ids))), daemon=True,
+                        name="chitra-shared-album-remove")
+                    try:
+                        worker.start()
+                        self._shared_album_remove_thread = worker  # shutdown() waits for it
+                    except BaseException:
+                        self._shared_album_remove_busy = False  # nothing was sent; goes back as command_failed
+                        raise
+        if code:
+            self._emit({**reply, "ok": False, "code": code, "removed": [], "failed": []})
+
+    def _write_shared_album_remove(self, reply: dict[str, Any], ids: list[str]) -> None:
+        """Delete posts of a Shared Album, for everyone in it, then take them out of the catalog.
+
+        Only those that the catalog says the user may delete are sent: iCloud's answer doesn't tell
+        (``delete_assets``). Every post ends in ``removed`` or ``failed``. A request that iCloud
+        clearly refused deleted nothing, and the next batch is still sent; the first one whose
+        outcome is unclear ends the run, and the next sync reads the album to see what became of it.
+        """
+        album_id = reply["album_id"]
+        removed: list[str] = []
+        failed: dict[str, str] = {}
+        gone = sent = False
+        refusal: Exception | None = None
+        session = self._current_session()  # before any request
+        api = session[0]
+        with self._state_lock:
+            shared_lib = self._shared_stream_lib if self._api is api else None
+        began = recording.clock()
+        try:
+            mine = self.db.removable_posts(album_id, ids)
+            failed = {i: "not_yours" for i in ids if i not in mine}
+            wanted = [i for i in ids if i in mine]
+            album = None
+            if wanted and shared_lib is not None:
+                album = next((a for a in self._list_shared_albums(shared_lib) or [] if a.id == album_id), None)
+                gone = album is None
+            for start in range(0, len(wanted), DELETE_BATCH):
+                if (album is None or self._api is not api or not self.capabilities()["canSharedAlbums"]
+                        or self._stop_event.is_set()):
+                    break
+                batch = wanted[start:start + DELETE_BATCH]
+                sent = True
+                try:
+                    answers = delete_assets(album.service, album._album_location, album_id, batch)
+                except SharedAlbumRefused as exc:
+                    self._log(f"Shared Album remove: {exc}")
+                    if exc.code == "busy":  # which doesn't say that nothing was deleted
+                        break
+                    failed.update(dict.fromkeys(batch, "refused"))
+                    continue
+                confirmed = [i for i in batch if answers.get(i)]
+                if confirmed and not self._retired:  # signed out meanwhile: this catalog is someone else's now
+                    with self._favorite_lock:  # see _upsert_rows()
+                        self.db.remove_album_members("icloud_shared", album_id, confirmed)
+                removed.extend(confirmed)
+                failed.update({i: "refused" for i in batch if answers.get(i) is False})
+                if len(answers) < len(batch):
+                    self._log(f"Shared Album remove: iCloud's answer left {len(batch) - len(answers)} posts out")
+                    break
+        except Exception as exc:
+            refusal = exc
+            # Not its text, which can quote what iCloud answered.
+            self._log(f"Shared Album remove: stopped by {type(exc).__name__}")
+        finally:
+            if sent and len(removed) + sum(code == "not_yours" for code in failed.values()) < len(ids):
+                try:
+                    if not self._retired:
+                        self.db.read_shared_album_again(album_id)
+                except Exception as exc:  # still answer
+                    self._log(f"Shared Album remove: could not have the album read again: {type(exc).__name__}")
+            with self._favorite_lock:
+                self._shared_album_remove_busy = False
+            if gone:  # the next listing takes it out of the catalog
+                self._emit({**reply, "ok": False, "code": "album_unavailable", "removed": [], "failed": []})
+            else:
+                self._answer_removal(reply, ids, removed, failed, began, session, refusal)
 
     def _album_to_post_to(self, shared_lib: Any, album_id: str) -> Any | None:
         """The Shared Album as iCloud has it now; None if it is gone or takes no posts any more."""
@@ -4362,6 +4578,23 @@ class SyncServer:
             self._emit({"event": "albums_updated"})
         return awaiting.keys() <= answers.keys()
 
+    def _let_back_in(self, lib: Any, zone_name: str, members: Iterable[tuple[str, str]]) -> None:
+        """Of the photos (album, asset) that iCloud just showed in the user's albums, let those that
+        Chitra took out come back if they were added again on another device.
+
+        What showed them may be older than the removal, or lag it, so their relations are looked up by
+        name, which is never behind. Raises unless iCloud answers for each: what showed them then
+        isn't stored, and the next sync reads it again.
+        """
+        removed = {f"{asset_id}-IN-{album_id}": (album_id, asset_id)
+                   for album_id, asset_id in self.db.removed_here(members)}
+        if not removed:
+            return
+        gone = _records_gone(lib, zone_name, list(removed))
+        self.db.let_back_in([member for name, member in removed.items() if gone.get(name) is False])
+        if len(gone) < len(removed):
+            raise ValueError("iCloud didn't say whether photos taken out of an album were added again")
+
     def _sync_user_albums(
         self,
         zone_name: str,
@@ -4404,6 +4637,7 @@ class SyncServer:
                 break
             try:
                 members, extra_rows = self._crawl_album_members(album_obj, zone_name, source_id="icloud")
+                self._let_back_in(lib, zone_name, ((album_id, m.asset_id) for m in members))
                 if extra_rows:
                     for start in range(0, len(extra_rows), DB_COMMIT_BATCH_SIZE):
                         u, d = self._upsert_asset_batch(extra_rows[start : start + DB_COMMIT_BATCH_SIZE])
@@ -4583,6 +4817,8 @@ class SyncServer:
                         is_key_asset=is_key,
                     )
 
+                # Before the token moves past this page, the only one that shows them.
+                self._let_back_in(lib, zone_name, (key for key, row in pending_ops.items() if row is not None))
                 new_token = z.get("syncToken")
                 more_coming = bool(z.get("moreComing", False))
                 if new_token:
@@ -4630,8 +4866,10 @@ class SyncServer:
         page_size: int = CRAWL_PAGE_SIZE,
         expected_total: int | None = None,
         stopping: Callable[[], bool] | None = None,
+        can_remove: Callable[[Any], bool] = lambda asset_record: False,
     ) -> tuple[list[AlbumMemberRow], list[AssetRow]]:
-        """``stopping`` ends it early, by raising; by default, when the running sync is to stop."""
+        """``stopping`` ends it early, by raising; by default, when the running sync is to stop.
+        ``can_remove`` says by its record whether the user may take a post out of a Shared Album."""
         stopping = stopping or self._sync_stopping
         members: list[AlbumMemberRow] = []
         extra_rows: list[AssetRow] = []
@@ -4683,6 +4921,7 @@ class SyncServer:
                         position=pos,
                         added_epoch_ms=added_ms,
                         is_key_asset=is_key,
+                        can_remove=can_remove(asset_rec),
                     )
                 )
                 pos += 1
@@ -4766,9 +5005,33 @@ class SyncServer:
 
         return album_map
 
+    def _shared_albums_caller(self, album: Any) -> str:
+        """The user's id in the Shared Albums ("" if iCloud doesn't say), asked once per session.
+        pyicloud reads the same answer for its listing, and drops it."""
+        service = album.service
+        if self._shared_caller is None or self._shared_caller[0] is not service:
+            url = album._library.shared_streams_url
+            self._shared_caller = (service, caller_id(service, url[:url.rindex("/") + 1]))
+        return self._shared_caller[1]
+
     def _read_shared_album(self, album: Any, album_id: str, *, sync_tag: str, expected_total: int | None = None,
                            stopping: Callable[[], bool] | None = None) -> None:
-        """Read a Shared Album's members and store them as its membership, with ``sync_tag``."""
+        """Read a Shared Album's members and store them as its membership, with ``sync_tag``.
+
+        As on icloud.com, the user may take out every post of an album of their own, else those they
+        posted. If iCloud can't be asked who they are, none for now, and the next sync reads the
+        album again.
+        """
+        owned = getattr(album, "sharing_type", None) == "owned"
+        caller = ""
+        if not owned:
+            try:
+                caller = self._shared_albums_caller(album)
+            except Exception as exc:
+                if _is_refusal(exc):
+                    raise
+                self._log(f"Shared Albums: could not ask who the user is in them: {type(exc).__name__}")
+                sync_tag = ""
         members, asset_rows = self._crawl_album_members(
             album,
             f"SharedStream:{album_id}",
@@ -4778,6 +5041,7 @@ class SyncServer:
             page_size=SHARED_STREAM_CRAWL_PAGE_SIZE,
             expected_total=expected_total,
             stopping=stopping,
+            can_remove=lambda record: owned or (caller != "" and str(_field_val(record, "contributedBy")) == caller),
         )
         for start in range(0, len(asset_rows), DB_COMMIT_BATCH_SIZE):
             self._upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])

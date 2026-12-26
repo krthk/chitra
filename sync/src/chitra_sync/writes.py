@@ -1,5 +1,9 @@
 """CloudKit writes. Never force-update a record or retry transport errors; only a
-write CloudKit turned down as busy is sent again."""
+write CloudKit turned down as busy is sent again.
+
+One delete is forced, without a change tag: that of a photo's relation to an album. The record holds
+only the photo's place in the album, so there is no change of another device to lose, it is what
+icloud.com sends, and deleting it twice does nothing more."""
 
 import base64
 import os
@@ -31,6 +35,7 @@ CONFLICTS = frozenset({"CONFLICT", "SERVER_RECORD_CHANGED"})
 NOT_ACKNOWLEDGED = "NOT_ACKNOWLEDGED"  # ours: the answer has no record for this write
 UNAVAILABLE = "UNAVAILABLE"  # ours: iCloud has no live photo by that name, so nothing was sent for it
 ALBUM_ADD_BATCH = 100  # photos per add_batch_to_album request; CloudKit takes at most 200 records
+ALBUM_REMOVE_BATCH = 100  # the same for remove_batch_from_album
 ASSET_WRITE_BATCH = 100  # the same for update_assets
 BUSY_BACKOFF_S = (0.5, 1.0, 2.0)  # the waits between tries; the last try's failure stands
 
@@ -427,42 +432,72 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
         raise WritesUnavailable(list(asset_ids))
     found = _photos(library._client, asset_ids, zone)
     on_unavailable([asset_id for asset_id in asset_ids if asset_id not in found])
+    return _send_relations(
+        library, {asset_id: album_relation(library, asset_id, album_id) for asset_id in asset_ids if asset_id in found},
+        so_already=CONFLICTS, on_done=on_added, authorize=authorize, on_busy=on_busy)
+
+
+def remove_batch_from_album(library: Any, asset_ids: list[str], album_id: str, *,
+                            on_removed: Callable[[list[str]], None], authorize: Callable[[], bool] = lambda: True,
+                            on_busy: Callable[[str], None] = lambda code: None) -> dict[str, str]:
+    """Take up to ``ALBUM_REMOVE_BATCH`` photos out of a user album in one request, by deleting their
+    relations. The photos stay, as does their place in other albums.
+
+    Returns the code of each photo that isn't confirmed, hears of the others through ``on_removed``,
+    and sends again or raises, all as ``add_batch_to_album`` does. Nothing is looked up first: a photo
+    that is no longer in the album counts as removed.
+    """
+    return _send_relations(
+        library, {asset_id: CKModifyOperation(operationType="forceDelete", record=CKWriteRecord(
+            recordName=f"{asset_id}-IN-{album_id}", recordType="CPLContainerRelation",
+            zoneID=CKZoneID(**library.zone_id))) for asset_id in asset_ids},
+        so_already=frozenset({"NOT_FOUND"}), on_done=on_removed, authorize=authorize, on_busy=on_busy)
+
+
+def _send_relations(library: Any, pending: dict[str, CKModifyOperation], *, so_already: frozenset[str],
+                    on_done: Callable[[list[str]], None], authorize: Callable[[], bool],
+                    on_busy: Callable[[str], None]) -> dict[str, str]:
+    """Send one relation write per photo in a request that isn't atomic, and those turned down as busy
+    again; returns the code of each photo that isn't confirmed. ``so_already`` are the refusals which
+    say that the relation is as asked. A delete is confirmed only by an answer that says deleted."""
     refused: dict[str, str] = {}
-    pending = {f"{asset_id}-IN-{album_id}": asset_id for asset_id in asset_ids if asset_id in found}
     if not pending:
         return refused
     waited = 0.0
     for tries, delay in enumerate((*BUSY_BACKOFF_S, None), 1):
         if not authorize():
-            raise WritesUnavailable(list(pending.values()))
-        operations = [album_relation(library, asset_id, album_id) for asset_id in pending.values()]
+            raise WritesUnavailable(list(pending))
         busy = whole = ""  # whole: every photo's, when the request was turned down as one
         try:
             with recording.attempt(tries, waited * 1000):
-                response = library._client.modify(operations=operations, zone_id=zone, atomic=False)
-            answers = {str(getattr(r, "recordName", None)): "" for r in response.records}
+                response = library._client.modify(operations=list(pending.values()),
+                                                  zone_id=CKZoneIDReq(**library.zone_id), atomic=False)
+            answers = {str(getattr(r, "recordName", None)): ("", getattr(r, "deleted", False) is True)
+                       for r in response.records}
         except PhotosApiError as exc:
             # pyicloud raises if any record failed; the payload still has every record's answer.
             payload = exc.payload if isinstance(exc.payload, dict) else {}
-            answers = {str(r.get("recordName")): str(r.get("serverErrorCode") or "")
+            answers = {str(r.get("recordName")): (str(r.get("serverErrorCode") or ""), r.get("deleted") is True)
                        for r in payload.get("records") or [] if isinstance(r, dict)}
             if not answers:
                 code = busy_code(exc)
                 if code is None or delay is None:
                     raise
                 busy = whole = code
-        added, again = [], {}
-        for name, asset_id in pending.items():
-            code = answers.get(name, whole or NOT_ACKNOWLEDGED)
-            if not code or code in CONFLICTS:  # a conflict: it was in the album
-                added.append(asset_id)
+        done, again = [], {}
+        for asset_id, operation in pending.items():
+            code, deleted = answers.get(operation.record.recordName, (whole or NOT_ACKNOWLEDGED, False))
+            if not code and operation.operationType == "forceDelete" and not deleted:
+                code = NOT_ACKNOWLEDGED
+            if not code or code in so_already:
+                done.append(asset_id)
             elif delay is not None and (code in RETRYABLE_RECORD_ERRORS or code == ATOMIC_ERROR):
-                again[name] = asset_id
+                again[asset_id] = operation
                 busy = code
             else:
                 refused[asset_id] = code
-        if added:
-            on_added(added)
+        if done:
+            on_done(done)
         pending = again
         if not pending or delay is None:
             break

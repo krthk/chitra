@@ -941,7 +941,7 @@
   "Filter shortcuts": "Filtra abbreviazioni",
   "No matching shortcuts.": "Nessuna abbreviazione corrispondente.",
   "Add to or remove from favorites": "Aggiungi o rimuovi dai preferiti",
-  "Delete photo or video": "Elimina foto o video",
+  "Delete photo or video, or remove it from an album": "Elimina foto o video, oppure rimuovi l’elemento da un album",
   "New Album…": "Nuovo album…",
   "New Album “%1”…": "Nuovo album “%1”…",
   "Add to Album…": "Aggiungi all’album…",
@@ -1000,6 +1000,49 @@
     "many": "iCloud non ha confermato l’aggiunta di %Ln foto a “%1”. Controlla l’album prima di riprovare.",
     "other": "iCloud non ha confermato l’aggiunta di %Ln foto a “%1”. Controlla l’album prima di riprovare."
   },
+  "Remove from Album": "Rimuovi dall’album",
+  "Remove from Album…": "Rimuovi dall’album…",
+  "Remove %Ln Photos from Album": {
+    "one": "Rimuovi %Ln foto dall’album",
+    "many": "Rimuovi %Ln foto dall’album",
+    "other": "Rimuovi %Ln foto dall’album"
+  },
+  "Remove %Ln Photos from Album…": {
+    "one": "Rimuovi %Ln foto dall’album…",
+    "many": "Rimuovi %Ln foto dall’album…",
+    "other": "Rimuovi %Ln foto dall’album…"
+  },
+  "Removed %Ln photos from “%1”.": {
+    "one": "%Ln foto è stata rimossa da “%1”.",
+    "many": "%Ln foto sono state rimosse da “%1”.",
+    "other": "%Ln foto sono state rimosse da “%1”."
+  },
+  "%Ln photos couldn’t be removed from “%1”.": {
+    "one": "Non è stato possibile rimuovere %Ln foto da “%1”.",
+    "many": "Non è stato possibile rimuovere %Ln foto da “%1”.",
+    "other": "Non è stato possibile rimuovere %Ln foto da “%1”."
+  },
+  "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
+    "one": "iCloud non ha confermato la rimozione di %Ln foto da “%1”. Controlla l’album prima di riprovare.",
+    "many": "iCloud non ha confermato la rimozione di %Ln foto da “%1”. Controlla l’album prima di riprovare.",
+    "other": "iCloud non ha confermato la rimozione di %Ln foto da “%1”. Controlla l’album prima di riprovare."
+  },
+  "Adds the photos to the album again (Ctrl+Z)": "Aggiunge di nuovo le foto all’album (Ctrl+Z)",
+  "You can only remove photos you posted.": "Puoi rimuovere solo le foto che hai pubblicato.",
+  "Remove %Ln photos from “%1” for everyone?": {
+    "one": "Rimuovere %Ln foto da “%1” per tutti?",
+    "many": "Rimuovere %Ln foto da “%1” per tutti?",
+    "other": "Rimuovere %Ln foto da “%1” per tutti?"
+  },
+  "This can’t be undone. The photos in your library stay.": "L’operazione non può essere annullata. Le foto nella tua libreria restano.",
+  "%Ln photos were posted by someone else and stay.": {
+    "one": "%Ln foto è stata pubblicata da un’altra persona e resta.",
+    "many": "%Ln foto sono state pubblicate da altre persone e restano.",
+    "other": "%Ln foto sono state pubblicate da altre persone e restano."
+  },
+  "Remove from Album keeps it in your library.": "“Rimuovi dall’album” la mantiene nella tua libreria.",
+  "Remove from Album keeps them in your library.": "“Rimuovi dall’album” le mantiene nella tua libreria.",
+  "Undo removing photos from an album": "Annulla la rimozione di foto da un album",
   "Up to date": "Aggiornata",
   "Checked just now": "Controllato proprio ora",
   "Checked %Ln minutes ago": {

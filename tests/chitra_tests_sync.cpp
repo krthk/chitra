@@ -484,7 +484,7 @@ exit 1
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 28);
+            QCOMPARE(sent.first().value("protocol").toInt(), 29);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
             QCOMPARE(sent.first().value("record"), QJsonValue(false)); // diagnostics.record is off
 
@@ -507,7 +507,7 @@ exit 1
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 28);
+            QCOMPARE(sent.first().value("protocol").toInt(), 29);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
             QCOMPARE(sent.first().value("record"), QJsonValue(true));
         }
@@ -891,7 +891,7 @@ exit 1
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 28);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 29);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -2711,6 +2711,445 @@ exit 1
             QTRY_COMPARE(rig.backend->errorMessage() + rig.backend->noticeMessage(),
                          (mode.isEmpty() ? QString("Deleted “%1”.") : QString("Couldn’t delete “%1”. Try again.")).arg(title));
         }
+    }
+
+    // album_remove and shared_album_remove (v29): one command that names the album and its photos, each behind
+    // its own capability, and an answer told apart by its id.
+    void removingFromAnAlbumSpeaksTheProtocol() {
+        RemovalRig rig; // for its catalog and sidecar
+        QVERIFY(rig.start("no_shared"));
+        rig.backend.reset();
+        QFile::remove(rig.dir.filePath("upload.commands"));
+        chitra::CatalogDb db(rig.dbPath());
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, rig.opts.cacheDir);
+        chitra::ICloudSource source(&db, &cache, rig.opts.sessionDir, rig.opts.syncExecutable, true);
+        using Failed = QMap<QString, QString>;
+        struct Answer { int id; QStringList removed; Failed failed; QString code; };
+        QList<Answer> answers;
+        connect(&source, &chitra::ICloudSource::albumRemoved, &source,
+                [&](int id, const QStringList &removed, const Failed &failed, const QString &code) {
+                    answers.append({id, removed, failed, code});
+                });
+        QSignalSpy albums(&source, &chitra::ICloudSource::albumsChanged);
+        QCOMPARE(source.removeFromAlbum("TRIP", {"P1"}), 0); // no sidecar, so no capability
+        source.start();
+        QTRY_VERIFY(source.capabilities().albums);
+        QCOMPARE(source.removeFromSharedAlbum("SH1", {"S1"}), 0); // needs canSharedAlbums
+        QCOMPARE(source.removeFromAlbum({}, {"P1"}), 0);
+        QCOMPARE(source.removeFromAlbum("TRIP", {}), 0);
+        QCOMPARE(source.removeFromAlbum("TRIP", QStringList(501, "P1")), 0);
+        const int first = source.removeFromAlbum("TRIP", {"P2", "P1"});
+        QVERIFY(first > 0);
+        QTRY_COMPARE(answers.size(), 1);
+        QCOMPARE(answers.at(0).id, first);
+        QCOMPARE(answers.at(0).removed, (QStringList{"P2", "P1"}));
+        QVERIFY(answers.at(0).failed.isEmpty() && answers.at(0).code.isEmpty());
+        QCOMPARE(albums.size(), 1); // told before the answer
+        source.stop();
+
+        QVERIFY(rig.setMode("remove_fails:refused,not_yours"));
+        source.start();
+        QTRY_VERIFY(source.capabilities().sharedAlbums);
+        const int second = source.removeFromSharedAlbum("SH1", {"S1", "S2", "S3"});
+        QTRY_COMPARE(answers.size(), 2);
+        QCOMPARE(answers.at(1).id, second);
+        QCOMPARE(answers.at(1).removed, QStringList{"S1"});
+        QCOMPARE(answers.at(1).failed, (Failed{{"S2", "refused"}, {"S3", "not_yours"}}));
+        QCOMPARE(answers.at(1).code, QString("shared_album_remove_failed"));
+        QCOMPARE(rig.commands(), (QList<QJsonObject>{
+            {{"cmd", "album_remove"}, {"id", first}, {"album_id", "TRIP"}, {"asset_ids", QJsonArray{"P2", "P1"}}},
+            {{"cmd", "shared_album_remove"}, {"id", second}, {"album_id", "SH1"}, {"asset_ids", QJsonArray{"S1", "S2", "S3"}}}}));
+        source.stop();
+    }
+
+    // #33: the photos leave the view once iCloud confirms it, stay in the library, and Undo puts back exactly
+    // those, in that album, once.
+    void removedPhotosLeaveTheAlbumAndUndoPutsThemBack() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("TRIP", {"P1", "P2", "P3", "P4", "SLIB"}, "remove_holds"));
+        chitra::AlbumRemoval *removal = rig.removal();
+        rig.select({"P3", "P2"});
+        rig.backend->setFocusedIndex(rig.index("P2"));
+        QCOMPARE(rig.backend->removalTarget().value("count").toInt(), 2);
+        removal->start();
+        QVERIFY(removal->removing() && !removal->asking());
+        // One at a time, and no other change to these photos meanwhile.
+        for (const QVariantMap &target : {rig.backend->removalTarget(), rig.backend->albumTarget()})
+            QVERIFY(target.value("available").toBool() && !target.value("enabled").toBool());
+        removal->start();
+        removal->removeFrom("TRIP", "Trip", {"P4"});
+        QTRY_COMPARE(rig.commands().size(), 1);
+        QTest::qWait(100);
+        QCOMPARE(rig.shown(), (QStringList{"P1", "P2", "P3", "P4", "SLIB"})); // until iCloud confirms it
+        QCOMPARE(rig.backend->selectedCount(), 2);
+        rig.answer();
+        const QString notice = "Removed 2 photos from “Trip”.";
+        QTRY_COMPARE(rig.backend->noticeMessage(), notice);
+        QTRY_COMPARE(rig.shown(), (QStringList{"P1", "P4", "SLIB"}));
+        QCOMPARE(rig.backend->selectedCount(), 0);
+        QCOMPARE(rig.focused(), QString("P4")); // the next that stays
+        QCOMPARE(rig.sent(), QStringList{"album_remove TRIP P2,P3"});
+        QVERIFY(rig.backend->database()->getAsset("icloud", "P2"));
+
+        // The album is still open: it takes them back all the same.
+        QVERIFY(removal->canUndo());
+        removal->undo();
+        QVERIFY(!removal->canUndo());
+        removal->undo();
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Added 2 photos to “Trip”."));
+        QTRY_COMPARE(rig.shown(), (QStringList{"P1", "P2", "P3", "P4", "SLIB"}));
+        QTest::qWait(100);
+        QCOMPARE(rig.sent(), (QStringList{"album_remove TRIP P2,P3", "album_add TRIP P2,P3"}));
+        QVERIFY(!removal->canUndo());
+    }
+
+    // The user can be elsewhere before the answer comes: the notice and Undo are still about that album, and what
+    // is selected there stays.
+    void removalIsAboutTheAlbumItBeganIn() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("TRIP", {"P1", "P2", "P3", "P4", "SLIB"}, "remove_holds"));
+        rig.select({"P1", "P2"});
+        rig.removal()->start();
+        rig.backend->openAlbum("icloud", "INNER");
+        rig.backend->setView("all");
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        rig.select({"P1", "P3"});
+        rig.backend->setFocusedIndex(rig.index("P1"));
+        rig.answer();
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Removed 2 photos from “Trip”."));
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->totalCount(), 7);
+        QCOMPARE(rig.backend->selectedCount(), 2);
+        QCOMPARE(rig.focused(), QString("P1"));
+        rig.removal()->undo();
+        QTRY_COMPARE(rig.sent(), (QStringList{"album_remove TRIP P1,P2", "album_add TRIP P1,P2"}));
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Added 2 photos to “Trip”."));
+    }
+
+    // Undo goes with its notice, and with what it needs.
+    void undoOfARemovalEnds_data() {
+        QTest::addColumn<QString>("by");
+        for (const char *by : {"dismissed", "replaced", "error", "files-added", "albums-closed", "signed-out", "time"})
+            QTest::newRow(by) << QString(by);
+    }
+    void undoOfARemovalEnds() {
+        QFETCH(QString, by);
+        RemovalRig rig;
+        QVERIFY(rig.startIn("TRIP", {"P1", "P2", "P3", "P4", "SLIB"}));
+        rig.backend->setFocusedIndex(rig.index("P2"));
+        rig.removal()->start();
+        QTRY_VERIFY(rig.removal()->canUndo());
+        if (by == "dismissed") {
+            rig.backend->clearNotice();
+        } else if (by == "replaced") {
+            rig.picker()->openNew();
+            rig.picker()->create("Peaks");
+            QVERIFY(!rig.removal()->canUndo());
+        } else if (by == "error") {
+            emit rig.backend->icloudSource()->errorOccurred("Something went wrong.");
+        } else if (by == "albums-closed") {
+            QVERIFY(rig.setMode("libraries_closed"));
+            rig.backend->refreshNow();
+        } else if (by == "signed-out") {
+            rig.backend->signOut(false);
+        } else if (by == "files-added") { // Ctrl+Z is about those now
+            const QString file = rig.dir.filePath("new.jpg");
+            QFile photo(file);
+            QVERIFY(photo.open(QIODevice::WriteOnly) && photo.write(tinyJpeg()) > 0);
+            photo.close();
+            rig.backend->uploads()->addPaths({file});
+            QTRY_VERIFY(!rig.backend->uploads()->undoText().isEmpty());
+            QVERIFY(!rig.removal()->canUndo());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!rig.removal()->canUndo(), 30000); // "time": by itself
+        rig.removal()->undo();
+        QTest::qWait(100);
+        QCOMPARE(rig.sent().first(), QString("album_remove TRIP P2"));
+        QVERIFY2(rig.sent().filter("album_add").isEmpty(), qPrintable(rig.sent().join('\n')));
+    }
+
+    // While photos are being posted nothing can be added to an album: the offer stays for another try.
+    void undoOfARemovalWaitsForAPost() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("TRIP", {"P1", "P2", "P3", "P4", "SLIB"}, "add_holds"));
+        rig.backend->setFocusedIndex(rig.index("P1"));
+        QTRY_VERIFY(rig.backend->albumTarget().value("enabled").toBool());
+        rig.picker()->open();
+        QTRY_VERIFY(rig.picker()->asking());
+        rig.picker()->postTo("PARTY");
+        QTRY_VERIFY(rig.picker()->posting());
+        rig.backend->setFocusedIndex(rig.index("P2"));
+        rig.removal()->start();
+        QTRY_VERIFY(rig.removal()->canUndo());
+        rig.removal()->undo();
+        QVERIFY(rig.removal()->canUndo());
+        QCOMPARE(rig.backend->noticeMessage(), QString("Still adding the last photos. Try again in a moment."));
+        QVERIFY2(rig.sent().filter("album_add TRIP").isEmpty(), qPrintable(rig.sent().join('\n')));
+        rig.picker()->stopPosting();
+    }
+
+    void photosThatWereNotRemovedStayAndSaySo_data() {
+        QTest::addColumn<bool>("shared");
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<int>("left");
+        QTest::addColumn<QString>("message");
+        const QString failed = "%1 couldn’t be removed from “%2”.";
+        const QString check = "iCloud didn’t confirm removing %1 from “%2”. Check the album before trying again.";
+        for (const bool shared : {false, true}) {
+            const auto row = [&](const char *name, const QByteArray &mode, int left, const QString &message) {
+                QTest::addRow("%s%s", shared ? "shared-" : "", name) << shared << mode << left
+                    << message.arg(left == 1 ? "1 photos" : "3 photos", shared ? "Family" : "Trip");
+            };
+            row("refused", "remove_fails:refused,refused,refused", 3, failed);
+            row("one-refused", "remove_fails:refused", 1, failed);
+            row("one-not-confirmed", "remove_fails:not_confirmed", 1, check);
+            row("some-of-each", "remove_fails:refused,not_confirmed,refused", 3, check);
+            row("busy", "remove_turned_down:write_busy", 3, failed);
+            row("album-gone", "remove_turned_down:album_unavailable", 3, failed);
+            row("command-failed", "remove_raises", 3, failed);
+            row("no-word", "remove_turned_down:", 3, check);
+            row("sidecar-stops", "remove_exits", 3, check);
+            row("signed-out", "remove_silent", 3, check);
+        }
+        QTest::newRow("shared-not-yours") << true << QByteArray("remove_fails:not_yours") << 1
+            << failed.arg("1 photos", "Family");
+    }
+    void photosThatWereNotRemovedStayAndSaySo() {
+        QFETCH(bool, shared);
+        QFETCH(QByteArray, mode);
+        QFETCH(int, left);
+        QFETCH(QString, message);
+        RemovalRig rig;
+        if (shared)
+            QVERIFY(rig.startIn("SH1", {"S1", "S2", "S3", "S4"}, mode));
+        else
+            QVERIFY(rig.startIn("TRIP", {"P1", "P2", "P3", "P4", "SLIB"}, mode));
+        const QStringList before = rig.shown(), asked = before.mid(0, 3);
+        rig.select(asked);
+        rig.removal()->start();
+        if (shared) {
+            QTRY_VERIFY(rig.removal()->asking());
+            rig.removal()->confirm();
+        }
+        QVERIFY(rig.removal()->removing());
+        if (mode == "remove_silent") {
+            QTRY_COMPARE(rig.sent().size(), 1);
+            rig.backend->signOut(false);
+        }
+        QTRY_COMPARE(rig.backend->errorMessage(), message);
+        QVERIFY(!rig.removal()->removing());
+        const bool undoable = !shared && left == 1; // the two that did leave
+        QTRY_COMPARE(rig.removal()->canUndo(), undoable);
+        QTRY_COMPARE(rig.shown(), before.mid(left == 1 ? 2 : 0));
+        QCOMPARE(rig.backend->selectedCount(), left); // to try again, or to look at
+        QTest::qWait(100);
+        QCOMPARE(rig.backend->errorMessage(), message); // it is what stays on screen
+        QCOMPARE(rig.sent(), QStringList{QStringLiteral("%1 %2").arg(shared ? "shared_album_remove SH1" : "album_remove TRIP",
+                                                                      asked.join(','))}); // and once
+        if (undoable) {
+            rig.removal()->undo();
+            QTRY_COMPARE(rig.sent().last(), "album_add TRIP " + asked.mid(0, 2).join(','));
+            QTRY_COMPARE(rig.shown(), before);
+        }
+    }
+
+    // The viewer shows the next photo, and closes with the last one. All of them are still in the library, and
+    // Back finds them there.
+    void removingInTheViewerMovesOn() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("TRIP", {"P1", "P2", "P3", "P4", "SLIB"}));
+        rig.backend->setView("all");
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        rig.backend->openViewer(rig.index("P3"));
+        rig.backend->openAlbum("icloud", "TRIP");
+        QTRY_COMPARE(rig.shown().size(), 5);
+        rig.backend->openViewer(rig.index("P3"));
+        const auto viewed = [&] { return rig.backend->viewerAsset().value("assetId").toString(); };
+        for (const auto &[photo, next] : {std::pair{"P3", "P4"}, {"P4", "SLIB"}, {"SLIB", "P2"}, {"P2", "P1"}, {"P1", ""}}) {
+            QCOMPARE(viewed(), QString(photo));
+            QTRY_VERIFY(rig.backend->removalTarget().value("enabled").toBool());
+            rig.removal()->start();
+            QTRY_COMPARE(viewed(), QString(next));
+            QTRY_VERIFY(!rig.removal()->removing());
+        }
+        QVERIFY(!rig.backend->viewerOpen());
+        QCOMPARE(rig.backend->totalCount(), 0);
+        QCOMPARE(rig.backend->activeAlbumId(), QString("TRIP"));
+        QCOMPARE(rig.sent(), (QStringList{"album_remove TRIP P3", "album_remove TRIP P4", "album_remove TRIP SLIB",
+                                          "album_remove TRIP P2", "album_remove TRIP P1"}));
+        rig.backend->goBack();
+        if (rig.backend->activeView() != "all")
+            rig.backend->goBack();
+        QCOMPARE(rig.backend->activeView(), QString("all"));
+        QTRY_COMPARE(rig.backend->totalCount(), 7);
+        for (const char *id : {"P1", "P2", "P3", "P4", "SLIB"})
+            QVERIFY(rig.index(id) >= 0);
+    }
+
+    // #669: only the posts the user may remove are asked about and sent.
+    void onlyTheUsersOwnPostsAreRemoved() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("SH1", {"S1", "S2", "S3", "S4"}));
+        chitra::AlbumRemoval *removal = rig.removal();
+        const auto ask = [&](const QStringList &ids) {
+            rig.select(ids);
+            removal->start();
+            return QTest::qWaitFor([&] { return !removal->checking(); });
+        };
+        // Someone else's: no question.
+        QVERIFY(execSql(rig.dbPath(), "UPDATE album_assets SET can_remove = 0 WHERE asset_id IN ('S2', 'S4');"));
+        QVERIFY(ask({"S4", "S2"}));
+        QVERIFY(!removal->asking());
+        QCOMPARE(rig.backend->noticeMessage(), QString("You can only remove photos you posted."));
+        // Some: those that can go are counted, and nothing is sent before the user agrees.
+        QVERIFY(ask({"S1", "S2", "S3", "S4"}));
+        QVERIFY(removal->asking());
+        QCOMPARE(removal->count(), 2);
+        QCOMPARE(removal->leftOut(), 2);
+        QCOMPARE(removal->title(), QString("Family"));
+        removal->cancel();
+        removal->confirm();
+        QVERIFY(!removal->asking() && !removal->removing());
+        QTest::qWait(100);
+        QVERIFY(rig.sent().isEmpty());
+        QCOMPARE(rig.backend->selectedCount(), 4);
+
+        QVERIFY(ask({"S1", "S2", "S3", "S4"}));
+        removal->confirm();
+        removal->confirm(); // a second press
+        QTRY_COMPARE(rig.backend->noticeMessage(), QString("Removed 2 photos from “Family”."));
+        QTRY_COMPARE(rig.shown(), (QStringList{"S2", "S4"}));
+        QVERIFY(!removal->canUndo());
+        QCOMPARE(rig.backend->selectedCount(), 0);
+        QCOMPARE(rig.sent(), QStringList{"shared_album_remove SH1 S1,S3"});
+    }
+
+    // What the user selects while the posts are looked up isn't what is removed, and stays selected.
+    void aSelectionMadeWhilePostsAreLookedUpStays() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("SH1", {"S1", "S2", "S3", "S4"}));
+        rig.select({"S1", "S2"});
+        rig.removal()->start();
+        QVERIFY(rig.removal()->checking());
+        rig.select({"S3", "S4"});
+        QTRY_VERIFY(rig.removal()->asking());
+        rig.removal()->confirm();
+        QTRY_COMPARE(rig.shown(), (QStringList{"S3", "S4"}));
+        QCOMPARE(rig.sent(), QStringList{"shared_album_remove SH1 S1,S2"});
+        QCOMPARE(rig.backend->selectedCount(), 2);
+    }
+
+    // The question ends with what it is about.
+    void removingPostsEndsWithTheirAlbumOrTheConnection() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("SH1", {"S1", "S2", "S3", "S4"}));
+        const auto ask = [&] {
+            rig.backend->setFocusedIndex(0);
+            rig.removal()->start();
+            return QTest::qWaitFor([&] { return rig.removal()->asking(); });
+        };
+        const auto sync = [&](const char *mode) {
+            QVERIFY(rig.setMode(mode));
+            rig.backend->refreshNow();
+        };
+        QVERIFY(ask());
+        QVERIFY(execSql(rig.dbPath(), "UPDATE albums SET title = 'Trip 2' WHERE album_id = 'TRIP';"));
+        sync("albums_updated"); // something else changed
+        QTRY_VERIFY(rig.backend->userAlbums().last().toMap().value("title").toString() == "Trip 2"
+                    || rig.backend->userAlbums().first().toMap().value("title").toString() == "Trip 2");
+        QVERIFY(rig.removal()->asking());
+        sync("shared_closed");
+        QTRY_VERIFY(!rig.removal()->asking());
+        QVERIFY(!rig.backend->removalTarget().value("available").toBool());
+
+        rig.backend.reset();
+        QVERIFY(rig.setMode(""));
+        rig.backend = std::make_unique<chitra::Backend>(rig.opts, new FakeFilePicker);
+        QTRY_VERIFY(rig.backend->canSharedAlbums() && rig.backend->sharedAlbums().size() == 2);
+        rig.backend->openAlbum("icloud_shared", "SH1");
+        QTRY_COMPARE(rig.shown().size(), 4);
+        QVERIFY(ask());
+        QVERIFY(execSql(rig.dbPath(), "UPDATE albums SET is_deleted = 1 WHERE album_id = 'SH1';"));
+        sync("albums_updated");
+        QTRY_VERIFY(!rig.removal()->asking());
+        QTest::qWait(100);
+        QVERIFY(rig.sent().isEmpty());
+    }
+
+    void removingIsOnlyOfferedInAnAlbum() {
+        const auto refuses = [](RemovalRig &rig, bool available) {
+            const QVariantMap target = rig.backend->removalTarget();
+            rig.removal()->start();
+            QTest::qWait(50);
+            return target.value("available").toBool() == available && !target.value("enabled").toBool()
+                && !rig.removal()->removing() && !rig.removal()->asking() && rig.sent().isEmpty();
+        };
+        {
+            RemovalRig rig;
+            QVERIFY(rig.startIn("TRIP", {"P1", "P2", "P3", "P4", "SLIB"}));
+            rig.backend->setGridGranularity("months"); // cards: nobody sees the focused photo
+            QVERIFY(refuses(rig, false));
+            rig.backend->setGridGranularity("days");
+            rig.backend->setView("all");
+            QTRY_COMPARE(rig.backend->totalCount(), 7);
+            rig.select({"P1"});
+            QVERIFY(refuses(rig, false));
+            rig.backend->setView("favorites");
+            QVERIFY(refuses(rig, false));
+            rig.backend->showSource("icloud_shared");
+            QTRY_VERIFY(rig.backend->totalCount() > 0);
+            rig.backend->selectAll();
+            QVERIFY(refuses(rig, false));
+            rig.backend->openMap();
+            QVERIFY(refuses(rig, false));
+            // The user's last change to an album comes first.
+            rig.backend->openAlbum("icloud", "TRIP");
+            QTRY_COMPARE(rig.shown(), (QStringList{"P1", "P2", "P3", "P4", "SLIB"}));
+            rig.select({"P1"});
+            rig.picker()->open();
+            QVERIFY(!rig.picker()->idle());
+            rig.removal()->start();
+            QVERIFY(!rig.removal()->removing());
+            QCOMPARE(rig.backend->noticeMessage(), QString("Still saving your last change. Try again in a moment."));
+        }
+        {
+            RemovalRig rig; // too many for one change
+            QVERIFY(rig.start({}, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 500) "
+                                  "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day) "
+                                  "SELECT 'icloud', 'm' || i, 'm' || i, 'PrimarySync', 1757000000000 - i, 20250904 FROM n;"
+                                  "INSERT INTO album_assets (source_id, album_id, asset_id) "
+                                  "SELECT 'icloud', 'TRIP', asset_id FROM assets WHERE asset_id LIKE 'm%';"));
+            QTRY_VERIFY(rig.backend->canAlbums());
+            rig.backend->openAlbum("icloud", "TRIP");
+            QTRY_COMPARE(rig.backend->totalCount(), 506);
+            rig.backend->selectAll();
+            QVERIFY(rig.backend->removalTarget().value("tooMany").toBool());
+            QVERIFY(refuses(rig, true));
+        }
+        for (const auto &[mode, album, writes] : {std::tuple{"no_albums", "TRIP", true}, {"", "TRIP", false},
+                                                  {"no_shared", "SH1", true}}) {
+            RemovalRig rig;
+            QVERIFY(rig.start(mode, {}, writes));
+            QTRY_COMPARE(rig.backend->authState(), QString("authenticated"));
+            rig.backend->openAlbum(QLatin1String(album) == "TRIP" ? "icloud" : "icloud_shared", album);
+            QTRY_VERIFY(rig.shown().size() >= 4);
+            rig.backend->selectAll();
+            QTest::qWait(100);
+            QVERIFY(refuses(rig, false));
+        }
+    }
+
+    // Dragged from a Shared Album, posts are still no photos of the library.
+    void postsAreNotPhotosOfTheLibrary() {
+        RemovalRig rig;
+        QVERIFY(rig.startIn("SH1", {"S1", "S2", "S3", "S4"}));
+        rig.backend->selectAll();
+        for (const QVariantMap &target : {rig.backend->albumTarget(), rig.backend->deleteTarget(), rig.backend->favoriteTarget()})
+            QVERIFY(!target.value("available").toBool() && target.value("count").toInt() == 0);
+        QCOMPARE(rig.backend->removalTarget().value("count").toInt(), 4);
+        rig.picker()->open();
+        QVERIFY(rig.picker()->idle());
     }
 
     void albumTitlesAreOneLine() {

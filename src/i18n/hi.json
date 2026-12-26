@@ -871,7 +871,7 @@
   "Filter shortcuts": "शॉर्टकट फ़िल्टर करें",
   "No matching shortcuts.": "कोई मिलता-जुलता शॉर्टकट नहीं।",
   "Add to or remove from favorites": "पसंदीदा में जोड़ें या हटाएँ",
-  "Delete photo or video": "फ़ोटो या वीडियो डिलीट करें",
+  "Delete photo or video, or remove it from an album": "फ़ोटो या वीडियो डिलीट करें, या उसे ऐल्बम से हटाएँ",
   "New Album…": "नया ऐल्बम…",
   "New Album “%1”…": "नया ऐल्बम “%1”…",
   "Add to Album…": "ऐल्बम में जोड़ें…",
@@ -921,6 +921,42 @@
     "one": "iCloud ने “%1” में %Ln फ़ोटो जोड़ने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।",
     "other": "iCloud ने “%1” में %Ln फ़ोटो जोड़ने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।"
   },
+  "Remove from Album": "ऐल्बम से हटाएँ",
+  "Remove from Album…": "ऐल्बम से हटाएँ…",
+  "Remove %Ln Photos from Album": {
+    "one": "%Ln फ़ोटो ऐल्बम से हटाएँ",
+    "other": "%Ln फ़ोटो ऐल्बम से हटाएँ"
+  },
+  "Remove %Ln Photos from Album…": {
+    "one": "%Ln फ़ोटो ऐल्बम से हटाएँ…",
+    "other": "%Ln फ़ोटो ऐल्बम से हटाएँ…"
+  },
+  "Removed %Ln photos from “%1”.": {
+    "one": "“%1” से %Ln फ़ोटो हटाया गया।",
+    "other": "“%1” से %Ln फ़ोटो हटाए गए।"
+  },
+  "%Ln photos couldn’t be removed from “%1”.": {
+    "one": "“%1” से %Ln फ़ोटो नहीं हटाया जा सका।",
+    "other": "“%1” से %Ln फ़ोटो नहीं हटाए जा सके।"
+  },
+  "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
+    "one": "iCloud ने “%1” से %Ln फ़ोटो हटाने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।",
+    "other": "iCloud ने “%1” से %Ln फ़ोटो हटाने की पुष्टि नहीं की। फिर से कोशिश करने से पहले ऐल्बम देखें।"
+  },
+  "Adds the photos to the album again (Ctrl+Z)": "फ़ोटो को ऐल्बम में फिर से जोड़ता है (Ctrl+Z)",
+  "You can only remove photos you posted.": "आप केवल वही फ़ोटो हटा सकते हैं जो आपने पोस्ट किए हैं।",
+  "Remove %Ln photos from “%1” for everyone?": {
+    "one": "“%1” से %Ln फ़ोटो सभी के लिए हटाएँ?",
+    "other": "“%1” से %Ln फ़ोटो सभी के लिए हटाएँ?"
+  },
+  "This can’t be undone. The photos in your library stay.": "इसे पूर्ववत नहीं किया जा सकता। आपकी लाइब्रेरी के फ़ोटो बने रहेंगे।",
+  "%Ln photos were posted by someone else and stay.": {
+    "one": "%Ln फ़ोटो किसी और ने पोस्ट किया है और वह बना रहेगा।",
+    "other": "%Ln फ़ोटो दूसरों ने पोस्ट किए हैं और वे बने रहेंगे।"
+  },
+  "Remove from Album keeps it in your library.": "“ऐल्बम से हटाएँ” चुनने पर यह आपकी लाइब्रेरी में बना रहता है।",
+  "Remove from Album keeps them in your library.": "“ऐल्बम से हटाएँ” चुनने पर ये आपकी लाइब्रेरी में बने रहते हैं।",
+  "Undo removing photos from an album": "ऐल्बम से फ़ोटो हटाना पूर्ववत करें",
   "Up to date": "अप-टू-डेट",
   "Checked just now": "अभी-अभी जाँचा गया",
   "Checked %Ln minutes ago": {

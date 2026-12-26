@@ -112,6 +112,9 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 ./bin/qa shot --view proposal --theme both              # the sheet `chitra propose album` opens
 ./bin/qa shot --view album-picker --theme both          # the Add to Album sheet (`A`), for three selected photos
 ./bin/qa shot --view album-post --theme both            # its question before posting them to a Shared Album
+./bin/qa shot --view album-delete --theme both          # what `Del` asks in an album, for three selected photos
+./bin/qa shot --view album-removed                      # the notice with Undo once they are out of it
+./bin/qa shot --view post-remove --theme both           # the question before posts leave a Shared Album
 ./bin/qa shot --docs                                    # regenerate docs/screenshot*.png and social-preview.png
 ```
 

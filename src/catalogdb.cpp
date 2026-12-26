@@ -853,6 +853,30 @@ QVector<CatalogDb::AlbumCandidate> CatalogDb::albumCandidates(const QStringList 
     return found;
 }
 
+QStringList CatalogDb::removablePosts(const QString &albumId, const QStringList &assetIds) const {
+    QSet<QString> removable;
+    {
+        QMutexLocker locker(&m_mutex);
+        sqlite3_stmt *stmt = nullptr;
+        if (m_db && sqlite3_prepare_v2(m_db,
+                                       "SELECT asset_id FROM album_assets "
+                                       "WHERE source_id = 'icloud_shared' AND album_id = ?1 AND can_remove = 1;",
+                                       -1, &stmt, nullptr) == SQLITE_OK) {
+            const QByteArray id = albumId.toUtf8();
+            sqlite3_bind_text(stmt, 1, id.constData(), id.size(), SQLITE_TRANSIENT);
+            while (sqlite3_step(stmt) == SQLITE_ROW)
+                removable.insert(QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0))));
+        }
+        sqlite3_finalize(stmt);
+    }
+    QStringList found;
+    for (const QString &assetId : assetIds) {
+        if (removable.contains(assetId))
+            found << assetId;
+    }
+    return found;
+}
+
 QString CatalogDb::uploadPath(const QString &placeholderId) const {
     QMutexLocker locker(&m_mutex);
     bool ok = false;

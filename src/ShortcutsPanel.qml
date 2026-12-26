@@ -87,7 +87,9 @@ Item {
                 { combos: [["Ctrl", "C"]], action: qsTr("Copy photo or video to clipboard") },
                 { combos: [["Ctrl", "S"]], action: qsTr("Export originals") },
                 { combos: [["Ctrl", "O"]], action: qsTr("Open photo or video with another app") },
-                { combos: [["Del"], ["Backspace"]], action: qsTr("Delete photo or video"), hidden: !(b && b.canDelete) },
+                { combos: [["Del"], ["Backspace"]], action: qsTr("Delete photo or video, or remove it from an album"),
+                  hidden: !(b && b.canDelete) },
+                { combos: [["Ctrl", "Z"]], action: qsTr("Undo removing photos from an album"), hidden: !(b && b.canAlbums) },
                 { combos: [["Menu"], ["Shift", "F10"]], action: qsTr("Open context menu") }
             ] },
             { id: "viewer", title: qsTr("In a photo or video"), rows: [

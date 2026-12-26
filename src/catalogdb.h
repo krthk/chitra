@@ -85,6 +85,8 @@ public:
         QString problem;
     };
     QVector<AlbumCandidate> albumCandidates(const QStringList &assetIds) const;
+    // Which of these posts of a Shared Album the user may take out of it, in the order given (album_assets.can_remove).
+    QStringList removablePosts(const QString &albumId, const QStringList &assetIds) const;
     // The file an upload placeholder (source 'upload', asset id 'u<upload_id>') stands for;
     // empty once the upload has landed or was discarded.
     QString uploadPath(const QString &placeholderId) const;

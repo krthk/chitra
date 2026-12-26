@@ -1944,6 +1944,7 @@ for line in sys.stdin:
             {"uploadConfirmDialog", "uploadConfirmSheetLoader", "uploadConfirmAddButton"},
             {"deleteDialog", "deleteSheetLoader", "deleteCancelButton"},
             {"deleteAlbumDialog", "deleteAlbumSheetLoader", "deleteAlbumCancelButton"},
+            {"removePostsDialog", "removePostsSheetLoader", "removePostsCancelButton"},
             {"debugDialog", "debugSheetLoader", "debugLog"},
         };
         const auto loaderOf = [&](const std::array<QString, 3> &d) {

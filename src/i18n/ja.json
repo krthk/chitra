@@ -801,7 +801,7 @@
   "Filter shortcuts": "ショートカットを絞り込む",
   "No matching shortcuts.": "一致するショートカットはありません。",
   "Add to or remove from favorites": "お気に入りに追加／削除",
-  "Delete photo or video": "写真またはビデオを削除",
+  "Delete photo or video, or remove it from an album": "写真またはビデオを削除、またはアルバムから削除",
   "New Album…": "新規アルバム…",
   "New Album “%1”…": "新規アルバム「%1」…",
   "Add to Album…": "アルバムに追加…",
@@ -842,6 +842,35 @@
   "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": {
     "other": "写真 %Ln 枚の「%1」への追加を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。"
   },
+  "Remove from Album": "アルバムから削除",
+  "Remove from Album…": "アルバムから削除…",
+  "Remove %Ln Photos from Album": {
+    "other": "写真 %Ln 枚をアルバムから削除"
+  },
+  "Remove %Ln Photos from Album…": {
+    "other": "写真 %Ln 枚をアルバムから削除…"
+  },
+  "Removed %Ln photos from “%1”.": {
+    "other": "写真 %Ln 枚を「%1」から削除しました。"
+  },
+  "%Ln photos couldn’t be removed from “%1”.": {
+    "other": "写真 %Ln 枚を「%1」から削除できませんでした。"
+  },
+  "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
+    "other": "写真 %Ln 枚の「%1」からの削除を iCloud で確認できませんでした。もう一度試す前にアルバムを確認してください。"
+  },
+  "Adds the photos to the album again (Ctrl+Z)": "写真をもう一度アルバムに追加します（Ctrl+Z）",
+  "You can only remove photos you posted.": "削除できるのは自分が投稿した写真だけです。",
+  "Remove %Ln photos from “%1” for everyone?": {
+    "other": "写真 %Ln 枚を「%1」から全員に対して削除しますか？"
+  },
+  "This can’t be undone. The photos in your library stay.": "この操作は取り消せません。ライブラリの写真は残ります。",
+  "%Ln photos were posted by someone else and stay.": {
+    "other": "写真 %Ln 枚はほかの人が投稿したため残ります。"
+  },
+  "Remove from Album keeps it in your library.": "「アルバムから削除」では、ライブラリに残ります。",
+  "Remove from Album keeps them in your library.": "「アルバムから削除」では、すべてライブラリに残ります。",
+  "Undo removing photos from an album": "アルバムからの写真の削除を取り消す",
   "Up to date": "最新の状態です",
   "Checked just now": "たった今確認",
   "Checked %Ln minutes ago": {

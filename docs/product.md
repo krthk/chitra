@@ -49,7 +49,7 @@ An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and
 | J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, viewer zoom/pan, video & Live Photos, info panel | Justified grid, compare edited vs original |
 | J2 | **Find it:** get to any photo in seconds | Scroll, timeline rail, albums, folders, Shared Albums, Shared Library, Places map | Search, media-type filters, go-to-date; later an intelligent-search release |
 | J3 | **Grab it:** get photos into other apps | Copy, drag, export, Open with… | Export presets, wallpaper, CLI |
-| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted), creating and deleting albums and adding photos to them, behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
+| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted), creating and deleting albums, adding photos to them and removing them, behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
 | J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |
 
@@ -222,7 +222,7 @@ semantics are Q32.
 **Q15. Album editing synced with iCloud (create, rename, delete, add/remove photos)?** ✅ Photos on a Mac does this, and it fits the "everything in iCloud" rule, but it's another write path through the unofficial API.
 *Recommendation:* Yes, after F2.3 and F2.4 have run reliably for a few weeks.
 ✅ **Decided (2026-12-09):** Recommendation accepted. Q29 brings forward creating
-albums and adding uploads to them, Q54 adding photos already in the library, and Q63 deleting albums.
+albums and adding uploads to them, Q54 adding photos already in the library, Q63 deleting albums, and Q69 removing photos from them.
 
 **Q16. Where should Download Originals store files?** ✅
 *Recommendation:* Default to `~/.local/share/chitra/originals/`, not `~/.cache`, because cache cleaners may wipe `~/.cache` and these files are your safety copy. You can pick another location, such as an external disk. If that location isn't mounted, Chitra keeps working in Optimize Storage behavior and says so, and never treats the missing files as deleted.
@@ -584,7 +584,7 @@ album. It is offered only while iCloud takes album changes, for photos of your P
 500 at a time, and nothing is sent before an album or Create is chosen; no album is highlighted
 until you type or press an arrow key, so `A` then `Enter` adds nothing. Dragging photos onto a sidebar album
 adds them too (2026-12-25, #574). Not chosen, or later: an Undo window and a submenu of albums. Renaming
-albums and removing photos from them stay with Q15 (#33); Q63 adds deleting. A Shared Library photo goes in only if
+albums stays with Q15 (#33); Q63 adds deleting them, and Q69 removing photos from them. A Shared Library photo goes in only if
 iCloud has a record of it in the Personal zone, which recent ones may lack; the rest are left out and counted (#684).
 
 **Q55. Do unquoted words count in the text of photos (#594)?** ✅ **Decided (2026-12-24):** Yes, when
@@ -640,7 +640,7 @@ account) still asks. All text in the app follows the [rules for it](../AGENTS.md
 **Delete Album…** in the right-click menu of an album in My Albums, always with a confirmation in which
 Cancel has the focus. The photos stay in the library, and there is no Undo. Not included: folders, which
 hold other albums; Shared Albums, because deleting one removes its photos for everyone in it. Renaming
-albums and removing photos from them stay with #33.
+albums stays with #33; Q69 adds removing photos from them.
 
 **Q64. May Chitra keep a record of how it is used, for an agent to find slow spots and bugs (#691, #692, #693, #694)?**
 ✅ **Decided (2026-12-25):** Yes, off by default, kept only on the computer, and sent nowhere. The owner turns it on for their own
@@ -657,11 +657,10 @@ what got worse since a build.
 **Q65. Can the app add library photos to an iCloud Shared Album (#632)?** ✅ **Decided (2026-12-25):**
 Yes. Photos does it, and iCloud's web API takes a file per post (a throwaway album on a real
 account took a JPEG, a HEIC and a MOV; iCloud keeps a reduced copy). The Add to Album sheet lists
-the Shared Albums you may post to below your own. Because a post reaches other people and Chitra
-can't take one back yet, picking a Shared Album asks once more before anything is sent. What is
+the Shared Albums you may post to below your own. Because a post reaches other people, picking a Shared Album asks once more before anything is sent. What is
 posted is the photo at about screen size with its Photos edits, or the video; a Live Photo goes
 as a still. iCloud passes on the location saved in a file, so the question says that location is
-shared too; Chitra doesn't strip it. Later: taking a post back, and dropping files on a Shared Album.
+shared too; Chitra doesn't strip it. Later: dropping files on a Shared Album. Q69 adds taking a post back.
 
 **Q66. How does the search field help you start (#697)?** ✅ **Decided (2026-12-25):** A shelf of pictures,
 chosen after click-through web prototypes of three ways (suggestions in the bar, a shelf under it, four
@@ -699,5 +698,13 @@ without a location match too ("3 photos without a location match too.") and offe
 a "No location" chip takes the place chips' stead, so the field says what is searched, and its × widens the
 search as any chip's does. The place's results stay clean. Not chosen: listing them after the place's results
 under a heading (a long list gets longer, with photos from anywhere), or saying nothing.
+
+**Q69. Can the app remove photos from an album without deleting them (#33, #669)?** ✅ **Decided (2026-12-26):** Yes:
+**Remove from Album** in the photo menus, only while an album is open, for up to 500 photos.
+- **Your own albums:** it happens at once, and the notice offers **Undo**, which adds the photos again. A manual order
+  may lose their place. `Del` asks as before, with **Remove from Album** beside **Delete**: in an album, deleting is easily
+  taken for removing. Not chosen: `Del` removes and `Ctrl+Del` deletes, as in Photos on a Mac.
+- **Shared Albums:** it always asks, because the photo goes for everyone in the album and can't be put back. Only your own
+  posts, or any post in an album you own, as on icloud.com; other people's are left out, and the question says so.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

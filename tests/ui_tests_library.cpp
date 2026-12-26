@@ -1,6 +1,7 @@
 // Click-through UI tests: library. Run with `chitra_ui_tests LibraryUiTests [testFunction...]`.
 #include <QDrag>
 #include "ui_test_support.h"
+#include "albumremoval.h"
 #include "albumpicker.h"
 #include "albumproposal.h"
 #include "infopanel.h"
@@ -3058,6 +3059,494 @@ private slots:
         }
     }
 
+    // Trip and Inner with sel-001 to sel-005, and in Trip with family three posts of the user's own, sh-0 to
+    // sh-2, and two by someone else, sh-3 and sh-4. The user may delete photos too.
+    static void openWithMembers(UiHarness &ui, const QString &name, const QString &language = "en",
+                                const QSize &size = {1280, 800}, bool light = false) {
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "can_delete"));
+        openWithAlbums(ui, name, language, true, {1280, 800}, light, 12,
+            "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT 'icloud', album_id, asset_id FROM assets, albums"
+            " WHERE album_id IN ('TRIP', 'INNER') AND asset_id BETWEEN 'sel-001' AND 'sel-005';"
+            "INSERT INTO assets (source_id, asset_id, master_id, capture_epoch_ms, local_day)"
+            " SELECT 'icloud_shared', 'sh-' || substr(asset_id, 7), asset_id, capture_epoch_ms, local_day FROM assets"
+            " WHERE asset_id BETWEEN 'sel-000' AND 'sel-004';"
+            "INSERT INTO album_assets (source_id, album_id, asset_id, can_remove)"
+            " SELECT source_id, 'SH1', asset_id, asset_id < 'sh-3' FROM assets WHERE source_id = 'icloud_shared';");
+        if (QTest::currentTestFailed())
+            return;
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        QTRY_VERIFY(ui.backend->canDelete());
+        QVERIFY(QFile::remove(ui.dir.filePath("upload.mode")));
+    }
+    static QStringList shownPhotos(const UiHarness &ui) {
+        QStringList ids;
+        for (int i = 0; i < ui.backend->totalCount(); ++i)
+            ids << ui.backend->rowModel()->assetAt(i).value("assetId").toString();
+        return ids;
+    }
+    static bool showsPhotos(const UiHarness &ui, const QStringList &ids) {
+        const bool shows = QTest::qWaitFor([&] { return shownPhotos(ui) == ids; });
+        if (!shows)
+            qWarning() << "shown:" << shownPhotos(ui);
+        settle(ui.window);
+        return shows;
+    }
+    static void openMembers(const UiHarness &ui, const QString &album) {
+        if (album == "SH1")
+            ui.backend->openAlbum("icloud_shared", album);
+        else
+            ui.backend->openAlbum("icloud", album);
+        QVERIFY(showsPhotos(ui, album == "SH1" ? QStringList{"sh-0", "sh-1", "sh-2", "sh-3", "sh-4"}
+                                               : QStringList{"sel-001", "sel-002", "sel-003", "sel-004", "sel-005"}));
+        QTRY_VERIFY(ui.visibleTile(album == "SH1" ? "icloud_shared|sh-0" : "icloud|sel-001"));
+        settle(ui.window);
+    }
+    static bool popupIs(const UiHarness &ui, const char *name, const char *property, bool value) {
+        const bool is = QTest::qWaitFor([&] { return ui.window->findChild<QObject *>(name)->property(property).toBool() == value; });
+        settle(ui.window);
+        return is;
+    }
+    // Right-click; the menu item of that name, if the menu has it.
+    static QQuickItem *photoMenuItem(const UiHarness &ui, QQuickItem *target, const char *id) {
+        rightClick(ui.window, target);
+        if (!popupIs(ui, "contextMenu", "opened", true))
+            return nullptr;
+        auto *item = named(ui.root, QStringLiteral("contextMenuItem_") + id);
+        return item && item->isVisible() ? item : nullptr;
+    }
+    static bool closeMenu(const UiHarness &ui) {
+        pressKey(ui.window, Qt::Key_Escape);
+        return popupIs(ui, "contextMenu", "visible", false);
+    }
+    static bool dialogHasFocusOn(const UiHarness &ui, const char *dialog, const char *button) {
+        const bool open = QTest::qWaitFor([&] {
+            auto *item = named(ui.root, button);
+            return ui.window->findChild<QObject *>(dialog)->property("opened").toBool() && item && item->hasActiveFocus();
+        });
+        settle(ui.window);
+        return open;
+    }
+    static QString textOf(const UiHarness &ui, const char *name) { return named(ui.root, name)->property("text").toString(); }
+    // Whole, inside the dialog, clear of each other, and in the reading order.
+    static void verifyDialogButtons(const UiHarness &ui, const char *dialogName, const QStringList &names) {
+        auto *dialog = ui.window->findChild<QObject *>(dialogName);
+        const QRectF area(dialog->property("x").toReal(), dialog->property("y").toReal(),
+                          dialog->property("width").toReal(), dialog->property("height").toReal());
+        QVERIFY(QRectF(QPointF(0, 0), ui.root->size()).contains(area));
+        const bool rtl = ui.window->property("rightToLeft").toBool();
+        QRectF last;
+        for (const QString &name : names) {
+            auto *button = named(ui.root, name);
+            QVERIFY2(button && button->isVisible(), qPrintable(name));
+            const QRectF rect = sceneRect(button);
+            const QString where = QStringLiteral("%1 in %2: %3 of %4 wide").arg(name, ui.translator->language())
+                                      .arg(rect.width()).arg(button->implicitWidth());
+            QVERIFY2(area.contains(rect) && rect.width() >= button->implicitWidth() - 0.5, qPrintable(where));
+            if (!last.isNull())
+                QVERIFY2(rtl ? rect.right() <= last.left() : rect.left() >= last.right(), qPrintable(where));
+            last = rect;
+        }
+    }
+
+    void removePhotosFromAnAlbum_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("dark-en") << "en" << false << QSize(1280, 800);
+        QTest::newRow("light-ar-minimum") << "ar" << true << QSize(720, 480);
+    }
+
+    // #33: Remove from Album from the grid, for a selection and in the viewer, and both ways to undo it.
+    void removePhotosFromAnAlbum() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, size);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        openWithMembers(ui, "remove-" + QString::fromLatin1(QTest::currentDataTag()), language, size, light);
+        if (QTest::currentTestFailed())
+            return;
+        const auto say = [](const char *text, int n = -1) { return QCoreApplication::translate("Main", text, nullptr, n); };
+        const auto notice = [&](int n) {
+            return QCoreApplication::translate("Backend", "Removed %Ln photos from “%1”.", nullptr, n).arg("Trip");
+        };
+
+        // In the library there is no album to remove from; the rest of the menu is there.
+        for (const bool selection : {false, true}) {
+            if (selection)
+                click(ui.window, ui.visibleTile(tileName(1)), Qt::ControlModifier);
+            QVERIFY(photoMenuItem(ui, ui.visibleTile(tileName(1)), "delete"));
+            for (const char *id : {"removeFromAlbum", "removePost"})
+                QVERIFY2(!named(ui.root, QStringLiteral("contextMenuItem_") + id), id);
+            QVERIFY(closeMenu(ui));
+        }
+        ui.backend->clearSelection();
+
+        openMembers(ui, "TRIP");
+        QVERIFY(!photoMenuItem(ui, ui.visibleTile(tileName(2)), "removePost"));
+        auto *item = named(ui.root, "contextMenuItem_removeFromAlbum");
+        QVERIFY(item && item->isVisible() && named(ui.root, "contextMenuItem_delete"));
+        QVERIFY(sceneRect(item).top() > sceneRect(named(ui.root, "contextMenuItem_addToAlbum")).top());
+        QVERIFY(ui.snapshot("menu"));
+        click(ui.window, item);
+        QTRY_COMPARE(albumWrites(ui), QStringList{"album_remove TRIP sel-002"});
+        QTRY_COMPARE(ui.backend->noticeMessage(), notice(1));
+        QVERIFY(showsPhotos(ui, {"sel-001", "sel-003", "sel-004", "sel-005"}));
+        const QColor want = QColor::fromHsv(27, 200, 200);
+        ui.verifyTileRenderedColor(tileName(3), [&](const QColor &c) { return sameColor(c, want); }, want.name());
+        QVERIFY(!ui.window->findChild<QObject *>("deleteDialog")->property("visible").toBool()); // it doesn't ask
+        QVERIFY(ui.snapshot("removed"));
+        auto *undo = named(ui.root, "undoRemovalButton"), *dismiss = named(ui.root, "toastDismissButton");
+        QVERIFY(undo && undo->isVisible() && !sceneRect(undo).intersects(sceneRect(dismiss)));
+        QVERIFY(ui.root->contains(sceneRect(undo).topLeft()) && ui.root->contains(sceneRect(dismiss).bottomRight()));
+        click(ui.window, undo);
+        QStringList writes{"album_remove TRIP sel-002", "album_add TRIP sel-002"};
+        QTRY_COMPARE(albumWrites(ui), writes);
+        QVERIFY(showsPhotos(ui, {"sel-001", "sel-002", "sel-003", "sel-004", "sel-005"}));
+
+        // A selection, and Ctrl+Z from another view.
+        for (int i : {2, 1})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+        QTRY_VERIFY(ui.backend->removalTarget().value("enabled").toBool());
+        item = photoMenuItem(ui, ui.visibleTile(tileName(2)), "removeFromAlbum");
+        QVERIFY(item && item->isEnabled());
+        QCOMPARE(item->property("text").toString(), say("Remove %Ln Photos from Album", 2));
+        QVERIFY(ui.snapshot("selection-menu"));
+        click(ui.window, item);
+        writes << "album_remove TRIP sel-001,sel-002";
+        QTRY_COMPARE(albumWrites(ui), writes);
+        QTRY_COMPARE(ui.backend->noticeMessage(), notice(2));
+        QVERIFY(showsPhotos(ui, {"sel-003", "sel-004", "sel-005"}));
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        ui.backend->setView("all");
+        QTRY_COMPARE(ui.backend->totalCount(), 12);
+        pressKey(ui.window, Qt::Key_Z, Qt::ControlModifier);
+        writes << "album_add TRIP sel-001,sel-002";
+        QTRY_COMPARE(albumWrites(ui), writes);
+        pressKey(ui.window, Qt::Key_Z, Qt::ControlModifier); // once
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui), writes);
+        QTRY_VERIFY(ui.backend->albumPicker()->idle());
+
+        // In the viewer: the next photo shows.
+        openMembers(ui, "TRIP");
+        ui.backend->openViewer(2);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        settle(ui.window);
+        QTRY_VERIFY(ui.backend->removalTarget().value("enabled").toBool());
+        item = photoMenuItem(ui, named(ui.root, "viewerCanvas"), "removeFromAlbum");
+        QVERIFY(item);
+        QCOMPARE(item->property("text").toString(), say("Remove from Album"));
+        click(ui.window, item);
+        writes << "album_remove TRIP sel-003";
+        QTRY_COMPARE(albumWrites(ui), writes);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("sel-004"));
+        QTRY_COMPARE(ui.backend->noticeMessage(), notice(1));
+        QVERIFY(named(ui.root, "undoRemovalButton")->isVisible());
+        QVERIFY(ui.snapshot("viewer"));
+        click(ui.window, named(ui.root, "toastDismissButton"));
+        pressKey(ui.window, Qt::Key_Z, Qt::ControlModifier); // the offer went with the notice
+        QTest::qWait(100);
+        QCOMPARE(albumWrites(ui), writes);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Del, the bin and Delete ask as anywhere, and in an album of the user's own also offer to only take the
+    // photos out of it.
+    void deleteInAnAlbumOffersToRemove() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        openWithMembers(ui, "remove-or-delete");
+        if (QTest::currentTestFailed())
+            return;
+        const auto asks = [&] { return dialogHasFocusOn(ui, "deleteDialog", "deleteCancelButton"); };
+        const auto closed = [&] { return popupIs(ui, "deleteDialog", "visible", false); };
+        const auto remove = [&] { return named(ui.root, "deleteRemoveButton"); };
+        const auto focusOn = [&](const char *id) {
+            ui.backend->setFocusedIndex(ui.backend->rowModel()->indexForKey(QStringLiteral("icloud|") + id));
+        };
+
+        // The library, before and after an album: two buttons.
+        focusOn("sel-001");
+        pressKey(ui.window, Qt::Key_Delete);
+        QVERIFY(asks());
+        QVERIFY(!remove()->isVisible() && !named(ui.root, "deleteDialogKeeps")->isVisible());
+        verifyDialogButtons(ui, "deleteDialog", {"deleteConfirmButton", "deleteCancelButton"});
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+
+        // Return right after it opens, and Escape, do nothing.
+        openMembers(ui, "TRIP");
+        focusOn("sel-002");
+        for (const Qt::Key key : {Qt::Key_Return, Qt::Key_Escape}) {
+            pressKey(ui.window, key == Qt::Key_Return ? Qt::Key_Delete : Qt::Key_Backspace);
+            QVERIFY(asks());
+            verifyDialogButtons(ui, "deleteDialog", {"deleteConfirmButton", "deleteRemoveButton", "deleteCancelButton"});
+            QCOMPARE(textOf(ui, "deleteDialogKeeps"), QString("Remove from Album keeps it in your library."));
+            QVERIFY(named(ui.root, "deleteDialogKeeps")->isVisible());
+            QVERIFY(ui.snapshot("dialog"));
+            pressKey(ui.window, key);
+            QVERIFY(closed());
+        }
+        QTest::qWait(100);
+        QVERIFY(albumWrites(ui).isEmpty());
+
+        // Remove takes the one it asked about, by keyboard.
+        pressKey(ui.window, Qt::Key_Delete);
+        QVERIFY(asks());
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_VERIFY(remove()->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(closed());
+        QStringList writes{"album_remove TRIP sel-002"};
+        QTRY_COMPARE(albumWrites(ui), writes);
+        QVERIFY(showsPhotos(ui, {"sel-001", "sel-003", "sel-004", "sel-005"}));
+        QTRY_VERIFY(!ui.backend->albumRemoval()->removing());
+
+        // Delete deletes.
+        focusOn("sel-003");
+        pressKey(ui.window, Qt::Key_Delete);
+        QVERIFY(asks());
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QVERIFY(closed());
+        writes << "delete_asset  sel-003";
+        QTRY_COMPARE(albumWrites(ui), writes);
+        QVERIFY(showsPhotos(ui, {"sel-001", "sel-004", "sel-005"}));
+
+        // A selection, with the bin.
+        for (int i : {5, 1})
+            click(ui.window, ui.visibleTile(tileName(i)), Qt::ControlModifier);
+        QTRY_VERIFY(ui.backend->deleteTarget().value("enabled").toBool());
+        settle(ui.window);
+        click(ui.window, named(ui.root, "selectionDeleteButton"));
+        QVERIFY(asks());
+        QCOMPARE(textOf(ui, "deleteDialogKeeps"), QString("Remove from Album keeps them in your library."));
+        click(ui.window, remove());
+        QVERIFY(closed());
+        writes << "album_remove TRIP sel-001,sel-005";
+        QTRY_COMPARE(albumWrites(ui), writes);
+        QVERIFY(showsPhotos(ui, {"sel-004"}));
+
+        // While albums can't be changed only deleting is left.
+        focusOn("sel-004");
+        QTRY_VERIFY(ui.backend->deleteTarget().value("enabled").toBool());
+        pressKey(ui.window, Qt::Key_Delete);
+        QVERIFY(asks());
+        QVERIFY(remove()->isEnabled());
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "no_albums"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(!remove()->isEnabled());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        pressKey(ui.window, Qt::Key_Delete);
+        QVERIFY(asks());
+        QVERIFY(!remove()->isVisible());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        QVERIFY(!photoMenuItem(ui, ui.visibleTile(tileName(4)), "removeFromAlbum"));
+        QVERIFY(closeMenu(ui));
+        ui.backend->setView("all");
+        QTRY_COMPARE(ui.backend->totalCount(), 11); // all but the deleted one
+        QCOMPARE(albumWrites(ui), writes);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // One removal at a time, and nothing asks to delete what is on its way out.
+    void removalInProgressDisablesTheOthers() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        openWithMembers(ui, "remove-busy");
+        if (QTest::currentTestFailed())
+            return;
+        openMembers(ui, "TRIP");
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "remove_holds"));
+        auto *item = photoMenuItem(ui, ui.visibleTile(tileName(2)), "removeFromAlbum");
+        QVERIFY(item);
+        click(ui.window, item);
+        QTRY_COMPARE(albumWrites(ui).size(), 1);
+        item = photoMenuItem(ui, ui.visibleTile(tileName(3)), "removeFromAlbum");
+        QVERIFY(item && !item->isEnabled() && !named(ui.root, "contextMenuItem_delete")->isEnabled());
+        QVERIFY(closeMenu(ui));
+        pressKey(ui.window, Qt::Key_Delete);
+        QTest::qWait(100);
+        QVERIFY(!ui.window->findChild<QObject *>("deleteDialog")->property("visible").toBool());
+        QCOMPARE(shownPhotos(ui).size(), 5);
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "remove_fails:refused"));
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->errorMessage(), QString("1 photo couldn’t be removed from “Trip”."));
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "undoRemovalButton")->isVisible());
+        QCOMPARE(shownPhotos(ui).size(), 5);
+        item = photoMenuItem(ui, ui.visibleTile(tileName(3)), "removeFromAlbum");
+        QVERIFY(item && item->isEnabled());
+        QVERIFY(closeMenu(ui));
+        QCOMPARE(albumWrites(ui), QStringList{"album_remove TRIP sel-002"});
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void removePostsAsksFirst_data() { removePhotosFromAnAlbum_data(); }
+
+    // #669: in a Shared Album they go for everyone, so it asks, about the user's own posts only.
+    void removePostsAsksFirst() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, size);
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        openWithMembers(ui, "remove-posts-" + QString::fromLatin1(QTest::currentDataTag()), language, size, light);
+        if (QTest::currentTestFailed())
+            return;
+        const auto question = [](int n) {
+            return QCoreApplication::translate("RemovePostsSheet", "Remove %Ln photos from “%1” for everyone?", nullptr, n)
+                .arg("Trip with family");
+        };
+        const auto asks = [&] { return dialogHasFocusOn(ui, "removePostsDialog", "removePostsCancelButton"); };
+        const auto closed = [&] { return popupIs(ui, "removePostsDialog", "visible", false); };
+        const auto tile = [&](int i) { return ui.visibleTile(QStringLiteral("icloud_shared|sh-%1").arg(i)); };
+        const auto focusOn = [&](int i) {
+            ui.backend->setFocusedIndex(ui.backend->rowModel()->indexForKey(QStringLiteral("icloud_shared|sh-%1").arg(i)));
+        };
+        QVERIFY(!ui.window->property("removePostsSheet").value<QObject *>()); // costs nothing until asked
+        openMembers(ui, "SH1");
+
+        // The menu: in the place of Delete, which posts don't have.
+        auto *item = photoMenuItem(ui, tile(1), "removePost");
+        QVERIFY(item && !named(ui.root, "contextMenuItem_removeFromAlbum") && !named(ui.root, "contextMenuItem_delete"));
+        QCOMPARE(item->property("text").toString(), QCoreApplication::translate("Main", "Remove from Album…"));
+        QCOMPARE(item->property("shortcutText").toString(), QString("Del"));
+        QVERIFY(item->property("destructive").toBool());
+        QVERIFY(ui.snapshot("menu"));
+        click(ui.window, item);
+        QVERIFY(asks());
+        QCOMPARE(textOf(ui, "removePostsText"), question(1));
+        QVERIFY(!named(ui.root, "removePostsLeftOut")->isVisible());
+        verifyDialogButtons(ui, "removePostsDialog", {"removePostsConfirmButton", "removePostsCancelButton"});
+        QVERIFY(ui.window->property("dialogTyping").toBool());
+        QVERIFY(ui.snapshot("dialog"));
+        // Return right after it opens, Escape and Cancel all leave them alone.
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(closed());
+        for (const Qt::Key key : {Qt::Key_Delete, Qt::Key_Backspace}) {
+            focusOn(1);
+            pressKey(ui.window, key);
+            QVERIFY(asks());
+            if (key == Qt::Key_Delete)
+                pressKey(ui.window, Qt::Key_Escape);
+            else
+                click(ui.window, named(ui.root, "removePostsCancelButton"));
+            QVERIFY(closed());
+            QVERIFY(!ui.backend->albumRemoval()->asking());
+        }
+
+        // Someone else's: a notice.
+        focusOn(4);
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_COMPARE(ui.backend->noticeMessage(),
+                     QCoreApplication::translate("Backend", "You can only remove photos you posted."));
+        QVERIFY(!ui.window->findChild<QObject *>("removePostsDialog")->property("visible").toBool());
+        QVERIFY(albumWrites(ui).isEmpty());
+
+        // Both kinds, with the bin: a double click on Remove is one removal.
+        for (int i : {3, 2, 0}) // not all on screen in the smallest window
+            ui.backend->toggleSelected(i);
+        QTRY_COMPARE(ui.backend->removalTarget().value("count").toInt(), 3);
+        settle(ui.window);
+        click(ui.window, named(ui.root, "selectionDeleteButton"));
+        QVERIFY(asks());
+        QCOMPARE(textOf(ui, "removePostsText"), question(2));
+        QVERIFY(named(ui.root, "removePostsLeftOut")->isVisible());
+        QCOMPARE(textOf(ui, "removePostsLeftOut"),
+                 QCoreApplication::translate("RemovePostsSheet", "%Ln photos were posted by someone else and stay.", nullptr, 1));
+        verifyDialogButtons(ui, "removePostsDialog", {"removePostsConfirmButton", "removePostsCancelButton"});
+        QVERIFY(ui.snapshot("some"));
+        doubleClickSlowly(ui, centreOf(named(ui.root, "removePostsConfirmButton")));
+        QVERIFY(closed());
+        QTRY_COMPARE(albumWrites(ui), QStringList{"shared_album_remove SH1 sh-0,sh-2"});
+        QVERIFY(showsPhotos(ui, {"sh-1", "sh-3", "sh-4"}));
+        QTRY_COMPARE(ui.backend->noticeMessage(),
+                     QCoreApplication::translate("Backend", "Removed %Ln photos from “%1”.", nullptr, 2).arg("Trip with family"));
+        QVERIFY(!named(ui.root, "undoRemovalButton")->isVisible());
+
+        // In the viewer, which moves on; and then the album goes while it asks.
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Delete);
+        QVERIFY(asks());
+        click(ui.window, named(ui.root, "removePostsConfirmButton"));
+        QVERIFY(closed());
+        QTRY_COMPARE(albumWrites(ui).last(), QString("shared_album_remove SH1 sh-1"));
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("sh-3"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE album_assets SET can_remove = 1;"));
+        focusOn(3);
+        QTRY_VERIFY(ui.backend->removalTarget().value("enabled").toBool());
+        pressKey(ui.window, Qt::Key_Delete);
+        QVERIFY(asks());
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "shared_closed"));
+        ui.backend->refreshNow();
+        QVERIFY(closed());
+        QVERIFY(!photoMenuItem(ui, ui.visibleTile("icloud_shared|sh-3"), "removePost"));
+        QVERIFY(closeMenu(ui));
+        QCOMPARE(albumWrites(ui).size(), 2);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Both questions at the smallest window, about an album with a long name, in every language.
+    void removalQuestionsFitEveryLanguage() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        openWithMembers(ui, "remove-fits", "en", {720, 480});
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(execCatalog(ui.dir.filePath("data"), "UPDATE albums SET title = '" + QByteArray(1000, 'W') + "' WHERE album_id = 'SH1';"));
+        QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "albums_updated"));
+        ui.backend->refreshNow();
+        QTRY_VERIFY(ui.backend->sharedAlbums().first().toMap().value("title").toString().startsWith("WWW"));
+        const QStringList catalogs = QDir(":/i18n").entryList({"*.json"});
+        QVERIFY(catalogs.size() > 10);
+        for (const QString &catalog : catalogs) {
+            const QString language = QFileInfo(catalog).completeBaseName();
+            QVERIFY(writeFile(ui.dir.filePath("language"), language.toUtf8()));
+            QTRY_COMPARE(ui.translator->language(), language);
+            ui.engine.retranslate(); // plain qsTr() texts keep the language they were loaded in
+            openMembers(ui, "TRIP");
+            ui.backend->selectAll();
+            QTRY_VERIFY(ui.backend->deleteTarget().value("enabled").toBool());
+            pressKey(ui.window, Qt::Key_Delete);
+            QVERIFY(dialogHasFocusOn(ui, "deleteDialog", "deleteCancelButton"));
+            QCOMPARE(textOf(ui, "deleteRemoveButton"), QCoreApplication::translate("DeletePhotoSheet", "Remove from Album"));
+            verifyDialogButtons(ui, "deleteDialog", {"deleteConfirmButton", "deleteRemoveButton", "deleteCancelButton"});
+            if (language == "de" || language == "ar")
+                QVERIFY(ui.snapshot("delete-" + language));
+            pressKey(ui.window, Qt::Key_Escape);
+            QVERIFY(popupIs(ui, "deleteDialog", "visible", false));
+
+            openMembers(ui, "SH1");
+            ui.backend->selectAll();
+            QTRY_VERIFY(ui.backend->removalTarget().value("enabled").toBool());
+            pressKey(ui.window, Qt::Key_Delete);
+            QVERIFY(dialogHasFocusOn(ui, "removePostsDialog", "removePostsCancelButton"));
+            verifyDialogButtons(ui, "removePostsDialog", {"removePostsConfirmButton", "removePostsCancelButton"});
+            QRectF above;
+            for (const char *name : {"removePostsText", "removePostsDetail", "removePostsLeftOut", "removePostsConfirmButton"}) {
+                auto *line = named(ui.root, name);
+                QVERIFY2(line->isVisible() && line->property("contentWidth").toReal() <= line->width() + 0.5, name);
+                QVERIFY2(above.isNull() || above.bottom() <= sceneRect(line).top(), name);
+                above = sceneRect(line);
+            }
+            if (language == "de" || language == "ar")
+                QVERIFY(ui.snapshot("posts-" + language));
+            pressKey(ui.window, Qt::Key_Escape);
+            QVERIFY(popupIs(ui, "removePostsDialog", "visible", false));
+            if (QTest::currentTestFailed())
+                return;
+        }
+        QVERIFY(albumWrites(ui).isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Nothing in a title may displace the photos or the buttons, at the smallest window.
     void albumProposalTitleCannotDisplaceTheButtons() {
         UiHarness ui;
@@ -3513,7 +4002,7 @@ private slots:
             a.filename = "own.jpg";
             fixtures::seedAssets(db, "icloud", {a});
             return db.replaceAlbumAssets("icloud_shared", "theirs", {"shared-1"})
-                && execCatalog(dataDir, "UPDATE albums SET can_post = 1 WHERE album_id = 'theirs';");
+                && execCatalog(dataDir, "UPDATE albums SET can_post = 1 WHERE album_id = 'theirs'; UPDATE album_assets SET can_remove = 1;");
         }, albumSidecar(ui), true));
 
         // Every Text on screen that shows a hostile name, and whether it is plain.
@@ -3575,6 +4064,16 @@ private slots:
         click(ui.window, named(ui.root, "sharedAlbum_0"));
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QTRY_VERIFY(scan().count("/theirs.png") >= 2); // sidebar and heading
+        // Remove from Album: its question.
+        const int titles = scan().count("/theirs.png");
+        QTRY_VERIFY(ui.backend->canSharedAlbums());
+        ui.backend->setFocusedIndex(0);
+        QTRY_VERIFY(ui.backend->removalTarget().value("enabled").toBool()); // its row is there: Del has something to act on
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(ui.window->findChild<QObject *>("removePostsDialog")->property("opened").toBool());
+        QCOMPARE(scan().count("/theirs.png"), titles + 1);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.window->findChild<QObject *>("removePostsDialog")->property("visible").toBool());
 
         QTest::keyClick(ui.window, Qt::Key_I);
         QTRY_VERIFY(scan().contains("/file.png"));

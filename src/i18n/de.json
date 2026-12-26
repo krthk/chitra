@@ -871,7 +871,7 @@
   "Filter shortcuts": "Kurzbefehle filtern",
   "No matching shortcuts.": "Keine passenden Kurzbefehle.",
   "Add to or remove from favorites": "Zu Favoriten hinzufügen oder daraus entfernen",
-  "Delete photo or video": "Foto oder Video löschen",
+  "Delete photo or video, or remove it from an album": "Foto oder Video löschen oder aus einem Album entfernen",
   "New Album…": "Neues Album…",
   "New Album “%1”…": "Neues Album „%1“…",
   "Add to Album…": "Zu Album hinzufügen…",
@@ -921,6 +921,42 @@
     "one": "iCloud hat das Hinzufügen von %Ln Foto zu „%1“ nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst.",
     "other": "iCloud hat das Hinzufügen von %Ln Fotos zu „%1“ nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst."
   },
+  "Remove from Album": "Aus Album entfernen",
+  "Remove from Album…": "Aus Album entfernen…",
+  "Remove %Ln Photos from Album": {
+    "one": "%Ln Foto aus Album entfernen",
+    "other": "%Ln Fotos aus Album entfernen"
+  },
+  "Remove %Ln Photos from Album…": {
+    "one": "%Ln Foto aus Album entfernen…",
+    "other": "%Ln Fotos aus Album entfernen…"
+  },
+  "Removed %Ln photos from “%1”.": {
+    "one": "%Ln Foto wurde aus „%1“ entfernt.",
+    "other": "%Ln Fotos wurden aus „%1“ entfernt."
+  },
+  "%Ln photos couldn’t be removed from “%1”.": {
+    "one": "%Ln Foto konnte nicht aus „%1“ entfernt werden.",
+    "other": "%Ln Fotos konnten nicht aus „%1“ entfernt werden."
+  },
+  "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
+    "one": "iCloud hat das Entfernen von %Ln Foto aus „%1“ nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst.",
+    "other": "iCloud hat das Entfernen von %Ln Fotos aus „%1“ nicht bestätigt. Prüfe das Album, bevor du es erneut versuchst."
+  },
+  "Adds the photos to the album again (Ctrl+Z)": "Fügt die Fotos wieder zum Album hinzu (Ctrl+Z)",
+  "You can only remove photos you posted.": "Du kannst nur Fotos entfernen, die du gepostet hast.",
+  "Remove %Ln photos from “%1” for everyone?": {
+    "one": "%Ln Foto für alle aus „%1“ entfernen?",
+    "other": "%Ln Fotos für alle aus „%1“ entfernen?"
+  },
+  "This can’t be undone. The photos in your library stay.": "Das kann nicht widerrufen werden. Die Fotos in deiner Mediathek bleiben.",
+  "%Ln photos were posted by someone else and stay.": {
+    "one": "%Ln Foto wurde von jemand anderem gepostet und bleibt.",
+    "other": "%Ln Fotos wurden von anderen gepostet und bleiben."
+  },
+  "Remove from Album keeps it in your library.": "Mit „Aus Album entfernen“ bleibt es in deiner Mediathek.",
+  "Remove from Album keeps them in your library.": "Mit „Aus Album entfernen“ bleiben sie in deiner Mediathek.",
+  "Undo removing photos from an album": "Entfernen von Fotos aus einem Album widerrufen",
   "Up to date": "Auf dem neuesten Stand",
   "Checked just now": "Gerade eben geprüft",
   "Checked %Ln minutes ago": {

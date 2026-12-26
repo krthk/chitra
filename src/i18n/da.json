@@ -871,7 +871,7 @@
   "Filter shortcuts": "Filtrér genveje",
   "No matching shortcuts.": "Ingen genveje matcher.",
   "Add to or remove from favorites": "Føj til eller fjern fra favoritter",
-  "Delete photo or video": "Slet foto eller video",
+  "Delete photo or video, or remove it from an album": "Slet foto eller video, eller fjern det fra et album",
   "New Album…": "Nyt album…",
   "New Album “%1”…": "Nyt album “%1”…",
   "Add to Album…": "Føj til album…",
@@ -921,6 +921,42 @@
     "one": "iCloud bekræftede ikke, at %Ln foto blev føjet til “%1”. Tjek albummet, før du prøver igen.",
     "other": "iCloud bekræftede ikke, at %Ln fotos blev føjet til “%1”. Tjek albummet, før du prøver igen."
   },
+  "Remove from Album": "Fjern fra album",
+  "Remove from Album…": "Fjern fra album…",
+  "Remove %Ln Photos from Album": {
+    "one": "Fjern %Ln foto fra album",
+    "other": "Fjern %Ln fotos fra album"
+  },
+  "Remove %Ln Photos from Album…": {
+    "one": "Fjern %Ln foto fra album…",
+    "other": "Fjern %Ln fotos fra album…"
+  },
+  "Removed %Ln photos from “%1”.": {
+    "one": "%Ln foto blev fjernet fra “%1”.",
+    "other": "%Ln fotos blev fjernet fra “%1”."
+  },
+  "%Ln photos couldn’t be removed from “%1”.": {
+    "one": "%Ln foto kunne ikke fjernes fra “%1”.",
+    "other": "%Ln fotos kunne ikke fjernes fra “%1”."
+  },
+  "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
+    "one": "iCloud bekræftede ikke, at %Ln foto blev fjernet fra “%1”. Tjek albummet, før du prøver igen.",
+    "other": "iCloud bekræftede ikke, at %Ln fotos blev fjernet fra “%1”. Tjek albummet, før du prøver igen."
+  },
+  "Adds the photos to the album again (Ctrl+Z)": "Føjer fotoene til albummet igen (Ctrl+Z)",
+  "You can only remove photos you posted.": "Du kan kun fjerne fotos, du selv har slået op.",
+  "Remove %Ln photos from “%1” for everyone?": {
+    "one": "Fjern %Ln foto fra “%1” for alle?",
+    "other": "Fjern %Ln fotos fra “%1” for alle?"
+  },
+  "This can’t be undone. The photos in your library stay.": "Det kan ikke fortrydes. Fotoene i dit bibliotek bliver.",
+  "%Ln photos were posted by someone else and stay.": {
+    "one": "%Ln foto er slået op af en anden og bliver.",
+    "other": "%Ln fotos er slået op af andre og bliver."
+  },
+  "Remove from Album keeps it in your library.": "“Fjern fra album” beholder det i dit bibliotek.",
+  "Remove from Album keeps them in your library.": "“Fjern fra album” beholder dem i dit bibliotek.",
+  "Undo removing photos from an album": "Fortryd fjernelse af fotos fra et album",
   "Up to date": "Opdateret",
   "Checked just now": "Tjekket lige nu",
   "Checked %Ln minutes ago": {
