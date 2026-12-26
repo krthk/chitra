@@ -933,6 +933,46 @@ class WhatASyncReadTests(unittest.TestCase):
         got = [self.answers.get(timeout=GUARD_SEC) for _ in range(2)]
         self.assertEqual([(a["id"], a["ok"]) for a in got], [(1, True), (2, True)])
 
+    # As `chitra index-after-close --after-sync` asks (#759): every sync before counts as recent, so it only joins one.
+    WAITER = float(2 ** 31)
+
+    def test_a_waiter_joins_a_sync_queued_behind_a_pass(self) -> None:
+        """The running sync has read the photos and lists the albums; an upload has queued another. The waiter
+        is answered by that one, with what it read, and no other sync runs."""
+        self.zone.add_album("AL1", [1])
+        release = self.hold("members")
+        with patch.object(self.srv, "_run_sync", wraps=self.srv._run_sync) as run:
+            self.ask()
+            self.assert_synced()
+            self.srv._sync_after_upload()
+            self.assertTrue(self.srv.report()["sync"]["reading"])
+            self.srv._sync_for_guest(("waiter", 2), self.WAITER)
+            self.assertTrue(self.answers.empty())  # the queued sync can't start while the running one is held
+            new, = self.zone.add_new(1)
+            release.set()
+            self.assertEqual(self.answer(), {"event": "sync_ended", "id": 2, "ok": True, "reason": "",
+                                             "changed": 1, "deleted": 0})
+            self.srv._sync_thread.join(GUARD_SEC)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn(self.zone.asset_name(new), {name for name, in self.rows("SELECT asset_id FROM assets")})
+
+    def test_a_waiter_joins_a_sync_owed_until_the_session_opens(self) -> None:
+        """A read had the session resumed for its sync, which starts once the session is open
+        (_go_on_with_owed_sync). A waiter that asks in between joins it, and the owed sync is that one."""
+        self.app_syncs()
+        new, = self.zone.add_new(1)
+        with self.srv._state_lock:
+            self.srv._sync_owed = True  # as the read left it
+        self.assertTrue(self.srv.report()["sync"]["reading"])
+        with patch.object(self.srv, "_run_sync", wraps=self.srv._run_sync) as run:
+            self.srv._sync_for_guest(("waiter", 2), self.WAITER)
+            self.srv._go_on_with_owed_sync("authenticated")
+            self.assertEqual(self.answer(), {"event": "sync_ended", "id": 2, "ok": True, "reason": "",
+                                             "changed": 1, "deleted": 0})
+            self.srv._sync_thread.join(GUARD_SEC)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn(self.zone.asset_name(new), {name for name, in self.rows("SELECT asset_id FROM assets")})
+
 
 if __name__ == "__main__":
     unittest.main()

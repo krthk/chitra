@@ -20,7 +20,7 @@ sys.path.insert(0, str(SYNC_TESTS))
 
 from index_worker import Library  # noqa: E402
 from test_after_close import WorkCase  # noqa: E402
-from test_shared_server import GUARD_SEC, Client  # noqa: E402
+from test_shared_server import ALICE, GUARD_SEC, Client  # noqa: E402
 from private_bus import private_bus  # noqa: E402
 
 from chitra_sync import schema  # noqa: E402
@@ -466,6 +466,15 @@ class CliSyncTests(WorkCase):
         self.cache_thumbnail(self.b, b"0 1 0 0")
         (self.data / "settings.ini").write_text("[index]\nintroduced=true\n")
 
+    def in_the_next_sync(self) -> str:
+        """A photo that the next sync brings (WorkCase.zone()), not a video, with an image in iCloud that only an index
+        run after that sync can download and look at."""
+        zone = self.zones[ALICE]
+        new = zone.asset_name(next(key for key in range(zone.next_key, zone.next_key + 3) if not zone.is_video(key)))
+        (self.root / "images").mkdir()
+        (self.root / "images" / new).write_bytes(b"0 0 1 0")
+        return new
+
     def joined(self) -> None:
         """Until an index run waits as a guest for the sync: the second request, after the one that started it."""
         self.wait_until(lambda: len(self.journal("guest_sync")) >= 2, "the index run to wait for the sync")
@@ -473,6 +482,7 @@ class CliSyncTests(WorkCase):
     def test_the_index_catches_up_after_a_sync_that_a_read_started(self) -> None:
         """#759: an agent's reads may be all that syncs the library."""
         self.index_waits()
+        new = self.in_the_next_sync()
         self.hold_sync.write_text("changes")
         self.assertEqual(self.read()["catalog"]["sync"], "started")
         self.joined()
@@ -482,16 +492,17 @@ class CliSyncTests(WorkCase):
         self.assertIn("\n  Indexing waits for the sync to end.\n", self.run_cli("status").stdout)
         self.hold_sync.unlink()
         self.wait_until(lambda: not self.still_running(), "the index run to end")
-        self.assertEqual(self.indexed(), {self.a, self.b})
+        self.assertEqual(self.indexed(), {self.a, self.b, new})
 
     def test_the_index_catches_up_after_a_sync_that_outlived_its_timeout(self) -> None:
         self.index_waits()
+        new = self.in_the_next_sync()
         self.hold_sync.write_text("changes")
         self.assertEqual(self.read("sync", "--timeout", "1")["outcome"], "running")
         self.joined()
         self.hold_sync.unlink()
         self.wait_until(lambda: not self.still_running(), "the index run to end")
-        self.assertEqual(self.indexed(), {self.a, self.b})
+        self.assertEqual(self.indexed(), {self.a, self.b, new})
 
     def test_no_index_run_follows_a_reads_sync_where_none_may_run(self) -> None:
         self.index_waits()
