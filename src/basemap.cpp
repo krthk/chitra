@@ -1,6 +1,7 @@
 #include "basemap.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -367,12 +368,14 @@ bool Basemap::loadLocked() {
         return false;
 
     m_labels.clear();
+    m_labelsDigest.clear();
     if (labelLength > 0) {
         if (!f.seek(labelOffset))
             return false;
         const QByteArray compressed = f.read(labelLength);
         if (compressed.size() != qint64(labelLength))
             return false;
+        m_labelsDigest = QCryptographicHash::hash(compressed, QCryptographicHash::Sha256).toHex();
         const QByteArray raw = qUncompress(compressed);
         if (raw.isEmpty())
             return false;
@@ -874,6 +877,21 @@ QVector<Basemap::LabelItem> Basemap::visibleLabels(double centerWorldX, double c
 }
 
 QString Basemap::nearestPlaceName(double lat, double lon, double maxKm) {
+    return nearestName(lat, lon, maxKm, true);
+}
+
+QString Basemap::nearestTownName(double lat, double lon, double maxKm) {
+    return nearestName(lat, lon, maxKm, false);
+}
+
+QByteArray Basemap::labelsDigest() {
+    if (!ensureLoaded())
+        return {};
+    QMutexLocker locker(&m_mutex);
+    return m_labelsDigest;
+}
+
+QString Basemap::nearestName(double lat, double lon, double maxKm, bool regions) {
     if (!ensureLoaded())
         return QString();
 
@@ -904,7 +922,7 @@ QString Basemap::nearestPlaceName(double lat, double lon, double maxKm) {
         auto it = std::lower_bound(m_labels.begin(), m_labels.end(), uLo,
                                    [](const Label &l, quint32 wx) { return l.worldX < wx; });
         for (; it != m_labels.end() && it->worldX <= uHi; ++it) {
-            if (it->kind != LabelCity && it->kind != LabelState && it->kind != LabelCountry)
+            if (it->kind != LabelCity && (!regions || (it->kind != LabelState && it->kind != LabelCountry)))
                 continue;
             const double ly = double(it->worldY) / kWorldScale;
             if (std::abs(ly - qy) > (it->kind == LabelCity ? cityWY : regionWY))
@@ -941,7 +959,7 @@ QString Basemap::nearestPlaceName(double lat, double lon, double maxKm) {
         scanRange(wxMin, wxMax);
     }
 
-    return !bestCity.isEmpty() ? bestCity : bestRegion;
+    return !bestCity.isEmpty() || !regions ? bestCity : bestRegion;
 }
 
 QVariantList Basemap::searchPlaces(const QString &query, int limit) {

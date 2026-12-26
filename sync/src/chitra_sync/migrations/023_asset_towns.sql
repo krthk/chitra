@@ -1,0 +1,1 @@
+../../../../share/migrations/023_asset_towns.sql

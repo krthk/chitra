@@ -104,6 +104,8 @@ void SearchSuggestions::setActive(bool active) {
     m_waitsForNames = m_namesOld;
     if (m_outdated || m_old)
         startCount();
+    else
+        findTowns();
 }
 
 void SearchSuggestions::setChips(const QVector<SearchChip> &chips) {
@@ -112,6 +114,7 @@ void SearchSuggestions::setChips(const QVector<SearchChip> &chips) {
     m_chips = chips;
     findChosenFace();
     refresh();
+    findTowns(); // none once a place is chosen
 }
 
 void SearchSuggestions::setLibrary(Library library) {
@@ -155,6 +158,7 @@ void SearchSuggestions::setNames(std::shared_ptr<const SearchNames> names) {
     if (m_counting)
         return; // its answer comes with them: the old lists stay whole until then
     rebuild();
+    findTowns(); // of what was typed while they were read: the shelf offers only towns the field can read
     if (m_names && m_answer && !m_outdated)
         setReady(true); // the count was there first
 }
@@ -192,6 +196,7 @@ void SearchSuggestions::refresh() {
 void SearchSuggestions::stopCount() {
     ++m_generation; // what still comes of it is for nothing, and what reads stops
     m_counting = false;
+    m_townsCounting.reset();
 }
 
 // The timeline's bars for these days: months, but a run of more than a year without photos in one bar, and no more
@@ -252,28 +257,30 @@ std::shared_ptr<SearchSuggestions::Answer> SearchSuggestions::count(const QVecto
     const bool places = !has(chips, SearchChip::Place);
     query::Catalog catalog(paths.dataDir, paths.cacheDir);
     if (guessed && catalog.open(error)) {
-        answer->all = catalog.shelf(filters, nullptr, {}, places, false, stop, error);
+        answer->all = catalog.shelf(filters, nullptr, {}, places ? query::ShelfPlaces::Regions : query::ShelfPlaces::None, false, stop, error);
         answer->guessed = true;
         if (error->isEmpty() && has(chips, SearchChip::Date)) {
             query::Filters undated = filters;
             undated.from = undated.to = QDate();
-            answer->undated = catalog.shelf(undated, nullptr, {}, false, false, stop, error);
+            answer->undated = catalog.shelf(undated, nullptr, {}, query::ShelfPlaces::None, false, stop, error);
         } else {
             answer->undated = answer->all;
         }
     } else if ((indexed || !needsIndex) && catalog.open(error)) {
-        answer->all = catalog.shelf(filters, indexed ? &index : nullptr, wanted, places, indexed, stop, error);
+        answer->all = catalog.shelf(filters, indexed ? &index : nullptr, wanted, places ? query::ShelfPlaces::Regions : query::ShelfPlaces::None,
+                                    indexed, stop, error);
         answer->counted = indexed && error->isEmpty();
         // The people can't be counted (an index of the text in photos, without faces): the rest can. Should it be
         // the chips' own people or words that fail, this fails too.
         if (!error->isEmpty() && indexed && !stop()) {
             error->clear();
-            answer->all = catalog.shelf(filters, needsIndex ? &index : nullptr, wanted, places, false, stop, error);
+            answer->all = catalog.shelf(filters, needsIndex ? &index : nullptr, wanted,
+                                        places ? query::ShelfPlaces::Regions : query::ShelfPlaces::None, false, stop, error);
         }
         if (error->isEmpty() && has(chips, SearchChip::Date)) {
             query::Filters undated = filters;
             undated.from = undated.to = QDate();
-            answer->undated = catalog.shelf(undated, needsIndex ? &index : nullptr, wanted, false, false, stop, error);
+            answer->undated = catalog.shelf(undated, needsIndex ? &index : nullptr, wanted, query::ShelfPlaces::None, false, stop, error);
         } else {
             answer->undated = answer->all;
         }
@@ -378,6 +385,7 @@ void SearchSuggestions::take(std::shared_ptr<const Answer> answer) {
     if (covered || shown)
         emit recentsChanged();
     rebuild();
+    findTowns();
     // The places are named, or not at all: not one after the other under the pointer. Waiting for their new names,
     // the old lists stay as they are, and so does `ready`.
     if (!m_waitsForNames)
@@ -550,6 +558,102 @@ void SearchSuggestions::rebuildDays() {
     emit daysChanged();
 }
 
+// The towns (#744): counted the first time something is typed for these chips, as there can be thousands.
+
+std::vector<SearchSuggestions::Town> SearchSuggestions::countTowns(const QVector<SearchChip> &chips, Library library, bool guessed,
+                                                                   qint64 total, const IndexQuestion::Paths &paths,
+                                                                   const std::function<bool()> &stop, QString *error) {
+    // As count() found the photos of the chips: without the people when it couldn't read the index.
+    const query::IndexSearch wanted = guessed ? query::IndexSearch{} : SearchController::lookedFor(chips);
+    const bool needsIndex = !wanted.people.isEmpty() || !wanted.words.isEmpty();
+    IndexReader index(paths.dataDir);
+    index.setStop(stop);
+    if (needsIndex && (paths.sampleLibrary || !index.open(!wanted.words.isEmpty()))) {
+        *error = index.failure().message;
+        return {};
+    }
+    query::Catalog catalog(paths.dataDir, paths.cacheDir);
+    if (!catalog.open(error))
+        return {};
+    const query::Shelf mine = catalog.shelf(SearchController::filtersFor(chips, library), needsIndex ? &index : nullptr, wanted,
+                                            query::ShelfPlaces::Towns, false, stop, error);
+    // In the order of the whole library, whatever the chips (Q63).
+    const query::Shelf whole = !error->isEmpty() || chips.isEmpty()
+        ? mine
+        : catalog.shelf(SearchController::filtersFor({}, library), nullptr, {}, query::ShelfPlaces::Towns, false, stop, error);
+    if (!error->isEmpty() || stop())
+        return {};
+    std::vector<Town> towns;
+    for (auto it = mine.towns.cbegin(); it != mine.towns.cend(); ++it) {
+        if (it->photos >= total) // narrows nothing
+            continue;
+        QStringList words;
+        for (const QString &word : it.key().split(QLatin1Char(' '), Qt::SkipEmptyParts))
+            words << fold(word);
+        towns.push_back({it.key(), words, whole.towns.value(it.key()).photos, *it});
+    }
+    std::sort(towns.begin(), towns.end(), [](const Town &a, const Town &b) {
+        return a.inWhole != b.inWhole ? a.inWhole > b.inWhole : a.name.localeAwareCompare(b.name) < 0;
+    });
+    return towns;
+}
+
+void SearchSuggestions::setTyped(const QString &typed) {
+    if (std::exchange(m_typed, typed) == typed)
+        return;
+    emit typedChanged();
+    findTowns();
+}
+
+void SearchSuggestions::findTowns() {
+    QVariantList found;
+    // As the shelf reads what is typed: "ott," is no town's, and picking one takes the words that found it.
+    const QString word = fold(m_typed);
+    if (m_answer && m_names && !word.isEmpty() && !has(m_chips, SearchChip::Place)) {
+        if (m_townsOf != m_answer && m_townsCounting != m_answer && m_active && !m_outdated)
+            startTownCount();
+        // Those of the last count until the next is here: the tiles stay put under the pointer.
+        for (const Town &town : m_towns) {
+            const std::optional<SearchChip> chip = m_names->town(town.name); // a town the field can read, by its label
+            if (!chip || std::none_of(town.words.cbegin(), town.words.cend(), [&](const QString &other) { return other.startsWith(word); }))
+                continue;
+            found << QVariantMap{{QStringLiteral("id"), SearchChip::kTown}, {QStringLiteral("town"), town.name},
+                                 {QStringLiteral("label"), chip->label},
+                                 {QStringLiteral("photos"), m_townsOf->guessed ? -1 : town.group.photos},
+                                 {QStringLiteral("cover"), thumbUrl(town.group.cover)}};
+            if (found.size() == kMaxTowns)
+                break;
+        }
+    }
+    if (found != m_foundTowns) {
+        m_foundTowns = found;
+        emit townsChanged();
+    }
+}
+
+void SearchSuggestions::startTownCount() {
+    m_townsCounting = m_answer;
+    m_pool.start([this, generation = m_generation.load(), answer = m_answer, chips = m_chips, library = m_library, paths = m_paths] {
+        const auto stop = [this, generation] { return generation != m_generation; };
+        if (stop())
+            return;
+        QString error;
+        std::vector<Town> towns = countTowns(chips, library, answer->guessed, answer->all.total, paths, stop, &error);
+        if (stop())
+            return;
+        QMetaObject::invokeMethod(this, [this, generation, answer, towns = std::move(towns), error]() mutable {
+            if (generation != m_generation || answer != m_answer)
+                return;
+            m_townsCounting.reset();
+            if (!error.isEmpty()) // and none, not again for every key
+                emit logged(QStringLiteral("Counting the towns to offer under the search field failed: %1").arg(error));
+            m_towns = std::move(towns);
+            m_townsOf = answer;
+            findTowns();
+        }, Qt::QueuedConnection);
+    });
+}
+
 // Recent searches.
 
 QVariantList SearchSuggestions::recents() const {
@@ -648,6 +752,11 @@ void SearchSuggestions::forgetLibrary() {
         emit changed();
     if (!std::exchange(m_days, {}).isEmpty())
         emit daysChanged();
+    m_towns.clear();
+    m_townsOf.reset();
+    m_townsCounting.reset();
+    if (!std::exchange(m_foundTowns, {}).isEmpty())
+        emit townsChanged();
     emit forgotten();
     refresh();
 }
@@ -670,7 +779,7 @@ void SearchSuggestions::loadRecents() {
             bool known = true;
             for (const QJsonValue &json : value[QLatin1String("chips")].toArray()) {
                 SearchChip chip = chipOf(json.toObject());
-                if (chip.kind == SearchChip::Place && !chip.isNoLocation()) {
+                if (chip.kind == SearchChip::Place && chip.id != SearchChip::kTown && !chip.isNoLocation()) {
                     // Its id now, by its name: another build of the regions file may have others. One that is gone takes
                     // its search with it.
                     if (!regions)

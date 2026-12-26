@@ -413,6 +413,8 @@ class SyncDatabase:
         self._delete_in_chunks("people", mine, key="source_id, person_id")
         self._delete_in_chunks("face_crops", mine, key="source_id, crop_id")
         self._delete_in_chunks("asset_faces", mine, key="source_id, asset_id, n")
+        # All of it, after the assets: the app names only photos of the library that are still there (#744).
+        self._delete_in_chunks("asset_towns", "1")
         self.drop_unused_cache_entries()
 
     def drop_unused_cache_entries(self) -> None:

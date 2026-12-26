@@ -507,6 +507,8 @@ class RemoveLibraryTests(AccountTestCase):
         # A thumbnail is a temp file until it is complete: a file must not change its name
         # between two looks at the cache.
         self.wait(lambda: self.srv._downloader.fetches_pending() == 0, "the downloads to finish")
+        with self.srv.db._write() as cur:  # the town the app named a photo after (#744)
+            cur.execute("INSERT INTO asset_towns SELECT rowid, 36.97, -122.03, 'Santa Cruz' FROM assets")
         # What else holds parts of the library: upgrade backups, pasted images, staged copies, the image index.
         backup = schema.backup_dir_for(self.root / "catalog.db") / "catalog-20260101-000000-000-v7.db"
         self.leftovers = [backup, self.root / "pasted/Pasted image.png", self.root / "cache/drag/1/copy.jpg",
@@ -534,7 +536,7 @@ class RemoveLibraryTests(AccountTestCase):
         self.assertFalse((self.root / "library-removal").exists())
         self.assertEqual(self.session_files(), [])
         for name in ("sources", "assets", "masters", "albums", "album_assets", "asset_details", "sync_zones",
-                     "cache_entries", "people", "face_crops", "asset_faces"):
+                     "cache_entries", "people", "face_crops", "asset_faces", "asset_towns"):
             self.assertEqual([r for r in self.table(name) if r[0] != "upload"], [], name)
         self.srv.db.close()  # settles the WAL, as quitting does
         # Many SQLite builds zero deleted rows by themselves (SECURE_DELETE) and hide a missing

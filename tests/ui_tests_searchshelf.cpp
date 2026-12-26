@@ -4,6 +4,7 @@
 #include "recordprobe.h"
 #include "searchcontroller.h"
 #include "searchsuggestions.h"
+#include "townnames.h"
 
 #include <QClipboard>
 #include <QFontMetricsF>
@@ -273,6 +274,87 @@ private slots:
         QVERIFY(!named(ui.root, "searchChipJoin2")->isVisible());
         QCOMPARE(accessibleName(named(ui.root, "searchChip1")), QString("or Place: Canada"));
         QCOMPARE(accessibleName(named(ui.root, "searchChip2")), QString("Date: 2020"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #744: the towns photos are named after come up as the user types, not at rest; a town's tile finds exactly its
+    // photos.
+    void typingBringsUpTheTownsOfPhotos() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-towns", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        chitra::TownNames *towns = ui.backend->townNames();
+        QSignalSpy wereNamed(towns, &chitra::TownNames::changed);
+        towns->setDelay(0);
+        towns->consider();
+        QTRY_VERIFY_WITH_TIMEOUT(wereNamed.count() == 1 && towns->isIdle(), kWorkerMs);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        const auto labels = [](const QVariant &list) {
+            QStringList out;
+            for (const QVariant &place : list.toList())
+                out << place.toMap().value("label").toString();
+            std::sort(out.begin(), out.end());
+            return out.join(", ");
+        };
+        QCOMPARE(labels(shelf->property("placeItems")), QString("Canada, Japan")); // at rest
+        const int counts = suggestions(ui)->countsBegun();
+        QCOMPARE(labels(suggestions(ui)->property("towns")), QString()); // and not counted
+        typeText(ui.window, "TOK");
+        // Counted now, without case; with its country, as the state of Tokyo has its name.
+        QTRY_COMPARE(labels(suggestions(ui)->property("towns")), QString("Tokyo, Japan"));
+        QCOMPARE(suggestions(ui)->countsBegun(), counts); // but not the rest again
+        QTRY_COMPARE(labels(shelf->property("placeItems")), QString("Tokyo, Japan"));
+        QVERIFY2(accessibleName(named(ui.root, "searchShelfTile_place_0")).startsWith("Tokyo, Japan"),
+                 qPrintable(accessibleName(named(ui.root, "searchShelfTile_place_0"))));
+        for (int i = 0; i < 3; ++i)
+            QTest::keyClick(ui.window, Qt::Key_Backspace);
+        QTRY_COMPARE(labels(suggestions(ui)->property("towns")), QString());
+        typeText(ui.window, "ott,"); // as the tiles read it: no town's, nor a place's
+        QTRY_COMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("ott,"));
+        settle(ui.window);
+        QCOMPARE(labels(shelf->property("placeItems")), QString());
+        QTest::keyClick(ui.window, Qt::Key_Backspace);
+        QTRY_COMPARE(labels(shelf->property("placeItems")), QString("Ottawa"));
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"place", "dates"}));
+        click(ui.window, named(ui.root, "searchShelfTile_place_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("place:Ottawa"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2020-05-0", "2020-05-1"}), kWorkerMs);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString()); // the word is the chip now
+        typeText(ui.window, "tok");
+        QTRY_COMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("tok"));
+        QCOMPARE(labels(suggestions(ui)->property("towns")), QString()); // a place is chosen
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #744: towns are enough to show the shelf: undated photos of two towns in one state, and nobody named, offer
+    // nothing else.
+    void townsAloneFillTheShelf() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-towns-alone", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET local_day = 0;"
+                                        "UPDATE assets SET latitude = 36.974, longitude = -122.030 WHERE rowid % 2 = 0;"
+                                        "UPDATE assets SET latitude = 36.600, longitude = -121.894 WHERE rowid % 2 = 1;");
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        chitra::TownNames *towns = ui.backend->townNames();
+        QSignalSpy wereNamed(towns, &chitra::TownNames::changed);
+        towns->setDelay(0);
+        towns->consider();
+        QTRY_VERIFY_WITH_TIMEOUT(wereNamed.count() == 1 && towns->isIdle(), kWorkerMs);
+        pressChar(ui.window, '/');
+        QQuickItem *shelf = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((shelf = named(ui.root, "searchShelf")), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(suggestions(ui)->isReady(), kWorkerMs);
+        settle(ui.window);
+        QVERIFY(!shelf->property("shown").toBool()); // nothing to offer
+        typeText(ui.window, "mon");
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->property("shown").toBool(), kWorkerMs);
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"place", "dates"}));
+        click(ui.window, named(ui.root, "searchShelfTile_place_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("place:Monterey"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->rowModel()->totalAssets(), 324, kWorkerMs);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

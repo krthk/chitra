@@ -288,6 +288,8 @@ class AlbumMembersTests(unittest.TestCase):
                 self.sql("DROP TABLE asset_faces")  # 020
                 self.sql("ALTER TABLE sync_zones DROP COLUMN faces_backfilled")
                 self.sql("ALTER TABLE sync_zones DROP COLUMN faces_sync_token")
+                self.sql("DROP TABLE asset_towns")  # 023
+                self.sql("DROP TABLE asset_towns_map")
                 self.sql("PRAGMA user_version = 17")
                 self.sql(f"UPDATE sync_zones SET initial_crawl_done = {done}"
                          f" WHERE zone_name = '{S.USER_ALBUMS_SYNC_SENTINEL}'")
