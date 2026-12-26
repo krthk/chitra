@@ -13,6 +13,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QUrl>
 
@@ -29,6 +30,8 @@
 #include "maptileprovider.h"
 #include "memorytuning.h"
 #include "peoplecontroller.h"
+#include "recorder.h"
+#include "recordprobe.h"
 #include "searchcontroller.h"
 #include "singleinstance.h"
 #include "theme.h"
@@ -36,6 +39,9 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+    // The recording's main milestone, when diagnostics.record turns it on: one clock read.
+    chitra::rec::markMainEntry();
+
     // Before any thread exists, so every arena uses the same threshold (F0.8c).
     chitra::memory::tuneAllocator();
 
@@ -145,6 +151,10 @@ int main(int argc, char *argv[]) {
         relaunch.environment = demo ? demo->normalEnvironment() : QProcessEnvironment::systemEnvironment();
         QCoreApplication::quit();
     });
+    // diagnostics.record: stopped (its last lines written) once the window is gone and
+    // before Backend goes. Off, nothing starts and finish() has nothing to do.
+    chitra::rec::startIfWanted(backend);
+    const auto stopRecording = qScopeGuard([] { chitra::rec::finish(); });
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("chitra"), backend.createImageProvider());
@@ -158,6 +168,8 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+    if (chitra::rec::on())
+        chitra::rec::install(engine, backend);
 
     // A second launch brings this window forward (on Wayland, with the launcher's token).
     if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && instance) {

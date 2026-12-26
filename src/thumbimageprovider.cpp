@@ -15,6 +15,7 @@
 
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "recorder.h"
 #include "regiondecoder.h"
 
 #include <algorithm>
@@ -36,6 +37,13 @@ struct ThumbImageProvider::ResponseState {
     // this lock: the response can't be destroyed between the check and the post (#64).
     QMutex responseLock;
     QObject *response = nullptr;
+    // The recording's (recorder.h), only while it runs: when this was asked for (0: not
+    // recorded), where it came from, how long decoding took. Set before the result is
+    // posted to the response, so its thread reads them after.
+    int64_t recAsked = 0;
+    int64_t recDecode = 0;
+    rec::ImageFrom recFrom = rec::ImageFrom::Disk;
+    bool recRegion = false;
 };
 
 namespace {
@@ -98,23 +106,43 @@ public:
         }
     }
 
-    void deliver(QImage img) {
+    // placeholder: img stands in for a file that couldn't be read or decoded.
+    void deliver(QImage img, bool placeholder = false) {
         if (m_state->cancelled.loadAcquire() != 0)
             return;
         m_errorString.clear();
         m_image = std::move(img);
+        if (m_state->recAsked)
+            record(!placeholder, placeholder);
         emit finished();
     }
 
     void fail(const QString &reason) {
         if (m_state->cancelled.loadAcquire() != 0)
             return;
+        if (m_state->recAsked)
+            record(false);
         m_image = QImage();
         m_errorString = reason.isEmpty() ? QStringLiteral("Asset load failed") : reason;
         emit finished();
     }
 
 private:
+    // Viewer images always; thumbnails and previews only when slow, failed, a placeholder or
+    // downloaded.
+    void record(bool ok, bool placeholder = false) {
+        const rec::ImageTier tier = m_state->recRegion          ? rec::ImageTier::Region
+            : m_tier == CacheTier::Display ? rec::ImageTier::Display
+            : m_tier == CacheTier::Preview ? rec::ImageTier::Preview
+                                           : rec::ImageTier::Thumb;
+        const int64_t asked = m_state->recAsked;
+        if ((tier == rec::ImageTier::Thumb || tier == rec::ImageTier::Preview) && ok
+            && m_state->recFrom != rec::ImageFrom::Download && rec::now() - asked < 30000000)
+            return;
+        rec::image(tier, m_state->recFrom, rec::intern(QString(m_sourceId + QLatin1Char('|') + m_assetId)), asked,
+                   m_state->recDecode, ok ? m_image.width() : 0, ok ? m_image.height() : 0, ok, placeholder);
+    }
+
     QString m_sourceId;
     QString m_assetId;
     CacheTier m_tier;
@@ -171,7 +199,10 @@ public:
         if (m_state->cancelled.loadAcquire() != 0)
             return;
 
+        const int64_t decodeStart = m_state->recAsked ? rec::now() : 0;
         QImage img = CacheManager::decodeImage(m_path, m_state->requestedSize);
+        if (decodeStart)
+            m_state->recDecode = rec::now() - decodeStart;
         const bool decodedOk = !img.isNull();
         if (!decodedOk
             && (m_failOnDecodeError
@@ -205,8 +236,8 @@ public:
                 m_memCache->insert(m_memKey, new QImage(img), bytes);
         }
 
-        postToResponse(m_state, [decoded = std::move(img)](AsyncPhotoResponse *resp) mutable {
-            resp->deliver(std::move(decoded));
+        postToResponse(m_state, [decoded = std::move(img), placeholder = !decodedOk](AsyncPhotoResponse *resp) mutable {
+            resp->deliver(std::move(decoded), placeholder);
         });
     }
 
@@ -263,6 +294,7 @@ public:
         auto cancelled = [state = m_state] { return state->cancelled.loadAcquire() != 0; };
         if (cancelled())
             return;
+        const int64_t decodeStart = m_state->recAsked ? rec::now() : 0;
         QImage img = decode(m_path, m_nx, m_ny, m_nw, m_nh, m_out, cancelled);
         // A ProRAW or an over-cap original stays on the display derivative instead of
         // failing the detail and leaving only the upscaled fit image.
@@ -271,6 +303,8 @@ public:
             if (!fallback.isEmpty() && fallback != m_path)
                 img = decode(fallback, m_nx, m_ny, m_nw, m_nh, m_out, cancelled);
         }
+        if (decodeStart)
+            m_state->recDecode = rec::now() - decodeStart;
         if (cancelled())
             return;
         postToResponse(m_state, [decoded = std::move(img)](AsyncPhotoResponse *resp) mutable {
@@ -592,6 +626,8 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
 
     auto state = std::make_shared<ResponseState>();
     state->requestedSize = targetSize;
+    if (rec::on())
+        state->recAsked = rec::now();
 
     auto *response = new AsyncPhotoResponse(sourceId, assetId, tier, state, m_cancelCb);
 
@@ -606,6 +642,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         }
         if (const QImage *hit = memCache->object(memKey)) {
             QImage copy = *hit;
+            state->recFrom = rec::ImageFrom::Memory;
             postToResponse(state, [img = std::move(copy)](AsyncPhotoResponse *resp) mutable {
                 resp->deliver(std::move(img));
             });
@@ -654,7 +691,15 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         m_pool.start([this, state, path, memKey, previewKey] {
             if (state->cancelled.loadAcquire())
                 return;
+            const int64_t decodeStart = state->recAsked ? rec::now() : 0;
             QImage pixels = path.isEmpty() ? QImage() : CacheManager::decodeImage(path, state->requestedSize);
+            if (decodeStart)
+                state->recDecode = rec::now() - decodeStart;
+            // A preview on disk that doesn't decode is a failure; one not made yet isn't, and
+            // isn't an image load either: the recording leaves it out.
+            const bool broken = !path.isEmpty() && pixels.isNull();
+            if (path.isEmpty())
+                state->recAsked = 0; // read where the response delivers, after this post
             if (pixels.isNull()) {
                 // A stale row must not exclude this photo from later preparation.
                 // Only invalidate metadata here; never remove another worker's file.
@@ -675,8 +720,8 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
                 const int cost = qMin<qint64>(pixels.sizeInBytes(), INT_MAX);
                 m_memCache.insert(memKey, new QImage(pixels), cost);
             }
-            postToResponse(state, [pixels = std::move(pixels)](AsyncPhotoResponse *resp) mutable {
-                resp->deliver(std::move(pixels));
+            postToResponse(state, [pixels = std::move(pixels), broken](AsyncPhotoResponse *resp) mutable {
+                resp->deliver(std::move(pixels), broken);
             });
         });
         return response;
@@ -689,7 +734,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
             if (photoOrNothing)
                 resp->fail(QStringLiteral("No such photo"));
             else
-                resp->deliver(makePlaceholder(size, false));
+                resp->deliver(makePlaceholder(size, false), true);
         });
         return response;
     }
@@ -705,7 +750,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
                 if (photoOrNothing)
                     resp->fail(QStringLiteral("No still to show"));
                 else
-                    resp->deliver(makePlaceholder(size, video));
+                    resp->deliver(makePlaceholder(size, video), !video); // a video has no still: expected
             });
         } else {
             m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, nullptr, nullptr, QString(),
@@ -731,6 +776,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     // Remote iCloud asset not yet cached on disk: register waiter and request download.
     // Keep Thumb requests at normal priority (highPriority = false) so offscreen cacheBuffer tiles
     // never starve strictly-visible viewport tiles promoted by Backend::prioritizeViewport().
+    state->recFrom = rec::ImageFrom::Download;
     state->remoteWaiter.storeRelease(1);
     const QString waitKey = cacheTierName(tier) + QLatin1Char('|') + key;
     {
@@ -806,6 +852,9 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
 
     auto state = std::make_shared<ResponseState>();
     state->requestedSize = requestedSize;
+    state->recRegion = true;
+    if (rec::on())
+        state->recAsked = rec::now();
     // An empty cancel callback: dropping a region must not cancel the original download
     // the base image, or the next region, is still waiting on.
     auto *response = new AsyncPhotoResponse(sourceId, assetId, CacheTier::Display, state, {});
@@ -878,6 +927,7 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
     }
     const CacheTier fetchTier = CacheTier::Display;
 
+    state->recFrom = rec::ImageFrom::Download;
     state->remoteWaiter.storeRelease(1);
     const QString waitKey = cacheTierName(fetchTier) + QLatin1Char('|') + key;
     {

@@ -1,6 +1,9 @@
 // Click-through UI tests: app. Run with `chitra_ui_tests AppUiTests [testFunction...]`.
 #include "ui_test_support.h"
 
+#include "recorder.h"
+#include "recordprobe.h"
+
 class AppUiTests : public UiTestBase {
     Q_OBJECT
 
@@ -872,6 +875,7 @@ private slots:
             {"library", {"cache.limit_gb", "cache.prepare_previews", "icloud.writes", "icloud.work_after_close"}},
             {"viewing", {"grid.default_view", "viewer.videos_start_muted", "slideshow.interval_s", "drag.format"}},
             {"search", {"search.index"}},
+            {"diagnostics", {"diagnostics.record"}},
         };
         QStringList shown;
         qreal below = -1;
@@ -1096,7 +1100,7 @@ private slots:
         QTRY_VERIFY(inViewport(control("preferencesHeading_search"), page));
         QVERIFY(inViewport(control("settingChoice_search.index_auto"), page));
 
-        // The last section can't reach the top: Search stays marked though Viewing is there.
+        // Search, near the end, can't reach the top: it stays marked though Viewing is there.
         QTRY_COMPARE(offset(), maximum());
         QVERIFY(headingY("search") - offset() > 40);
 
@@ -1130,7 +1134,7 @@ private slots:
         QTRY_COMPARE(marked(), 0);
         spin(-120);
         QTRY_COMPARE(offset(), maximum());
-        QTRY_COMPARE(marked(), 2);
+        QTRY_COMPARE(marked(), 3);
         spin(120);
         QTRY_COMPARE(marked(), 0);
         QTRY_COMPARE(offset(), 0.0);
@@ -1168,8 +1172,11 @@ private slots:
         pressKey(ui.window, Qt::Key_Down);
         QTRY_COMPARE(offset(), maximum());
         QCOMPARE(marked(), 2);
+        pressKey(ui.window, Qt::Key_Down);
+        QCOMPARE(marked(), 3);
         pressKey(ui.window, Qt::Key_Down); // the end: stays
-        QCOMPARE(marked(), 2);
+        QCOMPARE(marked(), 3);
+        pressKey(ui.window, Qt::Key_Up);
         pressKey(ui.window, Qt::Key_Up);
         pressKey(ui.window, Qt::Key_Up);
         QTRY_COMPARE(offset(), headingY("library"));
@@ -1190,14 +1197,19 @@ private slots:
         QVERIFY(search->hasActiveFocus());
         QCOMPARE(marked(), 2);
         QVERIFY(inViewport(search, page));
+        auto *record = control("settingToggle_diagnostics.record");
+        for (int i = 0; i < 20 && !record->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(record->hasActiveFocus());
+        QCOMPARE(marked(), 3);
         // With the page at its end and another section marked from the keyboard, a wheel turn that
         // can't move the page still hands the mark back to what the page shows.
         QCOMPARE(offset(), maximum());
         pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
-        QTRY_COMPARE(marked(), 1);
+        QTRY_COMPARE(marked(), 2);
         QCOMPARE(offset(), maximum());
         wheel(ui.window, page, -120);
-        QTRY_COMPARE(marked(), 2);
+        QTRY_COMPARE(marked(), 3);
         // And back up with Shift+Tab: a section's first setting brings its heading along.
         auto *autoBox = control("settingAuto_cache.limit_gb");
         for (int i = 0; i < 20 && !autoBox->hasActiveFocus(); ++i)
@@ -2418,6 +2430,242 @@ for line in sys.stdin:
                 QVERIFY(left(caps.at(0)) < left(caps.at(1)));
         }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // diagnostics.record (recorder.h): a real click, a photo opened and ! all reach the
+    // recording, ! says so in one line, and its row joins the shortcuts.
+    void recordingKeepsClicksPhotosAndMarks() {
+        const TestRecording recording;
+        const QString &dir = recording.dir;
+        UiHarness ui;
+        QVERIFY(ui.init("recording", "en", false,
+                        [](const QString &data, const QString &root) { return seedSelectable(data, root, 3); }));
+        QVERIFY(ui.backend->recording());
+
+        click(ui.window, named(ui.root, "navRecent"));
+        QTRY_COMPARE(ui.backend->activeView(), QString("recent"));
+
+        ui.backend->openViewerForKeys({"icloud|sel-001"});
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QTRY_COMPARE(named(ui.root, "viewerImage")->property("status").toInt(), 1); // Ready
+        // An ordinary photo: the Live Photo's press-and-hold area is there, but disabled.
+        QVERIFY(!named(ui.root, "viewerLiveHoldArea")->property("enabled").toBool()); // MouseArea's own
+        click(ui.window, named(ui.root, "viewerImage"));
+        QVERIFY(ui.backend->viewerOpen());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+
+        pressChar(ui.window, '?');
+        auto *help = ui.window->findChild<QObject *>("help");
+        QTRY_VERIFY(help->property("opened").toBool());
+        settle(ui.window);
+        QCOMPARE(shortcutKeys(named(ui.root, "shortcutGroup_chitra")), QStringList({"Ctrl+,", "D", "!", "?", "Q"}));
+        pressChar(ui.window, '?');
+        QTRY_VERIFY(!help->property("visible").toBool()); // a closing popup still holds the keys
+
+        pressChar(ui.window, '!');
+        QTRY_COMPARE(ui.backend->noticeMessage(), QString("Marked. What just happened is kept for review."));
+        QTRY_VERIFY(named(ui.root, "noticeToast")->isVisible());
+        // The mark wrote the ring out.
+        const auto lines = [&] {
+            QList<QJsonObject> out;
+            QDir d(dir);
+            for (const QString &name : d.entryList({"*.jsonl"}, QDir::Files, QDir::Name)) {
+                QFile f(d.filePath(name));
+                if (!f.open(QIODevice::ReadOnly))
+                    continue;
+                for (const QByteArray &line : f.readAll().split('\n'))
+                    if (!line.isEmpty())
+                        out << QJsonDocument::fromJson(line).object();
+            }
+            return out;
+        };
+        const auto count = [&](const QString &ev) {
+            int n = 0;
+            for (const QJsonObject &o : lines())
+                n += o.value("ev").toString() == ev;
+            return n;
+        };
+        QTRY_COMPARE(count("mark"), 1);
+
+        chitra::rec::finish();
+        bool clicked = false, imaged = false, keyed = false, viewerClicked = false;
+        QStringList milestones, inputs;
+        for (const QJsonObject &o : lines()) {
+            const QString ev = o.value("ev").toString();
+            if (ev == "input")
+                inputs << o.value("kind").toString() + " " + o.value("target").toString();
+            if (ev == "input" && o.value("kind").toString() == "click"
+                && !o.value("target").toString().endsWith("navRecent")) { // the click in the viewer
+                QVERIFY2(!o.value("target").toString().endsWith("viewerLiveHoldArea"),
+                         qPrintable(o.value("target").toString()));
+                viewerClicked = true;
+            }
+            if (ev == "input" && o.value("kind").toString() == "click"
+                && o.value("target").toString().endsWith("navRecent")) {
+                QVERIFY2(o.value("frame_ms").isDouble(), qPrintable(QJsonDocument(o).toJson()));
+                clicked = true;
+            } else if (ev == "input" && o.value("kind").toString() == "key" && o.value("key").toString() == "!") {
+                keyed = true;
+            } else if (ev == "image" && o.value("asset").toString() == "icloud|sel-001"
+                       && o.value("tier").toString() == "display") {
+                QCOMPARE(o.value("ok").toBool(), true);
+                QCOMPARE(o.value("from").toString(), QString("disk"));
+                QVERIFY(o.value("w").toInt() > 0);
+                imaged = true;
+            } else if (ev == "milestone") {
+                milestones << o.value("name").toString();
+            }
+        }
+        QVERIFY2(clicked && keyed && viewerClicked, qPrintable(inputs.join(", ")));
+        QVERIFY(imaged);
+        QVERIFY2(milestones.contains("qml_loaded") && milestones.contains("first_frame")
+                     && milestones.contains("catalog_ready"),
+                 qPrintable(milestones.join(',')));
+        QCOMPARE(count("notice"), 1);
+        QCOMPARE(count("quit"), 1);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // ! marks with a dialog open (Preferences here), and types itself into a text field.
+    void recordingMarksInDialogsButNotInFields() {
+        const TestRecording recording;
+        const QString &dir = recording.dir;
+        UiHarness ui;
+        QVERIFY(ui.init("recording-dialogs", "en", false,
+                        [](const QString &data, const QString &root) { return seedSelectable(data, root, 3); }));
+        QVERIFY(ui.backend->recording());
+        const auto marks = [&] {
+            int n = 0;
+            QDir d(dir);
+            for (const QString &name : d.entryList({"*.jsonl"}, QDir::Files)) {
+                QFile f(d.filePath(name));
+                if (f.open(QIODevice::ReadOnly))
+                    n += f.readAll().count("\"ev\":\"mark\"");
+            }
+            return n;
+        };
+
+        auto *preferences = ui.window->findChild<QObject *>("preferencesDialog");
+        QVERIFY(preferences && QMetaObject::invokeMethod(preferences, "open"));
+        QTRY_VERIFY(preferences->property("opened").toBool());
+        settle(ui.window);
+        pressChar(ui.window, '!');
+        QTRY_COMPARE(marks(), 1); // a mark writes the record out
+        QVERIFY(preferences->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(preferences, "close"));
+        QTRY_VERIFY(!preferences->property("visible").toBool());
+
+        pressChar(ui.window, '/');
+        auto *search = named(ui.root, "searchInput");
+        QTRY_VERIFY(search && search->hasActiveFocus());
+        typeText(ui.window, "a!");
+        QCOMPARE(search->property("text").toString(), QString("a!"));
+        chitra::rec::finish(); // writes out everything
+        QCOMPARE(marks(), 1);
+    }
+
+    // The real probe: a slow pass of the event loop is a busy line, and a scroll's frames a
+    // frames line, from the window's own frameSwapped.
+    void recordingHearsBusyLoopsAndFrames() {
+        const TestRecording recording;
+        const QString &dir = recording.dir;
+        UiHarness ui;
+        QVERIFY(ui.init("recording-probe", "en", false, seedMultiYearCatalog));
+        QVERIFY(ui.backend->recording());
+        const auto lines = [&](const QString &ev) {
+            QList<QJsonObject> out;
+            QDir d(dir);
+            for (const QString &name : d.entryList({"*.jsonl"}, QDir::Files)) {
+                QFile f(d.filePath(name));
+                if (!f.open(QIODevice::ReadOnly))
+                    continue;
+                for (const QByteArray &line : f.readAll().split('\n')) {
+                    const QJsonObject o = QJsonDocument::fromJson(line).object();
+                    if (o.value("ev").toString() == ev)
+                        out << o;
+                }
+            }
+            return out;
+        };
+
+        // A callback that holds the GUI thread for 40 ms, in a loop that waits between passes
+        // as the app's does (qWait() never waits, so a pass never ends there).
+        const auto spin = [](int ms) {
+            QEventLoop loop;
+            QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+            loop.exec();
+        };
+        spin(100); // the passes before end
+        bool ran = false;
+        QMetaObject::invokeMethod(qApp, [&ran] {
+            QElapsedTimer held;
+            held.start();
+            while (held.elapsed() < 40) {
+            }
+            ran = true;
+        }, Qt::QueuedConnection);
+        spin(100);
+        QVERIFY(ran);
+        chitra::rec::flushSoon("test");
+        const auto slow = [&] {
+            for (const QJsonObject &o : lines("busy")) {
+                if (o.value("ms").toDouble() >= 30)
+                    return true;
+            }
+            return false;
+        };
+        QTRY_VERIFY(slow());
+
+        // A scroll: its frames are a burst, written once the next frame after a pause ends it.
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(grid);
+        QSignalSpy swapped(ui.window, &QQuickWindow::frameSwapped);
+        // Set on the render thread: shared with the connection, which a late frame may still
+        // be calling when this test returns, and disconnected when it does.
+        struct Clock {
+            QElapsedTimer clock;
+            std::atomic<qint64> lastFrame{0};
+            qint64 sinceLastFrame() const { return clock.elapsed() - lastFrame; }
+        };
+        const auto frameClock = std::make_shared<Clock>();
+        frameClock->clock.start();
+        const QMetaObject::Connection watch = connect(
+            ui.window, &QQuickWindow::frameSwapped, this,
+            [frameClock] { frameClock->lastFrame = frameClock->clock.elapsed(); }, Qt::DirectConnection);
+        const auto unwatch = qScopeGuard([watch] { QObject::disconnect(watch); });
+        for (int i = 0; i < 4; ++i) {
+            wheel(ui.window, grid, -360);
+            QTest::qWait(30);
+        }
+        QTRY_VERIFY(!grid->property("moving").toBool());
+        QVERIFY2(swapped.size() >= 3, qPrintable(QString::number(swapped.size())));
+        // The pause: no frame for 300 ms (thumbnails fade in after a scroll). Then one more.
+        QTRY_VERIFY_WITH_TIMEOUT(frameClock->sinceLastFrame() > 300, 10000);
+        ui.window->update();
+        QVERIFY(swapped.wait(2000));
+        chitra::rec::finish();
+        const auto frames = lines("frames");
+        QVERIFY(!frames.isEmpty());
+        QVERIFY2(frames.last().value("n").toInt() >= 3, qPrintable(QJsonDocument(frames.last()).toJson()));
+        QVERIFY(frames.last().value("hz").toDouble() > 0);
+    }
+
+    // Off (the default): ! does nothing and nothing is written.
+    void recordingOffMarksNothing() {
+        QTemporaryDir recording;
+        const QString dir = QDir(recording.path()).filePath("rec");
+        qunsetenv("CHITRA_RECORD");
+        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
+        const auto unset = qScopeGuard([] { qunsetenv("CHITRA_RECORD_DIR"); });
+        UiHarness ui;
+        QVERIFY(ui.init("recording-off", "en", false,
+                        [](const QString &data, const QString &root) { return seedSelectable(data, root, 3); }));
+        QVERIFY(!ui.backend->recording());
+        pressChar(ui.window, '!');
+        QCoreApplication::processEvents();
+        QCOMPARE(ui.backend->noticeMessage(), QString());
+        QVERIFY(!QFileInfo::exists(dir));
     }
 };
 

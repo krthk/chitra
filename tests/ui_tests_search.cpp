@@ -1,6 +1,8 @@
 // Click-through UI tests: search. Run with `chitra_ui_tests SearchUiTests [testFunction...]`.
 #include "albumpicker.h"
 #include "ui_test_support.h"
+#include "recorder.h"
+#include "recordprobe.h"
 #include "autoindex.h"
 #include "indexjob.h"
 #include "infopanel.h"
@@ -207,6 +209,59 @@ private slots:
         QCOMPARE(ui.backend->totalCount(), 648);
         QVERIFY(named(ui.root, "searchInput")->property("text").toString().isEmpty());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The recording keeps the search's chips, not only its words: a chip added or removed
+    // while the words stay empty is a new search in the record.
+    void recordingKeepsSearchChips() {
+        const TestRecording recording;
+        const QString &dir = recording.dir;
+        UiHarness ui;
+        QVERIFY(ui.init("search-recorded", "en", false, seedMultiYearCatalog));
+        QVERIFY(ui.backend->recording());
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        const auto chips = [&] { return named(ui.root, "searchChips")->property("count").toInt(); };
+
+        pressKey(ui.window, Qt::Key_F, Qt::ControlModifier);
+        typeText(ui.window, "march 2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 6, kWorkerMs); // as searchChipsByKeyboardAndMouse
+        QTRY_COMPARE_WITH_TIMEOUT(chips(), 1, kWorkerMs);
+        QTRY_VERIFY(named(ui.root, "searchChip0"));
+        worker.find({"2019-03-1", "2019-04-1"});
+        pressChar(ui.window, '/');
+        typeText(ui.window, "\"exit\"");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(chips(), 2, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 1, kWorkerMs);
+        QTRY_VERIFY(named(ui.root, "searchChipRemove1"));
+        click(ui.window, named(ui.root, "searchChipRemove0")); // the date goes
+        QTRY_COMPARE_WITH_TIMEOUT(chips(), 1, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 2, kWorkerMs);
+        QVERIFY(ui.backend->search()->text().isEmpty());
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+        chitra::rec::finish();
+
+        QStringList searches;
+        for (const QString &name : QDir(dir).entryList({"*.jsonl"}, QDir::Files)) {
+            QFile f(QDir(dir).filePath(name));
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            for (const QByteArray &line : f.readAll().split('\n')) {
+                const QJsonObject o = QJsonDocument::fromJson(line).object();
+                if (o.value("ev").toString() == "view" && !o.value("search").toString().isEmpty())
+                    searches << o.value("search").toString();
+            }
+        }
+        const auto has = [&](bool date, bool exit) {
+            for (const QString &q : searches) {
+                if (q.contains("March 2019") == date && q.contains("exit") == exit)
+                    return true;
+            }
+            return false;
+        };
+        QVERIFY2(has(true, false) && has(true, true) && has(false, true), qPrintable(searches.join(" | ")));
+        QVERIFY2(searches.last().startsWith('['), qPrintable(searches.last()));
     }
 
     void searchChipsByKeyboardAndMouse() {

@@ -86,6 +86,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QObject *albumPicker READ albumPickerObject CONSTANT)
     // Demo mode (#178): a sample library in its own process, read-only and never signed in.
     Q_PROPERTY(bool demoMode READ demoMode CONSTANT)
+    // A recording runs (diagnostics.record, recorder.h): ! marks the moment. Set before the QML loads.
+    Q_PROPERTY(bool recording READ recording CONSTANT)
     // A screen reader (or other assistive tool) is listening. Grid tiles describe themselves
     // only then, so scrolling formats no names nobody reads.
     Q_PROPERTY(bool accessibilityActive READ accessibilityActive NOTIFY accessibilityChanged)
@@ -292,6 +294,8 @@ public:
     InfoPanel *info() { return m_info.get(); }
     QObject *infoObject();
     SearchController *search();
+    // The search controller once something made it; null before, and this doesn't make it.
+    SearchController *existingSearch() const { return m_search.get(); }
     QObject *searchObject();
     PeopleController *people();
     IndexJob *indexJob();
@@ -401,6 +405,9 @@ public:
     int selectionRevision() const { return m_selectionRevision; }
     QString authState() const { return m_authState; }
     bool demoMode() const { return m_opts.demo; }
+    bool recording() const;
+    // Whether diagnostics.record asks for a recording (main.cpp starts it).
+    bool recordSetting() const { return m_config.value(QStringLiteral("diagnostics.record")).toBool(); }
     bool accessibilityActive() const { return m_accessibilityActive; }
     bool sampleLibraryAvailable() const { return !m_opts.sampleLibrary.isEmpty(); }
     bool signInOnStart() const { return m_opts.openSignIn; }
@@ -648,11 +655,15 @@ public:
     // A grid tile showing key: its thumbArrived() is called when that thumbnail lands.
     Q_INVOKABLE void watchThumb(QObject *tile, const QString &key) { m_thumbWatchers.watch(tile, key); }
     Q_INVOKABLE void clearNotice();
+    // !: keeps what just happened in the recording for review, and says so.
+    Q_INVOKABLE void markRecording();
     Q_INVOKABLE void copyDiagnostics();
     Q_INVOKABLE void reportPlaybackError(const QString &message);
     Q_INVOKABLE void reformatDates();
 
 signals:
+    // search() made the search controller (C++ only: the recording hooks its query).
+    void searchCreated();
     void viewChanged();
     void libraryChanged();
     void sourcesChanged();

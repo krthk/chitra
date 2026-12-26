@@ -52,6 +52,7 @@
 #include "peoplecontroller.h"
 #include "portalrequest.h"
 #include "previewpreparation.h"
+#include "recorder.h"
 #include "searchcontroller.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
@@ -2673,6 +2674,7 @@ SearchController *Backend::search() {
         connect(m_search.get(), &SearchController::resultChanged, this, [this] { doubtIndex(m_search->problem()); });
         connect(m_search.get(), &SearchController::logged, this, &Backend::appendDebugLog);
         QQmlEngine::setObjectOwnership(m_search.get(), QQmlEngine::CppOwnership);
+        emit searchCreated();
     }
     return m_search.get();
 }
@@ -6363,6 +6365,20 @@ void Backend::reportConfigProblem(const QString &message, bool failedSave) {
 void Backend::settleSaveProblem() {
     if (m_saveProblemShown && m_configWriter && !m_configWriter->hasPending())
         reportConfigProblem({});
+}
+
+bool Backend::recording() const {
+    return rec::on();
+}
+
+void Backend::markRecording() {
+    if (!rec::on())
+        return;
+    rec::mark();
+    rec::flushSoon("mark");
+    // An error or export failures still showing stay: the mark is kept all the same.
+    if (m_errorMessage.isEmpty() && m_exportFailures.isEmpty())
+        setNotice(tr("Marked. What just happened is kept for review."));
 }
 
 void Backend::setNotice(const QString &msg) {

@@ -103,6 +103,11 @@ Item {
                     "local": qsTr("Downloaded photos only"),
                     "manual": qsTr("Manual")
                 }
+            },
+            "diagnostics.record": {
+                section: "diagnostics",
+                title: qsTr("Record how Chitra performs"),
+                help: qsTr("Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.")
             }
         }
     }
@@ -112,10 +117,11 @@ Item {
         return [
             { id: "library", title: qsTr("Library"), heading: qsTr("Library on this computer") },
             { id: "viewing", title: qsTr("Viewing"), heading: qsTr("Viewing") },
-            { id: "search", title: qsTr("Search"), heading: qsTr("Search") }
+            { id: "search", title: qsTr("Search"), heading: qsTr("Search") },
+            { id: "diagnostics", title: qsTr("Diagnostics"), heading: qsTr("Diagnostics") }
         ]
     }
-    readonly property var sectionIds: ["library", "viewing", "search"]
+    readonly property var sectionIds: ["library", "viewing", "search", "diagnostics"]
     // The list's marked entry.
     property int sectionIndex: 0
     // The entry chosen in the list, whose heading stays at the top through layout changes

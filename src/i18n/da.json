@@ -717,5 +717,9 @@
   "Reset to default": "Nulstil til standard",
   "Slideshow speed": "Diasshowets hastighed",
   "Couldn’t sign in to iCloud. See Diagnostics for details.": "Kunne ikke logge ind på iCloud. Se Diagnostik for detaljer.",
-  "Couldn’t clear the old library. See Diagnostics for details.": "Kunne ikke rydde det gamle bibliotek. Se Diagnostik for detaljer."
+  "Couldn’t clear the old library. See Diagnostics for details.": "Kunne ikke rydde det gamle bibliotek. Se Diagnostik for detaljer.",
+  "Record how Chitra performs": "Optag, hvordan Chitra yder",
+  "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "Gemmer dine klik, det du skriver, og dine søgninger på denne computer for at finde langsomme steder og fejl.",
+  "Marked. What just happened is kept for review.": "Markeret. Det, der lige skete, gemmes til gennemsyn.",
+  "Mark something that felt slow or wrong": "Markér noget, der føltes langsomt eller forkert"
 }

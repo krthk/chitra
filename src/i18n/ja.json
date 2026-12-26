@@ -711,5 +711,9 @@
   "Reset to default": "デフォルトに戻す",
   "Slideshow speed": "スライドショーの速度",
   "Couldn’t sign in to iCloud. See Diagnostics for details.": "iCloudにサインインできませんでした。詳細は「診断」をご覧ください。",
-  "Couldn’t clear the old library. See Diagnostics for details.": "古いライブラリを消去できませんでした。詳細は「診断」をご覧ください。"
+  "Couldn’t clear the old library. See Diagnostics for details.": "古いライブラリを消去できませんでした。詳細は「診断」をご覧ください。",
+  "Record how Chitra performs": "Chitra の動作を記録",
+  "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "クリック、入力、検索をこのコンピュータ内に保存し、遅い箇所や不具合を見つけるのに使います。",
+  "Marked. What just happened is kept for review.": "マークしました。直前の出来事は確認用に保存されます。",
+  "Mark something that felt slow or wrong": "遅い・おかしいと感じた瞬間をマーク"
 }

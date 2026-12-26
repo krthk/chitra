@@ -6,3 +6,7 @@ QString chitra::buildVersion() {
     const QString version = QStringLiteral(CHITRA_VERSION), commit = QStringLiteral(CHITRA_GIT_COMMIT);
     return commit.isEmpty() ? version : QStringLiteral("%1 (%2)").arg(version, commit);
 }
+
+QString chitra::buildCommit() {
+    return QStringLiteral(CHITRA_GIT_COMMIT);
+}

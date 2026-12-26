@@ -511,6 +511,30 @@ inline QStringList unnamedControls(QQuickItem *root) {
     return missing;
 }
 
+// The recording on for one test (CHITRA_RECORD), into dir, with the ring's runtime directory
+// (XDG_RUNTIME_DIR, recorder.h) the temporary directory too: all of it gone when the test
+// ends, and the environment as it was. Declare it before the UiHarness.
+struct TestRecording {
+    QTemporaryDir temp;
+    const QString dir = QDir(temp.path()).filePath("rec");
+    const QByteArray oldRuntime = qgetenv("XDG_RUNTIME_DIR");
+    const bool hadRuntime = qEnvironmentVariableIsSet("XDG_RUNTIME_DIR");
+
+    TestRecording() {
+        qputenv("CHITRA_RECORD", "1");
+        qputenv("CHITRA_RECORD_DIR", dir.toUtf8());
+        qputenv("XDG_RUNTIME_DIR", temp.path().toUtf8()); // 0700, as a runtime directory is
+    }
+    ~TestRecording() {
+        qunsetenv("CHITRA_RECORD");
+        qunsetenv("CHITRA_RECORD_DIR");
+        if (hadRuntime)
+            qputenv("XDG_RUNTIME_DIR", oldRuntime);
+        else
+            qunsetenv("XDG_RUNTIME_DIR");
+    }
+};
+
 struct UiHarness {
     QTemporaryDir dir;
     QLocale oldLocale;

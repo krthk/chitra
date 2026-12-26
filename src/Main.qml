@@ -121,6 +121,8 @@ ApplicationWindow {
                                    || sidebar.dropdownOpen
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
                                    || searchFocused
+    // A field that takes typed text has the keys, in a dialog or not.
+    readonly property bool textFocused: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
 
     // Searching the library (#465): a view like the others, whose photos the search field finds.
     readonly property bool inSearch: backend.activeView === "search"
@@ -737,6 +739,15 @@ ApplicationWindow {
         onActivated: viewerZoom.zoomActual()
     }
     Shortcut { sequence: "D"; enabled: !win.typing; onActivated: debugDialog.opened ? debugDialog.close() : debugDialog.open() }
+    // While a recording runs (diagnostics.record): keeps what just happened for review, in a
+    // dialog too (a modal one blocks the window's own shortcuts), unless ! is being typed.
+    Shortcut {
+        objectName: "markShortcut"
+        sequence: "!"
+        context: Qt.ApplicationShortcut
+        enabled: backend.recording && !win.textFocused
+        onActivated: backend.markRecording()
+    }
     // Closing it again with Ctrl+, is the sheet's own shortcut: a modal sheet blocks this one.
     Shortcut { sequence: "Ctrl+,"; enabled: !win.typing; onActivated: preferencesDialog.open() }
     Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.typing && !backend.viewerOpen && !win.removingLibrary; onActivated: win.focusSearch() }

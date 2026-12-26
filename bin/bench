@@ -116,7 +116,9 @@ def app_env(run_dir: Path, platform_name: str, mode: str, out: Path, idle_ms: in
         "QT_QPA_PLATFORM": platform_name,
     }
     # Lets a sanitizer/debug build run with its options or test-injected stalls.
-    for var in ("ASAN_OPTIONS", "UBSAN_OPTIONS", "CHITRA_WATCHDOG_THRESHOLD_MS", "CHITRA_BENCH_TEST_STALL_MS"):
+    # CHITRA_RECORD(_DIR) measure the app with diagnostics.record on; CI leaves it off.
+    for var in ("ASAN_OPTIONS", "UBSAN_OPTIONS", "CHITRA_WATCHDOG_THRESHOLD_MS", "CHITRA_BENCH_TEST_STALL_MS",
+                "CHITRA_RECORD", "CHITRA_RECORD_DIR"):
         if var in os.environ:
             env[var] = os.environ[var]
     if platform_name == "offscreen":
