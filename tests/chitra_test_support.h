@@ -1708,7 +1708,9 @@ class ThumbTile : public QObject {
     Q_OBJECT
 public:
     int arrivals = 0;
+    int graceExpired = 0;
     Q_INVOKABLE void thumbArrived() { ++arrivals; }
+    Q_INVOKABLE void onGraceExpired() { ++graceExpired; }
 };
 
 } // namespace chitra_test

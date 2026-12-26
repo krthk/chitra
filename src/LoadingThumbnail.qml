@@ -9,8 +9,10 @@ import QtQuick
 // is hidden while the new photo loads, unless holdOnKeyChange is active.
 // With holdOnKeyChange, a grid reflow hands every tile another photo in one go, nearly all
 // of them already decoded, so each tile keeps opacity 1 for the moment the replacement
-// takes instead of blanking and running its placeholder (#361, #367). The grace timer
-// below ends the hold (via opacity, without toggling retainWhileLoading) if slow.
+// takes instead of blanking and running its placeholder (#361, #367).
+// The 180 ms grace deadline and 120 ms arrival fade are driven by loadCoordinator (one
+// shared Timer + FrameAnimation on the grid) so each tile instantiates one Image QObject
+// instead of five (#375).
 Image {
     id: root
     property bool animationAllowed: true
@@ -23,14 +25,57 @@ Image {
     property bool holdOnKeyChange: false
     property bool holdingPrevious: false
     readonly property bool retainTexture: hasRetainWhileLoading && (showingCurrentKey || holdingPrevious)
+    property var loadCoordinator: null
+    property bool graceArmed: false
+    property bool fading: false
     asynchronous: true
     cache: false
-    opacity: (status === Image.Ready || retainTexture) ? 1 : 0
-    Component.onCompleted: {
-        hasRetainWhileLoading = ("retainWhileLoading" in root)
-        if (hasRetainWhileLoading && status === Image.Ready)
-            root["retainWhileLoading"] = true
+    opacity: 0
+
+    function syncGraceAndOpacity(allowFade) {
+        const needsGrace = (status === Image.Loading || status === Image.Error)
+                           && !delayedLoad && !(hasRetainWhileLoading && showingCurrentKey)
+        if (loadCoordinator) {
+            if (needsGrace) {
+                if (!graceArmed) {
+                    graceArmed = true
+                    loadCoordinator.armThumbGrace(root)
+                }
+            } else if (graceArmed) {
+                graceArmed = false
+                loadCoordinator.cancelThumbGrace(root)
+            }
+        }
+        if (status === Image.Ready) {
+            if (allowFade && delayedLoad && animationAllowed && opacity < 1 && loadCoordinator) {
+                fading = true
+                loadCoordinator.startThumbFade(root)
+            } else {
+                if (fading && loadCoordinator) {
+                    fading = false
+                    loadCoordinator.cancelThumbFade(root)
+                }
+                opacity = 1
+            }
+        } else {
+            if (fading && loadCoordinator) {
+                fading = false
+                loadCoordinator.cancelThumbFade(root)
+            }
+            opacity = retainTexture ? 1 : 0
+        }
     }
+
+    function onGraceExpired() {
+        graceArmed = false
+        if ((status === Image.Loading || status === Image.Error)
+                && !delayedLoad && !(hasRetainWhileLoading && showingCurrentKey)) {
+            holdingPrevious = false
+            delayedLoad = true
+            syncGraceAndOpacity(false)
+        }
+    }
+
     // Cache-ready retries change the URL query while keeping the same asset.
     // Preserve its delayed state; reset only when the delegate changes identity.
     onContentKeyChanged: {
@@ -40,7 +85,14 @@ Image {
         holdingPrevious = holdOnKeyChange && contentKey !== "" && (renderedKey !== "" || holdingPrevious)
         delayedLoad = false
         renderedKey = ""
+        // New photo identity gets a fresh 180 ms grace deadline if it needs one.
+        if (graceArmed && loadCoordinator) {
+            graceArmed = false
+            loadCoordinator.cancelThumbGrace(root)
+        }
+        syncGraceAndOpacity(false)
     }
+
     onStatusChanged: {
         if (status === Image.Ready && contentKey !== "") {
             renderedKey = contentKey
@@ -52,28 +104,15 @@ Image {
             // whether the retained texture stays visible.
             if (hasRetainWhileLoading && !root["retainWhileLoading"])
                 root["retainWhileLoading"] = true
-        }
-        // A failed (or emptied) replacement leaves no texture to retain: let the delayed
-        // preview and the grid fallback show instead of a blank tile.
-        else if (status === Image.Error || status === Image.Null) {
+            syncGraceAndOpacity(true)
+        } else if (status === Image.Error || status === Image.Null) {
+            // A failed (or emptied) replacement leaves no texture to retain: let the delayed
+            // preview and the grid fallback show instead of a blank tile.
             renderedKey = ""
             holdingPrevious = false
+            syncGraceAndOpacity(false)
+        } else {
+            syncGraceAndOpacity(false)
         }
-    }
-
-    Timer {
-        interval: 180
-        // The grace period also gates retained previews, independently of whether
-        // scrolling/visibility currently permits an arrival animation.
-        running: (root.status === Image.Loading || root.status === Image.Error)
-                 && !root.delayedLoad && !(root.hasRetainWhileLoading && root.showingCurrentKey)
-        onTriggered: {
-            root.holdingPrevious = false
-            root.delayedLoad = true
-        }
-    }
-    Behavior on opacity {
-        enabled: root.delayedLoad && root.animationAllowed && root.status === Image.Ready
-        NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
     }
 }
