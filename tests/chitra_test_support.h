@@ -865,7 +865,10 @@ public:
         s_tables.clear();
         sqlite3_auto_extension(reinterpret_cast<void (*)()>(&attach));
     }
-    ~LibraryReads() { sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(&attach)); }
+    ~LibraryReads() {
+        s_failAt = 0;
+        sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(&attach));
+    }
     LibraryReads(const LibraryReads &) = delete;
     LibraryReads &operator=(const LibraryReads &) = delete;
 
@@ -876,7 +879,25 @@ public:
         return s_tables;
     }
 
+    // Has the nth SELECT from now fail, and with Rest all after it too: as it runs, or when it is prepared
+    // (where one inside another counts as well). stopFailing() tells whether it came to that.
+    enum class Fail { Step, StepAndRest, Prepare, PrepareAndRest };
+    void fail(Fail how, int nth) {
+        s_how = how;
+        s_selects = 0;
+        s_failAt = nth;
+    }
+    bool stopFailing() { return s_selects >= s_failAt.exchange(0); }
+
 private:
+    static bool failsNow(Fail one, Fail andRest) {
+        const int at = s_failAt;
+        const Fail how = s_how;
+        if (at == 0 || (how != one && how != andRest))
+            return false;
+        const int n = ++s_selects;
+        return n == at || (n > at && how == andRest);
+    }
     static int attach(sqlite3 *db, const char **, const void *) {
         sqlite3_trace_v2(db, SQLITE_TRACE_STMT, &trace, nullptr);
         sqlite3_set_authorizer(db, &prepared, nullptr);
@@ -889,6 +910,8 @@ private:
         s_reads[Albums] += sql.contains("FROM albums al ");
         s_reads[Map] += sql.contains("a.zone_name, a.local_day FROM assets a");
         s_reads[Previews] += sql.contains("p.tier='preview'");
+        if (sql.startsWith("SELECT") && failsNow(Fail::Step, Fail::StepAndRest))
+            sqlite3_interrupt(sqlite3_db_handle(static_cast<sqlite3_stmt *>(stmt)));
         return 0;
     }
     static int prepared(void *, int action, const char *table, const char *, const char *, const char *) {
@@ -896,9 +919,13 @@ private:
             QMutexLocker locker(&s_mutex);
             s_tables.insert(QString::fromUtf8(table));
         }
+        if (action == SQLITE_SELECT && failsNow(Fail::Prepare, Fail::PrepareAndRest))
+            return SQLITE_DENY;
         return SQLITE_OK;
     }
     static inline std::atomic<int> s_reads[Kinds];
+    static inline std::atomic<Fail> s_how;
+    static inline std::atomic<int> s_failAt{0}, s_selects{0};
     static inline QMutex s_mutex;
     static inline QSet<QString> s_tables;
 };

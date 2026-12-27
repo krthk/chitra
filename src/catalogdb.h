@@ -120,7 +120,7 @@ public:
 
     // Geospatial index (Map view)
     int countGeoAssets(Library library = Library::Both) const;
-    QVector<GeoAsset> loadGeoAssets(Library library = Library::Both, bool *complete = nullptr) const;
+    QVector<GeoAsset> loadGeoAssets(Library library = Library::Both) const;
     bool setAssetLocation(const QString &sourceId, const QString &assetId, double latitude, double longitude);
 
     // Info panel (F1.4): what the in-RAM LightAsset leaves out. Read on demand, off the GUI thread.
@@ -137,6 +137,9 @@ public:
     // wrap several reads in one WAL snapshot so the day skeleton, counts and rows agree.
     bool beginRead();
     void endRead();
+    // Whether any of the reads since beginRead() failed. Each of them just returns what it got, so what
+    // they gave is worth showing, but not worth keeping for as long as revision() stands still.
+    bool readFailed() const;
     // (local_day, photos) for the filter in grid order, from the covering day index.
     QVector<QPair<int, int>> loadDayCounts(const CatalogFilter &filter) const;
     // Highest assets.rowid; rows inserted later get a larger one.
@@ -204,6 +207,9 @@ private:
     bool hasSharedAlbumsSourceLocked() const;
     sqlite3_stmt *prepareKeptLocked(sqlite3_stmt *&kept, const char *sql) const;
     int countAlbumAssets(const CatalogFilter &filter) const;
+    // Notes a failure for readFailed(). result: of a prepare, or of the finalize (or reset) after a
+    // statement's steps, which returns the error they ended with.
+    bool readOkLocked(int result) const;
 
     QString m_dbPath;
     QString m_migrationsDir;
@@ -214,6 +220,7 @@ private:
     mutable sqlite3_stmt *m_assetStmt = nullptr;
     mutable sqlite3_stmt *m_cachePathStmt = nullptr;
     mutable sqlite3_stmt *m_viewerPathsStmt = nullptr;
+    mutable bool m_readFailed = false;
     mutable QMutex m_mutex;
 };
 

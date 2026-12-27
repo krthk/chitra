@@ -413,9 +413,8 @@ void MapController::loadFromCatalog(bool autoFit, Library library) {
                 return;
             }
             onGui([self] { self->setLoading(true); });
-            bool complete = false;
-            loaded = db.loadGeoAssets(read, &complete);
-            if (!complete)
+            loaded = db.loadGeoAssets(read);
+            if (db.readFailed())
                 revision = 0;
         }
         onGui([self, loaded = std::move(loaded), autoFit, revision, read]() mutable {

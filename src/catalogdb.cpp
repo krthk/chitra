@@ -440,10 +440,10 @@ bool CatalogDb::hasSharedAlbumsSourceLocked() const {
     if (!m_db)
         return false;
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, "SELECT 1 FROM sources WHERE kind = 'icloud_shared' LIMIT 1;", -1, &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, "SELECT 1 FROM sources WHERE kind = 'icloud_shared' LIMIT 1;", -1, &stmt, nullptr)))
         return false;
     const bool found = (sqlite3_step(stmt) == SQLITE_ROW);
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return found;
 }
 
@@ -511,7 +511,7 @@ QVector<SourceInfo> CatalogDb::listSources(bool withCounts) const {
           "ORDER BY CASE s.kind WHEN 'icloud' THEN 0 ELSE 1 END, s.label COLLATE NOCASE;";
 
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr)))
         return out;
 
     while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -524,7 +524,7 @@ QVector<SourceInfo> CatalogDb::listSources(bool withCounts) const {
         s.itemCount = sqlite3_column_int(stmt, 5);
         out.push_back(std::move(s));
     }
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return out;
 }
 
@@ -572,6 +572,7 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
 
 bool CatalogDb::beginRead() {
     QMutexLocker locker(&m_mutex);
+    m_readFailed = false;
     return m_db && sqlite3_exec(m_db, "BEGIN;", nullptr, nullptr, nullptr) == SQLITE_OK;
 }
 
@@ -579,6 +580,16 @@ void CatalogDb::endRead() {
     QMutexLocker locker(&m_mutex);
     if (m_db && !sqlite3_get_autocommit(m_db))
         sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
+}
+
+bool CatalogDb::readFailed() const {
+    QMutexLocker locker(&m_mutex);
+    return m_readFailed;
+}
+
+bool CatalogDb::readOkLocked(int result) const {
+    m_readFailed = m_readFailed || result != SQLITE_OK;
+    return result == SQLITE_OK;
 }
 
 QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) const {
@@ -615,7 +626,7 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr)))
         return out;
     const QByteArray srcUtf8 = filter.sourceId.toUtf8();
     const QByteArray albSrcUtf8 = filter.albumSourceId.toUtf8();
@@ -628,7 +639,7 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
     }
     while (sqlite3_step(stmt) == SQLITE_ROW)
         out.push_back({sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1)});
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return out;
 }
 
@@ -637,12 +648,12 @@ qint64 CatalogDb::maxAssetRowid() const {
     if (!m_db)
         return 0;
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, "SELECT COALESCE(MAX(rowid), 0) FROM assets;", -1, &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, "SELECT COALESCE(MAX(rowid), 0) FROM assets;", -1, &stmt, nullptr)))
         return 0;
     qint64 out = 0;
     if (sqlite3_step(stmt) == SQLITE_ROW)
         out = sqlite3_column_int64(stmt, 0);
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return out;
 }
 
@@ -651,12 +662,12 @@ qint64 CatalogDb::revision() const {
     if (!m_db)
         return 0;
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, "SELECT revision FROM catalog_revision;", -1, &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, "SELECT revision FROM catalog_revision;", -1, &stmt, nullptr)))
         return 0;
     qint64 out = 0;
     if (sqlite3_step(stmt) == SQLITE_ROW)
         out = sqlite3_column_int64(stmt, 0);
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return out;
 }
 
@@ -728,7 +739,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr)))
         return false;
     if (filter.hits)
         sqlite3_bind_text(stmt, 5, filter.hits->keys.constData(), int(filter.hits->keys.size()), SQLITE_TRANSIENT);
@@ -775,7 +786,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
             break;
         }
     }
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return rc == SQLITE_DONE;
 }
 
@@ -971,7 +982,7 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), sqlUtf8.size(), &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), sqlUtf8.size(), &stmt, nullptr)))
         return 0;
 
     const QByteArray srcUtf8 = sourceFilter.toUtf8();
@@ -981,7 +992,7 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
     int count = 0;
     if (sqlite3_step(stmt) == SQLITE_ROW)
         count = sqlite3_column_int(stmt, 0);
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return count;
 }
 
@@ -989,14 +1000,14 @@ QHash<QString, qint64> CatalogDb::loadDeletedExpiry() const {
     QMutexLocker locker(&m_mutex);
     QHash<QString, qint64> out;
     sqlite3_stmt *stmt = nullptr;
-    if (!m_db || sqlite3_prepare_v2(m_db,
+    if (!m_db || !readOkLocked(sqlite3_prepare_v2(m_db,
             "SELECT source_id, asset_id, expunge_epoch_ms FROM assets INDEXED BY idx_assets_recently_deleted "
             "WHERE in_recently_deleted != 0 AND is_deleted = 1 AND is_hidden = 0 AND expunge_epoch_ms > 0;",
-            -1, &stmt, nullptr) != SQLITE_OK)
+            -1, &stmt, nullptr)))
         return out;
     while (sqlite3_step(stmt) == SQLITE_ROW)
         out.insert(columnText(stmt, 0) + QLatin1Char('|') + columnText(stmt, 1), sqlite3_column_int64(stmt, 2));
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return out;
 }
 
@@ -1017,9 +1028,9 @@ QVector<NamedPerson> CatalogDb::loadNamedPeople() const {
     QMutexLocker locker(&m_mutex);
     QVector<NamedPerson> out;
     sqlite3_stmt *stmt = nullptr;
-    if (!m_db || sqlite3_prepare_v2(m_db,
+    if (!m_db || !readOkLocked(sqlite3_prepare_v2(m_db,
             "SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, merge_target, "
-            "detection_type FROM people WHERE source_id = 'icloud';", -1, &stmt, nullptr) != SQLITE_OK)
+            "detection_type FROM people WHERE source_id = 'icloud';", -1, &stmt, nullptr)))
         return out;
     QHash<QString, QString> targets;
     while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -1028,7 +1039,7 @@ QVector<NamedPerson> CatalogDb::loadNamedPeople() const {
         if (!person.name.isEmpty())
             out.append(std::move(person));
     }
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     out.removeIf([&](const NamedPerson &person) { return mergedInto(targets, person.id) != person.id; });
     if (out.isEmpty())
         return out;
@@ -1045,8 +1056,9 @@ QVector<NamedPerson> CatalogDb::loadNamedPeople() const {
                 sources[into] << it.key();
         }
     }
-    if (sqlite3_prepare_v2(m_db, "SELECT crop_id, checksum FROM face_crops WHERE source_id = 'icloud' AND person_id = ?1 "
-                                 "AND cached = 1 ORDER BY crop_id LIMIT 1;", -1, &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db,
+            "SELECT crop_id, checksum FROM face_crops WHERE source_id = 'icloud' AND person_id = ?1 "
+            "AND cached = 1 ORDER BY crop_id LIMIT 1;", -1, &stmt, nullptr)))
         return out;
     for (NamedPerson &person : out) {
         QStringList from = sources.value(person.id);
@@ -1059,12 +1071,12 @@ QVector<NamedPerson> CatalogDb::loadNamedPeople() const {
                 person.crop = columnText(stmt, 0);
                 person.cropVersion = columnText(stmt, 1);
             }
-            sqlite3_reset(stmt);
+            readOkLocked(sqlite3_reset(stmt));
             if (!person.crop.isEmpty())
                 break;
         }
     }
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return out;
 }
 
@@ -1078,7 +1090,7 @@ int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
         "WHERE aa.source_id IN (?1, 'upload') AND aa.album_id = ?2 AND a.is_deleted = 0 AND a.is_hidden = 0")
         + librarySql(filter.viewLibrary(), QLatin1String("a."))).toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql.constData(), int(sql.size()), &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sql.constData(), int(sql.size()), &stmt, nullptr)))
         return 0;
     const QByteArray s = filter.albumSourceId.toUtf8();
     const QByteArray a = filter.albumId.toUtf8();
@@ -1087,7 +1099,7 @@ int CatalogDb::countAlbumAssets(const CatalogFilter &filter) const {
     int count = 0;
     if (sqlite3_step(stmt) == SQLITE_ROW)
         count = sqlite3_column_int(stmt, 0);
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return count;
 }
 
@@ -1115,7 +1127,7 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, q
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), sqlUtf8.size(), &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), sqlUtf8.size(), &stmt, nullptr)))
         return 0;
 
     sqlite3_bind_int64(stmt, 1, sinceEpochMs);
@@ -1129,7 +1141,7 @@ int CatalogDb::countNewSince(const QString &sourceFilter, qint64 sinceEpochMs, q
         if (newestAddedMs)
             *newestAddedMs = sqlite3_column_int64(stmt, 1);
     }
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return count;
 }
 
@@ -1141,10 +1153,10 @@ bool CatalogDb::hasSharedLibrary() const {
                                            "WHERE is_deleted = 0 AND is_hidden = 0")
                             + librarySql(Library::Shared, QLatin1String("")) + QStringLiteral(" LIMIT 1;")).toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sql.constData(), int(sql.size()), &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sql.constData(), int(sql.size()), &stmt, nullptr)))
         return false;
     const bool found = sqlite3_step(stmt) == SQLITE_ROW;
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return found;
 }
 
@@ -1183,7 +1195,7 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library li
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK) {
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr))) {
         if (error)
             *error = QString::fromUtf8(sqlite3_errmsg(m_db));
         return out;
@@ -1213,7 +1225,7 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library li
     }
     if (rc != SQLITE_DONE && error)
         *error = QString::fromUtf8(sqlite3_errmsg(m_db));
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return out;
 }
 
@@ -1338,7 +1350,7 @@ QVector<int> CatalogDb::countMediaKinds(Library library) const {
         + QLatin1Char(';');
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr)))
         return out;
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         const int kinds = sqlite3_column_int(stmt, 0);
@@ -1348,7 +1360,7 @@ QVector<int> CatalogDb::countMediaKinds(Library library) const {
                 out[i] += count;
         }
     }
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return out;
 }
 
@@ -1363,12 +1375,12 @@ int CatalogDb::countGeoAssets(Library library) const {
         + QLatin1Char(';');
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr)))
         return 0;
     int count = 0;
     if (sqlite3_step(stmt) == SQLITE_ROW)
         count = sqlite3_column_int(stmt, 0);
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return count;
 }
 
@@ -1417,7 +1429,7 @@ CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const
     return out;
 }
 
-QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library, bool *complete) const {
+QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
     QMutexLocker locker(&m_mutex);
     QVector<GeoAsset> out;
     if (!m_db)
@@ -1438,11 +1450,10 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library, bool *complete) cons
 
     const QByteArray sqlUtf8 = sql.toUtf8();
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr)))
         return out;
 
-    int rc;
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
         GeoAsset g;
         g.sourceId = columnText(stmt, 0);
         g.assetId = columnText(stmt, 1);
@@ -1462,9 +1473,7 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library, bool *complete) cons
         g.localDay = sqlite3_column_int(stmt, 12);
         out.push_back(std::move(g));
     }
-    if (complete)
-        *complete = rc == SQLITE_DONE;
-    sqlite3_finalize(stmt);
+    readOkLocked(sqlite3_finalize(stmt));
     return out;
 }
 

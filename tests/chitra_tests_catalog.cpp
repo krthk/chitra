@@ -3,6 +3,85 @@
 #include "mapcontroller.h"
 #include "previewpreparation.h"
 
+// What a CatalogLoader shows of a library, kept up to date as the app does.
+struct LoadedLibrary {
+    struct Shown {
+        QStringList photos;
+        QStringList albums;
+        QList<qint64> counts;
+        bool operator==(const Shown &o) const { return photos == o.photos && albums == o.albums && counts == o.counts; }
+    };
+
+    explicit LoadedLibrary(const QString &dbPath) : loader(dbPath) {
+        loader.setHandler([this](chitra::CatalogLoader::Message &&m) {
+            using Kind = chitra::CatalogLoader::Message::Kind;
+            if (m.kind == Kind::Albums) {
+                albums = m.albums;
+                ++albumReads;
+                return;
+            }
+            if (m.kind == Kind::FirstPart)
+                model.resetSnapshot(m.snapshot);
+            else if (m.kind == Kind::Chunk)
+                model.fillLoaded(m.from, *m.snapshot);
+            else if (m.kind == Kind::Update && m.changed)
+                model.applyUpdate(m.snapshot, m.runs, m.reset);
+            else if (m.kind == Kind::Update)
+                model.adoptEquivalentSnapshot(m.snapshot);
+            if (m.kind == Kind::FirstPart || m.kind == Kind::Update)
+                counts = m.counts;
+            if (m.kind == Kind::LoadDone || m.kind == Kind::Update)
+                ++done;
+        });
+    }
+    void open(const chitra::CatalogFilter &filter = {}) {
+        loader.startFullLoad(1, filter, 1, 1);
+        loader.startAlbumsRead(filter.library);
+        QVERIFY(waitFor(1, 1));
+    }
+    void idle(const chitra::CatalogFilter &filter = {}) { // as when a sync ends
+        const int before = done, albumsBefore = albumReads;
+        loader.startAlbumsRead(filter.library);
+        loader.startUpdate(1, filter, 1, 1, model.snapshot(), true);
+        QVERIFY(waitFor(before + 1, albumsBefore + 1));
+    }
+    bool waitFor(int reads, int albumLists) { // at once, where a QTRY_ macro looks every 50 ms
+        while (done < reads || albumReads < albumLists) {
+            if (!loader.waitAndDeliver(10000))
+                return false;
+        }
+        return done == reads && albumReads == albumLists;
+    }
+    Shown shown() const {
+        Shown out;
+        for (int i = 0; i < model.totalAssets(); ++i) {
+            const chitra::LightAsset a = model.assetDetail(i);
+            out.photos << QStringList{a.compositeKey(), a.filename, a.thumbChecksum, QString::number(a.captureEpochMs),
+                                      QString::number(a.localDay), QString::number(a.flags), QString::number(a.durationSec),
+                                      QString::number(a.width)}.join('|');
+        }
+        for (const chitra::AlbumInfo &a : albums)
+            out.albums << QStringLiteral("%1|%2|%3|%4").arg(a.albumId, a.title).arg(a.itemCount).arg(a.lastUpdatedEpochMs);
+        const chitra::CatalogCounts &c = counts;
+        out.counts = {c.hasSharedLibrary, c.wholeLibrary, c.all, c.favorites, c.newSince, c.newestAddedMs, c.geo, c.recent,
+                      c.edited, c.deleted, c.deletedExpiry.size(), c.sources.size(), c.people.size()};
+        for (int n : c.mediaKinds)
+            out.counts << n;
+        for (const chitra::SourceInfo &source : c.sources)
+            out.counts << source.itemCount;
+        for (const chitra::NamedPerson &person : c.people)
+            out.counts << person.crop.size();
+        return out;
+    }
+
+    chitra::PhotoRowModel model;
+    chitra::CatalogCounts counts;
+    QVector<chitra::AlbumInfo> albums;
+    int done = 0;
+    int albumReads = 0;
+    chitra::CatalogLoader loader; // last: gone before what its handler fills
+};
+
 class CatalogTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -827,93 +906,30 @@ private slots:
                                 "INSERT INTO sync_zones (source_id, zone_name) VALUES ('icloud', 'PrimarySync');"
                                 "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('t-old', 'thumb', 'old');"));
 
-        // Opened and read from scratch, for what each update must show.
-        struct Shown {
-            QStringList photos;
-            QStringList albums;
-            QList<qint64> counts;
-            bool operator==(const Shown &o) const { return photos == o.photos && albums == o.albums && counts == o.counts; }
-        };
-        const auto shown = [](const chitra::PhotoRowModel &model, const chitra::CatalogCounts &c, const QVector<chitra::AlbumInfo> &albums) {
-            Shown out;
-            for (int i = 0; i < model.totalAssets(); ++i) {
-                const chitra::LightAsset a = model.assetDetail(i);
-                out.photos << QStringList{a.compositeKey(), a.filename, a.thumbChecksum, QString::number(a.captureEpochMs),
-                                          QString::number(a.localDay), QString::number(a.flags), QString::number(a.durationSec),
-                                          QString::number(a.width)}.join('|');
-            }
-            for (const chitra::AlbumInfo &a : albums)
-                out.albums << QStringLiteral("%1|%2|%3|%4").arg(a.albumId, a.title).arg(a.itemCount).arg(a.lastUpdatedEpochMs);
-            out.counts = {c.all, c.favorites, c.geo, c.edited, c.deleted, c.newSince, c.people.size(), c.sources.size()};
-            for (int n : c.mediaKinds)
-                out.counts << n;
-            return out;
-        };
-        struct Reader {
-            explicit Reader(const QString &path) : loader(path) {
-                loader.setHandler([this](chitra::CatalogLoader::Message &&m) {
-                    using Kind = chitra::CatalogLoader::Message::Kind;
-                    if (m.kind == Kind::Albums) {
-                        albums = m.albums;
-                        ++albumReads;
-                        return;
-                    }
-                    if (m.kind == Kind::FirstPart)
-                        model.resetSnapshot(m.snapshot);
-                    else if (m.kind == Kind::Chunk)
-                        model.fillLoaded(m.from, *m.snapshot);
-                    else if (m.kind == Kind::Update && m.changed)
-                        model.applyUpdate(m.snapshot, m.runs, m.reset);
-                    else if (m.kind == Kind::Update)
-                        model.adoptEquivalentSnapshot(m.snapshot);
-                    if (m.kind == Kind::FirstPart || m.kind == Kind::Update)
-                        counts = m.counts;
-                    if (m.kind == Kind::LoadDone || m.kind == Kind::Update)
-                        ++done;
-                });
-            }
-            chitra::PhotoRowModel model;
-            chitra::CatalogCounts counts;
-            QVector<chitra::AlbumInfo> albums;
-            int done = 0;
-            int albumReads = 0;
-            int generation = 1;
-            chitra::CatalogLoader loader; // last: gone before what its handler fills
-        };
-        const auto fresh = [&] {
-            Reader r(dbPath);
-            r.loader.startFullLoad(1, {}, 1, 1);
-            r.loader.startAlbumsRead(chitra::Library::Both);
-            [&] { QTRY_VERIFY(r.done == 1 && r.albumReads == 1); }();
-            return shown(r.model, r.counts, r.albums);
+        const auto fresh = [&] { // opened and read from scratch, for what each update must show
+            LoadedLibrary again(dbPath);
+            again.open();
+            return again.shown();
         };
 
         LibraryReads reads;
-        Reader app(dbPath);
-        app.loader.startFullLoad(1, {}, 1, 1);
-        app.loader.startAlbumsRead(chitra::Library::Both);
-        QTRY_VERIFY(app.done == 1 && app.albumReads == 1);
-        const auto idle = [&] { // as when a sync ends
-            const int done = app.done, albumReads = app.albumReads;
-            app.loader.startAlbumsRead(chitra::Library::Both);
-            app.loader.startUpdate(app.generation, {}, 1, 1, app.model.snapshot(), true);
-            QTRY_VERIFY(app.done == done + 1 && app.albumReads == albumReads + 1);
-        };
+        LoadedLibrary app(dbPath);
+        app.open();
         const chitra::SnapshotPtr first = app.model.snapshot();
         const int grid = reads.count(LibraryReads::Grid), albums = reads.count(LibraryReads::Albums);
         QCOMPARE(grid, 1);
         QCOMPARE(albums, 1);
-        idle();
+        app.idle();
         QVERIFY(execSql(dbPath, "UPDATE sync_zones SET sync_token = 'next', last_sync_epoch_ms = 5;"
                                 "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('t-new', 'thumb', 'new'), ('t-new', 'preview', 'p');"
                                 "UPDATE cache_entries SET last_access_epoch_ms = 9;"
                                 "DELETE FROM cache_entries WHERE tier = 'thumb';"));
-        idle();
+        app.idle();
         QCOMPARE(reads.count(LibraryReads::Grid), grid);
         QCOMPARE(reads.count(LibraryReads::Albums), albums);
         QCOMPARE(app.model.snapshot(), first);
         QCOMPARE(app.albums.size(), 1);
-        QCOMPARE(shown(app.model, app.counts, app.albums), fresh());
+        QCOMPARE(app.shown(), fresh());
 
         const QByteArray id = seed[7].id.toUtf8(), other = seed[2900].id.toUtf8();
         const QVector<QPair<const char *, QByteArray>> writes{
@@ -936,35 +952,35 @@ private slots:
             {"album gone", "UPDATE albums SET is_deleted = 1 WHERE album_id = 'A';"},
             {"person named", "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p', 'Ada');"},
         };
-        Shown before = shown(app.model, app.counts, app.albums);
+        LoadedLibrary::Shown before = app.shown();
         for (const auto &[what, sql] : writes) {
             QVERIFY2(execSql(dbPath, sql), what);
             const int gridReads = reads.count(LibraryReads::Grid), albumReads = reads.count(LibraryReads::Albums);
-            idle();
+            app.idle();
             QVERIFY2(reads.count(LibraryReads::Grid) == gridReads + 1 && reads.count(LibraryReads::Albums) == albumReads + 1, what);
-            const Shown now = shown(app.model, app.counts, app.albums);
+            const LoadedLibrary::Shown now = app.shown();
             QVERIFY2(now == fresh(), what);
             QVERIFY2(!(now == before) || QByteArray(what) == "edit", what); // an edit's checksum isn't in memory
             before = now;
             const int settled = reads.count(LibraryReads::Grid);
-            idle();
+            app.idle();
             QVERIFY2(reads.count(LibraryReads::Grid) == settled, what);
         }
 
         // A read of new photos only can't have seen what changed besides.
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_favorite = 1 WHERE asset_id = '" + seed[20].id.toUtf8() + "';"
                                 + syncUpsertSql(syncRows("c", QDate(2026, 12, 2), 1, 1))));
-        app.loader.startUpdate(app.generation, {}, 1, 1, app.model.snapshot(), false);
+        app.loader.startUpdate(1, {}, 1, 1, app.model.snapshot(), false);
         const int done = app.done;
         QTRY_COMPARE(app.done, done + 1);
-        idle();
-        QCOMPARE(shown(app.model, app.counts, app.albums), fresh());
+        app.idle();
+        QCOMPARE(app.shown(), fresh());
 
         // Another view of the same photos is another read.
         chitra::CatalogFilter favorites;
         favorites.favoritesOnly = true;
         const int filtered = reads.count(LibraryReads::Grid), updates = app.done;
-        app.loader.startUpdate(app.generation, favorites, 1, 1, app.model.snapshot(), true);
+        app.loader.startUpdate(1, favorites, 1, 1, app.model.snapshot(), true);
         QTRY_COMPARE(app.done, updates + 1);
         QCOMPARE(reads.count(LibraryReads::Grid), filtered + 1);
         QCOMPARE(app.model.totalAssets(), app.counts.favorites);
@@ -1018,6 +1034,94 @@ private slots:
         QTRY_COMPARE(done, 3);
         QCOMPARE(reads.count(LibraryReads::Grid), 4);
         QCOMPARE(model.loadedCount(), int(seed.size()));
+    }
+
+    // A read that failed isn't taken for one that was complete: the next update reads again, although nothing
+    // was written in between. Each statement in turn fails, alone or with all that follow it.
+    void aFailedReadIsReadAgain() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> seed = syncRows("a", QDate(2026, 11, 30), 6, 5);
+        QVERIFY(seedICloudCatalog(dbPath, seed));
+        const auto photo = [&](int i) { return "'" + seed[i].id.toUtf8() + "'"; };
+        // Something for every number to count, and a Shared Album's photo that none may.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 10, longitude = 20, added_epoch_ms = 5, media_kinds = 1;"
+                                "UPDATE assets SET has_adjustments = 1 WHERE asset_id = " + photo(1) + ";"
+                                "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id IN (" + photo(2) + ", " + photo(3) + ");"
+                                "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1, expunge_epoch_ms = 9 WHERE asset_id IN ("
+                                    + photo(3) + ", " + photo(4) + ");"
+                                "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
+                                "INSERT INTO assets (source_id, asset_id, master_id, local_day, latitude, longitude, added_epoch_ms, media_kinds)"
+                                    " VALUES ('icloud_shared', 's', 's', 20261130, 1, 2, 5, 1);"
+                                "INSERT INTO albums (source_id, album_id, title) VALUES ('icloud', 'A', 'Trip');"
+                                "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'A', " + photo(7) + ");"
+                                "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p', 'Ada');"
+                                "INSERT INTO face_crops (source_id, person_id, crop_id, checksum, cached) VALUES ('icloud', 'p', 'c', 'x', 1);"));
+        LibraryReads reads;
+        QThreadPool pool;
+        chitra::CatalogFilter sharedDeleted;
+        sharedDeleted.library = chitra::Library::Shared;
+        sharedDeleted.deletedOnly = true;
+        for (const chitra::CatalogFilter &filter : {chitra::CatalogFilter(), sharedDeleted}) {
+            LoadedLibrary app(dbPath);
+            app.open(filter);
+            chitra::MapController map(dbPath, &pool);
+            const auto readMap = [&] {
+                map.loadFromCatalog(false, filter.library);
+                QVERIFY(pool.waitForDone(10000));
+                QCoreApplication::sendPostedEvents(&map);
+            };
+            readMap();
+            const int places = map.totalGeoCount();
+            QCOMPARE(places, filter.deletedOnly ? 1 : 28);
+            const QVector<QPair<const char *, std::function<void()>>> readers{
+                {"load", [&] {
+                    app.loader.startFullLoad(1, filter, 1, 1);
+                    QVERIFY(app.waitFor(app.done + 1, app.albumReads));
+                }},
+                {"update", [&] {
+                    app.loader.startUpdate(1, filter, 1, 1, app.model.snapshot(), true);
+                    QVERIFY(app.waitFor(app.done + 1, app.albumReads));
+                }},
+                {"albums", [&] {
+                    app.loader.startAlbumsRead(filter.library);
+                    QVERIFY(app.waitFor(app.done, app.albumReads + 1));
+                }},
+                {"map", readMap},
+            };
+            // Each round starts with a write, which has everything read again: a favorite set or taken back.
+            const auto write = [&] {
+                return execSql(dbPath, "UPDATE assets SET is_favorite = 1 - is_favorite WHERE asset_id = " + photo(2) + ";");
+            };
+            std::array<LoadedLibrary::Shown, 2> expected;
+            for (int favorites : {1, 0}) {
+                QVERIFY(write());
+                LoadedLibrary fresh(dbPath);
+                fresh.open(filter);
+                expected[favorites] = fresh.shown();
+            }
+            QVERIFY(!(expected[0] == expected[1]));
+            int favorites = 0;
+            for (const auto &[what, read] : readers) {
+                for (const LibraryReads::Fail how : {LibraryReads::Fail::Step, LibraryReads::Fail::StepAndRest,
+                                                     LibraryReads::Fail::Prepare, LibraryReads::Fail::PrepareAndRest}) {
+                    int nth = 1;
+                    for (bool failed = true; failed; ++nth) {
+                        QVERIFY(write());
+                        favorites = 1 - favorites;
+                        reads.fail(how, nth);
+                        read();
+                        failed = reads.stopFailing();
+                        app.idle(filter);
+                        readMap();
+                        const QByteArray at = QByteArray(what) + ", way " + QByteArray::number(int(how)) + ", statement " + QByteArray::number(nth);
+                        QVERIFY2(app.shown() == expected[favorites], at.constData());
+                        QVERIFY2(map.totalGeoCount() == places, at.constData());
+                    }
+                    QVERIFY2(nth > 3, what); // statements did fail
+                }
+            }
+        }
     }
 
     // Every table that these reads use moves the revision, so that none can show something old. One that

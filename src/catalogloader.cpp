@@ -50,7 +50,7 @@ void CatalogLoader::startAlbumsRead(Library library) {
             if (revision == 0 || revision != m_lastAlbumsRevision || library != m_lastAlbumsLibrary) {
                 m_lastAlbums = m_albumDb->listAlbums(QString(), library, &m.error);
                 m_lastAlbumsLibrary = library;
-                m_lastAlbumsRevision = m.error.isEmpty() ? revision : 0;
+                m_lastAlbumsRevision = m_albumDb->readFailed() ? 0 : revision;
             }
             m_albumDb->endRead();
             m.albums = m_lastAlbums;
@@ -128,7 +128,8 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
             s.itemCount = m_db->countAssetsForFilter(source);
         }
     }
-    m_countsCache = {revision, filter.library, sideSourceId, newCutoffMs, recentSinceMs, filter.deletedOnly, c};
+    if (!m_db->readFailed()) // total came from this read too
+        m_countsCache = {revision, filter.library, sideSourceId, newCutoffMs, recentSinceMs, filter.deletedOnly, c};
     return c;
 }
 
@@ -172,7 +173,8 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
                 return;
             post(std::move(m));
             if (read) {
-                m_lastRead = complete;
+                if (!m_db->readFailed())
+                    m_lastRead = complete;
                 Message done;
                 done.kind = Message::Kind::LoadDone;
                 done.generation = generation;
@@ -248,7 +250,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         Message done;
         done.kind = Message::Kind::LoadDone;
         done.generation = generation;
-        done.consistent = !overflow && idx == total;
+        done.consistent = !m_db->readFailed() && !overflow && idx == total;
         if (done.consistent)
             m_lastRead = complete;
         post(std::move(done));
@@ -334,7 +336,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         m_db->endRead();
         if (cancelled(generation))
             return;
-        if (readAll)
+        if (readAll && !m_db->readFailed())
             m_lastRead = {next, filter, revision};
 
         Message m;

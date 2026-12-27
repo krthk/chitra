@@ -404,19 +404,20 @@ erDiagram
 When a sync goes idle the app reads the grid, the counts, the album list, the open map and the photos
 without a preview again, because a changed row keeps its rowid and a write may come from any process,
 announced or not. Most syncs bring nothing, so each of those reads first asks `CatalogDb::revision()`, in
-the same read transaction, and keeps what it has while the number is the one its last complete read saw.
-A read that failed or was superseded isn't remembered, and a write that lands during one moves the number
-past it. After a start each has to read once.
+the same read transaction, and keeps what it has while the number is the one its last complete read saw. A
+read in which any statement failed (`CatalogDb::readFailed()`) or that was superseded isn't remembered, so
+the next one repairs what it left out, and a write that lands during one moves the number past it. After a
+start each has to read once.
 
 Triggers move the number with each row inserted, changed or deleted in `assets`, `masters`, `albums`,
-`album_assets`, `sources`, `people`, `face_crops` and `pending_deletions`, and with each removed `preview`
-of `cache_entries`. No writer has to remember it, and what every sync and download writes (`sync_zones`,
-other cache entries) leaves it alone, which `PRAGMA data_version` would not. An upsert that finds the same
-values writes no row, so it doesn't count. When one of these reads starts to use another table, that table
-needs its three triggers in a new migration; `everyTableTheAppShowsMovesTheRevision` fails until it has them.
-`total_changes` counts what triggers write too: the sidecar counts its rows with `_rows_written()`. SQLite guards each
-statement that fires a trigger with a savepoint, which one asset and its indexes spill to a temporary file,
-so what writes these tables in bulk puts many rows into a statement (`_insert_rows()`).
+`album_assets`, `sources`, `people`, `face_crops` and `pending_deletions`, and with each removed `preview` of `cache_entries`. No writer has to remember it, and what every
+sync and download writes (`sync_zones`, other cache entries) leaves it alone, which `PRAGMA data_version`
+would not. An upsert that finds the same values writes no row, so it doesn't count. When one of these reads
+starts to use another table, that table needs its three triggers in a new migration;
+`everyTableTheAppShowsMovesTheRevision` fails until it has them. `total_changes` counts what triggers write
+too: the sidecar counts its rows with `_rows_written()`. SQLite guards each statement that fires a trigger
+with a savepoint, which one asset and its indexes spill to a temporary file, so what writes these tables in
+bulk puts many rows into a statement (`_insert_rows()`).
 
 ### Media types (migration 008)
 
