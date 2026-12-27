@@ -4,6 +4,7 @@ them is looked up: the same catalog as when every changed photo was looked up, f
 from __future__ import annotations
 
 import copy
+import gc
 import io
 import random
 import sqlite3
@@ -16,6 +17,7 @@ from typing import Any, Callable
 from unittest.mock import patch
 
 import requests
+from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.exceptions import PhotosApiError
 
 from fake_cloudkit import FakeZone
@@ -123,6 +125,9 @@ class FeedRecordTests(unittest.TestCase):
         for key in range(3, 123):  # four of them edits, far apart, and still one request
             zone._log_asset(key, with_master=key % 30 != 0)
         self.assertEqual(self.sync(self.root, zone)[0], [[zone.master_name(k) for k in (30, 60, 90, 120)]])
+        zone.shared_masters[31] = 32  # duplicates merged: not the master that the catalog knows
+        zone._log_asset(31, with_master=False)
+        self.assertEqual(self.sync(self.root, zone)[0], [[zone.master_name(32)]])
 
     def test_the_catalog_is_the_one_that_looking_every_photo_up_leaves(self) -> None:
         def change(personal: FakeZone, shared: FakeZone) -> None:
@@ -180,6 +185,128 @@ class FeedRecordTests(unittest.TestCase):
         self.assertEqual(self.stored(self.root, zone.asset_name(whole)), [(0, "fed")])
         self.assertEqual(self.stored(self.root, zone.asset_name(part)), [(0, f"resJPEGThumb{part}")])
 
+    def test_a_newer_master_that_is_not_whole_is_looked_up_not_taken_from_the_page_before(self) -> None:
+        for how in ("without its fields", "an error in its place"):
+            with self.subTest(how):
+                self.runs += 1
+                folder, zone = self.root / str(self.runs), FakeZone(count=20, changes_page=4)
+                self.sync(folder, zone)
+                key = zone.add_new(3)[0]  # two photos on the first page, and one on the second
+                name, master = zone.asset_name(key), zone.master_name(key)
+
+                def on_rpc(kind: str, n: int, how: str = how, zone: FakeZone = zone, key: int = key, master: str = master) -> None:
+                    if (kind, n) == ("changes", 2):  # where the first one follows, changed again
+                        zone.master_details[key] = {"resJPEGThumbFingerprint": "newer"}
+                        if how == "without its fields":
+                            zone.feed_without_fields = {master}
+                        else:
+                            zone.feed_errors = {master: "INTERNAL_ERROR"}
+                        zone.changes += [(master, "CPLMaster", False), (zone.asset_name(key), "CPLAsset", False)]
+
+                self.assertEqual(self.sync(folder, zone, on_rpc=on_rpc)[0], [[master]])
+                self.assertEqual(self.stored(folder, name), [(0, "newer")])
+
+    def test_an_error_entry_has_its_record_looked_up(self) -> None:
+        """Whether the sync holds an older version of the photo, or of its master, or knows nothing of it."""
+        for record in ("asset", "master"):
+            for seen in (True, False):
+                with self.subTest(record, seen=seen):
+                    self.runs += 1
+                    folder, zone = self.root / str(self.runs), FakeZone(count=20, changes_page=2)
+                    self.sync(folder, zone)
+                    (key,) = zone.add_new(1)
+                    name = getattr(zone, f"{record}_name")(key)
+
+                    def fail(zone: FakeZone = zone, key: int = key, name: str = name) -> None:
+                        zone.overrides[key] = {"favorite": True}
+                        zone.master_details[key] = {"resJPEGThumbFingerprint": "newer"}
+                        zone.feed_errors = {name: "INTERNAL_ERROR"}
+
+                    def later(kind: str, n: int, zone: FakeZone = zone, name: str = name,
+                              fail: Callable[[], None] = fail) -> None:
+                        if (kind, n) == ("changes", 2):
+                            fail()
+                            zone.changes.append((name, "CPLAsset", False))
+
+                    if seen:
+                        zone.add_new(1)  # so that there is a second page
+                    else:
+                        fail()
+                    lookups, _ = self.sync(folder, zone, on_rpc=later if seen else None)
+                    # Of a photo held already with its flag as it was, only the master is asked for again.
+                    self.assertEqual(self.stored(folder, zone.asset_name(key)),
+                                     [(0 if (record, seen) == ("master", True) else 1, "newer")])
+                    self.assertEqual(lookups[0], [name])
+
+    def test_an_error_that_stays_does_not_stop_the_sync_and_a_throttle_waits_as_a_lookup_does(self) -> None:
+        def ended(code: str, entry: bool) -> tuple[Path, FakeZone, set[str], str]:
+            """What a sync leaves when a photo of the second of three pages can't be looked up: its rows and token."""
+            self.runs += 1
+            folder, zone = self.root / str(self.runs), FakeZone(count=20, changes_page=4)
+            self.sync(folder, zone)
+            bad = zone.asset_name(zone.add_new(6)[3])
+            zone.record_errors = {bad: code}
+            if entry:
+                zone.feed_errors = {bad: code}
+            else:
+                zone.feed_without_fields = {bad}
+            with patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 1):
+                self.sync(folder, zone)
+            with closing(sqlite3.connect(folder / "catalog.db")) as conn:
+                (token,) = conn.execute("SELECT sync_token FROM sync_zones WHERE zone_name = 'PrimarySync'").fetchone()
+            return folder, zone, {row[1] for row in catalog(folder / "catalog.db")["assets"]}, token
+
+        every = {f"A{k:07d}" for k in range(26)}
+        _, zone, rows, token = ended("ACCESS_DENIED", True)
+        self.assertEqual((rows, token), (every - {"A0000023"}, zone.token()))
+
+        folder, zone, rows, token = ended("THROTTLED", True)
+        self.assertEqual((rows, token), ended("THROTTLED", False)[2:])
+        self.assertEqual((rows, token), ({f"A{k:07d}" for k in range(23)}, zone.token(4)))
+        zone.record_errors = {}  # the feed still has the error, and the sync gets past it
+        self.sync(folder, zone)
+        self.assertEqual({row[1] for row in catalog(folder / "catalog.db")["assets"]}, every)
+
+    def test_an_error_for_an_album_or_its_photo_has_the_album_read_again(self) -> None:
+        zone = FakeZone(count=20)
+        zone.add_album("AL1", [1, 2])
+        self.sync(self.root, zone)
+        zone.add_to_album("AL1", [3])
+        zone.feed_errors = {f"{zone.asset_name(3)}-IN-AL1": "INTERNAL_ERROR"}
+        self.assertEqual(self.sync(self.root, zone)[0], [], "no photo has that name")
+        with closing(sqlite3.connect(self.root / "catalog.db")) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM album_assets").fetchone(), (3,))
+
+    def test_photos_deleted_later_in_the_delta_are_not_looked_up_and_do_not_stay_in_memory(self) -> None:
+        for gone in ("deleted", "moved"):
+            with self.subTest(gone):
+                self.runs += 1
+                folder, zone = self.root / str(self.runs), FakeZone(count=900, changes_page=40)
+                self.sync(folder, zone)
+                held: list[int] = []
+
+                def on_rpc(kind: str, n: int, gone: str = gone, zone: FakeZone = zone, held: list[int] = held) -> None:
+                    if kind != "changes" or n > 41:
+                        return
+                    keys = [n // 2 * 20 + k for k in range(20)]  # by turns: 20 photos change, and then go
+                    if n % 2 == 0:
+                        zone.set_favorite(keys)
+                        zone.changes += [(f"GONE-{n}-{k}", None, True) for k in range(20)]
+                        held.append(sum(isinstance(o, CKRecord) for o in gc.get_objects()))
+                    elif n > 1 and gone == "deleted":
+                        zone.changes += [(zone.asset_name(k), None, True) for k in keys]
+                        zone.changes += [(f"GONE-{n}-{k}", None, True) for k in range(20)]
+                    elif n > 1:
+                        zone.touch_stand_ins([zone.asset_name(k) for k in keys])
+                        zone.changes += [(f"GONE-{n}-{k}", None, True) for k in range(20)]
+
+                zone.changes += [(f"GONE-0-{k}", None, True) for k in range(41)]
+                with patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 100_000), \
+                        patch.object(reading_mod, "TOMBSTONE_APPLY_CHUNK", 100_000):
+                    self.assertEqual(self.sync(folder, zone, on_rpc=on_rpc)[0], [])
+                self.assertGreater(len(held), 15)
+                self.assertLess(max(held), min(held) + 100, held)  # 20 photos a round
+
     def test_never_more_requests_than_looking_every_photo_up(self) -> None:
         for seed in range(12):
             rng = random.Random(seed)
@@ -192,6 +319,7 @@ class FeedRecordTests(unittest.TestCase):
                 names = [name(k) for k in touched + zone.add_new(new) for name in (zone.asset_name, zone.master_name)]
                 zone.feed_leaves_out = {n for n in names if n[0] == "M" and draw.random() < dropped}
                 zone.feed_without_fields = {n for n in names if draw.random() < bare}
+                zone.feed_errors = {n: "INTERNAL_ERROR" for n in names if draw.random() < bare / 4}
 
             with self.subTest(seed=seed):
                 fewer, all_of_them = self.both_ways(lambda: [FakeZone(count=150)], change)
@@ -334,8 +462,8 @@ class RealRecordTests(unittest.TestCase):
     def rows(self, name: str) -> list[tuple]:
         with self.srv.db._lock:
             return [tuple(r) for r in self.srv.db._conn.execute(
-                "SELECT m.filename, m.original_checksum, m.thumb_checksum, m.medium_checksum, m.width, a.capture_epoch_ms, "
-                "a.added_epoch_ms, a.is_favorite FROM assets a JOIN masters m USING (source_id, master_id) "
+                "SELECT m.filename, m.original_checksum, m.thumb_checksum, m.medium_checksum, a.edited_checksum, "
+                "m.width, a.capture_epoch_ms, a.added_epoch_ms, a.is_favorite FROM assets a JOIN masters m USING (source_id, master_id) "
                 "WHERE a.asset_id = ?", (name,))]
 
     def delta(self, records: list[dict[str, Any]]) -> list[list[str]]:
@@ -348,8 +476,8 @@ class RealRecordTests(unittest.TestCase):
 
     def test_an_incomplete_record_is_looked_up_and_never_stored_as_it_is(self) -> None:
         def expected(name: str) -> list[tuple]:
-            return [(f"{name}.JPG", f"resOriginal-{name}", f"resJPEGThumb-{name}", f"resJPEGMed-{name}", 400,
-                     1_700_000_000_000, 1_700_000_100_000, 1)]
+            return [(f"{name}.JPG", f"resOriginal-{name}", f"resJPEGThumb-{name}", f"resJPEGMed-{name}",
+                     f"resJPEGMed-{name}", 400, 1_700_000_000_000, 1_700_000_100_000, 1)]
 
         self.assertEqual(self.delta(self.photo("WHOLE")), [])
         self.assertEqual(self.rows("WHOLE"), expected("WHOLE"))
@@ -373,6 +501,63 @@ class RealRecordTests(unittest.TestCase):
         master, asset = self.photo("E")
         self.assertEqual(self.delta([{"recordName": "M_E", "serverErrorCode": "INTERNAL_ERROR"}, asset]), [["M_E"]])
         self.assertEqual(self.rows("E"), expected("E"))
+
+    def test_a_file_without_its_fingerprint_has_its_master_looked_up_and_a_file_iCloud_lacks_does_not(self) -> None:
+        """Without it the photo as edited would be known by the checksum of another of its files."""
+        def with_alternative(name: str) -> list[dict[str, Any]]:
+            master, asset = self.photo(name)
+            for field, value in list(master["fields"].items()):
+                if field.startswith("resJPEGMed"):
+                    master["fields"]["resOriginalAlt" + field.removeprefix("resJPEGMed")] = value | (
+                        {"value": f"alt-{name}"} if field.endswith("Fingerprint") else {})
+            self.hosts.assets_in["PrimarySync"][f"M_{name}"] = copy.deepcopy(master)
+            return [master, asset]
+
+        for n, (records, file, edited) in enumerate((
+                (self.photo, "resJPEGMed", "resJPEGMed-"), (with_alternative, "resOriginalAlt", "alt-"))):
+            with self.subTest(file):
+                master, asset = records(f"P{n}")
+                del master["fields"][f"{file}Fingerprint"]
+                self.assertEqual(self.delta([master, asset]), [[f"M_P{n}"]])
+                self.assertEqual(self.rows(f"P{n}")[0][3:5], (f"resJPEGMed-P{n}", f"{edited}P{n}"))
+
+        master, asset = self.photo("SMALL")
+        master["fields"] = {k: v for k, v in master["fields"].items() if not k.startswith("resJPEGMed")}
+        self.assertEqual(self.delta([master, asset]), [])
+        self.assertEqual(self.rows("SMALL")[0][3:5], ("", "resOriginal-SMALL"))
+
+    def test_a_record_that_is_deleted_or_an_error_is_not_whole_whatever_its_fields(self) -> None:
+        for record in self.photo("ALL"):
+            for more, whole in (({}, True), ({"deleted": True}, False), ({"serverErrorCode": "INTERNAL_ERROR"}, False)):
+                with self.subTest(record["recordType"], **more):
+                    self.assertIs(records_mod._has_row_fields(CKRecord.model_validate(record | more)), whole)
+
+    def test_the_last_word_of_a_page_on_a_record_counts(self) -> None:
+        def older(name: str) -> list[dict[str, Any]]:
+            """Its records before the ones a lookup gives."""
+            master, asset = self.photo(name)
+            master["fields"]["resJPEGThumbFingerprint"]["value"] = "older"
+            asset["fields"]["isFavorite"]["value"] = 0
+            return [master, asset]
+
+        def error(name: str) -> dict[str, Any]:
+            return {"recordName": name, "serverErrorCode": "INTERNAL_ERROR"}
+
+        def part(record: dict[str, Any]) -> dict[str, Any]:
+            return record | {"fields": {"itemType": record["fields"]["itemType"]}}
+
+        for n, (order, asked) in enumerate((
+                (lambda m, a: [m, part(m), a], "M_"), (lambda m, a: [m, a, part(m)], "M_"),
+                (lambda m, a: [m, error(m["recordName"]), a], "M_"), (lambda m, a: [m, a, error(m["recordName"])], "M_"),
+                (lambda m, a: [m, a, error(a["recordName"])], ""))):
+            with self.subTest(n):
+                name = f"T{n}"
+                lookups = self.delta(order(*older(name)))
+                self.assertEqual(lookups[0], [asked + name])
+                (_, _, thumb, *_, favorite), = self.rows(name)
+                self.assertEqual((thumb, favorite), (f"resJPEGThumb-{name}", 0) if asked else (f"resJPEGThumb-{name}", 1))
+
+        self.assertEqual(self.delta([{"serverErrorCode": "INTERNAL_ERROR"}, *self.photo("LAST")]), [], "no name to ask for")
 
 
 if __name__ == "__main__":

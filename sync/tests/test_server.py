@@ -323,7 +323,8 @@ class RealPyiCloudContractTests(unittest.TestCase):
                 {"recordName": "A1", "recordType": "CPLAsset", "fields": {}},
                 {"recordName": "S1", "recordType": "CPLAsset", "fields": sparse},
                 {"recordName": "M1", "recordType": "CPLMaster", "deleted": True},
-                {"recordName": "A2", "serverErrorCode": "THROTTLED"}]},
+                {"recordName": "A2", "serverErrorCode": "THROTTLED"},
+                {"serverErrorCode": "THROTTLED"}]},  # of what record, it doesn't say
             {"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "new", "moreComing": False, "records": []},
         ]
         with tempfile.TemporaryDirectory() as tmp:
@@ -333,12 +334,13 @@ class RealPyiCloudContractTests(unittest.TestCase):
             lib = SimpleNamespace(zone_id={"zoneName": "PrimarySync"}, all=SimpleNamespace(_client=client),
                                   current_sync_token="unrelated")
             changes = list(reading_mod._zone_changes(lib, "old"))
-        self.assertEqual([brought for *_, brought in changes], [{}] * 4, "no record a photo could be stored from")
+        self.assertEqual([brought for *_, brought in changes], [{}] * 5, "no record a photo could be stored from")
         self.assertEqual([change[:-1] for change in changes], [
             ("photo-IN-album", "", True, False, "mid"),
             ("A1", "CPLAsset", False, False, "mid"),
             ("S1", "CPLAsset", False, True, "mid"),
             ("M1", "CPLMaster", True, False, "mid"),
+            ("A2", "", False, False, "mid"),
         ])
         self.assertEqual(lib.current_sync_token, "new", "an empty last page moves the token too")
 

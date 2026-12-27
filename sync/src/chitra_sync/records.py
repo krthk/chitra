@@ -608,11 +608,18 @@ _ROW_FIELDS = {
     "CPLMaster": ("filenameEnc", "itemType", "resOriginalWidth", "resOriginalHeight", "resOriginalRes",
                   "resOriginalFingerprint", "resJPEGThumbRes", "resJPEGThumbFingerprint"),
 }
+# The master's other files whose checksum goes into the row. Not every photo has them, but one that
+# comes without its fingerprint would leave the photo with the checksum of another file. (Of the rest,
+# the videos and the CPLAsset's own files, the row takes no checksum: only that they are there.)
+_ROW_FILES = ("resOriginalAlt", "resJPEGMed")
 
 
 def _has_row_fields(rec: Any) -> bool:
     """Whether a photo can be stored from this asset or master; False for a record of another type."""
-    wanted = _ROW_FIELDS.get(rec.recordType, ())
+    kind = getattr(rec, "recordType", "")
+    wanted = _ROW_FIELDS.get(kind, ())
+    if kind == "CPLMaster":
+        wanted += tuple(f"{file}Fingerprint" for file in _ROW_FILES if _field_val(rec, f"{file}Res") is not None)
     return (bool(wanted) and not rec.deleted and getattr(rec, "serverErrorCode", None) is None
             and all(_field_val(rec, name) is not None for name in wanted))
 

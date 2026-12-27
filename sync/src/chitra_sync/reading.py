@@ -191,29 +191,32 @@ def _zone_changes(lib: Any, since: str) -> Iterator[tuple[str, str, bool, bool, 
     for a Shared Library photo (``isSparsePrivateRecord``, #793), its page's token, and what it
     brings to store a photo from without a lookup (#825), by name: the record itself if it is an
     asset or a master with every field that takes, and with an asset its master, which is None if
-    neither this page nor the one before has it (a page can end between the two).
+    neither this page nor the one before has it (a page can end between the two), or if the last
+    they say of it isn't a whole record.
 
-    pyicloud's ``lib.iter_changes`` reads the same pages but drops the records' fields. Like it,
-    this leaves out a page's error entries and sets ``lib.current_sync_token`` to each page's
-    token as the page arrives, an empty page's too.
+    An error entry in a record's place has no type either, and brings nothing: the record changed,
+    and only a lookup can tell how. One without a name is left out.
+
+    pyicloud's ``lib.iter_changes`` reads the same pages but drops the records' fields, and every
+    error entry. Like it, this sets ``lib.current_sync_token`` to each page's token as the page
+    arrives, an empty page's too.
     """
     pages = _all_photos(lib)._client.iter_changes(zone_req=CKZoneChangesZoneReq(
         zoneID=CKZoneID(**lib.zone_id), syncToken=since, reverse=False))
-    masters: dict[str, CKRecord] = {}
+    last: dict[str | None, CKRecord | None] = {}  # by name, what the page says last; None if not whole
     for page in pages:
         token = page.syncToken
         lib.current_sync_token = token
-        before, masters = masters, {rec.recordName: rec for rec in page.records if isinstance(rec, CKRecord)
-                                    and rec.recordType == "CPLMaster" and _has_row_fields(rec)}
+        before, last = last, {rec.recordName: rec if _has_row_fields(rec) else None for rec in page.records}
         for rec in page.records:
-            if isinstance(rec, CKTombstoneRecord):
-                yield rec.recordName, "", True, False, token, {}
-            elif isinstance(rec, CKRecord):
+            if isinstance(rec, CKRecord):
                 brought: dict[str, CKRecord | None] = {rec.recordName: rec} if _has_row_fields(rec) else {}
                 if brought and (name := _extract_master_ref_name(rec)):
-                    brought[name] = masters.get(name) or before.get(name)
+                    brought[name] = last[name] if name in last else before.get(name)
                 yield (rec.recordName, rec.recordType, bool(rec.deleted),
                        bool(_field_val(rec, "isSparsePrivateRecord", 0)), token, brought)
+            elif rec.recordName:
+                yield rec.recordName, "", isinstance(rec, CKTombstoneRecord), False, token, {}
 
 
 class _RecentIds:
@@ -867,7 +870,8 @@ class CloudKitReading:
         self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
 
         changed: dict[str, None] = {}  # insertion-ordered set of changed asset ids
-        # Their records and masters, the last the delta held of each; None for a master yet to come.
+        # Their records and masters, the last the delta held of each; None for a master that is yet to
+        # come, or to be looked up.
         brought: dict[str, CKRecord | None] = {}
         # Live stand-ins of Shared Library photos (#793) read since the last flush: no lookup
         # would find a photo in them, but the zone changed all the same.
@@ -884,6 +888,11 @@ class CloudKitReading:
         # moves past the changes that named them. None: every album.
         reread: set[str] | None = set()
         people_changed = False
+
+        def _forget(name: str) -> None:
+            """The photo no longer waits, and its records are not held: memory must not grow with the delta."""
+            changed.pop(name, None)
+            brought.pop(_extract_master_ref_name(brought.pop(name, None)) or "", None)
 
         def _flush() -> None:
             nonlocal reread, people_changed, stand_ins
@@ -938,7 +947,7 @@ class CloudKitReading:
                 stats["applied"] += len(ids)
                 # Only now: a failure above must leave the changes pending.
                 changed.clear()
-                brought.clear()
+            brought.clear()
             if dead_assets or dead_masters:
                 # After the upserts: a record changed and then deleted in one delta ends deleted.
                 self.db.record_deletions(zone_name, dead_assets, dead_masters)
@@ -972,9 +981,9 @@ class CloudKitReading:
                 self._run_seen += 1
                 if not rec_name:
                     continue
-                # A deletion carries no record type: recognise album records by their name.
+                # A deletion or an error carries no record type: recognise album records by their name.
                 if rec_type in ("CPLAlbum", "CPLContainerRelation") or (
-                    deleted and not rec_type and (rec_name in album_ids or _parse_relation_record_name(rec_name))
+                    not rec_type and (rec_name in album_ids or _parse_relation_record_name(rec_name))
                 ):
                     if not albums_dirty:
                         self.db.upsert_zone_state(
@@ -996,16 +1005,18 @@ class CloudKitReading:
                         dead_masters.append(rec_name)
                     else:
                         dead_assets.append(rec_name)
-                        changed.pop(rec_name, None)  # iCloud no longer has what changed before
+                    _forget(rec_name)  # iCloud no longer has what changed before
                 elif sparse and rec_type == "CPLAsset":
                     stand_ins += 1  # it has no master: a lookup would find no photo (#793)
-                    changed.pop(rec_name, None)  # nor in one that was a photo when it changed before
-                elif rec_type in ("CPLAsset", ""):
-                    changed[rec_name] = None
-                    brought.pop(rec_name, None)  # an older version of it
-                    brought |= records
-                elif rec_type == "CPLMaster" and rec_name in brought:
+                    _forget(rec_name)  # nor in one that was a photo when it changed before
+                elif rec_name in brought and rec_name not in changed:  # the master of a photo that waits
                     brought[rec_name] = records.get(rec_name)
+                elif rec_type in ("CPLAsset", ""):
+                    _forget(rec_name)  # an older version of it
+                    for name in records:  # its master, if an error entry for that came before
+                        changed.pop(name, None)
+                    changed[rec_name] = None
+                    brought |= records
                 elif rec_type in PEOPLE_RECORD_TYPES:
                     people_changed = True
                 if (len(changed) + stand_ins >= CHANGES_APPLY_CHUNK
