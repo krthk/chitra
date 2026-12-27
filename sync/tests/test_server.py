@@ -2086,6 +2086,50 @@ class SyncServerTests(unittest.TestCase):
             finally:
                 srv.shutdown()
 
+    def test_replacing_an_albums_members_does_not_read_the_whole_shared_library(self) -> None:
+        """SQLite's own steps, not time: every album listed every Shared Library photo (#820)."""
+        from chitra_sync.db import AlbumMemberRow, AssetRow, SyncDatabase
+
+        def photo(asset_id: str, zone_name: str) -> AssetRow:
+            return AssetRow(
+                source_id="icloud", asset_id=asset_id, zone_name=zone_name, master_id=f"m-{asset_id}",
+                filename="A.JPG", item_type="image", width=1, height=1, capture_epoch_ms=1, tz_offset_sec=0,
+                local_day=20250101, added_epoch_ms=1, is_favorite=False, is_hidden=False, is_deleted=False,
+                is_live_photo=False, has_adjustments=False, original_checksum="", thumb_checksum="",
+                medium_checksum="", edited_checksum="", resources_meta={},
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = SyncDatabase(Path(tmp) / "catalog.db")
+            try:
+                db.claim_library("", "alice@example.com")
+                db.upsert_asset_batch([photo(f"s{n}", "SharedSync-1") for n in range(3000)]
+                                      + [photo(i, "PrimarySync") for i in ("p-stays", "p-goes")])
+                # "gone" has no row in the catalog; "added" is one Chitra added that no listing has yet.
+                db.merge_album_relations("icloud", upserts=[
+                    ("alb", AlbumMemberRow(asset_id=i, position=n))
+                    for n, i in enumerate(("s1", "s2999", "p-stays", "p-goes", "gone"))], deletes=[])
+                db.add_album_member("alb", "added")
+                steps = 0
+
+                def count() -> int:
+                    nonlocal steps
+                    steps += 100
+                    return 0
+
+                db._conn.set_progress_handler(count, 100)
+                db.replace_album_members("icloud", "alb", [AlbumMemberRow(asset_id="p-stays", position=2)],
+                                         only_replace_zone="PrimarySync")
+                db._conn.set_progress_handler(None, 0)
+                self.assertGreater(steps, 0)
+                self.assertLess(steps, 2000)
+                self.assertEqual(
+                    [r[0] for r in db._conn.execute(
+                        "SELECT asset_id FROM album_assets WHERE album_id = 'alb' ORDER BY asset_id")],
+                    ["added", "p-stays", "s1", "s2999"])
+            finally:
+                db.close()
+
     def test_album_relations_only_replace_zone_merge_and_cover_selection(self) -> None:
         from chitra_sync.db import AlbumMemberRow, AlbumRow, AssetRow, SyncDatabase
 
