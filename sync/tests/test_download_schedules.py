@@ -23,6 +23,7 @@ that end in a sign-out), and DOWNLOAD_SCHEDULE_STATS=1 prints what each did and 
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import faulthandler
 import io
@@ -205,12 +206,14 @@ class FakeICloud:
         out = self.ask("lookup", tuple(kwargs["record_names"]))
         if out == "drop":
             raise requests.ConnectionError("dropped")
+        if isinstance(out, tuple) and out[0] == "record":  # CloudKit throttles one record inside an answer
+            answer = real(**kwargs)
+            answer.records = [rec for rec in answer.records if rec.recordName != out[1]]
+            answer.records.insert(0, SimpleNamespace(recordName=out[1], serverErrorCode="THROTTLED"))
+            return answer
         if isinstance(out, tuple):
             raise _photos_client_throttle(*out)
-        answer = real(**kwargs)
-        if out == "record":  # CloudKit throttles one record inside an answer
-            answer.records[0] = SimpleNamespace(recordName=answer.records[0].recordName, serverErrorCode="THROTTLED")
-        return answer
+        return real(**kwargs)
 
 
 class DownloadScheduleTests(unittest.TestCase):
@@ -293,9 +296,9 @@ class DownloadScheduleTests(unittest.TestCase):
         key = (event["asset_id"], event["tier"])
         for client in (None,) if clients is None else clients:
             self.waiting.get(client, set()).discard(key)
-        if (event["event"] == "asset_failed" and self.throttled.get(key) == 1 and key[0] not in self.other_errors
+        if (event["event"] == "asset_failed" and self.throttled.get(key, 0) < 2 and key[0] not in self.other_errors
                 and not self.signing_out):
-            self.violation(f"{key} failed after one throttle of its own")
+            self.violation(f"{key} failed after {self.throttled.get(key, 0)} throttles of its own and no other error")
         if event["event"] == "asset_ready":
             path = self.root / "cache" / event["rel_path"]
             body = path.read_bytes() if path.is_file() else b""
@@ -354,11 +357,21 @@ class DownloadScheduleTests(unittest.TestCase):
                 "app": dl._app_here()}
             return start(aid, tier, st, viewer_only=viewer_only)
 
+        export_lookup = dl.export_lookup
+
+        @contextlib.contextmanager
+        def on_export_lookup(asset_id: str, tier: str) -> Any:
+            with export_lookup(asset_id, tier) as my_turn:
+                if not my_turn:  # the window wants it too: it is looked up the window's way
+                    local.window_path = True
+                yield my_turn
+
         def on_hold(wait_s: float) -> None:
             self.holds += 1
             hold(wait_s)
 
         dl.download_one, dl.admit_request, dl._start_locked, dl.hold_exports = on_download, on_admit, on_start, on_hold
+        dl.export_lookup = on_export_lookup
 
     def parked(self) -> bool:
         """Whether every download worker and the resolver waits: for iCloud, the queue or the resolver."""
@@ -430,20 +443,23 @@ class DownloadScheduleTests(unittest.TestCase):
         elif req.kind == "get":
             outcomes = ["ok"] * 10 + ["slow"] * 2 + ["cut", "drop", (429, after), (503, after), (503, None)]
         else:
-            outcomes = ["ok"] * 10 + ["record", "drop", (429, after), (503, after)]
+            outcomes = ["ok"] * 10 + [("record", rng.choice(req.what)), "drop", (429, after), (503, after)]
         answer = rng.choice(outcomes)
+        record = isinstance(answer, tuple) and answer[0] == "record"
         self.log.append(f"answer {req.kind} {req.what} n={req.n} {req.thread} token={req.token} -> {answer}")
-        throttle = answer == "record" or (isinstance(answer, tuple) and (answer[0] == 429 or answer[1] is not None))
+        throttle = record or (isinstance(answer, tuple) and (answer[0] == 429 or answer[1] is not None))
         if answer not in ("ok", "slow") and not (throttle and req.token == "export"):
             # Its photos may fail without asking again (the resolver remembers a miss for a while).
             self.other_errors.update({req.key[0]} if req.key else {name.rsplit("_", 1)[-1] for name in req.what})
         if throttle and req.token == "export":
-            wait = 30.0 if answer == "record" or answer[1] is None else float(answer[1])
+            wait = 30.0 if record or answer[1] is None else float(answer[1])
             with self.icloud.lock:
                 self.hold_until = max(self.hold_until, self.clock.now + wait)
                 self.slow = bool(self.connected)
                 self.icloud.before_slow |= {r.n for r in self.icloud.pending if r.token == "export"}
-            self.throttled[req.key] = self.throttled.get(req.key, 0) + 1
+            # A whole request refused is its photo's own throttle; a record only if it is the photo's.
+            if not record or answer[1] in (req.key[0], f"M_{req.key[0]}", f"M_old_{req.key[0]}"):
+                self.throttled[req.key] = self.throttled.get(req.key, 0) + 1
         elif throttle:
             self.window_throttled = self.dl._exports_from
         self.icloud.answer(req, answer)
