@@ -586,25 +586,28 @@ class DownloadScheduleTests(unittest.TestCase):
         self.assertEqual(self.problems, [])
 
     def test_random_schedules(self) -> None:
-        for seed in range(SEEDS):
-            if os.environ.get("DOWNLOAD_SCHEDULE_SEED", str(seed)) != str(seed):
-                continue
+        for n, seed in enumerate(_seeds(0, SEEDS)):
             with self.subTest(seed=seed):
-                if seed:
+                if n:
                     self.doCleanups()
                     self.setUp()
                 self.run_schedule(seed)
 
     def test_random_schedules_that_end_in_a_sign_out(self) -> None:
-        for seed in range(SEEDS // 2):
-            if os.environ.get("DOWNLOAD_SCHEDULE_SEED", str(1000 + seed)) != str(1000 + seed):
-                continue
+        for n, seed in enumerate(_seeds(1000, SEEDS // 2)):
             with self.subTest(seed=seed):
-                if seed:
+                if n:
                     self.doCleanups()
                     self.setUp()
-                self.run_schedule(1000 + seed, sign_out=True)
+                self.run_schedule(seed, sign_out=True)
 
+
+def _seeds(first: int, count: int) -> list[int]:
+    """The seeds from ``first`` on: ``count`` of them, or DOWNLOAD_SCHEDULE_SEED alone if it is one of these."""
+    chosen = os.environ.get("DOWNLOAD_SCHEDULE_SEED")
+    if chosen is None:
+        return list(range(first, first + count))
+    return [int(chosen)] if (int(chosen) >= 1000) == (first >= 1000) else []
 
 if __name__ == "__main__":
     unittest.main()
