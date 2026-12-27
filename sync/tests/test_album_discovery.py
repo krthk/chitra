@@ -30,7 +30,6 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.api = _FakeService({"primary": self.primary})
         self.out = io.StringIO()
         self.srv = self.new_server()
-        self.addCleanup(lambda: self.srv.shutdown())
         p = patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0)
         p.start()
         self.addCleanup(p.stop)
@@ -40,6 +39,7 @@ class AlbumDiscoveryTests(unittest.TestCase):
                          session_dir=self.root / "session", out_stream=self.out, err_stream=io.StringIO(),
                          service_factory=lambda *a, **kw: self.api,
                          load_apple_id_fn=lambda: "fixture@example.com", save_apple_id_fn=lambda _: True)
+        self.addCleanup(srv.shutdown)
         srv._do_auth_resume("fixture@example.com")
         return srv
 

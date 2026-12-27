@@ -19,7 +19,7 @@ from typing import Any
 from unittest.mock import patch
 
 from chitra_sync import reading as reading_mod
-from chitra_sync.db import ALBUM_RELATIONS_SEEN_KEY, ALBUM_RELATIONS_ZONE_KEY
+from chitra_sync.db import ALBUM_RELATIONS_SEEN_KEY, ALBUM_RELATIONS_ZONE_KEY, AlbumMemberRow, SyncDatabase
 from chitra_sync.server import SyncServer
 from test_libraries import OWNER, CloudKitHosts, _zone
 
@@ -109,7 +109,6 @@ class AlbumRelationsTests(unittest.TestCase):
         self.icloud = Feed(tmp.name)
         self.icloud.new_album("OLD", "P0", "S0")
         self.start()
-        self.addCleanup(lambda: self.srv.shutdown())
         self.sync()
         self.assertEqual(self.members(), {"OLD": ["P0", "S0"]})
         self.assertEqual(self.positions()[0], None)
@@ -119,6 +118,7 @@ class AlbumRelationsTests(unittest.TestCase):
     def start(self) -> None:
         self.srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
                               session_dir=self.root / "session", out_stream=io.StringIO(), err_stream=self.log)
+        self.addCleanup(self.srv.shutdown)  # each server's own: a test may start several
         self.srv.db.claim_library("", "synthetic")
         self.srv._api = SimpleNamespace(photos=self.icloud.photos)
         self.srv._auth_ready.set()
@@ -460,6 +460,86 @@ class AlbumRelationsTests(unittest.TestCase):
         self.sync()
         self.assert_started_over()
         self.assertEqual(self.members(), {"NEW": ["S1"], "OLD": ["P0", "S0"]})
+
+
+class MembersReadAgainTests(unittest.TestCase):
+    """What an album's listing changes of the members whose relations were read (replace_album_members)."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = SyncDatabase(Path(tmp.name) / "catalog.db")
+        self.addCleanup(self.db.close)
+        self.db.claim_library("", "synthetic")
+
+    def listing(self, *members: AlbumMemberRow) -> None:
+        self.db.replace_album_members("icloud", "A", members, only_replace_zone="PrimarySync")
+
+    def member(self, asset_id: str) -> tuple[int, ...] | None:
+        with self.db._lock:
+            row = self.db._conn.execute("SELECT position, added_epoch_ms, is_key_asset, awaiting_listing, can_remove"
+                                        " FROM album_assets WHERE asset_id = ?", (asset_id,)).fetchone()
+        return row and tuple(row)
+
+    def test_a_photo_added_here_keeps_its_relation_once_the_listing_shows_it(self) -> None:
+        self.db.add_album_members("A", ["cover", "added"])
+        self.db.merge_album_relations(
+            "icloud", [("A", AlbumMemberRow("cover", position=2048, added_epoch_ms=500, is_key_asset=True))])
+        added = self.member("added")
+        self.listing(AlbumMemberRow("other"))  # it lags: both stay, and still await it
+        self.assertEqual(self.member("cover"), (2048, 500, 1, 1, 0))
+        self.assertEqual(self.member("added"), added)
+        self.listing(AlbumMemberRow("other"), AlbumMemberRow("cover", position=1, added_epoch_ms=9))
+        self.assertEqual(self.member("cover"), (2048, 500, 1, 0, 0))
+        self.assertEqual(self.member("added"), added)
+        self.assertEqual(self.db.members_awaiting_listing(), [])  # "added" has no row among the photos
+        self.listing(AlbumMemberRow("other"))
+        self.assertIsNone(self.member("cover"))  # awaited no more, so the listing decides
+
+    def test_a_time_the_relation_did_not_have_comes_from_the_listing(self) -> None:
+        self.db.merge_album_relations("icloud", [("A", AlbumMemberRow("timeless", position=7, is_key_asset=True)),
+                                                 ("A", AlbumMemberRow("timed", position=8, added_epoch_ms=500))])
+        self.listing(AlbumMemberRow("timeless", added_epoch_ms=900), AlbumMemberRow("timed", added_epoch_ms=900))
+        self.assertEqual(self.member("timeless"), (7, 900, 1, 0, 0))
+        self.assertEqual(self.member("timed"), (8, 500, 0, 0, 0))
+
+    def test_only_the_listed_members_are_read(self) -> None:
+        """Not the Shared Library's, which no listing shows and which can be most of the album."""
+        self.db.merge_album_relations("icloud", [("A", AlbumMemberRow(f"S{n}")) for n in range(5000)])
+        with self.db._write() as cur:
+            cur.executemany("INSERT INTO assets (source_id, asset_id, zone_name) VALUES ('icloud', ?, 'SharedSync-1')",
+                            [(f"S{n}",) for n in range(5000)])
+        own = [AlbumMemberRow(f"P{n}") for n in range(10)]
+        self.listing(*own)
+
+        def work(*members: AlbumMemberRow) -> tuple[int, int]:
+            rows = steps = 0
+
+            def row_read(cur: sqlite3.Cursor, row: tuple[Any, ...]) -> sqlite3.Row:
+                nonlocal rows
+                rows += 1
+                return sqlite3.Row(cur, row)
+
+            def stepped() -> int:
+                nonlocal steps
+                steps += 10
+                return 0
+
+            def count(row_factory: Any, progress: Any) -> None:
+                with self.db._lock:
+                    self.db._conn.row_factory = row_factory
+                    self.db._conn.set_progress_handler(progress, 10)
+
+            count(row_read, stepped)
+            self.listing(*members)
+            count(sqlite3.Row, None)
+            return rows, steps
+
+        read, with_own = work(*own)
+        self.assertGreaterEqual(read, 10)
+        self.assertLess(read, 30)  # handed to Python
+        # SQLite finds them by key: what they add doesn't grow with the album.
+        self.assertLess(with_own - work()[1], 5000)
 
 
 if __name__ == "__main__":
