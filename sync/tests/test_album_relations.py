@@ -324,8 +324,9 @@ class AlbumRelationsTests(unittest.TestCase):
 
     def test_an_album_made_here_that_the_catalog_takes_after_the_read_passed_its_relation(self) -> None:
         """iCloud has the album before the catalog does, so another device's relation can come first. The
-        catalog takes it on the same page, after a save the read goes on from, or after the read."""
-        for when in ("same page", "after a save", "after the read"):
+        catalog takes it on the same page, after a save the read goes on from, or after the read; then
+        also when the albums seen behind the position aren't known (a read by an older Chitra)."""
+        for when in ("same page", "after a save", "after the read", "after a read, albums seen unknown"):
             with self.subTest(when), patch.object(reading_mod, "ALBUM_RELATIONS_FLUSH_PAGES",
                                                   50 if when == "same page" else 1):
                 self.setUp()
@@ -343,7 +344,10 @@ class AlbumRelationsTests(unittest.TestCase):
                 with patch.object(self.srv, "_let_back_in", taken):
                     self.sync()
                 self.assertGreaterEqual(len(self.positions()), 2)  # past the relation; after a save, it stops there
-                if when == "after the read":
+                if when == "after a read, albums seen unknown":
+                    with self.srv.db._write() as cur:
+                        cur.execute("DELETE FROM sync_zones WHERE zone_name = ?", (ALBUM_RELATIONS_SEEN_KEY,))
+                if when in ("after the read", "after a read, albums seen unknown"):
                     self.srv.db.add_created_album("MINE", "Mine")
                 self.icloud.unlisted.clear()
                 self.icloud.join("S3", "OLD")
