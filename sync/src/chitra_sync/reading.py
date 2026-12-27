@@ -11,7 +11,8 @@ import collections
 import gc
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Iterator, TypeVar
 from urllib.parse import urlencode
 
@@ -117,6 +118,9 @@ TOMBSTONE_APPLY_CHUNK = 2000  # read per step; written TOMBSTONE_TXN_ROWS per tr
 PEOPLE_RECORD_TYPES = ("CPLPerson", "CPLFaceCrop")
 # A people pass that fails to download this many crops stops there; a later sync goes on.
 FACE_CROP_MAX_FAILURES = 3
+# Crops asked for at once, at most. Kept low so iCloud sees no burst. After a throttle the pass
+# asks for nothing more, and none starts for as long as iCloud says (_throttle_wait_s).
+FACE_CROP_IN_FLIGHT = 4
 
 
 class _ExpiredAssetUrlError(RuntimeError):
@@ -126,9 +130,25 @@ class _ExpiredAssetUrlError(RuntimeError):
 class _AssetHttpError(RuntimeError):
     """Any other HTTP error to an asset GET."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, retry_after: float | None = None) -> None:
         super().__init__(f"HTTP {status} on asset GET")
         self.http_status = status  # not `status`, which callers read as a CloudKit request's
+        self.retry_after = retry_after
+
+
+def _private_service(service: Any) -> Any:
+    """``service`` with a copy of its session, for one asset GET on another thread. pyicloud's own
+    session takes the cookies of every answer and saves itself; this one does neither to it. They
+    share the connections."""
+    own = getattr(service, "session", None)
+    if not isinstance(own, requests.Session):
+        return service
+    session = requests.Session()
+    session.__setstate__(own.__getstate__())
+    session.headers = own.headers.copy()
+    with own.cookies._cookies_lock:  # a download may be adding one
+        session.cookies = requests.cookies.RequestsCookieJar.copy(own.cookies)  # a jar without a file
+    return SimpleNamespace(session=SimpleNamespace(request_raw=session.request))
 
 
 def _all_photos(lib: Any) -> Any:
@@ -306,11 +326,15 @@ def _page_retryable(exc: Exception) -> bool:
 
 
 def _throttle_wait_s(exc: Exception) -> float | None:
-    """How long iCloud asked a throttled (429) request to wait, or None when ``exc`` is no throttle."""
+    """How long iCloud asked a throttled request to wait, or None when ``exc`` is no throttle: a 429,
+    or a 503 to an asset GET that says how long."""
     if isinstance(exc, PhotosRateLimited):
         after = exc.retry_after
     elif isinstance(exc, PyiCloudAPIResponseException) and status_of(exc) == 429:
         after = retry_after_of(exc)
+    elif isinstance(exc, _AssetHttpError) and (
+            exc.http_status == 429 or (exc.http_status == 503 and exc.retry_after is not None)):
+        after = exc.retry_after
     else:
         return None
     return CRAWL_THROTTLE_WAIT_S if after is None else min(CRAWL_THROTTLE_MAX_WAIT_S, max(0.0, after))
@@ -2517,9 +2541,13 @@ class CloudKitReading:
         records that changed but not their fields, so it only marks the zone. Each page is
         stored with its position. Resumes and gives way like the passes above.
 
-        Crops are downloaded here, one at a time, rather than through the download queue:
+        Crops are downloaded here, a few at a time, rather than through the download queue:
         they are tiny, and nothing waits for them.
         """
+        if time.monotonic() < self._face_crops_held_until:
+            self._ended_short()
+            return
+        self._face_crops_held_until = 0.0
         client = getattr(_all_photos(lib), "_client", None)
         if not callable(getattr(client, "iter_changes", None)):
             self.db.people_done(zone_name)
@@ -2556,8 +2584,7 @@ class CloudKitReading:
             more = bool(page.moreComing)
             self._download_face_crops(lib, zone_name, {c: urls[c] for c in missing}, failed)
         if more:
-            if failed:  # crops left for a later sync
-                self._ended_short()
+            self._ended_short()
             return
 
         # What an earlier pass stored but didn't get to download. Those that failed before come
@@ -2567,8 +2594,7 @@ class CloudKitReading:
             after = ""
             while batch := self.db.uncached_face_crops(after, LOOKUP_BATCH_ASSETS):
                 if self._people_interrupted(failed):
-                    if failed:
-                        self._ended_short()
+                    self._ended_short()
                     return
                 after = batch[-1]
                 wanted = [c for c in batch if (c in put_off) == retry]
@@ -2579,7 +2605,13 @@ class CloudKitReading:
             self.db.people_done(zone_name)
 
     def _people_interrupted(self, failed: set[str]) -> bool:
-        return self._sync_stopping() or self._sync_next_mode is not None or len(failed) >= FACE_CROP_MAX_FAILURES
+        return (self._sync_stopping() or self._session_replaced() or self._sync_next_mode is not None
+                or self._face_crops_held_until > 0 or len(failed) >= FACE_CROP_MAX_FAILURES)
+
+    def _hold_face_crops(self, wait_s: float | None) -> None:
+        """After a throttle, end the people pass and start none for ``wait_s``. None: it was no throttle."""
+        if wait_s is not None:
+            self._face_crops_held_until = max(self._face_crops_held_until, time.monotonic() + wait_s)
 
     def _download_face_crops(self, lib: Any, zone_name: str, urls: dict[str, str | None], failed: set[str]) -> None:
         """Download each crop from its URL, or from a fresh one if it has none or it expired.
@@ -2599,40 +2631,58 @@ class CloudKitReading:
             failed.update(crop_ids)
             self._failed_face_crops.update(crop_ids)
 
+        def get(url: str) -> bytes:
+            """On a worker, which only asks: this thread writes the files and the catalog."""
+            try:
+                return self._open_url_download_service(_private_service(getattr(lib, "service", None)), url).content
+            except Exception as exc:
+                self._hold_face_crops(_throttle_wait_s(exc))  # now, while this thread may be busy with a file
+                raise
+
+        def store(crop_id: str, got: Future[bytes]) -> None:
+            self._run_pages += 1
+            if self._stop_event.is_set() or self._session_replaced():
+                return  # a pause keeps the crops under way: they would be asked for twice
+            try:
+                written = self._downloader.stream_to_file(
+                    got.result(), target=self.cache_dir / face_crop_rel_path(crop_id), asset_id=crop_id,
+                    tier="face", gen=0)
+            except _ExpiredAssetUrlError:
+                expired.append(crop_id)
+                return
+            except Exception as exc:
+                self._log(f"Face crop download failed ({crop_id}): {exc}")
+                # Not for good: no answer, a server error, a timeout or throttling.
+                status = exc.http_status if isinstance(exc, _AssetHttpError) else 0
+                if not 400 <= status < 500 or status in (408, 429):
+                    fail(crop_id)
+                return
+            if written:
+                self.db.face_crop_cached(crop_id)
+                cached.append(crop_id)
+                failed.discard(crop_id)
+                self._failed_face_crops.discard(crop_id)
+            elif not self._stop_event.is_set():
+                fail(crop_id)
+
         expired: list[str] = []
         for fresh in (False, True):
             if fresh:
                 if not expired or self._people_interrupted(failed):
                     return
                 urls = self._fresh_face_crop_urls(lib, zone_name, expired, fail)
-            for crop_id, url in urls.items():
-                self._run_pages += 1
-                if self._people_interrupted(failed):
-                    return
-                if not url:
-                    expired.append(crop_id)
-                    continue
-                try:
-                    resp = self._open_url_download_service(getattr(lib, "service", None), url)
-                    written = self._downloader.stream_to_file(
-                        resp, target=self.cache_dir / face_crop_rel_path(crop_id), asset_id=crop_id, tier="face", gen=0)
-                except _ExpiredAssetUrlError:
-                    expired.append(crop_id)
-                    continue
-                except Exception as exc:
-                    self._log(f"Face crop download failed ({crop_id}): {exc}")
-                    # Not for good: no answer, a server error, a timeout or throttling.
-                    status = exc.http_status if isinstance(exc, _AssetHttpError) else 0
-                    if not 400 <= status < 500 or status in (408, 429):
-                        fail(crop_id)
-                    continue
-                if written:
-                    self.db.face_crop_cached(crop_id)
-                    cached.append(crop_id)
-                    failed.discard(crop_id)
-                    self._failed_face_crops.discard(crop_id)
-                elif not self._stop_event.is_set():
-                    fail(crop_id)
+            expired.extend(crop_id for crop_id, url in urls.items() if not url)
+            todo = ((crop_id, url) for crop_id, url in urls.items() if url)
+            running: dict[Future[bytes], str] = {}
+            with ThreadPoolExecutor(FACE_CROP_IN_FLIGHT, thread_name_prefix="chitra-faces") as pool:
+                while True:
+                    while (len(running) < FACE_CROP_IN_FLIGHT and not self._people_interrupted(failed)
+                           and (item := next(todo, None))):
+                        running[pool.submit(get, item[1])] = item[0]
+                    if not running:
+                        break
+                    for got in wait(running, return_when=FIRST_COMPLETED).done:
+                        store(running.pop(got), got)
 
     def _fresh_face_crop_urls(self, lib: Any, zone_name: str, crop_ids: list[str],
                               fail: Callable[..., None]) -> dict[str, str]:
@@ -2648,11 +2698,13 @@ class CloudKitReading:
             except Exception as exc:
                 if not self._sync_lost_session(exc):
                     self._log(f"Face crop lookup failed in {zone_name}: {exc}")
+                self._hold_face_crops(_throttle_wait_s(exc))
                 fail(*names)
                 break
             for rec in getattr(resp, "records", None) or ():
-                if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS:
+                if (code := getattr(rec, "serverErrorCode", None)) in RETRYABLE_RECORD_ERRORS:
                     fail(str(rec.recordName))
+                    self._hold_face_crops(CRAWL_THROTTLE_WAIT_S if code == "THROTTLED" else None)
                 elif url := _extract_record_download_url(rec, FACE_CROP_FILE_KEY):
                     urls[rec.recordName] = url
         return urls

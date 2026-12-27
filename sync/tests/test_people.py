@@ -11,14 +11,16 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from fake_cloudkit import Fault, FakeZone
+from fake_cloudkit import FakeTransport, Fault, FakeZone, real_session
 from pyicloud.common.cloudkit.models import CKRecord
-from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
+from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosRateLimited
 from scale_harness import make_server
 
 from chitra_sync import downloader as downloader_mod
@@ -190,7 +192,7 @@ class PeopleTests(unittest.TestCase):
         self.assertEqual(self.sql("SELECT * FROM face_crops WHERE crop_id = 'C1'"),
                          [("icloud", "C1", "P1", 12, "C1.1", len(self.zone.crop_file("C1")), 1, MODIFIED)])
         self.assertEqual(set(phases), {"idle"}, "the UI must not show a library sync meanwhile")
-        self.assertEqual(self.zone.crop_requests, ["C1", "C2", "C3", "C4"])
+        self.assertEqual(sorted(self.zone.crop_requests), ["C1", "C2", "C3", "C4"])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM cache_entries WHERE rel_path LIKE 'faces/%'"), [(0,)])
         # And nothing more until something changes, whatever happens to photos.
         self.assertEqual(self.sync(), [])
@@ -215,6 +217,7 @@ class PeopleTests(unittest.TestCase):
                 self.assert_complete()
 
     def test_crops_an_interruption_left_out_are_downloaded_later(self) -> None:
+        self.zone.changes_page = 1  # one crop to a page, so they are asked for in order
         self.sync(self.at("face", 2, lambda: self.srv.handle_command({"cmd": "sync_stop"})))
         self.assertEqual(self.zone.crop_requests, ["C1", "C2"])
         self.assertEqual(self.state()[0], 0)
@@ -227,6 +230,7 @@ class PeopleTests(unittest.TestCase):
         for kind in ("people", "face"):
             with self.subTest(kind):
                 self.setUp()
+                self.zone.changes_page = 1  # one crop to a page, so they are asked for in order
                 order: list[str] = []
                 interrupt = self.at(kind, 2, lambda: (self.zone.add_new(1), self.srv.handle_command(START)))
                 self.sync(lambda rpc: (order.append(rpc), interrupt(rpc)))
@@ -376,9 +380,11 @@ class PeopleTests(unittest.TestCase):
     def test_failing_downloads_stop_the_pass_after_a_few_and_are_tried_at_the_next_sync(self) -> None:
         for n in range(5, 30):
             self.zone.set_crop(f"C{n}", "P1")
+        self.zone.changes_page = 80
         self.zone.crop_status = {c: 503 for c in self.zone.people if c.startswith("C")}
         self.sync()
-        self.assertEqual(len(self.zone.crop_requests), reading_mod.FACE_CROP_MAX_FAILURES)
+        most = reading_mod.FACE_CROP_MAX_FAILURES + reading_mod.FACE_CROP_IN_FLIGHT - 1  # those under way at the last
+        self.assertIn(len(self.zone.crop_requests), range(reading_mod.FACE_CROP_MAX_FAILURES, most + 1))
         self.assertEqual(self.state()[0], 0)
         self.zone.crop_status = {"C1": 503}  # one that keeps failing doesn't hold the others up
         self.sync()
@@ -396,6 +402,149 @@ class PeopleTests(unittest.TestCase):
                 self.sync()
                 self.assertEqual(self.state()[0], 0)
                 self.zone.crop_status = {}
+                self.srv._face_crops_held_until = 0.0  # the 429's wait is over
+                self.sync()
+                self.assert_complete()
+
+    def many_crops(self, answer: Any) -> FakeTransport:
+        """39 crops on one page, asked for through pyicloud's own session. ``answer(n, crop)`` answers the
+        n-th GET, with None for the crop's file."""
+        for n in range(5, 40):
+            self.zone.set_crop(f"C{n}", "P1")
+        self.zone.changes_page = 80
+        self.restart()
+        count = iter(range(1, 1000))
+
+        def reply(request: Any) -> Any:
+            n, crop = next(count), request.url.split("/")[-2]
+            return answer(n, crop) or (200, self.zone.crop_file(crop), {"Set-Cookie": "theirs=1; Path=/"})
+        transport = FakeTransport(reply)
+        self.session = real_session(str(self.tmp / "session"), transport)
+        self.srv._api.library("PrimarySync").service.session = self.session
+        return transport
+
+    def test_four_crops_download_at_once_and_leave_the_account_session_alone(self) -> None:
+        together = threading.Barrier(4)
+        lock, active, peak = threading.Lock(), 0, 0
+
+        def answer(n: int, _crop: str) -> None:
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            if n <= 4:
+                together.wait(10)  # fails unless four are out at once
+            time.sleep(0.002)
+            with lock:
+                active -= 1
+        transport = self.many_crops(answer)
+        self.session.headers["X-Test"] = "kept"
+        self.session.cookies.set("ours", "1", domain="fake.icloud-content.com")
+        with patch.object(self.session, "_save_session_data") as save:
+            self.sync()
+        self.assertEqual((peak, len(transport.requests)), (4, 39))
+        self.assert_complete()
+        for request in transport.requests:
+            self.assertEqual((request.headers["X-Test"], request.headers["Cookie"]), ("kept", "ours=1"))
+        save.assert_not_called()
+        self.assertEqual(self.session.cookies.get_dict(), {"ours": "1"})
+
+    def test_a_pause_asks_for_no_more_crops_and_keeps_those_under_way(self) -> None:
+        together = threading.Barrier(4, action=lambda: self.srv.handle_command({"cmd": "sync_stop"}))
+
+        def answer(n: int, _crop: str) -> Any:
+            if n <= 4:
+                together.wait(10)
+        transport = self.many_crops(answer)
+        self.sync()
+        self.assertEqual((len(transport.requests), self.state()[0]), (4, 0))
+        self.assertEqual({face_crop_rel_path(c) for c, (_, cached) in self.crops().items() if cached}, set(self.files()))
+        self.assertEqual((len(self.files()), self.srv._failed_face_crops), (4, set()))
+        self.assertFalse([t for t in threading.enumerate() if t.name.startswith("chitra-faces")])
+        self.sync()
+        self.assert_complete()
+        self.assertEqual(len(transport.requests), 39, "none twice")
+
+    def test_a_crop_that_cannot_be_written_holds_up_no_other(self) -> None:
+        replace = downloader_mod.os.replace
+
+        def refuse_c2(name: Any, target: Path) -> None:
+            if str(target).endswith(face_crop_rel_path("C2")):
+                raise OSError(28, "No space left on device")
+            replace(name, target)
+        with patch.object(downloader_mod.os, "replace", refuse_c2):
+            self.sync()
+        self.assertEqual((len(self.files()), sum(cached for _, cached in self.crops().values())), (3, 3))
+        self.assertEqual(self.state()[0], 0)
+        self.sync()
+        self.assert_complete()
+
+    def test_nothing_is_downloaded_or_stored_for_a_replaced_session(self) -> None:
+        def replace() -> None:
+            with self.srv._state_lock:
+                self.srv._api_guard = object()  # a newer sign-in's
+                self.srv._user_paused = True  # so that no sync follows by itself
+        for during, asked in (("people", []), ("lookup", ["C1"]), ("face", ["C1"])):
+            with self.subTest(during):
+                self.setUp()
+                self.zone.crop_urls_expired_up_to = 1 if during == "lookup" else 0
+                self.sync(self.at(during, 1, replace))
+                self.assertEqual((self.zone.crop_requests, self.files(), self.state()[0]), (asked, {}, 0))
+                self.assertEqual(self.srv._failed_face_crops, set())
+                self.sync()
+                self.assert_complete()
+
+    def test_after_a_throttle_nothing_more_is_asked_for_until_the_wait_is_over(self) -> None:
+        for status, header, wait_s in ((429, {"Retry-After": "120"}, 120), (503, {"Retry-After": "120"}, 120),
+                                       (429, {"Retry-After": "9999"}, 300), (429, {}, 30)):
+            with self.subTest(status=status, header=header):
+                self.setUp()
+                together = threading.Barrier(4)
+                storing = threading.Event()
+
+                def answer(n: int, _crop: str) -> Any:
+                    if n > 4:
+                        return None
+                    if together.wait(10) != 0:  # the other three arrive whatever happens to the fourth
+                        return None
+                    storing.wait(10)
+                    return status, b"", header
+                transport = self.many_crops(answer)
+                store = self.srv.db.face_crop_cached
+
+                def slow_store(crop_id: str) -> None:
+                    # The throttle comes while the sync's thread is busy, before it asks for the next.
+                    storing.set()
+                    until = time.monotonic() + 10
+                    while not self.srv._face_crops_held_until and time.monotonic() < until:
+                        time.sleep(0.001)
+                    store(crop_id)
+                with patch.object(self.srv.db, "face_crop_cached", slow_store):
+                    self.sync()
+                self.assertEqual((len(transport.requests), len(self.files())), (4, 3), "what had arrived is kept")
+                self.assertEqual(sum(cached for _, cached in self.crops().values()), 3)
+                left = self.srv._face_crops_held_until - time.monotonic()
+                self.assertTrue(wait_s - 20 < left <= wait_s, left)
+                self.assertEqual((self.sync(), len(transport.requests)), ([], 4), "a sync within the wait")
+                self.srv._face_crops_held_until = time.monotonic()
+                self.sync()
+                self.assert_complete()
+                self.assertEqual(len(transport.requests), 40)
+
+    def test_a_throttled_lookup_of_new_urls_is_waited_out_too(self) -> None:
+        record = SimpleNamespace(recordName="C1", serverErrorCode="THROTTLED")
+        for label, answer in (("request", {"side_effect": PhotosRateLimited("429", retry_after=60)}),
+                              ("record", {"return_value": SimpleNamespace(records=[record])})):
+            with self.subTest(label):
+                self.setUp()
+                self.zone.crop_urls_expired_up_to = 1  # C1's
+                self.restart()
+                client = reading_mod._all_photos(self.srv._api.library("PrimarySync"))._client
+                with patch.object(type(client), "lookup", **answer):
+                    self.sync()
+                self.assertEqual((self.zone.crop_requests, self.state()[0]), (["C1"], 0))
+                self.assertGreater(self.srv._face_crops_held_until, time.monotonic())
+                self.srv._face_crops_held_until = time.monotonic()
                 self.sync()
                 self.assert_complete()
 

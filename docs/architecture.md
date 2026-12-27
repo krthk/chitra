@@ -525,13 +525,18 @@ changed sends nothing extra; a page that changes someone who has a name, or was 
 into someone who has, counts as a catalog change (`catalog_batch`), and so do the new pictures of such people, once a page.
 Most people have no name and the app shows none of those, so it isn't told of them: it would read all its counts each time.
 
-**Files.** Each crop is downloaded in the same pass, one at a time, from the URL in its record,
-or after a `records/lookup` if that expired. The file's name comes from the crop's id, so a new
-version replaces the old one. Crops have no `cache_entries` row: they don't count toward the
-cache limit and are never evicted, since they are small and matching needs all of them. If the
-user deletes the `faces/` folder, the next sync downloads them again. A crop iCloud has no file for
-(HTTP 4xx, except throttling and timeouts) is passed over until something about people changes.
-After three other failures the pass stops until the next sync, which tries those crops last.
+**Files.** Crops are downloaded in the same pass, four at once at most, from the URL in each record,
+or after a `records/lookup` if that expired. The workers only ask, each time with a copy of the
+account's session that is never saved; the sync's own thread writes the files and the catalog, and
+nothing once the session is replaced or signed out. A pause keeps the crops already under way. The
+file's name comes from the crop's id, so a new version replaces the old one. Crops have no
+`cache_entries` row: they don't count toward the cache limit and are never evicted, since they are
+small and matching needs all of them. If the user deletes the `faces/` folder, the next sync
+downloads them again. A crop iCloud has no file for (HTTP 4xx, except throttling and timeouts) is
+passed over until something about people changes. After three other failures the pass stops until the
+next sync, which tries those crops last. After one throttle (a 429, or a 503 that says how long to
+wait) it asks for nothing more, and no people pass starts for as long as iCloud asked (30 s if it
+doesn't say, 5 minutes at most).
 
 **Deleting.** A crop goes, file first, when iCloud reports it or its person deleted, or when the
 library is removed or replaced. Nothing else deletes people: not a failed or refused request,
