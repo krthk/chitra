@@ -315,7 +315,10 @@ class Schedule:
         frames = sys._current_frames()
         stacks = "\n".join(f"--- {t.name}\n" + "".join(traceback.format_stack(frames[t.ident]))
                            for t in threading.enumerate() if t.ident in frames)
-        self.test.fail(f"seed {self.seed}: hung at {what}\nschedule: {self.log}\n{stacks}")
+        message = f"seed {self.seed}: hung at {what}\nschedule: {self.log}\n{stacks}"
+        with self.cond:  # also on the sync's thread, where the failure may be taken for a request's
+            self.violations.append(message)
+        self.test.fail(message)
 
     # --- driving -------------------------------------------------------------------------
     def _settle(self, thread: threading.Thread) -> bool:
