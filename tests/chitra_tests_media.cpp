@@ -777,6 +777,39 @@ private slots:
         QVERIFY(QFileInfo::exists(paths.value("original")));
     }
 
+    void previewPreparationReadsOnlyTheNextBatch() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+        }
+        // No ANALYZE statistics, as in the app. Capture times run against insertion order.
+        QVERIFY(execSql(dbPath,
+            "BEGIN; INSERT INTO sources(source_id,kind,label) VALUES('icloud','icloud','Fixture');"
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i < 4999) "
+            "INSERT INTO masters(source_id,master_id,thumb_checksum) SELECT 'icloud',printf('%04d',i),printf('t%04d',i) FROM n;"
+            "INSERT INTO assets(source_id,asset_id,master_id,capture_epoch_ms) "
+            "SELECT source_id,master_id,master_id,master_id FROM masters ORDER BY master_id; COMMIT;"));
+
+        PageReadCounter pages;
+        chitra::PreviewPreparation prep(dbPath, dir.filePath("cache"));
+        QSignalSpy requests(&prep, &chitra::PreviewPreparation::thumbnailsNeeded);
+        prep.setEnabled(true);
+        for (int batch = 0; batch < 2; ++batch) {
+            QTRY_COMPARE(requests.size(), batch + 1);
+            const qint64 read = pages.take();
+            // A few hundred pages for 16 photos; reading the other 5000 takes tens of thousands.
+            QVERIFY2(read < 2000, qPrintable(QString("batch %1 read %2 pages").arg(batch).arg(read)));
+            QStringList expected;
+            for (int i = batch * 16; i < batch * 16 + 16; ++i)
+                expected << QString::asprintf("%04d", i);
+            QCOMPARE(requests[batch][1].toStringList(), expected);
+            for (const QString &id : expected)
+                prep.assetFailed("icloud", id, chitra::CacheTier::PreviewSource);
+        }
+    }
+
     void previewPreparationBackfillsInBoundedBatchesAndRecovers() {
         QTemporaryDir dir;
         const QString data = dir.filePath("data"), root = dir.filePath("cache");
