@@ -208,14 +208,16 @@ class Draw:
             return ("album_rename", 0, album, f"Renamed {rng.randint(0, 999)}")
         return (kind, 0, album, self.keys(0, 4))
 
-    def during(self) -> list[Op]:
-        """Changes made while a sync reads: none that iCloud's answer a moment later would tell
-        apart from the delta's (see test_feed_records for those)."""
+    def during(self, z: int) -> list[Op]:
+        """Changes made to zone ``z`` while a sync reads one of its pages: none that iCloud's answer a
+        moment later would tell apart from the delta's (see test_feed_records for those). Only that
+        zone's (the albums are the Personal Library's), and a plan has at most one such page a zone, so
+        a copy whose sync stops before the page and makes these changes afterwards ends in the same
+        order of changes, and the same library, as the other."""
         rng, ops = self.rng, []
         for _ in range(rng.randint(1, 3)):
-            z = rng.randrange(2)
-            kind = rng.choice(("new", "favorite", "edit", "hide", "soft_delete", "master_change", "album_add",
-                               "album_remove"))
+            kind = rng.choice(("new", "favorite", "edit", "hide", "soft_delete", "master_change",
+                               *(("album_add", "album_remove") if z == 0 else ())))
             if kind == "new":
                 ops.append(("new", z, rng.choice((1, 4))))
             elif kind.startswith("album"):
@@ -290,7 +292,7 @@ def plan(rng: random.Random, zones: list[FakeZone], draw: Draw, tokens: list[str
             p.lookup_errors[z][rng.choice(names)] = "THROTTLED"
         pages = max(1, -(-len(pending) // zone.changes_page))
         if rng.random() < 0.35:
-            p.at_page[(z, rng.randint(1, pages + 1))] = ("during", draw.during())
+            p.at_page[(z, rng.randint(1, pages + 1))] = ("during", draw.during(z))
         if rng.random() < 0.25:
             event = rng.choice(("drop", "drop", "kill"))
             p.at_page.setdefault((z, rng.randint(1, pages + 1)), (event, []))
