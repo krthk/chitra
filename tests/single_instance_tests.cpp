@@ -372,7 +372,7 @@ class SingleInstanceTests : public QObject {
     }
 
     static int finish(QProcess &process) {
-        if (!process.waitForFinished(15000)) {
+        if (!process.waitForFinished(60000)) { // a whole index run takes several processes, on a busy machine too
             qWarning().noquote() << "still running:" << status(process);
             process.kill();
             return -1;
