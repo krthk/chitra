@@ -3,6 +3,8 @@
 #include "mapcontroller.h"
 #include "previewpreparation.h"
 
+#include <random>
+
 // What a CatalogLoader shows of a library, kept up to date as the app does.
 struct LoadedLibrary {
     struct Shown {
@@ -39,6 +41,12 @@ struct LoadedLibrary {
         loader.startAlbumsRead(filter.library);
         QVERIFY(waitFor(1, 1));
     }
+    void show(const chitra::CatalogFilter &filter) { // another view, as when the user picks one
+        const int before = done, albumsBefore = albumReads;
+        loader.startFullLoad(1, filter, 1, 1);
+        loader.startAlbumsRead(filter.library);
+        QVERIFY(waitFor(before + 1, albumsBefore + 1));
+    }
     void idle(const chitra::CatalogFilter &filter = {}) { // as when a sync ends
         const int before = done, albumsBefore = albumReads;
         loader.startAlbumsRead(filter.library);
@@ -56,22 +64,38 @@ struct LoadedLibrary {
         Shown out;
         for (int i = 0; i < model.totalAssets(); ++i) {
             const chitra::LightAsset a = model.assetDetail(i);
-            out.photos << QStringList{a.compositeKey(), a.filename, a.thumbChecksum, QString::number(a.captureEpochMs),
-                                      QString::number(a.localDay), QString::number(a.flags), QString::number(a.durationSec),
-                                      QString::number(a.width)}.join('|');
+            out.photos << QStringList{a.compositeKey(), a.zoneName, a.filename, a.thumbChecksum, a.editedChecksum,
+                                      a.originalChecksum, QString::number(a.captureEpochMs), QString::number(a.addedEpochMs),
+                                      QString::number(a.tzOffsetSec), QString::number(a.localDay), QString::number(a.flags),
+                                      QString::number(a.durationSec), QString::number(a.width), QString::number(a.height)}.join('|');
         }
         for (const chitra::AlbumInfo &a : albums)
-            out.albums << QStringLiteral("%1|%2|%3|%4").arg(a.albumId, a.title).arg(a.itemCount).arg(a.lastUpdatedEpochMs);
+            out.albums << QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13").arg(a.sourceId, a.albumId, a.zoneName,
+                              a.kind, a.title, a.parentId).arg(a.position).arg(a.sortAscending).arg(a.coverAssetId)
+                              .arg(a.itemCount).arg(a.lastUpdatedEpochMs).arg(a.remoteUpdatedEpochMs).arg(a.canPost);
         const chitra::CatalogCounts &c = counts;
         out.counts = {c.hasSharedLibrary, c.wholeLibrary, c.all, c.favorites, c.newSince, c.newestAddedMs, c.geo, c.recent,
                       c.edited, c.deleted, c.deletedExpiry.size(), c.sources.size(), c.people.size()};
         for (int n : c.mediaKinds)
             out.counts << n;
-        for (const chitra::SourceInfo &source : c.sources)
-            out.counts << source.itemCount;
+        for (const chitra::SourceInfo &source : c.sources) {
+            out.counts << source.itemCount << source.lastOpenedEpochMs;
+            out.albums << QStringList{source.sourceId, source.kind, source.label, source.configJson}.join('|');
+        }
         for (const chitra::NamedPerson &person : c.people)
-            out.counts << person.crop.size();
+            out.albums << QStringList{person.id, person.name, person.crop, person.cropVersion, QString::number(person.pet)}.join('|');
+        QStringList expiry;
+        for (auto it = c.deletedExpiry.cbegin(); it != c.deletedExpiry.cend(); ++it)
+            expiry << it.key() + ' ' + QString::number(it.value());
+        expiry.sort(); // a hash's order
+        out.albums << expiry;
         return out;
+    }
+    // What a library opened afresh shows.
+    static Shown freshlyShown(const QString &dbPath, const chitra::CatalogFilter &filter = {}) {
+        LoadedLibrary again(dbPath);
+        again.open(filter);
+        return again.shown();
     }
 
     chitra::PhotoRowModel model;
@@ -81,6 +105,287 @@ struct LoadedLibrary {
     int albumReads = 0;
     chitra::CatalogLoader loader; // last: gone before what its handler fills
 };
+
+// The catalog through a connection of its own, as another process has it.
+class RawCatalog {
+public:
+    explicit RawCatalog(const QString &path) {
+        if (sqlite3_open(QFile::encodeName(path).constData(), &m_db) != SQLITE_OK)
+            m_db = nullptr;
+        else
+            sqlite3_busy_timeout(m_db, 5000);
+    }
+    ~RawCatalog() { sqlite3_close(m_db); }
+    RawCatalog(const RawCatalog &) = delete;
+    RawCatalog &operator=(const RawCatalog &) = delete;
+
+    bool ok() const { return m_db != nullptr; }
+    bool exec(const QByteArray &sql) { return m_db && sqlite3_exec(m_db, sql.constData(), nullptr, nullptr, nullptr) == SQLITE_OK; }
+    // The first column of each row, as text.
+    QStringList column(const QByteArray &sql) const {
+        QStringList out;
+        sqlite3_stmt *stmt = nullptr;
+        if (m_db && sqlite3_prepare_v2(m_db, sql.constData(), -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW)
+                out << QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)));
+        }
+        sqlite3_finalize(stmt);
+        return out;
+    }
+    qint64 number(const QByteArray &sql) const { return column(sql).value(0, "-1").toLongLong(); }
+    QStringList columns(const QString &table) const {
+        return column("SELECT name FROM pragma_table_info('" + table.toUtf8() + "') ORDER BY cid");
+    }
+    // Every row of these tables, every column, as SQL literals.
+    QString dump(const QStringList &tables) const {
+        QString out;
+        for (const QString &table : tables)
+            out += table + ":\n" + column("SELECT " + literals(table) + " FROM " + table.toUtf8() + " ORDER BY 1").join('\n') + '\n';
+        return out;
+    }
+    QByteArray literals(const QString &table) const {
+        QByteArrayList quoted;
+        for (const QString &c : columns(table))
+            quoted << "quote(\"" + c.toUtf8() + "\")";
+        return quoted.join(" || ',' || ");
+    }
+
+private:
+    sqlite3 *m_db = nullptr;
+};
+
+const chitra::Library kLibraries[] = {chitra::Library::Both, chitra::Library::Personal, chitra::Library::Shared};
+
+// A catalog with rows in every table and something for every view, count, album, place and preview to show:
+// Shared Library and Shared Album photos, favorites, edits, videos, places, Recently Deleted, held deletions,
+// a photo iCloud lists no picture for, named people with faces, and what was downloaded.
+bool seedEveryTable(const QString &dbPath) {
+    const QVector<SyncRow> rows = syncRows("a", QDate(2026, 11, 30), 4, 6);
+    if (!seedICloudCatalog(dbPath, rows))
+        return false;
+    const auto id = [&](int i) { return "'" + rows[i].id.toUtf8() + "'"; };
+    QByteArray sql =
+        "UPDATE assets SET latitude = 10 + rowid, longitude = 20, added_epoch_ms = 1000 * rowid, media_kinds = rowid % 4;"
+        "UPDATE assets SET is_favorite = 1 WHERE rowid % 3 = 0;"
+        "UPDATE assets SET zone_name = 'SharedSync-1' WHERE rowid % 4 = 1;"
+        "UPDATE assets SET has_adjustments = 1, edited_checksum = 'e' WHERE asset_id IN (" + id(2) + ", " + id(9) + ");"
+        "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1, expunge_epoch_ms = 99 WHERE asset_id IN (" + id(3) + ", " + id(10) + ");"
+        "UPDATE assets SET is_hidden = 1 WHERE asset_id = " + id(11) + ";"
+        "UPDATE assets SET duration_ms = 61000 WHERE asset_id = " + id(4) + ";"
+        "UPDATE masters SET item_type = 'video' WHERE master_id = 'm-' || " + id(4) + ";"
+        "UPDATE masters SET thumb_checksum = '', medium_checksum = '' WHERE master_id = 'm-' || " + id(5) + ";"
+        "UPDATE masters SET filename = 'Screenshot 1.png' WHERE master_id = 'm-' || " + id(6) + ";"
+        "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
+        "INSERT INTO masters (source_id, master_id, filename, thumb_checksum) VALUES ('icloud_shared', 's', 's.JPG', 't-s');"
+        "INSERT INTO assets (source_id, asset_id, master_id, zone_name, local_day, latitude, longitude, added_epoch_ms)"
+        " VALUES ('icloud_shared', 's', 's', 'S1', 20261129, 1, 2, 5);"
+        "INSERT INTO albums (source_id, album_id, title, item_count, cover_asset_id) VALUES ('icloud', 'A', 'Trip', 2, " + id(7) + ");"
+        "INSERT INTO albums (source_id, album_id, title, kind) VALUES ('icloud_shared', 'S1', 'Friends', 'shared');"
+        "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'A', " + id(7) + "), ('icloud', 'A', "
+            + id(13) + "), ('icloud_shared', 'S1', 's');"
+        "INSERT INTO people (source_id, person_id, full_name, display_name) VALUES ('icloud', 'p', 'Ada', ''), ('icloud', 'q', '', 'Bo');"
+        "INSERT INTO people (source_id, person_id, merge_target) VALUES ('icloud', 'r', 'p');"
+        "INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', 'c1', 'p', 'x', 1),"
+            " ('icloud', 'c2', 'r', 'y', 1), ('icloud', 'c3', 'q', 'z', 0);"
+        "INSERT INTO pending_deletions (source_id, asset_id, held) VALUES ('icloud', " + id(14) + ", 1), ('icloud', " + id(15) + ", 0);"
+        "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('t-' || " + id(0) + ", 'thumb', 'a'),"
+            " ('t-' || " + id(0) + ", 'preview', 'b'), ('t-' || " + id(1) + ", 'preview', 'c'), ('icloud|' || " + id(5) + ", 'thumb', 'd'),"
+            " ('o-' || " + id(1) + ", 'original', 'e');"
+        "INSERT INTO sync_zones (source_id, zone_name, sync_token) VALUES ('icloud', 'PrimarySync', 't');"
+        "INSERT INTO asset_details (source_id, asset_id, camera_make) VALUES ('icloud', " + id(0) + ", 'Make');"
+        "INSERT INTO asset_faces (source_id, asset_id, n, person_id, center_x, center_y, size) VALUES ('icloud', " + id(0) + ", 0, 'p', 0.5, 0.5, 0.1);"
+        "INSERT INTO asset_towns (asset_row, latitude, longitude, town) VALUES (1, 11, 20, 'Town');"
+        "INSERT INTO asset_towns_map (digest) VALUES ('d');"
+        "INSERT INTO upload_queue (path, album_id, created_ms) VALUES ('/f.jpg', 'A', 1);"
+        "INSERT INTO album_adds_waiting (album_id, asset_id, queued_epoch_ms) VALUES ('A', " + id(16) + ", 1);"
+        "INSERT INTO album_removals (source_id, album_id, asset_id) VALUES ('icloud', 'A', " + id(17) + ");"
+        "INSERT INTO shared_posts_waiting (album_id, asset_id, queued_epoch_ms) VALUES ('S1', 'upload-1', 1);";
+    if (!execSql(dbPath, sql))
+        return false;
+    // Every table has a row: one that is added later gets one here too, or a check below says so.
+    RawCatalog raw(dbPath);
+    for (const QString &table : raw.column("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")) {
+        if (raw.number("SELECT COUNT(*) FROM " + table.toUtf8()) == 0) {
+            qWarning("seedEveryTable: no row in %s", qPrintable(table));
+            return false;
+        }
+    }
+    return true;
+}
+
+// Every kind of view the grid shows, in each library.
+QVector<chitra::CatalogFilter> everyKindOfView() {
+    QVector<chitra::CatalogFilter> views(13);
+    views[1].sourceId = "icloud";
+    views[2].favoritesOnly = true;
+    views[3].mediaKinds = 1;
+    views[4].addedSinceMs = 5000;
+    views[5].editedOnly = true;
+    views[6].heldDeletionsOnly = true;
+    views[7].deletedOnly = true;
+    views[8].albumSourceId = "icloud";
+    views[8].albumId = "A";
+    views[9].albumSourceId = "icloud_shared";
+    views[9].albumId = "S1";
+    auto hits = std::make_shared<chitra::SearchHits>();
+    hits->keys = "[[\"icloud\",\"a-0000-000\"],[\"icloud\",\"a-0001-002\"],[\"icloud_shared\",\"s\"]]";
+    hits->ranked = true;
+    views[10].hits = hits;
+    views[11].firstDay = 20261129;
+    views[12].sourceId = "icloud_shared";
+    QVector<chitra::CatalogFilter> out;
+    for (const chitra::Library library : kLibraries) {
+        for (chitra::CatalogFilter view : views) {
+            view.library = library;
+            out << view;
+        }
+    }
+    return out;
+}
+
+// What each read that the app keeps while the revision stands still gives, every field of it, read afresh.
+QString everythingKeptByRevision(const QString &dbPath) {
+    chitra::CatalogDb db(dbPath);
+    if (!db.open())
+        return QStringLiteral("not open");
+    QStringList out;
+    const auto geo = [](const chitra::GeoAsset &g) {
+        return QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9").arg(g.sourceId, g.assetId, g.filename, g.thumbChecksum)
+            .arg(g.captureEpochMs).arg(g.latitude).arg(g.longitude).arg(g.flags).arg(g.localDay);
+    };
+    db.beginRead();
+    out << QString::number(db.hasSharedLibrary()) << QString::number(db.countAssets());
+    for (const chitra::SourceInfo &s : db.listSources(true))
+        out << QStringLiteral("source %1|%2|%3|%4|%5|%6").arg(s.sourceId, s.kind, s.label, s.configJson)
+                   .arg(s.lastOpenedEpochMs).arg(s.itemCount);
+    for (const chitra::NamedPerson &p : db.loadNamedPeople())
+        out << QStringLiteral("person %1|%2|%3|%4|%5").arg(p.id, p.name, p.crop, p.cropVersion).arg(p.pet);
+    const QHash<QString, qint64> expiry = db.loadDeletedExpiry();
+    QStringList expiring;
+    for (auto it = expiry.cbegin(); it != expiry.cend(); ++it)
+        expiring << QStringLiteral("expiry %1 %2").arg(it.key()).arg(it.value());
+    expiring.sort(); // a hash's order
+    out << expiring;
+    for (const chitra::Library chosen : kLibraries) {
+        const chitra::Library library = db.effectiveLibrary(chosen);
+        qint64 newest = 0;
+        out << QStringLiteral("library %1: %2 new %3 %4 geo %5").arg(int(chosen)).arg(int(library))
+                   .arg(db.countNewSince(QString(), 3000, &newest, library)).arg(newest).arg(db.countGeoAssets(library));
+        for (int n : db.countMediaKinds(library))
+            out << QString::number(n);
+        for (const chitra::AlbumInfo &a : db.listAlbums(QString(), library))
+            out << QStringLiteral("album %1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13").arg(a.sourceId, a.albumId, a.zoneName,
+                       a.kind, a.title, a.parentId).arg(a.position).arg(a.sortAscending).arg(a.coverAssetId).arg(a.itemCount)
+                       .arg(a.lastUpdatedEpochMs).arg(a.remoteUpdatedEpochMs).arg(a.canPost);
+        for (const chitra::GeoAsset &g : db.loadGeoAssets(library))
+            out << "place " + geo(g);
+    }
+    for (chitra::CatalogFilter filter : everyKindOfView()) {
+        filter.library = db.effectiveLibrary(filter.library);
+        out << QStringLiteral("view count %1").arg(db.countAssetsForFilter(filter));
+        for (const auto &[day, n] : db.loadDayCounts(filter))
+            out << QStringLiteral("day %1 %2").arg(day).arg(n);
+        db.streamGridAssets(filter, -1, [&](const chitra::GridAssetRow &r) {
+            const chitra::GridAsset &g = r.asset;
+            out << QStringLiteral("photo %1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13|%14")
+                       .arg(QString::fromUtf8(r.sourceId.data(), qsizetype(r.sourceId.size())),
+                            QString::fromUtf8(r.assetId.data(), qsizetype(r.assetId.size())),
+                            QString::fromUtf8(r.filename.data(), qsizetype(r.filename.size())),
+                            QString::fromUtf8(r.thumbChecksum.data(), qsizetype(r.thumbChecksum.size())),
+                            QString::fromUtf8(r.editedChecksum.data(), qsizetype(r.editedChecksum.size())))
+                       .arg(g.captureEpochMs).arg(qint64(g.addedEpochMs)).arg(g.localDay).arg(g.width).arg(g.height)
+                       .arg(g.durationSec).arg(g.flags).arg(g.tzQuarterHours);
+            return true;
+        });
+    }
+    db.endRead();
+    return out.join('\n');
+}
+
+// One write as some writer could make it: to a random column of a random row of a random table, a row gone, or
+// a row more. Of the cache only what is written to it: a download, a removal, a use.
+QByteArray randomWrite(const RawCatalog &raw, const QStringList &tables, std::mt19937 &rng) {
+    const QString table = tables.at(int(rng() % tables.size()));
+    const QByteArray t = table.toUtf8();
+    if (table == "cache_entries") {
+        const QStringList keys = raw.column("SELECT 't-' || asset_id FROM assets UNION SELECT 'icloud|' || asset_id FROM assets "
+                                            "UNION SELECT 'o-' || asset_id FROM assets ORDER BY 1");
+        const char *tiers[] = {"thumb", "preview", "preview_source", "display", "original", "video"};
+        const QByteArray key = "'" + keys.at(int(rng() % keys.size())).toUtf8() + "'", tier = QByteArray("'") + tiers[rng() % 6] + "'";
+        switch (rng() % 3) {
+        case 0:
+            return "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) VALUES (" + key + ", " + tier
+                + ", 'p" + QByteArray::number(rng() % 9) + "', 5, 7) ON CONFLICT(cache_key, tier) DO UPDATE SET rel_path = "
+                  "excluded.rel_path, size_bytes = excluded.size_bytes, last_access_epoch_ms = excluded.last_access_epoch_ms;";
+        case 1:
+            return "DELETE FROM cache_entries WHERE cache_key = " + key + " AND tier = " + tier + ";";
+        default:
+            return "UPDATE cache_entries SET last_access_epoch_ms = MAX(last_access_epoch_ms, 9) WHERE cache_key = " + key + ";";
+        }
+    }
+    const qint64 count = raw.number("SELECT COUNT(*) FROM " + t);
+    if (count <= 0)
+        return {};
+    const QStringList columns = raw.columns(table);
+    const QStringList keyColumns = raw.column("SELECT name FROM pragma_table_info('" + t + "') WHERE pk > 0 ORDER BY pk");
+    const auto rowAt = [&](qint64 n) { // its literals, column by column, and the rowid if it has no key
+        QByteArrayList selected;
+        for (const QString &c : columns)
+            selected << "quote(\"" + c.toUtf8() + "\")";
+        if (keyColumns.isEmpty())
+            selected << "rowid";
+        QStringList out;
+        for (const QByteArray &s : selected)
+            out << raw.column("SELECT " + s + " FROM " + t + " LIMIT 1 OFFSET " + QByteArray::number(n)).value(0);
+        return out;
+    };
+    const QStringList row = rowAt(qint64(rng() % quint64(count)));
+    QByteArray where;
+    if (keyColumns.isEmpty()) {
+        where = "rowid = " + row.last().toUtf8();
+    } else {
+        QByteArrayList parts;
+        for (const QString &k : keyColumns)
+            parts << "\"" + k.toUtf8() + "\" = " + row.at(columns.indexOf(k)).toUtf8();
+        where = parts.join(" AND ");
+    }
+    const auto changed = [&](int column) -> QByteArray {
+        switch (rng() % 5) {
+        case 0: // what another row has there
+            return rowAt(qint64(rng() % quint64(count))).at(column).toUtf8();
+        case 1:
+            return "NULL";
+        case 2:
+            return QByteArray::number(int(rng() % 3) - 1);
+        case 3:
+            return "'" + QByteArray::number(int(rng() % 3)) + "'";
+        default:
+            return "(" + row.at(column).toUtf8() + " || 'x')";
+        }
+    };
+    switch (rng() % 6) {
+    case 0:
+        return "DELETE FROM " + t + " WHERE " + where + ";";
+    case 1: { // the same row under another key
+        QByteArrayList values;
+        for (int i = 0; i < columns.size(); ++i) {
+            const QByteArray v = row.at(i).toUtf8();
+            values << (keyColumns.contains(columns.at(i)) ? (v.startsWith('\'') ? "(" + v + " || '~" + QByteArray::number(rng() % 50) + "')"
+                                                                                : QByteArray("NULL"))
+                                                          : v);
+        }
+        QByteArrayList names;
+        for (const QString &c : columns)
+            names << "\"" + c.toUtf8() + "\"";
+        return "INSERT INTO " + t + " (" + names.join(", ") + ") VALUES (" + values.join(", ") + ");";
+    }
+    default: {
+        const int i = int(rng() % columns.size());
+        const QByteArray value = changed(i);
+        return "UPDATE " + t + " SET \"" + columns.at(i).toUtf8() + "\" = " + value + " WHERE " + where + ";";
+    }
+    }
+}
 
 class CatalogTests : public ChitraTestBase {
     Q_OBJECT
@@ -1123,14 +1428,14 @@ private slots:
         }
     }
 
-    // Every table that these reads use moves the revision, so that none can show something old. One that
-    // starts to use another table needs its triggers (migration 026).
+    // Every table that the reads kept by revision use moves it with each row inserted, changed or deleted,
+    // so that none can show something old. Every other table the app names is on a list of those these reads
+    // never touch. A new table that the app starts to read, or a migration that rebuilds a table and drops its
+    // triggers with it, fails here until it gets its triggers (as in migration 026) or a place on that list.
     void everyTableTheAppShowsMovesTheRevision() {
         QTemporaryDir dir;
         const QString dbPath = dir.filePath("catalog.db");
-        QVERIFY(seedICloudCatalog(dbPath, syncRows("a", QDate(2026, 11, 30), 2, 2)));
-        QVERIFY(execSql(dbPath, "INSERT INTO sources (source_id, kind, label) VALUES ('icloud_shared', 'icloud_shared', 'Shared');"
-                                "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p', 'Ada');"));
+        QVERIFY(seedEveryTable(dbPath));
         LibraryReads reads;
         {
             chitra::CatalogLoader loader(dbPath);
@@ -1138,58 +1443,174 @@ private slots:
             loader.setHandler([&](chitra::CatalogLoader::Message &&m) {
                 done += m.kind == chitra::CatalogLoader::Message::Kind::LoadDone || m.kind == chitra::CatalogLoader::Message::Kind::Albums;
             });
-            QVector<chitra::CatalogFilter> filters(12);
-            filters[1].sourceId = "icloud";
-            filters[2].favoritesOnly = true;
-            filters[3].mediaKinds = 1;
-            filters[4].addedSinceMs = 1;
-            filters[5].editedOnly = true;
-            filters[6].heldDeletionsOnly = true;
-            filters[7].deletedOnly = true;
-            filters[8].albumSourceId = "icloud";
-            filters[8].albumId = "A";
-            filters[9].hits = std::make_shared<const chitra::SearchHits>();
-            filters[10].firstDay = 20260101;
-            filters[11].library = chitra::Library::Shared;
+            const QVector<chitra::CatalogFilter> filters = everyKindOfView();
             for (const chitra::CatalogFilter &filter : filters)
                 loader.startFullLoad(1, filter, 1, 1);
-            loader.startAlbumsRead(chitra::Library::Shared);
-            QTRY_COMPARE(done, int(filters.size()) + 1);
+            QTRY_COMPARE(done, int(filters.size()));
+            for (int i = 0; i < 3; ++i) { // one at a time: requests that wait together are read once
+                loader.startAlbumsRead(kLibraries[i]);
+                QTRY_COMPARE(done, int(filters.size()) + 1 + i);
+            }
         }
         chitra::CatalogDb db(dbPath);
         QVERIFY(db.open());
-        db.loadGeoAssets(chitra::Library::Shared);
+        for (const chitra::Library library : kLibraries)
+            QVERIFY(!db.loadGeoAssets(db.effectiveLibrary(library)).isEmpty());
         chitra::PreviewPreparation prep(dbPath, dir.path());
         QSignalSpy finished(&prep, &chitra::PreviewPreparation::finished);
+        int asked = 0;
         connect(&prep, &chitra::PreviewPreparation::thumbnailsNeeded, &prep, [&](const QString &source, const QStringList &ids) {
+            asked += int(ids.size());
             for (const QString &id : ids)
                 QMetaObject::invokeMethod(&prep, [&prep, source, id] { prep.assetFailed(source, id, chitra::CacheTier::PreviewSource); }, Qt::QueuedConnection);
         });
         prep.setEnabled(true);
         QTRY_COMPARE(finished.size(), 1);
+        QVERIFY(asked > 0);
+        const QSet<QString> read = reads.tables();
 
-        QSet<QString> tables = reads.tables();
-        for (const char *shown : {"assets", "masters", "albums", "album_assets", "sources", "people", "face_crops", "pending_deletions", "cache_entries"})
-            QVERIFY2(tables.contains(shown), shown);
-        sqlite3 *raw = nullptr;
-        QVERIFY(sqlite3_open(QFile::encodeName(dbPath).constData(), &raw) == SQLITE_OK);
-        const auto close = qScopeGuard([&] { sqlite3_close(raw); });
-        const auto number = [&](const QByteArray &sql) {
-            sqlite3_stmt *stmt = nullptr;
-            int out = -1;
-            if (sqlite3_prepare_v2(raw, sql.constData(), -1, &stmt, nullptr) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
-                out = sqlite3_column_int(stmt, 0);
-            sqlite3_finalize(stmt);
-            return out;
-        };
-        // Of cache_entries only a preview that is removed and a thumbnail without a checksum count: the grid
-        // looks for those that are there itself.
-        for (const char *aside : {"cache_entries", "catalog_revision", "sqlite_master", "sqlite_schema", "json_each"})
-            tables.remove(aside);
-        for (const QString &table : std::as_const(tables)) {
-            const QByteArray name = table.toUtf8();
-            QVERIFY2(number("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '" + name
-                            + "' AND sql LIKE '%SET revision = revision + 1%'") == 3, name.constData());
+        RawCatalog raw(dbPath);
+        QVERIFY(raw.ok());
+        const QStringList tables = raw.column("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                                              "AND name != 'catalog_revision' ORDER BY name");
+        QVERIFY(tables.contains("assets"));
+        QStringList kept; // three triggers that move the revision
+        for (const QString &table : tables) {
+            if (!raw.column("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '" + table.toUtf8() + "'").isEmpty()
+                && table != "cache_entries")
+                kept << table;
+        }
+        // Read only by what isn't kept by revision: the info panel, search, town names, indexing, uploads, the
+        // sync's own bookkeeping. cache_entries is what is downloaded: the grid finds its thumbnails itself, and
+        // of the reads kept by revision only the preview pass looks at it, which two triggers of 026 cover.
+        const QStringList notShown{"asset_details", "asset_faces", "asset_towns", "asset_towns_map", "cache_entries",
+                                   "sync_zones", "upload_queue"};
+        for (const QString &table : notShown) {
+            QVERIFY2(tables.contains(table), qPrintable(table + ": no such table any more"));
+            QVERIFY2(!kept.contains(table), qPrintable(table + ": has triggers, so it isn't one of these"));
+        }
+        // What these reads touched.
+        for (const QString &table : read) {
+            if (tables.contains(table) && table != "cache_entries")
+                QVERIFY2(kept.contains(table), qPrintable(table + ": read by a read kept by revision, without its triggers"));
+        }
+        for (const char *shown : {"assets", "masters", "albums", "album_assets", "sources", "people", "face_crops",
+                                  "pending_deletions", "cache_entries"})
+            QVERIFY2(read.contains(shown), shown); // the reads above did reach every part
+        // What the app reads anywhere: every table named in its source.
+        QString source;
+        QDirIterator files(QStringLiteral(CHITRA_SOURCE_DIR "/src"), {"*.cpp", "*.h"}, QDir::Files);
+        while (files.hasNext()) {
+            QFile file(files.next());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            source += QString::fromUtf8(file.readAll());
+        }
+        for (const QString &table : tables) {
+            const bool named = source.contains(QRegularExpression("\\b" + table + "\\b"));
+            QVERIFY2(!named || kept.contains(table) || notShown.contains(table),
+                     qPrintable(table + ": the app reads it; give it the triggers of 026 or a place among those not shown"));
+            if (notShown.contains(table))
+                QVERIFY2(named, qPrintable(table + ": the app doesn't read it any more; take it off the list"));
+        }
+
+        // Each of those triggers as 026 has it: after every row, whatever the statement changed.
+        const QString cacheTriggers = raw.column("SELECT group_concat(name, ' ') FROM (SELECT name FROM sqlite_master "
+                                                 "WHERE type = 'trigger' AND tbl_name = 'cache_entries' ORDER BY name)").value(0);
+        QCOMPARE(cacheTriggers, QString("preview_delete_moves_revision unlisted_thumb_insert_moves_revision"));
+        for (const QString &table : std::as_const(kept)) {
+            const QStringList triggers = raw.column("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '"
+                                                    + table.toUtf8() + "' ORDER BY name");
+            QStringList want;
+            for (const char *op : {"delete", "insert", "update"})
+                want << QStringLiteral("CREATE TRIGGER %1_%2_moves_revision AFTER %3 ON %1 BEGIN UPDATE catalog_revision "
+                                       "SET revision = revision + 1; END").arg(table, op, QString(op).toUpper());
+            QStringList have;
+            for (const QString &sql : triggers)
+                have << sql.simplified();
+            QCOMPARE(have, want);
+            // And so they act: on every column, on a delete and on an insert, by any connection.
+            QVERIFY(raw.exec("BEGIN; CREATE TEMP TABLE keep AS SELECT * FROM main." + table.toUtf8() + ";"));
+            QVERIFY2(raw.number("SELECT COUNT(*) FROM temp.keep") > 0, qPrintable(table + ": seed a row in it"));
+            const auto moves = [&](const QByteArray &sql) {
+                const qint64 before = raw.number("SELECT revision FROM catalog_revision");
+                return raw.exec(sql) && raw.number("SELECT revision FROM catalog_revision") > before;
+            };
+            for (const QString &column : raw.column("SELECT name FROM pragma_table_info('" + table.toUtf8() + "')"))
+                QVERIFY2(moves("UPDATE main." + table.toUtf8() + " SET \"" + column.toUtf8() + "\" = \"" + column.toUtf8() + "\";"),
+                         qPrintable(table + "." + column));
+            QVERIFY2(moves("DELETE FROM main." + table.toUtf8() + ";"), qPrintable(table));
+            QVERIFY2(moves("INSERT INTO main." + table.toUtf8() + " SELECT * FROM temp.keep;"), qPrintable(table));
+            QVERIFY(raw.exec("ROLLBACK;")); // temp.keep with it
+        }
+        // A write through another name for the catalog moves it too.
+        QTemporaryDir other;
+        RawCatalog elsewhere(other.filePath("other.db"));
+        const qint64 before = raw.number("SELECT revision FROM catalog_revision");
+        QVERIFY(elsewhere.exec("ATTACH '" + QFile::encodeName(dbPath) + "' AS library;"
+                               "UPDATE library.assets SET is_favorite = 1 - is_favorite;"));
+        QVERIFY(raw.number("SELECT revision FROM catalog_revision") > before);
+    }
+
+    // Whatever any writer does to the catalog, and however it does it, what the app keeps while the revision
+    // stands still is what it would read: random writes to every column of every table, some of them rolled
+    // back, each followed by every read kept by revision and by a fresh one. Fixed seeds.
+    void whatAnUnmovedRevisionKeepsIsWhatAFreshReadShows() {
+        for (const quint32 seed : {1u, 2u, 3u}) {
+            QTemporaryDir dir;
+            const QString dbPath = dir.filePath("catalog.db");
+            QVERIFY(seedEveryTable(dbPath));
+            RawCatalog raw(dbPath);
+            QVERIFY(raw.ok());
+            QVERIFY(raw.exec("PRAGMA foreign_keys = ON;")); // as the app's and the sidecar's connections
+            const QStringList tables = raw.column("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                                                  "AND name != 'catalog_revision' ORDER BY name");
+            std::mt19937 rng(seed);
+            LibraryReads reads;
+            LoadedLibrary app(dbPath);
+            app.open();
+            const QVector<chitra::CatalogFilter> views = everyKindOfView();
+            chitra::CatalogFilter view;
+            QString shown = everythingKeptByRevision(dbPath);
+            qint64 revision = raw.number("SELECT revision FROM catalog_revision");
+            QString everything = raw.dump(tables);
+            int unmovedWrites = 0, movedWrites = 0;
+            for (int step = 0; step < 250; ++step) {
+                const QByteArray write = randomWrite(raw, tables, rng);
+                const bool rollBack = rng() % 8 == 0;
+                raw.exec(rollBack ? "BEGIN; " + write + " ROLLBACK;" : write); // a write a constraint refuses is none
+                if (rollBack)
+                    raw.exec("ROLLBACK;"); // one that failed left its transaction open
+                const QByteArray at = "seed " + QByteArray::number(seed) + ", step " + QByteArray::number(step) + ": " + write;
+                const qint64 now = raw.number("SELECT revision FROM catalog_revision");
+                const QString nowShown = everythingKeptByRevision(dbPath);
+                const QString nowEverything = raw.dump(tables);
+                if (now == revision) {
+                    QVERIFY2(nowShown == shown, at.constData());
+                    unmovedWrites += nowEverything != everything;
+                } else {
+                    QVERIFY2(now > revision, at.constData());
+                    movedWrites += nowShown != shown;
+                }
+                const int gridReads = reads.count(LibraryReads::Grid), albumReads = reads.count(LibraryReads::Albums);
+                app.idle(view);
+                if (now == revision) {
+                    QVERIFY2(reads.count(LibraryReads::Grid) == gridReads, at.constData());
+                    QVERIFY2(reads.count(LibraryReads::Albums) == albumReads, at.constData());
+                }
+                QVERIFY2(app.shown() == LoadedLibrary::freshlyShown(dbPath, view), at.constData());
+                if (step % 10 == 9) { // now and then another view, whose counts may come from memory
+                    view = views.at(int(rng() % views.size()));
+                    app.show(view);
+                    QVERIFY2(app.shown() == LoadedLibrary::freshlyShown(dbPath, view), at.constData());
+                }
+                revision = now;
+                shown = nowShown;
+                everything = nowEverything;
+            }
+            // Both kinds were there: writes that left the revision and changed something besides, and
+            // writes that changed what is shown.
+            QVERIFY2(unmovedWrites > 20, QByteArray::number(unmovedWrites).constData());
+            QVERIFY2(movedWrites > 15, QByteArray::number(movedWrites).constData());
         }
     }
 

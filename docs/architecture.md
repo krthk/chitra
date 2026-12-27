@@ -416,7 +416,11 @@ is one whose record listed no picture to make a preview of. No writer has to rem
 sync and download writes (`sync_zones`, other cache entries) leaves it alone, which `PRAGMA data_version`
 would not. An upsert that finds the same values writes no row, so it doesn't count. When one of these reads
 starts to use another table, that table needs its three triggers in a new migration;
-`everyTableTheAppShowsMovesTheRevision` fails until it has them. `total_changes` counts what triggers write
+`everyTableTheAppShowsMovesTheRevision` fails until it has them. It also fails for a table that `src/`
+names and that has neither those triggers nor a place on its list of tables these reads never use, and for a
+migration that rebuilds a table and so drops its triggers. `whatAnUnmovedRevisionKeepsIsWhatAFreshReadShows`
+makes random writes to every column of every table and checks that what these reads give doesn't change
+while the number stands still. `total_changes` counts what triggers write
 too: the sidecar counts its rows with `_rows_written()`. SQLite guards each statement that fires a trigger
 with a savepoint, which one asset and its indexes spill to a temporary file, so what writes these tables in
 bulk puts many rows into a statement (`_insert_rows()`).
