@@ -956,6 +956,62 @@ private slots:
         QCOMPARE(requests.size(), 5);
     }
 
+    // A photo that iCloud listed no picture for is left alone without a request, but the grid may still get
+    // its thumbnail. The next pass makes the preview of it, whether it came after or during one.
+    void previewPreparationTakesAThumbnailICloudHadNotListed() {
+        QTemporaryDir dir;
+        const QString data = dir.filePath("data"), root = dir.filePath("cache"), dbPath = QDir(data).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(data));
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        QVector<chitra::LightAsset> assets;
+        for (const char *id : {"during", "after", "cached"}) { // read in this order
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = id;
+            assets.push_back(a);
+        }
+        QVERIFY(db.upsertSource({"icloud", "icloud", "icloud", "{}", 0, 0}) && fixtures::seedAssets(db, "icloud", assets));
+        const QString picture = dir.filePath("picture.png");
+        QVERIFY(writeTestImage(picture, Qt::red, 640, 480));
+        chitra::CacheManager cache(&db, root);
+        const auto download = [&](const QString &key) {
+            return !cache.storeBytes(key, chitra::CacheTier::Thumb, "jpg", readFile(picture)).isEmpty();
+        };
+        const auto prepared = [&](const QString &key) { return db.hasCacheEntry(key, chitra::CacheTier::Preview); };
+        QVERIFY(download("icloud|cached"));
+
+        LibraryReads reads;
+        chitra::PreviewPreparation prep(dbPath, root);
+        QSignalSpy requests(&prep, &chitra::PreviewPreparation::thumbnailsNeeded);
+        QSignalSpy finished(&prep, &chitra::PreviewPreparation::finished);
+        connect(&prep, &chitra::PreviewPreparation::previewReady, &prep, [&](const QString &key) {
+            if (key == "icloud|cached") // the pass has left "during" behind, and goes on
+                QVERIFY(download("icloud|during"));
+        });
+        prep.setEnabled(true);
+        QTRY_COMPARE(finished.size(), 1);
+        QVERIFY(prepared("icloud|cached"));
+        QVERIFY(!prepared("icloud|during"));
+        prep.refresh();
+        QTRY_COMPARE(finished.size(), 2);
+        QVERIFY(prepared("icloud|during"));
+
+        const auto idle = [&] {
+            const int before = reads.count(LibraryReads::Previews);
+            const auto passes = finished.size();
+            prep.refresh();
+            [&] { QTRY_COMPARE(finished.size(), passes + 1); }();
+            return reads.count(LibraryReads::Previews) == before;
+        };
+        QVERIFY(idle());
+        QVERIFY(download("icloud|after"));
+        QVERIFY(!idle());
+        QVERIFY(prepared("icloud|after"));
+        QVERIFY(idle());
+        QCOMPARE(requests.size(), 0);
+    }
+
     void previewPreparationReusesInterruptedCopiesAndFiltersSources() {
         QTemporaryDir dir;
         const QString data = dir.filePath("data"), root = dir.filePath("cache");

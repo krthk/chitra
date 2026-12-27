@@ -410,7 +410,9 @@ the next one repairs what it left out, and a write that lands during one moves t
 start each has to read once.
 
 Triggers move the number with each row inserted, changed or deleted in `assets`, `masters`, `albums`,
-`album_assets`, `sources`, `people`, `face_crops` and `pending_deletions`, and with each removed `preview` of `cache_entries`. No writer has to remember it, and what every
+`album_assets`, `sources`, `people`, `face_crops` and `pending_deletions`, and with two kinds of
+`cache_entries`: each removed `preview`, and each new `thumb` stored under an iCloud photo's own name, which
+is one whose record listed no picture to make a preview of. No writer has to remember it, and what every
 sync and download writes (`sync_zones`, other cache entries) leaves it alone, which `PRAGMA data_version`
 would not. An upsert that finds the same values writes no row, so it doesn't count. When one of these reads
 starts to use another table, that table needs its three triggers in a new migration;

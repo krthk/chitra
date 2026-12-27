@@ -1183,7 +1183,8 @@ private slots:
             sqlite3_finalize(stmt);
             return out;
         };
-        // Of cache_entries only a preview that is removed counts: one that is there is read by the grid itself.
+        // Of cache_entries only a preview that is removed and a thumbnail without a checksum count: the grid
+        // looks for those that are there itself.
         for (const char *aside : {"cache_entries", "catalog_revision", "sqlite_master", "sqlite_schema", "json_each"})
             tables.remove(aside);
         for (const QString &table : std::as_const(tables)) {

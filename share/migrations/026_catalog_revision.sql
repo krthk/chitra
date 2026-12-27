@@ -63,6 +63,11 @@ BEGIN UPDATE catalog_revision SET revision = revision + 1; END;
 CREATE TRIGGER pending_deletions_delete_moves_revision AFTER DELETE ON pending_deletions
 BEGIN UPDATE catalog_revision SET revision = revision + 1; END;
 
--- A photo whose preview was removed needs one again. Other cache entries show nowhere in these reads.
+-- Of cache entries these reads look at two. A photo whose preview was removed needs one again, and one that
+-- iCloud listed no picture for is passed over until its thumbnail is there: with no checksum to go by, that
+-- is stored under the photo's own name.
 CREATE TRIGGER preview_delete_moves_revision AFTER DELETE ON cache_entries WHEN OLD.tier = 'preview'
+BEGIN UPDATE catalog_revision SET revision = revision + 1; END;
+CREATE TRIGGER unlisted_thumb_insert_moves_revision AFTER INSERT ON cache_entries
+WHEN NEW.tier = 'thumb' AND NEW.cache_key GLOB 'icloud|*'
 BEGIN UPDATE catalog_revision SET revision = revision + 1; END;
