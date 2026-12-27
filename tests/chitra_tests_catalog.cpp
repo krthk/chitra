@@ -1,5 +1,6 @@
 // Core tests: catalog. Run with `chitra_tests CatalogTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "indexjob.h"
 #include "mapcontroller.h"
 #include "previewpreparation.h"
 
@@ -3195,6 +3196,16 @@ private slots:
         // What shows the place says nothing about a time.
         looks[1].place = 600;
         QCOMPARE(ids(chitra::pickMonthHeroes(snap, 2015, 6, 1, &looks)), QString("jun-b"));
+
+        // All of a card's photos may be from one day.
+        for (const char *id : {"jul-a", "jul-b", "jul-c", "jul-d", "jul-e"})
+            add(id, 20140704);
+        add("jan", 20140101); // a receipt
+        snap.loaded = snap.size();
+        snap.rebuildDays();
+        looks.resize(size_t(snap.size()));
+        looks.back().look = -600;
+        QCOMPARE(ids(chitra::pickYearHeroes(snap, 2014, 5, &looks)), QString("jul-a jul-b jul-c jul-d jul-e"));
     }
 
     // Years and Months show no picture until it is known how the photos look, and then never swap it: their cards wait
@@ -3257,6 +3268,25 @@ private slots:
         QCOMPARE(pictures(backend.yearSummaries()), QString("1 2 3 4 5"));
         backend.setGridGranularity("days");
         QVERIFY(backend.yearSummaries().isEmpty() && backend.monthSummaries().isEmpty());
+
+        // An index build that ends: the cards on screen stay, the next ones have its scores. One that ends while cards
+        // wait for their pictures has them read again.
+        worker.holdIndex(false);
+        backend.setGridGranularity("months");
+        QTRY_COMPARE_WITH_TIMEOUT(pictures(backend.monthSummaries()), QString("1 2 4"), kWorkerMs);
+        worker.look(rows[4].id, -600);
+        emit backend.indexJob()->ended({}, false);
+        QTest::qWait(50);
+        QCOMPARE(pictures(backend.monthSummaries()), QString("1 2 4"));
+        worker.holdIndex(true);
+        backend.setGridGranularity("years");
+        QCOMPARE(pictures(backend.yearSummaries()), QString("-"));
+        emit backend.indexJob()->ended({}, false);
+        worker.holdIndex(false);
+        QTRY_COMPARE_WITH_TIMEOUT(pictures(backend.yearSummaries()), QString("0 1 2 3 5"), kWorkerMs);
+        worker.look(rows[4].id, 0);
+        worker.holdIndex(true);
+        backend.setGridGranularity("days");
 
         // Closed before the read is through: what it finds is for nothing.
         shown.clear();

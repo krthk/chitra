@@ -1,5 +1,7 @@
 """Cover scores (#843) in the image index worker, with stand-ins for the models. It needs numpy."""
 from base64 import b85encode
+from contextlib import closing
+import sqlite3
 import struct
 import unittest
 from unittest import mock
@@ -57,7 +59,7 @@ class CoversTest(WorkerTest):
         self.add("both", "1 0 1 0", media_kinds=chitra_index.SCREENSHOT)
         self.build()
         self.assertEqual(self.scores(), {"plain": 150, "receipt": 47 - 600, "screenshot": 150 - 600,
-                                         "undressed": 106 - 1000, "nearly": 134, "both": 106 - 600 - 1000})
+                                         "undressed": 106 - 3000, "nearly": 134, "both": 106 - 600 - 3000})
 
     def test_a_photo_that_icloud_later_calls_a_screenshot_is_scored_again(self):
         self.add("p", "1 0 0 0")
@@ -101,6 +103,22 @@ class CoversTest(WorkerTest):
         self.faces.name = "fake-faces-2"
         self.build()
         self.assertEqual(self.scores("focus_x, focus_y"), {"p": (8, 15)})
+
+    def test_a_first_scoring_that_is_stopped_stays_due(self):
+        self.add("a", "1 0 0 0")
+        self.add("b", "1 0 0 0")
+        self.build()
+        self.index("DELETE FROM meta WHERE key = 'covers'")
+        self.index("CREATE TRIGGER stop BEFORE UPDATE OF look ON face_photos WHEN new.look IS NOT NULL AND new.asset_id = "
+                   "(SELECT asset_id FROM face_photos ORDER BY id DESC LIMIT 1) BEGIN SELECT RAISE(ABORT, 'stopped'); END")
+        with (closing(chitra_index.Index(self.library.data / "index.db", self.model).open_for_build()) as db,
+              mock.patch.object(chitra_index, "COVER_CHUNK", 1), self.assertRaises(sqlite3.Error)):
+            chitra_index.score_covers(db, self.model, [], set())
+        self.assertEqual(sorted(self.scores().values(), key=str), [150, None])
+        self.assertIs(self.status()["covers_due"], True)
+        self.index("DROP TRIGGER stop")
+        self.build()
+        self.assertEqual((self.scores(), self.status()["covers_due"]), ({"a": 150, "b": 150}, False))
 
     def test_a_build_of_some_photos_scores_only_those(self):
         for asset in ("a", "b"):

@@ -1326,7 +1326,7 @@ search field has one, and so has `chitra mcp`. `chitra search` is over after one
     family photo", "a scenic view on a trip") than like one for those that aren't ("a receipt", "a blurry photo", "a
     photo of the floor"), in units where one standard deviation in a real library is 75. A screenshot, or a photo likely
     to hold text (`ocr.state` other than `skipped`), loses 600: more than an edit adds, as receipts are often cropped.
-    One that shows somebody undressed or a medical scene loses 1,000: more than a favorite adds. They are still the
+    One that shows somebody undressed or a medical scene loses 3,000: more than all else can add. They are still the
     cover of a group with nothing else.
   - `place` is points for showing where it was taken (a landscape, a view, a landmark), -600 to 600. Only covers of
     places count it.

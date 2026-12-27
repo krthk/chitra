@@ -940,7 +940,7 @@ LOOK_POINTS = 75            # a standard deviation of look
 PLACE_POINTS = 150          # and of place,
 PLACE_MOST = 600            # which is at most this either way
 TEXT_PENALTY = 600          # a screenshot, or likely to hold text
-UNDRESSED_PENALTY = 1000    # more than the app gives a favorite
+UNDRESSED_PENALTY = 3000    # more than all that the app and place can add
 FOCUS_FACE = 0.7            # faces at least this high, as a share of the highest, are what a crop goes by
 COVER_CHUNK = 4096          # photos scored in one transaction
 
@@ -1592,12 +1592,12 @@ def score_covers(db: sqlite3.Connection, model, photos: list[Photo], only: Set[s
     directions = getattr(model, "cover_directions", ())
     if not directions:
         return
-    if covers_due(db, model):
+    due = covers_due(db, model)
+    if due:
         if only:  # the next build of all scores them all again
             return
         with db:
             db.execute("UPDATE face_photos SET look = NULL")
-            db.execute("INSERT OR REPLACE INTO meta VALUES ('covers', ?)", (cover_rule(model),))
 
     import numpy as np
 
@@ -1631,6 +1631,9 @@ def score_covers(db: sqlite3.Connection, model, photos: list[Photo], only: Set[s
             db.executemany("UPDATE face_photos SET look = ?, place = ?, focus_x = ?, focus_y = ? WHERE id = ?",
                            [(a, b, *focus(boxes.get(row, []), width, height), row)
                             for row, a, b, width, height in zip(ids, look.tolist(), place.tolist(), widths, heights)])
+    if due:  # only now: a build that was stopped leaves them due, so that another one is started for them
+        with db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('covers', ?)", (cover_rule(model),))
 
 
 def current(row: ReadRow | None, faces, photo: Photo) -> bool:

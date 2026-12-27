@@ -130,7 +130,7 @@ public:
     // it is the best match of a description, the best photo that the count for the same chips finds takes its place.
     // One search keeps one recent search, its last state: from a field without chips to one without again
     // (endSearch()), what it remembers takes the place of what it remembered before.
-    void remember(const SearchQuery &query, const QString &cover);
+    void remember(const SearchQuery &query, const QString &cover, const PhotoLook &look = {}); // look: the cover's
     void endSearch();
     // The library was removed: nothing of it stays, here or in settings.ini.
     void forgetLibrary();

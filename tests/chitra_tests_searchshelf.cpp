@@ -957,6 +957,24 @@ private slots:
         QCOMPARE(pictures(&again), best + ", " + thumb(rows[1].id) + " 0.5 0.5, " + best);
     }
 
+    // The picture of a search by description is its best match, cropped around the faces in it.
+    void aDescribedSearchsPictureHasItsFaces() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        library.worker->find({library.rows[1].id, library.rows[2].id}, {0.5, 0.4});
+        library.worker->look(library.rows[1].id, 0, 0, 90, 10);
+        library.worker->look(library.rows[2].id, 300, 0, 20, 30);
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        QSignalSpy loaded(search->suggestions(), &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(loaded.wait(kWorkerMs));
+        search->run("anna japan dogs");
+        QVERIFY(searchEnds(search));
+        QCOMPARE(search->text(), QString("dogs"));
+        QCOMPARE(ShelfLibrary::listed(search->suggestions()->recents(), {"cover", "focusX", "focusY"}), thumb(library.rows[1].id) + " 0.9 0.1");
+    }
+
     // A date and a kind of photo filter the view, and find their photos only as it reads them: such a search is kept
     // as a recent one once it has some, with the first of them for its picture (#710).
     void viewFiltersAreRememberedWithTheirPhotos() {

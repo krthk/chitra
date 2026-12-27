@@ -2897,6 +2897,11 @@ IndexJob *Backend::indexJob() {
                 m_people->refresh(); // also for Esc from one of them
             if (m_search)
                 m_search->indexChanged(); // the shelf's people
+            // The covers of Years and Months on screen stay; the next to be made have the new scores.
+            const bool waiting = m_looksState == Looks::Reading;
+            forgetLooks();
+            if (waiting)
+                rebuildSummariesIfActive();
         });
         m_autoIndex->watch(m_indexJob.get());
         QQmlEngine::setObjectOwnership(m_indexJob.get(), QQmlEngine::CppOwnership);

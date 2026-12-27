@@ -619,6 +619,7 @@ void SearchController::findInIndex(const QByteArray &described) {
         QString error;
         query::Matches matches;
         qsizetype unlocated = 0;
+        PhotoLook look; // the first match's: the picture of a recent search
         IndexReader index(paths.dataDir);
         index.setStop([this, generation] { return generation != m_generation; });
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
@@ -630,6 +631,8 @@ void SearchController::findInIndex(const QByteArray &described) {
                 filters.noLocation = true;
                 unlocated = catalog.match(filters, index, wanted, 1, &error).total;
             }
+            if (index.failure().code.isEmpty() && !matches.photos.isEmpty())
+                look = index.look(matches.photos.first().source, matches.photos.first().id);
         }
         if (!index.failure().code.isEmpty()) {
             QMetaObject::invokeMethod(this, [this, generation, failure = index.failure()] {
@@ -638,7 +641,7 @@ void SearchController::findInIndex(const QByteArray &described) {
             }, Qt::QueuedConnection);
             return;
         }
-        showHits(generation, matches, ranked, error, unlocated);
+        showHits(generation, matches, ranked, error, unlocated, look);
     });
 }
 
@@ -653,7 +656,8 @@ void SearchController::findInCatalog() {
     });
 }
 
-void SearchController::showHits(int generation, const query::Matches &matches, bool ranked, const QString &error, qsizetype unlocated) {
+void SearchController::showHits(int generation, const query::Matches &matches, bool ranked, const QString &error, qsizetype unlocated,
+                                const PhotoLook &look) {
     if (generation != m_generation)
         return;
     QJsonArray keys;
@@ -662,13 +666,13 @@ void SearchController::showHits(int generation, const query::Matches &matches, b
     const auto hits = std::make_shared<const SearchHits>(SearchHits{QJsonDocument(keys).toJson(QJsonDocument::Compact), ranked});
     const QString cover = matches.photos.isEmpty() ? QString() : matches.photos.first().source + QLatin1Char('|') + matches.photos.first().id;
     QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak = !matches.weakPeople.isEmpty(), error, cover,
-                                     unlocated] {
+                                     unlocated, look] {
         if (generation != m_generation)
             return;
         if (!error.isEmpty())
             end(IndexProblem::Failed, error);
         else
-            endWith({m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover, unlocated});
+            endWith({m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover, unlocated, look});
     }, Qt::QueuedConnection);
 }
 
@@ -702,7 +706,7 @@ void SearchController::endWith(SearchResult result) {
     // Something to search for again, from the shelf, once it found photos. Those of a filter for the view
     // (no hits) are found as the grid reads them: viewFiltered().
     if (result.query.chips.size() >= 2 && result.problem == IndexProblem::None && result.hits && !result.cover.isEmpty())
-        suggestions()->remember(result.query, result.cover);
+        suggestions()->remember(result.query, result.cover, result.look);
     m_found = std::make_shared<const SearchResult>(std::move(result));
     emit found(SearchResultPtr(m_found)); // a copy: whoever gets it may stop this
 }

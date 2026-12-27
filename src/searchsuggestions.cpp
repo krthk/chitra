@@ -718,10 +718,10 @@ bool SearchSuggestions::takeBestCover(Recent &recent) const {
     return true;
 }
 
-void SearchSuggestions::remember(const SearchQuery &query, const QString &cover) {
+void SearchSuggestions::remember(const SearchQuery &query, const QString &cover, const PhotoLook &look) {
     if (query.chips.size() < 2)
         return; // one chip is a tile already
-    Recent recent{query, cover};
+    Recent recent{query, cover, look.focusX, look.focusY};
     if (!takeBestCover(recent) && query.text.isEmpty()) {
         // Searched for again, maybe with the shelf closed: the best photo it had, rather than the first, until a count
         // finds another.

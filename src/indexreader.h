@@ -154,6 +154,8 @@ public:
     // How each of `photos` looks as a cover (#843). Those that no build has scored stay as made: videos, new photos, and
     // all of an index from before. That is no failure, nor is one here: covers go by the catalog's facts then.
     void readLooks(PhotoKeys &photos, std::vector<PhotoLook> *looks);
+    // The same for one photo.
+    PhotoLook look(const QString &source, const QString &id);
     struct PhotoPerson {
         QString name;
         double score = 0;

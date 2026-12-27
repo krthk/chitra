@@ -98,6 +98,34 @@ QVector<int> selectSpread(const QVector<Candidate> &all, int maxCount, bool spre
     return out;
 }
 
+// The day's best photos, as many as a card shows: all of them may be from this day, when the others are too poor.
+void addBestOf(const CatalogSnapshot &snap, const DayGroup &day, int end, int maxCount, const std::vector<PhotoLook> *looks,
+               QVector<Candidate> *candidates) {
+    const auto better = [](const Candidate &x, const Candidate &y) { return betterCandidate(x, y, false); };
+    QVector<Candidate> best;
+    best.reserve(std::min(end - day.first, maxCount));
+    for (int idx = day.first; idx < end; ++idx) {
+        const GridAsset &a = snap.items.at(idx);
+        if (!a.isLoaded())
+            continue;
+        Candidate c;
+        c.flatIndex = idx;
+        c.day = day.localDay;
+        c.month = day.localDay / 100 % 100;
+        const PhotoLook look = lookOf(looks, idx);
+        c.score = scoreHeroAsset(a, day.count, false, look);
+        c.heroScore = scoreHeroAsset(a, day.count, true, look);
+        c.captureEpochMs = a.captureEpochMs;
+        if (best.size() == maxCount) {
+            if (!better(c, best.last()))
+                continue;
+            best.removeLast();
+        }
+        best.insert(std::upper_bound(best.begin(), best.end(), c, better), c);
+    }
+    candidates->append(best);
+}
+
 } // namespace
 
 quint8 coverFlags(int mediaKinds) {
@@ -167,36 +195,11 @@ QVector<int> pickYearHeroes(const CatalogSnapshot &snap, int year, int maxCount,
     for (; it != snap.days.cend() && it->localDay >= minDay; ++it) {
         if (it->localDay / 10000 != year)
             continue;
-        const int month = (it->localDay / 100) % 100;
         const int end = std::min(it->first + it->count, snap.loaded);
         if (it->first >= end)
             continue;
 
-        // Keep at most the top 2 candidates per day to stay fast even on 1,000-photo days.
-        Candidate best1, best2;
-        for (int idx = it->first; idx < end; ++idx) {
-            const GridAsset &a = snap.items.at(idx);
-            if (!a.isLoaded())
-                continue;
-            Candidate c;
-            c.flatIndex = idx;
-            c.day = it->localDay;
-            c.month = month;
-            const PhotoLook look = lookOf(looks, idx);
-            c.score = scoreHeroAsset(a, it->count, false, look);
-            c.heroScore = scoreHeroAsset(a, it->count, true, look);
-            c.captureEpochMs = a.captureEpochMs;
-            if (best1.flatIndex < 0 || betterCandidate(c, best1, false)) {
-                best2 = best1;
-                best1 = c;
-            } else if (best2.flatIndex < 0 || betterCandidate(c, best2, false)) {
-                best2 = c;
-            }
-        }
-        if (best1.flatIndex >= 0)
-            candidates.push_back(best1);
-        if (best2.flatIndex >= 0)
-            candidates.push_back(best2);
+        addBestOf(snap, *it, end, maxCount, looks, &candidates);
     }
 
     return selectSpread(candidates, maxCount, true);
@@ -220,36 +223,7 @@ QVector<int> pickMonthHeroes(const CatalogSnapshot &snap, int year, int month, i
         if (it->first >= end)
             continue;
 
-        // Keep up to maxCount candidates per day in case the month only has 1-2 active days.
-        QVector<Candidate> dayTop;
-        dayTop.reserve(std::min(end - it->first, maxCount));
-        for (int idx = it->first; idx < end; ++idx) {
-            const GridAsset &a = snap.items.at(idx);
-            if (!a.isLoaded())
-                continue;
-            Candidate c;
-            c.flatIndex = idx;
-            c.day = it->localDay;
-            c.month = month;
-            const PhotoLook look = lookOf(looks, idx);
-            c.score = scoreHeroAsset(a, it->count, false, look);
-            c.heroScore = scoreHeroAsset(a, it->count, true, look);
-            c.captureEpochMs = a.captureEpochMs;
-
-            if (dayTop.size() < maxCount) {
-                dayTop.push_back(c);
-                std::sort(dayTop.begin(), dayTop.end(), [](const Candidate &x, const Candidate &y) {
-                    return betterCandidate(x, y, false);
-                });
-            } else if (betterCandidate(c, dayTop.last(), false)) {
-                dayTop.last() = c;
-                std::sort(dayTop.begin(), dayTop.end(), [](const Candidate &x, const Candidate &y) {
-                    return betterCandidate(x, y, false);
-                });
-            }
-        }
-        for (const Candidate &c : dayTop)
-            candidates.push_back(c);
+        addBestOf(snap, *it, end, maxCount, looks, &candidates);
     }
 
     return selectSpread(candidates, maxCount, false);

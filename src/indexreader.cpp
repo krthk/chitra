@@ -729,6 +729,16 @@ void IndexReader::readLooks(PhotoKeys &photos, std::vector<PhotoLook> *looks) {
     }
 }
 
+PhotoLook IndexReader::look(const QString &source, const QString &id) {
+    Statement row(m_db, (QByteArray("SELECT ") + lookColumns() + " FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?").constData());
+    const FaceModel model = faceModel();
+    const QByteArray sourceId = source.toUtf8(), assetId = id.toUtf8();
+    row.bind(1, view(sourceId));
+    row.bind(2, view(assetId));
+    row.bind(3, view(model.name));
+    return row.next() ? lookIn(row, 0) : PhotoLook();
+}
+
 bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts,
                               const std::function<void(qsizetype at, int person)> &found, std::vector<PhotoLook> *looks) {
     const FaceModel model = faceModel();
