@@ -335,8 +335,8 @@ class NameFacesTest(unittest.TestCase):
                     tracemalloc.stop()
                 self.assertGreater(len(lo), 4 * n)
                 self.assertLess(peak, 100 * rows * columns + 150 * chitra_index.NAME_LINKS * n, "bytes: a piece, the links")
-                if case == "near":  # of a piece, each face's strongest and those it had
-                    self.assertLess(max(looked_at), 3 * chitra_index.NAME_LINKS * rows)
+                # Of a piece, each face's strongest and those it had.
+                self.assertLessEqual(max(looked_at), 2 * chitra_index.NAME_LINKS * rows)
 
     def test_names_and_links_are_those_of_the_plain_method(self):
         # Every pair in one matrix and every link in another, which only a small library has room for. Ten people

@@ -1509,10 +1509,15 @@ def face_links(vec, year, photo, step=lambda: None):
             ends = np.flatnonzero((years[c:d] < years[b - 1] - NAME_WINDOW) | (years[c:d] > years[a] + NAME_WINDOW))
             alike[:, ends] = np.where(np.abs(years[a:b, None] - years[c + ends]) > NAME_WINDOW, -1, alike[:, ends])
             alike[photos[a:b, None] == photos[None, c:d]] = -1
-            # The strongest of these (more only where some are just as alike), then of those and the strongest before.
+            # The strongest of these, then of those and the strongest before.
             few = min(NAME_LINKS, d - c)
             least = np.partition(alike, -few, axis=1)[:, -few, None]
-            r, q = np.divmod(np.flatnonzero(alike >= np.maximum(least, NAME_STRONG)), d - c)
+            strong = alike >= np.maximum(least, NAME_STRONG)
+            if np.count_nonzero(strong) > strong.shape[0] * NAME_LINKS:  # copies of a face are all as alike: the first few
+                for i in np.flatnonzero(np.count_nonzero(strong, axis=1) > NAME_LINKS):
+                    tied = np.flatnonzero(strong[i])
+                    strong[i, tied[np.argsort(-alike[i, tied], kind="stable")[NAME_LINKS:]]] = False
+            r, q = np.divmod(np.flatnonzero(strong), d - c)
             row, at, like = strongest(np.concatenate([row, r]), np.concatenate([at, q + c]),
                                       np.concatenate([like, alike[r, q]]))
         out_i.append(order[a + row])
