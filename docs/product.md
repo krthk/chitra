@@ -751,4 +751,12 @@ for files imported into a Shared Album or pasted while one is open. It always as
 files, and Post is the only way on: other people see a post as soon as it is made. The post is the
 same as one of a library photo (#668): its screen-size file, or else the full-size one.
 
+**Q75. How do the badges on photos look (#811)?** ✅ **Decided (2026-12-26):** Icon and text in a box of 55% black,
+the lightest that still gives white text 4.5:1 on a white photo. Its corners follow Hyprland's rounding; marks
+without text (an upload's arrow, the play sign on a map pin) stay round. The text is
+10 px at every tile size, and the box is kept small by its icon (12 px) and height (16 px). Why not 9 px text: on a
+monitor at scale 1 a capital is then under 7 pixels tall, and Chinese fills in, for a badge 2 px narrower. Not
+chosen: no box, over a darkened edge of the photo (hard to read on snow), and LIVE as its icon alone, which only
+says "photo".
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
