@@ -333,7 +333,8 @@ class RealPyiCloudContractTests(unittest.TestCase):
             lib = SimpleNamespace(zone_id={"zoneName": "PrimarySync"}, all=SimpleNamespace(_client=client),
                                   current_sync_token="unrelated")
             changes = list(reading_mod._zone_changes(lib, "old"))
-        self.assertEqual(changes, [
+        self.assertEqual([brought for *_, brought in changes], [{}] * 4, "no record a photo could be stored from")
+        self.assertEqual([change[:-1] for change in changes], [
             ("photo-IN-album", "", True, False, "mid"),
             ("A1", "CPLAsset", False, False, "mid"),
             ("S1", "CPLAsset", False, True, "mid"),
@@ -671,7 +672,7 @@ class SyncServerTests(unittest.TestCase):
                 srv._downloader.cancel_fetches(tier="thumb", asset_ids=["asset-new"])
                 self.assertFalse(srv._downloader.is_cancelled("asset-new", "display", 1))
 
-                # Incremental changes/zone uses two-step batched lookup when master_id is unknown!
+                # A changed record without its fields, of an unknown master, takes the two-step batched lookup.
                 shared_lib.all._client.lookup_calls.clear()
                 srv._run_sync("incremental")
                 self.assertEqual(shared_lib.iter_changes_called, 1)

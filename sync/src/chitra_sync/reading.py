@@ -57,6 +57,7 @@ from .records import (
     _extract_record_download_url,
     _face_crop_row,
     _field_val,
+    _has_row_fields,
     _master_record_kinds,
     _parse_relation_record_name,
     _person_row,
@@ -184,10 +185,13 @@ def _records_gone(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]
     return gone
 
 
-def _zone_changes(lib: Any, since: str) -> Iterator[tuple[str, str, bool, bool, str]]:
+def _zone_changes(lib: Any, since: str) -> Iterator[tuple[str, str, bool, bool, str, dict[str, CKRecord | None]]]:
     """The zone's changes/zone delta after ``since``, a record at a time: its name, its type
     ("" for a tombstone), whether it is deleted, whether it is the Personal Library's stand-in
-    for a Shared Library photo (``isSparsePrivateRecord``, #793), and its page's token.
+    for a Shared Library photo (``isSparsePrivateRecord``, #793), its page's token, and what it
+    brings to store a photo from without a lookup (#825), by name: the record itself if it is an
+    asset or a master with every field that takes, and with an asset its master, which is None if
+    neither this page nor the one before has it (a page can end between the two).
 
     pyicloud's ``lib.iter_changes`` reads the same pages but drops the records' fields. Like it,
     this leaves out a page's error entries and sets ``lib.current_sync_token`` to each page's
@@ -195,15 +199,21 @@ def _zone_changes(lib: Any, since: str) -> Iterator[tuple[str, str, bool, bool, 
     """
     pages = _all_photos(lib)._client.iter_changes(zone_req=CKZoneChangesZoneReq(
         zoneID=CKZoneID(**lib.zone_id), syncToken=since, reverse=False))
+    masters: dict[str, CKRecord] = {}
     for page in pages:
         token = page.syncToken
         lib.current_sync_token = token
+        before, masters = masters, {rec.recordName: rec for rec in page.records if isinstance(rec, CKRecord)
+                                    and rec.recordType == "CPLMaster" and _has_row_fields(rec)}
         for rec in page.records:
             if isinstance(rec, CKTombstoneRecord):
-                yield rec.recordName, "", True, False, token
+                yield rec.recordName, "", True, False, token, {}
             elif isinstance(rec, CKRecord):
+                brought: dict[str, CKRecord | None] = {rec.recordName: rec} if _has_row_fields(rec) else {}
+                if brought and (name := _extract_master_ref_name(rec)):
+                    brought[name] = masters.get(name) or before.get(name)
                 yield (rec.recordName, rec.recordType, bool(rec.deleted),
-                       bool(_field_val(rec, "isSparsePrivateRecord", 0)), token)
+                       bool(_field_val(rec, "isSparsePrivateRecord", 0)), token, brought)
 
 
 class _RecentIds:
@@ -417,6 +427,7 @@ class CloudKitReading:
         pin: bool = False,
         cache: bool = True,
         strict: bool = False,
+        have: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """O(1) batched CloudKit records/lookup replacing slow lib.all._get_photo() scans.
 
@@ -426,6 +437,9 @@ class CloudKitReading:
         - When ``master_id`` is unknown, batch-lookup ``[asset_id]`` first, extract
           ``fields.get_value("masterRef").recordName``, then batch-lookup the ``CPLMaster``
           records in chunks of 25 assets.
+
+        ``have``: records at hand, by name. They are not asked for, so a photo with both of its
+        records there costs no request, and one with only its asset there asks for its master.
 
         A failed lookup is logged and its assets are missing from the result, except an
         auth error, which is raised. With ``strict`` every failure is raised: the caller
@@ -442,6 +456,8 @@ class CloudKitReading:
 
         zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
 
+        have = have or {}
+        at_hand: dict[str, Any] = {}  # the records of the photos that need no request
         known_pairs: list[tuple[str, str]] = []
         unknown_ids: list[str] = []
         seen_ids: set[str] = set()
@@ -449,15 +465,21 @@ class CloudKitReading:
             if not aid or aid in seen_ids:
                 continue
             seen_ids.add(aid)
-            if mid:
-                known_pairs.append((aid, mid))
+            own = _extract_master_ref_name(have[aid]) if aid in have else None
+            if own in have:
+                at_hand |= {aid: have[aid], own: have[own]}
+            elif mid:
+                known_pairs.append((aid, own or mid))
             else:
                 unknown_ids.append(aid)
 
         found: dict[str, Any] = {}
 
         def _lookup(names: list[str]) -> list[Any]:
-            resp = client.lookup(record_names=names, zone_id=zone_id_req)
+            asked = [n for n in names if n not in have]
+            if not asked:
+                return [have[n] for n in names]
+            resp = client.lookup(record_names=asked, zone_id=zone_id_req)
             records = list(getattr(resp, "records", None) or [])
             if strict:
                 # CloudKit can throttle single records inside a successful response.
@@ -465,7 +487,7 @@ class CloudKitReading:
                     code = getattr(rec, "serverErrorCode", None)
                     if code in RETRYABLE_RECORD_ERRORS:
                         raise PhotosRateLimited(f"records/lookup: {code}")
-            return records
+            return records + [have[n] for n in names if n in have]
 
         def _store_processed(records: list[Any]) -> None:
             for asset in process_fn(records):
@@ -475,6 +497,8 @@ class CloudKitReading:
                 if cache or pin:
                     self._cache_live_asset(aid, zone_name, asset, pin=pin)
                 found[aid] = asset
+
+        _store_processed(list(at_hand.values()))
 
         # 1. Known (asset_id, master_id) pairs: 1 RPC per 25 assets (up to 50 recordNames).
         for start in range(0, len(known_pairs), LOOKUP_BATCH_ASSETS):
@@ -820,9 +844,11 @@ class CloudKitReading:
         """Apply one changes/zone delta in bounded steps.
 
         Changes are applied as they stream in, CHANGES_APPLY_CHUNK changed assets
-        (looked up, converted, upserted, released) and TOMBSTONE_APPLY_CHUNK
-        tombstones at a time, so memory and write-lock hold times don't grow with
-        the delta. Whenever every change up to the end of a changes/zone page has
+        (converted, upserted, released) and TOMBSTONE_APPLY_CHUNK tombstones at a
+        time, so memory and write-lock hold times don't grow with the delta. A photo is
+        stored from the records the delta brought, and only what is missing of them is
+        looked up: an edited photo's master, or a record without all its fields (#825).
+        Whenever every change up to the end of a changes/zone page has
         been applied, that page's sync token is saved, so a delta interrupted after
         hours resumes there instead of starting over.
 
@@ -841,6 +867,8 @@ class CloudKitReading:
         self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
 
         changed: dict[str, None] = {}  # insertion-ordered set of changed asset ids
+        # Their records and masters, the last the delta held of each; None for a master yet to come.
+        brought: dict[str, CKRecord | None] = {}
         # Live stand-ins of Shared Library photos (#793) read since the last flush: no lookup
         # would find a photo in them, but the zone changed all the same.
         stand_ins = 0
@@ -877,7 +905,8 @@ class CloudKitReading:
                 ids = list(changed)
                 known = self.db.lookup_assets_zone_batch(ids)
                 items = [(rid, (known.get(rid) or {}).get("master_id") or None) for rid in ids]
-                resolved = self._batch_lookup_assets(lib, zone_name, items, cache=False, strict=True)
+                resolved = self._batch_lookup_assets(lib, zone_name, items, cache=False, strict=True,
+                                                     have={n: rec for n, rec in brought.items() if rec})
                 rows: list[AssetRow] = []
                 for rid in ids:
                     asset = resolved.pop(rid, None)
@@ -909,6 +938,7 @@ class CloudKitReading:
                 stats["applied"] += len(ids)
                 # Only now: a failure above must leave the changes pending.
                 changed.clear()
+                brought.clear()
             if dead_assets or dead_masters:
                 # After the upserts: a record changed and then deleted in one delta ends deleted.
                 self.db.record_deletions(zone_name, dead_assets, dead_masters)
@@ -930,7 +960,7 @@ class CloudKitReading:
             # Only a token seen during this iteration can become safe: before the first record
             # lib.current_sync_token may hold one from an unrelated query.
             page_token: str | None = None
-            for rec_name, rec_type, deleted, sparse, tok in _zone_changes(lib, sync_token):
+            for rec_name, rec_type, deleted, sparse, tok, records in _zone_changes(lib, sync_token):
                 if self._sync_stopping():
                     return (True, albums_dirty)
                 if tok != page_token:
@@ -966,10 +996,16 @@ class CloudKitReading:
                         dead_masters.append(rec_name)
                     else:
                         dead_assets.append(rec_name)
+                        changed.pop(rec_name, None)  # iCloud no longer has what changed before
                 elif sparse and rec_type == "CPLAsset":
                     stand_ins += 1  # it has no master: a lookup would find no photo (#793)
+                    changed.pop(rec_name, None)  # nor in one that was a photo when it changed before
                 elif rec_type in ("CPLAsset", ""):
                     changed[rec_name] = None
+                    brought.pop(rec_name, None)  # an older version of it
+                    brought |= records
+                elif rec_type == "CPLMaster" and rec_name in brought:
+                    brought[rec_name] = records.get(rec_name)
                 elif rec_type in PEOPLE_RECORD_TYPES:
                     people_changed = True
                 if (len(changed) + stand_ins >= CHANGES_APPLY_CHUNK
