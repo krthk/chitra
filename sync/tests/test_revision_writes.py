@@ -144,13 +144,29 @@ class BatchedWritesTests(unittest.TestCase):
                     each.close()
 
 
+# The tables whose rows the app keeps while the revision stands. Written out, not read from the triggers: a
+# table that lost its triggers would drop out of what the tests below compare. That these are the tables with
+# triggers is checked here, and that they are the tables the app's kept reads use, by the C++ test
+# everyTableTheAppShowsMovesTheRevision.
+SHOWN_TABLES = ("album_assets", "albums", "assets", "face_crops", "masters", "pending_deletions", "people", "sources")
+
+
 def _shown(path: Path) -> tuple[int, dict[str, list[tuple]]]:
-    """The revision, and every row of the tables whose triggers move it (what the app keeps while it stands)."""
+    """The revision, and every row of the tables the app keeps while it stands."""
     rows = _dump(path)
-    with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
-        kept = {r[0] for r in conn.execute("SELECT tbl_name FROM sqlite_master WHERE type = 'trigger' "
-                                           "AND name LIKE '%_moves_revision' AND tbl_name != 'cache_entries'")}
-    return rows["catalog_revision"][0][0], {t: rows[t] for t in sorted(kept)}
+    return rows["catalog_revision"][0][0], {t: rows[t] for t in SHOWN_TABLES}
+
+
+class ShownTablesTests(unittest.TestCase):
+    def test_the_tables_shown_are_the_tables_whose_every_write_moves_the_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "catalog.db"
+            SyncDatabase(path).close()
+            with contextlib.closing(sqlite3.connect(path)) as conn:
+                triggers = conn.execute("SELECT tbl_name, name FROM sqlite_master WHERE type = 'trigger' "
+                                        "AND name LIKE '%_moves_revision' AND tbl_name != 'cache_entries'").fetchall()
+        self.assertEqual(sorted(triggers), sorted((t, f"{t}_{event}_moves_revision")
+                                                  for t in SHOWN_TABLES for event in ("delete", "insert", "update")))
 
 
 class DroppedSyncTests(unittest.TestCase):
