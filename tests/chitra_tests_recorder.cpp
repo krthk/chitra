@@ -5,6 +5,7 @@
 #include "thumbimageprovider.h"
 
 #include <QQmlApplicationEngine>
+#include <QSet>
 
 #include <csignal>
 #include <thread>
@@ -37,6 +38,70 @@ QList<QJsonObject> recordedLines(const QString &dir) {
                 out << QJsonDocument::fromJson(line).object();
         }
     }
+    return out;
+}
+
+// A producer whose event is held inside put(), before or after it takes its slot: its thread
+// waits there until release(), at the latest when this goes, also when a check failed.
+class HeldProducer {
+public:
+    static constexpr int64_t kCode = 999999;
+    HeldProducer(bool afterClaim, int64_t t0) {
+        s_afterClaim = afterClaim;
+        s_held = s_release = false;
+        rec::setPutPauseHookForTest([](uint64_t, bool claimed) {
+            if (!t_mine || claimed != s_afterClaim)
+                return;
+            s_held = true;
+            while (!s_release)
+                std::this_thread::yield();
+        });
+        m_thread = std::thread([t0] {
+            t_mine = true;
+            rec::busy(t0 + kCode * 1000000, (kCode + 1) * 1000);
+        });
+    }
+    ~HeldProducer() {
+        release();
+        rec::setPutPauseHookForTest(nullptr);
+    }
+    static bool held() { return s_held; }
+    void release() {
+        s_release = true;
+        if (m_thread.joinable())
+            m_thread.join();
+    }
+
+private:
+    static inline std::atomic<bool> s_afterClaim{false}, s_held{false}, s_release{false};
+    static inline thread_local bool t_mine = false;
+    std::thread m_thread;
+};
+
+// The codes of the busy events that rec::busy(t0 + code ms, (code + 1) us) recorded, and how many
+// were dropped. Fails if one came out torn: its time and duration from two different events.
+struct BusyCodes {
+    QSet<qint64> codes;
+    qint64 dropped = 0;
+    QString torn;
+};
+
+QList<QJsonObject> withEv(const QList<QJsonObject> &lines, const QString &ev);
+
+BusyCodes busyCodes(const QList<QJsonObject> &lines) {
+    BusyCodes out;
+    double offset = -1;
+    for (const QJsonObject &o : withEv(lines, "busy")) {
+        const qint64 code = qRound64(o.value("ms").toDouble() * 1000) - 1;
+        const double t = o.value("t").toDouble() - double(code);
+        if (offset < 0)
+            offset = t;
+        if (std::abs(t - offset) >= 0.01 && out.torn.isEmpty())
+            out.torn = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+        out.codes.insert(code);
+    }
+    for (const QJsonObject &o : withEv(lines, "dropped"))
+        out.dropped += o.value("n").toInteger();
     return out;
 }
 
@@ -699,16 +764,67 @@ private slots:
             const double t = o.value("t").toDouble() - double(code);
             if (offset < 0)
                 offset = t;
-            QVERIFY2(std::abs(t - offset) < 0.01,
-                     qPrintable(QStringLiteral("offset=%1 t=%2 %3")
-                                    .arg(offset, 0, 'f', 3)
-                                    .arg(t, 0, 'f', 3)
-                                    .arg(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)))));
+            QVERIFY2(std::abs(t - offset) < 0.01, qPrintable(QJsonDocument(o).toJson(QJsonDocument::Compact)));
             ++seen;
         }
         for (const QJsonObject &o : withEv(lines, "dropped"))
             seen += o.value("n").toInteger();
         QCOMPARE(seen, qint64(threads) * each);
+    }
+
+    // A producer that finds its slot taken never waits and never writes into another event: lapped
+    // before it took the slot, it drops its event and the newer one stays whole; finding an earlier
+    // producer still writing there, it drops its own, and the writer goes on past it at once,
+    // without waiting for the recording to stop (#753).
+    void aProducerInAnotherEventsSlotDropsItsOwn_data() {
+        QTest::addColumn<bool>("afterClaim");
+        QTest::newRow("lapped before it took the slot") << false;
+        QTest::newRow("an earlier one still writing there") << true;
+    }
+    void aProducerInAnotherEventsSlotDropsItsOwn() {
+        QFETCH(bool, afterClaim);
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const auto stop = qScopeGuard([] {
+            rec::holdWriterForTest(false);
+            rec::stop();
+        });
+        const int64_t t0 = rec::now();
+        const int64_t cap = rec::capacityForTest();
+        HeldProducer held(afterClaim, t0);
+        QTRY_VERIFY(HeldProducer::held());
+        rec::holdWriterForTest(true);
+        // The last of these lands in the held event's slot. On a thread of its own, so that a put()
+        // that waits shows up as a failure rather than a hang.
+        std::atomic<bool> lapped{false};
+        std::thread lapping([&] {
+            for (int64_t code = 1; code <= cap; ++code)
+                rec::busy(t0 + code * 1000000, (code + 1) * 1000);
+            lapped = true;
+        });
+        const auto join = qScopeGuard([&] {
+            held.release();
+            lapping.join();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(lapped.load(), 60000);
+        rec::busy(t0 + (cap + 1) * 1000000, (cap + 2) * 1000); // after the gap
+        if (!afterClaim)
+            held.release(); // its event goes, and the newer one in the slot stays
+        rec::holdWriterForTest(false);
+        const uint64_t flushes = rec::flushesForTest();
+        rec::flushSoon("test");
+        QTRY_VERIFY(rec::flushesForTest() > flushes);
+
+        BusyCodes got = busyCodes(recordedLines(dir.path())); // the earlier producer may still be writing
+        QVERIFY2(got.torn.isEmpty(), qPrintable(got.torn));
+        QVERIFY(got.codes.contains(cap + 1));
+        QCOMPARE(got.codes.contains(cap), !afterClaim); // the newer event, or dropped for the earlier one
+        held.release();
+        rec::stop();
+        got = busyCodes(recordedLines(dir.path()));
+        QVERIFY2(got.torn.isEmpty(), qPrintable(got.torn));
+        QVERIFY(!got.codes.contains(HeldProducer::kCode)); // lapped: its slot was let go of meanwhile
+        QCOMPARE(got.codes.size() + got.dropped, cap + 2);
     }
 
     // What the app's start says, loading its QML included, is recorded: the message handler
@@ -1145,123 +1261,6 @@ private slots:
         rec::stop();
         QVERIFY(recoverFiles(dir.path()).isEmpty());
         QCOMPARE(withEv(recordedLines(dir.path()), "notice").value(0).value("text").toString(), QString("In the ring"));
-    }
-
-    // Controlled interleavings for #753: (1) a producer paused before claiming slot 0 is lapped
-    // and drops its stale write so the newer event stays whole; (2) a producer paused after
-    // claiming slot 0 never blocks a lapped producer on the same slot, and no event is torn.
-    void lappedAndContendedProducersStayWholeAndNonBlocking() {
-        static std::atomic<bool> targetClaimed{false};
-        static std::atomic<bool> paused{false};
-        static std::atomic<bool> resume{false};
-        const auto hook = [](uint64_t idx, bool claimed) {
-            if (idx == 0 && claimed == targetClaimed.load(std::memory_order_acquire)) {
-                paused.store(true, std::memory_order_release);
-                while (!resume.load(std::memory_order_acquire))
-                    std::this_thread::yield();
-            }
-        };
-        const auto resetHooks = qScopeGuard([] {
-            resume.store(true, std::memory_order_release);
-            rec::setPutPauseHookForTest(nullptr);
-            rec::holdWriterForTest(false);
-        });
-
-        for (const bool afterClaim : {false, true}) {
-            QTemporaryDir dir;
-            rec::holdWriterForTest(true);
-            QVERIFY(rec::start(dir.path(), {}));
-            const uint32_t cap = rec::capacityForTest();
-            const int64_t t0 = rec::now();
-            targetClaimed.store(afterClaim, std::memory_order_release);
-            paused.store(false, std::memory_order_release);
-            resume.store(false, std::memory_order_release);
-            rec::setPutPauseHookForTest(hook);
-
-            std::thread stalled([t0] {
-                constexpr int64_t staleCode = 999999;
-                rec::busy(t0 + staleCode * 1000000, (staleCode + 1) * 1000);
-            });
-            while (!paused.load(std::memory_order_acquire))
-                std::this_thread::yield();
-
-            // Lap the ring onto slot 0 while the first producer is still paused. When afterClaim
-            // is true, this proves put() is non-blocking (it returns without waiting for stalled).
-            for (uint32_t k = 1; k <= cap; ++k)
-                rec::busy(t0 + int64_t(k) * 1000000, (int64_t(k) + 1) * 1000);
-
-            resume.store(true, std::memory_order_release);
-            stalled.join();
-            rec::setPutPauseHookForTest(nullptr);
-            rec::holdWriterForTest(false);
-            rec::stop();
-
-            const auto lines = recordedLines(dir.path());
-            qint64 seen = 0;
-            bool sawNewest = false;
-            bool sawStale = false;
-            double offset = -1;
-            for (const QJsonObject &o : withEv(lines, "busy")) {
-                const qint64 code = qRound64(o.value("ms").toDouble() * 1000) - 1;
-                const double t = o.value("t").toDouble() - double(code);
-                if (offset < 0)
-                    offset = t;
-                QVERIFY2(std::abs(t - offset) < 0.01, qPrintable(QJsonDocument(o).toJson(QJsonDocument::Compact)));
-                if (code == qint64(cap))
-                    sawNewest = true;
-                if (code == 999999)
-                    sawStale = true;
-                ++seen;
-            }
-            for (const QJsonObject &o : withEv(lines, "dropped"))
-                seen += o.value("n").toInteger();
-            QCOMPARE(seen, qint64(cap) + 1);
-            QVERIFY(!sawStale);
-            if (!afterClaim)
-                QVERIFY(sawNewest); // lapped before claim: newer event survived intact
-        }
-    }
-
-    // Upgrading from a version-2 ring preserves and recovers its unflushed events (#753).
-    void recoversVersion2CrashRing() {
-        QTemporaryDir dir;
-        rec::holdWriterForTest(true);
-        const auto unhold = qScopeGuard([] { rec::holdWriterForTest(false); });
-        QVERIFY(rec::start(dir.path(), {}));
-        rec::notice(QStringLiteral("From version 2"));
-        rec::abandonForTest();
-        rec::holdWriterForTest(false);
-
-        const QString ringPath = ringDir(dir.path()).filePath(QStringLiteral("ring"));
-        QFile ring(ringPath);
-        QVERIFY(ring.open(QIODevice::ReadWrite));
-        // Header::version is uint32_t at offset 8; events start at 4096 + 8192 with 48-byte stride.
-        constexpr qint64 kVersionOffset = 8;
-        constexpr qint64 kEventsOffset = 4096 + 8192;
-        constexpr qint64 kEventSize = 48;
-        const uint32_t v2 = 2;
-        QVERIFY(ring.seek(kVersionOffset));
-        QCOMPARE(ring.write(reinterpret_cast<const char *>(&v2), sizeof(v2)), qint64(sizeof(v2)));
-        // Event 0 was written as v3 seq = 2; convert back to v2 seq = 1.
-        uint64_t seq = 0;
-        QVERIFY(ring.seek(kEventsOffset));
-        QCOMPARE(ring.read(reinterpret_cast<char *>(&seq), sizeof(seq)), qint64(sizeof(seq)));
-        QCOMPARE(seq, uint64_t(2));
-        const uint64_t v2Seq = 1;
-        QVERIFY(ring.seek(kEventsOffset));
-        QCOMPARE(ring.write(reinterpret_cast<const char *>(&v2Seq), sizeof(v2Seq)), qint64(sizeof(v2Seq)));
-        // Ensure next slot is empty (seq == 0).
-        QVERIFY(ring.seek(kEventsOffset + kEventSize));
-        QCOMPARE(ring.read(reinterpret_cast<char *>(&seq), sizeof(seq)), qint64(sizeof(seq)));
-        QCOMPARE(seq, uint64_t(0));
-        ring.close();
-
-        QVERIFY(rec::start(dir.path(), {}));
-        rec::stop();
-        QVERIFY(recoverFiles(dir.path()).isEmpty());
-        const auto notices = withEv(recordedLines(dir.path()), "notice");
-        QCOMPARE(notices.size(), 1);
-        QCOMPARE(notices.first().value("text").toString(), QStringLiteral("From version 2"));
     }
 };
 

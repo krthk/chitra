@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <condition_variable>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -35,7 +36,7 @@ namespace chitra::rec {
 namespace {
 
 constexpr char kMagic[8] = {'C', 'H', 'I', 'T', 'R', 'E', 'C', '2'};
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 2;
 constexpr uint32_t kCapacity = 32768; // events; a power of two
 constexpr size_t kHeaderBytes = 4096;
 constexpr size_t kSessionOffset = kHeaderBytes; // the session line, kept for recovery
@@ -57,11 +58,14 @@ enum Kind : uint16_t {
     kQt, kQtCapped, kSync, kFocus, kMark, kStringsFull, kIndex, kShelf,
 };
 
-// One slot of the ring. seq advances monotonically per lap: idx * 2 + 1 (odd) while a
-// producer exclusively owns the slot, and idx * 2 + 2 (even) once event idx is complete.
-// A lapped producer whose seq is already behind the slot's drops its stale write instead of
-// clobbering a newer event (#753). Every field is atomic (relaxed: plain moves), so the
-// writer may read a slot while a newer lap claims it; seq read again tells it to drop the copy.
+// One slot of the ring. seq is idx + 1 once the event idx is complete, written last, and
+// (idx + 1) | kWriting while its producer writes it. A producer takes the slot only from an
+// earlier event's seq, so one that was lapped, or finds an earlier producer still writing,
+// drops its event rather than mixing its fields with another's (#753). Every field is atomic
+// (relaxed: plain moves), so the writer may read a slot while a producer that lapped it writes
+// it; seq read again tells it to drop the copy.
+constexpr uint64_t kWriting = uint64_t(1) << 63;
+
 struct Event {
     std::atomic<uint64_t> seq;
     std::atomic<int64_t> t;
@@ -123,6 +127,9 @@ struct State {
     char *map = nullptr;
     Header *hdr = nullptr;
     Event *events = nullptr;
+    // dropped[slot] is idx + 1 when put() dropped event idx for an earlier producer still in its slot:
+    // that seq never comes, and the writer goes on past it.
+    std::unique_ptr<std::atomic<uint64_t>[]> dropped{new std::atomic<uint64_t>[kCapacity]()};
     char *arena = nullptr;
     QStringList recoverFiles; // earlier rings to write out, oldest first
 
@@ -154,8 +161,6 @@ struct State {
     bool sessionOnDisk = false;
     uint64_t headAtSwitch = 0; // where the ring was when the strings last changed half
     int flushesSinceSwitch = 1;
-    uint64_t stuckIdx = UINT64_MAX; // incomplete slot waiting briefly for its producer
-    int64_t stuckSinceNs = 0;
 };
 
 State *g_state = nullptr;
@@ -163,7 +168,7 @@ std::atomic<int> g_users{0};
 std::atomic<bool> g_holdWriter{false}; // tests: no wake when the ring is half full
 std::atomic<bool> g_skipRecovery{false}; // tests: rings to recover stay as they are
 std::atomic<uint64_t> g_flushes{0};
-std::atomic<void (*)(uint64_t, bool)> g_putPauseHook{nullptr};
+std::atomic<void (*)(uint64_t, bool)> g_putPauseHook{nullptr}; // tests: pause put() around its claim
 int64_t g_mainNs = 0;
 
 // Holds the state for one producer: stop() waits until none holds it.
@@ -197,18 +202,18 @@ void put(State *s, uint16_t kind, int64_t t, uint8_t a = 0, uint8_t b = 0, uint3
     constexpr auto relaxed = std::memory_order_relaxed;
     const uint64_t idx = s->hdr->head.fetch_add(1, relaxed);
     Event &e = s->events[idx & (kCapacity - 1)];
-    const uint64_t writing = idx * 2 + 1;
-    const uint64_t done = idx * 2 + 2;
     auto *const hook = g_putPauseHook.load(relaxed);
     if (hook)
         hook(idx, false);
-    uint64_t cur = e.seq.load(relaxed);
-    for (;;) {
-        if (cur >= writing || (cur & 1))
-            return; // already lapped, or an earlier owner is mid-store in this slot: drop without blocking
-        if (e.seq.compare_exchange_weak(cur, writing, std::memory_order_acq_rel, relaxed))
-            break;
-    }
+    uint64_t seq = e.seq.load(relaxed);
+    do {
+        if ((seq & ~kWriting) >= idx + 1)
+            return; // lapped: the slot is a later event's, and the writer counts this one as lost
+        if (seq & kWriting) { // an earlier event's producer is still writing it: never wait for it
+            s->dropped[idx & (kCapacity - 1)].store(idx + 1, relaxed);
+            return;
+        }
+    } while (!e.seq.compare_exchange_weak(seq, (idx + 1) | kWriting, relaxed));
     if (hook)
         hook(idx, true);
     std::atomic_thread_fence(std::memory_order_release);
@@ -221,24 +226,23 @@ void put(State *s, uint16_t kind, int64_t t, uint8_t a = 0, uint8_t b = 0, uint3
     e.n1.store(n1, relaxed);
     e.n2.store(n2, relaxed);
     e.n3.store(n3, relaxed);
-    e.seq.store(done, std::memory_order_release);
+    e.seq.store(idx + 1, std::memory_order_release);
     if (idx - s->processedHint.load(relaxed) >= kCapacity / 2 && !g_holdWriter.load(relaxed)
         && !s->halfWakeSent.exchange(true, relaxed))
         wakeWriter(s, "half");
 }
 
-bool copyOut(const Event &e, uint64_t idx, Copy *c, uint32_t version = kVersion) {
+bool copyOut(const Event &e, uint64_t idx, Copy *c) {
     constexpr auto relaxed = std::memory_order_relaxed;
-    const uint64_t expected = version == 2 ? idx + 1 : idx * 2 + 2;
     const uint64_t seq = e.seq.load(std::memory_order_acquire);
-    if (seq != expected)
+    if (seq != idx + 1)
         return false;
     const uint32_t word = e.word.load(relaxed);
     *c = {idx, e.t.load(relaxed), uint16_t(word & 0xffff), uint8_t(word >> 16), uint8_t(word >> 24),
           e.s0.load(relaxed), e.s1.load(relaxed), e.s2.load(relaxed), e.n0.load(relaxed), e.n1.load(relaxed),
           e.n2.load(relaxed), e.n3.load(relaxed)};
-    std::atomic_thread_fence(std::memory_order_acq_rel);
-    return e.seq.load(relaxed) == expected;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return e.seq.load(relaxed) == seq;
 }
 
 // Which half of the strings an id is in; -1 for none.
@@ -688,7 +692,7 @@ QByteArray sessionLine(const State *s, QJsonObject o, const QDateTime &wall) {
 }
 
 bool validHeader(const Header *h) {
-    return std::memcmp(h->magic, kMagic, sizeof kMagic) == 0 && (h->version == 2 || h->version == kVersion)
+    return std::memcmp(h->magic, kMagic, sizeof kMagic) == 0 && h->version == kVersion
         && h->capacity == kCapacity && h->eventSize == sizeof(Event) && h->arenaSize == kArenaBytes;
 }
 
@@ -718,7 +722,7 @@ void recoverRing(const char *map, QByteArray &out) {
     int64_t last = h->startNs;
     for (uint64_t idx = from; idx < head; ++idx) {
         Copy e;
-        if (!copyOut(events[idx & (kCapacity - 1)], idx, &e, h->version)) {
+        if (!copyOut(events[idx & (kCapacity - 1)], idx, &e)) {
             ++lost; // torn, or overwritten before the crash
             continue;
         }
@@ -846,22 +850,12 @@ void flush(State *s, const char *reason, bool final) {
     for (; idx < head; ++idx) {
         const Event &e = s->events[idx & (kCapacity - 1)];
         const uint64_t seq = e.seq.load(std::memory_order_acquire);
-        if (seq < idx * 2 + 2 && !final) {
-            const int64_t tNow = now();
-            if (s->stuckIdx != idx) {
-                s->stuckIdx = idx;
-                s->stuckSinceNs = tNow;
-                break; // a producer may still be writing it: wait briefly before dropping
-            }
-            if (tNow - s->stuckSinceNs < 50'000'000)
-                break;
-            // Contended drop or stalled producer: skip so flush never stalls behind a skipped slot.
-            s->stuckIdx = UINT64_MAX;
+        if ((seq & ~kWriting) <= idx + 1 && seq != idx + 1 && !final) {
+            if (s->dropped[idx & (kCapacity - 1)].load(std::memory_order_relaxed) != idx + 1)
+                break; // a producer is still writing it: the next flush takes it
             ++lost;
             continue;
         }
-        if (idx == s->stuckIdx)
-            s->stuckIdx = UINT64_MAX;
         Copy copy;
         if (!copyOut(e, idx, &copy)) {
             ++lost;
@@ -1121,9 +1115,7 @@ uint32_t capacityForTest() { return kCapacity; }
 
 void holdWriterForTest(bool hold) { g_holdWriter.store(hold); }
 
-void setPutPauseHookForTest(void (*hook)(uint64_t idx, bool claimed)) {
-    g_putPauseHook.store(hook, std::memory_order_release);
-}
+void setPutPauseHookForTest(void (*hook)(uint64_t idx, bool claimed)) { g_putPauseHook.store(hook); }
 
 void skipRecoveryForTest(bool skip) { g_skipRecovery.store(skip); }
 
