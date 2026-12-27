@@ -111,21 +111,17 @@ public:
     Statement(sqlite3 *db, const QString &sql, const QVariantList &values = {}) : m_db(db) {
         const QByteArray utf8 = sql.toUtf8();
         m_rc = sqlite3_prepare_v2(db, utf8.constData(), int(utf8.size()), &m_stmt, nullptr);
-        for (int i = 0; m_rc == SQLITE_OK && i < values.size(); ++i) {
-            const QVariant &value = values.at(i);
-            if (value.typeId() == QMetaType::Double) {
-                m_rc = sqlite3_bind_double(m_stmt, i + 1, value.toDouble());
-            } else if (value.typeId() == QMetaType::QString) {
-                const QByteArray text = value.toString().toUtf8();
-                m_rc = sqlite3_bind_text(m_stmt, i + 1, text.constData(), int(text.size()), SQLITE_TRANSIENT);
-            } else {
-                m_rc = sqlite3_bind_int64(m_stmt, i + 1, value.toLongLong());
-            }
-        }
+        bind(values);
     }
     ~Statement() { sqlite3_finalize(m_stmt); }
     Statement(const Statement &) = delete;
     Statement &operator=(const Statement &) = delete;
+
+    // From the start, with other values.
+    void again(const QVariantList &values) {
+        m_rc = sqlite3_reset(m_stmt);
+        bind(values);
+    }
 
     bool next() {
         if (m_rc != SQLITE_OK && m_rc != SQLITE_ROW)
@@ -156,6 +152,20 @@ public:
     bool isNull(int col) const { return sqlite3_column_type(m_stmt, col) == SQLITE_NULL; }
 
 private:
+    void bind(const QVariantList &values) {
+        for (int i = 0; m_rc == SQLITE_OK && i < values.size(); ++i) {
+            const QVariant &value = values.at(i);
+            if (value.typeId() == QMetaType::Double) {
+                m_rc = sqlite3_bind_double(m_stmt, i + 1, value.toDouble());
+            } else if (value.typeId() == QMetaType::QString) {
+                const QByteArray text = value.toString().toUtf8();
+                m_rc = sqlite3_bind_text(m_stmt, i + 1, text.constData(), int(text.size()), SQLITE_TRANSIENT);
+            } else {
+                m_rc = sqlite3_bind_int64(m_stmt, i + 1, value.toLongLong());
+            }
+        }
+    }
+
     sqlite3 *m_db;
     sqlite3_stmt *m_stmt = nullptr;
     int m_rc = SQLITE_ERROR;
@@ -521,8 +531,9 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         where << QStringLiteral("%1a.source_id IN (%2)")
                      .arg(among == Among::Indexed && unfiltered ? QString() : QStringLiteral("+"), kLibrarySources);
     }
-    constexpr QLatin1String kAnyAlbum("SELECT source_id, asset_id FROM album_assets WHERE source_id = 'icloud' AND album_id IN "
-                                      "(SELECT value FROM json_each(?))");
+    // CROSS JOIN: each album's memberships by its id, not those of every album.
+    constexpr QLatin1String kAnyAlbum("SELECT m.source_id, m.asset_id FROM json_each(?) j CROSS JOIN album_assets m "
+                                      "ON m.source_id = 'icloud' AND m.album_id = j.value");
     qsizetype joined = 0;
     if (!ranked && f.album.isEmpty() && !f.albums.isEmpty()) { // as above
         scope->from = QStringLiteral("(SELECT DISTINCT * FROM (%1)) aa CROSS JOIN assets a "
@@ -687,8 +698,17 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
     }
     // A town has the photos its asset_towns rows name, while they are still where they were named (#744).
     if (!towns.isEmpty()) {
-        anyPlace << QStringLiteral("(a.rowid, a.latitude, a.longitude) IN (SELECT asset_row, latitude, longitude "
-                                   "FROM asset_towns WHERE town IN (SELECT value FROM json_each(?)))");
+        // Each town's photos, then their rows, instead of every photo in date order. Dates or a whole camera's name
+        // come first themselves: they leave few photos, and a large town's would take longer.
+        const bool narrowed = f.from.isValid() || f.to.isValid() || f.windowMs > 0 || !f.cameras.isEmpty();
+        if (byPlace && anyPlace.isEmpty() && !narrowed) {
+            scope->from = QStringLiteral("asset_towns n CROSS JOIN assets a ON a.rowid = n.asset_row "
+                                         "AND a.latitude = n.latitude AND a.longitude = n.longitude");
+            anyPlace << QStringLiteral("n.town IN (SELECT value FROM json_each(?))");
+        } else {
+            anyPlace << QStringLiteral("(a.rowid, a.latitude, a.longitude) IN (SELECT asset_row, latitude, longitude "
+                                       "FROM asset_towns WHERE town IN (SELECT value FROM json_each(?)))");
+        }
         scope->values << jsonList(towns);
     }
     if (!anyPlace.isEmpty()) {
@@ -813,15 +833,28 @@ Names Catalog::names(QString *error) {
     if (!albums.check(error))
         return {};
 
-    Statement cameras(m_db->handle(),
-                      QStringLiteral("SELECT DISTINCT d.camera_make, d.camera_model FROM asset_details d JOIN assets a "
-                                     "ON a.source_id = d.source_id AND a.asset_id = d.asset_id "
-                                     "WHERE d.source_id = 'icloud' AND d.camera_model != '' AND a.is_deleted = 0 AND a.is_hidden = 0 "
-                                     "ORDER BY 1, 2"));
-    while (cameras.next())
-        out.cameras.append({cameras.text(0), cameras.text(1)});
-    if (!cameras.check(error))
+    // One pass over the photos' details, which looks up only photos of a camera that isn't found yet: SQLite would look
+    // up every photo to find the few cameras.
+    std::set<std::pair<std::string, std::string>> cameras; // in the order of their bytes
+    Statement details(m_db->handle(),
+                      QStringLiteral("SELECT camera_make, camera_model, asset_id FROM asset_details "
+                                     "WHERE source_id = 'icloud' AND camera_model != ''"));
+    Statement seen(m_db->handle(), QStringLiteral("SELECT 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ? "
+                                                  "AND is_deleted = 0 AND is_hidden = 0"));
+    while (details.next()) {
+        std::pair camera{std::string(details.bytes(0)), std::string(details.bytes(1))};
+        if (cameras.count(camera) > 0)
+            continue;
+        seen.again({details.text(2)});
+        if (seen.next())
+            cameras.insert(std::move(camera));
+        else if (!seen.check(error))
+            return {};
+    }
+    if (!details.check(error))
         return {};
+    for (const auto &[make, model] : cameras)
+        out.cameras.append({toString(make), toString(model)});
 
     std::set<int> regions;
     // idx_assets_geo has all of this but the source, looked up only for a photo that would add a place.
