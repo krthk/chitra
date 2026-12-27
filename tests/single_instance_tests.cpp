@@ -778,6 +778,41 @@ private slots:
         QCOMPARE(journal().filter("command asset_link"), (QStringList{"command asset_link huge", "command asset_link bad"}));
     }
 
+    // As many photos as one iCloud lookup covers wait beside the four that chitra-sync downloads at once (#826),
+    // and no more: one hidden meanwhile is never asked for. A stop takes all of them back.
+    void aCommandAsksForAFewDownloadsAhead() {
+        QVERIFY(makeFetchLibrary());
+        QVector<chitra::query::CachedFile> wanted;
+        {
+            chitra::CatalogDb db(m_dataHome.filePath("chitra/catalog.db"));
+            QVERIFY(db.open());
+            for (int n = 0; n < 40; ++n) {
+                chitra::query::CachedFile photo;
+                photo.id = QStringLiteral("held-%1").arg(n);
+                photo.source = "icloud";
+                wanted << photo;
+                QCOMPARE(sqlite3_exec(db.handle(), QStringLiteral("INSERT OR IGNORE INTO assets (source_id, asset_id, zone_name) "
+                                                                  "VALUES ('icloud', '%1', 'PrimarySync');").arg(photo.id).toUtf8().constData(),
+                                      nullptr, nullptr, nullptr), SQLITE_OK);
+            }
+        }
+        QVERIFY(QFile(m_dataHome.filePath("hold")).open(QIODevice::WriteOnly));
+        int stop[2];
+        QCOMPARE(::pipe(stop), 0);
+        const auto closeBoth = qScopeGuard([&stop] { ::close(stop[0]); ::close(stop[1]); });
+        QTimer look;
+        connect(&look, &QTimer::timeout, this, [&] {
+            if (asked().size() >= 28 && ::write(stop[1], "x", 1) == 1)
+                look.stop();
+        });
+        look.start(20);
+        cli::Fetcher fetcher(fetchingApp(fetchSidecarPath()));
+        const auto ended = [](const chitra::query::CachedFile &, const QString &) { return true; };
+        QCOMPARE(cli::downloadFiles(fetcher, wanted, chitra::CacheTier::Display, 30, ended, stop[0]), cli::Downloads::Stopped);
+        QTRY_COMPARE_WITH_TIMEOUT(journal().filter("command cancel_fetches display held-").size(), 28, 15000);
+        QCOMPARE(asked().size(), 28);
+    }
+
     // Files too large for one MCP message (#490): `get` gives iCloud's own link to them.
     void largeOriginalsComeAsLinks() {
         QVERIFY(makeFetchLibrary());
