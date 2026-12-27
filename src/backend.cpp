@@ -3018,6 +3018,7 @@ void Backend::showSearch(SearchResultPtr result) {
                 first.generation = generation;
                 first.snapshot = std::move(sliced);
                 first.counts = std::move(counts);
+                first.hasIndex = m_hasIndex; // the catalog wasn't read
                 onLoaderMessage(std::move(first));
                 if (generation != m_loadGeneration)
                     return;

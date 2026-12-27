@@ -3,6 +3,7 @@
 #include "indexjob.h"
 #include "mapcontroller.h"
 #include "previewpreparation.h"
+#include "searchcontroller.h"
 
 #include <random>
 
@@ -3379,6 +3380,22 @@ private slots:
         QCOMPARE(shown.last(), whole);
         for (const QString &now : std::as_const(shown)) // never some pictures and not others, nor others first
             QVERIFY2(now == whole || now.count(" -") == now.count(',') + 1, qPrintable(now));
+
+        // A search for a date takes its photos from those in memory, without the loader, and its months have the
+        // index's scores all the same. So has the library after it.
+        shown.clear();
+        backend.setGridGranularity("days");
+        backend.search()->run("may 2025");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->totalAssets(), 100, kWorkerMs);
+        backend.setGridGranularity("months");
+        QTRY_COMPARE_WITH_TIMEOUT(cards(), "5 " + best, kWorkerMs);
+        QCOMPARE(shown.last(), "5 " + best);
+        QVERIFY2(!shown.contains("5 " + rows[chitra::CatalogLoader::kFirstPartRows].id), qPrintable(shown.join(" | ")));
+        backend.leaveSearch();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->totalAssets(), int(rows.size()), kWorkerMs);
+        QCOMPARE(backend.gridGranularity(), QString("days")); // as before the search
+        backend.setGridGranularity("months");
+        QTRY_COMPARE_WITH_TIMEOUT(cards(), whole, kWorkerMs);
     }
 
     void photoRowModelYearBucketsDenseModeAndSummaries() {

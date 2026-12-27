@@ -1075,7 +1075,8 @@ private slots:
         cover->setProperty("source", "image://banded/held-wide");
         QCoreApplication::processEvents();
         QCOMPARE(cover->property("status").toInt(), 2); // Image.Loading
-        QCOMPARE(at(1, 50), green);
+        if (QLibraryInfo::version() >= QVersionNumber(6, 8)) // older Qt keeps no picture while the next loads
+            QCOMPARE(at(1, 50), green);
         provider->gate.release();
         QTRY_COMPARE(at(98, 50), blue);
     }
