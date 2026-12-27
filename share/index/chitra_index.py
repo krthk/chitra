@@ -245,6 +245,8 @@ class SiglipTexts:
         options.enable_cpu_mem_arena = False
         # Else its threads go on taking CPU time after a run, waiting for the next.
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        if gentle:  # the prompts that choose what to read for text (#841)
+            few_threads(options)
         # The table stays in the file, mapped: of its 256,000 rows only those of the text's tokens are ever read.
         # (It starts at an odd byte. Only Gather uses it, which copies rows as bytes.)
         name, offset, shape = model.token_table
@@ -2189,7 +2191,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
                          help="only look at this photo again (can be repeated), if it has a larger image now: its text, its "
                               "faces and, if it is indexed, what it shows; index nothing new")
     command.add_argument("--cpu", action="store_true", help="don't use the GPU")
-    command.add_argument("--gentle", action="store_true", help="on battery: use the CPU sparingly; with a GPU this changes nothing")
+    command.add_argument("--gentle", action="store_true", help="on battery: use the CPU sparingly; a GPU is used as ever")
     command.add_argument("--no-names", action="store_true",
                          help="don't name the faces at the end: `name` does, once more photos are looked at")
     command.add_argument("--json-progress", dest="json", action="store_true")

@@ -1488,6 +1488,9 @@ class ThreadsTest(unittest.TestCase):
             def add_session_config_entry(self, key, value):
                 self.entries[key] = value
 
+            def add_initializer(self, name, value):
+                pass
+
         def session(path, options, providers):
             made[path] = options
             return mock.Mock(get_providers=lambda: [providers[0][0]])
@@ -1510,13 +1513,14 @@ class ThreadsTest(unittest.TestCase):
         ocr = mock.MagicMock(__file__="", RapidOCR=RapidOcr)
         numpy = mock.MagicMock()
         numpy.mgrid.__getitem__.return_value = mock.MagicMock(), mock.MagicMock()
-        modules = {"numpy": numpy, "onnxruntime": runtime, "rapidocr": ocr,
+        modules = {"numpy": numpy, "onnxruntime": runtime, "sentencepiece": mock.Mock(), "rapidocr": ocr,
                    "rapidocr.inference_engine": ocr, "rapidocr.inference_engine.onnxruntime": ocr,
                    "rapidocr.inference_engine.onnxruntime.main": mock.Mock(OrtInferSession=OrtInferSession)}
         with mock.patch.dict(sys.modules, modules), mock.patch.object(os, "cpu_count", return_value=cores), \
                 mock.patch.object(chitra_index, "gentle", gentle):
             chitra_index.SiglipImages("images", 384, use_gpu)
             chitra_index.FaceReader("detector", "embedder", use_gpu)
+            chitra_index.SiglipTexts(mock.Mock(token_table=("table", 0, (1, 1)), path=lambda *_: "prompts"), Path())
             if not use_gpu:
                 engine = chitra_index.TextReader({}, False).engine
                 self.assertIs(OrtInferSession._init_sess_opts, own)
@@ -1535,9 +1539,10 @@ class ThreadsTest(unittest.TestCase):
     def test_on_battery_every_model_takes_few_threads(self):
         made, few = self.options(24, gentle=True), chitra_index.BATTERY_THREADS
         self.assertEqual({name: options.intra_op_num_threads for name, options in made.items()},
-                         dict.fromkeys(("images", "detector", "embedder", "text det", "text cls", "text rec"), few))
+                         dict.fromkeys(("images", "detector", "embedder", "prompts", "text det", "text cls", "text rec"), few))
         self.assertEqual({options.entries.get("session.intra_op.allow_spinning") for options in made.values()}, {"0"})
-        self.assertEqual({options.intra_op_num_threads for options in self.options(24, use_gpu=True, gentle=True).values()}, {0})
+        self.assertEqual({name: options.intra_op_num_threads for name, options in self.options(24, use_gpu=True, gentle=True).items()},
+                         {"images": 0, "detector": 0, "embedder": 0, "prompts": few})  # these are always on the CPU
 
     def test_on_battery_a_gpu_still_gets_its_photos_as_fast(self):
         for gentle, provider, workers in ((True, "cpu", 1), (True, "cuda", 8), (False, "cpu", 8)):
@@ -1551,7 +1556,8 @@ class ThreadsTest(unittest.TestCase):
         for made in ({"images": self.options(24)["images"]}, self.options(24, use_gpu=True)):
             for name, options in made.items():
                 with self.subTest(model=name):
-                    self.assertEqual((options.intra_op_num_threads, options.entries), (0, {}))
+                    self.assertEqual((options.intra_op_num_threads, options.entries),
+                                     (0, {"session.intra_op.allow_spinning": "0"} if name == "prompts" else {}))
 
 
 if __name__ == "__main__":

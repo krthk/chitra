@@ -4880,6 +4880,7 @@ private slots:
         };
         QTest::newRow("the model") << QJsonObject{{"event", "download"}, {"done_bytes", 1}, {"total_bytes", 3}} << false;
         QTest::newRow("the GPU runtime") << QJsonObject{{"event", "gpu_runtime_download"}} << false;
+        QTest::newRow("photos") << QJsonObject{{"event", "start"}, {"stage", "fetch"}, {"total", 3}} << false;
         QTest::newRow("on a GPU") << at("images", "cuda") << false;
         QTest::newRow("naming") << at("names", "cpu") << false;
         QTest::newRow("on the CPU") << at("images", "cpu") << true;

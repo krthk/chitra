@@ -1513,11 +1513,12 @@ reached again, and once when the first thumbnail arrives on a computer without a
 - **On battery it goes on gently (#841)**: with less than 20% left it rests, else its steps have `--gentle`: without a GPU every model
   then runs on two threads that don't spin. On a laptop with two cores (four threads), measured at its battery, describing a photo
   took 16 J with two threads, 21 J with one, which keeps the computer awake for longer, and 16 J with all, no faster than two. On 24
-  threads, two take less than half the CPU time for a photo that all do. With a GPU it changes nothing. The power supply
+  threads, two take less than half the CPU time for a photo that all do. With a GPU it changes only
+  the prompts that choose what to read for text, which always run on the CPU. The power supply
   (`/sys/class/power_supply`) is read as part of the look. While a step runs, its progress has it read again, at most every 30 seconds. On a low
   battery the step is stopped, unless the user chose Continue; plugged in or unplugged since, it is stopped and the pass goes on at the
   other speed, without resting in between, as a run without the window ends when it rests. That waits while the speed makes no
-  difference: during a download, which would start over, on a GPU, and while the faces are named. Of several batteries the fullest counts,
+  difference: during a download (that of the search files would start over), on a GPU, and while the faces are named. Of several batteries the fullest counts,
   and an unknown charge is a low one. An index
   found missing by a search overrides what was remembered, not the battery. A removal of the library cancels all of it. `IndexJob` runs it at nice 19 and
   idle I/O priority, which the worker inherits.
