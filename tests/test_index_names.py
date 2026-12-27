@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import tracemalloc
 import unittest
 from unittest import mock
@@ -305,6 +308,121 @@ class NameFacesTest(unittest.TestCase):
         self.assertGreater(len(lo), n)  # each found some
         self.assertLessEqual(len(lo), chitra_index.NAME_LINKS * n)
         self.assertFalse(np.any(lo == hi))
+
+    def test_links_hold_a_piece_and_a_few_pairs_of_each_face_of_one_child(self):
+        # A child with thousands of faces within half a year, each a little different: 64 million pairs, all alike
+        # enough. What is held, and what is sorted, is of a piece's size and a few pairs a face, never of the pairs (#821).
+        n, rows, columns = 8000, 64, 1024
+        vec = (axis(0) + 0.06 * np.random.default_rng(4).normal(size=(n, 16))).astype(np.float32)
+        vec /= np.linalg.norm(vec, axis=1, keepdims=True)
+        self.assertGreater(float((vec[:200] @ vec.T).min()), chitra_index.NAME_STRONG)
+        looked_at, strongest = [], chitra_index.strongest
+
+        def count(row, at, like):
+            looked_at.append(len(row))
+            return strongest(row, at, like)
+
+        for case, faces in ("near", vec), ("the same", np.tile(axis(0), (n, 1))):
+            with self.subTest(case), mock.patch.object(chitra_index, "LINK_ROWS", rows), \
+                    mock.patch.object(chitra_index, "LINK_COLUMNS", columns), \
+                    mock.patch.object(chitra_index, "strongest", count):
+                looked_at.clear()
+                tracemalloc.start()
+                try:
+                    lo, _, _ = chitra_index.face_links(faces, np.linspace(2020, 2020.4, n), np.arange(n))
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertGreater(len(lo), 4 * n)
+                self.assertLess(peak, 100 * rows * columns + 150 * chitra_index.NAME_LINKS * n, "bytes: a piece, the links")
+                if case == "near":  # of a piece, each face's strongest and those it had
+                    self.assertLess(max(looked_at), 3 * chitra_index.NAME_LINKS * rows)
+
+    def test_names_and_links_are_those_of_the_plain_method(self):
+        # Every pair in one matrix and every link in another, which only a small library has room for. Ten people
+        # over four years, some faces of nobody, some without a date, some corrected, several in a photo.
+        rng = np.random.default_rng(3)
+        n, people, dim = 900, 10, 32
+
+        def scaled(v):
+            return (v / np.linalg.norm(v, axis=-1, keepdims=True)).astype(np.float32)
+
+        face = scaled(rng.normal(size=(people, dim)))
+        who = rng.integers(-3, people, n)
+        vec = scaled(np.where(who[:, None] >= 0, face[who], scaled(rng.normal(size=(n, dim)))) + 0.11 * rng.normal(size=(n, dim)))
+        year = np.where(rng.random(n) < 0.05, np.nan, rng.uniform(2020, 2024, n))
+        refs, ref_person = scaled(face + 0.1 * rng.normal(size=(people, dim))), list(range(people))
+        labels = [(f, int(rng.integers(people))) for f in range(0, 200, 10)]
+        nots = [(f, int(who[f])) for f in range(205, 400, 10) if who[f] >= 0]
+        photo = np.arange(n) // 3
+        years = year.astype(np.float32)
+
+        def links(photo):
+            alike = vec @ vec.T
+            alike[~(np.abs(years[:, None] - years[None]) <= 0.5) | (photo[:, None] == photo[None])] = -1
+            best = np.argsort(-alike, axis=1)[:, :10]
+            i, j = np.repeat(np.arange(n), 10), best.ravel()
+            strong = alike[i, j] >= 0.65
+            linked = np.zeros((n, n), np.float32)
+            linked[i[strong], j[strong]] = alike[i[strong], j[strong]]
+            return np.maximum(linked, linked.T)
+
+        for rows, columns in ((512, 8192), (100, 70)):
+            with mock.patch.object(chitra_index, "LINK_ROWS", rows), mock.patch.object(chitra_index, "LINK_COLUMNS", columns):
+                lo, hi, w = chitra_index.face_links(vec, year, photo)
+            found = np.zeros((n, n), np.float32)
+            found[lo, hi] = found[hi, lo] = w
+            expected = links(photo)
+            self.assertGreater(np.count_nonzero(expected), 5 * n)
+            self.assertTrue(np.array_equal(found > 0, expected > 0))
+            self.assertTrue(np.allclose(found, expected))
+
+        # The names, with each face in a photo of its own: whom the links name, else the nearest picture.
+        alone = np.arange(n)
+        linked = links(alone)
+        degree = np.maximum(linked.sum(1), 1e-9)
+        pull = linked / np.sqrt(degree[:, None] * degree[None])
+        likeness = vec @ refs.T
+        may = np.ones((n, people), bool)
+        for f, p in labels:
+            may[f] = np.arange(people) == p
+        for f, p in nots:
+            may[f, p] = False
+        start = np.zeros((n, people))
+        for p in range(people):
+            for f in np.argsort(-np.where(may[:, p], likeness[:, p], -9))[:5]:
+                start[f, p] = likeness[f, p] * (likeness[f, p] >= 0.6)
+        for f, p in labels:
+            start[f] = np.arange(people) == p
+        state = start
+        for _ in range(40):
+            state = 0.9 * pull @ state + 0.1 * start
+            for f, p in nots:
+                state[f, p] = 0
+        likeness = np.where(may, likeness, -9)
+        whole = state.sum(1)
+        reached = (state.max(1) >= 1e-4) & (state.max(1) >= 0.5 * whole)
+        nearest = np.where(likeness.max(1) >= 0.46, likeness.argmax(1), NOBODY)
+        expected = np.where(reached, state.argmax(1), nearest)
+        for f, p in labels:
+            expected[f] = p
+        for piece in (chitra_index.NAME_PIECE, 2000):
+            with mock.patch.object(chitra_index, "NAME_PIECE", piece), mock.patch.object(chitra_index, "NAME_STATE", 7 * n):
+                owner, _ = chitra_index.name_faces(vec, year, alone, refs, ref_person, labels, nots, people)
+            self.assertEqual(np.flatnonzero(owner != expected).tolist(), [])
+        self.assertGreater(np.count_nonzero(reached), n / 2)
+        self.assertGreater(np.count_nonzero(~reached & (expected >= 0)), 20)
+        self.assertGreater(np.count_nonzero(expected < 0), 20)
+
+    def test_the_worker_leaves_the_other_cores_alone(self):
+        # Every thread of numpy's that is there spins between the many small products of the naming (#821).
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); import index_worker; import numpy as np\n"
+                  "a = np.ones((512, 128), np.float32); b = np.ones((8192, 128), np.float32); a @ b.T\n"
+                  "print(next(line.split()[1] for line in open('/proc/self/status') if line.startswith('Threads:')))")
+        env = {k: v for k, v in os.environ.items() if k != "OPENBLAS_NUM_THREADS"}
+        threads = subprocess.run([sys.executable, "-B", "-c", script, os.path.dirname(__file__)], env=env, check=True,
+                                 capture_output=True, text=True).stdout
+        self.assertEqual(int(threads), 1)
 
 
 # --- in a build, from the catalog ------------------------------------------------------------------------------

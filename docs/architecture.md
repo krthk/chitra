@@ -1180,8 +1180,11 @@ otherwise contact Microsoft. The worker is the only one that writes
     faces. It looks again when a sync's people pass or its faces pass ends. Measured on faces confirmed by hand in a real library, with a fifth of them hidden
     at a time: wrong names 24% → 2%, none 15% → 9%, a person twice in a photo 3.8% → 0. Windows of 3, 6 and 12
     months gave the same within a point or two; links of 0.6 named one of two siblings twice in 7% to 9% of their
-    photos. For about 300,000 faces the step took some 3 minutes and under 1 GB on a busy desktop; the time grows
-    with the faces in a window, and with the people named whose names spread. Its `start` and `progress` events
+    photos. For about 300,000 faces the step took 1 to 2.5 minutes of one core, a fast or a slow one of a busy desktop,
+    and a build under 1 GB; the time grows with the faces in a window, and with the people named whose names spread. It
+    uses one core by choice: numpy's OpenBLAS would split each small product over all of them, where its threads mostly
+    wait for each other (46 CPU-minutes on 24 threads, and slower, #821), so the worker sets `OPENBLAS_NUM_THREADS=1`
+    before numpy loads. The models run in ONNX Runtime, which has threads of its own. Its `start` and `progress` events
     (`stage` `names`, in steps: link pieces, then rounds) let the app stop it, as any stage, when it runs on battery.
   - *Privacy:* the vectors exist only in `index.db`. Only people named in iCloud can be searched for;
     nothing groups or names the faces of others.
