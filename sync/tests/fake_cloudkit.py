@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import http.client
 import io
 import plistlib
 import random
@@ -89,6 +90,10 @@ class FakeTransport(BaseAdapter):
         resp.headers.update(*headers)
         resp.raw = io.BytesIO(body)
         resp.headers["Content-Length"] = str(len(body))
+        message = http.client.HTTPMessage()  # as urllib3 keeps it, or requests takes no Set-Cookie
+        for name, value in resp.headers.items():
+            message[name] = value
+        resp.raw._original_response = SimpleNamespace(msg=message)  # type: ignore[attr-defined]
         resp.url = request.url or ""
         resp.request = request
         self.responses.append(resp)

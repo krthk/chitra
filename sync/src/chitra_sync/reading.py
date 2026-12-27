@@ -127,6 +127,10 @@ class _ExpiredAssetUrlError(RuntimeError):
     """Raised when an asset CDN URL returns 401/403/410 (signed URL expired, retry via lookup)."""
 
 
+class _CalledOff(Exception):
+    """A request its caller no longer wants: not sent, so neither failed nor kept."""
+
+
 class _AssetHttpError(RuntimeError):
     """Any other HTTP error to an asset GET."""
 
@@ -1201,6 +1205,13 @@ class CloudKitReading:
         """Whether a newer sign-in owns this sync's session. Does not report or end anything."""
         with self._state_lock:
             return self._replaced_locked(self._sync_session)
+
+    def _session_gone(self) -> bool:
+        """Whether this sync's session is no longer the open one: a newer sign-in replaced it, a sign-in
+        to another account closed it (account_mismatch), or signing out has begun."""
+        api, guard = self._sync_session
+        with self._state_lock:
+            return self._retired or self._api is not api or self._api_guard is not guard
 
     def _crawl_zone_newest_first(
         self,
@@ -2605,13 +2616,11 @@ class CloudKitReading:
             self.db.people_done(zone_name)
 
     def _people_interrupted(self, failed: set[str]) -> bool:
-        return self._people_halted() or self._sync_next_mode is not None or len(failed) >= FACE_CROP_MAX_FAILURES
-
-    def _people_halted(self) -> bool:
-        """Whether the people pass may ask iCloud for nothing more: a pause, a shutdown or sign-out, a
-        newer session, or a throttle. A worker asks too, as any of them can come after a crop was
-        handed to it."""
-        return self._sync_stopping() or self._session_replaced() or self._face_crops_held_until > 0
+        """Whether the people pass asks iCloud for nothing more. Asked before each page, before a crop
+        is handed to a worker, and by the worker before each request it sends: any of these can come
+        in between."""
+        return (self._sync_stopping() or self._session_gone() or self._sync_next_mode is not None
+                or self._face_crops_held_until > 0 or len(failed) >= FACE_CROP_MAX_FAILURES)
 
     def _hold_face_crops(self, wait_s: float | None) -> None:
         """After a throttle, end the people pass and start none for ``wait_s``. None: it was no throttle."""
@@ -2637,20 +2646,26 @@ class CloudKitReading:
             failed.update(crop_ids)
             self._failed_face_crops.update(crop_ids)
 
+        def called_off() -> None:
+            if self._people_interrupted(failed):
+                raise _CalledOff
+
         def get(url: str) -> bytes | None:
-            """On a worker, which only asks: this thread writes the files and the catalog. None:
-            the pass was halted before this crop was asked for."""
-            if self._people_halted():
-                return None
+            """On a worker, which only asks: this thread writes the files and the catalog. None: the
+            pass stopped before this crop was asked for, or before a redirect was followed."""
             try:
-                return self._open_url_download_service(_private_service(getattr(lib, "service", None)), url).content
+                called_off()
+                return self._open_url_download_service(
+                    _private_service(getattr(lib, "service", None)), url, before_redirect=called_off).content
+            except _CalledOff:
+                return None
             except Exception as exc:
                 self._hold_face_crops(_throttle_wait_s(exc))  # now, while this thread may be busy with a file
                 raise
 
         def store(crop_id: str, got: Future[bytes | None]) -> None:
             self._run_pages += 1
-            if self._stop_event.is_set() or self._session_replaced():
+            if self._stop_event.is_set() or self._session_gone():
                 return  # a pause keeps the crops under way: they would be asked for twice
             try:
                 if (data := got.result()) is None:

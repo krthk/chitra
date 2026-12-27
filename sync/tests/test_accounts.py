@@ -110,6 +110,39 @@ class AccountTestCase(unittest.TestCase):
             return [tuple(r) for r in self.srv.db._conn.execute(f"SELECT {columns} FROM {name} ORDER BY 1, 2")]
 
 
+class SignInDuringASyncTests(AccountTestCase):
+    def test_a_sign_in_to_another_account_stops_the_face_crops(self) -> None:
+        """Someone signs in to another account while Alice's people pass downloads her crops: the account
+        mismatch closes her session, so nothing more is asked for or stored under it (#844)."""
+        zone = self.zones[ALICE]
+        for n in range(12):
+            zone.set_crop(f"{zone.prefix}crop{n:02d}", f"{zone.prefix}person")
+        self.srv._do_auth_login(ALICE, "pw")
+        lock, asked, go_on = threading.Lock(), [], threading.Event()
+        self.addCleanup(go_on.set)
+
+        def hook(rpc: str, _offset: int) -> None:
+            if rpc == "face":
+                with lock:
+                    asked.append(self.auth_states()[-1])
+                go_on.wait(10)  # the first four wait until Bob has signed in
+        zone.fault_hook = hook
+        old = self.srv
+        old.handle_command({"cmd": "sync_start", "mode": "incremental"})
+        self.wait(lambda: len(asked) == 4, "four crops under way")
+        self.srv._do_auth_login(BOB, "pw")
+        self.assertEqual(self.auth_states()[-1], "account_mismatch")
+        go_on.set()
+        old._sync_thread.join(10)
+        self.assertFalse(old._sync_thread.is_alive())
+        self.assertEqual(asked, ["authenticated"] * 4)
+        with old.db._lock:
+            cached = old.db._conn.execute("SELECT COUNT(*) FROM face_crops WHERE cached = 1").fetchone()[0]
+        self.assertEqual(cached, 0)
+        faces = self.root / "cache/faces"
+        self.assertEqual([p for p in faces.rglob("*") if p.is_file()] if faces.exists() else [], [])
+
+
 class SignOutTests(AccountTestCase):
     def test_a_request_that_finishes_after_sign_out_leaves_no_session_behind(self) -> None:
         for method in ("get", "request_raw"):

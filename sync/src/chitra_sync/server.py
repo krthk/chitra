@@ -171,10 +171,14 @@ def _request_validated_asset(
     headers: dict[str, str] | None = None,
     timeout: tuple[int, int] = (15, 120),
     max_redirects: int = 5,
+    before_redirect: Callable[[], None] | None = None,
 ) -> Any:
-    """GET an Apple CDN asset URL while validating scheme, host, and every redirect hop."""
+    """GET an Apple CDN asset URL while validating scheme, host, and every redirect hop.
+    ``before_redirect`` runs before each hop after the first, and may raise to follow it no further."""
     current = url
-    for _ in range(max_redirects + 1):
+    for hop in range(max_redirects + 1):
+        if hop and before_redirect is not None:
+            before_redirect()
         if not _is_safe_asset_url(current):
             raise ValueError("Rejected untrusted asset download URL")
         kwargs: dict[str, Any] = {"stream": True, "timeout": timeout, "allow_redirects": False}
@@ -3916,11 +3920,12 @@ class SyncServer(CloudKitReading):
             raise ExportsHeldError(own=True)
         return None
 
-    def _open_url_download_service(self, service: Any, url: str) -> Any:
+    def _open_url_download_service(self, service: Any, url: str, *,
+                                   before_redirect: Callable[[], None] | None = None) -> Any:
         session = getattr(service, "session", None)
         if session is not None and callable(getattr(session, "request_raw", None)):
             # Not get(): it raises on 401/403/410 as if iCloud had rejected the session.
-            resp = _request_validated_asset(session, url, timeout=(15, 120))
+            resp = _request_validated_asset(session, url, timeout=(15, 120), before_redirect=before_redirect)
             status = getattr(resp, "status_code", 200)
             if isinstance(status, int) and status in (401, 403, 410):
                 close_fn = getattr(resp, "close", None)
