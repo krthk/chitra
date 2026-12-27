@@ -5270,7 +5270,7 @@ private slots:
         QCOMPARE(backend.allCount(), 12);
         QCOMPARE(backend.favoritesCount(), 1);
 
-        // 2. From Favorites (SQLite fallback via CatalogLoader + data_version count cache):
+        // 2. From Favorites (SQLite fallback via CatalogLoader and its cached counts):
         // must match the in-RAM slice byte-for-byte.
         backend.setView("favorites");
         QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 1, kWorkerMs);
@@ -5293,13 +5293,13 @@ private slots:
         backend.setLibrary("both");
         QTRY_COMPARE_WITH_TIMEOUT(model->totalAssets(), 12, kWorkerMs);
 
-        // 4. External DB write (favorite + delete + new named person) invalidates PRAGMA data_version
+        // 4. External DB write (favorite + delete + new named person) moves the catalog's revision:
         // counts cache, parked snapshot, and SearchController's cached people names.
         QVERIFY(execSql(dbPath,
                         "UPDATE assets SET is_favorite = 1 WHERE asset_id = '" + rows[6].id.toUtf8() + "';"
                         "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + rows[7].id.toUtf8() + "';"
                         "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Elena');"));
-        backend.setView("favorites"); // triggers CatalogLoader full load against updated data_version
+        backend.setView("favorites"); // triggers CatalogLoader full load at the new revision
         QTRY_COMPARE_WITH_TIMEOUT(backend.favoritesCount(), 2, kWorkerMs);
         QCOMPARE(backend.allCount(), 11);
         QCOMPARE(backend.peopleCount(), 1);

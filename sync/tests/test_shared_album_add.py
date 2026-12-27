@@ -968,8 +968,10 @@ class SharedAlbumAddTests(SharedAlbumRig):
         self.assertEqual(self.hosts.endpoints(), ["webgetalbumslist"])  # no members read: nothing else changed
         self.assertEqual(len(self.events("albums_updated")), 1)
         self.forget()
+        revision = self.sql("SELECT revision FROM catalog_revision")
         self.srv._sync_shared_albums(self.srv._shared_stream_lib)
         self.assertEqual(self.events("albums_updated"), [])
+        self.assertEqual(self.sql("SELECT revision FROM catalog_revision"), revision)  # the app reads nothing again
 
     def test_stalled_shared_album_listing_before_post_times_out_cleanly(self) -> None:
         from chitra_sync import sessionguard

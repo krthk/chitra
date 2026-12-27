@@ -37,6 +37,7 @@ void PreviewPreparation::refresh() {
     m_active = true;
     m_afterRowid = 0;
     m_exhausted = false;
+    m_foundWork = false;
     advance();
 }
 
@@ -104,6 +105,8 @@ void PreviewPreparation::advance() {
         return;
     if (m_exhausted) {
         m_active = false;
+        if (!m_foundWork)
+            m_preparedRevision = m_passRevision;
         emit finished();
         if (m_refreshAgain) {
             m_refreshAgain = false;
@@ -113,17 +116,20 @@ void PreviewPreparation::advance() {
     }
     m_scanBusy = true;
     const qint64 after = m_afterRowid;
-    m_pool.start([this, after] {
+    m_pool.start([this, after, prepared = m_preparedRevision] {
         qint64 cursor = after;
         QList<Item> requests;
         QStringList ready;
         QString failure;
         bool exhausted = false;
+        qint64 revision = 0;
         CatalogDb db(m_dbPath);
         sqlite3 *reader = nullptr;
         sqlite3_stmt *scan = nullptr;
         if (!db.open(&failure)) {
             exhausted = true;
+        } else if (after == 0 && (revision = db.revision()) != 0 && revision == prepared) {
+            exhausted = true; // nothing was added or changed since, and no preview removed
         } else if (sqlite3_open_v2(QFile::encodeName(m_dbPath).constData(), &reader, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
             failure = QStringLiteral("Could not read preview preparation catalog");
             exhausted = true;
@@ -181,8 +187,12 @@ void PreviewPreparation::advance() {
         sqlite3_finalize(scan);
         if (reader)
             sqlite3_close(reader);
-        QMetaObject::invokeMethod(this, [this, cursor, requests, ready, exhausted, failure] {
+        QMetaObject::invokeMethod(this, [this, after, revision, cursor, requests, ready, exhausted, failure] {
             m_scanBusy = false;
+            if (after == 0)
+                m_passRevision = revision;
+            if (!requests.isEmpty() || !failure.isEmpty())
+                m_foundWork = true;
             m_afterRowid = cursor;
             m_exhausted = exhausted;
             for (const QString &key : ready)

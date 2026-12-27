@@ -137,13 +137,17 @@ public:
     // wrap several reads in one WAL snapshot so the day skeleton, counts and rows agree.
     bool beginRead();
     void endRead();
+    // Whether any of the reads since beginRead() failed. Each of them just returns what it got, so what
+    // they gave is worth showing, but not worth keeping for as long as revision() stands still.
+    bool readFailed() const;
     // (local_day, photos) for the filter in grid order, from the covering day index.
     QVector<QPair<int, int>> loadDayCounts(const CatalogFilter &filter) const;
     // Highest assets.rowid; rows inserted later get a larger one.
     qint64 maxAssetRowid() const;
-    // PRAGMA data_version on this connection: changes whenever another connection commits.
-    // Call inside an active read snapshot so it reflects what that snapshot sees.
-    qint64 dataVersion() const;
+    // Moves with every write to what the grid, the counts, the album list and the map read, and with
+    // every removed preview, by any process (migration 026). 0: could not be read. Call it inside the
+    // read it is for, or before it: a write in between is then read again, not missed.
+    qint64 revision() const;
     // Streams the filter's photos in grid order. afterRowid >= 0 limits it to rows inserted
     // after that rowid (a rowid range scan). The sink returns false to stop early.
     bool streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
@@ -203,6 +207,9 @@ private:
     bool hasSharedAlbumsSourceLocked() const;
     sqlite3_stmt *prepareKeptLocked(sqlite3_stmt *&kept, const char *sql) const;
     int countAlbumAssets(const CatalogFilter &filter) const;
+    // Notes a failure for readFailed(). result: of a prepare, or of the finalize (or reset) after a
+    // statement's steps, which returns the error they ended with.
+    bool readOkLocked(int result) const;
 
     QString m_dbPath;
     QString m_migrationsDir;
@@ -213,6 +220,7 @@ private:
     mutable sqlite3_stmt *m_assetStmt = nullptr;
     mutable sqlite3_stmt *m_cachePathStmt = nullptr;
     mutable sqlite3_stmt *m_viewerPathsStmt = nullptr;
+    mutable bool m_readFailed = false;
     mutable QMutex m_mutex;
 };
 

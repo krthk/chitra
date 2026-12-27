@@ -381,6 +381,9 @@ class SharedAlbumRemoveTests(unittest.TestCase):
     def test_an_upgraded_catalog_reads_each_shared_album_once_and_keeps_its_posts_until_then(self) -> None:
         self.srv.shutdown()
         with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as db, db:
+            for (trigger,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
+                db.execute(f"DROP TRIGGER {trigger}")  # 026
+            db.execute("DROP TABLE catalog_revision")
             db.execute("DROP TABLE shared_posts_waiting")  # 025
             db.execute("ALTER TABLE upload_queue DROP COLUMN post_album_id")
             db.execute("ALTER TABLE album_assets DROP COLUMN can_remove")  # 024

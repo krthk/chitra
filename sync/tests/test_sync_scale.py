@@ -7,6 +7,8 @@ patched page/chunk sizes so they finish in a few seconds.
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import os
 import random
 import signal
@@ -358,6 +360,25 @@ class CrawlPipelineTests(_Tmp):
         self.assert_matches_remote(zone)
         self.assertEqual(self._done(), 1)
 
+    def test_a_crawl_writes_many_photos_with_one_statement(self) -> None:
+        # Each statement that writes assets or masters costs a savepoint, spilled to a file (_insert_rows).
+        srv, _, _ = make_server(self.tmp, [FakeZone(count=1000)])
+        try:
+            statements: list[str] = []
+            with srv.db._lock:
+                srv.db._conn.set_trace_callback(statements.append)
+            srv._run_sync("incremental")
+            with srv.db._lock:
+                srv.db._conn.set_trace_callback(None)
+            # A trigger traces the statement that fired it again.
+            starts = [sql.split("(")[0].strip() for sql, _ in itertools.groupby(statements)]
+            self.assertEqual(_query_one(self.db, "SELECT COUNT(*) FROM assets")[0], 1000)
+            for table in ("assets", "masters"):
+                self.assertLessEqual(starts.count(f"INSERT INTO {table}"), 10)
+                self.assertGreater(starts.count(f"INSERT INTO {table}"), 0)
+        finally:
+            srv.shutdown()
+
     def test_a_failed_page_write_stops_the_crawl_workers(self) -> None:
         zone = FakeZone(count=800)
         srv, _, service = make_server(self.tmp, [zone])
@@ -645,6 +666,54 @@ class DeltaTests(_Tmp):
         zone.edit(zone.random_live_keys(rng, 300))
         zone.remove_permanently(zone.random_live_keys(rng, 300))
         zone.soft_delete(zone.random_live_keys(rng, 400))
+
+    def test_only_a_sync_that_wrote_something_moves_the_revision(self) -> None:
+        # The app reads the library again after a sync whose revision moved (#824): one that found nothing
+        # new must not move it, and every sort of change must.
+        zone = FakeZone(count=60)
+        shared = FakeZone("SharedSync-1", count=60, prefix="s")
+        zone.add_album("A", zone.live[:5].tolist())
+        srv, _, _ = make_server(self.tmp, [zone, shared])
+        try:
+            def synced() -> int:
+                srv._run_sync("incremental")
+                with contextlib.closing(sqlite3.connect(self.db)) as con:
+                    return con.execute("SELECT revision FROM catalog_revision").fetchone()[0]
+
+            synced()
+            at = synced()  # the passes that follow a first sync are over
+            for what, change in (
+                ("favorite", lambda: zone.set_favorite([zone.live[3]])),
+                ("edit", lambda: zone.edit([zone.live[4]])),
+                ("new photo", lambda: zone.add_new(1)),
+                ("Recently Deleted", lambda: zone.soft_delete([zone.live[9]])),
+                ("gone", lambda: shared.remove_permanently([shared.live[9]])),
+                ("album renamed", lambda: zone.rename_album("A", "Trip")),
+                ("photo in an album", lambda: zone.add_to_album("A", [zone.live[20]])),
+                ("photo out of an album", lambda: zone.remove_from_album("A", [zone.live[20]])),
+            ):
+                with self.subTest(what):
+                    self.assertEqual(synced(), at)
+                    change()
+                    moved = synced()
+                    self.assertGreater(moved, at)
+                    at = moved
+            self.assertEqual(synced(), at)
+        finally:
+            srv.shutdown()
+
+    def test_what_a_sync_reports_counts_photos_not_moves_of_the_revision(self) -> None:
+        zone = self._crawled(60)
+        srv, sink, _ = make_server(self.tmp, [zone])
+        try:
+            srv._run_sync("incremental")
+            for change, told in ((lambda: zone.add_new(3), 3), (lambda: zone.set_favorite(list(zone.live[5:7])), 2)):
+                sink.batches.clear()
+                change()
+                srv._run_sync("incremental")
+                self.assertEqual(sum(b["inserted"] + b["updated"] for b in sink.batches), told)
+        finally:
+            srv.shutdown()
 
     def test_large_delta_applied_in_bounded_chunks_with_coalesced_batches(self) -> None:
         zone = self._crawled()

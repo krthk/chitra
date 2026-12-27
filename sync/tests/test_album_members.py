@@ -280,6 +280,9 @@ class AlbumMembersTests(unittest.TestCase):
                 self.srv = None
                 before = self.stored()
                 self.sql("ALTER TABLE albums DROP COLUMN members_pending")
+                for (trigger,) in self.sql("SELECT name FROM sqlite_master WHERE type = 'trigger'"):
+                    self.sql(f"DROP TRIGGER {trigger}")  # 026
+                self.sql("DROP TABLE catalog_revision")
                 self.sql("DROP TABLE shared_posts_waiting")  # 025
                 self.sql("ALTER TABLE upload_queue DROP COLUMN post_album_id")
                 self.sql("ALTER TABLE album_assets DROP COLUMN can_remove")  # 024
