@@ -438,6 +438,54 @@ class IndexTest(WorkerTest):
         self.assertLessEqual(read["Embedded"].call_count, 2 * 2)  # as the build begins, and to count what is left
         self.assertLessEqual(read["ReadRow"].call_count, 2 * 8)  # each stage reads them again
 
+    def test_a_build_of_some_photos_does_no_more_work_in_a_larger_library(self):
+        names = [f"p{i}" for i in range(6)]
+        for name in names:
+            self.library.add(name, b"1 0 0 0")
+        self.build()
+        connect = sqlite3.connect
+
+        def steps_of_a_batch(key: str) -> int:
+            """How many instructions SQLite runs for it, in the catalog and in the index."""
+            steps = 0
+
+            def step() -> None:
+                nonlocal steps
+                steps += 1
+
+            def connect_and_count(*args, **options):
+                db = connect(*args, **options)
+                db.set_progress_handler(step, 1)
+                return db
+
+            for name in names[2:4]:  # every stage has work
+                self.edit(name, f"{key}-{name}", b"0 0 0 1\nwords\nface 1 0 0 0")
+            with mock.patch.object(sqlite3, "connect", connect_and_count):
+                done = self.build(*(f"--photo={name}" for name in names[2:4]))
+            self.assertEqual((done["indexed"], done["text"]["read"], done["faces"]["read"]), (2, 2, 2))
+            return steps
+
+        steps_of_a_batch("first")  # after it, both batches find text and faces to remove
+        small = steps_of_a_batch("small")
+        many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) INSERT INTO "
+        self.library.sql(many + "assets (source_id, asset_id, master_id) SELECT 'icloud', 'q' || i, 'q' || i FROM n")
+        self.index_sql(many + "embeddings (source_id, asset_id, image_key, vector) SELECT 'icloud', 'q' || i, 0, x'00' FROM n")
+        self.index_sql(many + "ocr (source_id, asset_id, state, image_key, rule) SELECT 'icloud', 'q' || i, 'skipped', 0, '' FROM n")
+        self.index_sql(many + "face_photos (source_id, asset_id, state, image_key, model) SELECT 'icloud', 'q' || i, 'read', 0, '' FROM n")
+        self.index_sql(many + "lacking SELECT 'icloud', 'q' || i FROM n")
+        self.index_sql("UPDATE meta SET value = ? WHERE key = 'newest'", 5000 + len(names))
+        self.assertLess(steps_of_a_batch("large"), small + 1000)  # one for each photo would be 5,000
+
+    def test_photos_named_come_in_the_order_of_all(self):
+        for i, taken in enumerate([5, 7, 5, 1, 7, 5, 9]):
+            self.library.add(f"p{(i * 3) % 7}", b"1 0 0 0", capture_epoch_ms=taken)
+        self.library.add("hidden", None, is_hidden=1)
+        photos = chitra_index.live_photos(self.library.catalog)
+        self.assertEqual([p.asset_id for p in photos], ["p4", "p3", "p5", "p0", "p1", "p6", "p2"])
+        for some in (photos, photos[1:6], photos[::2]):
+            named = {p.asset_id for p in some} | {"hidden", "unknown"}
+            self.assertEqual(chitra_index.live_photos_since(self.library.catalog, named, None)[0], some)
+
     def test_a_search_says_how_many_photos_it_lacks_after_a_build_of_some(self):
         self.add_mixed()
         # A photo hidden or deleted since it was counted goes on counting (docs/architecture.md); here none was lacking.

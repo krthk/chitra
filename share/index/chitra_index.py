@@ -693,7 +693,8 @@ def live_photos_since(catalog: Path, only: Set[str], since: int | None) -> tuple
     """Every photo and video the index may hold, or those with an ID in `only` if it has any, newest first; the
     highest rowid there is: a photo that a sync adds later gets a higher one, and keeps it; and the IDs of all that
     came after rowid `since`. Cache keys as in CacheManager::lookupKeys."""
-    named, ids = named_only(only)
+    # Each of those named is looked up. CROSS JOIN, as SQLite would else go through every live photo for them.
+    listed, named, ids = ("json_each(?) n CROSS JOIN ", " AND a.asset_id = n.value", [json.dumps([*only])]) if only else ("", "", [])
     sql = f"""
         SELECT a.source_id, a.asset_id, a.key, a.media_kinds, a.edited_checksum, a.composite, a.video, a.original,
                t.rel_path, c.rel_path, p.rel_path, d.rel_path, e.rel_path, o.rel_path, q.rel_path
@@ -704,7 +705,7 @@ def live_photos_since(catalog: Path, only: Set[str], since: int | None) -> tuple
                      -- The app, too, shows a cached original when there is no medium. NULL: not this photo's.
                      CASE WHEN a.has_adjustments = 0 AND COALESCE(m.item_type, 'image') != 'video'
                           THEN COALESCE(m.original_checksum, '') END AS original
-              FROM assets a
+              FROM {listed}assets a
               LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
               WHERE a.source_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0{named}) a
         LEFT JOIN cache_entries t ON t.cache_key = a.key AND t.tier = 'thumb'
@@ -714,7 +715,7 @@ def live_photos_since(catalog: Path, only: Set[str], since: int | None) -> tuple
         LEFT JOIN cache_entries e ON e.cache_key = a.composite AND e.tier = 'display'
         LEFT JOIN cache_entries o ON o.cache_key = a.original AND o.tier = 'original'
         LEFT JOIN cache_entries q ON q.cache_key = a.composite AND q.tier = 'original' AND a.original IS NOT NULL
-        ORDER BY a.capture_epoch_ms DESC"""
+        ORDER BY a.capture_epoch_ms DESC, a.asset_id"""
 
     def photo(source, asset, key, kinds, edited, composite, video, original, thumb, own_thumb, preview,
               medium, own_medium, original_file, own_original) -> Photo:
@@ -732,14 +733,9 @@ def live_photos_since(catalog: Path, only: Set[str], since: int | None) -> tuple
             newest, = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM assets").fetchone()
             later = db.execute("SELECT source_id, asset_id FROM assets NOT INDEXED WHERE rowid > ? AND source_id = ? "
                                "AND is_deleted = 0 AND is_hidden = 0", (since, SOURCE)).fetchall()
-            return [photo(*row) for row in db.execute(sql, (SOURCE, *ids))], newest, later
+            return [photo(*row) for row in db.execute(sql, (*ids, SOURCE))], newest, later
     except sqlite3.Error as error:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
-
-
-def named_only(only: Set[str]) -> tuple[str, tuple[str, ...]]:
-    """What a query with `source_id = ?` goes on with to read only these photos, and its values. Nothing for all."""
-    return (" AND asset_id IN (SELECT value FROM json_each(?))", (json.dumps([*only]),)) if only else ("", ())
 
 
 def some(*paths: str | None) -> tuple[str, ...]:
@@ -944,9 +940,10 @@ Embedded = namedtuple("Embedded", "image_key rendition")
 
 def rows_of(db: sqlite3.Connection, table: str, columns: str, only: Set[str]) -> Iterator[tuple]:
     """The ID and these columns of every photo in the table, or of those named in `only` if there are any."""
-    named, ids = named_only(only)
-    return db.execute(f"SELECT source_id, asset_id, {columns} FROM {table}" + (f" WHERE source_id = ?{named}" if only else ""),
-                      (SOURCE, *ids) if only else ())
+    if not only:
+        return db.execute(f"SELECT source_id, asset_id, {columns} FROM {table}")
+    return db.execute(f"SELECT source_id, asset_id, {columns} FROM {table} WHERE source_id = ? "
+                      "AND asset_id IN (SELECT value FROM json_each(?))", (SOURCE, json.dumps([*only])))
 
 
 def embedded_rows(db: sqlite3.Connection, only: Set[str] = frozenset()) -> dict[tuple[str, str], Embedded]:
@@ -1069,11 +1066,13 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             # those named and those that came since are looked at, and the others stay as they were counted.
             counted = {(source, asset) for source, asset, _ in rows_of(db, "lacking", "NULL", args.photo)}
             lacking = {p.id for p in photos if not embedded(known.get(p.id), p)}.union(later)
-            db.executemany("DELETE FROM lacking WHERE source_id = ? AND asset_id = ?", counted - lacking)
-            db.executemany("INSERT OR IGNORE INTO lacking VALUES (?, ?)", lacking - counted)
-            if since or not args.photo:  # else it was never counted
-                total, = db.execute("SELECT COUNT(*) FROM lacking").fetchone()
-                db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [("newest", str(newest)), ("lacking", str(total))])
+            fewer = db.executemany("DELETE FROM lacking WHERE source_id = ? AND asset_id = ?", counted - lacking).rowcount
+            more = db.executemany("INSERT OR IGNORE INTO lacking VALUES (?, ?)", lacking - counted).rowcount
+            if args.photo:  # neither is there until a build of all has counted
+                db.execute("UPDATE meta SET value = value + ? WHERE key = 'lacking'", (more - fewer,))
+                db.execute("UPDATE meta SET value = ? WHERE key = 'newest'", (newest,))
+            else:
+                db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [("newest", str(newest)), ("lacking", str(len(lacking)))])
             del counted, lacking, later
 
         # With --photo the model isn't downloaded. Those named that aren't indexed yet are, with the model here: a
