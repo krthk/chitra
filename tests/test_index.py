@@ -1500,13 +1500,19 @@ class ThreadsTest(unittest.TestCase):
             def _init_sess_opts(config):
                 return Options()
 
-        class RapidOcr:  # it makes each model's session when that is first asked for
+        class RapidOcr:  # it makes each model's session when that is first asked for, from its engine's settings
             def __init__(self, params):
+                self.cuda = params.get("EngineConfig.onnxruntime.use_cuda", False)
                 for part in ("det", "cls", "rec"):
                     setattr(self, f"_load_{part}_model", partial(self.load, f"text {part}"))
 
             def load(self, name):
-                made.setdefault(name, OrtInferSession._init_sess_opts({}))
+                made.setdefault(name, OrtInferSession._init_sess_opts({"use_cuda": self.cuda}))
+                provider = "CUDAExecutionProvider" if self.cuda else "CPUExecutionProvider"
+                return mock.Mock(session=mock.Mock(session=mock.Mock(get_providers=lambda: [provider])))
+
+            def __call__(self, image):
+                pass
 
         own = OrtInferSession._init_sess_opts
         runtime = mock.Mock(SessionOptions=Options, InferenceSession=session)
@@ -1521,11 +1527,11 @@ class ThreadsTest(unittest.TestCase):
             chitra_index.SiglipImages("images", 384, use_gpu)
             chitra_index.FaceReader("detector", "embedder", use_gpu)
             chitra_index.SiglipTexts(mock.Mock(token_table=("table", 0, (1, 1)), path=lambda *_: "prompts"), Path())
-            if not use_gpu:
-                engine = chitra_index.TextReader({}, False).engine
-                self.assertIs(OrtInferSession._init_sess_opts, own)
-                for load in (engine._load_det_model, engine._load_cls_model, engine._load_rec_model):
-                    load()  # as reading the first photo does
+            reader = chitra_index.TextReader({}, use_gpu)
+            self.assertEqual(reader.provider, "cuda" if use_gpu else "cpu")
+            self.assertIs(OrtInferSession._init_sess_opts, own)
+            for load in (reader.engine._load_det_model, reader.engine._load_cls_model, reader.engine._load_rec_model):
+                load()  # as reading the first photo does
         return made
 
     def test_text_and_faces_take_few_threads_that_sleep_while_they_wait(self):
@@ -1542,7 +1548,8 @@ class ThreadsTest(unittest.TestCase):
                          dict.fromkeys(("images", "detector", "embedder", "prompts", "text det", "text cls", "text rec"), few))
         self.assertEqual({options.entries.get("session.intra_op.allow_spinning") for options in made.values()}, {"0"})
         self.assertEqual({name: options.intra_op_num_threads for name, options in self.options(24, use_gpu=True, gentle=True).items()},
-                         {"images": 0, "detector": 0, "embedder": 0, "prompts": few})  # these are always on the CPU
+                         {"images": 0, "detector": 0, "embedder": 0, "prompts": few,  # these are always on the CPU
+                          "text det": 0, "text cls": 0, "text rec": 0})
 
     def test_on_battery_a_gpu_still_gets_its_photos_as_fast(self):
         for gentle, provider, workers in ((True, "cpu", 1), (True, "cuda", 8), (False, "cpu", 8)):
@@ -1552,12 +1559,19 @@ class ThreadsTest(unittest.TestCase):
                 self.assertEqual(list(chitra_index.decoded(str.upper, [("a", "b")], 2, provider)), [(("a", "b"), "B")])
                 pool.assert_called_once_with(workers)
 
-    def test_describing_photos_and_the_gpu_keep_the_runtimes_own(self):
+    def test_describing_photos_and_the_gpu_keep_the_runtimes_thread_count(self):
         for made in ({"images": self.options(24)["images"]}, self.options(24, use_gpu=True)):
             for name, options in made.items():
                 with self.subTest(model=name):
-                    self.assertEqual((options.intra_op_num_threads, options.entries),
-                                     (0, {"session.intra_op.allow_spinning": "0"} if name == "prompts" else {}))
+                    self.assertEqual(options.intra_op_num_threads, 0)
+
+    def test_no_model_spins_while_it_waits(self):
+        for cores, use_gpu, gentle in ((24, False, False), (24, True, False), (24, False, True), (24, True, True), (4, False, False)):
+            made = self.options(cores, use_gpu, gentle)
+            self.assertEqual(set(made), {"images", "detector", "embedder", "prompts", "text det", "text cls", "text rec"})
+            for name, options in made.items():
+                with self.subTest(cores=cores, use_gpu=use_gpu, gentle=gentle, model=name):
+                    self.assertEqual(options.entries, {"session.intra_op.allow_spinning": "0"})
 
 
 if __name__ == "__main__":

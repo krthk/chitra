@@ -1247,6 +1247,8 @@ otherwise contact Microsoft. The worker is the only one that writes
     wait for each other (46 CPU-minutes on 24 threads, and slower, #821), so the worker sets `OPENBLAS_NUM_THREADS=1`
     before numpy loads. The models run in ONNX Runtime, which has threads of its own: one for each core to describe
     photos, but without a GPU at most four for text and faces, whose small models gain nothing from more (#840). The
+    threads of every model, also on a GPU, sleep while they wait rather than spin, which on a busy machine only took
+    CPU time from the app and from each other. The
     `start` and `progress` events of naming (`stage` `names`, in steps: link pieces, then rounds) let the app stop it,
     as any stage, for the battery's sake.
   - *Privacy:* the vectors exist only in `index.db`. Only people named in iCloud can be searched for;
