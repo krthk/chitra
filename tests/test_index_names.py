@@ -428,11 +428,14 @@ class NameFacesTest(unittest.TestCase):
         # Every thread of numpy's that is there spins between the many small products of the naming (#821).
         script = ("import sys; sys.path.insert(0, sys.argv[1]); import index_worker; import numpy as np\n"
                   "a = np.ones((512, 128), np.float32); b = np.ones((8192, 128), np.float32); a @ b.T\n"
+                  "import os; print(os.environ.get('OPENBLAS_NUM_THREADS'))\n"
                   "print(next(line.split()[1] for line in open('/proc/self/status') if line.startswith('Threads:')))")
-        env = {k: v for k, v in os.environ.items() if k != "OPENBLAS_NUM_THREADS"}
-        threads = subprocess.run([sys.executable, "-B", "-c", script, os.path.dirname(__file__)], env=env, check=True,
-                                 capture_output=True, text=True).stdout
-        self.assertEqual(int(threads), 1)
+        env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
+        setting, threads = subprocess.run([sys.executable, "-B", "-c", script, os.path.dirname(__file__)], env=env,
+                                          check=True, capture_output=True, text=True).stdout.split()
+        self.assertEqual(setting, "1")  # also where numpy has another BLAS than the worker's own, as in CI
+        if "openblas" in np.show_config(mode="dicts")["Build Dependencies"]["blas"].get("name", ""):
+            self.assertEqual(int(threads), 1)
 
 
 # --- in a build, from the catalog ------------------------------------------------------------------------------
