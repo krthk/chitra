@@ -942,8 +942,8 @@ private slots:
         QVERIFY(!m.changed);
         QVERIFY(m.editedChanged);
 
-        // A RAM-only day slice has no per-row edited_checksums: an unchanged verify must not
-        // spuriously report editedChanged, and adopts a valid hash for subsequent verifies.
+        // A RAM-only day slice has no per-row edited_checksums: its first verify can't tell whether
+        // one changed, so says it may have (#864), and adopts a valid hash for subsequent verifies.
         {
             chitra::CatalogFilter novFilter;
             novFilter.firstDay = 20261101;
@@ -956,7 +956,7 @@ private slots:
             QVERIFY(loader.waitAndDeliver(10000));
             QVERIFY(!messages.isEmpty());
             QVERIFY(!messages.first().changed);
-            QVERIFY(!messages.first().editedChanged);
+            QVERIFY(messages.first().editedChanged);
             QVERIFY(messages.first().snapshot->editedHashValid);
         }
 

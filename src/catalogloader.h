@@ -67,8 +67,8 @@ public:
     // counts only while the catalog has a Shared Library (CatalogDb::effectiveLibrary).
     void startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs, qint64 recentSinceMs);
     // The photos of a search that isn't ranked (filter.hits) from library, the whole library in memory while it is the
-    // catalog's, with the counts the GUI has: no SQL (#862). If library lacks one of them, they are read as startFullLoad
-    // reads them. library is only read.
+    // catalog's, with the counts the GUI has: no SQL (#862). If anything was written since library was read, or it lacks
+    // one of them, they are read as startFullLoad reads them. library is only read.
     void startSearchInMemory(int generation, const CatalogFilter &filter, SnapshotPtr library, CatalogCounts counts,
                              qint64 newCutoffMs, qint64 recentSinceMs);
     // base must be fully loaded; it is only read.

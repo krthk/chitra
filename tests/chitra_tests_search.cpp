@@ -5597,6 +5597,83 @@ private slots:
         QVERIFY(compared > 1500 && photos > 20000 && fellBack > 300); // both ways, many times
     }
 
+    // A photo deleted or hidden after a search found it, and before its grid is built with no batch yet, is left out as
+    // the catalog's read leaves it out; and the first change to the edited version of a photo a search took from memory
+    // reaches the viewer, though such a snapshot doesn't know its photos' edits (#864).
+    void searchFromMemoryAfterAWriteIsTheCatalogs() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> seed = syncRows("a", QDate(2026, 11, 30), 20, 10);
+        QVERIFY(seedICloudCatalog(dbPath, seed));
+        using Kind = chitra::CatalogLoader::Message::Kind;
+        chitra::CatalogLoader loader(dbPath);
+        QVector<chitra::CatalogLoader::Message> messages;
+        loader.setHandler([&](chitra::CatalogLoader::Message &&m) { messages.push_back(std::move(m)); });
+        const auto take = [&](Kind kind) {
+            chitra::CatalogLoader::Message out;
+            const auto of = [&](const chitra::CatalogLoader::Message &m) { return m.kind == kind || m.kind == Kind::Failed; };
+            if (QTest::qWaitFor([&] { return std::any_of(messages.cbegin(), messages.cend(), of); }, 10000))
+                out = std::move(*std::find_if(messages.begin(), messages.end(), of));
+            messages.clear();
+            return out;
+        };
+        const auto keysOf = [](const chitra::SnapshotPtr &s) {
+            QStringList out;
+            for (int i = 0; s && i < s->size(); ++i)
+                out << s->photo(i).compositeKey();
+            return out;
+        };
+        const auto catalogsRead = [&](const chitra::CatalogFilter &filter) {
+            chitra::CatalogDb db(dbPath);
+            QStringList out;
+            if (db.open())
+                db.streamGridAssets(filter, -1, [&](const chitra::GridAssetRow &row) {
+                    out << QString::fromUtf8(row.sourceId.data(), qsizetype(row.sourceId.size())) + '|'
+                            + QString::fromUtf8(row.assetId.data(), qsizetype(row.assetId.size()));
+                    return true;
+                });
+            return out;
+        };
+        loader.startFullLoad(1, {}, 0, 0);
+        const chitra::SnapshotPtr library = take(Kind::FirstPart).snapshot;
+        QVERIFY(library && library->fullyLoaded());
+        QCOMPARE(library->size(), 200);
+        const auto fromLibrary = [&](const chitra::SnapshotPtr &s) {
+            return s->text.arenas().constFirst().constData() == library->text.arenas().constFirst().constData();
+        };
+        auto hits = std::make_shared<chitra::SearchHits>();
+        for (qsizetype i = 0; i < seed.size(); i += 2)
+            hits->keys.add("icloud", seed[i].id.toStdString());
+        chitra::CatalogFilter search;
+        search.hits = hits;
+
+        // Nothing written since the library was read: from memory.
+        loader.startSearchInMemory(2, search, library, {}, 0, 0);
+        const chitra::SnapshotPtr picked = take(Kind::FirstPart).snapshot;
+        QVERIFY(picked);
+        QCOMPARE(keysOf(picked).size(), 100);
+        QCOMPARE(keysOf(picked), catalogsRead(search));
+        QVERIFY(fromLibrary(picked));
+        // Its first verify after only the edited version of one of them changed says so.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'e-2' WHERE asset_id = '" + seed[4].id.toUtf8() + "';"));
+        loader.startUpdate(3, search, 0, 0, picked, true);
+        const chitra::CatalogLoader::Message update = take(Kind::Update);
+        QCOMPARE(update.kind, Kind::Update);
+        QVERIFY(!update.changed);
+        QVERIFY(update.editedChanged);
+        QVERIFY(update.snapshot->editedHashValid);
+
+        // Found, then deleted and hidden before the grid is built, with no batch yet: the catalog is read, without them.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + seed[0].id.toUtf8() + "';"
+                                "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + seed[2].id.toUtf8() + "';"));
+        loader.startSearchInMemory(4, search, library, {}, 0, 0);
+        const chitra::SnapshotPtr after = take(Kind::FirstPart).snapshot;
+        QVERIFY(after);
+        QCOMPARE(keysOf(after), catalogsRead(search));
+        QCOMPARE(keysOf(after).size(), 98);
+        QVERIFY(!fromLibrary(after));
+    }
+
     // #558: date-only search slices an up-to-date library snapshot in RAM (including when
     // refining from another search), falls back to SQLite from filtered views, and refreshes
     // counts, snapshots and cached people when catalog.db changes.
@@ -5771,9 +5848,9 @@ private slots:
     }
 
     // #862: a search that isn't ranked takes its photos from the library in memory while that is the catalog's, and
-    // they are the photos the catalog reads for it, in its order: settled, with a favorite or a delete written that no
-    // batch told of yet, while a batch waits (the catalog is read then), right after the sync, and with a photo found
-    // that memory doesn't hold yet (the catalog is read then too).
+    // they are the photos the catalog reads for it, in its order: settled, and right after the sync; but with a favorite
+    // or a delete written that no batch told of yet, while a batch waits, and with a photo found that memory doesn't hold
+    // yet, the catalog is read.
     void searchTakesThePhotosInMemoryWhileTheyAreTheCatalogs() {
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
@@ -5859,8 +5936,8 @@ private slots:
         QCOMPARE(reads.count(LibraryReads::Grid), grid);
         QCOMPARE(model->totalAssets(), int(hers.size()));
 
-        // A delete and a favorite the sidecar wrote, before its batch is here: the same photos, from memory. (The
-        // library parked behind the search reads what it missed of that sync first.)
+        // A delete and a favorite the sidecar wrote, before its batch is here: memory is no longer the catalog's, which is
+        // read. (The library parked behind the search reads what it missed of that sync first.)
         QVERIFY(leave(248));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.isReadingCatalog(), kWorkerMs);
         library = model->snapshot();
@@ -5869,7 +5946,7 @@ private slots:
         for (const QString &typed : {QString("Elena"), QString("Elena favorites")}) {
             QVERIFY2(run(typed), qPrintable(typed));
             QCOMPARE(shown(), catalogsRead());
-            QVERIFY(fromLibrary());
+            QVERIFY(!fromLibrary());
             QVERIFY(leave(248));
         }
         QVERIFY(run("Elena"));

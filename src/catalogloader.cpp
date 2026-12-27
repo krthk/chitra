@@ -266,21 +266,19 @@ void CatalogLoader::startSearchInMemory(int generation, const CatalogFilter &fil
     m_pool.start([this, generation, filter, library = std::move(library), counts = std::move(counts), newCutoffMs, recentSinceMs]() mutable {
         if (cancelled(generation))
             return;
-        SnapshotPtr found = pickHits(*library, filter.hits->keys, filter.firstDay, filter.lastDay);
-        if (!found) { // the catalog has a photo that the library in memory lacks: next on this thread
+        if (m_lastRead.snapshot.lock() == library)
+            m_searchedRead = m_lastRead; // for the next search from it too, which replaces m_lastRead
+        // The library is what the catalog would give only while nothing was written since every row of it was read: a
+        // photo deleted or hidden after the search found it, and before its batch is here, isn't in the catalog's read.
+        QString err;
+        const bool current = m_searchedRead.revision > 0 && m_searchedRead.snapshot.lock() == library && ensureOpen(&err)
+            && m_db->revision() == m_searchedRead.revision;
+        SnapshotPtr found = current ? pickHits(*library, filter.hits->keys, filter.firstDay, filter.lastDay) : nullptr;
+        library.reset();
+        if (!found) { // read the catalog, next on this thread
             startFullLoad(generation, filter, newCutoffMs, recentSinceMs);
             return;
         }
-        // Where library is all of a read of this thread's, these are what it would have read for the search then: a
-        // sync that brings nothing needn't read them again (startUpdate), and one that brings something will.
-        if (m_lastRead.snapshot.lock() == library)
-            m_searchedRead = m_lastRead; // for the next search from it, which replaces m_lastRead too
-        if (m_searchedRead.revision > 0 && m_searchedRead.snapshot.lock() == library) {
-            CatalogFilter read = filter;
-            read.library = m_searchedRead.filter.library; // as it was read then
-            m_lastRead = {found, read, m_searchedRead.revision};
-        }
-        library.reset();
         Message first;
         first.kind = Message::Kind::FirstPart;
         first.generation = generation;
@@ -289,6 +287,10 @@ void CatalogLoader::startSearchInMemory(int generation, const CatalogFilter &fil
         first.snapshot = std::move(found);
         if (cancelled(generation))
             return;
+        // What the catalog would have given at that revision: a sync that brings nothing needn't read it again (startUpdate).
+        CatalogFilter read = filter;
+        read.library = m_searchedRead.filter.library; // as it was read then
+        m_lastRead = {first.snapshot, read, m_searchedRead.revision};
         post(std::move(first));
         Message done;
         done.kind = Message::Kind::LoadDone;
@@ -386,8 +388,8 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
         m.counts = counts;
         m.changed = !touched.isEmpty();
-        m.editedChanged = verify && !membershipChanged && base->editedHashValid
-            && base->editedHash != next->editedHash;
+        // A snapshot cut from another in memory doesn't know its photos' edits: any of them may have changed.
+        m.editedChanged = verify && !membershipChanged && (!base->editedHashValid || base->editedHash != next->editedHash);
         if (m.changed) {
             if (base->daysMonotonic() && next->daysMonotonic())
                 m.runs = dayRuns(base->days, next->days, touched);
