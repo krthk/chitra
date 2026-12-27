@@ -312,7 +312,8 @@ void IndexJob::show(const QJsonObject &event) {
     }
     if (m_stopping)
         return;
-    if (kind == QLatin1String("download") || kind == QLatin1String("gpu_runtime_download"))
+    if (kind == QLatin1String("download") || kind == QLatin1String("gpu_runtime_download")
+        || event.value(QStringLiteral("stage")) == QLatin1String("fetch"))
         m_heedsGentle = false;
     else if (const QString provider = event.value(QStringLiteral("provider")).toString(); !provider.isEmpty())
         m_heedsGentle = provider == QLatin1String("cpu") && event.value(QStringLiteral("stage")) != QLatin1String("names");
