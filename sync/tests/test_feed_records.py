@@ -162,6 +162,24 @@ class FeedRecordTests(unittest.TestCase):
                 fewer, all_of_them = self.both_ways(paged, change)
                 self.assertLess(len(fewer), len(all_of_them))
 
+    def stored(self, folder: Path, name: str) -> list[tuple]:
+        """What the catalog has of a photo: its favorite flag and its thumbnail's checksum."""
+        with closing(sqlite3.connect(folder / "catalog.db")) as conn:
+            return conn.execute("SELECT a.is_favorite, m.thumb_checksum FROM assets a JOIN masters m "
+                                "USING (source_id, master_id) WHERE a.asset_id = ?", (name,)).fetchall()
+
+    def test_a_photo_is_stored_from_the_very_records_that_came(self) -> None:
+        """What the other tests rest on: a feed that says something else than a lookup shows in the catalog."""
+        zone = FakeZone(count=3)
+        self.sync(self.root, zone)
+        whole, part = zone.add_new(2)
+        zone.feed_fields = {
+            zone.master_name(whole): {"resJPEGThumbFingerprint": "fed"},
+            zone.master_name(part): {"resJPEGThumbFingerprint": "fed", "itemType": None}}
+        self.assertEqual(self.sync(self.root, zone)[0], [[zone.master_name(part)]])
+        self.assertEqual(self.stored(self.root, zone.asset_name(whole)), [(0, "fed")])
+        self.assertEqual(self.stored(self.root, zone.asset_name(part)), [(0, f"resJPEGThumb{part}")])
+
     def test_never_more_requests_than_looking_every_photo_up(self) -> None:
         for seed in range(12):
             rng = random.Random(seed)

@@ -51,6 +51,7 @@ from typing import Any, Callable, Iterator
 
 import requests
 from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord, CKZoneChangesZone
+from pyicloud.services.photos import PhotoAsset
 from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.session import PyiCloudSession
 from requests.adapters import BaseAdapter
@@ -114,65 +115,17 @@ def _field(name: str, value: Any) -> dict[str, Any]:
     return {"type": kind, "value": value}
 
 
-class FakeAsset:
-    """Enough of pyicloud's PhotoAsset for ``_asset_to_row`` and the download path."""
-
-    __slots__ = (
-        "asset_id", "id", "master_id", "filename", "item_type", "is_live_photo", "created",
-        "added_date", "dimensions", "asset_record", "master_record", "versions", "_zone",
-    )
+class FakeAsset(PhotoAsset):
+    """pyicloud's own photo, of the records iCloud sent, or else of the zone's as they are now."""
 
     def __init__(self, zone: "FakeZone", key: int, asset_record: Any = None, master_record: Any = None) -> None:
-        """``asset_record`` and ``master_record``: those iCloud sent, instead of the zone's as they are now."""
+        if asset_record is None:
+            asset_record = zone.photo_record(zone.asset_name(key))
+            master_record = zone.photo_record(zone.master_name(zone.master_key(key)))
+        super().__init__(None, master_record, asset_record)  # type: ignore[arg-type]  # no service: see download()
         self._zone = zone
-        name = zone.asset_name(key)
-        self.asset_id = name
-        self.id = name
-        self.master_id = zone.master_name(zone.master_key(key))
-        video = zone.is_video(key)
-        self.item_type = "movie" if video else "image"
-        self.filename = f"IMG_{key:07d}.{'MOV' if video else 'GIF' if zone.is_gif(key) else 'HEIC'}"
-        self.is_live_photo = zone.is_live_photo(key)
-        self.created = zone.created_at(key)
-        self.added_date = self.created
-        self.dimensions = (4032, 3024) if key % 4 else (3024, 4032)
-        over = zone.overrides.get(key, {})
-        self.asset_record = {
-            "fields": {
-                "assetDate": {"value": int(self.created.timestamp() * 1000)},
-                "timeZoneOffset": {"value": 3600 * ((key % 5) - 2)},
-                "isFavorite": {"value": int(over.get("favorite", key % 17 == 0))},
-                "isHidden": {"value": int(over.get("hidden", False))},
-                "isDeleted": {"value": int(over.get("deleted", False))},
-            }
-        }
-        if "expunge_ms" in over:
-            self.asset_record["fields"]["dateExpunged"] = {"value": over["expunge_ms"]}
-        if video:
-            self.asset_record["fields"]["duration"] = {"value": round(zone.video_duration_sec(key) * 1000)}
-        for field, value in (zone.subtype_fields(key) | zone.asset_details.get(key, {})).items():
-            self.asset_record["fields"][field] = {"value": value}
-        self.master_record = {"fields": {"itemType": {"value": zone.master_item_type(key)}}}
-        for field, value in zone.master_details.get(zone.master_key(key), {}).items():
-            self.master_record["fields"][field] = {"value": value}
-        if asset_record is not None:
-            self.asset_record, self.master_record = asset_record, master_record
-        rev = over.get("rev", 0)
-        if video:
-            self.versions = {
-                "thumb": {"checksum": f"vthumb{key}"},
-                "thumb_image": {"checksum": f"pthumb{key}.{rev}"},
-                "medium_image": {"checksum": f"pmed{key}.{rev}"},
-                "original": {"checksum": f"orig{key}"},
-            }
-        else:
-            self.versions = {
-                "thumb": {"checksum": f"thumb{key}.{rev}"},
-                "medium": {"checksum": f"med{key}.{rev}"},
-                "original": {"checksum": f"orig{key}"},
-            }
 
-    def download(self, version: str = "original") -> bytes:
+    def download(self, version: str = "original", **_: Any) -> bytes:
         return self._zone.download(self, version)
 
 
@@ -253,12 +206,8 @@ class _FakeClient:
                 raise _stale_token()
             with zone.lock:
                 end = min(len(zone.changes), pos + zone.changes_page)
-                records = [{"recordName": name, "deleted": True} if rtype is None
-                           else zone.photo_record(name, [] if name in zone.feed_without_fields else None)
-                           if rtype in ("CPLAsset", "CPLMaster") and not deleted
-                           else {"recordName": name, "recordType": rtype, "deleted": deleted, "fields": {}}
-                           for name, rtype, deleted in zone.last_changes(pos, end)
-                           if name not in zone.feed_leaves_out]
+                records = [zone.fed_record(*change) for change in zone.last_changes(pos, end)
+                           if change[0] not in zone.feed_leaves_out]
                 more = end < len(zone.changes)
             token = zone.token(end)
             yield CKZoneChangesZone.model_validate({
@@ -410,6 +359,10 @@ class FakeZone:
         # and those it doesn't send though they changed.
         self.feed_without_fields: set[str] = set()
         self.feed_leaves_out: set[str] = set()
+        # By record name: fields the photos' delta sends with another value than a lookup, or with None
+        # leaves out, and the serverErrorCode it sends in the record's place.
+        self.feed_fields: dict[str, dict[str, Any]] = {}
+        self.feed_errors: dict[str, str] = {}
         self.rpc_counts: dict[str, int] = {"query": 0, "lookup": 0, "changes": 0}
         self.lookup_names = 0
         self.downloads: list[tuple[str, str]] = []
@@ -633,8 +586,7 @@ class FakeZone:
                 self._log_asset(key, with_master=False)
 
     def edit(self, keys: list[int]) -> None:
-        """An edit on the phone: new derivative checksums. The files of an edit are the CPLAsset's, so
-        its CPLMaster is assumed not to change."""
+        """An edit on the phone. Its files are the CPLAsset's, so its CPLMaster is assumed not to change."""
         with self.lock:
             for key in keys:
                 over = self.overrides.setdefault(key, {})
@@ -714,11 +666,14 @@ class FakeZone:
             rtype, fields = "CPLAsset", {"isSparsePrivateRecord": 1}
         elif key is not None and name == self.master_name(key):
             rtype = "CPLMaster"
-            fields = {"filenameEnc": base64.b64encode(f"IMG_{key:07d}".encode()).decode(),
+            ext = "MOV" if self.is_video(key) else "GIF" if self.is_gif(key) else "HEIC"
+            fields = {"filenameEnc": base64.b64encode(f"IMG_{key:07d}.{ext}".encode()).decode(),
                       "itemType": self.master_item_type(key)}
-            for file in ("resOriginal", "resJPEGThumb", "resJPEGMed"):
-                fields |= {f"{file}Res": {"fileChecksum": f"{file}{key}", "size": 1000}, f"{file}Width": 4032,
-                           f"{file}Height": 3024, f"{file}Fingerprint": f"{file}{key}"}
+            for file in ("resOriginal", "resJPEGThumb", "resJPEGMed", *(["resVidSmall"] if self.is_video(key) else [])):
+                fields |= self._file(file, key)
+            if self.is_live_photo(key):
+                fields |= self._file("resOriginalVidCompl", key) | {
+                    "resOriginalVidComplFileType": "com.apple.quicktime-movie"}
             fields |= self.master_details.get(key, {})
         elif key is not None:
             rtype, over = "CPLAsset", self.overrides.get(key, {})
@@ -729,6 +684,10 @@ class FakeZone:
                       "isHidden": int(over.get("hidden", False)), "isDeleted": int(over.get("deleted", False))}
             if "expunge_ms" in over:
                 fields["dateExpunged"] = over["expunge_ms"]
+            if rev := over.get("rev"):  # the files of an edit; the CPLMaster keeps those as taken
+                fields["adjustmentType"] = "com.apple.photo"
+                for file in ("resVidFull", "resVidMed") if self.is_video(key) else ("resJPEGFull", "resJPEGMed", "resJPEGThumb"):
+                    fields |= self._file(file, key, f".{rev}")
             if self.is_video(key):
                 fields["duration"] = round(self.video_duration_sec(key) * 1000)
             fields |= self.subtype_fields(key) | self.asset_details.get(key, {})
@@ -738,6 +697,28 @@ class FakeZone:
             raise KeyError(name)
         return {"recordName": name, "recordType": rtype, "fields": {
             k: _field(k, v) for k, v in fields.items() if desired_keys is None or k in desired_keys}}
+
+    @staticmethod
+    def _file(name: str, key: int, rev: str = "") -> dict[str, Any]:
+        """The fields of one of a photo's files."""
+        width, height = (4032, 3024) if key % 4 else (3024, 4032)
+        return {f"{name}Res": {"fileChecksum": f"sum-{name}{key}{rev}", "size": 1000}, f"{name}Width": width,
+                f"{name}Height": height, f"{name}Fingerprint": f"{name}{key}{rev}"}
+
+    def fed_record(self, name: str, rtype: str | None, deleted: bool) -> dict[str, Any]:
+        """What changes/zone sends for a change: the record as a lookup gives it, unless a test wants otherwise."""
+        if name in self.feed_errors:
+            return {"recordName": name, "serverErrorCode": self.feed_errors[name]}
+        if rtype is None:
+            return {"recordName": name, "deleted": True}
+        if deleted or rtype not in ("CPLAsset", "CPLMaster"):
+            return {"recordName": name, "recordType": rtype, "deleted": deleted, "fields": {}}
+        record = self.photo_record(name, [] if name in self.feed_without_fields else None)
+        for field, value in self.feed_fields.get(name, {}).items():
+            record["fields"].pop(field, None)
+            if value is not None:
+                record["fields"][field] = _field(field, value)
+        return record
 
     def faces_record(self, name: str, desired_keys: list[str]) -> dict[str, Any]:
         faces = self.faces.get(name)
