@@ -129,6 +129,59 @@ class SearchShelfUiTests : public UiTestBase {
     }
 
 private slots:
+    // A month's picture in the date picker is cropped around its photo's point.
+    void datePicturesCropAroundTheirFocus() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-focus", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        click(ui.window, named(ui.root, "searchShelfTile_dates_0"));
+        auto *pictures = named(ui.root, "searchDatesPictures");
+        QVERIFY(pictures);
+        QTRY_VERIFY(named(pictures, "searchDatesPicture_20261201")); // its own months are in
+        const QString url = bandedPicture(ui.dir.filePath("wide.png"), QSize(400, 100));
+        QVERIFY(!url.isEmpty());
+        QVariantMap month = suggestions(ui)->property("months").toList().last().toMap();
+        const QString cellName = QStringLiteral("searchDatesPicture_%1").arg(month.value("firstDay").toInt());
+        for (const bool focused : {false, true}) {
+            month.insert("cover", url);
+            if (focused)
+                month.insert("focusX", 0.95);
+            QVERIFY(shelf->setProperty("monthsModel", QVariantList{month}));
+            const auto rightEdge = [&] {
+                auto *cell = named(pictures, cellName);
+                return rightEdgeOf(ui.window, cell ? named(cell, "cover") : nullptr);
+            };
+            QTRY_COMPARE(rightEdge(), QString(focused ? "#2040d0" : "#d02040"));
+        }
+        // The fixture has a face picture that isn't there; nothing else may complain.
+        QCOMPARE(ui.warnings.filter(QStringLiteral("Unable to assign")), QStringList());
+        QCOMPARE(ui.warnings.filter(QStringLiteral("Error:")), QStringList());
+    }
+
+    // A place's tile shows its best photo around the faces that the index found in it (#843).
+    void aPlacesTileCropsAroundTheFaces() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-faces", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedShelfCatalog(dataDir, rootDir) && giveWideThumbnail(dataDir, rootDir, "2019-03-1");
+        }));
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        // Ahead of the favorite, which other tests show too: Qt would still have its picture from one of those.
+        worker.look("2019-03-1", 1000, 0, 95, 50);
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(openShelf(ui));
+        QQuickItem *japan = nullptr;
+        for (int i = 0; !japan && named(ui.root, QStringLiteral("searchShelfTile_place_%1").arg(i)); ++i) {
+            auto *tile = named(ui.root, QStringLiteral("searchShelfTile_place_%1").arg(i));
+            if (accessibleName(tile).startsWith("Japan"))
+                japan = tile;
+        }
+        QVERIFY(japan);
+        QTRY_COMPARE_WITH_TIMEOUT(rightEdgeOf(ui.window, named(japan, "picture")), QString("#2040d0"), kWorkerMs);
+    }
+
     // Focusing the field opens the shelf under the bar; the photos move down by its height and nothing covers
     // them. One Esc closes it and hands the keyboard to the photos; so does a click into them.
     void shelfOpensUnderTheBarAndMovesThePhotos() {

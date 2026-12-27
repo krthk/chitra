@@ -3,6 +3,7 @@
 #include "ui_test_support.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
+#include "search_worker.h"
 
 // Hold tile delivery at the async image boundary, so intermediate frames can be
 // checked deterministically without slowing a real renderer or sleeping in tests.
@@ -67,6 +68,27 @@ class MapUiTests : public UiTestBase {
     Q_OBJECT
 
 private slots:
+    // A pin shows its cover around the faces that the index found in it (#843).
+    void mapPinCropsAroundTheFaces() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-focus", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedInfoCatalog(dataDir, rootDir) && giveWideThumbnail(dataDir, rootDir, "info-0");
+        }));
+        SearchWorker worker(ui.dir.filePath("data"));
+        for (const int focus : {-1, 95}) {
+            worker.look("info-0", 0, 0, focus, focus);
+            click(ui.window, named(ui.root, "navMap"));
+            auto *map = ui.backend->mapController();
+            QTRY_COMPARE(map->clusters().size(), 1);
+            QTRY_VERIFY(named(ui.root, "mapPin_0"));
+            QTRY_COMPARE_WITH_TIMEOUT(rightEdgeOf(ui.window, named(named(ui.root, "mapPin_0"), "mapPinPicture")),
+                                      QString(focus < 0 ? "#d02040" : "#2040d0"), kWorkerMs);
+            click(ui.window, named(ui.root, "navAll"));
+            QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // The zoom column stays one clean stack: equal buttons on one axis, each icon's ink
     // centred on its button (font glyphs for + − ◎ sat off-centre and in mixed weights),
     // and the buttons zoom by one level and fit.

@@ -29,6 +29,10 @@ opens Chitra's sign-in.
 - A date-grouped grid with **Years**, **Months**, **Days** and **All Photos** views
   (`1`–`4`). Resize tiles with `Ctrl`+wheel or a trackpad pinch; zooming out past the
   densest tiles steps into Months and Years.
+- **Covers** that are worth showing: the pictures for years, months, days, places and map tiles are chosen by how good
+  a cover they make, and cropped around the faces in them. Receipts, screenshots and blurry photos come last, and
+  places prefer a photo that shows the place. Mark a photo as a favorite to make it the likely cover. New photos are
+  judged once they are indexed. Albums keep the cover they have in iCloud
 - A timeline scrubber rail beside the grid, in two styles (`T`). Crowded years group
   into decades, and the rail scrolls when even the decades can't fit.
 - Albums, folders, Shared Albums and iCloud Shared Library in the sidebar. On first

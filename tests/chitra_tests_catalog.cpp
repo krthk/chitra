@@ -3107,6 +3107,245 @@ private slots:
         QCOMPARE(pickedDays.size(), 3);
     }
 
+    // One score for every cover (#843): the catalog's facts as they counted before, and how the photo looks.
+    void coverScoresAddLooksToTheFacts() {
+        using chitra::coverScore;
+        const auto score = [](int flags, int look = 0, int place = 0, bool forPlace = false) {
+            chitra::CoverFacts facts;
+            facts.flags = quint8(flags);
+            facts.dayCount = 1;
+            facts.forPlace = forPlace;
+            facts.look.look = qint16(look);
+            facts.look.place = qint16(place);
+            return coverScore(facts);
+        };
+        const int plain = score(0);
+        QVERIFY(score(chitra::FlagEdited, -600) < plain);    // a receipt, cropped
+        QVERIFY(score(chitra::FlagFavorite) > plain);
+        QVERIFY(score(chitra::FlagFavorite, -1000) < plain);
+        QVERIFY(score(chitra::FlagFavorite) > score(0, 300)); // the user knows best
+        QCOMPARE(score(0, 0, 500), plain);
+        QCOMPARE(score(0, 0, 500, true), plain + 500);
+
+        // A kind counts as the filename or the size would.
+        QCOMPARE(int(chitra::coverFlags(0)), 0);
+        QCOMPARE(int(chitra::coverFlags(chitra::MediaPortrait)), 0);
+        QCOMPARE(int(chitra::coverFlags(chitra::MediaLive)), int(chitra::FlagLivePhoto));
+        QCOMPARE(score(chitra::coverFlags(chitra::MediaVideo)), plain - 220);
+        QCOMPARE(score(chitra::coverFlags(chitra::MediaScreenshot)), plain - 300);
+        QCOMPARE(score(chitra::coverFlags(chitra::MediaPanorama)), plain - 160);
+        QCOMPARE(coverScore({chitra::FlagNone, 9000, 3000}), -160);
+        QCOMPARE(coverScore({chitra::FlagPanorama, 9000, 3000}), -160); // once
+
+        // The grid's photos score as they did.
+        chitra::GridText text;
+        const auto stored = [&](int w, int h, int flags) {
+            chitra::GridAsset a;
+            a.setSize(w, h);
+            a.flags = quint8(flags);
+            return text.add({a, "icloud", "id", "IMG.HEIC", "tc"});
+        };
+        QCOMPARE(chitra::scoreHeroAsset(stored(4032, 3024, chitra::FlagFavorite | chitra::FlagEdited), 5, true), 500 + 260 + 70 + 20);
+        QCOMPARE(chitra::scoreHeroAsset(stored(3024, 4032, chitra::FlagLivePhoto | chitra::FlagShared), 100, true), 180 + 35 + 25 + 120);
+        QCOMPARE(chitra::scoreHeroAsset(stored(1170, 2532, chitra::FlagScreenshotName | chitra::FlagPngName), 1, false), -300 - 260 - 160 + 4);
+        QCOMPARE(chitra::scoreHeroAsset(stored(400, 300, chitra::FlagVideo), 1, false), -220 - 180 + 25 + 4);
+        QCOMPARE(chitra::scoreHeroAsset(chitra::GridAsset(), 5, true), -100000);
+        QCOMPARE(chitra::scoreHeroAsset(stored(4032, 3024, 0), 1, true, {-600, 500, -1, -1}), 70 + 4 - 600);
+    }
+
+    // The cards spread their pictures over months or days, but not to a poor photo while there is another (#843).
+    void heroesSpreadToPoorPhotosLast() {
+        chitra::CatalogSnapshot snap;
+        const auto add = [&](const char *id, int localDay, int flags = 0) {
+            chitra::GridAsset a;
+            a.localDay = localDay;
+            a.captureEpochMs = qint64(localDay) * 1000000 - snap.size();
+            a.setSize(4032, 3024);
+            a.flags = quint8(flags);
+            snap.items.push_back(snap.text.add({a, "icloud", id, "IMG.HEIC", "tc"}));
+        };
+        add("oct", 20151010, chitra::FlagEdited); // 0: the only one of October, a receipt
+        add("jun-a", 20150620);                   // 1
+        add("jun-b", 20150620);                   // 2
+        add("jun-c", 20150614);                   // 3
+        add("may", 20150501, chitra::FlagVideo);  // 4: not a good cover, but not a poor one
+        snap.loaded = snap.size();
+        snap.rebuildDays();
+        const auto ids = [&](const QVector<int> &picked) {
+            QStringList out;
+            for (const int at : picked)
+                out << snap.photo(at).assetId();
+            out.sort();
+            return out.join(' ');
+        };
+        // By the facts alone every month has its picture.
+        QCOMPARE(ids(chitra::pickYearHeroes(snap, 2015, 3)), QString("jun-a may oct"));
+        std::vector<chitra::PhotoLook> looks(size_t(snap.size()));
+        QCOMPARE(ids(chitra::pickYearHeroes(snap, 2015, 3, &looks)), QString("jun-a may oct"));
+        looks[0].look = -600;
+        QCOMPARE(ids(chitra::pickYearHeroes(snap, 2015, 3, &looks)), QString("jun-a jun-c may"));
+        QCOMPARE(ids(chitra::pickYearHeroes(snap, 2015, 5, &looks)), QString("jun-a jun-b jun-c may oct")); // nothing else is left
+        QCOMPARE(ids(chitra::pickMonthHeroes(snap, 2015, 10, 3, &looks)), QString("oct"));
+        // Within a month its days likewise.
+        QCOMPARE(ids(chitra::pickMonthHeroes(snap, 2015, 6, 2, &looks)), QString("jun-a jun-c"));
+        looks[3].look = -900;
+        QCOMPARE(ids(chitra::pickMonthHeroes(snap, 2015, 6, 2, &looks)), QString("jun-a jun-b"));
+        looks[2].look = 50; // the older of two of a day
+        QCOMPARE(ids(chitra::pickMonthHeroes(snap, 2015, 6, 1, &looks)), QString("jun-b"));
+        // What shows the place says nothing about a time.
+        looks[1].place = 600;
+        QCOMPARE(ids(chitra::pickMonthHeroes(snap, 2015, 6, 1, &looks)), QString("jun-b"));
+    }
+
+    // Years and Months show no picture until it is known how the photos look, and then never swap it: their cards wait
+    // for the index, off the GUI thread, and what is read of photos that changed since is dropped (#843).
+    void yearsAndMonthsWaitForTheLooks() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        opts.syncExecutable = writeBatchSidecar(dir, dbPath);
+        opts.autoStartICloud = true;
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 6, 10), 3, 2); // two a day
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto favorite = [&](int row, bool on) {
+            return QByteArray("UPDATE assets SET is_favorite = ") + (on ? "1" : "0") + " WHERE asset_id = '" + rows[row].id.toUtf8() + "';";
+        };
+        QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1 WHERE asset_id = '" + rows[0].id.toUtf8() + "';"));
+        SearchWorker worker(opts.dataDir);
+        worker.look(rows[0].id, -600);
+        worker.look(rows[1].id, 0, 0, 25, 75);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 6);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.syncPhase(), QString("idle"), kWorkerMs);
+
+        // The rows of the first card's pictures; "-" for none, "none" without a card.
+        const auto pictures = [&](const QVariantList &cards) -> QString {
+            if (cards.isEmpty())
+                return "none";
+            QStringList out;
+            for (const QVariant &hero : cards.first().toMap().value("heroes").toList()) {
+                const QString id = hero.toMap().value("assetId").toString();
+                out << QString::number(std::find_if(rows.cbegin(), rows.cend(), [&](const SyncRow &r) { return r.id == id; }) - rows.cbegin());
+            }
+            out.sort();
+            return out.isEmpty() ? "-" : out.join(' ');
+        };
+        QStringList shown; // each look of Months, once
+        connect(&backend, &chitra::Backend::summariesChanged, this, [&] {
+            const QString now = pictures(backend.monthSummaries());
+            if (shown.isEmpty() || shown.last() != now)
+                shown << now;
+        });
+        worker.holdIndex(true);
+        backend.setGridGranularity("months");
+        QCOMPARE(backend.monthSummaries().size(), 1); // the card is there, with its count
+        QCOMPARE(backend.monthSummaries().first().toMap().value("count").toInt(), 6);
+        QTest::qWait(50);
+        QCOMPARE(shown, QStringList("-"));
+        worker.holdIndex(false);
+        QTRY_COMPARE_WITH_TIMEOUT(shown, QStringList({"-", "1 2 4"}), kWorkerMs); // not the receipt, though edited
+        for (const QVariant &value : backend.monthSummaries().first().toMap().value("heroes").toList()) {
+            const QVariantMap hero = value.toMap();
+            const bool faces = hero.value("assetId").toString() == rows[1].id;
+            QCOMPARE(hero.value("focusX").toDouble(), faces ? 0.25 : 0.5);
+            QCOMPARE(hero.value("focusY").toDouble(), faces ? 0.75 : 0.5);
+        }
+        // Years, with what is known already.
+        worker.holdIndex(true);
+        backend.setGridGranularity("years");
+        QCOMPARE(pictures(backend.yearSummaries()), QString("1 2 3 4 5"));
+        backend.setGridGranularity("days");
+        QVERIFY(backend.yearSummaries().isEmpty() && backend.monthSummaries().isEmpty());
+
+        // Closed before the read is through: what it finds is for nothing.
+        shown.clear();
+        backend.setGridGranularity("months");
+        backend.setGridGranularity("days");
+        QCOMPARE(shown, QStringList({"-", "none"}));
+        worker.holdIndex(false);
+        QTest::qWait(100);
+        QCOMPARE(shown, QStringList({"-", "none"}));
+
+        // Two syncs while Months is open: its pictures stay until the photos of the last are read.
+        backend.setGridGranularity("months");
+        QTRY_COMPARE_WITH_TIMEOUT(pictures(backend.monthSummaries()), QString("1 2 4"), kWorkerMs);
+        shown.clear();
+        worker.holdIndex(true);
+        QVERIFY(write(dir.filePath("batch-1.sql"), favorite(3, true)));
+        backend.refreshNow();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.rowModel()->assetRef(3).isFavorite(), kWorkerMs);
+        QVERIFY(write(dir.filePath("batch-2.sql"), favorite(3, false) + favorite(5, true)));
+        backend.refreshNow();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.rowModel()->assetRef(5).isFavorite(), kWorkerMs);
+        QTest::qWait(50);
+        QCOMPARE(pictures(backend.monthSummaries()), QString("1 2 4"));
+        QCOMPARE(shown, QStringList());
+        worker.holdIndex(false);
+        QTRY_COMPARE_WITH_TIMEOUT(shown, QStringList("1 2 5"), kWorkerMs); // and never row 3
+        QTest::qWait(50);
+        QCOMPARE(shown, QStringList("1 2 5"));
+
+        // An index from before photos were scored, and none: the catalog's facts.
+        backend.setGridGranularity("days");
+        worker.dropLooks();
+        backend.setGridGranularity("months");
+        QTRY_COMPARE_WITH_TIMEOUT(pictures(backend.monthSummaries()), QString("0 2 5"), kWorkerMs);
+        backend.setGridGranularity("days");
+        worker.removeIndex();
+        backend.setGridGranularity("months");
+        QCOMPARE(pictures(backend.monthSummaries()), QString("0 2 5")); // at once
+        QCOMPARE(backend.monthSummaries().first().toMap().value("heroes").toList().first().toMap().value("focusX").toDouble(), 0.5);
+    }
+
+    // Another view while Months is open shows its own months at once, and their pictures when all of its photos are in
+    // and it is known how they look: not those of the first photos, nor the old view's (#843).
+    void monthsOfAnotherViewWaitForTheirLooks() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // Two months, of which the older comes after the first part of a load.
+        QVector<SyncRow> rows = syncRows("s", QDate(2025, 6, 10), 1, chitra::CatalogLoader::kFirstPartRows);
+        rows += syncRows("t", QDate(2025, 5, 10), 1, 100);
+        const QString best = rows.last().id;
+        rows += syncRows("u", QDate(2025, 4, 10), 1, 1);
+        rows.last().favorite = true;
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        SearchWorker worker(opts.dataDir);
+        worker.look(best, 200);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), int(rows.size()), kWorkerMs);
+        const auto cards = [&] { // the months, and the first picture of each
+            QStringList out;
+            for (const QVariant &card : backend.monthSummaries()) {
+                const QVariantList heroes = card.toMap().value("heroes").toList();
+                out << card.toMap().value("month").toString() + ' ' + (heroes.isEmpty() ? "-" : heroes.first().toMap().value("assetId").toString());
+            }
+            return out.join(", ");
+        };
+        const QString whole = "6 " + rows.first().id + ", 5 " + best + ", 4 " + rows.last().id;
+        backend.setGridGranularity("months");
+        QTRY_COMPARE_WITH_TIMEOUT(cards(), whole, kWorkerMs);
+
+        QStringList shown;
+        connect(&backend, &chitra::Backend::summariesChanged, this, [&] {
+            if (const QString now = cards(); shown.isEmpty() || shown.last() != now)
+                shown << now;
+        });
+        backend.setView("favorites");
+        QTRY_COMPARE_WITH_TIMEOUT(cards(), "4 " + rows.last().id, kWorkerMs);
+        QCOMPARE(shown, QStringList({"4 -", "4 " + rows.last().id}));
+        shown.clear();
+        backend.setLibrary("personal"); // the whole library again, read from the start
+        backend.setView("all");
+        QTRY_COMPARE_WITH_TIMEOUT(cards(), whole, kWorkerMs);
+        QCOMPARE(shown.count("6 -, 5 -, 4 -"), 1);
+        QCOMPARE(shown.last(), whole);
+        for (const QString &now : std::as_const(shown)) // never some pictures and not others, nor others first
+            QVERIFY2(now == whole || now.count(" -") == now.count(',') + 1, qPrintable(now));
+    }
+
     void photoRowModelYearBucketsDenseModeAndSummaries() {
         chitra::PhotoRowModel model;
         QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);

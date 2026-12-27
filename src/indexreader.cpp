@@ -197,6 +197,16 @@ private:
     int m_rc = SQLITE_ERROR;
 };
 
+// From IndexReader::lookColumns().
+PhotoLook lookIn(const Statement &row, int column) {
+    if (row.isNull(column)) // not scored, or not since the photo changed
+        return {};
+    constexpr qint64 kMost = 10000; // far more than any, and far from what a score holds
+    const auto points = [&](int at) { return qint16(std::clamp(row.integer(at), -kMost, kMost)); };
+    const auto percent = [&](int at) { return row.isNull(at) ? qint8(-1) : qint8(std::clamp(row.integer(at), qint64(0), qint64(100))); };
+    return {points(column), points(column + 1), percent(column + 2), percent(column + 3)};
+}
+
 std::string_view view(const QByteArray &bytes) {
     return {bytes.constData(), size_t(bytes.size())};
 }
@@ -701,14 +711,36 @@ bool IndexReader::findPeople(const People &people, std::optional<double> least, 
     return true;
 }
 
+const char *IndexReader::lookColumns() {
+    Statement row(m_db, "SELECT COUNT(*) FROM pragma_table_info('face_photos') WHERE name IN ('look', 'place', 'focus_x', 'focus_y')");
+    return row.next() && row.integer(0) == 4 ? "look, place, focus_x, focus_y" : "NULL, NULL, NULL, NULL";
+}
+
+void IndexReader::readLooks(PhotoKeys &photos, std::vector<PhotoLook> *looks) {
+    photos.index();
+    looks->assign(size_t(photos.size()), {});
+    Statement rows(m_db, (QByteArray("SELECT source_id, asset_id, ") + lookColumns() + " FROM face_photos WHERE model = ? ORDER BY id").constData());
+    const FaceModel model = faceModel();
+    rows.bind(1, view(model.name));
+    for (qsizetype at = -1; rows.next();) {
+        const qsizetype place = photos.find(rows.text(0), rows.text(1), at + 1);
+        if (place >= 0)
+            (*looks)[size_t(at = place)] = lookIn(rows, 2);
+    }
+}
+
 bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts,
-                              const std::function<void(qsizetype at, int person)> &found) {
+                              const std::function<void(qsizetype at, int person)> &found, std::vector<PhotoLook> *looks) {
     const FaceModel model = faceModel();
     photos.index();
     std::vector<qint64> shown; // those of `photos` in face_photos, in the order of `faces`
     std::vector<qsizetype> places; // of each in `photos`
-    Statement rows(m_db, "SELECT id, source_id, asset_id, state IN ('read', 'failed'), image_key, medium_key FROM face_photos "
-                         "WHERE model = ? ORDER BY id");
+    if (looks)
+        looks->assign(size_t(photos.size()), {});
+    // Only the columns it is asked for: the shelf waits for this.
+    Statement rows(m_db, (QByteArray("SELECT id, source_id, asset_id, ")
+                          + (current ? "state IN ('read', 'failed'), image_key, medium_key, " : "0, 0, NULL, ")
+                          + (looks ? lookColumns() : "NULL") + " FROM face_photos WHERE model = ? ORDER BY id").constData());
     rows.bind(1, view(model.name));
     for (qsizetype at = -1; rows.next();) {
         const qsizetype place = photos.find(rows.text(1), rows.text(2), at + 1);
@@ -717,6 +749,8 @@ bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsC
         at = place;
         shown.push_back(rows.integer(0));
         places.push_back(at);
+        if (looks)
+            (*looks)[size_t(at)] = lookIn(rows, 6);
         counts->lookedAt += current && rows.integer(3) != 0 && current(at, rows.integer(4), rows.text(5));
     }
     if (rows.failed())

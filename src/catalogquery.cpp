@@ -18,10 +18,12 @@
 #include <limits>
 #include <numeric>
 #include <set>
+#include <unordered_map>
 
 #include "basemap.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "heropicker.h"
 #include "indexreader.h"
 #include "places.h"
 #include "regions.h"
@@ -1355,10 +1357,18 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
     return result;
 }
 
+void Shelf::Group::add(const Group &later) {
+    const qint64 all = photos + later.photos;
+    if (cover.isEmpty() || later.score >= score)
+        *this = later;
+    photos = all;
+}
+
 Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places,
                      bool byPerson, const std::function<bool()> &stopped, QString *error) {
     const ReadTransaction transaction(*m_db);
-    QString columns = QStringLiteral("a.source_id, a.asset_id, a.local_day, a.capture_epoch_ms, a.latitude, a.longitude");
+    QString columns = QStringLiteral("a.source_id, a.asset_id, a.local_day, a.capture_epoch_ms, a.latitude, a.longitude, "
+                                     "a.is_favorite, a.has_adjustments, a.media_kinds, a.zone_name");
     // The photos named after a town, while still where they were named (#744).
     const bool towns = places == ShelfPlaces::Towns;
     const QString town = QStringLiteral("t.asset_row = a.rowid AND t.latitude = a.latitude AND t.longitude = a.longitude "
@@ -1397,97 +1407,175 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         values = scope.values;
     }
 
-    // Each group's count, and its newest photo as the grid orders them (kNewestFirst).
+    // Each group's count, then its best photo: only once the index was read is it known how a photo looks.
     struct Tally {
         qint64 photos = 0;
-        int day = -1;
+        bool isPlace = false;
+        int score = 0;
+        qsizetype cover = -1;
+    };
+    struct Photo {
         qint64 ms = 0;
-        qsizetype newest = -1;
+        int localDay = 0;
+        int day = 0;               // its groups, in `tallies`
+        int places[2] = {-1, -1};
+        quint8 flags = FlagNone;
     };
     PhotoKeys photos;
-    std::vector<std::pair<int, qint64>> when; // of each photo: its day and time
-    const auto count = [&](Tally &tally, qsizetype at) {
-        ++tally.photos;
-        const auto [day, ms] = when[size_t(at)];
-        if (tally.newest < 0 || std::pair(day, ms) > std::pair(tally.day, tally.ms)
-            || (std::pair(day, ms) == std::pair(tally.day, tally.ms) && photos.id(at) > photos.id(tally.newest)))
-            tally = {tally.photos, day, ms, at};
+    std::vector<Photo> known; // of each of them
+    std::vector<Tally> tallies;
+    const auto count = [&](auto &groups, const auto &key, bool isPlace) {
+        auto group = groups.find(key);
+        if (group == groups.end()) {
+            group = groups.insert({key, int(tallies.size())}).first;
+            tallies.push_back({0, isPlace, 0, -1});
+        }
+        ++tallies[size_t(group->second)].photos;
+        return group->second;
     };
-    std::map<int, Tally> days;
-    QHash<int, Tally> regions;
-    QHash<QString, Tally> named;
+    std::map<int, int> days;
+    std::unordered_map<int, int> regions;
+    std::unordered_map<QString, int> named;
+    // Looking up where a photo is takes the longest, and many are in the very same spot as another: the last ones seen.
+    struct Spot {
+        double lat = qQNaN(), lon = qQNaN();
+        Regions::Location location;
+    };
+    std::vector<Spot> spots(places == ShelfPlaces::Regions ? 8192 : 0);
     Statement rows(m_db->handle(), sql, values);
     while (!stopped() && rows.next()) {
-        const qsizetype at = photos.size();
         photos.add(rows.bytes(0), rows.bytes(1));
-        when.emplace_back(int(rows.integer(2)), rows.integer(3));
-        count(days[int(rows.integer(2))], at);
+        Photo photo;
+        photo.localDay = int(rows.integer(2));
+        photo.ms = rows.integer(3);
+        photo.flags = coverFlags(int(rows.integer(8)));
+        if (rows.integer(6) != 0)
+            photo.flags |= FlagFavorite;
+        if (rows.integer(7) != 0)
+            photo.flags |= FlagEdited;
+        if (rows.bytes(9).substr(0, 10) == "SharedSync")
+            photo.flags |= FlagShared;
+        if (!known.empty() && known.back().localDay == photo.localDay) // mostly, as they come by date
+            ++tallies[size_t(photo.day = known.back().day)].photos;
+        else
+            photo.day = count(days, photo.localDay, false);
         if (places == ShelfPlaces::Regions && !rows.isNull(4) && !rows.isNull(5)) {
-            const Regions::Location location = m_regions->at(rows.real(4), rows.real(5));
-            for (const int id : {location.country, location.state}) {
-                if (id >= 0)
-                    count(regions[id], at);
-            }
+            const double lat = rows.real(4), lon = rows.real(5);
+            Spot &spot = spots[std::hash<double>()(lat * 181 + lon) * 0x9E3779B97F4A7C15ull >> 51]; // 13 bits: one of 8192
+            if (spot.lat != lat || spot.lon != lon)
+                spot = {lat, lon, m_regions->at(lat, lon)};
+            const Regions::Location location = spot.location;
+            if (location.country >= 0)
+                photo.places[0] = count(regions, location.country, true);
+            if (location.state >= 0)
+                photo.places[1] = count(regions, location.state, true);
         } else if (places == ShelfPlaces::Towns) {
-            count(named[rows.text(6)], at);
+            photo.places[0] = count(named, rows.text(10), true);
         }
+        known.push_back(photo);
     }
     if (stopped() || !rows.check(error))
         return {};
     // A state with all of its country's photos says no more than the country.
     for (auto it = regions.begin(); it != regions.end();) {
-        const int country = m_regions->region(it.key()).country;
-        if (country >= 0 && regions.value(country).photos == it->photos)
+        const auto country = regions.find(m_regions->region(it->first).country);
+        if (country != regions.end() && country != it && tallies[size_t(country->second)].photos == tallies[size_t(it->second)].photos)
             it = regions.erase(it);
         else
             ++it;
     }
 
-    QHash<QString, Tally> people;
+    QHash<QString, qint64> people;
+    std::vector<PhotoLook> looks;
     if (byPerson && index) {
         // As stats() counts them: people whose names --person takes for one are one, under the first one's spelling.
         IndexReader::People everyone;
         if (!readFaces({}, *index, &everyone, error))
             return {};
-        QHash<QString, QString> spelling;
+        struct Named {
+            QString name;
+            qint64 photos = 0;
+            qsizetype last = -1; // the photo counted last: one of two of them counts once
+            bool known = false;
+        };
+        std::vector<Named> names;
+        std::vector<size_t> nameOf; // of each person: in `names`
+        QHash<QString, size_t> places;
         for (const IndexReader::People::Person &person : std::as_const(everyone.all)) {
-            if (!spelling.contains(person.plainName))
-                spelling.insert(person.plainName, person.name);
+            if (!places.contains(person.plainName)) {
+                places.insert(person.plainName, names.size());
+                names.push_back({person.name});
+            }
+            nameOf.push_back(places.value(person.plainName));
+            names[nameOf.back()].known |= person.known;
         }
-        QHash<QString, qsizetype> last; // the photo counted last for each: one of two of them counts once
         IndexReader::PeopleCounts counts;
         if (!index->countPeople(everyone, photos, {}, &counts, [&](qsizetype at, int person) {
-                const QString &name = spelling[everyone.all[person].plainName];
-                const auto seen = last.find(name);
-                if (seen != last.end() && std::exchange(*seen, at) == at)
-                    return;
-                if (seen == last.end())
-                    last.insert(name, at);
-                count(people[name], at);
-            })) {
+                Named &named = names[nameOf[size_t(person)]];
+                if (std::exchange(named.last, at) != at)
+                    ++named.photos;
+            }, &looks)) {
             *error = index->failure().message;
             return {};
         }
         // Everyone it could count is there, also in none of them: one who isn't has no reference picture to go by.
-        for (const IndexReader::People::Person &person : std::as_const(everyone.all)) {
-            if (person.known && !people.contains(spelling[person.plainName]))
-                people.insert(spelling[person.plainName], {});
+        for (const Named &named : names) {
+            if (named.known || named.photos > 0)
+                people.insert(named.name, named.photos);
+        }
+    } else if (index) {
+        index->readLooks(photos, &looks);
+    }
+    looks.resize(known.size());
+
+    // The best photo of each, and of equals the newest as the grid orders them (kNewestFirst).
+    const auto newer = [&](qsizetype a, qsizetype b) {
+        const Photo &x = known[size_t(a)], &y = known[size_t(b)];
+        return std::pair(x.localDay, x.ms) != std::pair(y.localDay, y.ms) ? std::pair(x.localDay, x.ms) > std::pair(y.localDay, y.ms)
+                                                                          : photos.id(a) > photos.id(b);
+    };
+    for (qsizetype at = 0; at < photos.size(); ++at) {
+        const Photo &photo = known[size_t(at)];
+        CoverFacts facts;
+        facts.flags = photo.flags;
+        facts.dayCount = int(tallies[size_t(photo.day)].photos);
+        facts.look = looks[size_t(at)];
+        const int score = coverScore(facts);
+        facts.forPlace = true;
+        const int asPlace = coverScore(facts);
+        for (const int group : {photo.day, photo.places[0], photo.places[1]}) {
+            if (group < 0)
+                continue;
+            Tally &tally = tallies[size_t(group)];
+            const int here = tally.isPlace ? asPlace : score;
+            if (tally.cover < 0 || here > tally.score || (here == tally.score && newer(at, tally.cover))) {
+                tally.score = here;
+                tally.cover = at;
+            }
         }
     }
 
-    const auto group = [&](const Tally &tally) {
-        return Shelf::Group{tally.photos, toString(photos.source(tally.newest)) + QLatin1Char('|') + toString(photos.id(tally.newest))};
+    const auto group = [&](int of) {
+        const Tally &tally = tallies[size_t(of)];
+        const PhotoLook &look = looks[size_t(tally.cover)];
+        return Shelf::Group{tally.photos, toString(photos.source(tally.cover)) + QLatin1Char('|') + toString(photos.id(tally.cover)),
+                            tally.score, look.focusX, look.focusY};
     };
     Shelf out;
     out.total = photos.size();
-    for (const auto &[day, tally] : days)
-        out.days.emplace(day, group(tally));
-    for (auto it = regions.cbegin(); it != regions.cend(); ++it)
-        out.regions.insert(it.key(), group(*it));
-    for (auto it = named.cbegin(); it != named.cend(); ++it)
-        out.towns.insert(it.key(), group(*it));
-    for (auto it = people.cbegin(); it != people.cend(); ++it)
-        out.people.insert(it.key(), {it->photos, {}});
+    for (const auto &[day, tally] : days) {
+        const Shelf::Group &added = out.days.emplace(day, group(tally)).first->second;
+        out.best.add(added);
+    }
+    for (const auto &[region, tally] : regions)
+        out.regions.insert(region, group(tally));
+    for (const auto &[town, tally] : named)
+        out.towns.insert(town, group(tally));
+    for (auto it = people.cbegin(); it != people.cend(); ++it) {
+        Shelf::Group person;
+        person.photos = *it;
+        out.people.insert(it.key(), person);
+    }
     return out;
 }
 

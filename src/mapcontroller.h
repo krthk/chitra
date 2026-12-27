@@ -16,6 +16,7 @@
 #include <QVector>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 #include "types.h"
@@ -177,7 +178,7 @@ public:
 
     // Loads geotagged assets off the GUI thread (or reloads after sync updates locations).
     void loadFromCatalog(bool autoFit = true, Library library = Library::Both);
-    // Directly populates points in tests without spawning background DB reads.
+    // Directly populates points in tests without spawning background DB reads. Each has its coverScore, or none has.
     void setGeoAssetsForTest(QVector<GeoAsset> assets, bool autoFit = true);
     // Drops in-RAM geo index, tile model, & clusters when Map view closes or app hides.
     void clear();
@@ -230,7 +231,8 @@ private:
         double maxLat = 0.0;
         double minLon = 0.0;
         double maxLon = 0.0;
-        QVector<int> pointIndices; // ordered newest-first; [0] is cover photo
+        QVector<int> pointIndices;
+        int cover = -1; // the point whose picture stands for them (#843)
     };
 
     void applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit);
@@ -244,6 +246,8 @@ private:
                                const QString &subtitle = QString());
     QString formatDateSpan(const QVector<int> &indices) const;
     QVariantMap pointToDrawerVariant(int pointIndex) const;
+    // How good each is as the cover of its cluster, once for the load: the index has the looks. Not for the GUI thread.
+    static void scoreCovers(QVector<GeoAsset> &assets, const QString &dataDir, const std::function<bool()> &stopped);
     static QString thumbUrlForAsset(const GeoAsset &asset);
 
     QString m_dbPath;

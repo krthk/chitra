@@ -6,6 +6,9 @@ namespace chitra {
 
 namespace {
 
+// Below this a photo shouldn't be a cover: a receipt, a screenshot, a blur. An ordinary one has at least 25, a video -200.
+constexpr int kPoor = -200;
+
 struct Candidate {
     int flatIndex = -1;
     int day = 0;
@@ -14,6 +17,10 @@ struct Candidate {
     int heroScore = 0;
     qint64 captureEpochMs = 0;
 };
+
+PhotoLook lookOf(const std::vector<PhotoLook> *looks, int flatIndex) {
+    return looks && size_t(flatIndex) < looks->size() ? (*looks)[size_t(flatIndex)] : PhotoLook();
+}
 
 bool betterCandidate(const Candidate &a, const Candidate &b, bool forHeroSlot) {
     const int sa = forHeroSlot ? a.heroScore : a.score;
@@ -54,34 +61,24 @@ QVector<int> selectSpread(const QVector<Candidate> &all, int maxCount, bool spre
         return false;
     };
 
-    // Pass 1: distinct months (for Year) or distinct days (for Month).
-    for (const Candidate &c : sorted) {
-        if (picked.size() >= maxCount)
-            break;
-        if (bucketTaken(spreadByMonth ? c.month : c.day, spreadByMonth))
-            continue;
-        picked.push_back(c);
-    }
-
-    // Pass 2 (Year cards with < maxCount months): distinct days.
-    if (spreadByMonth && picked.size() < maxCount) {
-        for (const Candidate &c : sorted) {
-            if (picked.size() >= maxCount)
-                break;
-            if (alreadyPicked(c.flatIndex) || bucketTaken(c.day, false))
-                continue;
-            picked.push_back(c);
+    // The poor ones come only after all of these passes have had the others: rather two photos of one month than
+    // the receipt that is the only one of another.
+    const auto poor = std::partition_point(sorted.cbegin(), sorted.cend(), [](const Candidate &c) { return c.score >= kPoor; });
+    for (const auto end : {poor, sorted.cend()}) {
+        // Pass 1: distinct months (for Year) or distinct days (for Month).
+        for (auto c = sorted.cbegin(); c != end && picked.size() < maxCount; ++c) {
+            if (!bucketTaken(spreadByMonth ? c->month : c->day, spreadByMonth))
+                picked.push_back(*c);
         }
-    }
-
-    // Pass 3: fill any remaining slots with next highest-scoring items.
-    if (picked.size() < maxCount) {
-        for (const Candidate &c : sorted) {
-            if (picked.size() >= maxCount)
-                break;
-            if (alreadyPicked(c.flatIndex))
-                continue;
-            picked.push_back(c);
+        // Pass 2 (Year cards with < maxCount months): distinct days.
+        for (auto c = sorted.cbegin(); spreadByMonth && c != end && picked.size() < maxCount; ++c) {
+            if (!bucketTaken(c->day, false))
+                picked.push_back(*c);
+        }
+        // Pass 3: fill any remaining slots with next highest-scoring items.
+        for (auto c = sorted.cbegin(); c != end && picked.size() < maxCount; ++c) {
+            if (!alreadyPicked(c->flatIndex))
+                picked.push_back(*c);
         }
     }
 
@@ -103,47 +100,60 @@ QVector<int> selectSpread(const QVector<Candidate> &all, int maxCount, bool spre
 
 } // namespace
 
-int scoreHeroAsset(const GridAsset &asset, int dayCount, bool preferLandscape) {
-    if (!asset.isLoaded())
-        return -100000;
+quint8 coverFlags(int mediaKinds) {
+    return quint8((mediaKinds & MediaVideo ? FlagVideo : FlagNone) | (mediaKinds & MediaLive ? FlagLivePhoto : FlagNone)
+                  | (mediaKinds & MediaScreenshot ? FlagScreenshotName : FlagNone)
+                  | (mediaKinds & MediaPanorama ? FlagPanorama : FlagNone));
+}
 
-    int score = 0;
-    if (asset.isFavorite())
+int coverScore(const CoverFacts &photo) {
+    const bool live = photo.flags & FlagLivePhoto;
+    int score = photo.look.look;
+    if (photo.forPlace)
+        score += photo.look.place;
+    if (photo.flags & FlagFavorite)
         score += 500;
-    if (asset.isEdited())
+    if (photo.flags & FlagEdited)
         score += 260;
-    if (asset.isLivePhoto())
+    if (live)
         score += 180;
-    if (asset.isVideo())
+    if (photo.flags & FlagVideo)
         score -= 220;
-    if (asset.isShared())
+    if (photo.flags & FlagShared)
         score += 35;
 
-    if (asset.flags & FlagScreenshotName)
+    if (photo.flags & FlagScreenshotName)
         score -= 300;
-    if ((asset.flags & FlagPngName) && !asset.isLivePhoto())
+    if ((photo.flags & FlagPngName) && !live)
         score -= 260;
 
-    if (asset.width > 0 && asset.height > 0) {
-        const int longEdge = std::max(asset.width, asset.height);
-        const int shortEdge = std::min(asset.width, asset.height);
+    bool wide = photo.flags & FlagPanorama;
+    if (photo.width > 0 && photo.height > 0) {
+        const int longEdge = std::max(photo.width, photo.height);
+        const int shortEdge = std::min(photo.width, photo.height);
         const double aspect = double(longEdge) / double(shortEdge);
         if (longEdge < 800)
             score -= 180;
-        if (aspect > 2.05) {
-            score -= 160;
-        } else if (preferLandscape && asset.width > asset.height && aspect >= 1.15 && aspect <= 1.85) {
+        if (aspect > 2.05)
+            wide = true;
+        else if (photo.preferLandscape && photo.width > photo.height && aspect >= 1.15 && aspect <= 1.85)
             score += 70;
-        } else if (aspect <= 1.85) {
+        else if (aspect <= 1.85)
             score += 25;
-        }
     }
+    if (wide)
+        score -= 160;
 
-    score += std::min(120, std::max(0, dayCount) * 4);
-    return score;
+    return score + std::min(120, std::max(0, photo.dayCount) * 4);
 }
 
-QVector<int> pickYearHeroes(const CatalogSnapshot &snap, int year, int maxCount) {
+int scoreHeroAsset(const GridAsset &asset, int dayCount, bool preferLandscape, const PhotoLook &look) {
+    if (!asset.isLoaded())
+        return -100000;
+    return coverScore({asset.flags, asset.width, asset.height, dayCount, preferLandscape, false, look});
+}
+
+QVector<int> pickYearHeroes(const CatalogSnapshot &snap, int year, int maxCount, const std::vector<PhotoLook> *looks) {
     if (snap.days.isEmpty() || snap.loaded <= 0 || maxCount <= 0)
         return {};
 
@@ -172,8 +182,9 @@ QVector<int> pickYearHeroes(const CatalogSnapshot &snap, int year, int maxCount)
             c.flatIndex = idx;
             c.day = it->localDay;
             c.month = month;
-            c.score = scoreHeroAsset(a, it->count, false);
-            c.heroScore = scoreHeroAsset(a, it->count, true);
+            const PhotoLook look = lookOf(looks, idx);
+            c.score = scoreHeroAsset(a, it->count, false, look);
+            c.heroScore = scoreHeroAsset(a, it->count, true, look);
             c.captureEpochMs = a.captureEpochMs;
             if (best1.flatIndex < 0 || betterCandidate(c, best1, false)) {
                 best2 = best1;
@@ -191,7 +202,7 @@ QVector<int> pickYearHeroes(const CatalogSnapshot &snap, int year, int maxCount)
     return selectSpread(candidates, maxCount, true);
 }
 
-QVector<int> pickMonthHeroes(const CatalogSnapshot &snap, int year, int month, int maxCount) {
+QVector<int> pickMonthHeroes(const CatalogSnapshot &snap, int year, int month, int maxCount, const std::vector<PhotoLook> *looks) {
     if (snap.days.isEmpty() || snap.loaded <= 0 || maxCount <= 0)
         return {};
 
@@ -220,8 +231,9 @@ QVector<int> pickMonthHeroes(const CatalogSnapshot &snap, int year, int month, i
             c.flatIndex = idx;
             c.day = it->localDay;
             c.month = month;
-            c.score = scoreHeroAsset(a, it->count, false);
-            c.heroScore = scoreHeroAsset(a, it->count, true);
+            const PhotoLook look = lookOf(looks, idx);
+            c.score = scoreHeroAsset(a, it->count, false, look);
+            c.heroScore = scoreHeroAsset(a, it->count, true, look);
             c.captureEpochMs = a.captureEpochMs;
 
             if (dayTop.size() < maxCount) {

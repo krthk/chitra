@@ -4222,6 +4222,21 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
     }
 
+    // #843: after an update nothing is to be indexed, but no photo has a score as a cover yet.
+    void autoIndexScoresCoversOnceAfterAnUpdate() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        QJsonObject unscored = lib.status(0, 0);
+        unscored["covers_due"] = true;
+        lib.worker->statuses({unscored, lib.status(0, 0)});
+        QVERIFY(lib.startConnected());
+        const QStringList asked{"status", "index --json", "status"};
+        QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(lib.asked().join(", ")), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), asked);
+    }
+
     // The faces confirmed in photos (#695) are read after the people, and for long the first time: the new
     // pictures of people are looked at when the people pass ends, not when that one does.
     void autoIndexLooksAtNewPicturesOfPeopleWhileFacesAreRead() {

@@ -17,6 +17,8 @@
 #include <string_view>
 #include <vector>
 
+#include "types.h"
+
 struct sqlite3;
 
 namespace chitra {
@@ -145,9 +147,13 @@ public:
     // How many of `photos` each person is in, and lookedAt: those for which `current` says that what was read
     // is about the photo as it is now, by the key of its thumbnail and of the larger image it was read from ("": none).
     using IsCurrent = std::function<bool(qsizetype at, qint64 imageKey, std::string_view largerKey)>;
-    // Without `current`, lookedAt isn't counted. `found`, if given, gets each photo a person is in.
+    // Without `current`, lookedAt isn't counted. `found`, if given, gets each photo a person is in, and `looks` what
+    // readLooks() reads, from the rows this goes through anyway.
     bool countPeople(const People &people, PhotoKeys &photos, const IsCurrent &current, PeopleCounts *counts,
-                     const std::function<void(qsizetype at, int person)> &found = {});
+                     const std::function<void(qsizetype at, int person)> &found = {}, std::vector<PhotoLook> *looks = nullptr);
+    // How each of `photos` looks as a cover (#843). Those that no build has scored stay as made: videos, new photos, and
+    // all of an index from before. That is no failure, nor is one here: covers go by the catalog's facts then.
+    void readLooks(PhotoKeys &photos, std::vector<PhotoLook> *looks);
     struct PhotoPerson {
         QString name;
         double score = 0;
@@ -200,6 +206,8 @@ private:
     bool namedFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
                     const std::function<void(qint64 photo, int person, float score)> &found);
     bool hasMeta(const char *key, bool *has);
+    // The columns of face_photos for a PhotoLook, or as many NULLs in an index from before it had them.
+    const char *lookColumns();
     // The photos whose text is strong evidence for the description, in no order, and what each scores more for it.
     // None when no text was read yet.
     bool findEvidence(const QString &description, PhotoKeys *photos, std::vector<double> *more, std::vector<qint64> *textRows);

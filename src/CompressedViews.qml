@@ -394,15 +394,17 @@ Item {
 
     Component {
         id: heroPreviewPixels
-        Image {
+        CoverImage {
             objectName: "heroPreview"
             readonly property var host: parent
             readonly property bool hasPreview: status === Image.Ready
                 && (implicitWidth > 1 || implicitHeight > 1)
             asynchronous: true
             cache: false
-            fillMode: Image.PreserveAspectCrop
+            clip: false // the hero clips
             source: host ? host.previewUrl : ""
+            focusX: host ? host.focusX : undefined
+            focusY: host ? host.focusY : undefined
         }
     }
 
@@ -410,6 +412,8 @@ Item {
         id: heroBox
         property string url: ""
         property string compositeKey: ""
+        property var focusX
+        property var focusY
         property int retryRev: 0
         property int previewRetryRev: 0
         property bool retryOnError: false
@@ -451,7 +455,9 @@ Item {
         Loader {
             id: heroFallback
             anchors.fill: parent
-            readonly property Image previewImage: item as Image
+            readonly property CoverImage previewImage: item as CoverImage
+            readonly property var focusX: heroBox.focusX
+            readonly property var focusY: heroBox.focusY
             readonly property bool hasPreview: previewImage !== null && previewImage.status === Image.Ready
                 && (previewImage.implicitWidth > 1 || previewImage.implicitHeight > 1)
             readonly property string previewUrl: "image://chitra/preview/" + encodeURIComponent(heroBox.compositeKey)
@@ -460,12 +466,14 @@ Item {
             sourceComponent: heroPreviewPixels
         }
 
-        Image {
+        CoverImage {
             id: heroImg
             anchors.fill: parent
             asynchronous: true
             cache: false
-            fillMode: Image.PreserveAspectCrop
+            clip: false // the hero clips
+            focusX: heroBox.focusX
+            focusY: heroBox.focusY
             source: heroBox.url !== ""
                     ? (heroBox.url + (heroBox.retryRev > 0 ? "&v=" + heroBox.retryRev : ""))
                     : ""
@@ -576,6 +584,8 @@ Item {
                             Layout.preferredWidth: yearCard.heroes.length > 1 ? 56 : 100
                             url: yearCard.heroes.length > 0 ? String(yearCard.heroes[0].thumbUrl || "") : ""
                             compositeKey: yearCard.heroes.length > 0 ? String(yearCard.heroes[0].compositeKey || "") : ""
+                            focusX: yearCard.heroes.length > 0 ? yearCard.heroes[0].focusX : undefined
+                            focusY: yearCard.heroes.length > 0 ? yearCard.heroes[0].focusY : undefined
                         }
 
                         // Secondary 2x2 highlight mosaic (slots 1..4)
@@ -597,6 +607,8 @@ Item {
                                     Layout.fillHeight: true
                                     url: String(h.thumbUrl || "")
                                     compositeKey: String(h.compositeKey || "")
+                                    focusX: h.focusX
+                                    focusY: h.focusY
                                 }
                             }
                         }
@@ -831,6 +843,8 @@ Item {
                                     Layout.preferredWidth: monthCard.heroes.length > 1 ? 52 : 100
                                     url: monthCard.heroes.length > 0 ? String(monthCard.heroes[0].thumbUrl || "") : ""
                                     compositeKey: monthCard.heroes.length > 0 ? String(monthCard.heroes[0].compositeKey || "") : ""
+                                    focusX: monthCard.heroes.length > 0 ? monthCard.heroes[0].focusX : undefined
+                                    focusY: monthCard.heroes.length > 0 ? monthCard.heroes[0].focusY : undefined
                                 }
 
                                 Repeater {
@@ -843,6 +857,8 @@ Item {
                                         Layout.preferredWidth: 24
                                         url: String(h.thumbUrl || "")
                                         compositeKey: String(h.compositeKey || "")
+                                        focusX: h.focusX
+                                        focusY: h.focusY
                                     }
                                 }
                             }

@@ -1265,7 +1265,7 @@ otherwise contact Microsoft. The worker is the only one that writes
 |---|---|
 | `build [--limit N] [--batch B] [--cpu] [--gentle] [--photo ID]... [--no-names]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting` and `needs_larger` in the whole index as in `status`, `provider`, `seconds`. `needs_thumbnail`: preview-embedded photos and videos needing a thumbnail beyond `faces.needs_larger` (#644). `done.names`: the faces `named` and those `confirmed` in Apple Photos that were placed on one, `seconds`; null when the [names](#names-679) were current, and always with `--photo` or `--no-names`: `chitra index --fetch` and `--fetch-thumbnails` build with `--no-names` and run `name` once they are done (the app's steps pass `--no-names` to them, and name in a build when no fetching is left). `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text and finds the faces where a file large enough or a better one is cached now. It indexes those of them that aren't in the index yet and have an image now (#650: the first image of a photo synced without the window is often the thumbnail downloaded for its faces); without the model, which it doesn't download, it embeds nothing. Every number in its `done` is of these photos, not of the whole index |
 | `name` | The [names](#names-679), if what they are named from changed, at a lower priority as `build`: `start` and `progress` (`stage` `names`), then `done` with `names` as in `build` |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `needs_thumbnail` (preview-embedded photos and videos without a cached thumbnail that aren't already counted in `faces.needs_larger`, #644), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with no thumbnail or larger image cached, a preview or nothing: a thumbnail can always be downloaded, so faces have no `no_image`), `found`, the faces in those `read`, `crops`, the reference pictures of people with a name that a build has yet to look at, and `names_due`: whether the next `build` names the faces again |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `needs_thumbnail` (preview-embedded photos and videos without a cached thumbnail that aren't already counted in `faces.needs_larger`, #644), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with no thumbnail or larger image cached, a preview or nothing: a thumbnail can always be downloaded, so faces have no `no_image`), `found`, the faces in those `read`, `crops`, the reference pictures of people with a name that a build has yet to look at, and `names_due`: whether the next `build` names the faces again; `covers_due`: whether it scores all [covers](#covers-843) again |
 | `embed --text T` | `{"model", "revision", "vector"}`: the description's vector as `embeddings` stores those of photos, in base64. It needs the model, not the index |
 | `embed --serve` | The same for each line `{"text": T}` it reads from standard input, one line each, in order. [Ends by itself](#the-description-helper-561) |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
@@ -1318,6 +1318,35 @@ search field has one, and so has `chitra mcp`. `chitra search` is over after one
   arena that is given back after the run. The model's table of 256,000 token vectors, 70% of it, stays in the mapped
   file, of which only the rows of the words asked for are read. The vectors are the same to the last bit;
   `tests/test_index_model.py` compares them.
+
+- <a id="covers-843"></a>**Covers (#843):** which photo stands for a year, month, day, place or map tile. The
+  newest one was often a receipt, a screenshot or a blur. After the faces, `build` gives each row of `face_photos` four
+  more columns, from what the index holds already: no other model, file or download, and the text model isn't loaded.
+  - `look` is points as a cover: how much more the photo's vector is like a set of phrases for photos worth showing ("a
+    family photo", "a scenic view on a trip") than like one for those that aren't ("a receipt", "a blurry photo", "a
+    photo of the floor"), in units where one standard deviation in a real library is 75. A screenshot, or a photo likely
+    to hold text (`ocr.state` other than `skipped`), loses 600: more than an edit adds, as receipts are often cropped.
+    One that shows somebody undressed or a medical scene loses 1,000: more than a favorite adds. They are still the
+    cover of a group with nothing else.
+  - `place` is points for showing where it was taken (a landscape, a view, a landmark), -600 to 600. Only covers of
+    places count it.
+  - `focus_x` and `focus_y` are the point to crop around, in percent of the picture: the middle of the box round the
+    faces at least 0.7 times as high as the highest. In a library's covers the crop to the middle cut through the main
+    face in 12% of square tiles and 19% of wide ones, this one in 1%. NULL without faces.
+  - *The phrases* are in `tools/index/cover_directions.py`, which turns them into the five directions that the model's
+    class holds as text (4 kB). They belong to the model: a test fails when it changes without them.
+  - *When:* `look` is NULL until a photo is scored, again when its picture is embedded or looked at for faces again, and
+    for all when meta `covers` (a hash of the model, directions, constants and text rule) changes; `status` then says
+    `covers_due`, which the app counts as work for a build. 300,000 photos take a few seconds. The columns are added to
+    an older index in place. Videos have no row, so no score.
+  - *The app* adds `look` to what the catalog knows (`coverScore`: a favorite 500, an edit 260, a Live Photo 180, a
+    busy day up to 120), so a favorite is how a user picks a cover, and iCloud keeps it. Ties go to the newest. Without
+    an index, or for a photo it hasn't scored, the catalog's facts decide alone. Albums keep the cover iCloud says. The
+    cards of Years and Months show several photos, spread over months or days; one with a poor score (under -200) is
+    among them only when there are too few others.
+  - *Cost:* the shelf's first count reads the scores in the rows of `face_photos` it goes through for people anyway. A
+    table of their own took 40 ms more at 300,000 photos. Places, Years and Months read them on a pool thread when
+    opened and drop them when closed.
 
 #### Reading the index (#559, #560)
 
@@ -1428,8 +1457,8 @@ go by date like any view.
 
 **The shelf under the field** (#697, `SearchSuggestions`, made when the QML first reads `search.suggestions`) offers
 people, places, years, the months and days of the date picker, and recent searches. `Catalog::shelf` counts them for the
-chips in the field on a thread of its own, in one read of the photos (and one of the index for people), with the newest
-photo of each group for its picture; other chips, or the shelf closing, stop it. It counts when the shelf opens and when
+chips in the field on a thread of its own, in one read of the photos (and one of the index for people), with the best
+photo of each group for its picture ([covers](#covers-843)); other chips, or the shelf closing, stop it. It counts when the shelf opens and when
 the chips change while it is open, and keeps the answer without chips until the catalog or the index changes. Such a
 change (Backend tells it once for each sync batch) only marks the answer old: the open shelf keeps its lists, and the
 next open shows them at once, counts once and reads the names of places again, and swaps in the new lists when both

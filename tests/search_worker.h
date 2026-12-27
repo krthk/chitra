@@ -85,7 +85,8 @@ public:
             ids << text(row, 0);
             const QByteArray key = QCryptographicHash::hash(text(row, 1).toUtf8(), QCryptographicHash::Sha256);
             const bool looked = lookedAt < 0 || ids.size() <= lookedAt;
-            fill += "INSERT INTO face_photos VALUES (" + QByteArray::number(ids.size()) + ", 'icloud', '" + ids.last().toUtf8() + "', 'read', "
+            fill += "INSERT INTO face_photos (id, source_id, asset_id, state, image_key, model, rendition, medium_key, width, height, "
+                    "bad_medium) VALUES (" + QByteArray::number(ids.size()) + ", 'icloud', '" + ids.last().toUtf8() + "', 'read', "
                 + QByteArray::number(looked ? qFromBigEndian<qint64>(key.constData()) : 0) + ", 'fake-faces', 'thumb', NULL, 1, 1, NULL);";
         });
         sql("BEGIN;" + fill + "COMMIT;");
@@ -122,6 +123,19 @@ public:
                 + "' FROM face_photos WHERE asset_id = '" + photo.toUtf8() + "';";
         }
         sql("BEGIN;" + fill + "COMMIT;");
+    }
+    // How a photo looks as a cover (#843), after people() and faces(); without this it has no score.
+    void look(const QString &photo, int look, int place = 0, int focusX = -1, int focusY = -1) {
+        if (!m_looked)
+            people({});
+        const auto percent = [](int focus) { return focus < 0 ? QByteArray("NULL") : QByteArray::number(focus); };
+        sql("UPDATE face_photos SET look = " + QByteArray::number(look) + ", place = " + QByteArray::number(place) + ", focus_x = "
+            + percent(focusX) + ", focus_y = " + percent(focusY) + " WHERE asset_id = '" + photo.toUtf8() + "';");
+    }
+    // As an index from before photos were scored.
+    void dropLooks() {
+        for (const char *column : {"look", "place", "focus_x", "focus_y"})
+            sql(QByteArray("ALTER TABLE face_photos DROP COLUMN ") + column + ";");
     }
     // The names a build gave the faces (the worker's face_names): of each person, the photos and how sure. Of the
     // face model given; without any, as from before names were stored.
@@ -190,7 +204,8 @@ public:
                           "CREATE VIRTUAL TABLE IF NOT EXISTS ocr_text USING fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');"
                           "CREATE TABLE IF NOT EXISTS face_photos (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
                           "state TEXT NOT NULL, image_key INTEGER NOT NULL, model TEXT NOT NULL, rendition TEXT, medium_key TEXT, "
-                          "width INTEGER, height INTEGER, bad_medium TEXT, UNIQUE (source_id, asset_id));"
+                          "width INTEGER, height INTEGER, bad_medium TEXT, look INTEGER, place INTEGER, focus_x INTEGER, focus_y INTEGER, "
+                          "UNIQUE (source_id, asset_id));"
                           "CREATE TABLE IF NOT EXISTS faces (photo INTEGER NOT NULL, n INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, "
                           "width INTEGER NOT NULL, height INTEGER NOT NULL, score REAL NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (photo, n)) WITHOUT ROWID;"
                           "CREATE TABLE IF NOT EXISTS face_crops (crop_id TEXT PRIMARY KEY, file TEXT NOT NULL, model TEXT NOT NULL, vector BLOB) WITHOUT ROWID;"
