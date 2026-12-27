@@ -1626,6 +1626,11 @@ ApplicationWindow {
                     uploadDrop.clearTarget()
             }
         }
+        // A title on one line, as shortAlbumTitle() says it: every run of white space, line and
+        // paragraph separators included, is one space.
+        function oneLine(title: string): string {
+            return title.replace(/\s+/g, " ").trim()
+        }
         function openAlbumShared(): bool {
             const _revision = backend.sharedAlbums.revision // contains() asked again when the list changes
             return backend.activeView === "album" && backend.sharedAlbums.contains(backend.activeAlbumId)
@@ -1695,7 +1700,8 @@ ApplicationWindow {
             if (drop.source || !(drop.supportedActions & Qt.CopyAction))
                 return
             drop.accept(Qt.CopyAction)
-            // A shared album or a folder says why it can't take the files, and nothing is sent.
+            // A folder, or a Shared Album that takes no posts, says why it can't take the files, and
+            // nothing is sent. One that does asks first.
             if (drop.hasUrls && target && target.kind === "new")
                 backend.uploads?.addUrlsToNewAlbum(drop.urls)
             else if (drop.hasUrls)
@@ -1714,10 +1720,13 @@ ApplicationWindow {
             border.width: uploadDrop.photosDragged ? 0 : 2
             border.color: theme.accent
             Rectangle {
+                objectName: "uploadDropHintPill"
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 20
-                width: dropHintLabel.implicitWidth + 28
+                // An album's title comes from other people and can be any length: the pill stays in the
+                // window, and the end of its line gives way.
+                width: Math.min(dropHintLabel.implicitWidth + 28, parent.width - 24)
                 height: 40
                 radius: Math.min(12, theme.radius)
                 color: theme.accent
@@ -1725,6 +1734,10 @@ ApplicationWindow {
                     id: dropHintLabel
                     objectName: "uploadDropHintLabel"
                     anchors.centerIn: parent
+                    width: parent.width - 28
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
                     font.pixelSize: 13
                     font.bold: true
                     color: theme.accentForeground
@@ -1738,13 +1751,21 @@ ApplicationWindow {
                                               backend.albumTarget, translator.language]
                             return backend.dragAlbumProblem(t.albumId)
                                 || (t.kind === "shared"
-                                    ? qsTr("Drop to post %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title)
-                                    : qsTr("Drop to add %Ln items to “%1”", "", backend.dragAlbumCount()).arg(t.title))
+                                    ? qsTr("Drop to post %Ln items to “%1”", "", backend.dragAlbumCount()).arg(uploadDrop.oneLine(t.title))
+                                    : qsTr("Drop to add %Ln items to “%1”", "", backend.dragAlbumCount()).arg(uploadDrop.oneLine(t.title)))
                         }
                         if (!backend.canUpload)
                             return qsTr("Can’t add to iCloud right now")
-                        if ((t && t.kind === "shared") || (!t && uploadDrop.openAlbumShared()))
-                            return qsTr("Shared albums can’t take photos from Chitra yet.")
+                        // Files for a Shared Album upload to the library, then go to the album (#670).
+                        if ((t && t.kind === "shared") || (!t && uploadDrop.openAlbumShared())) {
+                            const _revision = backend.sharedAlbums.revision
+                            if (!backend.sharedAlbums.canPost(t ? t.albumId : backend.activeAlbumId))
+                                return qsTr("This Shared Album doesn’t take photos from Chitra.")
+                            if (!backend.canPostFiles)
+                                return qsTr("Can’t add to albums right now")
+                            return qsTr("Drop to post %Ln items to “%1”", "", uploadDrop.itemCount)
+                                .arg(uploadDrop.oneLine(t ? t.title : backend.activeAlbumTitle))
+                        }
                         if (t && t.kind === "folder")
                             return qsTr("Folders hold albums, not photos. Drop on an album inside it.")
                         if (t && t.kind === "new")
@@ -1752,7 +1773,7 @@ ApplicationWindow {
                         const album = t ? t.title : (win.uploadAlbum() !== "" ? backend.activeAlbumTitle : "")
                         if (album !== "" && !backend.canAlbums)
                             return qsTr("Can’t add to albums right now")
-                        return album !== "" ? qsTr("Drop to add %Ln items to “%1”", "", uploadDrop.itemCount).arg(album)
+                        return album !== "" ? qsTr("Drop to add %Ln items to “%1”", "", uploadDrop.itemCount).arg(uploadDrop.oneLine(album))
                                             : qsTr("Drop to add %Ln items to iCloud Photos", "", uploadDrop.itemCount)
                     }
                 }
@@ -6589,7 +6610,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape
         enter: null
         exit: null
-        title: qsTr("Add to iCloud")
+        title: backend.uploads?.confirmPost ? qsTr("Post to Shared Album") : qsTr("Add to iCloud")
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
             color: theme.background
@@ -6607,7 +6628,9 @@ ApplicationWindow {
         }
         property bool everOpened: false
         onAboutToShow: everOpened = true
-        onOpened: win.uploadConfirmSheet.reset()
+        // Once the sheet's bindings have caught up with the question: opened again, it may ask for
+        // a name where it last asked about a post, and its field would still be hidden.
+        onOpened: Qt.callLater(() => win.uploadConfirmSheet.reset())
         onRejected: backend.uploads?.confirm(false)
 
         contentItem: Loader {

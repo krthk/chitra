@@ -99,7 +99,8 @@ if "server" in sys.orig_argv:
         return {"url": f"https://links.example/{asset.asset_id}", "size": 1}
 
     class Uploads:
-        """The library uploads go to. It takes every file but one named "bad", and can't read them back."""
+        """The library uploads go to. It takes every file but one named "bad", and can't read them back. A
+        file named after a photo of the library is that photo, which the catalog has: it can be posted."""
 
         def __init__(self) -> None:
             self._client = self
@@ -112,7 +113,8 @@ if "server" in sys.orig_argv:
                 raise PhotosAuthError("401 Unauthorized")
             if Path(path).stem == "bad":
                 raise RuntimeError("not a photo")
-            return SimpleNamespace(cplAsset=f"A_{Path(path).stem}", is_duplicate=False)
+            stem = Path(path).stem
+            return SimpleNamespace(cplAsset=stem if stem.startswith("alice-") else f"A_{stem}", is_duplicate=False)
 
         def _hydrate_uploaded_asset(self, _result):
             raise RuntimeError("not indexed yet")

@@ -455,7 +455,10 @@
     "other": "ドロップして %Ln 項目をiCloud写真に追加"
   },
   "This album can’t take photos. Choose an album of your own.": "このアルバムには写真を追加できません。ご自身のアルバムを選択してください。",
-  "Shared albums can’t take photos from Chitra yet.": "共有アルバムには Chitra からまだ写真を追加できません。",
+  "Post %Ln files to “%1”?": {
+    "other": "%Ln 件のファイルを「%1」に投稿しますか？"
+  },
+  "They’re also added to your iCloud Photos library.": "iCloud写真ライブラリにも追加されます。",
   "Folders hold albums, not photos. Drop on an album inside it.": "フォルダには写真ではなくアルバムを入れます。中のアルバムにドロップしてください。",
   "Untitled Album": "名称未設定アルバム",
   "%1 was added to iCloud, but not to the album.": "%1 はiCloudに追加されましたが、アルバムには追加されませんでした。",
@@ -896,6 +899,7 @@
   "Marked. What just happened is kept for review.": "マークしました。直前の出来事は確認用に保存されます。",
   "Mark something that felt slow or wrong": "遅い・おかしいと感じた瞬間をマーク",
   "Post": "投稿",
+  "Post to Shared Album": "共有アルバムに投稿",
   "Everyone in this album will see them.": "このアルバムの全員に表示されます。",
   "The location saved in a photo is shared with it.": "写真に保存されている位置情報も一緒に共有されます。",
   "Posting %1 of %2 to “%3”…": "「%3」に投稿中: %1 / %2…",
@@ -923,6 +927,10 @@
   "%Ln photos couldn’t be posted to “%1”.": {
     "other": "写真 %Ln 枚を「%1」に投稿できませんでした。"
   },
+  "%1 couldn’t be posted to “%2”.": "%1 を「%2」に投稿できませんでした。",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "other": "%1 と他 %Ln 件を「%2」に投稿できませんでした。"
+  },
   "to": "から",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "最近の検索: %1",
@@ -947,6 +955,9 @@
   "No location": "位置情報なし",
   "%Ln photos will be added to “%1” later.": {
     "other": "写真 %Ln 枚は後で「%1」に追加されます。"
+  },
+  "%Ln photos will be posted to “%1” later.": {
+    "other": "写真 %Ln 枚は後で「%1」に投稿されます。"
   },
   "Added to “%1”; %Ln photos will be added later.": {
     "other": "「%1」に追加しました。%Ln枚の写真は後で追加されます。"

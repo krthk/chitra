@@ -1,4 +1,4 @@
-// What goes to iCloud and into which new album, loaded by Main.qml on first open.
+// What goes to iCloud and into which new album or Shared Album, loaded by Main.qml on first open.
 
 pragma ComponentBehavior: Bound
 
@@ -52,12 +52,38 @@ ColumnLayout {
         onAccepted: root.add()
     }
     Label {
+        objectName: "uploadConfirmDetail"
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         font.pixelSize: 13
         color: theme.colors.muted || theme.foreground
         textFormat: Text.PlainText
-        text: qsTr("They upload to your iCloud Photos library and appear on your devices. The files on this computer stay where they are.")
+        text: backend.uploads.confirmPost
+            ? qsTr("They’re also added to your iCloud Photos library.")
+            : qsTr("They upload to your iCloud Photos library and appear on your devices. The files on this computer stay where they are.")
+    }
+    // As the sheet that posts photos of the library says it (#670).
+    Label {
+        id: uploadConfirmAudience
+        objectName: "uploadConfirmAudience"
+        visible: backend.uploads.confirmPost
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        font.pixelSize: 13
+        color: theme.foreground
+        textFormat: Text.PlainText
+        text: qsTr("Everyone in this album will see them.")
+    }
+    Label {
+        id: uploadConfirmLocation
+        objectName: "uploadConfirmLocation"
+        visible: backend.uploads.confirmPost
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        font.pixelSize: 13
+        color: theme.foreground
+        textFormat: Text.PlainText
+        text: qsTr("The location saved in a photo is shared with it.")
     }
     RowLayout {
         Layout.fillWidth: true
@@ -75,11 +101,13 @@ ColumnLayout {
         PrimaryButton {
             id: uploadConfirmAddButton
             objectName: "uploadConfirmAddButton"
-            text: qsTr("Add")
+            text: backend.uploads.confirmPost ? qsTr("Post") : qsTr("Add")
+            Accessible.description: backend.uploads.confirmPost ? uploadConfirmAudience.text + "\n" + uploadConfirmLocation.text : ""
             enabled: !uploadConfirmAlbumName.visible || uploadConfirmAlbumName.text.trim() !== ""
             focusPolicy: Qt.StrongFocus
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
+            // Not a held Return, say from the step before, which would post without being read (#670).
+            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
+            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
             onClicked: root.add()
         }
     }

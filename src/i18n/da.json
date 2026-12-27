@@ -489,7 +489,11 @@
     "other": "Slip for at tilføje %Ln elementer til iCloud-fotos"
   },
   "This album can’t take photos. Choose an album of your own.": "Dette album kan ikke modtage fotos. Vælg et af dine egne albummer.",
-  "Shared albums can’t take photos from Chitra yet.": "Delte albummer kan endnu ikke modtage fotos fra Chitra.",
+  "Post %Ln files to “%1”?": {
+    "one": "Vil du slå %Ln fil op i “%1”?",
+    "other": "Vil du slå %Ln filer op i “%1”?"
+  },
+  "They’re also added to your iCloud Photos library.": "De føjes også til dit iCloud-fotobibliotek.",
   "Folders hold albums, not photos. Drop on an album inside it.": "Mapper indeholder albummer, ikke fotos. Slip på et album i mappen.",
   "Untitled Album": "Album uden navn",
   "%1 was added to iCloud, but not to the album.": "%1 blev føjet til iCloud, men ikke til albummet.",
@@ -985,6 +989,7 @@
   "Marked. What just happened is kept for review.": "Markeret. Det, der lige skete, gemmes til gennemsyn.",
   "Mark something that felt slow or wrong": "Markér noget, der føltes langsomt eller forkert",
   "Post": "Slå op",
+  "Post to Shared Album": "Slå op i delt album",
   "Everyone in this album will see them.": "Alle i dette album vil kunne se dem.",
   "The location saved in a photo is shared with it.": "Den lokalitet, der er gemt i et foto, deles sammen med det.",
   "Posting %1 of %2 to “%3”…": "Slår %1 af %2 op i “%3”…",
@@ -1019,6 +1024,11 @@
     "one": "%Ln foto kunne ikke slås op i “%1”.",
     "other": "%Ln fotos kunne ikke slås op i “%1”."
   },
+  "%1 couldn’t be posted to “%2”.": "%1 kunne ikke slås op i “%2”.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "%1 og %Ln anden fil kunne ikke slås op i “%2”.",
+    "other": "%1 og %Ln andre filer kunne ikke slås op i “%2”."
+  },
   "to": "til",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Seneste søgning: %1",
@@ -1044,6 +1054,10 @@
   "%Ln photos will be added to “%1” later.": {
     "one": "%Ln billede føjes til “%1” senere.",
     "other": "%Ln billeder føjes til “%1” senere."
+  },
+  "%Ln photos will be posted to “%1” later.": {
+    "one": "%Ln billede slås op i “%1” senere.",
+    "other": "%Ln billeder slås op i “%1” senere."
   },
   "Added to “%1”; %Ln photos will be added later.": {
     "one": "Tilføjet til “%1”; %Ln billede tilføjes senere.",

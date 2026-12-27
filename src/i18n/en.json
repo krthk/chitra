@@ -489,7 +489,11 @@
     "other": "Drop to add %Ln items to iCloud Photos"
   },
   "This album can’t take photos. Choose an album of your own.": "This album can’t take photos. Choose an album of your own.",
-  "Shared albums can’t take photos from Chitra yet.": "Shared albums can’t take photos from Chitra yet.",
+  "Post %Ln files to “%1”?": {
+    "one": "Post %Ln file to “%1”?",
+    "other": "Post %Ln files to “%1”?"
+  },
+  "They’re also added to your iCloud Photos library.": "They’re also added to your iCloud Photos library.",
   "Folders hold albums, not photos. Drop on an album inside it.": "Folders hold albums, not photos. Drop on an album inside it.",
   "Untitled Album": "Untitled Album",
   "%1 was added to iCloud, but not to the album.": "%1 was added to iCloud, but not to the album.",
@@ -985,6 +989,7 @@
   "Marked. What just happened is kept for review.": "Marked. What just happened is kept for review.",
   "Mark something that felt slow or wrong": "Mark something that felt slow or wrong",
   "Post": "Post",
+  "Post to Shared Album": "Post to Shared Album",
   "Everyone in this album will see them.": "Everyone in this album will see them.",
   "The location saved in a photo is shared with it.": "The location saved in a photo is shared with it.",
   "Posting %1 of %2 to “%3”…": "Posting %1 of %2 to “%3”…",
@@ -1019,6 +1024,11 @@
     "one": "%Ln photo couldn’t be posted to “%1”.",
     "other": "%Ln photos couldn’t be posted to “%1”."
   },
+  "%1 couldn’t be posted to “%2”.": "%1 couldn’t be posted to “%2”.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "%1 and %Ln other couldn’t be posted to “%2”.",
+    "other": "%1 and %Ln others couldn’t be posted to “%2”."
+  },
   "to": "to",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Recent search: %1",
@@ -1044,6 +1054,10 @@
   "%Ln photos will be added to “%1” later.": {
     "one": "%Ln photo will be added to “%1” later.",
     "other": "%Ln photos will be added to “%1” later."
+  },
+  "%Ln photos will be posted to “%1” later.": {
+    "one": "%Ln photo will be posted to “%1” later.",
+    "other": "%Ln photos will be posted to “%1” later."
   },
   "Added to “%1”; %Ln photos will be added later.": {
     "one": "Added to “%1”; %Ln photo will be added later.",

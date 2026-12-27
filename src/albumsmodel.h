@@ -26,6 +26,7 @@ struct AlbumRow {
     QString coverUrl;
     bool expanded = false;
     bool hasChildren = false;
+    bool canPost = false; // a Shared Album that takes the user's posts
 
     bool operator==(const AlbumRow &o) const;
     bool operator!=(const AlbumRow &o) const { return !(*this == o); }
@@ -53,6 +54,8 @@ public:
     // Rows are told apart by sourceId and albumId, which must be unique in the list.
     void setRows(const QVector<AlbumRow> &rows);
     Q_INVOKABLE bool contains(const QString &albumId) const;
+    // A Shared Album of the list that takes the user's posts.
+    Q_INVOKABLE bool canPost(const QString &albumId) const;
 
 signals:
     void countChanged();

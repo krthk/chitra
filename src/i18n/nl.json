@@ -489,7 +489,11 @@
     "other": "Laat los om %Ln onderdelen aan iCloud-foto's toe te voegen"
   },
   "This album can’t take photos. Choose an album of your own.": "Dit album kan geen foto's ontvangen. Kies een eigen album.",
-  "Shared albums can’t take photos from Chitra yet.": "Gedeelde albums kunnen nog geen foto's vanuit Chitra ontvangen.",
+  "Post %Ln files to “%1”?": {
+    "one": "%Ln bestand in “%1” plaatsen?",
+    "other": "%Ln bestanden in “%1” plaatsen?"
+  },
+  "They’re also added to your iCloud Photos library.": "Ze worden ook aan je iCloud-foto's-bibliotheek toegevoegd.",
   "Folders hold albums, not photos. Drop on an album inside it.": "Mappen bevatten albums, geen foto's. Zet neer op een album erin.",
   "Untitled Album": "Naamloos album",
   "%1 was added to iCloud, but not to the album.": "%1 is toegevoegd aan iCloud, maar niet aan het album.",
@@ -985,6 +989,7 @@
   "Marked. What just happened is kept for review.": "Gemarkeerd. Wat er net gebeurde, wordt bewaard om na te kijken.",
   "Mark something that felt slow or wrong": "Iets markeren dat traag of verkeerd aanvoelde",
   "Post": "Plaats",
+  "Post to Shared Album": "Plaatsen in gedeeld album",
   "Everyone in this album will see them.": "Iedereen in dit album krijgt ze te zien.",
   "The location saved in a photo is shared with it.": "De locatie die in een foto is opgeslagen, wordt met de foto gedeeld.",
   "Posting %1 of %2 to “%3”…": "%1 van %2 wordt in “%3” geplaatst…",
@@ -1019,6 +1024,11 @@
     "one": "%Ln foto kon niet in “%1” worden geplaatst.",
     "other": "%Ln foto’s konden niet in “%1” worden geplaatst."
   },
+  "%1 couldn’t be posted to “%2”.": "%1 kon niet in “%2” worden geplaatst.",
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "one": "%1 en %Ln ander bestand konden niet in “%2” worden geplaatst.",
+    "other": "%1 en %Ln andere bestanden konden niet in “%2” worden geplaatst."
+  },
   "to": "tot",
   "%1 – %2": "%1 – %2",
   "Recent search: %1": "Recente zoekopdracht: %1",
@@ -1044,6 +1054,10 @@
   "%Ln photos will be added to “%1” later.": {
     "one": "%Ln foto wordt later toegevoegd aan “%1”.",
     "other": "%Ln foto’s worden later toegevoegd aan “%1”."
+  },
+  "%Ln photos will be posted to “%1” later.": {
+    "one": "%Ln foto wordt later in “%1” geplaatst.",
+    "other": "%Ln foto’s worden later in “%1” geplaatst."
   },
   "Added to “%1”; %Ln photos will be added later.": {
     "one": "Toegevoegd aan “%1”; %Ln foto wordt later toegevoegd.",
