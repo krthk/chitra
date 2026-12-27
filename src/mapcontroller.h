@@ -1,8 +1,8 @@
 // Interactive geospatial clustering and Slippy Map projection controller for MapView.qml.
 //
 // Keeps zero geospatial data in RAM until Map view is opened, loads coordinates off the
-// GUI thread via QThreadPool, maintains a stable QAbstractListModel of visible tiles
-// (preventing delegate destroy/recreate flicker during pan/zoom), anchors clusters to
+// GUI thread via QThreadPool, maintains stable QAbstractListModels of visible tiles, labels
+// and pins (preventing delegate destroy/recreate flicker during pan/zoom), anchors clusters to
 // world coordinates so panning never jitters, and exposes offline place search + reverse
 // geocoding backed by the shared Basemap.
 
@@ -105,6 +105,52 @@ private:
     QVector<MapLabelEntry> m_labels;
 };
 
+struct MapPinEntry {
+    QString key;          // the cover photo's composite key: the pin's identity
+    int clusterIndex = 0; // what activateCluster() takes
+    double screenX = 0.0;
+    double screenY = 0.0;
+    int count = 0;
+    QString coverThumbUrl;
+    QString coverFilename;
+    double focusX = 0.5; // where the picture is cropped around (#843)
+    double focusY = 0.5;
+    bool isVideo = false;
+    bool selected = false;
+};
+
+// Stable pin list model: a pin keeps its delegate, and so its loaded thumbnail, for as long
+// as its cover photo stays on the map.
+class MapPinModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles {
+        KeyRole = Qt::UserRole + 1,
+        ClusterIndexRole,
+        ScreenXRole,
+        ScreenYRole,
+        CountRole,
+        CoverThumbUrlRole,
+        CoverFilenameRole,
+        FocusXRole,
+        FocusYRole,
+        IsVideoRole,
+        SelectedRole,
+    };
+
+    explicit MapPinModel(QObject *parent = nullptr);
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    void syncPins(QVector<MapPinEntry> nextPins);
+    void clear();
+
+private:
+    QVector<MapPinEntry> m_pins;
+};
+
 class MapController : public QObject {
     Q_OBJECT
     Q_PROPERTY(double centerLat READ centerLat NOTIFY viewportChanged)
@@ -116,10 +162,9 @@ class MapController : public QObject {
     Q_PROPERTY(bool loading READ loading NOTIFY dataChanged)
     Q_PROPERTY(int totalGeoCount READ totalGeoCount NOTIFY dataChanged)
     Q_PROPERTY(int visiblePhotoCount READ visiblePhotoCount NOTIFY clustersChanged)
-    Q_PROPERTY(QVariantList clusters READ clusters NOTIFY clustersChanged)
-    Q_PROPERTY(QVariantList visibleTiles READ visibleTiles NOTIFY viewportChanged)
     Q_PROPERTY(QObject *tileModel READ tileModel CONSTANT)
     Q_PROPERTY(QObject *labelModel READ labelModel CONSTANT)
+    Q_PROPERTY(QObject *pinModel READ pinModel CONSTANT)
     Q_PROPERTY(bool drawerOpen READ drawerOpen NOTIFY drawerChanged)
     Q_PROPERTY(QString drawerTitle READ drawerTitle NOTIFY drawerChanged)
     Q_PROPERTY(QString drawerSubtitle READ drawerSubtitle NOTIFY drawerChanged)
@@ -159,10 +204,9 @@ public:
     bool loading() const { return m_loading; }
     int totalGeoCount() const { return int(m_points.size()); }
     int visiblePhotoCount() const { return m_visiblePhotoCount; }
-    QVariantList clusters() const { return m_clustersList; }
-    QVariantList visibleTiles() const { return m_visibleTiles; }
     QObject *tileModel() { return &m_tileModel; }
     QObject *labelModel() { return &m_labelModel; }
+    QObject *pinModel() { return &m_pinModel; }
     bool drawerOpen() const { return m_drawerOpen; }
     QString drawerTitle() const { return m_drawerTitle; }
     QString drawerSubtitle() const { return m_drawerSubtitle; }
@@ -195,6 +239,8 @@ public:
     Q_INVOKABLE void openVisiblePhotosDrawer();
     Q_INVOKABLE void closeDrawer();
     void pruneDrawerAsset(const QString &compositeKey);
+    // Asks for the pins' thumbnails once more, for when the last ask could not be served.
+    void requestThumbnailsAgain();
     Q_INVOKABLE void openDrawerPhoto(int index);
     // Loads the outlines that say where a search result is, off the GUI thread; emits
     // placeDetailsReady() when searchPlaces() has them. They are dropped by clear().
@@ -213,13 +259,40 @@ signals:
     void drawerChanged();
     void placeDetailsReady();
     void openViewerRequested(const QStringList &compositeKeys, int startIndex);
+    // All the photos the pins (or the open drawer) show, once for each set of them.
     void mapThumbnailsNeeded(const QStringList &compositeKeys, bool drawer);
 
 private:
-    struct IndexedPoint {
-        GeoAsset asset;
-        double worldX = 0.5;
-        double worldY = 0.5;
+    // World to screen at the current center, zoom and size.
+    struct Projection;
+    // The part of the world in view, to test many photos against.
+    struct ViewWindow;
+
+    // A rectangle of grid squares. It may run across the date line.
+    struct CellRegion {
+        int grid = 0; // squares across the world; 0 = no region
+        int x0 = 0;   // in [0, grid)
+        int y0 = 0;
+        int w = 0;
+        int h = 0;
+
+        // Both ends included; left and right may lie outside the world.
+        static CellRegion between(int grid, int left, int right, int top, int bottom);
+        bool holds(const CellRegion &other) const;
+    };
+
+    // The photos in one square of the world-anchored grid.
+    struct Cell {
+        double sumWX = 0.0;
+        double sumWY = 0.0;
+        double sumLat = 0.0;
+        double sumLon = 0.0;
+        double minLat = 90.0;
+        double maxLat = -90.0;
+        double minLon = 180.0;
+        double maxLon = -180.0;
+        int count = 0;
+        int cover = -1; // the best cover of its photos (betterCover)
     };
 
     struct Cluster {
@@ -231,8 +304,9 @@ private:
         double maxLat = 0.0;
         double minLon = 0.0;
         double maxLon = 0.0;
-        QVector<int> pointIndices;
-        int cover = -1; // the point whose picture stands for them (#843)
+        int count = 0;
+        int cover = -1;     // the point whose picture stands for them (#843)
+        QVector<int> cells; // indices into m_cells
     };
 
     void applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit);
@@ -242,13 +316,23 @@ private:
     void recomputeLabels();
     void recomputeScaleBar();
     void recomputeClusters();
+    Projection projection() const;
+    void buildCells(const CellRegion &region);
+    void releaseCells();
+    // Whether point a is the better cover of the two: of equals the newest, which comes first in m_points.
+    bool betterCover(int a, int b) const {
+        const int x = m_points.at(a).coverScore, y = m_points.at(b).coverScore;
+        return x != y ? x > y : a < b;
+    }
+    // The cluster's point indices, newest first. Reads every point, so only for a click.
+    QVector<int> pointsOf(const Cluster &cluster) const;
     void openDrawerWithIndices(const QVector<int> &indices, const QString &title,
                                const QString &subtitle = QString());
     QString formatDateSpan(const QVector<int> &indices) const;
     QVariantMap pointToDrawerVariant(int pointIndex) const;
     // How good each is as the cover of its cluster, once for the load: the index has the looks. Not for the GUI thread.
     static void scoreCovers(QVector<GeoAsset> &assets, const QString &dataDir, const std::function<bool()> &stopped);
-    static QString thumbUrlForAsset(const GeoAsset &asset);
+    QString thumbUrlForAsset(const GeoAsset &asset) const;
 
     QString m_dbPath;
     QThreadPool *m_ioPool = nullptr;
@@ -267,12 +351,21 @@ private:
     bool m_hasFittedOnce = false;
     std::atomic<int> m_loadGen{0};
 
-    QVector<IndexedPoint> m_points;
+    QVector<GeoAsset> m_points; // newest first
+    // Where each point is in the world, in 2^32nds of its width: whole numbers that wrap at the
+    // date line as longitude does, and that are quick to go through for every photo.
+    QVector<quint32> m_worldX, m_worldY;
+    int m_loads = 0; // how often photos were loaded: part of a thumbnail's address
     qint64 m_pointsRevision = 0; // CatalogDb::revision() m_points were read at, 0 if not known
     Library m_pointsLibrary = Library::Both;
+    // The grid the pins are made from. It depends on the zoom only, and is built for the view and
+    // some way around it, so most pans reuse it.
+    QVector<Cell> m_cells;
+    QVector<int> m_pointCell; // the cell of each point, -1 outside m_cellRegion
+    CellRegion m_cellRegion;  // what m_cells covers
     QVector<Cluster> m_clusters;
-    QVariantList m_clustersList;
-    QVariantList m_visibleTiles;
+    MapPinModel m_pinModel;
+    QStringList m_requestedCovers; // the covers last asked for in mapThumbnailsNeeded, sorted
     MapTileModel m_tileModel;
     QVector<MapTileEntry> m_activeTiles;
     QVector<MapTileEntry> m_retainedTiles;

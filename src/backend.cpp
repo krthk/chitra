@@ -1190,6 +1190,9 @@ void Backend::attachSource(ICloudSource *source) {
             failUnavailableDownloads();
         if (stateChanged && state == QLatin1String("authenticated")) {
             requestMissingAlbumCovers();
+            // The map asks once for each set of pins, and an ask made before iCloud was connected is dropped.
+            if (m_activeView == QLatin1String("map") && m_mapController)
+                m_mapController->requestThumbnailsAgain();
             m_autoIndex->consider(); // also when no sync follows
         }
     });

@@ -9,6 +9,22 @@
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
 
+#include <random>
+
+// What each pin on the map shows, by the names its QML item reads.
+static QVector<QVariantMap> mapPins(chitra::MapController &map) {
+    const auto *model = qobject_cast<QAbstractItemModel *>(map.pinModel());
+    const QHash<int, QByteArray> names = model->roleNames();
+    QVector<QVariantMap> pins;
+    for (int row = 0; row < model->rowCount(); ++row) {
+        QVariantMap pin;
+        for (auto it = names.cbegin(); it != names.cend(); ++it)
+            pin.insert(QString::fromUtf8(it.value()), model->index(row, 0).data(it.key()));
+        pins.push_back(pin);
+    }
+    return pins;
+}
+
 class MediaTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -3390,11 +3406,10 @@ private slots:
                 return "still loading";
             map.setCenterAndZoom(36.0, -170.0, 2.0);
             QStringList out;
-            for (const QVariant &value : map.clusters()) {
-                const QVariantMap tile = value.toMap();
-                const QString key = tile.value("coverKey").toString();
+            for (const QVariantMap &tile : mapPins(map)) {
+                const QString key = tile.value("pinKey").toString();
                 const auto row = std::find_if(rows.cbegin(), rows.cend(), [&](const SyncRow &r) { return key == "icloud|" + r.id; });
-                out << QStringLiteral("%1x%2 %3 %4").arg(row - rows.cbegin()).arg(tile.value("count").toInt())
+                out << QStringLiteral("%1x%2 %3 %4").arg(row - rows.cbegin()).arg(tile.value("pinCount").toInt())
                            .arg(tile.value("focusX").toDouble()).arg(tile.value("focusY").toDouble());
             }
             out.sort();
@@ -3411,25 +3426,32 @@ private slots:
 
         // Selected, opened and in the drawer it is the same tile.
         const auto large = [&] {
-            for (int i = 0; i < map.clusters().size(); ++i) {
-                if (map.clusters().at(i).toMap().value("count").toInt() == 4)
-                    return i;
+            for (const QVariantMap &tile : mapPins(map)) {
+                if (tile.value("pinCount").toInt() == 4)
+                    return tile;
+            }
+            return QVariantMap();
+        };
+        const auto small = [&] {
+            for (const QVariantMap &tile : mapPins(map)) {
+                if (tile.value("pinCount").toInt() == 1)
+                    return tile.value("clusterIndex").toInt();
             }
             return -1;
         };
-        map.activateCluster(large());
+        map.activateCluster(large().value("clusterIndex").toInt());
         QVERIFY(map.drawerOpen());
         QStringList drawer;
         for (const QVariant &photo : map.drawerPhotos())
             drawer << photo.toMap().value("compositeKey").toString();
         QCOMPARE(drawer, QStringList({"icloud|" + rows[0].id, "icloud|" + rows[1].id, "icloud|" + rows[2].id, "icloud|" + rows[4].id}));
         map.setCenterAndZoom(36.0, -170.0, 2.0);
-        const QVariantMap selected = map.clusters().at(large()).toMap();
+        const QVariantMap selected = large();
         QVERIFY(selected.value("selected").toBool());
-        QCOMPARE(selected.value("coverKey").toString(), "icloud|" + rows[2].id);
+        QCOMPARE(selected.value("pinKey").toString(), "icloud|" + rows[2].id);
         map.closeDrawer();
         QSignalSpy opened(&map, &chitra::MapController::openViewerRequested);
-        map.activateCluster(1 - large());
+        map.activateCluster(small());
         QCOMPARE(opened.count(), 1);
         QCOMPARE(opened.first().at(0).toStringList(), QStringList("icloud|" + rows[3].id));
 
@@ -3448,7 +3470,8 @@ private slots:
             }
             map.setGeoAssetsForTest(points, false);
             map.setCenterAndZoom(10, 0, 2.0);
-            return map.clusters().size() == 1 ? map.clusters().first().toMap().value("coverKey").toString() : QString("not one tile");
+            const auto pins = mapPins(map);
+            return pins.size() == 1 ? pins.first().value("pinKey").toString() : QString("not one tile");
         };
         QCOMPARE(merged(20, 30), QString("icloud|4"));
         QCOMPARE(merged(30, 20), QString("icloud|1"));
@@ -3480,17 +3503,17 @@ private slots:
         map.setCenterAndZoom(36.0, -170.0, 2.0);
         QCOMPARE(map.totalGeoCount(), 4);
 
-        QCOMPARE(map.clusters().size(), 2);
+        QCOMPARE(mapPins(map).size(), 2);
         int sfClusterIdx = -1;
         int tokyoClusterIdx = -1;
-        for (int i = 0; i < map.clusters().size(); ++i) {
-            const QVariantMap c = map.clusters().at(i).toMap();
-            if (c.value("count").toInt() == 3) {
-                sfClusterIdx = i;
-                QCOMPARE(c.value("coverKey").toString(), QString("icloud|sf-1"));
-            } else if (c.value("count").toInt() == 1) {
-                tokyoClusterIdx = i;
-                QCOMPARE(c.value("coverKey").toString(), QString("icloud|tokyo-1"));
+        for (int i = 0; i < mapPins(map).size(); ++i) {
+            const QVariantMap c = mapPins(map).at(i);
+            if (c.value("pinCount").toInt() == 3) {
+                sfClusterIdx = c.value("clusterIndex").toInt();
+                QCOMPARE(c.value("pinKey").toString(), QString("icloud|sf-1"));
+            } else if (c.value("pinCount").toInt() == 1) {
+                tokyoClusterIdx = c.value("clusterIndex").toInt();
+                QCOMPARE(c.value("pinKey").toString(), QString("icloud|tokyo-1"));
             }
         }
         QVERIFY(sfClusterIdx >= 0);
@@ -3506,7 +3529,7 @@ private slots:
         QVERIFY(map.zoom() > zoomBefore + 5.0);
         QVERIFY(map.drawerOpen());
         QCOMPARE(map.drawerPhotos().size(), 3);
-        QCOMPARE(map.clusters().size(), 2);
+        QCOMPARE(mapPins(map).size(), 2);
 
         viewerSpy.clear();
         map.openDrawerPhoto(1);
@@ -3588,6 +3611,350 @@ private slots:
         std::unique_ptr<QQuickImageResponse> cancelResp(tileProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
         cancelResp->cancel();
         QTest::qWait(50);
+    }
+
+    void mapPinsMoveInPlaceAndAskForThumbnailsOnce() {
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
+        map.setDisplayMetrics(900, 600, 1);
+        map.setCenterAndZoom(37, -113, 3);
+        auto *model = qobject_cast<QAbstractItemModel *>(map.pinModel());
+        QAbstractItemModelTester tester(model, QAbstractItemModelTester::FailureReportingMode::Fatal);
+        QSignalSpy thumbs(&map, &chitra::MapController::mapThumbnailsNeeded);
+        const QVector<chitra::GeoAsset> photos = {
+            {"icloud", "sf", "SF.JPG", 1780500000000LL, 37.7749, -122.4194, chitra::FlagNone},
+            {"icloud", "la", "LA.JPG", 1780400000000LL, 34.0522, -118.2437, chitra::FlagNone},
+            {"icloud", "denver", "DENVER.JPG", 1780300000000LL, 39.7392, -104.9903, chitra::FlagVideo},
+        };
+        map.setGeoAssetsForTest(photos, /*autoFit=*/false);
+        const auto asked = [&] {
+            QStringList keys = thumbs.last().at(0).toStringList();
+            keys.sort();
+            return keys;
+        };
+        QCOMPARE(model->rowCount(), 2);
+        QCOMPARE(thumbs.count(), 1);
+        QCOMPARE(asked(), QStringList({"icloud|denver", "icloud|sf"}));
+
+        QSignalSpy inserted(model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy reset(model, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(model, &QAbstractItemModel::dataChanged);
+        const QVector<QVariantMap> before = mapPins(map);
+        for (int i = 0; i < 6; ++i)
+            map.panByPixels(17, -9);
+        const QVector<QVariantMap> after = mapPins(map);
+        QCOMPARE(changed.count(), 6);
+        QCOMPARE(inserted.count() + removed.count() + reset.count(), 0);
+        QCOMPARE(thumbs.count(), 1);
+        QCOMPARE(after.size(), before.size());
+        for (int i = 0; i < before.size(); ++i) {
+            QCOMPARE(after[i]["pinKey"], before[i]["pinKey"]);
+            QCOMPARE(after[i]["pinCount"], before[i]["pinCount"]);
+            QVERIFY(std::abs(after[i]["screenX"].toDouble() - before[i]["screenX"].toDouble() - 6 * 17) < 0.5);
+            QVERIFY(std::abs(after[i]["screenY"].toDouble() - before[i]["screenY"].toDouble() + 6 * 9) < 0.5);
+        }
+
+        // San Francisco and Los Angeles part: the pins that stay stay, and all three are asked for.
+        map.setCenterAndZoom(37, -113, 5);
+        QCOMPARE(model->rowCount(), 3);
+        QCOMPARE(removed.count() + reset.count(), 0);
+        QCOMPARE(inserted.count(), 1);
+        QCOMPARE(thumbs.count(), 2);
+        QCOMPARE(asked(), QStringList({"icloud|denver", "icloud|la", "icloud|sf"}));
+
+        // Photos read again may have lost their thumbnails since.
+        map.setGeoAssetsForTest(photos, /*autoFit=*/false);
+        QCOMPARE(thumbs.count(), 3);
+        QCOMPARE(removed.count() + reset.count(), 0);
+
+        map.clear();
+        QCOMPARE(model->rowCount(), 0);
+        QCOMPARE(map.visiblePhotoCount(), 0);
+    }
+
+    void mapPinsHoldEveryPhotoInViewOnce() {
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
+        map.setDisplayMetrics(900, 600, 1);
+        constexpr double lat = 45.0, lon = 8.0, zoom = 5.0;
+        constexpr int kPhotos = 400;
+        // Within 200 x 125 px of the center at the first zoom, so still in view at twice the scale.
+        const double worldPx = chitra::MapController::kTileSizePx * std::pow(2.0, zoom);
+        std::mt19937 random(854);
+        const auto within = [&](double px) { return (double(random()) / double(random.max()) * 2 - 1) * px / worldPx; };
+        QVector<chitra::GeoAsset> photos;
+        for (int i = 0; i < kPhotos; ++i) {
+            photos.push_back({"icloud", QString("p%1").arg(i, 3, 10, QChar('0')), QString("P%1.JPG").arg(i),
+                              1780500000000LL - i * 1000,
+                              chitra::MapController::worldYToLat(chitra::MapController::latToWorldY(lat) + within(125)),
+                              chitra::MapController::worldXToLon(chitra::MapController::lonToWorldX(lon) + within(200)),
+                              chitra::FlagNone});
+        }
+        map.setGeoAssetsForTest(photos, /*autoFit=*/false);
+        QSignalSpy viewer(&map, &chitra::MapController::openViewerRequested);
+
+        for (const double z : {zoom, zoom + 0.55, zoom + 1.0}) {
+            map.setCenterAndZoom(lat, lon, z);
+            QCOMPARE(map.visiblePhotoCount(), kPhotos);
+            const QVector<QVariantMap> pins = mapPins(map);
+            QVERIFY(pins.size() > 5);
+            QSet<QString> seen;
+            int total = 0;
+            for (const QVariantMap &pin : pins) {
+                const int count = pin["pinCount"].toInt();
+                const QString key = pin["pinKey"].toString();
+                total += count;
+                QVERIFY(count <= 160); // what the drawer lists at most
+                QStringList listed;
+                map.activateCluster(pin["clusterIndex"].toInt());
+                if (count == 1) {
+                    listed << viewer.last().at(0).toStringList().at(viewer.last().at(1).toInt());
+                } else {
+                    const QVariantList drawer = map.drawerPhotos();
+                    for (const QVariant &photo : drawer)
+                        listed << photo.toMap()["compositeKey"].toString();
+                }
+                QCOMPARE(listed.size(), count);
+                QCOMPARE(key, *std::min_element(listed.cbegin(), listed.cend())); // named newest first
+                for (const QString &photo : std::as_const(listed)) {
+                    QVERIFY2(!seen.contains(photo), qPrintable(photo + " is in two pins"));
+                    seen.insert(photo);
+                }
+                map.closeDrawer();
+                map.setCenterAndZoom(lat, lon, z); // a pin's click zooms to its photos
+            }
+            QCOMPARE(total, kPhotos);
+            QCOMPARE(seen.size(), kPhotos);
+        }
+    }
+
+    // A pin outlives a reload of the photos, so its picture's address changes with every load: an
+    // edited photo's new thumbnail is then loaded without the pin being rebuilt. The map asks again
+    // when its one ask for a set of pins could not be served.
+    void mapPinsLoadTheirPicturesAgainAfterAReloadAndAskAgain() {
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
+        map.setDisplayMetrics(900, 600, 1);
+        map.setCenterAndZoom(37, -113, 5);
+        QSignalSpy thumbs(&map, &chitra::MapController::mapThumbnailsNeeded);
+        // iCloud's names for photos have "+" and "/" in them.
+        QVector<chitra::GeoAsset> photos = {
+            {"icloud", "sf", "SF.JPG", 1780500000000LL, 37.7749, -122.4194, chitra::FlagNone},
+            {"icloud", "den+ver/1", "DENVER.JPG", 1780300000000LL, 39.7392, -104.9903, chitra::FlagNone}};
+        map.setGeoAssetsForTest(photos, /*autoFit=*/false);
+        const auto urls = [&] {
+            QMap<QString, QString> out;
+            for (const QVariantMap &pin : mapPins(map))
+                out.insert(pin["pinKey"].toString(), pin["coverThumbUrl"].toString());
+            return out;
+        };
+        QCOMPARE(urls(), (QMap<QString, QString>{{"icloud|den+ver/1", "image://chitra/thumb/icloud%7Cden%2Bver%2F1?c=1"},
+                                                 {"icloud|sf", "image://chitra/thumb/icloud%7Csf?c=1"}}));
+        map.panByPixels(40, 12);
+        QCOMPARE(urls().value("icloud|sf"), QString("image://chitra/thumb/icloud%7Csf?c=1")); // not on a move
+
+        auto *model = qobject_cast<QAbstractItemModel *>(map.pinModel());
+        QSignalSpy inserted(model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy reset(model, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(model, &QAbstractItemModel::dataChanged);
+        photos[0].look.focusX = 80; // its faces were found meanwhile
+        photos[0].look.focusY = 30;
+        map.setGeoAssetsForTest(photos, /*autoFit=*/false);
+        QCOMPARE(urls().value("icloud|sf"), QString("image://chitra/thumb/icloud%7Csf?c=2"));
+        QCOMPARE(inserted.count() + removed.count() + reset.count(), 0);
+        // The pin's item hears of everything that can change: what it shows is bound to the roles.
+        QVERIFY(changed.count() > 0);
+        const QList<int> told = changed.last().at(2).value<QList<int>>();
+        const QHash<int, QByteArray> names = model->roleNames();
+        for (auto it = names.cbegin(); it != names.cend(); ++it)
+            QVERIFY2(it.value() == "pinKey" || told.contains(it.key()), it.value().constData());
+        for (const QVariantMap &pin : mapPins(map)) {
+            if (pin["pinKey"].toString() == "icloud|sf")
+                QCOMPARE(QPointF(pin["focusX"].toDouble(), pin["focusY"].toDouble()), QPointF(0.8, 0.3));
+        }
+
+        const int asked = thumbs.count();
+        map.panByPixels(40, 12);
+        QCOMPARE(thumbs.count(), asked);
+        map.requestThumbnailsAgain();
+        QCOMPARE(thumbs.count(), asked + 1);
+        QCOMPARE(thumbs.last().at(0).toStringList().size(), 2);
+    }
+
+    // Photos of one grid square lie mostly outside the view, so the place their pin stands at is
+    // outside too. The one that is in view still has to be on a pin.
+    void mapPinStaysForAPhotoJustInsideTheEdge() {
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
+        map.setDisplayMetrics(900, 600, 1);
+        constexpr double zoom = 5.0;
+        const double worldPx = chitra::MapController::kTileSizePx * std::pow(2.0, zoom);
+        const int grid = int(std::round(worldPx / chitra::MapController::kClusterCellPx));
+        const double cellLeft = 55.0 / grid; // a square the row through the equator crosses in its middle
+        const auto at = [&](int i, double part) {
+            return chitra::GeoAsset{"icloud", QString("p%1").arg(i, 2, 10, QChar('0')), "P.JPG", 1780500000000LL - i,
+                                    0.0, chitra::MapController::worldXToLon(cellLeft + part / grid), chitra::FlagNone};
+        };
+        QVector<chitra::GeoAsset> photos{at(0, 0.97)};
+        for (int i = 1; i <= 20; ++i)
+            photos.push_back(at(i, 0.01));
+        map.setGeoAssetsForTest(photos, /*autoFit=*/false);
+        // The square's left side 64 px outside the view: one photo about 8 px inside, twenty outside.
+        map.setCenterAndZoom(0, chitra::MapController::worldXToLon(cellLeft + (450.0 + 64.0) / worldPx), zoom);
+        QCOMPARE(map.visiblePhotoCount(), 1);
+        const QVector<QVariantMap> pins = mapPins(map);
+        QCOMPARE(pins.size(), 1);
+        QCOMPARE(pins[0]["pinCount"].toInt(), 21);
+        QCOMPARE(pins[0]["pinKey"].toString(), QString("icloud|p00"));
+        QVERIFY(pins[0]["screenX"].toDouble() < -56.0); // where the old margin dropped it
+    }
+
+    // The grid is only built around the view and then reused, across the date line too. A map that
+    // was moved in many steps has to look like one that was opened right there.
+    void mapPinsAreTheSameHoweverTheViewGotThere() {
+        constexpr double kWidth = 900, kHeight = 600;
+        QTemporaryDir dir;
+        const QString db = dir.filePath("catalog.db");
+        std::mt19937 random(854);
+        const auto around = [&](double middle, double spread) {
+            return middle + (double(random()) / double(random.max()) * 2 - 1) * spread;
+        };
+        QVector<chitra::GeoAsset> photos;
+        QVector<QPointF> world;
+        const auto add = [&](int count, double lat, double latSpread, double lonSpread) {
+            for (int i = 0; i < count; ++i) {
+                const int id = int(photos.size());
+                const double photoLat = around(lat, latSpread);
+                const double photoLon = chitra::MapController::wrapLon(around(180, lonSpread));
+                photos.push_back({"icloud", QString("p%1").arg(id), QString("P%1.JPG").arg(id),
+                                  1780500000000LL - id * 1000, photoLat, photoLon, chitra::FlagNone});
+                world.push_back({chitra::MapController::lonToWorldX(photoLon),
+                                 chitra::MapController::latToWorldY(photoLat)});
+            }
+        };
+        add(1500, 0, 84, 180);   // all over the world
+        add(1200, 25, 30, 40);   // and thicker the nearer the date line, for the closer zooms
+        add(1200, 30, 1.5, 2.5);
+        add(300, 30.2, 0.05, 0.08);
+
+        chitra::MapController walked(db, nullptr);
+        walked.setDisplayMetrics(kWidth, kHeight, 1);
+        walked.setGeoAssetsForTest(photos, /*autoFit=*/false);
+
+        const auto byKey = [](chitra::MapController &map) {
+            QMap<QString, QVariantMap> pins;
+            for (const QVariantMap &pin : mapPins(map))
+                pins.insert(pin["pinKey"].toString(), pin);
+            return pins;
+        };
+        const auto compare = [&] {
+            chitra::MapController fresh(db, nullptr);
+            fresh.setDisplayMetrics(kWidth, kHeight, 1);
+            fresh.setCenterAndZoom(walked.centerLat(), walked.centerLon(), walked.zoom());
+            fresh.setGeoAssetsForTest(photos, /*autoFit=*/false);
+
+            const double worldPx = chitra::MapController::kTileSizePx * std::pow(2.0, walked.zoom());
+            const double centerX = chitra::MapController::lonToWorldX(walked.centerLon());
+            const double centerY = chitra::MapController::latToWorldY(walked.centerLat());
+            int inView = 0;
+            for (const QPointF &at : std::as_const(world)) {
+                double dx = at.x() - centerX;
+                dx -= std::round(dx); // the nearest copy of the world
+                inView += std::abs(dx) * worldPx <= kWidth / 2
+                    && std::abs(at.y() - centerY) * worldPx <= kHeight / 2;
+            }
+            QVERIFY(inView > 0);
+            QCOMPARE(walked.visiblePhotoCount(), inView);
+            QCOMPARE(fresh.visiblePhotoCount(), inView);
+
+            const QMap<QString, QVariantMap> pins = byKey(walked), expected = byKey(fresh);
+            QCOMPARE(pins.keys(), expected.keys());
+            for (auto it = pins.cbegin(); it != pins.cend(); ++it) {
+                const QVariantMap &other = expected[it.key()];
+                QCOMPARE(it.value()["pinCount"], other["pinCount"]);
+                QVERIFY(std::abs(it.value()["screenX"].toDouble() - other["screenX"].toDouble()) < 0.01);
+                QVERIFY(std::abs(it.value()["screenY"].toDouble() - other["screenY"].toDouble()) < 0.01);
+            }
+        };
+
+        struct Walk { double zoom, lat, lon; };
+        for (const Walk &walk : {Walk{2.0, 10, 100}, Walk{5.3, 30, 155}, Walk{10.0, 30, 178.6}}) {
+            walked.setCenterAndZoom(walk.lat, walk.lon, walk.zoom);
+            int crossings = 0;
+            const auto step = [&](const auto &move) {
+                const double before = walked.centerLon();
+                move();
+                crossings += before > 90 && walked.centerLon() < -90;
+                compare();
+                if (QTest::currentTestFailed())
+                    qWarning("at zoom %f, lat %f, lon %f", walked.zoom(), walked.centerLat(), walked.centerLon());
+                return !QTest::currentTestFailed();
+            };
+            for (int i = 0; i < 24; ++i) { // east
+                if (!step([&] { walked.panByPixels(-83.7, 0); }))
+                    return;
+            }
+            QVERIFY(crossings >= 1);
+            for (int i = 0; i < 12; ++i) { // back west, where the photos are thick
+                if (!step([&] { walked.panByPixels(91.3, 0); }))
+                    return;
+            }
+            for (int i = 0; i < 24; ++i) { // north, then south past the start
+                if (!step([&] { walked.panByPixels(0, i < 8 ? 71.9 : -71.9); }))
+                    return;
+            }
+            for (const double delta : {0.3, 0.3, 0.45, -0.2, -0.6, -0.7, 0.15}) {
+                if (!step([&] { walked.zoomAt(delta, 310, 170); }) || !step([&] { walked.panByPixels(-47.1, 38.3); }))
+                    return;
+            }
+        }
+
+        // A pin lists its own photos, though most of the library is outside the grid now.
+        for (const QVariantMap &pin : mapPins(walked)) {
+            const int count = pin["pinCount"].toInt();
+            if (count < 2 || count > 160)
+                continue;
+            walked.activateCluster(pin["clusterIndex"].toInt());
+            QCOMPARE(walked.drawerPhotos().size(), count);
+            QCOMPARE(walked.drawerPhotos().first().toMap()["compositeKey"], pin["pinKey"]);
+            return;
+        }
+        QFAIL("No pin with several photos to open");
+    }
+
+    // The button that opens it says how many photos are in view.
+    void mapDrawerOfVisiblePhotosListsWhatIsInView() {
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
+        map.setDisplayMetrics(900, 600, 1);
+        map.setCenterAndZoom(0, 0, 5);
+        const double worldPx = chitra::MapController::kTileSizePx * std::pow(2.0, 5);
+        const auto at = [&](const QString &id, double x, double y) {
+            return chitra::GeoAsset{"icloud", id, id + ".JPG", 1780500000000LL,
+                                    chitra::MapController::worldYToLat(0.5 + (y - 300) / worldPx),
+                                    chitra::MapController::worldXToLon(0.5 + (x - 450) / worldPx), chitra::FlagNone};
+        };
+        map.setGeoAssetsForTest({at("left", -20, 300), at("in-1", 100, 100), at("in-2", 450, 300),
+                                 at("in-3", 895, 595), at("below", 450, 640), at("far", 450, 2000)},
+                                /*autoFit=*/false);
+        QCOMPARE(map.visiblePhotoCount(), 3);
+        map.openVisiblePhotosDrawer();
+        QStringList listed;
+        const QVariantList drawer = map.drawerPhotos();
+        for (const QVariant &photo : drawer)
+            listed << photo.toMap()["compositeKey"].toString();
+        QCOMPARE(listed, QStringList({"icloud|in-1", "icloud|in-2", "icloud|in-3"}));
+        QVERIFY2(map.drawerTitle().contains("3"), qPrintable(map.drawerTitle()));
+
+        // A pin may stick into the view when its photo is just outside: nothing to list then.
+        map.closeDrawer();
+        map.setGeoAssetsForTest({at("left", -20, 300)}, /*autoFit=*/false);
+        QCOMPARE(mapPins(map).size(), 1);
+        QCOMPARE(map.visiblePhotoCount(), 0);
+        map.openVisiblePhotosDrawer();
+        QVERIFY(!map.drawerOpen());
     }
 
     void offlineBasemapRenderingAndCorruptionResilience() {
@@ -3792,6 +4159,81 @@ private slots:
         QTest::qWait(50);
         QCOMPARE(due.graceExpired, 1);
         QCOMPARE(cancelled.graceExpired, 0);
+    }
+
+    // Places asks for its pins' thumbnails once for each set of pins, not on every move of the map.
+    // An ask made before iCloud is connected is dropped, so it is made again once it is, and again
+    // after a sync that left the photos as they were: a download may have failed meanwhile.
+    void mapPinsAskForThumbnailsAgainOnceICloudConnects() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "pin";
+            a.filename = "pin.jpg";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+            QVERIFY(db.setAssetLocation("icloud", "pin", 37.7749, -122.4194));
+        }
+        const QString logPath = dir.filePath("requests.jsonl");
+        opts.syncExecutable = dir.filePath("mock-sync");
+        QVERIFY(write(opts.syncExecutable, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "log = Path(args[args.index('--db') + 1]).parent.parent / 'requests.jsonl'\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'needs_login'}), flush=True)\n"
+            "    elif msg.get('cmd') == 'fetch_assets':\n"
+            "        with log.open('a') as f: f.write(json.dumps(msg) + '\\n')\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.syncExecutable = standIn(opts.syncExecutable);
+        opts.autoStartICloud = true;
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        const auto asked = [&] {
+            QStringList ids;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject msg = QJsonDocument::fromJson(line).object();
+                if (msg.value("tier").toString() != "thumb") // previews are prepared meanwhile
+                    continue;
+                for (const auto &id : msg.value("asset_ids").toArray())
+                    ids << id.toString();
+            }
+            return ids;
+        };
+
+        std::unique_ptr<chitra::MapTileProvider> tiles(backend.createMapTileProvider());
+        auto detach = qScopeGuard([&backend] { backend.detachMapTileProvider(); });
+        auto *map = backend.mapController();
+        QSignalSpy needed(map, &chitra::MapController::mapThumbnailsNeeded);
+        map->setDisplayMetrics(900, 600, 1);
+        backend.setView("map");
+        QTRY_COMPARE(mapPins(*map).size(), 1);
+        QTRY_VERIFY(needed.count() >= 1);
+        const int before = needed.count();
+        for (int i = 0; i < 5; ++i)
+            map->panByPixels(3, 2);
+        QCOMPARE(needed.count(), before); // the same pin: not asked for on every move
+
+        emit backend.icloudSource()->authRequired("authenticated", {});
+        QTRY_COMPARE(asked(), QStringList({"pin"}));
+
+        emit backend.icloudSource()->syncProgress("icloud", 0, 0, "changes");
+        emit backend.icloudSource()->syncProgress("icloud", 0, 0, "idle");
+        QTRY_COMPARE(asked(), QStringList({"pin", "pin"}));
     }
 
     // A lookup of missing thumbnails still under way when it is no longer wanted asks the sidecar
