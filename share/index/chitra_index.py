@@ -968,6 +968,14 @@ NAMES_TABLE = """CREATE TABLE face_names (photo INTEGER NOT NULL, n INTEGER NOT 
     score REAL NOT NULL, PRIMARY KEY (photo, n)) WITHOUT ROWID"""
 
 
+# The links of the last naming (#679), so that the next works out again only those that may have changed (Links):
+# one row, `made` saying what they are of (stored_links), and arrays of each dated face named then: its photo and n,
+# year, and the fingerprint of its vector (fingerprints); and of each of its links (src, dst: places in those arrays,
+# likeness). Kept by what the faces are, not by whoever writes them: no write to faces needs to know of it.
+LINKS_TABLE = """CREATE TABLE face_links (made TEXT NOT NULL, photo BLOB NOT NULL, n BLOB NOT NULL, year BLOB NOT NULL,
+    sig BLOB NOT NULL, src BLOB NOT NULL, dst BLOB NOT NULL, likeness BLOB NOT NULL)"""
+
+
 class Index:
     """<data>/index.db: one row per photo and what built them. Safe to delete at any time."""
 
@@ -1035,6 +1043,9 @@ class Index:
                 db.execute("DROP TABLE IF EXISTS face_names")
                 db.execute("DELETE FROM meta WHERE key IN ('names', 'names_inputs')")
                 db.execute(NAMES_TABLE)
+            if db.execute("SELECT sql FROM sqlite_schema WHERE name = 'face_links'").fetchone() != (LINKS_TABLE,):
+                db.execute("DROP TABLE IF EXISTS face_links")
+                db.execute(LINKS_TABLE)
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'lacking'").fetchone():
                 # The photos that meta `lacking` counts: those without a vector of the picture they have now.
                 db.execute("CREATE TABLE lacking (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
@@ -1723,55 +1734,164 @@ NEAR_LABEL = 0.08   # a confirmed face is the index's face nearest it, if its ce
 # as many people at a time as fit. A child can have thousands of faces in half a year, all alike: keeping every pair
 # above a likeness ran a machine out of memory, and so would a matrix of every face by every person named.
 LINK_ROWS, LINK_COLUMNS = 512, 8192
+# The most a float32 product of two such vectors of up to 512 numbers can be off (512 * 2 ** -24, twice), which
+# few_strongest works out again those within.
+LINK_ERROR = 2.0 ** -14
 NAME_PIECE = 8 << 20
 NAME_STATE = 16 << 20
 
 
-def face_links(vec, year, photo, step=lambda: None):
+def face_links(vec, year, photo, step=lambda: None, links=None):
     """Undirected links (lo, hi, likeness): each dated face with the NAME_LINKS faces most like it among those of
-    photos within NAME_WINDOW years, never of its own photo, NAME_STRONG or more. `step` is called after each
-    LINK_ROWS faces."""
+    photos within NAME_WINDOW years, never of its own photo, NAME_STRONG or more. `step` is called after each piece
+    of rows (Links.steps of them). `links`: a Links that knows those of the last naming; without one, all are worked
+    out."""
     import numpy as np
 
-    dated = np.flatnonzero(~np.isnan(year))
-    order = dated[np.argsort(year[dated], kind="stable")]
-    years, photos = year[order].astype(np.float32), photo[order]
-    out_i, out_j, out_w = [], [], []
-    for a in range(0, len(order), LINK_ROWS):
-        b = min(a + LINK_ROWS, len(order))
-        lo = int(np.searchsorted(years, years[a] - NAME_WINDOW))
-        hi = int(np.searchsorted(years, years[b - 1] + NAME_WINDOW, side="right"))
-        rows = vec[order[a:b]]
-        # The strongest of each so far: which of the rows, which face (as a place in `order`), how alike.
-        row, at, like = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
-        for c in range(lo, hi, LINK_COLUMNS):
-            d = min(c + LINK_COLUMNS, hi)
-            alike = link_piece(rows, vec[order[c:d]])
-            # Too far apart: with the years in order, only faces at the ends of the window can be, and only for some rows.
-            ends = np.flatnonzero((years[c:d] < years[b - 1] - NAME_WINDOW) | (years[c:d] > years[a] + NAME_WINDOW))
-            alike[:, ends] = np.where(np.abs(years[a:b, None] - years[c + ends]) > NAME_WINDOW, -1, alike[:, ends])
-            alike[photos[a:b, None] == photos[None, c:d]] = -1
-            # The strongest of these, then of those and the strongest before.
-            few = min(NAME_LINKS, d - c)
-            least = np.partition(alike, -few, axis=1)[:, -few, None]
-            strong = alike >= np.maximum(least, NAME_STRONG)
-            if np.count_nonzero(strong) > strong.shape[0] * NAME_LINKS:  # copies of a face are all as alike: the first few
-                for i in np.flatnonzero(np.count_nonzero(strong, axis=1) > NAME_LINKS):
-                    tied = np.flatnonzero(strong[i])
-                    strong[i, tied[np.argsort(-alike[i, tied], kind="stable")[NAME_LINKS:]]] = False
-            r, q = np.divmod(np.flatnonzero(strong), d - c)
-            row, at, like = strongest(np.concatenate([row, r]), np.concatenate([at, q + c]),
-                                      np.concatenate([like, alike[r, q]]))
-        out_i.append(order[a + row])
-        out_j.append(order[at])
-        out_w.append(like)
-        step()
-    if not out_i:
-        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
-    i, j, w = np.concatenate(out_i), np.concatenate(out_j), np.concatenate(out_w)
+    i, j, w = (links or Links(vec, year, photo)).lists(step)
     lo, hi = np.minimum(i, j), np.maximum(i, j)
     _, first = np.unique(lo * len(vec) + hi, return_index=True)  # one found from both ends is one link
     return lo[first], hi[first], w[first]
+
+
+class Links:
+    """The NAME_LINKS strongest links of each dated face, worked out again only where they may have changed since the
+    last naming (`before`, as stored_links read it): for faces that are new or whose photo was re-dated, or whose
+    vector differs (read again, or of another model), and for faces that had a link to any of those, or to a face
+    that is gone. The others keep theirs and take the new faces that are stronger than their tenth. Without `before`,
+    every face's are worked out: the same lists either way, to the last bit (few_strongest), ties going to the face
+    first in time (as `order`). `photo` and `number` are sorted, as name_all_faces reads them; they and `sig` (its
+    fingerprints) are needed with `before`. With `keep`, `found` holds each face's links once worked out, to store."""
+
+    def __init__(self, vec, year, photo, number=None, sig=None, before=None, keep=False):
+        import numpy as np
+
+        self.vec, n = vec, len(vec)
+        dated = ~np.isnan(year)
+        self.order = order = np.flatnonzero(dated)[np.argsort(year[dated], kind="stable")]
+        self.rank = rank = np.full(n, -1, np.int64)
+        rank[order] = np.arange(len(order))
+        self.years, self.photos = year[order].astype(np.float32), photo[order]
+        self.floor = None  # by place in `order`: how alike a new face must be to join a kept list; inf for no list
+        self.kept = None   # (face, face, likeness): the lists kept as they were
+        redo = dated
+        if before is not None and n:
+            stored, edges = before["photo"], before["src"]
+            at = np.minimum(np.searchsorted(photo, stored) + before["n"], n - 1)
+            same = (photo[at] == stored) & (number[at] == before["n"]) & (year[at] == before["year"]) & \
+                (sig[at] == before["sig"]).all(1)
+            lost = np.zeros(len(stored), bool)
+            lost[edges[~same[before["dst"]]]] = True  # a face of a link is gone, or changed
+            kept_as_was = same & ~lost
+            new = dated.copy()
+            new[at[same]] = False
+            redo = new.copy()
+            redo[at[same & lost]] = True
+            kept = kept_as_was[edges]
+            self.kept = at[edges[kept]], at[before["dst"][kept]], before["likeness"][kept]
+            floor = np.full(len(stored), np.inf, np.float32)  # the tenth of a full list; NAME_STRONG for a shorter one
+            np.minimum.at(floor, edges[kept], before["likeness"][kept])
+            floor[np.bincount(edges[kept], minlength=len(stored)) < NAME_LINKS] = NAME_STRONG
+            self.floor = np.full(len(order), np.inf, np.float32)
+            self.floor[rank[at[kept_as_was]]] = floor[kept_as_was]
+            self.new = new[order]
+        self.rows = np.sort(rank[np.flatnonzero(redo)])  # places in `order` whose lists are worked out
+        # Pieces of at most LINK_ROWS of them, within NAME_WINDOW of each other: few rows far apart don't make a piece
+        # compare with all the years between them.
+        self.pieces = []
+        years, a = self.years[self.rows], 0
+        while a < len(years):
+            b = min(a + LINK_ROWS, int(np.searchsorted(years, years[a] + NAME_WINDOW, side="right")))
+            self.pieces.append((a, b))
+            a = b
+        self.steps = len(self.pieces)
+        self.keep, self.found = keep, None
+
+    def lists(self, step=lambda: None):
+        """Each dated face's links (face, face, likeness), by face's place in `order`, the strongest first."""
+        import numpy as np
+
+        vec, order, years, photos, floor = self.vec, self.order, self.years, self.photos, self.floor
+        found, gained = [], (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32))
+        for a, b in self.pieces:
+            places = self.rows[a:b]
+            first, last = years[places[0]], years[places[-1]]
+            lo = int(np.searchsorted(years, first - NAME_WINDOW))
+            hi = int(np.searchsorted(years, last + NAME_WINDOW, side="right"))
+            rows = vec[order[places]]
+            # The strongest of each so far: which of the rows, which face (as a place in `order`), how alike.
+            row, at, like = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
+            for c in range(lo, hi, LINK_COLUMNS):
+                d = min(c + LINK_COLUMNS, hi)
+                alike = link_piece(rows, vec[order[c:d]])
+                # Too far apart: with the years in order, only faces at the ends of the window can be, and only for some rows.
+                ends = np.flatnonzero((years[c:d] < last - NAME_WINDOW) | (years[c:d] > first + NAME_WINDOW))
+                alike[:, ends] = np.where(np.abs(years[places, None] - years[c + ends]) > NAME_WINDOW, -1, alike[:, ends])
+                alike[photos[places, None] == photos[None, c:d]] = -1
+                columns = vec[order[c:d]]
+                # The strongest of these, then of those and the strongest before.
+                r, q, w = few_strongest(alike, NAME_STRONG, rows, columns)
+                row, at, like = strongest(np.concatenate([row, r]), np.concatenate([at, q + c]), np.concatenate([like, w]))
+                if floor is not None:  # what the new faces among the rows add to the lists kept
+                    joins = np.where(self.new[places, None], alike, -1).T
+                    q, r, w = few_strongest(joins, floor[c:d], columns, rows)
+                    gained = strongest(np.concatenate([gained[0], q + c]), np.concatenate([gained[1], places[r]]),
+                                       np.concatenate([gained[2], w]))
+            found.append((places[row], at, like))
+            step()
+        empty = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
+        i, j, w = (np.concatenate(part) for part in zip(*found)) if found else empty
+        if self.kept is not None:
+            ki, kj, kw = self.rank[self.kept[0]], self.rank[self.kept[1]], self.kept[2]
+            joined = np.isin(ki, gained[0])  # lists with a new face in them: the strongest of both
+            mi, mj, mw = strongest(np.concatenate([ki[joined], gained[0]]), np.concatenate([kj[joined], gained[1]]),
+                                   np.concatenate([kw[joined], gained[2]]))
+            i, j, w = (np.concatenate(part) for part in ((i, ki[~joined], mi), (j, kj[~joined], mj), (w, kw[~joined], mw)))
+        by = np.lexsort((j, -w, i))  # by face's place, the strongest first, as of one piece after another
+        i, j, w = order[i[by]], order[j[by]], w[by]
+        # Only once: what it worked from is no longer needed while the names spread.
+        self.vec = self.order = self.rank = self.years = self.photos = self.floor = self.kept = self.new = self.rows = None
+        if self.keep:
+            self.found = i.astype(np.int32), j.astype(np.int32), w
+        return i, j, w
+
+
+def few_strongest(alike, least, mine, others):
+    """(row, column, likeness) of the NAME_LINKS strongest of each row of `alike` (the float32 product of the vectors
+    `mine` and `others`), `least` or more (a number, or one a row); of equals, the first column. The rounding of that
+    product depends on the size of the piece, so those within its error of the tenth, or of `least`, are worked out
+    again exactly and chosen by that: the links are the same whatever the pieces, and however they were found before.
+    Of copies of a face, all as alike, only the first NAME_LINKS can be among them."""
+    import numpy as np
+
+    few = min(NAME_LINKS, alike.shape[1])
+    if not few:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
+    least = np.broadcast_to(np.asarray(least, np.float32).reshape(-1, 1), (alike.shape[0], 1))
+    tenth = np.partition(alike, -few, axis=1)[:, -few, None]
+    r, q = np.divmod(np.flatnonzero(alike >= np.maximum(tenth, least) - LINK_ERROR), alike.shape[1])
+    if len(r) > NAME_LINKS * alike.shape[0]:  # copies: of each row, the first NAME_LINKS of the same vector
+        seen = np.unique(q)
+        _, copy = np.unique(np.ascontiguousarray(others[seen]).view(np.dtype((np.void, others[0].nbytes))),
+                            return_inverse=True)
+        copy = copy.ravel()[np.searchsorted(seen, q)]
+        by = np.lexsort((q, copy, r))
+        r, q, copy = r[by], q[by], copy[by]
+        group = np.r_[True, (r[1:] != r[:-1]) | (copy[1:] != copy[:-1])]
+        starts = np.flatnonzero(group)
+        first = np.arange(len(r)) - starts[np.cumsum(group) - 1] < NAME_LINKS
+        r, q = r[first], q[first]
+    like = exact_likeness(mine[r], others[q])
+    sure = like >= least[r, 0]
+    return strongest(r[sure], q[sure], like[sure])
+
+
+def exact_likeness(a, b):
+    """Of rows of float16 vectors (as float32) of about unit length, a @ b each: exact in float64, in any order (each
+    product a multiple of 2 ** -48, the sums under 2), rounded once to float32."""
+    import numpy as np
+
+    return np.einsum("ij,ij->i", a.astype(np.float64), b.astype(np.float64)).astype(np.float32)
 
 
 def link_piece(rows, columns):
@@ -1780,10 +1900,10 @@ def link_piece(rows, columns):
 
 
 def strongest(row, at, like):
-    """Of pairs (row, at, how alike), the NAME_LINKS strongest of each row."""
+    """Of pairs (row, at, how alike), the NAME_LINKS strongest of each row; of equals, the lowest `at`."""
     import numpy as np
 
-    by = np.argsort(row * 2.0 - like, kind="stable")  # by row, the strongest first: a likeness is under 2
+    by = np.lexsort((at, -like, row))
     row = row[by]
     keep = np.arange(len(row)) - np.searchsorted(row, row) < NAME_LINKS
     by = by[keep]
@@ -1824,13 +1944,15 @@ class Likeness:
             yield some, full
 
 
-def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, report=lambda done, total: None):
+def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, report=lambda done, total: None,
+               links=None):
     """vec: faces x dim, of unit length. year: of each face's photo, nan without a date. photo: an id per face.
     refs, ref_person: the reference pictures and whose each is (0 .. people - 1). labels: (face, person) somebody
     confirmed; nots: (face, person) somebody said a face is not. Returns the person of each face (-1: nobody) and how
     sure that is, as a likeness: 1 for a confirmed face; for a face a name reached along its links, the strongest of
     them to a face with that name, at least NAME_STRONG; else the likeness to the person's nearest reference picture.
-    `report(done, total)` says how far it is. What it holds is bounded by the NAME_* sizes, whatever `people` is."""
+    `report(done, total)` says how far it is. What it holds is bounded by the NAME_* sizes, whatever `people` is.
+    `links`: a Links, which knows the links of the last naming."""
     import numpy as np
 
     n = len(vec)
@@ -1885,8 +2007,8 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     starts = np.array(sorted(start), np.int64)
     at_once = max(1, NAME_STATE // max(n, 1))  # people whose names spread together
     groups = [cols[c:c + at_once] for c in range(0, len(cols), at_once)]
-    link_steps = -(-int(np.count_nonzero(~np.isnan(year))) // LINK_ROWS)
-    total, done = link_steps + NAME_ROUNDS * len(groups), 0
+    links = links or Links(vec, year, photo)
+    total, done = links.steps + NAME_ROUNDS * len(groups), 0
 
     def step():
         nonlocal done
@@ -1894,7 +2016,7 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
         report(done, total)
 
     report(0, total)
-    lo, hi, w = face_links(vec, year, photo, step)
+    lo, hi, w = face_links(vec, year, photo, step, links)
     src, dst, raw = np.concatenate([lo, hi]), np.concatenate([hi, lo]), np.concatenate([w, w])
     del lo, hi, w
     # A name moves one link a round, so only faces as few links from where a name starts as there are rounds ever hold
@@ -2091,6 +2213,61 @@ def reading(args: argparse.Namespace, index: Path) -> sqlite3.Connection:
     return db
 
 
+def fingerprints(vectors):
+    """Of float16 vectors, three sums of their bits by fixed weights (integers under 2 ** 21): exact in float64, in any
+    order, so the same vector always gives the same, and another one (read again, or of another model) another, but
+    once in about 2 ** 60."""
+    import numpy as np
+
+    k = np.arange(vectors.shape[1], dtype=np.int64)[:, None]
+    weights = ((k * np.array([2654435761, 2246822519, 3266489917]) + 12345) % (1 << 21) + 1).astype(np.float64)
+    return (vectors.view(np.uint16).astype(np.float64) @ weights).astype(np.int64)
+
+
+def links_made(faces, dim: int) -> str:
+    """What stored links are of: another face model, size of its vectors or way of linking makes them of no use."""
+    return f"{NAMING} {faces.name} {dim} {NAME_WINDOW} {NAME_LINKS} {NAME_STRONG} {LINK_SIG}"
+
+
+LINK_SIG = "sig-1"  # change it with fingerprints()
+
+
+def stored_links(db: sqlite3.Connection, made: str) -> dict | None:
+    """The links of the last naming, as Links takes them; None when there are none, or of something else."""
+    import numpy as np
+
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'face_links'").fetchone():
+        return None  # an index from before them
+    row = db.execute("SELECT photo, n, year, sig, src, dst, likeness FROM face_links WHERE made = ?", (made,)).fetchone()
+    if not row:
+        return None
+    photo, n, year, sig, src, dst, like = row
+    faces, links = len(photo) // 8, len(src) // 4
+    if (len(photo), len(n), len(year), len(sig), len(src), len(dst), len(like)) != \
+            (8 * faces, 8 * faces, 8 * faces, 24 * faces, 4 * links, 4 * links, 4 * links):
+        return None  # not what store_links wrote: all are worked out again
+    stored = {"photo": np.frombuffer(photo, np.int64), "n": np.frombuffer(n, np.int64),
+              "year": np.frombuffer(year, np.float64), "sig": np.frombuffer(sig, np.int64).reshape(-1, 3),
+              "src": np.frombuffer(src, np.int32), "dst": np.frombuffer(dst, np.int32),
+              "likeness": np.frombuffer(like, np.float32)}
+    ends = np.concatenate([stored["src"], stored["dst"]])
+    return stored if not len(ends) or (ends.min() >= 0 and ends.max() < faces) else None
+
+
+def store_links(db: sqlite3.Connection, made: str, photo, number, year, sig, i, j, w) -> None:
+    """The dated faces and their links (i, j, w: by face), for the next naming."""
+    import numpy as np
+
+    dated = np.flatnonzero(~np.isnan(year))
+    place = np.full(len(year), -1, np.int32)
+    place[dated] = np.arange(len(dated))
+    db.execute("DELETE FROM face_links")
+    db.execute("INSERT INTO face_links VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+               (made, photo[dated].astype(np.int64).tobytes(), number[dated].astype(np.int64).tobytes(),
+                year[dated].astype(np.float64).tobytes(), sig[dated].astype(np.int64).tobytes(),
+                place[i].tobytes(), place[j].tobytes(), w.astype(np.float32).tobytes()))
+
+
 def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
                    report: Callable[[dict], None] = lambda event: None) -> dict | None:
     """Names the faces again when what they are named from changed. None when it didn't."""
@@ -2116,7 +2293,7 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
         if not (inputs["refs"] or any(label[2] for label in inputs["labels"])):
             return none_named()
         # In one pass, as float16 pieces: counting them first walked every face and the catalog once more.
-        ids, ns, pieces = array("q"), array("q"), []
+        ids, ns, pieces, sigs = array("q"), array("q"), [], []
         rows = read.execute(f"SELECT f.photo, f.n, f.vector FROM {LIVE_FACE_PHOTOS} JOIN faces f ON f.photo = p.id "
                             "WHERE p.model = ? ORDER BY f.photo, f.n", (faces.name,))
         while batch := rows.fetchmany(8192):
@@ -2124,11 +2301,15 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
             ids.extend(some_ids)
             ns.extend(some_ns)
             pieces.append(np.frombuffer(b"".join(vectors), np.float16).reshape(len(batch), -1))
+            sigs.append(fingerprints(pieces[-1]))
         if not pieces:
             return none_named()
         dim = pieces[0].shape[1]
         photo, number = np.array(ids, np.int64), np.array(ns, np.int64)
         del ids, ns
+        sig = np.concatenate(sigs)
+        made = links_made(faces, dim)
+        before = stored_links(read, made)
         vec = np.empty((len(photo), dim), np.float32)
         at = 0
         for piece in pieces:
@@ -2164,7 +2345,9 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
         report({"event": "start", "stage": "names", "total": total, "provider": "cpu"} if done == 0
                else progress("names", done, total, begun, "cpu"))
 
-    owner, score = name_faces(vec, year, photo, refs, ref_person, labels, nots, len(person), told)
+    links = Links(vec, year, photo, number, sig, before, keep=True)
+    del before
+    owner, score = name_faces(vec, year, photo, refs, ref_person, labels, nots, len(person), told, links)
     del vec
     found = np.flatnonzero(owner >= 0)
     with db:
@@ -2172,6 +2355,8 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
         db.executemany("INSERT INTO face_names VALUES (?, ?, ?, ?)",
                        ((int(photo[f]), int(number[f]), inputs["people"][owner[f]], float(score[f])) for f in found))
         db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [("names", faces.name), ("names_inputs", digest)])
+        if links.found is not None:
+            store_links(db, made, photo, number, year, sig, *links.found)
     return {"named": len(found), "confirmed": len(labels), "seconds": round(time.monotonic() - started, 1)}
 
 

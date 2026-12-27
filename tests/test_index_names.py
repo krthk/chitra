@@ -6,8 +6,11 @@ Naming needs numpy, as the worker has in its own environment: CMakeLists.txt run
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
+from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -481,6 +484,199 @@ class NameFacesTest(unittest.TestCase):
             self.assertEqual(int(threads), 1)
 
 
+# --- links kept from the last naming --------------------------------------------------------------------------
+
+
+class Library:
+    """Photos with faces as the index holds them (float16 vectors) and as naming reads them: live, by (photo, n)."""
+
+    def __init__(self, rng, dim: int = 16, people: int = 6):
+        self.rng, self.dim = rng, dim
+        self.people = np.array([unit(*v) for v in rng.normal(size=(people, dim))])
+        self.photos: dict[int, tuple[float, np.ndarray]] = {}  # photo: year (nan: none), its faces
+        self.hidden: set[int] = set()
+        self.next = 1
+
+    def faces(self, count: int) -> np.ndarray:
+        """Of the people, a little different each time, and now and then of nobody."""
+        who = self.rng.integers(-1, len(self.people), count)
+        base = np.where(who[:, None] >= 0, self.people[np.maximum(who, 0)], self.rng.normal(size=(count, self.dim)))
+        v = base + 0.15 * self.rng.normal(size=(count, self.dim))
+        return (v / np.linalg.norm(v, axis=1, keepdims=True)).astype(np.float16)
+
+    def year(self) -> float:
+        return float(np.nan if self.rng.random() < 0.05 else 2020 + 3 * self.rng.random())
+
+    def add(self, faces=None, year=None) -> int:
+        photo, self.next = self.next, self.next + 1
+        self.photos[photo] = (self.year() if year is None else year,
+                              self.faces(int(self.rng.integers(1, 4))) if faces is None else faces)
+        return photo
+
+    def arrays(self):
+        """vec, year, photo, number, sig of the faces of photos neither hidden nor deleted, by (photo, n)."""
+        live = sorted(set(self.photos) - self.hidden)
+        if not live:
+            return np.zeros((0, self.dim), np.float32), *(np.zeros(0, t) for t in (np.float64, np.int64, np.int64)), \
+                np.zeros((0, 3), np.int64)
+        faces = [self.photos[p][1] for p in live]
+        f16 = np.concatenate(faces)
+        return (f16.astype(np.float32), np.repeat([self.photos[p][0] for p in live], [len(f) for f in faces]),
+                np.repeat(live, [len(f) for f in faces]), np.concatenate([np.arange(len(f)) for f in faces]),
+                chitra_index.fingerprints(f16))
+
+
+def stored(made: str, vec, year, photo, number, sig, links) -> dict:
+    """What the next naming reads of these links, through the table as the worker writes it."""
+    with contextlib.closing(sqlite3.connect(":memory:")) as db:
+        db.execute(chitra_index.LINKS_TABLE)
+        chitra_index.store_links(db, made, photo, number, year, sig, *links.found)
+        return chitra_index.stored_links(db, made)
+
+
+def name_with(library: Library, before, people: int, labels, refs):
+    """The names and links by a naming that knows `before`, and the rows it worked out."""
+    vec, year, photo, number, sig = library.arrays()
+    links = chitra_index.Links(vec, year, photo, number, sig, before, keep=True)
+    rows = len(links.rows)
+    labels = [(f, p) for f, p in labels if f < len(vec)]
+    owner, score = chitra_index.name_faces(vec, year, photo, refs, list(range(people)), labels, [], people, links=links)
+    return owner, score, links, rows, (vec, year, photo, number, sig)
+
+
+@unittest.skipUnless(HAS_NUMPY, "naming the faces needs numpy")
+class LinksKeptTest(unittest.TestCase):
+    """The links of a naming that knows the last one's (Links with `before`) are those worked out from nothing, and so
+    are the names, after any change to the faces, their photos or the people."""
+
+    def assertSameLinks(self, kept, fresh, why: str):
+        """The same links of each face, in the same order, as alike to the last bit: likenesses are worked out exactly
+        where they decide (few_strongest), so pieces of other sizes give the same."""
+        for mine, theirs in zip(kept.found, fresh.found):
+            self.assertEqual(mine.tolist(), theirs.tolist(), why)
+
+    def check(self, library, before, people, labels, refs, why):
+        owner, score, kept, rows, arrays = name_with(library, before, people, labels, refs)
+        fresh_owner, fresh_score, fresh, all_rows, _ = name_with(library, None, people, labels, refs)
+        self.assertSameLinks(kept, fresh, why)
+        self.assertEqual((owner.tolist(), score.tolist()), (fresh_owner.tolist(), fresh_score.tolist()), why)
+        return stored("made", *arrays, kept), rows, all_rows
+
+    def test_random_changes_keep_the_links_and_names_of_a_fresh_naming(self):
+        changes = ("add", "add", "add several", "copy", "remove", "date", "undate", "hide", "restore", "read again",
+                   "read more", "people")
+        for seed in range(4):
+            rng = np.random.default_rng(seed)
+            library = Library(rng)
+            for _ in range(60):
+                library.add()
+            people, labels = 3, [(int(f), int(rng.integers(3))) for f in rng.choice(100, 8, replace=False)]
+            refs = library.people[:3] + 0.1 * rng.normal(size=(3, library.dim)).astype(np.float32)
+            with mock.patch.object(chitra_index, "LINK_ROWS", 16), mock.patch.object(chitra_index, "LINK_COLUMNS", 40):
+                before, _, _ = self.check(library, None, people, labels, refs, "first")
+                worked, out_of = 0, 0
+                for step in range(40):
+                    change = changes[int(rng.integers(len(changes)))]
+                    some = int(rng.choice(sorted(library.photos)))
+                    year, faces = library.photos[some]
+                    if change == "add":
+                        library.add()
+                    elif change == "add several":
+                        for _ in range(int(rng.integers(2, 12))):
+                            library.add()
+                    elif change == "copy":  # the same faces in another photo: links as alike as each other
+                        library.add(faces.copy(), year)
+                    elif change == "remove":
+                        del library.photos[some]
+                        library.hidden.discard(some)
+                    elif change == "date":
+                        library.photos[some] = (2020 + 3 * rng.random(), faces)
+                    elif change == "undate":
+                        library.photos[some] = (np.nan, faces)
+                    elif change == "hide":
+                        library.hidden.add(some)
+                    elif change == "restore" and library.hidden:
+                        library.hidden.discard(int(rng.choice(sorted(library.hidden))))
+                    elif change == "read again":  # the same photo, other faces as many
+                        library.photos[some] = (year, library.faces(len(faces)))
+                    elif change == "read more":  # a face more, those it had as they were
+                        library.photos[some] = (year, np.concatenate([faces, library.faces(1)]))
+                    elif change == "people":
+                        labels = [(int(f), int(rng.integers(people))) for f in rng.choice(100, 8, replace=False)]
+                        refs = refs + 0.05 * rng.normal(size=refs.shape).astype(np.float32)
+                    before, rows, all_rows = self.check(library, before, people, labels, refs, f"{seed} {step} {change}")
+                    worked, out_of = worked + rows, out_of + all_rows
+                self.assertLess(worked, out_of / 3)  # and it did look at fewer faces
+
+    def scene(self):
+        """A family's faces in one year, many more than a list holds, and Ana's photo among them: (library, ana)."""
+        library = Library(np.random.default_rng(11), people=2)
+        for i in range(40):
+            library.add(library.faces(1) if i % 4 else (library.people[i % 2] + 0.0)[None].astype(np.float16),
+                        2021 + 0.01 * i)
+        ana = library.add(library.people[:1].astype(np.float16), 2021.2)  # like all of the first person's faces
+        return library, ana
+
+    def changed(self, change) -> tuple[int, int]:
+        """After the first naming of a scene, `change(library, ana)`: the links and names as a fresh naming's (or the
+        test fails), and the rows worked out again, of how many."""
+        library, ana = self.scene()
+        refs = library.people
+        before, _, _ = self.check(library, None, 2, [], refs, "first")
+        self.assertGreater(np.count_nonzero(before["photo"][before["src"]] == ana), 5)  # Ana's face in many lists
+        change(library, ana)
+        _, rows, all_rows = self.check(library, before, 2, [], refs, "after")
+        return rows, all_rows
+
+    def test_a_face_read_again_has_the_lists_it_was_in_worked_out_again(self):
+        # Same photo, same place in it, another vector: the lists that had it are of a face that is no longer.
+        def read_again(library, ana):
+            library.photos[ana] = (2021.2, library.people[1:2].astype(np.float16))
+        rows, all_rows = self.changed(read_again)
+        self.assertLess(rows, all_rows)
+
+    def test_a_photo_dated_again_has_the_lists_it_was_in_worked_out_again(self):
+        def dated(library, ana):
+            library.photos[ana] = (2024.0, library.photos[ana][1])  # years away from the others
+        self.changed(dated)
+
+    def test_a_photo_hidden_or_removed_has_the_lists_it_was_in_worked_out_again(self):
+        self.changed(lambda library, ana: library.hidden.add(ana))
+        self.changed(lambda library, ana: library.photos.pop(ana))
+
+    def test_a_restored_photo_has_its_links_worked_out_again(self):
+        library, ana = self.scene()
+        before, _, _ = self.check(library, None, 2, [], library.people, "first")
+        library.hidden.add(ana)
+        before, _, _ = self.check(library, before, 2, [], library.people, "hidden")
+        for _ in range(5):  # others like it, while it was hidden
+            library.add(library.people[:1].astype(np.float16), 2021.21)
+        before, _, _ = self.check(library, before, 2, [], library.people, "more")
+        library.hidden.discard(ana)
+        self.check(library, before, 2, [], library.people, "restored")
+
+    def test_a_new_face_joins_the_full_lists_it_is_stronger_for(self):
+        # Copies of Ana's face: as alike as can be to the faces whose lists hold hers, so each takes them in place of
+        # its weakest, and only those after the tenth of the face first in time lose out.
+        def copies(library, ana):
+            for _ in range(3):
+                library.add(library.photos[ana][1].copy(), 2021.2)
+        rows, all_rows = self.changed(copies)
+        self.assertEqual(rows, 3)  # the new faces alone: nothing was lost
+
+    def test_a_change_of_model_works_out_every_link_again(self):
+        rng = np.random.default_rng(7)
+        library = Library(rng)
+        for _ in range(40):
+            library.add()
+        refs = library.people[:2]
+        before, _, _ = self.check(library, None, 2, [], refs, "first")
+        for photo, (year, faces) in library.photos.items():  # another model: every vector another
+            library.photos[photo] = (year, library.faces(len(faces)))
+        _, rows, all_rows = self.check(library, before, 2, [], refs, "another model")
+        self.assertEqual(rows, all_rows)
+
+
 # --- in a build, from the catalog ------------------------------------------------------------------------------
 
 A, B = "face 1 0 0 0", "face 0 1 0 0"
@@ -690,6 +886,109 @@ class NamesInBuildTest(WorkerTest):
         self.photo("p")  # a picture of Ana, but no photo with a face
         self.assertEqual(self.build()["names"]["named"], 0)
         self.assertEqual((self.names(), self.status()["faces"]["names_due"]), ({}, False))
+
+    def linked_rows(self, *argv) -> int:
+        """Builds, and says how many faces it worked out the links of."""
+        rows = []
+        piece = chitra_index.link_piece
+
+        def counted(a, b):
+            rows.append(len(a))
+            return piece(a, b)
+
+        with mock.patch.object(chitra_index, "LINK_COLUMNS", 4), mock.patch.object(chitra_index, "link_piece", counted):
+            self.assertIsNotNone(self.build(*argv)["names"])
+        return sum(rows)
+
+    def test_a_build_after_a_new_photo_links_only_its_faces(self):
+        for i in range(12):
+            self.photo(f"p{i}", f"face 1 {i / 20} 0 0 @ 10 10")
+        self.assertEqual(self.linked_rows(), 12 * 3)  # every face, with 4 of the 12 at a time
+        self.photo("new", "face 1 0.33 0 0 @ 10 10")
+        self.assertEqual(self.linked_rows(), 4)  # the new face, with every other
+        self.assertEqual(self.index("SELECT COUNT(*) FROM face_links"), [(1,)])
+
+    def test_links_made_another_way_are_worked_out_again(self):
+        for i in range(12):
+            self.photo(f"p{i}", f"face 1 {i / 20} 0 0 @ 10 10")
+        self.build()
+        self.photo("new", "face 1 0.33 0 0 @ 10 10")
+        with mock.patch.object(chitra_index, "NAME_LINKS", 5):  # lists of 10 are not lists of 5
+            self.assertEqual(self.linked_rows(), 13 * 4)
+
+    def test_links_stored_wrong_are_worked_out_again(self):
+        for i in range(12):
+            self.photo(f"p{i}", f"face 1 {i / 20} 0 0 @ 10 10")
+        self.build()
+        named = self.names()
+        # Arrays of other lengths, or a link to a face past the end: not as store_links wrote them.
+        for wrong in ("SET src = substr(src, 5)", "SET sig = x''", "SET dst = CAST(x'ffffff7f' || substr(dst, 5) AS BLOB)"):
+            with self.subTest(wrong):
+                self.index(f"UPDATE face_links {wrong}")
+                self.photo(f"new {wrong}", "face 0 0 1 0 @ 10 10")  # a stranger: the names of the others stay
+                self.assertGreaterEqual(self.linked_rows(), 12 * 3)  # every face's again
+                self.assertLessEqual(named.items(), self.names().items())
+
+    def test_names_after_any_change_are_those_of_a_fresh_index(self):
+        # A library changed at random between builds; after each, a copy of the index without the links of the last
+        # naming names its faces from nothing, and the same.
+        rng = np.random.default_rng(12)
+        people = [A, B, "face 1 1 1 0"]
+        assets, edits = [], 0
+
+        def faces() -> list[str]:
+            found = []
+            for k in range(int(rng.integers(1, 3))):
+                base = np.array(people[int(rng.integers(3))].split()[1:], float)
+                found.append(f"face {' '.join(f'{v:.2f}' for v in base + 0.2 * rng.normal(size=4))} @ {10 + 30 * k} 10")
+            return found
+
+        def year() -> float:
+            return 2020 + 2 * float(rng.random())
+
+        for i in range(25):
+            assets.append(f"p{i}")
+            self.photo(assets[-1], *faces(), year=year())
+        self.build()
+        for step in range(25):
+            change = ("add", "hide", "delete", "restore", "date", "read again", "confirm")[int(rng.integers(7))]
+            asset = assets[int(rng.integers(len(assets)))]
+            if change == "add":
+                assets.append(f"p{len(assets)}")
+                self.photo(assets[-1], *faces(), year=year())
+            elif change in ("hide", "delete"):
+                column = {"hide": "is_hidden", "delete": "is_deleted"}[change]
+                self.library.sql(f"UPDATE assets SET {column} = 1 WHERE asset_id = ?", asset)
+            elif change == "restore":
+                self.library.sql("UPDATE assets SET is_hidden = 0, is_deleted = 0 WHERE asset_id = ?", asset)
+            elif change == "date":
+                self.library.sql("UPDATE assets SET capture_epoch_ms = ? WHERE asset_id = ?", int((year() - 1970) * YEAR_MS), asset)
+            elif change == "read again":
+                edits += 1
+                self.library.sql("UPDATE masters SET thumb_checksum = ? WHERE master_id = ?", f"edit{edits}", f"m-{asset}")
+                self.library.cache_image(f"edit{edits}", "thumb", "\n".join(["1 1 0 0", "size 100 100", *faces()]).encode())
+            else:
+                self.library.sql("INSERT OR REPLACE INTO asset_faces VALUES ('icloud', ?, 0, ?, 0.15, 0.15, 0.1, '')",
+                                 asset, ("ana", "bo")[int(rng.integers(2))])
+            self.build()
+            fresh = Path(self.library.data.parent / "fresh")
+            shutil.rmtree(fresh, ignore_errors=True)
+            fresh.mkdir()
+            shutil.copy(self.library.data / "catalog.db", fresh)
+            with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+                db.execute("VACUUM INTO ?", (str(fresh / "index.db"),))
+            with contextlib.closing(sqlite3.connect(fresh / "index.db")) as db, db:
+                db.execute("DELETE FROM face_links")
+                db.execute("DELETE FROM meta WHERE key = 'names_inputs'")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(chitra_index.main(["name", "--data-dir", str(fresh), "--cache-dir", str(self.library.cache)],
+                                                   self.model, self.ocr, self.faces), 0)
+            with contextlib.closing(sqlite3.connect(fresh / "index.db")) as db:
+                again = db.execute("SELECT photo, n, person, score FROM face_names ORDER BY photo, n").fetchall()
+            self.assertEqual(self.index("SELECT photo, n, person, score FROM face_names ORDER BY photo, n"), again,
+                             (step, change))
+            self.assertGreater(len(again), 0)
 
     def test_a_build_of_some_photos_names_nothing(self):
         self.photo("p", f"{A} @ 10 10")
