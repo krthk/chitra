@@ -133,6 +133,17 @@ public:
         return out;
     }
     qint64 number(const QByteArray &sql) const { return column(sql).value(0, "-1").toLongLong(); }
+    // Every column of the first row, as text.
+    QStringList row(const QByteArray &sql) const {
+        QStringList out;
+        sqlite3_stmt *stmt = nullptr;
+        if (m_db && sqlite3_prepare_v2(m_db, sql.constData(), -1, &stmt, nullptr) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW) {
+            for (int i = 0; i < sqlite3_column_count(stmt); ++i)
+                out << QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, i)));
+        }
+        sqlite3_finalize(stmt);
+        return out;
+    }
     QStringList columns(const QString &table) const {
         return column("SELECT name FROM pragma_table_info('" + table.toUtf8() + "') ORDER BY cid");
     }
@@ -334,10 +345,7 @@ QByteArray randomWrite(const RawCatalog &raw, const QStringList &tables, std::mt
             selected << "quote(\"" + c.toUtf8() + "\")";
         if (keyColumns.isEmpty())
             selected << "rowid";
-        QStringList out;
-        for (const QByteArray &s : selected)
-            out << raw.column("SELECT " + s + " FROM " + t + " LIMIT 1 OFFSET " + QByteArray::number(n)).value(0);
-        return out;
+        return raw.row("SELECT " + selected.join(", ") + " FROM " + t + " LIMIT 1 OFFSET " + QByteArray::number(n));
     };
     const QStringList row = rowAt(qint64(rng() % quint64(count)));
     QByteArray where;
@@ -1573,7 +1581,7 @@ private slots:
             QString shown = everythingKeptByRevision(dbPath);
             qint64 revision = raw.number("SELECT revision FROM catalog_revision");
             QString everything = raw.dump(tables);
-            int unmovedWrites = 0, movedWrites = 0;
+            int unmovedWrites = 0, movedWrites = 0, aimedWrites = 0, changedRows = 0;
             for (int step = 0; step < 250; ++step) {
                 const QByteArray write = randomWrite(raw, tables, rng);
                 const bool rollBack = rng() % 8 == 0;
@@ -1584,6 +1592,10 @@ private slots:
                 const qint64 now = raw.number("SELECT revision FROM catalog_revision");
                 const QString nowShown = everythingKeptByRevision(dbPath);
                 const QString nowEverything = raw.dump(tables);
+                // An update or removal aimed at a row by its key, and kept: did it find the row?
+                const bool aimed = !rollBack && (write.startsWith("UPDATE ") || write.startsWith("DELETE ")) && !write.contains(" cache_entries ");
+                aimedWrites += aimed;
+                changedRows += aimed && nowEverything != everything;
                 if (now == revision) {
                     QVERIFY2(nowShown == shown, at.constData());
                     unmovedWrites += nowEverything != everything;
@@ -1611,6 +1623,10 @@ private slots:
             // writes that changed what is shown.
             QVERIFY2(unmovedWrites > 20, QByteArray::number(unmovedWrites).constData());
             QVERIFY2(movedWrites > 15, QByteArray::number(movedWrites).constData());
+            // And the writes aimed at a row found it: about two in three change it (the rest a constraint refuses,
+            // or they write what was there), none if their keys named no row.
+            QVERIFY2(aimedWrites > 80 && changedRows * 5 > aimedWrites * 2,
+                     (QByteArray::number(changedRows) + " of " + QByteArray::number(aimedWrites)).constData());
         }
     }
 
