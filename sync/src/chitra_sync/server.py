@@ -3845,14 +3845,18 @@ class SyncServer(CloudKitReading):
 
         Raises ExportsHeldError without sending while exports wait, and when iCloud throttles this
         very request, which makes them wait. The window's requests just go out. ``busy`` gets the
-        records that iCloud throttled inside an export's answer.
+        records that iCloud throttled inside an export's answer: they make exports wait too, from
+        then on, so not even the lookup that asks for what that answer left out goes out.
         """
         export = self._downloader.admit_request(asset_id, tier)
         try:
             answer = send()
             if export and busy is not None:
-                busy.extend(rec for rec in getattr(answer, "records", None) or ()
-                            if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS)
+                throttled = [rec for rec in getattr(answer, "records", None) or ()
+                             if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS]
+                if throttled:
+                    busy.extend(throttled)
+                    self._downloader.hold_exports(CRAWL_THROTTLE_WAIT_S)
             return answer
         except Exception as exc:
             if not export or (wait_s := _asked_to_wait_s(exc)) is None:
@@ -3906,11 +3910,10 @@ class SyncServer(CloudKitReading):
                     _client=SimpleNamespace(lookup=lambda **names: ask(lambda: album._client.lookup(**names))),
                     _process_photo_list_response=album._process_photo_list_response))
                 resolved = self._batch_lookup_assets(asking, zone_name, pairs)
-            if busy:
-                self._downloader.hold_exports(CRAWL_THROTTLE_WAIT_S)
         if asset_id in resolved:
             return zone_name, resolved[asset_id]
-        if held:
+        # Its own record throttled counts, even when what came after it had to wait.
+        if held and not any(getattr(rec, "recordName", None) == asset_id for rec in busy):
             raise held[0]
         if busy:
             raise ExportsHeldError(own=True)
