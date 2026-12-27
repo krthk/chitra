@@ -430,6 +430,27 @@ class AlbumRelationsTests(unittest.TestCase):
         self.assert_started_over()
         self.assertEqual(self.srv.db.album_relations_seen(), {"NEW", "OLD"})
 
+    def test_a_relation_of_no_known_album_makes_the_albums_seen_unknown(self) -> None:
+        self.icloud.save("unreadable", "CPLContainerRelation", itemId="S3")
+        self.sync()
+        self.assertIsNone(self.srv.db.album_relations_seen())
+
+    def test_an_error_on_reading_again_drops_the_albums_seen_before(self) -> None:
+        """Also when the read ends at the token that they were stored for."""
+        position = self.saved_position()
+        self.assertIsNotNone(self.srv.db.album_relations_seen())
+        self.icloud.stale_tokens.add(position)
+        self.icloud.new_album("EMPTY")  # gives the sync a reason to read them
+        # Both among the older entries, so that the feed ends where it did.
+        self.icloud.saved -= 1
+        self.icloud.records["EMPTY"] = (1, self.icloud.albums["EMPTY"])
+        self.icloud.records["broken"] = (1, {"recordName": "broken", "serverErrorCode": "INTERNAL_ERROR"})
+        self.icloud.records = dict(sorted(self.icloud.records.items(), key=lambda entry: entry[1][0]))
+        self.sync()
+        self.assertIn(None, self.positions())
+        self.assertEqual(self.saved_position(), position)
+        self.assertIsNone(self.srv.db.album_relations_seen())
+
     def test_a_position_from_an_older_chitra_starts_over(self) -> None:
         for older in ("moved it", "stored it first"):
             with self.subTest(older):

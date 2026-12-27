@@ -1919,7 +1919,9 @@ class CloudKitReading:
                         if parsed is not None:
                             iid = iid or parsed[0]
                             cid = cid or parsed[1]
-                    if cid and seen is not None:
+                    if not cid:
+                        seen = None
+                    elif seen is not None:
                         seen.add(cid)
                     if not cid or not iid or cid not in active_album_ids:
                         continue

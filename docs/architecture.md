@@ -968,7 +968,7 @@ their discovery keeps the cursor and only marks the read as owed, in the same tr
 read from its start if any album found is among them or has a row in the catalog already (deleted
 there: its relations were read, then dropped), and if the ids aren't known. They are known only for
 the cursor whose token they hold, so not for one stored before #823, and not after a page with an
-entry iCloud returned as an error, until the next read from the start.
+entry iCloud returned as an error or a relation that names no album, until the next read from the start.
 
 Steady incremental sync still lists user albums only when dirty or unfinished, on a
 crawled catalog only after the photo-zone deltas (also when album members are still

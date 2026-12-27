@@ -1310,14 +1310,16 @@ class SyncDatabase:
 
     def save_album_relations_position(self, token: str | None, pages: int, *, done: bool,
                                       seen: set[str] | None) -> None:
-        """Move the position and, in the same transaction, the albums ``seen`` behind it. Those stored
-        before stay for the token they are for: none is known of a new one if ``seen`` is None, and
-        without a token the stored position stays."""
+        """Move the position and, in the same transaction, the albums ``seen`` behind it; None if they
+        aren't all known, also for the token they were known for before. Without a token the stored
+        position stays."""
         rows = [(ALBUM_RELATIONS_ZONE_KEY, token, pages, int(done))]
         if token and seen is not None:
             rows.append((ALBUM_RELATIONS_SEEN_KEY, json.dumps({"token": token, "albums": sorted(seen)}), len(seen), 1))
         now_ms = int(time.time() * 1000)
         with self._write() as cur:
+            if seen is None:
+                cur.execute("DELETE FROM sync_zones WHERE source_id = 'icloud' AND zone_name = ?", (ALBUM_RELATIONS_SEEN_KEY,))
             cur.executemany(
                 "INSERT INTO sync_zones (source_id, zone_name, sync_token, total_remote_count, initial_crawl_done,"
                 " last_sync_epoch_ms) VALUES ('icloud', ?, ?, ?, ?, ?)"
