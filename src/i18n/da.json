@@ -725,7 +725,7 @@
   "Search isn’t ready yet": "Søgningen er ikke klar endnu",
   "Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra indekserer dine fotos. Du kan bruge appen imens, og dine fotos bliver på denne computer.",
   "Indexing paused": "Indeksering på pause",
-  "Indexing paused on battery": "Indeksering på pause på batteri",
+  "Indexing paused, battery is low": "Indeksering på pause, batteriet er lavt",
   "Indexing paused while offline": "Indeksering på pause uden forbindelse",
   "Indexing paused, cache is full": "Indeksering på pause, cachen er fuld",
   "Some photos aren’t indexed yet": "Nogle fotos er ikke indekseret endnu",

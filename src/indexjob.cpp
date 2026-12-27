@@ -225,16 +225,16 @@ bool IndexJob::start() {
     return true;
 }
 
-bool IndexJob::startStep(const QString &kind, int fetch) {
+bool IndexJob::startStep(const QString &kind, int fetch, bool gentle) {
     if (m_process || !m_mayRun() || m_command.isEmpty())
         return false;
     m_setup = m_plan.value(QStringLiteral("setup")).toBool();
     m_downloadSkipped = false;
-    launch(kind, fetch, /*makeWay=*/true);
+    launch(kind, fetch, /*makeWay=*/true, gentle);
     return true;
 }
 
-void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
+void IndexJob::launch(const QString &kind, int fetch, bool makeWay, bool gentle) {
     indexworker::Command command;
     command.program = m_command.first();
     command.arguments = m_command.mid(1) << QStringLiteral("index") << QStringLiteral("--json");
@@ -245,12 +245,15 @@ void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
         command.arguments << QStringLiteral("--make-way");
     if (fetch > 0 && makeWay) // AutoIndex's steps: it names once, when no fetching is left
         command.arguments << QStringLiteral("--no-names");
+    if (gentle)
+        command.arguments << QStringLiteral("--gentle");
     m_errorCode.clear();
     m_outcome.clear();
     m_left = 0;
     m_failed = m_read = 0;
     m_looked = m_plan.value(QStringLiteral("looked")).toMap();
     m_stopping = m_wasStopped = m_succeeded = false;
+    m_heedsGentle = true;
     m_process = new QProcess(this);
     indexworker::prepare(*m_process, command, /*background=*/true);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
@@ -309,6 +312,10 @@ void IndexJob::show(const QJsonObject &event) {
     }
     if (m_stopping)
         return;
+    if (kind == QLatin1String("download") || kind == QLatin1String("gpu_runtime_download"))
+        m_heedsGentle = false;
+    else if (const QString provider = event.value(QStringLiteral("provider")).toString(); !provider.isEmpty())
+        m_heedsGentle = provider == QLatin1String("cpu") && event.value(QStringLiteral("stage")) != QLatin1String("names");
     if (kind == QLatin1String("download")) {
         setStatus(tr("Downloading search files: %1 of %2")
                       .arg(sized(event.value(QStringLiteral("done_bytes")).toInteger()),

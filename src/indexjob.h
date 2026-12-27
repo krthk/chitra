@@ -62,7 +62,10 @@ public:
     // What the plan says. False when there is nothing to do or it can't be done now.
     Q_INVOKABLE bool start();
     // One step of what the plan for "all" says: "local", or "faces" or "text" with as many photos to download.
-    bool startStep(const QString &kind, int fetch);
+    // gentle: on battery, sparing the processor.
+    bool startStep(const QString &kind, int fetch, bool gentle);
+    // Whether `gentle` makes a difference to what it is at: not to a download, on a GPU or to naming, as far as it says.
+    bool heedsGentle() const { return m_heedsGentle; }
     // Of the last run, once it has ended.
     bool wasStopped() const { return m_wasStopped; }
     bool wasSetup() const { return m_setup; }
@@ -92,7 +95,7 @@ signals:
 private:
     void setPlan(QVariantMap plan);
     // makeWay: the larger images are the first to leave a full cache; there has to be room for a batch.
-    void launch(const QString &kind, int fetch, bool makeWay = false);
+    void launch(const QString &kind, int fetch, bool makeWay = false, bool gentle = false);
     void takeStatus(const QJsonObject &status);
     void readLines();
     void show(const QJsonObject &event);
@@ -113,6 +116,7 @@ private:
     bool m_stopping = false;
     bool m_wasStopped = false;
     bool m_succeeded = false;
+    bool m_heedsGentle = true;
     QString m_statusText;
     QString m_timeLeft;
     QJsonObject m_progress;

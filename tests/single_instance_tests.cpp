@@ -372,7 +372,7 @@ class SingleInstanceTests : public QObject {
     }
 
     static int finish(QProcess &process) {
-        if (!process.waitForFinished(15000)) {
+        if (!process.waitForFinished(60000)) { // a whole index run takes several processes, on a busy machine too
             qWarning().noquote() << "still running:" << status(process);
             process.kill();
             return -1;
@@ -407,7 +407,11 @@ class SingleInstanceTests : public QObject {
             QFile f(home.filePath(file));
             return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
         }
-        bool plugIn(bool on) const { return write("power/AC/online", on ? "1" : "0") && write("power/BAT0/status", on ? "Charging" : "Discharging"); }
+        // Unplugged, the battery is low unless a test says otherwise.
+        bool plugIn(bool on, int percent = 10) const {
+            return write("power/AC/online", on ? "1" : "0") && write("power/BAT0/status", on ? "Charging" : "Discharging")
+                && write("power/BAT0/capacity", QByteArray::number(percent));
+        }
         bool init() {
             letNewChildrenBeStopped();
             const QString sidecar = home.filePath("fetch-sync");
@@ -1276,11 +1280,13 @@ private slots:
             for (qsizetype i = 0; i < names.size(); ++i)
                 values.at(i).isNull() ? qunsetenv(names.at(i)) : qputenv(names.at(i), values.at(i));
             qunsetenv("CHITRA_INDEX_WORKER");
+            qunsetenv("ASKED");
         });
         qputenv("XDG_DATA_HOME", home.path().toUtf8());
         qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
         qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
         qputenv("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        qputenv("ASKED", home.filePath("asked").toUtf8());
         const QString cacheDir = home.filePath("cache/chitra");
         QVERIFY(QDir().mkpath(home.filePath("chitra")) && QDir().mkpath(cacheDir + "/thumb") && QDir().mkpath(cacheDir + "/display"));
 
@@ -1381,9 +1387,14 @@ private slots:
         QCOMPARE(readFrom("p56"), QStringLiteral("thumb"));
 
         // More than the cache can hold: each batch is read before the next replaces it.
-        process = fetchingCli({"index", "--fetch", "--json"}, sidecar);
+        QVERIFY(QFile::remove(home.filePath("asked")));
+        process = fetchingCli({"index", "--fetch", "--json", "--gentle", "--cpu"}, sidecar);
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 60000);
         QCOMPARE(process->exitCode(), 0);
+        const QStringList builds = QString::fromUtf8(fixtures::readFile(home.filePath("asked"))).split('\n').filter(QRegularExpression("^build "));
+        QVERIFY(builds.filter("--photo=").size() > 1);
+        for (const QString &build : builds)
+            QVERIFY2(build.contains("--gentle") && build.contains("--cpu"), qPrintable(build)); // each batch, too
         // #535: how many larger images have arrived is said for each, not only once a batch is read.
         const QByteArray lines = process->readAllStandardOutput().trimmed();
         QList<int> arrived, each;
@@ -2158,7 +2169,7 @@ private slots:
         QCOMPARE(lib.index().value("waiting_for"), QJsonValue("battery"));
         auto text = chitraCli({"status"});
         finish(*text);
-        QVERIFY(text->readAllStandardOutput().contains("paused on battery"));
+        QVERIFY(text->readAllStandardOutput().contains("battery is low"));
         lib.open();
         QTRY_COMPARE_WITH_TIMEOUT(lib.app->autoIndex()->state(), QStringLiteral("battery"), 15000);
         lib.close();
@@ -2168,6 +2179,24 @@ private slots:
         lib.open();
         QTRY_VERIFY_WITH_TIMEOUT(lib.app->autoIndex()->state() == "idle" && lib.app->autoIndex()->waitingFor().isEmpty(), 30000);
         QCOMPARE(lib.asked(), 4);
+    }
+
+    // #841: it stops for a moment to go on gently, and isn't over then.
+    void theIndexWithoutTheWindowGoesOnWhenUnplugged() {
+        IndexedAlone lib;
+        QVERIFY(lib.init());
+        lib.open();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 1, 30000);
+        lib.close();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
+        QVERIFY(lib.plugIn(false, 80));
+        QVERIFY(QFile::remove(lib.home.filePath("hold")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.alone(), 30000);
+        QCOMPARE(lib.index().value("waiting_for"), QJsonValue(""));
+        QFile log(lib.options.dataDir + "/index-after-close.log");
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const QByteArray said = log.readAll();
+        QVERIFY2(said.contains("--gentle"), said);
     }
 
     // Until it is gone, a library is neither removed nor migrated.

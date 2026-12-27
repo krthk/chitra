@@ -3839,7 +3839,7 @@ private slots:
         QTest::addColumn<QString>("state");
         const QStringList localOnly{"status", "index --json", "status"};
         QTest::newRow("manual") << QByteArray("manual") << true << true << true << QStringList() << "off";
-        QTest::newRow("on battery") << QByteArray("auto") << true << true << false << QStringList() << "battery";
+        QTest::newRow("on a low battery") << QByteArray("auto") << true << true << false << QStringList() << "battery";
         QTest::newRow("no photo is here yet") << QByteArray("auto") << true << false << true << QStringList() << "idle";
         QTest::newRow("local: no photos are downloaded") << QByteArray("local") << true << true << true << localOnly << "idle";
         QTest::newRow("offline: neither") << QByteArray("auto") << false << true << true << localOnly << "idle";
@@ -3886,7 +3886,8 @@ private slots:
         QTest::newRow("manual, just now") << QByteArray() << "manual" << false;
         QTest::newRow("updates paused") << QByteArray() << "pause" << false;
         QTest::newRow("stopped by the user") << QByteArray() << "stop" << false;
-        QTest::newRow("on battery") << QByteArray() << "unplug" << false;
+        QTest::newRow("on battery") << QByteArray() << "unplug" << true;
+        QTest::newRow("on a low battery") << QByteArray() << "battery low" << false;
         QTest::newRow("the library is being removed") << QByteArray() << "remove" << false;
         QTest::newRow("CHITRA_OFFLINE") << QByteArray() << "offline" << false;
         QTest::newRow("the demo") << QByteArray() << "demo" << false;
@@ -3930,6 +3931,8 @@ private slots:
         else if (then == "stop")
             lib.backend->autoIndex()->stop();
         else if (then == "unplug")
+            QVERIFY(lib.plugIn(false, 80));
+        else if (then == "battery low")
             QVERIFY(lib.plugIn(false));
         else if (then == "remove")
             lib.backend->signOut(true);
@@ -3963,7 +3966,7 @@ private slots:
             look.photos = true;
             look.settled = settled;
             look.waitingFor = remembered;
-            look.battery = battery;
+            look.power = battery ? chitra::AutoIndex::Power::Low : chitra::AutoIndex::Power::Battery;
             return chitra::AutoIndex::waitingFor(look, mode);
         };
         QCOMPARE(why(true, "", true, "auto"), QString());
@@ -4364,8 +4367,8 @@ private slots:
         QCOMPARE(lib.state(), QString("idle"));
     }
 
-    // A search that finds no index asks for another look, not for work on battery.
-    void autoIndexDoubtsButNotOnBattery() {
+    // A search that finds no index asks for another look, not for work on a low battery.
+    void autoIndexDoubtsButNotOnALowBattery() {
         AutoIndexed lib;
         QVERIFY(lib.init());
         lib.worker->makeIndex();
@@ -4382,12 +4385,12 @@ private slots:
         QCOMPARE(lib.asked().size(), 4);
     }
 
-    void autoIndexStopsWhenUnplugged_data() {
+    void autoIndexStopsOnALowBattery_data() {
         QTest::addColumn<bool>("wanted");
         QTest::newRow("by itself") << false;
         QTest::newRow("the user wants it") << true;
     }
-    void autoIndexStopsWhenUnplugged() {
+    void autoIndexStopsOnALowBattery() {
         QFETCH(bool, wanted);
         AutoIndexed lib;
         QVERIFY(lib.init());
@@ -4587,7 +4590,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(lib.backend->autoIndex()->waitingFor(), QString("room"), kWorkerMs);
     }
 
-    // "Continue" on battery counts also while it looks again by itself, as after a sync.
+    // "Continue" on a low battery counts also while it looks again by itself, as after a sync.
     void autoIndexContinuesWhileItLooks() {
         AutoIndexed lib;
         QVERIFY(lib.init());
@@ -4778,32 +4781,166 @@ private slots:
         QCOMPARE(lib.worker->asked().filter("--fetch ").size(), downloads);
     }
 
-    void batteryIsThisComputers_data() {
-        QTest::addColumn<QList<QByteArrayList>>("supplies"); // type, online, status, scope
-        QTest::addColumn<bool>("battery");
+    void powerIsThisComputers_data() {
+        using Power = chitra::AutoIndex::Power;
+        QTest::addColumn<QList<QByteArrayList>>("supplies"); // type, online, status, scope, capacity
+        QTest::addColumn<Power>("power");
         using S = QList<QByteArrayList>;
-        QTest::newRow("a desktop") << S{} << false;
-        QTest::newRow("a desktop with a wireless mouse") << S{{"Battery", "1", "Discharging", "Device"}} << false;
-        QTest::newRow("unplugged") << S{{"Mains", "0", "", ""}, {"Battery", "", "Discharging", "System"}} << true;
-        QTest::newRow("plugged in") << S{{"Mains", "1", "", ""}, {"Battery", "", "Charging", ""}} << false;
-        QTest::newRow("by USB-C, with a weak charger") << S{{"Mains", "0", "", ""}, {"USB", "1", "", ""}, {"Battery", "", "Discharging", ""}} << false;
-        QTest::newRow("full") << S{{"Mains", "1", "", ""}, {"Battery", "", "Full", ""}} << false;
+        const QByteArrayList unplugged{"Mains", "0", "", "", ""};
+        const auto battery = [](const char *percent) { return QByteArrayList{"Battery", "", "Discharging", "System", percent}; };
+        QTest::newRow("a desktop") << S{} << Power::Mains;
+        QTest::newRow("a desktop with a wireless mouse") << S{{"Battery", "1", "Discharging", "Device", "5"}} << Power::Mains;
+        QTest::newRow("unplugged") << S{unplugged, battery("95")} << Power::Battery;
+        QTest::newRow("just enough") << S{unplugged, battery("20")} << Power::Battery;
+        QTest::newRow("low") << S{unplugged, battery("19")} << Power::Low;
+        QTest::newRow("it doesn't say how full") << S{unplugged, battery("")} << Power::Low;
+        QTest::newRow("a full mouse doesn't help") << S{unplugged, battery("10"), {"Battery", "1", "Discharging", "Device", "90"}} << Power::Low;
+        QTest::newRow("one of two is low") << S{unplugged, battery("5"), {"Battery", "", "Not charging", "", "70"}} << Power::Battery;
+        QTest::newRow("both are") << S{unplugged, battery("5"), {"Battery", "", "Not charging", "", "10"}} << Power::Low;
+        QTest::newRow("plugged in, still low") << S{{"Mains", "1", "", "", ""}, {"Battery", "", "Charging", "", "5"}} << Power::Mains;
+        QTest::newRow("by USB-C, with a weak charger") << S{unplugged, {"USB", "1", "", "", ""}, battery("5")} << Power::Mains;
+        QTest::newRow("full") << S{{"Mains", "1", "", "", ""}, {"Battery", "", "Full", "", "100"}} << Power::Mains;
     }
-    void batteryIsThisComputers() {
+    void powerIsThisComputers() {
         QFETCH(QList<QByteArrayList>, supplies);
-        QFETCH(bool, battery);
+        QFETCH(chitra::AutoIndex::Power, power);
         QTemporaryDir dir;
         for (qsizetype i = 0; i < supplies.size(); ++i) {
             const QDir supply(dir.filePath(QString::number(i)));
             QVERIFY(supply.mkpath("."));
-            static constexpr const char *kFiles[] = {"type", "online", "status", "scope"};
-            for (qsizetype f = 0; f < 4; ++f) {
+            static constexpr const char *kFiles[] = {"type", "online", "status", "scope", "capacity"};
+            for (qsizetype f = 0; f < 5; ++f) {
                 if (!supplies[i][f].isEmpty())
                     QVERIFY(write(supply.filePath(kFiles[f]), supplies[i][f] + '\n'));
             }
         }
-        QCOMPARE(chitra::AutoIndex::onBattery(dir.path()), battery);
-        QCOMPARE(chitra::AutoIndex::onBattery(dir.filePath("none")), false);
+        QCOMPARE(chitra::AutoIndex::power(dir.path()), power);
+        QCOMPARE(chitra::AutoIndex::power(dir.filePath("none")), chitra::AutoIndex::Power::Mains);
+    }
+
+    // #841: with enough charge it goes on gently, also in the steps that download.
+    void autoIndexIsGentleOnBattery() {
+        AutoIndexed lib;
+        QVERIFY(lib.init() && lib.plugIn(false, 80));
+        lib.worker->statuses({lib.status(70, 0, 3), lib.status(70, 0), lib.status(0, 0)});
+        QVERIFY(lib.startConnected());
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json --gentle", "status",
+                                                            "index --json --fetch-thumbnails --fetch-limit 70 --no-names --gentle",
+                                                            "status"}), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
+    }
+
+    void autoIndexChangesSpeedAsItRuns_data() {
+        QTest::addColumn<bool>("plugged"); // as it starts
+        QTest::addColumn<bool>("setup");   // the index isn't there yet: the step cut short isn't one that came to nothing
+        QTest::newRow("unplugged") << true << false;
+        QTest::newRow("plugged in") << false << false;
+        QTest::newRow("unplugged during the first run") << true << true;
+    }
+    void autoIndexChangesSpeedAsItRuns() {
+        QFETCH(bool, plugged);
+        QFETCH(bool, setup);
+        AutoIndexed lib;
+        QVERIFY(lib.init(/*online=*/false) && lib.plugIn(plugged, 80)); // signing in makes it look again
+        QJsonObject waiting = lib.status(0, 0, 3);
+        if (setup)
+            waiting["index"] = "missing";
+        else
+            lib.worker->makeIndex();
+        lib.worker->status(waiting);
+        lib.worker->hold(true); // as it was when it looked…
+        lib.worker->holdBuild(true);
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 1, kWorkerMs);
+        QStringList states, launched; // not what the worker was asked: the first may be stopped before it says so
+        connect(lib.backend->indexJob(), &chitra::IndexJob::logged, this, [&](const QString &line) {
+            if (line.startsWith("Looking at photos: "))
+                launched << line.section(' ', 4);
+        });
+        connect(lib.backend->autoIndex(), &chitra::AutoIndex::changed, this, [&] { states << lib.state(); });
+        QVERIFY(lib.plugIn(!plugged, 80)); // …and not once it works
+        lib.worker->hold(false);
+        const QString fast = "index --json", slow = "index --json --gentle";
+        QTRY_COMPARE_WITH_TIMEOUT(launched, (QStringList{plugged ? fast : slow, plugged ? slow : fast}), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().last(), launched.last(), kWorkerMs);
+        QCOMPARE(QSet<QString>(states.begin(), states.end()), QSet<QString>{"working"}); // nobody sees a pause
+        QCOMPARE(lib.backend->noticeMessage(), QString());
+        lib.worker->status(lib.status(0, 0));
+        lib.worker->holdBuild(false);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
+        QCOMPARE(launched.size(), 2);
+    }
+
+    // Nor is anything started over where the speed makes no difference: a download least of all.
+    void autoIndexChangesSpeedWhereItMatters_data() {
+        QTest::addColumn<QJsonObject>("event");
+        QTest::addColumn<bool>("matters");
+        const auto at = [](const char *stage, const char *provider) {
+            return QJsonObject{{"event", "progress"}, {"stage", stage}, {"done", 1}, {"total", 3}, {"provider", provider}};
+        };
+        QTest::newRow("the model") << QJsonObject{{"event", "download"}, {"done_bytes", 1}, {"total_bytes", 3}} << false;
+        QTest::newRow("the GPU runtime") << QJsonObject{{"event", "gpu_runtime_download"}} << false;
+        QTest::newRow("on a GPU") << at("images", "cuda") << false;
+        QTest::newRow("naming") << at("names", "cpu") << false;
+        QTest::newRow("on the CPU") << at("images", "cpu") << true;
+    }
+    void autoIndexChangesSpeedWhereItMatters() {
+        QFETCH(QJsonObject, event);
+        QFETCH(bool, matters);
+        AutoIndexed lib;
+        QVERIFY(lib.init(/*online=*/false));
+        lib.opts.indexPowerSeenMs = 0; // each progress looks
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 0, 3));
+        lib.worker->build({event});
+        lib.worker->holdBuild(true);
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json"}), kWorkerMs);
+        chitra::IndexJob *const job = lib.backend->indexJob();
+        QTRY_COMPARE_WITH_TIMEOUT(job->heedsGentle(), matters, kWorkerMs);
+        if (matters)
+            QTRY_VERIFY_WITH_TIMEOUT(!job->progress().isEmpty(), kWorkerMs);
+        QTest::qWait(5);
+        QVERIFY(lib.plugIn(false, 80));
+        emit job->statusChanged();
+        if (matters) {
+            QTRY_COMPARE_WITH_TIMEOUT(lib.asked().last(), QString("index --json --gentle"), kWorkerMs);
+        } else {
+            QTest::qWait(300); // it would take a few
+            QVERIFY(job->isRunning() && !job->isStopping());
+            QCOMPARE(lib.asked().size(), 2);
+            QVERIFY(lib.plugIn(false, 10)); // that does stop it
+            emit job->statusChanged();
+            QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("battery"), kWorkerMs);
+        }
+    }
+
+    // What a step read before it was cut short may need naming, whether or not the library looks different.
+    void autoIndexNamesAfterAChangeOfSpeed() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.opts.indexPowerSeenMs = 0;
+        lib.worker->makeIndex();
+        QJsonObject unnamed = lib.status(0, 0);
+        unnamed["faces"] = QJsonObject{{"waiting", 0}, {"needs_larger", 0}, {"names_due", true}};
+        lib.worker->statuses({lib.status(70, 0, 3), lib.status(70, 0), unnamed, lib.status(0, 0)});
+        lib.worker->holdBuild(true);
+        QVERIFY(lib.startConnected());
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 2, kWorkerMs);
+        lib.worker->hold(true);
+        lib.worker->holdBuild(false);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 3, kWorkerMs); // the photos here are done
+        lib.worker->holdBuild(true);
+        lib.worker->hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 4, kWorkerMs); // it fetches
+        QTest::qWait(5);
+        QVERIFY(lib.plugIn(false, 80));
+        emit lib.backend->indexJob()->statusChanged();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 6, kWorkerMs);
+        QCOMPARE(lib.asked().mid(3), (QStringList{"index --json --fetch-thumbnails --fetch-limit 70 --no-names", "status",
+                                                  "index --json --gentle"}));
+        lib.worker->holdBuild(false);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
     }
 
     // An image that chitra-sync recorded for the index as used long ago (`make_way`, see

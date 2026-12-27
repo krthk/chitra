@@ -675,7 +675,7 @@
   "Search isn’t ready yet": "搜尋尚未就緒",
   "Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra 正在索引您的照片。期間您可以照常使用，照片只會留在這部電腦上。",
   "Indexing paused": "索引已暫停",
-  "Indexing paused on battery": "使用電池時索引已暫停",
+  "Indexing paused, battery is low": "電池電量低，索引已暫停",
   "Indexing paused while offline": "離線時索引已暫停",
   "Indexing paused, cache is full": "快取已滿，索引已暫停",
   "Some photos aren’t indexed yet": "部分照片尚未索引",

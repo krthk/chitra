@@ -1801,9 +1801,11 @@ struct AutoIndexed {
         return !opts.syncExecutable.isEmpty();
     }
     QString power(const char *supply = "") const { return dir.filePath(QStringLiteral("power/%1").arg(supply)); }
-    bool plugIn(bool on) {
+    // Unplugged, the battery is low unless a test says otherwise.
+    bool plugIn(bool on, int percent = 10) {
         return QDir().mkpath(power("BAT0")) && write(power("AC/type"), "Mains\n") && write(power("AC/online"), on ? "1\n" : "0\n")
-            && write(power("BAT0/type"), "Battery\n") && write(power("BAT0/status"), on ? "Charging\n" : "Discharging\n");
+            && write(power("BAT0/type"), "Battery\n") && write(power("BAT0/status"), on ? "Charging\n" : "Discharging\n")
+            && write(power("BAT0/capacity"), QByteArray::number(percent) + '\n');
     }
     void start() {
         backend.reset();

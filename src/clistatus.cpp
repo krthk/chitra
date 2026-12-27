@@ -89,7 +89,7 @@ void print(const QJsonObject &status) {
     } else if (indexWaits == QLatin1String("sync")) {
         out(QStringLiteral("  Indexing waits for the sync to end."));
     } else if (indexWaits == QLatin1String("battery")) {
-        out(QStringLiteral("  Indexing paused on battery. Plug in, and open Chitra."));
+        out(QStringLiteral("  Indexing paused, battery is low. Plug in, and open Chitra."));
     } else if (indexWaits == QLatin1String("app")) {
         out(QStringLiteral("  Some photos may not be indexed yet. Open Chitra to continue."));
     } else if (indexWaits == QLatin1String("offline")) {

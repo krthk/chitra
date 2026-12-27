@@ -390,7 +390,7 @@ int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &
 // worker look at those again. `built` is the last event of that build, of the whole library. *goOn is
 // false when asking for more is of no use now. *summary is set to the fetch_done event, which the
 // caller shows: the faces are named after it, and it is the last line.
-int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, int limit, bool cpu, bool json,
+int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, int limit, QStringList how, bool json,
                 Progress &progress, const ShowLine &show, bool *goOn, QJsonObject *summary) {
     const bool thumbnails = what.tier == chitra::CacheTier::Thumb;
     const QString size = QLatin1String(what.size);
@@ -493,8 +493,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, i
         if (end == Downloads::TimedOut)
             outcome = QLatin1StringView("timed_out");
         if (const qsizetype looked = arguments.size() - none; looked > 0) {
-            if (cpu)
-                arguments << QStringLiteral("--cpu");
+            arguments << how;
             QJsonObject last;
             const int code = runWorker(arguments, progress, [&](const QByteArray &text, const QJsonObject &event) {
                 const QString kind = event.value(QStringLiteral("event")).toString();
@@ -505,7 +504,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, i
                     || event.contains(QStringLiteral("error")))
                     show(text, event);
                 if (event.value(QStringLiteral("code")).toString() == QLatin1String("gpu_runtime"))
-                    cpu = true; // the GPU won't do for the next batch either
+                    how << QStringLiteral("--cpu"); // the GPU won't do for the next batch either
             }, &last);
             if (code != 0)
                 return code;
@@ -526,8 +525,8 @@ int runIndex(const QStringList &args) {
     const QString command = QStringLiteral("index");
     QCommandLineParser parser;
     // --make-way is the app's (IndexJob): larger images leave a full cache before what the user opened.
-    // --no-names too: it fetches in steps, and names once they are done (AutoIndex).
-    for (const char *name : {"json", "help", "cpu", "fetch", "fetch-thumbnails", "make-way", "no-names"})
+    // --no-names too: it fetches in steps, and names once they are done (AutoIndex). And --gentle, on battery.
+    for (const char *name : {"json", "help", "cpu", "fetch", "fetch-thumbnails", "make-way", "no-names", "gentle"})
         parser.addOption(QCommandLineOption(QLatin1String(name)));
     for (const char *name : {"limit", "fetch-limit"})
         parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
@@ -594,8 +593,12 @@ int runIndex(const QStringList &args) {
     // With a fetch the photos looked at again can change the names: they come once, at the end.
     if (isBuild && (fetching || parser.isSet(QStringLiteral("no-names"))))
         arguments << QStringLiteral("--no-names");
-    if (parser.isSet(QStringLiteral("cpu")))
-        arguments << QStringLiteral("--cpu");
+    QStringList how; // for each build
+    for (const char *flag : {"cpu", "gentle"}) {
+        if (parser.isSet(QLatin1String(flag)))
+            how << QStringLiteral("--%1").arg(QLatin1String(flag));
+    }
+    arguments << how;
     if (parser.isSet(QStringLiteral("limit"))) {
         bool ok = false;
         const int limit = parser.value(QStringLiteral("limit")).toInt(&ok);
@@ -646,7 +649,7 @@ int runIndex(const QStringList &args) {
             showSummary();
             code = g_stopped ? kCancelled
                              : fetchLarger(what, fetcher, last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
-                                           parser.isSet(QStringLiteral("cpu")), json, progress, show, &goOn, &summary);
+                                           how, json, progress, show, &goOn, &summary);
         }
     }
     // The build before named nothing, and the photos looked at again lost the names of their faces if those changed:

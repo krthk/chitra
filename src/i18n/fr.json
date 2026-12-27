@@ -775,7 +775,7 @@
   "Search isn’t ready yet": "La recherche n’est pas encore prête",
   "Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra indexe vos photos. Vous pouvez continuer à l’utiliser pendant ce temps, et vos photos restent sur cet ordinateur.",
   "Indexing paused": "Indexation suspendue",
-  "Indexing paused on battery": "Indexation suspendue sur batterie",
+  "Indexing paused, battery is low": "Indexation suspendue, batterie faible",
   "Indexing paused while offline": "Indexation suspendue hors ligne",
   "Indexing paused, cache is full": "Indexation suspendue, cache plein",
   "Some photos aren’t indexed yet": "Certaines photos ne sont pas encore indexées",

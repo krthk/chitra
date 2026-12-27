@@ -176,7 +176,7 @@ photos. Connection and sign-in problems show a prominent recovery action in the 
 
 A sync that is still running, and photos still being added to iCloud, are finished after you close
 Chitra. So is [getting search ready](#getting-search-ready), for the photos that are here by then, unless the
-computer runs on battery. Then nothing of it is left running. Opening Chitra meanwhile shows the progress and
+battery is [low](#getting-search-ready). Then nothing of it is left running. Opening Chitra meanwhile shows the progress and
 restarts nothing. Whatever needs you waits until you open it: signing in, deletions held for you to confirm,
 files added within the last seconds, which you could still undo, and photos that couldn't be put in their album,
 which you can retry. While syncing is paused,
@@ -200,7 +200,7 @@ Work continues after the window closes (icloud.work_after_close).
   "posting", "index": {"running", "phase", "done", "total", "waiting_for"},
   "held_deletions", "waiting_for": ["sign_in", "deletions"]}`. `posting` is true while photos are posted to a Shared Album. `index` is about getting search ready without the window;
   while that is open, look in its iCloud menu. If photos wait although it isn't running, its `waiting_for` says for
-  what: `sync` (indexing waits for the sync to end), `app` (the next start of Chitra), `battery`, `offline`, `room` (in the cache), `setting` (it may not
+  what: `sync` (indexing waits for the sync to end), `app` (the next start of Chitra), `battery` (it is low), `offline`, `room` (in the cache), `setting` (it may not
   download photos) or `downloads` (they didn't help lately).
 - `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there,
   except a post to a Shared Album: it ends, so check the album before posting the rest again.
@@ -529,7 +529,7 @@ remove Chitra.
 
 - A run is what `chitra sync` is at any other time. The command ends when what changed in your photos is here. The
   albums may follow, and getting search ready may go on after it, like [after you close the window](#after-you-close-the-window) and so not on
-  battery, and ends by itself.
+  a low battery, and ends by itself.
 - It does nothing while syncing is paused, without a connection, or when iCloud wants you to sign in.
   systemd lists such a run as failed, and the next one tries again.
 - As said above, the photos it brings are found by date, place and album, and by what they show only once you
@@ -548,10 +548,11 @@ much, once; the details are in **Preferences → Search**. It needs
 
 - **The [iCloud menu](#syncing-with-icloud) says how far it is** while it runs, about how long it still takes, and lets you **Stop Indexing**.
   What is done is kept, and the next time goes on from there. Closing Chitra doesn't stop it: it
-  [goes on without the window](#after-you-close-the-window) until it is done or you unplug the computer. After **Stop**, it
+  [goes on without the window](#after-you-close-the-window) until it is done or the battery is low. After **Stop**, it
   goes on when you start Chitra the next time, or when you choose **Resume Indexing** there, in Search or in People.
-- **It keeps out of the way.** It runs at the lowest priority, and not on battery: it stops soon after you unplug the
-  computer, and the next sync or start with it plugged in goes on. If something goes wrong, the iCloud menu, Search and People say what, and it
+- **It keeps out of the way.** It runs at the lowest priority. On battery it uses about two processor cores, or an NVIDIA
+  graphics card at full speed, and it pauses below 20%: the next sync or start with the computer plugged in
+  goes on. If something goes wrong, the iCloud menu, Search and People say what, and it
   isn't tried again before the next start unless you choose **Retry Indexing**.
 - **It keeps to the [cache limit](#settings).** Larger images downloaded for this are the first to go when the cache is
   full, before any photo you opened, and nothing is downloaded that would take the place of those. The iCloud menu and

@@ -728,7 +728,9 @@ class DeltaTests(_Tmp):
 
         srv._batch_lookup_assets = spy  # type: ignore[method-assign]
         try:
-            with patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 200):
+            # Summed until something sends them, however slow the machine is: not for each second that passes.
+            with patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 200), \
+                 patch.object(server_mod, "CATALOG_BATCH_MIN_INTERVAL_SEC", float("inf")):
                 srv._run_sync("incremental")
         finally:
             srv.shutdown()
