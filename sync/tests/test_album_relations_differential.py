@@ -101,9 +101,10 @@ class World(Feed):
 
 def _old_build_save(db: SyncDatabase) -> Callable[..., None]:
     """How a Chitra from before #823 moved the position: without the albums seen behind it."""
-    def save(token: str | None, pages: int, *, done: bool, seen: set[str] | None) -> None:
+    def save(token: str | None, pages: int, *, done: bool, seen: set[str] | None, **_: Any) -> bool:
         db.upsert_zone_state(ALBUM_RELATIONS_ZONE_KEY, sync_token=token, total_remote_count=pages,
                              initial_crawl_done=done)
+        return True
     return save
 
 
@@ -130,7 +131,8 @@ class Run:
         self.counter = 0
         self.unreadable: list[str] = []
         self.syncs = 0
-        self.made_in_next_read = False
+        self.made_in_next_read = ""
+        self.to_register: list[str] = []  # made in Chitra, in iCloud, the catalog yet to take them
         self.changed_in_read = False
         self.related: set[str] = set()  # every relation's name so far
 
@@ -282,21 +284,40 @@ class Run:
         return f"rename {album}"
 
     def op_made_in_chitra(self) -> str:
-        """An album made in Chitra (iCloud has it, and the catalog of the one under test at once), and photos
-        another device puts in it. Now, or while the next sync reads the relations."""
-        if self.rng.random() < 0.5:
-            self.made_in_next_read = True
-            return "made in Chitra during the next read"
-        return f"made in Chitra {self.make_here()}"
+        """An album made in Chitra, and photos another device puts in it. iCloud has the album before the
+        catalog of the one under test takes it (add_created_album), so their relations can come first:
+        the catalog takes it at once, a few pages later in the next read, or after the next sync (the
+        listing not showing it yet). Or all that while the next sync reads the relations."""
+        how = self.rng.choice(("now", "during the next read", "first in iCloud, during the next read",
+                               "first in iCloud, after the next sync"))
+        if how == "now":
+            return f"made in Chitra {self.make_here()}"
+        if how == "first in iCloud, after the next sync":
+            album = self.make_here(register=False)
+            self.world.unlisted.add(album)
+            self.unlisted.append(album)
+            self.to_register.append(album)
+            return f"made in Chitra {album}, in iCloud first"
+        self.made_in_next_read = how
+        return f"made in Chitra {how}"
 
-    def make_here(self) -> str:
+    def make_here(self, *, register: bool = True) -> str:
         album = self.name("C")
         self.world.new_album(album)
         self.albums[album] = False
-        self.a.db.add_created_album(album, album)
+        if register:
+            self.register(album)
         for photo in self.some_photos():
             self.relate(photo, album)
         return album
+
+    def register(self, album: str) -> None:
+        """The catalog takes it, and from here on the listing shows it as well: the reference has no other way to."""
+        self.a.db.add_created_album(album, album)
+        self.world.unlisted.discard(album)
+        if album in self.unlisted:
+            self.unlisted.remove(album)
+        self.history.append(f"catalog takes {album}")
 
     def op_late_photo(self) -> str:
         """A relation whose photo isn't in either zone's feed yet."""
@@ -338,6 +359,8 @@ class Run:
            (op_late_photo, 2), (op_photo_arrives, 2), (op_unreadable, 1), (op_padding, 3)]
 
     def change_icloud(self) -> None:
+        while self.to_register:  # made in Chitra, iCloud's reply in only now
+            self.register(self.to_register.pop())
         ops, weights = zip(*self.OPS)
         for _ in range(self.rng.randint(1, 3)):
             self.history.append(self.rng.choices(ops, weights)[0](self))
@@ -394,12 +417,20 @@ class Run:
 
         on_page = self.error_entries(at) if fault == "error" else faults
         made_at = rng.randrange(3)
+        taken_at = [10**9]  # the page on which the catalog takes an album made during this read
 
         def relations_page(n: int, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            if self.made_in_next_read and n == made_at:  # on later pages, if any are left
-                self.made_in_next_read = False
+            if self.made_in_next_read and n == made_at:  # its relations on later pages, if any are left
+                late = self.made_in_next_read != "during the next read"
+                self.made_in_next_read = ""
                 self.changed_in_read = True
-                self.history.append(f"made in Chitra {self.make_here()} on page {n}")
+                album = self.make_here(register=not late)
+                self.history.append(f"made in Chitra {album} on page {n}")
+                if late:
+                    self.to_register.append(album)
+                    taken_at[0] = n + rng.randint(1, 3)
+            if self.to_register and n >= taken_at[0]:  # before this page's records are read
+                self.register(self.to_register.pop())
             return on_page(n, records)
 
         world.on_relations_page = relations_page
