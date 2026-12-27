@@ -12,15 +12,17 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
+from unittest import mock
 
 import requests
 from pyicloud.exceptions import PyiCloudAPIResponseException
 from pyicloud.services.photos.client import _raise_from_session_error
 from pyicloud.services.photos.exceptions import PhotosRateLimited
-from test_server import _FakeAsset, _FakeLibrary, _FakeService
+from test_server import _FakeAlbum, _FakeAsset, _FakeLibrary, _FakeService
 
 from chitra_sync import records as records_mod
-from chitra_sync.downloader import EXPORT_DOWNLOADS, THUMB_DOWNLOAD_WORKERS, VIEWER_TIERS
+from chitra_sync import server as server_mod
+from chitra_sync.downloader import EXPORT_DOWNLOADS, THUMB_DOWNLOAD_WORKERS, ExportsHeldError
 from chitra_sync.server import SyncServer, _asked_to_wait_s
 
 GUARD_SEC = 20.0  # against a hang, not a timing assertion
@@ -66,9 +68,25 @@ class Cdn:
             return sum(asset.startswith("export") for asset, _ in self.running)
 
 
+def _throttle(status: int, retry_after: float) -> PyiCloudAPIResponseException:
+    """As pyicloud's session raises it."""
+    response = requests.Response()
+    response.status_code = status
+    response.headers["Retry-After"] = str(retry_after)
+    return PyiCloudAPIResponseException("Slow down", status, response=response)
+
+
+def _photos_client_throttle(status: int, retry_after: float) -> Exception:
+    """As pyicloud's Photos client, which looks records up, raises it."""
+    try:
+        _raise_from_session_error(_throttle(status, retry_after), _throttle(status, retry_after))
+    except Exception as exc:
+        return exc
+
+
 class Photo(_FakeAsset):
-    def __init__(self, service: Any, name: str, n: int) -> None:
-        super().__init__(name, f"{name}.JPG", dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc) - dt.timedelta(minutes=n))
+    def __init__(self, service: Any, name: str, n: int, suffix: str = "JPG") -> None:
+        super().__init__(name, f"{name}.{suffix}", dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc) - dt.timedelta(minutes=n))
         self._service = service
 
     def download_url(self, version: str) -> str:
@@ -81,7 +99,7 @@ class ExportDownloadTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.cdn = Cdn()
-        api = _FakeService({})
+        self.api = api = _FakeService({})
         api.session.request_raw = self.cdn.request_raw
         self.exports = [f"export-{n:03d}" for n in range(120)]
         self.others = [f"window-{n:03d}" for n in range(60)]
@@ -123,6 +141,29 @@ class ExportDownloadTests(unittest.TestCase):
             size = {"thumb": "thumb", "display": "medium", "original": "original"}[ready[asset]["tier"]]
             self.assertEqual((self.root / "cache" / ready[asset]["rel_path"]).read_bytes(), Cdn.body(asset, size))
 
+    def held(self) -> bool:
+        return time.monotonic() < self.srv._downloader._exports_from
+
+    def running_exports(self) -> list[tuple[str, str]]:
+        with self.srv._downloader._cond:
+            return self.srv._downloader._running_exports_locked()
+
+    def again(self) -> None:
+        """Start afresh, for the next subtest."""
+        self.tearDown()
+        self.doCleanups()
+        self.setUp()
+
+    def shared_album(self, count: int, *, gone: int = 0) -> tuple[list[str], _FakeAlbum]:
+        """A Shared Album's photos, all in the catalog. iCloud no longer has the last ``gone``."""
+        names = [f"export-shared-{n:03d}" for n in range(count)]
+        photos = [Photo(self.api, name, n) for n, name in enumerate(names)]
+        self.srv.db.upsert_asset_batch(
+            [records_mod._asset_to_row(photo, "SharedStream:trip", source_id="icloud_shared") for photo in photos])
+        album = _FakeAlbum(photos[:count - gone])
+        self.srv._shared_stream_albums["trip"] = album
+        return names, album
+
     def hold_exports(self) -> None:
         def answer(asset: str, size: str) -> None:
             if asset.startswith("export"):
@@ -135,24 +176,22 @@ class ExportDownloadTests(unittest.TestCase):
         for app_here in (True, False):
             for tiers in (("display",) * 3, ("thumb",) * 3, ("thumb", "display", "original")):
                 with self.subTest(app_here=app_here, tiers=tiers):
-                    self.tearDown()
-                    self.doCleanups()
-                    self.setUp()
+                    self.again()
                     self.srv._app_here = app_here
-                    self.cdn.answer = lambda asset, size: time.sleep(0.003)
+                    self.hold_exports()
                     for n, tier in enumerate(tiers):
                         self.fetch(self.exports[n * 40:(n + 1) * 40], tier, client=f"command-{n}")
                     if app_here:
                         self.fetch(self.others, "thumb", "high", client=None)
+                    self.wait(lambda: self.cdn.exports_running() == 4, "four exports")
+                    self.release.set()
                     self.wait_for_files(self.exports + (self.others if app_here else []))
                     self.assertEqual(self.cdn.peak[True], 4)
 
     def test_fifty_images_take_few_lookups(self) -> None:
         for tier in ("display", "original", "thumb"):
             with self.subTest(tier=tier):
-                self.tearDown()
-                self.doCleanups()
-                self.setUp()
+                self.again()
                 self.fetch(self.exports[:50], tier)
                 self.wait_for_files(self.exports[:50])
                 names = [call[0] for call in self.icloud.lookup_calls]
@@ -202,7 +241,8 @@ class ExportDownloadTests(unittest.TestCase):
             neighbour = next(st for (asset, _), st in downloads._fetch_state.items() if asset == self.others[4])
             self.assertFalse(neighbour.active)  # the last viewer worker waits for the next step
             self.assertIsNone(downloads._pop_fetch_locked(viewer_only=True))
-        self.assertEqual([t[0] for t in thumbs], self.others[:4] + self.exports[:2])
+        # One export at most beside the photo that the user waits for.
+        self.assertEqual([t and t[0] for t in thumbs], [*self.others[:4], self.exports[0], None])
         self.assertEqual(photo[0], self.others[5])
 
     def test_a_worker_stays_free_beside_preview_sources(self) -> None:
@@ -222,7 +262,7 @@ class ExportDownloadTests(unittest.TestCase):
         with downloads._cond:
             for _ in range(THUMB_DOWNLOAD_WORKERS):
                 downloads._pop_fetch_locked()
-            self.assertEqual(len(downloads._exports), 4)
+            self.assertEqual(len(downloads._running_exports_locked()), 4)
             self.assertEqual(downloads._pop_fetch_locked(viewer_only=True)[0], self.others[0])
             self.assertIsNone(downloads._pop_fetch_locked(viewer_only=True))
 
@@ -237,6 +277,64 @@ class ExportDownloadTests(unittest.TestCase):
             del downloads._fetch_state[self.others[0], "display"]  # it has arrived
             self.assertEqual(downloads._pop_fetch_locked()[0], self.exports[0])
 
+    def test_one_thumbnail_export_at_most_while_the_user_waits(self) -> None:
+        for running in (False, True):
+            with self.subTest(running=running):
+                self.again()
+                self.srv._auth_ready.clear()
+                self.fetch(self.exports[:20], "thumb")
+                self.fetch(self.others[:1], "display", "high", client=None)
+                downloads = self.srv._downloader
+                with downloads._cond:
+                    if running:
+                        self.assertEqual(downloads._pop_fetch_locked(viewer_only=True)[0], self.others[0])
+                    taken = [downloads._pop_fetch_locked() for _ in range(3)]
+                    self.assertEqual([t and t[0] for t in taken], [self.exports[0], None, None])
+                    del downloads._fetch_state[self.others[0], "display"]  # it has arrived
+                    self.assertEqual(downloads._pop_fetch_locked()[0], self.exports[1])
+
+    def test_what_the_window_leaves_to_a_command_is_an_export(self) -> None:
+        downloads, photo = self.srv._downloader, self.others[0]
+        for others, may_start in ((3, 0), (4, 0), (2, 1)):
+            with self.subTest(others=others):
+                self.again()
+                downloads = self.srv._downloader
+                self.srv._auth_ready.clear()
+                self.fetch([photo], "display", "high", client=None)
+                with downloads._cond:
+                    self.assertEqual(downloads._pop_fetch_locked(viewer_only=True)[0], photo)
+                self.fetch([photo])
+                self.srv.handle_command({"cmd": "fetch_assets", "tier": "display", "asset_ids": self.exports[:20],
+                                         "priority": "export"}, "command")
+                with downloads._cond:
+                    # The window waits for the photo, so these come from elsewhere than its thumbnail workers.
+                    for name in self.exports[:others]:
+                        downloads._start_locked(name, "display", downloads._fetch_state[name, "display"], viewer_only=False)
+                self.assertFalse(downloads.admit_request(photo, "display"))  # the window's: it just goes
+                self.srv.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": [photo]}, None)
+                with downloads._cond:
+                    self.assertEqual(sum(downloads._pop_fetch_locked() is not None for _ in range(4)), may_start)
+                if others == 4:  # one too many: whichever has a request to send steps back
+                    with self.assertRaises(ExportsHeldError) as caught:
+                        downloads.admit_request(photo, "display")
+                    self.assertFalse(caught.exception.own)
+                else:
+                    self.assertTrue(downloads.admit_request(photo, "display"))
+
+    def test_a_shared_album_photo_is_looked_up_alone(self) -> None:
+        names, album = self.shared_album(400, gone=1)
+        real = album._get_photos_at
+
+        def get_at(offset: int, direction: Any, page_size: int) -> Any:
+            if offset:  # the scan for the one that is gone
+                self.wait(lambda: names[0] in self.ended(), "the first photo")
+            return real(offset, direction, page_size)
+
+        album._get_photos_at = get_at
+        self.fetch([names[0], names[-1], *names[1:10]])
+        self.wait(lambda: len(self.ended()) == 10 and self.ended("asset_failed"), "the downloads")
+        self.assertEqual(set(self.ended("asset_failed")), {names[-1]})
+
     def test_thumbnail_workers_leave_originals_alone(self) -> None:
         self.srv._auth_ready.clear()
         self.fetch(self.exports[:20], "original")
@@ -245,14 +343,12 @@ class ExportDownloadTests(unittest.TestCase):
         with downloads._cond:
             taken = [downloads._pop_fetch_locked() for _ in range(THUMB_DOWNLOAD_WORKERS)]
             self.assertEqual([t and t[1] for t in taken], ["display"] * 4 + [None] * 2)
-            self.assertEqual({tier for _, tier in downloads._exports} & set(VIEWER_TIERS), {"display"})
+            self.assertEqual({tier for _, tier in downloads._running_exports_locked()}, {"display"})
 
     def test_a_throttled_download_is_waited_out_then_one_at_a_time(self) -> None:
         for status in (429, 503):
             with self.subTest(status=status):
-                self.tearDown()
-                self.doCleanups()
-                self.setUp()
+                self.again()
                 throttled: list[float] = []
 
                 def answer(asset: str, size: str) -> Any:
@@ -261,7 +357,7 @@ class ExportDownloadTests(unittest.TestCase):
                         throttled.append(time.monotonic())
                         return _answer(status, {"Retry-After": str(WAIT_S)})
                     if not throttled:
-                        self.wait(self.srv._downloader.exports_held, "the throttle")
+                        self.wait(self.held, "the throttle")
                     return None
 
                 self.cdn.answer = answer
@@ -276,22 +372,184 @@ class ExportDownloadTests(unittest.TestCase):
                 self.assertLessEqual(len(self.icloud.lookup_calls), 3)
 
     def test_a_throttled_lookup_is_waited_out(self) -> None:
-        asked: list[float] = []
+        for wait_s in (WAIT_S, 0.0):  # after 0 s, those that waited for the lookup still go one at a time
+            with self.subTest(wait_s=wait_s):
+                self.again()
+                asked: list[float] = []
 
-        def lookup(**kwargs: Any) -> Any:
-            asked.append(time.monotonic())
-            if len(asked) == 1:
-                self.wait(lambda: len(self.srv._downloader._exports) == 4, "three that wait for this lookup")
-                raise PhotosRateLimited("slow down", retry_after=WAIT_S)
-            return self.real_lookup(**kwargs)
+                def lookup(**kwargs: Any) -> Any:
+                    asked.append(time.monotonic())
+                    if len(asked) == 1:
+                        self.wait(lambda: len(self.running_exports()) == 4, "three that wait for this lookup")
+                        raise PhotosRateLimited("slow down", retry_after=wait_s)
+                    return self.real_lookup(**kwargs)
+
+                self.icloud.lookup = lookup
+                self.cdn.answer = lambda asset, size: time.sleep(0.002)
+                self.fetch(self.exports[:40])
+                self.wait_for_files(self.exports[:40])
+                self.assertGreaterEqual(asked[1], asked[0] + wait_s)
+                self.assertLessEqual(len(asked), 4)
+                self.assertGreaterEqual(self.cdn.log[0][0], asked[1])
+                self.assertEqual(self.cdn.peak[True], 1)
+
+    def test_every_request_for_an_export_obeys_a_throttle(self) -> None:
+        """Whatever iCloud throttles: nothing goes out until the wait is over, then one request at a time.
+        Only the photo whose request it was has used up its retry, and the window goes on."""
+        kinds = ("library", "lookup", "album list", "album page", "cached link", "adjusted video", "photo")
+        for kind, status in [(kind, status) for kind in kinds for status in (429, 503)] + [("record", 200)]:
+            with self.subTest(kind=kind, status=status):
+                self.again()
+                self.throttle_once(kind, status)
+
+    def throttle_once(self, kind: str, status: int) -> None:
+        downloads = self.srv._downloader
+        requests_sent: list[list[Any]] = []  # for exports: when each began and was answered
+        throttled: list[str] = []
+        charged: list[str] = []
+        lock = threading.Lock()
+        tier, ids, at_once = "display", self.exports[:12], 4
+        in_answer = {"record", "library", "lookup", "album list", "album page"}  # one of these at a time
+
+        def sent(what: str, send: Callable[[], Any], refusal: Callable[[], Any]) -> Any:
+            """One request for an export; the first one of ``kind`` is throttled, with the others under way."""
+            entry = [time.monotonic(), None]
+            with lock:
+                requests_sent.append(entry)
+                first = what == kind and not throttled
+                if first:
+                    throttled.append(what)
+            try:
+                if first:
+                    self.wait(lambda: len(self.running_exports()) == at_once if kind in in_answer
+                              else self.cdn.exports_running() == at_once, "the others")
+                    return refusal()
+                if what not in in_answer:
+                    self.wait(lambda: downloads._exports_slow, "the throttle")
+                return send()
+            finally:
+                entry[1] = time.monotonic()
+
+        def raising(exc: Exception) -> Callable[[], Any]:
+            def refuse() -> Any:
+                raise exc
+            return refuse
+
+        def busy_record() -> Any:
+            answer = self.real_lookup(record_names=asked_names, zone_id=asked_zone)
+            answer.records[0] = SimpleNamespace(recordName=asked_names[0], serverErrorCode="THROTTLED")
+            return answer
+
+        asked_names: list[str] = []
+        asked_zone: Any = None
+
+        def lookup(*, record_names: list[str], zone_id: Any) -> Any:
+            nonlocal asked_names, asked_zone
+            if record_names[0].startswith("window"):
+                return self.real_lookup(record_names=record_names, zone_id=zone_id)
+            asked_names, asked_zone = record_names, zone_id
+            return sent("record" if kind == "record" else "lookup",
+                        lambda: self.real_lookup(record_names=record_names, zone_id=zone_id),
+                        busy_record if kind == "record" else raising(_photos_client_throttle(status, 60)))
 
         self.icloud.lookup = lookup
-        self.fetch(self.exports[:40])
-        self.wait_for_files(self.exports[:40])
-        self.assertGreaterEqual(asked[1], asked[0] + WAIT_S)
-        self.assertLessEqual(len(asked), 4)
-        self.assertGreaterEqual(self.cdn.log[0][0], asked[1])
-        self.assertEqual(self.cdn.peak[True], 1)
+        self.srv._discovery_thread.join(GUARD_SEC)  # the sign-in's, which sets the libraries replaced below
+        real_discover = server_mod._discover_libraries
+        if kind == "library":
+            self.srv._libraries = {}
+        # Only an export finds no libraries here: the window's requests come after they were found.
+        discover = mock.patch.object(server_mod, "_discover_libraries", lambda *args: sent(
+            "library", lambda: real_discover(*args), raising(_photos_client_throttle(status, 60))))
+        discover.start()
+        self.addCleanup(discover.stop)
+        if kind in ("album list", "album page", "cached link"):
+            ids, album = self.shared_album(12)
+            real_page = album._get_photos_at
+            album._get_photos_at = lambda *args: sent(
+                "album page", lambda: list(real_page(*args)), raising(_throttle(status, 60)))
+            if kind == "album list":
+                album.id = "trip"
+                self.srv._shared_stream_albums.clear()
+
+                class Library:
+                    albums = property(lambda _: sent("album list", lambda: [album], raising(_throttle(status, 60))))
+
+                self.srv._shared_stream_lib = Library()
+            elif kind == "cached link":
+                self.srv._shared_stream_service = self.api
+                self.srv._shared_stream_urls.update(
+                    {name: {"medium": f"https://cvws.icloud-content.com/{name}/medium"} for name in ids})
+        elif kind == "adjusted video":
+            tier, at_once = "video", 2  # as many as there are viewer workers
+            self.srv._app_here = False
+            adjusted = mock.patch.object(self.srv, "_adjusted_video_urls", lambda asset: [
+                ("resVidMedRes", f"https://cvws.icloud-content.com/{asset.asset_id}/adjusted")])
+            adjusted.start()
+            self.addCleanup(adjusted.stop)
+        get_kind = kind if kind not in in_answer else "photo"
+
+        def answer(asset: str, size: str) -> Any:
+            if asset.startswith("export"):
+                return sent(get_kind, lambda: None, lambda: _answer(status, {"Retry-After": "60"}))
+
+        self.cdn.answer = answer
+        requeue = downloads._requeue_held
+
+        def requeued(key: tuple[str, str], gen: int, *, own: bool) -> bool:
+            if own:
+                charged.append(key[0])
+            return requeue(key, gen, own=own)
+
+        downloads._requeue_held = requeued
+        self.fetch(ids, tier)
+        self.wait(lambda: self.held() and not self.running_exports(), "the throttle")
+        before = len(requests_sent)
+        self.assertEqual(len(charged), 1)
+        self.assertGreater(downloads._exports_from - time.monotonic(), server_mod.CRAWL_THROTTLE_WAIT_S - GUARD_SEC)
+        if kind != "library":
+            self.srv._app_here = True
+            self.fetch(self.others[:10], "thumb", "high", client=None)
+            self.fetch(self.others[10:11], "display", "high", client=None)
+            self.wait(lambda: set(self.others[:11]) <= set(self.ended()), "what the window wants")
+        self.assertEqual(len(requests_sent), before)
+        with downloads._cond:  # the wait is over
+            downloads._exports_from = 0.0
+            downloads._cond.notify_all()
+        self.wait(lambda: set(ids) <= set(self.ended()) | set(self.ended("asset_failed")), "the exports")
+        self.assertEqual(self.ended("asset_failed"), {})
+        self.assertEqual(len(charged), 1)
+        after = requests_sent[before:]
+        self.assertGreater(len(after), 0)
+        for (_, ended), (began, _) in zip(after, after[1:]):
+            self.assertGreaterEqual(began, ended)
+
+    def test_the_window_never_starts_a_wait(self) -> None:
+        self.icloud.lookup = mock.Mock(side_effect=lambda **_: (_ for _ in ()).throw(_photos_client_throttle(429, 60)))
+        self.cdn.answer = lambda asset, size: _answer(429, {"Retry-After": "60"})
+        names, album = self.shared_album(5)
+        album._get_photos_at = mock.Mock(side_effect=_throttle(429, 60))
+        for ids, tier in ((self.others[:5], "thumb"), (self.others[5:6], "display"), (names[:4], "thumb"), (names[4:], "display")):
+            self.fetch(ids, tier, "high", client=None)
+        self.wait(lambda: len(self.ended("asset_failed")) == 11, "the window's downloads")
+        self.assertTrue(album._get_photos_at.called)
+        self.assertEqual(self.srv._downloader._exports_from, 0.0)
+
+    def test_one_throttled_record_costs_only_its_photo(self) -> None:
+        busy = self.exports[7]
+
+        def lookup(**kwargs: Any) -> Any:
+            answer = self.real_lookup(**kwargs)
+            answer.records = [SimpleNamespace(recordName=busy, serverErrorCode="THROTTLED")
+                              if rec.recordName == busy else rec for rec in answer.records]
+            return answer
+
+        self.icloud.lookup = lookup
+        with mock.patch.object(server_mod, "CRAWL_THROTTLE_WAIT_S", 0.05):
+            self.fetch(self.exports[:20])
+            self.wait(lambda: len(self.ended()) + len(self.ended("asset_failed")) == 20, "the downloads")
+        self.assertEqual(set(self.ended("asset_failed")), {busy})
+        names = [name for call, _ in self.icloud.lookup_calls for name in call]
+        self.assertEqual({name for name in names if names.count(name) > 1}, {busy, f"M_{busy}"})
 
     def test_a_photo_throttled_twice_fails_and_the_rest_go_on(self) -> None:
         self.cdn.answer = lambda asset, size: (_answer(429, {"Retry-After": "0.05"}) if asset == self.exports[3] else None)
@@ -303,7 +561,7 @@ class ExportDownloadTests(unittest.TestCase):
     def test_the_window_goes_on_while_exports_wait(self) -> None:
         self.cdn.answer = lambda asset, size: (_answer(429, {"Retry-After": "60"}) if asset.startswith("export") else None)
         self.fetch(self.exports[:20], "thumb")
-        self.wait(self.srv._downloader.exports_held, "the throttle")
+        self.wait(self.held, "the throttle")
         self.fetch(self.others, "thumb", "normal", client=None)  # behind the exports in the queue
         self.wait(lambda: set(self.others) <= set(self.ended()), "the window's thumbnails")
         self.assertLessEqual(len(self.cdn.log), len(self.others) + 4)
@@ -321,8 +579,8 @@ class ExportDownloadTests(unittest.TestCase):
         self.assertEqual(may_run(), 1)
         self.srv.client_left("command")
         with downloads._cond:  # as the worker does when it has ended
-            for key in list(downloads._exports):
-                del downloads._exports[key], downloads._fetch_state[key]
+            for key in downloads._running_exports_locked():
+                del downloads._dl_active[key[0]], downloads._fetch_state[key]
         self.fetch(self.exports[20:40], client="next")
         self.assertEqual(may_run(), 4)
 
@@ -364,10 +622,11 @@ class ExportDownloadTests(unittest.TestCase):
             response = requests.Response()
             response.status_code = 503
             response.headers.update(header)
-            session_error = PyiCloudAPIResponseException("Unavailable", 503, response=response)
+            unwrapped = PyiCloudAPIResponseException("Unavailable", 503, response=response)
             with self.subTest(header=header), self.assertRaises(Exception) as caught:
-                _raise_from_session_error(session_error, session_error)
+                _raise_from_session_error(unwrapped, unwrapped)
             self.assertEqual(_asked_to_wait_s(caught.exception), wait_s)
+            self.assertEqual(_asked_to_wait_s(unwrapped), wait_s)  # as a Shared Album's page raises it
 
 
 if __name__ == "__main__":

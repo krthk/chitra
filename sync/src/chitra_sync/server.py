@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Hashable, Iterable, Iterator, Protocol, TextIO
 from urllib.parse import urljoin
 
@@ -75,6 +76,7 @@ from .reading import (
     CloudKitReading,
     _AssetHttpError,
     _ExpiredAssetUrlError,
+    _all_photos,
     _is_auth_error,
     _is_refusal,
     _sync_error_text,
@@ -146,26 +148,19 @@ RESOLVE_MISS_TTL_SEC = 10.0
 RESOLVE_WAIT_SEC = 30.0
 
 
-class _AssetThrottledError(_AssetHttpError):
-    """An asset GET turned down for now: a 429, or a 503 that says when to come back."""
-
-    def __init__(self, status: int, retry_after: float | None) -> None:
-        super().__init__(status)
-        self.retry_after = retry_after
-
-
 def _asked_to_wait_s(exc: Exception) -> float | None:
     """How long iCloud asked for with a throttled asset GET or lookup, or None when ``exc`` is no throttle.
     A 503 counts when it says how long."""
-    if isinstance(exc, _AssetThrottledError):
-        after = CRAWL_THROTTLE_WAIT_S if exc.retry_after is None else exc.retry_after
-    elif getattr(exc, "status", None) == 503:  # a lookup's, whose answer pyicloud keeps in the cause
-        headers = getattr(getattr(exc.__cause__, "response", None), "headers", None) or {}
-        after = parse_retry_after(headers.get("Retry-After"))
-        if after is None:
-            return None
-    else:
-        return _throttle_wait_s(exc)
+    if (wait_s := _throttle_wait_s(exc)) is not None:
+        return wait_s
+    # The Photos client's errors keep iCloud's answer in their cause.
+    response = next((r for e in (exc, exc.__cause__) if (r := getattr(e, "response", None)) is not None), None)
+    status = getattr(response, "status_code", None)
+    if status not in (429, 503):
+        return None
+    after = parse_retry_after(response.headers.get("Retry-After"))
+    if after is None:
+        return CRAWL_THROTTLE_WAIT_S if status == 429 else None
     return min(CRAWL_THROTTLE_MAX_WAIT_S, after)
 
 
@@ -3666,7 +3661,9 @@ class SyncServer(CloudKitReading):
         asset_ids: list[str],
         *,
         force_refresh: bool = False,
+        ask: Callable[[Callable[[], Any]], Any] = lambda send: send(),
     ) -> dict[str, Any]:
+        """The photos of one Shared Album; a failure is logged. ``ask`` sends each request."""
         wanted = set(asset_ids)
         if not wanted:
             return {}
@@ -3690,10 +3687,10 @@ class SyncServer(CloudKitReading):
             with self._state_lock:
                 alb = self._shared_stream_albums.get(album_id)
             if alb is None:
-                shared_lib = self._get_shared_stream_library()
+                shared_lib = ask(self._get_shared_stream_library)
                 if shared_lib is not None:
                     try:
-                        albums_container = getattr(shared_lib, "albums", None)
+                        albums_container = ask(lambda: getattr(shared_lib, "albums", None))
                         if albums_container is not None:
                             items = albums_container.values() if isinstance(albums_container, dict) else albums_container
                             with self._state_lock:
@@ -3724,7 +3721,7 @@ class SyncServer(CloudKitReading):
             try:
                 get_at = getattr(alb, "_get_photos_at", None)
                 if not callable(get_at):
-                    _ingest_page(list(alb))
+                    _ingest_page(ask(lambda: list(alb)))
                     return found
 
                 # Position-targeted windowing: query the tight webgetassets slices around
@@ -3741,7 +3738,8 @@ class SyncServer(CloudKitReading):
                     for start_offset in windows:
                         if not wanted or self._stop_event.is_set():
                             break
-                        page = list(get_at(start_offset, DirectionEnum.ASCENDING, SHARED_STREAM_RESOLVE_WINDOW))
+                        page = ask(lambda: list(
+                            get_at(start_offset, DirectionEnum.ASCENDING, SHARED_STREAM_RESOLVE_WINDOW)))
                         if page:
                             _ingest_page(page)
 
@@ -3750,7 +3748,7 @@ class SyncServer(CloudKitReading):
                     offset = 0
                     seen_scan: set[str] = set()
                     while wanted and not self._stop_event.is_set():
-                        page = list(get_at(offset, DirectionEnum.ASCENDING, SHARED_STREAM_CRAWL_PAGE_SIZE))
+                        page = ask(lambda: list(get_at(offset, DirectionEnum.ASCENDING, SHARED_STREAM_CRAWL_PAGE_SIZE)))
                         if not page:
                             break
                         page_unique = _ingest_page(page)
@@ -3761,8 +3759,6 @@ class SyncServer(CloudKitReading):
                         offset += len(page_unique)
             except Exception as exc:
                 self._log(f"Shared stream asset resolution failed ({album_id}): {exc}")
-                if (wait_s := _asked_to_wait_s(exc)) is not None:
-                    self._downloader.hold_exports(wait_s)
             return found
 
     def _lookup_live_asset(
@@ -3842,22 +3838,47 @@ class SyncServer(CloudKitReading):
             return (zone_name, fresh)
         return None
 
+    def _ask_for_download(self, asset_id: str, tier: str, send: Callable[[], Any]) -> Any:
+        """Send one request to iCloud for a running download: the only way out for a command's.
+
+        Raises ExportsHeldError without sending while exports wait, and when iCloud throttles this
+        very request, which makes them wait. The window's requests just go out.
+        """
+        export = self._downloader.admit_request(asset_id, tier)
+        try:
+            return send()
+        except Exception as exc:
+            if not export or (wait_s := _asked_to_wait_s(exc)) is None:
+                raise
+            self._downloader.hold_exports(wait_s)
+            raise ExportsHeldError(own=True) from exc
+
     def _lookup_for_export(self, asset_id: str, *, force_refresh: bool, tier: str, gen: int) -> tuple[str, Any] | None:
         """What _lookup_live_asset answers, for a command's download. One request asks for it and for the
         next exports that wait, and there is one such request at a time."""
+        held: list[ExportsHeldError] = []
+        busy: list[Any] = []  # records that iCloud throttled inside an answer
+
+        def ask(send: Callable[[], Any]) -> Any:
+            try:
+                answer = self._ask_for_download(asset_id, tier, send)
+            except ExportsHeldError as exc:
+                held.append(exc)  # the lookups below only log it
+                raise
+            busy.extend(rec for rec in getattr(answer, "records", None) or ()
+                        if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS)
+            return answer
+
         with self._export_lookup_lock:
             if self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen)):
                 return None
-            if self._downloader.exports_held():
-                raise ExportsHeldError(own=False)
             ids = [asset_id]
             if not force_refresh:
                 found = self._get_cached_live_asset(asset_id)
                 if found is not None or self._has_cached_shared_url(asset_id):
                     return found
                 ids += [aid for aid in self._downloader.next_exports(LOOKUP_BATCH_ASSETS * 2)
-                        if aid != asset_id and self._get_cached_live_asset(aid) is None
-                        and not self._has_cached_shared_url(aid)]
+                        if aid != asset_id and self._get_cached_live_asset(aid) is None]
             infos = self.db.lookup_assets_zone_batch(ids)
             zone_name = str((infos.get(asset_id) or {}).get("zone_name") or "")
             if not zone_name:
@@ -3865,30 +3886,29 @@ class SyncServer(CloudKitReading):
             pairs = [(aid, infos[aid].get("master_id") or None) for aid in ids
                      if aid in infos and infos[aid].get("zone_name") == zone_name][:LOOKUP_BATCH_ASSETS]
             if zone_name.startswith("SharedStream:"):
+                # This photo alone: its page brings its neighbours, and one that moved has the whole
+                # album read under the album's lock, which the window may wait for.
                 resolved = self._lookup_shared_stream_assets(
-                    zone_name[len("SharedStream:") :], zone_name, [aid for aid, _ in pairs], force_refresh=force_refresh)
-                if self._downloader.exports_held():
-                    raise ExportsHeldError(own=True)
+                    zone_name[len("SharedStream:") :], zone_name, [asset_id], force_refresh=force_refresh, ask=ask)
             else:
-                library = self._find_library_for_zone(zone_name)
+                library = ask(lambda: self._find_library_for_zone(zone_name))
                 if library is None:
                     return None
-                try:
-                    resolved = self._batch_lookup_assets(library, zone_name, pairs, strict=True)
-                except Exception as exc:
-                    self._hold_if_throttled(exc)
-                    if _is_auth_error(exc):
-                        raise
-                    self._log(f"Lookup for an export failed in {zone_name}: {exc}")
-                    return None
-        asset = resolved.get(asset_id)
-        return None if asset is None else (zone_name, asset)
-
-    def _hold_if_throttled(self, exc: Exception) -> None:
-        """After an export's failed request: when iCloud asked to wait, all exports do."""
-        if (wait_s := _asked_to_wait_s(exc)) is not None:
-            self._downloader.hold_exports(wait_s)
-            raise ExportsHeldError(own=True) from exc
+                album = _all_photos(library)
+                # The library as _batch_lookup_assets reads it, but its lookups go through ask().
+                asking = SimpleNamespace(zone_id=getattr(library, "zone_id", None), all=SimpleNamespace(
+                    _client=SimpleNamespace(lookup=lambda **names: ask(lambda: album._client.lookup(**names))),
+                    _process_photo_list_response=album._process_photo_list_response))
+                resolved = self._batch_lookup_assets(asking, zone_name, pairs)
+            if busy:
+                self._downloader.hold_exports(CRAWL_THROTTLE_WAIT_S)
+        if asset_id in resolved:
+            return zone_name, resolved[asset_id]
+        if held:
+            raise held[0]
+        if busy:
+            raise ExportsHeldError(own=True)
+        return None
 
     def _open_url_download_service(self, service: Any, url: str) -> Any:
         session = getattr(service, "session", None)
@@ -3907,10 +3927,9 @@ class SyncServer(CloudKitReading):
                 close_fn = getattr(resp, "close", None)
                 if callable(close_fn):
                     close_fn()
-                retry_after = parse_retry_after((getattr(resp, "headers", None) or {}).get("Retry-After"))
-                if status == 429 or (status == 503 and retry_after is not None):
-                    raise _AssetThrottledError(status, retry_after)
-                raise _AssetHttpError(status)
+                failed = _AssetHttpError(status)
+                failed.response = resp  # type: ignore[attr-defined]  # says whether to wait
+                raise failed
             return resp
         return None
 
@@ -3954,7 +3973,6 @@ class SyncServer(CloudKitReading):
         target: Path,
         tier: str,
         gen: int,
-        export: bool = False,
     ) -> tuple[int, bool]:
         """Attempt streaming directly from cached Shared Stream CDN URLs.
 
@@ -3971,7 +3989,8 @@ class SyncServer(CloudKitReading):
             return 0, False
         chosen = avail_urls[0]
         try:
-            resp = self._open_url_download_service(svc, url_map[chosen])
+            resp = self._ask_for_download(
+                asset_id, tier, lambda: self._open_url_download_service(svc, url_map[chosen]))
             if resp is not None:
                 written = self._downloader.stream_to_file(
                     resp,
@@ -3982,7 +4001,7 @@ class SyncServer(CloudKitReading):
                 )
                 if written > 0:
                     return written, False
-        except _VideoInImageTierError:
+        except (_VideoInImageTierError, ExportsHeldError):
             raise
         except _ExpiredAssetUrlError as exc:
             self._log(f"Shared URL expired on attempt 1 ({asset_id}/{chosen}): {exc}")
@@ -3990,8 +4009,6 @@ class SyncServer(CloudKitReading):
             return 0, True
         except Exception as exc:
             self._log(f"Shared URL download failed ({asset_id}/{chosen}): {exc}")
-            if export:
-                self._hold_if_throttled(exc)
             if _is_auth_error(exc):
                 raise
             self._evict_shared_url(asset_id)
@@ -4007,7 +4024,6 @@ class SyncServer(CloudKitReading):
         tier: str,
         gen: int,
     ) -> int:
-        export = self._downloader.is_running_export(asset_id, tier)
         for attempt in range(2):
             recording.download_attempt(attempt + 1)
             # Fast path for Shared Album assets whose CDN URLs are already cached in memory
@@ -4016,7 +4032,7 @@ class SyncServer(CloudKitReading):
             # fall through to attempt 1 (force_refresh=True).
             if attempt == 0:
                 written, should_retry = self._try_download_cached_shared_url(
-                    asset_id, candidate_versions, target=target, tier=tier, gen=gen, export=export
+                    asset_id, candidate_versions, target=target, tier=tier, gen=gen
                 )
                 if written > 0:
                     return written
@@ -4025,10 +4041,8 @@ class SyncServer(CloudKitReading):
                 if should_retry:
                     continue
 
-            if export:
+            if self._downloader.admit_request(asset_id, tier):
                 found = self._lookup_for_export(asset_id, force_refresh=(attempt == 1), tier=tier, gen=gen)
-                if self._downloader.exports_held():  # another was throttled meanwhile
-                    raise ExportsHeldError(own=False)
             else:
                 found = self._lookup_live_asset(
                     asset_id,
@@ -4041,7 +4055,7 @@ class SyncServer(CloudKitReading):
                 # A batch resolver call may have populated _shared_stream_urls while we waited.
                 if attempt == 0:
                     written, should_retry = self._try_download_cached_shared_url(
-                        asset_id, candidate_versions, target=target, tier=tier, gen=gen, export=export
+                        asset_id, candidate_versions, target=target, tier=tier, gen=gen
                     )
                     if written > 0:
                         return written
@@ -4056,7 +4070,7 @@ class SyncServer(CloudKitReading):
                 expired_adj = False
                 for field_name, url in self._adjusted_video_urls(asset):
                     try:
-                        resp = self._open_url_download(asset, url)
+                        resp = self._ask_for_download(asset_id, tier, lambda: self._open_url_download(asset, url))
                         if resp is None:
                             continue
                         written = self._downloader.stream_to_file(
@@ -4077,6 +4091,8 @@ class SyncServer(CloudKitReading):
                         expired_adj = True
                         if attempt == 0:
                             break
+                    except ExportsHeldError:
+                        raise
                     except Exception as exc:
                         self._log(
                             f"Adjusted video download attempt {attempt + 1} failed ({asset_id}/{field_name}): {exc}"
@@ -4096,7 +4112,8 @@ class SyncServer(CloudKitReading):
             to_try = available[:1] if attempt == 0 else available
             for chosen in to_try:
                 try:
-                    resp = self._open_asset_download(asset, chosen)
+                    resp = self._ask_for_download(
+                        asset_id, tier, lambda: self._open_asset_download(asset, chosen))
                     if resp is None:
                         continue
                     written = self._downloader.stream_to_file(
@@ -4110,14 +4127,12 @@ class SyncServer(CloudKitReading):
                         return written
                     if self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen)):
                         return 0
-                except _VideoInImageTierError:
+                except (_VideoInImageTierError, ExportsHeldError):
                     raise
                 except _ExpiredAssetUrlError as exc:
                     self._log(f"Asset URL expired on attempt {attempt + 1} ({asset_id}/{chosen}): {exc}")
                 except Exception as exc:
                     self._log(f"Asset download attempt {attempt + 1} failed ({asset_id}/{chosen}): {exc}")
-                    if export:
-                        self._hold_if_throttled(exc)
                     if _is_auth_error(exc):
                         raise
             if attempt == 0:
