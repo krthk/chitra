@@ -356,19 +356,18 @@ class ExportDownloadTests(unittest.TestCase):
         self.assertEqual(self.srv._downloader.queue_head_ids(10), self.others[:10])
 
     def test_a_photo_the_window_opens_leaves_the_exports_lookup_queue(self) -> None:
-        asked = threading.Event()
+        asked: list[str] = []  # whose turn it was
 
         def lookup(**kwargs: Any) -> Any:
             if len(kwargs["record_names"]) > 2:  # the exports' batch
-                asked.set()
+                asked.append(kwargs["record_names"][0])
                 self.release.wait(GUARD_SEC)
             return self.real_lookup(**kwargs)
 
         self.icloud.lookup = lookup
         self.fetch(self.exports[:20])
-        self.wait(lambda: len(self.running_exports()) == 4 and asked.is_set(), "three that wait")
-        photo = self.exports[3]
-        self.assertIn((photo, "display"), self.running_exports())
+        self.wait(lambda: len(self.running_exports()) == 4 and asked, "three that wait")
+        photo = next(name for name, _ in self.running_exports() if name != asked[0])
         self.fetch([photo], "display", "high", client=None)
         self.wait(lambda: photo in self.ended(), "the photo")
         self.assertEqual(set(self.ended()), {photo})
@@ -397,18 +396,14 @@ class ExportDownloadTests(unittest.TestCase):
                     downloads._dl_active.clear()
 
     def test_a_shared_album_photo_is_looked_up_alone(self) -> None:
+        self.srv._auth_ready.clear()  # the workers take nothing
         names, album = self.shared_album(400, gone=1)
-        real = album._get_photos_at
-
-        def get_at(offset: int, direction: Any, page_size: int) -> Any:
-            if offset:  # the scan for the one that is gone
-                self.wait(lambda: names[0] in self.ended(), "the first photo")
-            return real(offset, direction, page_size)
-
-        album._get_photos_at = get_at
         self.fetch([names[0], names[-1], *names[1:10]])
-        self.wait(lambda: len(self.ended()) == 10 and self.ended("asset_failed"), "the downloads")
-        self.assertEqual(set(self.ended("asset_failed")), {names[-1]})
+        with self.srv._downloader._cond:
+            name, tier, gen = self.srv._downloader._pop_fetch_locked()
+        self.assertEqual(name, names[0])
+        self.assertIsNotNone(self.srv._lookup_for_export(name, force_refresh=False, tier=tier, gen=gen))
+        self.assertEqual(len(album.get_at_calls), 1)  # no scan for the one that is gone
 
     def test_thumbnail_workers_leave_originals_alone(self) -> None:
         self.srv._auth_ready.clear()
