@@ -658,24 +658,34 @@ Item {
                     Repeater {
                         id: pinsRepeater
                         objectName: "mapPinsRepeater"
-                        model: root.controller ? root.controller.clusters : []
+                        model: root.controller ? root.controller.pinModel : null
 
                         delegate: Item {
                             id: pinRoot
-                            required property var modelData
                             required property int index
+                            required property string pinKey
+                            required property int clusterIndex
+                            required property real screenX
+                            required property real screenY
+                            required property int pinCount
+                            required property string coverThumbUrl
+                            required property string coverFilename
+                            required property double focusX
+                            required property double focusY
+                            required property bool isVideo
+                            required property bool selected
+                            required property int thumbRev
                             objectName: "mapPin_" + index
 
-                            readonly property bool isCluster: modelData.count > 1
-                            readonly property bool isSelected: Boolean(modelData.selected)
+                            readonly property bool isCluster: pinCount > 1
+                            readonly property bool isSelected: selected
                             readonly property bool isHovered: pinMouse.containsMouse
                             readonly property int framePx: isCluster ? 52 : 44
-                            property int thumbRetryRev: 0
 
                             width: framePx + 8
                             height: framePx + 14
-                            x: Math.round(modelData.x - width * 0.5)
-                            y: Math.round(modelData.y - height)
+                            x: Math.round(screenX - width * 0.5)
+                            y: Math.round(screenY - height)
                             z: isHovered ? 20 : (isSelected ? 15 : (isCluster ? 5 : 2))
                             scale: isHovered ? 1.08 : 1.0
                             transformOrigin: Item.Bottom
@@ -684,21 +694,12 @@ Item {
                             Accessible.name: {
                                 const _l = root.languageKey
                                 if (pinRoot.isCluster)
-                                    return qsTr("%Ln photos at this location", "", pinRoot.modelData.count)
-                                return pinRoot.modelData.coverFilename || qsTr("Photo on map")
+                                    return qsTr("%Ln photos at this location", "", pinRoot.pinCount)
+                                return pinRoot.coverFilename || qsTr("Photo on map")
                             }
 
                             Behavior on scale {
                                 NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
-                            }
-
-                            Connections {
-                                target: root.backendRef
-                                enabled: pinRoot.visible && pinThumbImg.status !== Image.Ready
-                                function onAssetThumbReady(key) {
-                                    if (key === pinRoot.modelData.coverKey && pinThumbImg.status !== Image.Ready)
-                                        pinRoot.thumbRetryRev += 1
-                                }
                             }
 
                             // Soft drop shadow
@@ -765,10 +766,10 @@ Item {
                                         cache: false
                                         retainWhileLoading: true
                                         clip: false // the frame clips
-                                        focusX: pinRoot.modelData.focusX
-                                        focusY: pinRoot.modelData.focusY
-                                        source: pinRoot.modelData.coverThumbUrl
-                                                ? (pinRoot.modelData.coverThumbUrl + (pinRoot.thumbRetryRev > 0 ? "?v=" + pinRoot.thumbRetryRev : ""))
+                                        focusX: pinRoot.focusX
+                                        focusY: pinRoot.focusY
+                                        source: pinRoot.coverThumbUrl
+                                                ? (pinRoot.coverThumbUrl + (pinRoot.thumbRev > 0 ? "?v=" + pinRoot.thumbRev : ""))
                                                 : ""
                                         sourceSize: Qt.size(
                                             Math.ceil(pinRoot.framePx * Math.max(1.0, Screen.devicePixelRatio || 1.0)),
@@ -778,7 +779,7 @@ Item {
 
                                     // Small video indicator
                                     Rectangle {
-                                        visible: Boolean(pinRoot.modelData.isVideo)
+                                        visible: pinRoot.isVideo
                                         anchors.bottom: parent.bottom
                                         anchors.left: parent.left
                                         anchors.margins: 3
@@ -812,7 +813,7 @@ Item {
                                 Label {
                                     id: countBadgeLabel
                                     anchors.centerIn: parent
-                                    text: root.formatClusterCount(pinRoot.modelData.count)
+                                    text: root.formatClusterCount(pinRoot.pinCount)
                                     font.pixelSize: 10
                                     font.bold: true
                                     color: pinRoot.isSelected ? root.accentForegroundColor : "#FFFFFF"
@@ -826,7 +827,7 @@ Item {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     if (root.controller)
-                                        root.controller.activateCluster(pinRoot.modelData.clusterIndex)
+                                        root.controller.activateCluster(pinRoot.clusterIndex)
                                 }
                             }
                         }

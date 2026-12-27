@@ -358,6 +358,7 @@ void Backend::initialize(bool autoStartICloud) {
             this, &Backend::openViewerForKeys);
     connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
             this, &Backend::requestMapThumbnails);
+    connect(this, &Backend::assetThumbReady, m_mapController.get(), &MapController::thumbnailArrived);
 
     m_info = std::make_unique<InfoPanel>(&m_db, &m_cache, m_settings.get());
     // The viewer header shows the place, so the subject follows a step at once (no frame with
@@ -1190,6 +1191,9 @@ void Backend::attachSource(ICloudSource *source) {
             failUnavailableDownloads();
         if (stateChanged && state == QLatin1String("authenticated")) {
             requestMissingAlbumCovers();
+            // The map asks once for each set of pins, and an ask made before iCloud was connected is dropped.
+            if (m_activeView == QLatin1String("map") && m_mapController)
+                m_mapController->requestThumbnailsAgain();
             m_autoIndex->consider(); // also when no sync follows
         }
     });

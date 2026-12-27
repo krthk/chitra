@@ -79,7 +79,7 @@ private slots:
             worker.look("info-0", 0, 0, focus, focus);
             click(ui.window, named(ui.root, "navMap"));
             auto *map = ui.backend->mapController();
-            QTRY_COMPARE(map->clusters().size(), 1);
+            QTRY_COMPARE(qobject_cast<QAbstractItemModel *>(map->pinModel())->rowCount(), 1);
             QTRY_VERIFY(named(ui.root, "mapPin_0"));
             QTRY_COMPARE_WITH_TIMEOUT(rightEdgeOf(ui.window, named(named(ui.root, "mapPin_0"), "mapPinPicture")),
                                       QString(focus < 0 ? "#d02040" : "#2040d0"), kWorkerMs);
@@ -532,7 +532,7 @@ private slots:
 
         // Frame North America / Pacific view so SF (2 photos) is a cluster and Tokyo (1 photo) is a single pin
         ui.backend->mapController()->setCenterAndZoom(36.0, -170.0, 2.0);
-        QTRY_COMPARE(ui.backend->mapController()->clusters().size(), 2);
+        QTRY_COMPARE(qobject_cast<QAbstractItemModel *>(ui.backend->mapController()->pinModel())->rowCount(), 2);
         QTRY_VERIFY(named(ui.root, "mapPin_0") != nullptr);
         QTRY_VERIFY(named(ui.root, "mapPin_1") != nullptr);
 
@@ -603,7 +603,7 @@ private slots:
         QQuickItem *sfClusterPin = nullptr;
         for (int i = 0; i < 2; ++i) {
             auto *pin = named(ui.root, QString("mapPin_%1").arg(i));
-            if (pin && mapProperty(pin, "modelData").value("count").toInt() == 2)
+            if (pin && pin->property("pinCount").toInt() == 2)
                 sfClusterPin = pin;
         }
         QVERIFY(sfClusterPin != nullptr);
@@ -658,6 +658,118 @@ private slots:
         QTRY_VERIFY(!mapLoader->property("active").toBool());
         QCOMPARE(ui.backend->mapController()->totalGeoCount(), 0);
 
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Panning and zooming move the pins that are on the map. Rebuilding them made every photo
+    // on the map blink, and cost more than the rest of the frame (#854).
+    void mapPinsStayAliveWhilePanningAndZooming() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-pins", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            const QString thumb = QDir(rootDir).filePath("cache/thumbs/pin.png");
+            QDir().mkpath(QFileInfo(thumb).absolutePath());
+            if (!saveSolidPng(thumb, QColor("#e8590c"), 160, 120))
+                return false;
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+            const struct {
+                const char *id;
+                double lat, lon;
+            } places[] = {{"sf-1", 37.8199, -122.4783}, {"sf-2", 37.7955, -122.3937}, {"denver", 39.7392, -104.9903},
+                          {"chicago", 41.8781, -87.6298}, {"new-york", 40.7128, -74.0060}};
+            QVector<chitra::LightAsset> assets;
+            for (const auto &place : places) {
+                chitra::LightAsset a;
+                a.sourceId = "icloud";
+                a.assetId = place.id;
+                a.filename = a.assetId + ".JPG";
+                a.thumbChecksum = "cs-pin";
+                a.localDay = 20260710;
+                a.captureEpochMs = 1783641600000LL - assets.size() * 1000;
+                a.width = 160;
+                a.height = 120;
+                assets.push_back(a);
+            }
+            if (!fixtures::seedAssets(db, "icloud", assets))
+                return false;
+            for (const auto &place : places) {
+                if (!db.setAssetLocation("icloud", place.id, place.lat, place.lon))
+                    return false;
+            }
+            return db.recordCacheEntry("cs-pin", chitra::CacheTier::Thumb, "thumbs/pin.png", 1024, 1000);
+        }));
+        useDefaultWindowSize(ui.window);
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_COMPARE(map->totalGeoCount(), 5);
+        QTRY_VERIFY(named(ui.root, "mapPanArea"));
+        settle(ui.window);
+        map->setCenterAndZoom(39.5, -98.0, 4.0);
+
+        struct Pin {
+            QPointer<QQuickItem> item;
+            QPointer<QQuickItem> image;
+            QString key;
+            QPointF tip; // the point on the map it marks
+        };
+        const auto keyOf = [](QQuickItem *pin) { return pin->property("pinKey").toString(); };
+        const auto tipOf = [](QQuickItem *pin) { return QPointF(pin->x() + pin->width() / 2, pin->y() + pin->height()); };
+        const auto shownPins = [&] {
+            QVector<Pin> pins;
+            for (int i = 0; auto *pin = named(ui.root, QString("mapPin_%1").arg(i)); ++i)
+                pins.push_back({pin, findItem(pin, [](QQuickItem *item) { return item->inherits("QQuickImage"); }),
+                                keyOf(pin), tipOf(pin)});
+            return pins;
+        };
+        const auto thumbsReady = [&] {
+            const auto pins = shownPins();
+            return pins.size() == 4 && std::all_of(pins.begin(), pins.end(), [](const Pin &pin) {
+                return pin.image && pin.image->property("status").toInt() == 1;
+            });
+        };
+        QTRY_VERIFY(thumbsReady());
+
+        // Every pin is the same item, of the same photo, still showing it, and has moved to `moved(tip)`.
+        const auto verifySamePins = [&](const QVector<Pin> &before, const std::function<QPointF(QPointF)> &moved) {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QCoreApplication::processEvents();
+            for (const Pin &pin : before) {
+                QVERIFY2(pin.item, qPrintable("The pin was destroyed: " + pin.key));
+                QCOMPARE(keyOf(pin.item), pin.key);
+                QVERIFY(pin.image);
+                QCOMPARE(pin.image->property("status").toInt(), 1);
+                const QPointF off = tipOf(pin.item) - moved(pin.tip);
+                QVERIFY2(std::abs(off.x()) <= 1.5 && std::abs(off.y()) <= 1.5,
+                         qPrintable(QString("%1 is off by %2, %3").arg(pin.key).arg(off.x()).arg(off.y())));
+            }
+            QCOMPARE(shownPins().size(), before.size());
+        };
+
+        auto *surface = named(ui.root, "mapPanArea");
+        // Below the pins, which take a press themselves.
+        const QPoint start = surface->mapToScene(QPointF(surface->width() / 2, surface->height() * 0.8)).toPoint();
+        const QPoint drag(36, -24);
+        QVector<Pin> before = shownPins();
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, start);
+        for (int i = 1; i <= 4; ++i)
+            QTest::mouseMove(ui.window, start + drag * i / 4);
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, start + drag);
+        verifySamePins(before, [&](QPointF tip) { return tip + drag; });
+        if (QTest::currentTestFailed())
+            return;
+
+        // One notch of the wheel, at a zoom where it splits and merges nothing.
+        before = shownPins();
+        const double zoom = map->zoom();
+        const QPointF anchor = surface->mapFromScene(QPointF(start));
+        wheelAt(ui.window, start, 120);
+        QVERIFY(map->zoom() > zoom);
+        const double scale = std::pow(2.0, map->zoom() - zoom);
+        verifySamePins(before, [&](QPointF tip) { return anchor + (tip - anchor) * scale; });
+        if (QTest::currentTestFailed())
+            return;
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
