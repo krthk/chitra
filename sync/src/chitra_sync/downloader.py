@@ -25,6 +25,9 @@ from .redact import redact_text
 THUMB_DOWNLOAD_WORKERS = 6
 VIEWER_DOWNLOAD_WORKERS = 2
 DOWNLOAD_WORKERS = THUMB_DOWNLOAD_WORKERS + VIEWER_DOWNLOAD_WORKERS
+# Downloads for commands (`chitra export`, the image index) that may run at once, whatever their size
+# and however many commands ask. The owner's limit (#826), to stay gentle on iCloud: not to be raised.
+EXPORT_DOWNLOADS = 4
 STREAM_CHUNK_BYTES = 262144
 ASSET_PROGRESS_MIN_INTERVAL_SEC = 0.25
 
@@ -51,6 +54,14 @@ class _VideoInImageTierError(RuntimeError):
     """Raised when a video container stream is returned for a thumb/display image tier."""
 
 
+class ExportsHeldError(RuntimeError):
+    """A command's download has to wait, because iCloud throttled one: its own request (``own``) or another's."""
+
+    def __init__(self, own: bool) -> None:
+        super().__init__("iCloud asked to wait")
+        self.own = own
+
+
 def _is_video_ftyp_header(hdr: bytes) -> bool:
     """Return True if the first 12 bytes identify an MP4/QuickTime video container."""
     return len(hdr) >= 12 and hdr[4:8] == b"ftyp" and hdr[8:12] in VIDEO_FTYP_BRANDS
@@ -65,6 +76,9 @@ class _Fetch:
     active: bool = False
     cancelled: bool = False
     requeue_prio: int | None = None
+    export: bool = False  # running for a command: one of the EXPORT_DOWNLOADS, until it ends
+    on_thumb_worker: bool = False  # such a one, on a thumbnail worker
+    throttled: bool = False  # iCloud throttled it before
     # Who waits for it, each with the priority and order it asked for. None stands for the app
     # and for what the sync itself queues, whose events are the app's too.
     wanted: dict[Hashable, tuple[int, int]] = dataclasses.field(default_factory=dict)
@@ -80,6 +94,9 @@ class Downloader:
 
     Clients that want the same (asset_id, tier) share one _Fetch: it is as urgent as the
     most urgent of them, answered to each, and cancelled when the last one gives up.
+
+    What only commands want is an export. At most EXPORT_DOWNLOADS of those run at once, and
+    thumbnail workers with no thumbnail to fetch help with the display images among them.
 
     All of that is guarded by the downloader's own lock (_lock / _cond), which is the last
     one taken: callers may hold theirs (the resolver holds its condition while asking
@@ -135,7 +152,12 @@ class Downloader:
         self._dl_seq = itertools.count()
         self._dl_gen = itertools.count(1)
         self._fetch_state: dict[tuple[str, str], _Fetch] = {}
-        self._dl_active: collections.Counter[str] = collections.Counter()  # asset ids being downloaded
+        # Asset ids being downloaded, but for the exports, which are looked up apart (next_exports()).
+        self._dl_active: collections.Counter[str] = collections.Counter()
+        self._exports: dict[tuple[str, str], _Fetch] = {}  # the running ones
+        self._commands: set[Hashable] = set()  # clients but the app that have asked for downloads
+        self._exports_from = 0.0  # no export starts before this time.monotonic(): iCloud asked to wait
+        self._exports_slow = False  # throttled: one at a time, until the commands that ran have left
         self._dl_stale = 0
         self._display_wanted: set[str] = set()  # asset ids anyone asked for without make_way, ever
         self.workers: list[threading.Thread] = []
@@ -205,6 +227,8 @@ class Downloader:
         with self._cond:
             if client is None and not self._app_here():
                 return  # it left meanwhile, and drop_client() has been here
+            if client is not None:
+                self._commands.add(client)
             if tier == "display" and not make_way:
                 self._display_wanted.update(ids)
             target_heap = self._heap_for_tier(tier)
@@ -283,6 +307,9 @@ class Downloader:
         """``client`` has gone: cancel whatever nobody else wants."""
         with self._cond:
             self._unwant_locked(list(self._fetch_state), client)
+            self._commands.discard(client)
+            if not self._commands:
+                self._exports_slow = False
         self._on_cancel()
 
     def _unwant_locked(self, keys: list[tuple[str, str]], client: Hashable) -> None:
@@ -361,46 +388,123 @@ class Downloader:
             heap[:] = live  # in place: a caller may still hold the list
         self._dl_stale = 0
 
+    @staticmethod
+    def _is_export(st: _Fetch) -> bool:
+        return bool(st.wanted) and None not in st.wanted
+
+    def _waits_as_export_locked(self, entry: tuple[int, int, int, str, str, int]) -> bool:
+        st = self._fetch_state.get((entry[3], entry[4]))
+        return st is not None and not st.active and st.gen == entry[5] and self._is_export(st)
+
+    def _thumb_workers_full_locked(self) -> bool:
+        """Whether one more preview source or export would take the last thumbnail worker."""
+        return sum(st.active and (st.on_thumb_worker or tier == "preview_source")
+                   for (_, tier), st in self._fetch_state.items()) >= max(1, THUMB_DOWNLOAD_WORKERS - 1)
+
+    def _export_may_start_locked(self, *, viewer_only: bool) -> bool:
+        return (len(self._exports) < (1 if self._exports_slow else EXPORT_DOWNLOADS)
+                and time.monotonic() >= self._exports_from
+                and (viewer_only or not self._thumb_workers_full_locked()))
+
+    def _start_locked(self, aid: str, tier: str, st: _Fetch, *, viewer_only: bool) -> tuple[str, str, int]:
+        st.active = True
+        st.export = self._is_export(st)
+        st.on_thumb_worker = st.export and not viewer_only
+        if st.export:
+            self._exports[aid, tier] = st
+        else:
+            self._dl_active[aid] += 1
+        return aid, tier, st.gen
+
     def _pop_fetch_locked(self, *, viewer_only: bool = False) -> tuple[str, str, int] | None:
         heap = self._viewer_heap if viewer_only else self._dl_heap
-        while heap:
-            head = heap[0]
-            head_state = self._fetch_state.get((head[3], head[4]))
-            if (head[4] == "preview_source" and head_state is not None and not head_state.active
-                    and head_state.gen == head[5]
-                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier == "preview_source")
-                    >= max(1, THUMB_DOWNLOAD_WORKERS - 1)):
-                # One existing thumbnail worker remains available for a newly
-                # visible photo even when preparation CDN reads are stalled.
-                return None
-            if (viewer_only and self._app_here() and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
-                    and not head_state.active and head_state.gen == head[5]
-                    and sum(st.active for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
-                    >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
-                # Read-ahead and `chitra export` never take the last free viewer worker: the
-                # photo the user steps to always finds one. (Without the app nobody steps.)
-                return None
-            _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
-            st = self._fetch_state.get((aid, tier))
-            if st is None or st.active or st.gen != gen:
-                self._dl_stale = max(0, self._dl_stale - 1)
-                continue
-            st.active = True
-            self._dl_active[aid] += 1
-            return aid, tier, gen
-        return None
+        export_may_start: bool | None = None  # asked once, and only when an export waits
+        held: list[tuple[int, int, int, str, str, int]] = []
+        try:
+            while heap:
+                head = heap[0]
+                head_state = self._fetch_state.get((head[3], head[4]))
+                if (head[4] == "preview_source" and head_state is not None and not head_state.active
+                        and head_state.gen == head[5] and self._thumb_workers_full_locked()):
+                    # One existing thumbnail worker remains available for a newly
+                    # visible photo even when preparation CDN reads are stalled.
+                    return None
+                if (viewer_only and self._app_here() and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
+                        and not head_state.active and head_state.gen == head[5]
+                        and sum(st.active and not st.on_thumb_worker
+                                for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
+                        >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
+                    # Read-ahead and `chitra export` never take the last free viewer worker: the
+                    # photo the user steps to always finds one. (Without the app nobody steps.)
+                    return None
+                _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
+                st = self._fetch_state.get((aid, tier))
+                if st is None or st.active or st.gen != gen:
+                    self._dl_stale = max(0, self._dl_stale - 1)
+                    continue
+                if self._is_export(st):
+                    if export_may_start is None:
+                        export_may_start = self._export_may_start_locked(viewer_only=viewer_only)
+                    if not export_may_start:
+                        held.append(head)  # it waits, and what comes after it doesn't
+                        continue
+                return self._start_locked(aid, tier, st, viewer_only=viewer_only)
+        finally:
+            for entry in held:
+                heapq.heappush(heap, entry)
+        if viewer_only or held or not self._commands or not self._export_may_start_locked(viewer_only=False):
+            return None
+        # No thumbnail to fetch: help with the commands' display images, unless the user waits for a
+        # photo, which would share the link with them. Never with an original or a video, which could
+        # keep this worker from the thumbnails on screen for minutes.
+        if self._onscreen_fetches_locked():
+            return None
+        entry = min((e for e in self._viewer_heap if e[4] == "display" and self._waits_as_export_locked(e)), default=None)
+        if entry is None:
+            return None
+        self._dl_stale += 1  # its entry stays in the viewer's heap
+        aid, tier = entry[3:5]
+        return self._start_locked(aid, tier, self._fetch_state[aid, tier], viewer_only=False)
 
     def queue_head_ids(self, limit: int) -> list[str]:
-        """Assets being downloaded, then the next ``limit`` queued thumbnails, in the order served."""
+        """Assets being downloaded, then the next ``limit`` queued thumbnails, in the order served. No exports."""
         with self._cond:
             out: list[str] = list(self._dl_active)
             for entry in heapq.nsmallest(limit + min(self._dl_stale, limit), self._dl_heap):
                 st = self._fetch_state.get((entry[3], entry[4]))
-                if st is not None and not st.active and st.gen == entry[5]:
+                if st is not None and not st.active and st.gen == entry[5] and not self._is_export(st):
                     out.append(entry[3])
                     if len(out) >= limit + len(self._dl_active):
                         break
             return out
+
+    def next_exports(self, limit: int) -> list[str]:
+        """Assets of the running exports, then of the next ``limit`` that wait, in the order served."""
+        with self._cond:
+            waiting = heapq.nsmallest(limit, (entry for heap in (self._dl_heap, self._viewer_heap) for entry in heap
+                                              if self._waits_as_export_locked(entry)))
+            return list(dict.fromkeys([aid for aid, _ in self._exports] + [entry[3] for entry in waiting]))
+
+    def is_running_export(self, asset_id: str, tier: str) -> bool:
+        with self._cond:
+            return (asset_id, tier) in self._exports
+
+    def hold_exports(self, wait_s: float) -> None:
+        """iCloud throttled an export: none starts for ``wait_s``, then one at a time."""
+        with self._cond:
+            self._exports_from = max(self._exports_from, time.monotonic() + wait_s)
+            self._exports_slow = bool(self._commands)
+            self._cond.notify_all()  # the workers wait no longer than that
+        self._log(f"iCloud throttled a download; those for commands wait {wait_s:g} s, then go one at a time")
+
+    def exports_held(self) -> bool:
+        with self._cond:
+            return time.monotonic() < self._exports_from
+
+    def _hold_left_locked(self) -> float | None:
+        """How long a worker may wait before exports start again; None when only a notify ends its wait."""
+        left = self._exports_from - time.monotonic()
+        return left if left > 0 else None
 
     def queued_tiers(self, asset_id: str) -> list[str]:
         """The tiers ``asset_id`` is queued or downloading for."""
@@ -440,14 +544,14 @@ class Downloader:
         while True:
             item: tuple[str, str, int] | None = None
             with self._cond:
-                # No timeout: a queued fetch, a finished download, sign-in and stop all
-                # notify _cond.
+                # No timeout, but for the end of a throttle: a queued fetch, a finished
+                # download, sign-in and stop all notify _cond.
                 while not self._stop_event.is_set():
                     if self._auth_ready.is_set():
                         item = self._pop_fetch_locked(viewer_only=viewer_only)
                         if item is not None:
                             break
-                    self._cond.wait()
+                    self._cond.wait(self._hold_left_locked())
             if item is None:
                 return  # stopped
             aid, tier, gen = item
@@ -514,6 +618,12 @@ class Downloader:
         except _VideoInImageTierError as exc:
             self._log(f"Blocked video payload in image tier ({tier} {asset_id}): {exc}")
             failed(str(exc))
+        except ExportsHeldError as exc:
+            if self._requeue_held(key, gen, own=exc.own):
+                outcome["outcome"] = "requeued"
+            elif not self.is_cancelled(asset_id, tier, gen):
+                self._log(f"Download failed ({tier} {asset_id}): throttled twice")
+                failed(redact_text(self._error_text(exc.__cause__ or exc)))
         except Exception as exc:
             self._log(f"Download failed ({tier} {asset_id}): {exc}")
             if self._is_refusal(exc) and not self._report_refused(session, exc) and self.requeue_fetch(key, gen):
@@ -530,9 +640,10 @@ class Downloader:
                 if st is not None and st.active and st.gen == gen:
                     if st.wanted and not st.cancelled and st.requeue_prio is None:
                         st.requeue_prio = min(st.wanted.values())[0]  # asked for since the answer
-                    self._dl_active[asset_id] -= 1
-                    if self._dl_active[asset_id] <= 0:
-                        del self._dl_active[asset_id]
+                    if self._exports.pop(key, None) is None:
+                        self._dl_active[asset_id] -= 1
+                        if self._dl_active[asset_id] <= 0:
+                            del self._dl_active[asset_id]
                     if st.requeue_prio is not None and not self._stop_event.is_set():
                         st.active = False
                         st.cancelled = False
@@ -544,6 +655,16 @@ class Downloader:
                     else:
                         del self._fetch_state[key]
                     self._cond.notify_all()
+
+    def _requeue_held(self, key: tuple[str, str], gen: int, *, own: bool) -> bool:
+        """Have a throttled export queued again; False if that was its second throttle, or it was cancelled."""
+        with self._cond:
+            st = self._fetch_state.get(key)
+            if st is not None and own:
+                if st.throttled:
+                    return False
+                st.throttled = True
+        return self.requeue_fetch(key, gen)
 
     def requeue_fetch(self, key: tuple[str, str], gen: int) -> bool:
         """Have the running download ``key`` queued again once it ends; False if it was cancelled.

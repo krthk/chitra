@@ -39,8 +39,9 @@ using chitra::CacheTier;
 using chitra::SingleInstance;
 using chitra::query::CachedFile;
 
-// Few at a time: hidden or deleted meanwhile, the rest are never asked for.
-constexpr int kDownloadsAtOnce = 8;
+// Asked for ahead: the 4 that chitra-sync downloads at once (EXPORT_DOWNLOADS), and enough waiting
+// ones to fill a lookup of 25. No more: hidden or deleted meanwhile, the rest are never asked for.
+constexpr int kDownloadsAskedFor = 28;
 
 struct Size {
     const char *name;
@@ -271,7 +272,7 @@ Downloads downloadFiles(Fetcher &fetcher, const QVector<CachedFile> &wanted, Cac
         });
     };
     quiet.start();
-    for (int i = 0; i < kDownloadsAtOnce; ++i)
+    for (int i = 0; i < kDownloadsAskedFor; ++i)
         startNext();
     loop.exec();
     if (result != Downloads::Ended)
