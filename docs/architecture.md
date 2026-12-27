@@ -1005,9 +1005,11 @@ read from its start if any album found is among them or has a row in the catalog
 there: its relations were read, then dropped), and if the ids aren't known. They are known only for
 the cursor whose token they hold, so not for one stored before #823, and not after a page with an
 entry iCloud returned as an error or a relation that names no album, until the next read from the start.
-An album made in Chitra (`add_created_album`) is found by no listing, so the read looks up the catalog's
-albums again on a page that has a relation of an album it doesn't keep: one made while the read ran would
-otherwise have its relations passed over for good.
+An album made in Chitra (`add_created_album`) is found by no listing, and iCloud has it before the catalog
+does, so another device's relation of it can come first. The catalog taking it drops the position when the
+album is among those seen behind it (or they aren't known), and a read under way stores no position over
+that: it looks up each album it doesn't keep once, and a save after it passed over relations of an album
+the catalog has taken since drops the position instead. Either way the next read starts over.
 
 Steady incremental sync still lists user albums only when dirty or unfinished, on a
 crawled catalog only after the photo-zone deltas (also when album members are still

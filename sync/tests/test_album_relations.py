@@ -322,6 +322,35 @@ class AlbumRelationsTests(unittest.TestCase):
         self.assertEqual(self.members()["MINE"], ["S1"])
         self.assert_nothing_missed()
 
+    def test_an_album_made_here_that_the_catalog_takes_after_the_read_passed_its_relation(self) -> None:
+        """iCloud has the album before the catalog does, so another device's relation can come first. The
+        catalog takes it on the same page, after a save the read goes on from, or after the read."""
+        for when in ("same page", "after a save", "after the read"):
+            with self.subTest(when), patch.object(reading_mod, "ALBUM_RELATIONS_FLUSH_PAGES",
+                                                  50 if when == "same page" else 1):
+                self.setUp()
+                self.icloud.new_album("MINE", "S1")  # on the first page from the position
+                self.icloud.unlisted.add("MINE")  # and not in this sync's listing
+                for n in range(2 * PAGE):
+                    self.icloud.save(f"X{n}", "CPLAsset", isSparsePrivateRecord=1)
+                let_back_in = self.srv._let_back_in
+
+                def taken(*args: Any) -> None:  # once a page's relations are read
+                    if len(self.positions()) == {"same page": 1, "after a save": 2}.get(when):
+                        self.srv.db.add_created_album("MINE", "Mine")
+                    let_back_in(*args)
+
+                with patch.object(self.srv, "_let_back_in", taken):
+                    self.sync()
+                self.assertGreaterEqual(len(self.positions()), 2)  # past the relation; after a save, it stops there
+                if when == "after the read":
+                    self.srv.db.add_created_album("MINE", "Mine")
+                self.icloud.unlisted.clear()
+                self.icloud.join("S3", "OLD")
+                self.sync()
+                self.assertEqual(self.members()["MINE"], ["S1"])
+                self.assert_nothing_missed()
+
     # -- starts over
 
     def late_album(self) -> None:
