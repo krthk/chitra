@@ -301,6 +301,27 @@ class AlbumRelationsTests(unittest.TestCase):
         self.assert_went_on_from(position)
         self.assertEqual(self.members()["OLD"], ["P0", "S-unseen", "S0"])
 
+    def test_an_album_made_here_while_the_relations_are_read(self) -> None:
+        """Another device puts a photo in it before the read is over: the read had no such album when it
+        began, and the next sync's listing finds none new."""
+        for n in range(2 * PAGE):
+            self.icloud.save(f"X{n}", "CPLAsset", isSparsePrivateRecord=1)
+        self.icloud.join("S3", "OLD")
+
+        def made_here(endpoint: str, body: dict[str, Any]) -> None:
+            if endpoint.endswith("changes/zone") and "containerId" in body["zones"][0].get("desiredKeys", ()):
+                self.icloud.on_answered = lambda *_: None
+                self.icloud.new_album("MINE")
+                self.srv.db.add_created_album("MINE", "Mine")
+                self.icloud.join("S1", "MINE")
+
+        self.icloud.on_answered = made_here
+        self.sync()
+        self.assertGreater(len(self.positions()), 1)
+        self.sync()
+        self.assertEqual(self.members()["MINE"], ["S1"])
+        self.assert_nothing_missed()
+
     # -- starts over
 
     def late_album(self) -> None:

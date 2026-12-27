@@ -2027,8 +2027,9 @@ class SyncDatabase:
     def add_created_album(self, album_id: str, title: str) -> None:
         """A user album Chitra just created in iCloud, so it shows (and takes uploads) at once.
 
-        Not through upsert_albums: a new album has no relations behind the sync cursor, so
-        there is nothing to rewind. A later album listing brings the same record; one that
+        Not through sync_albums_metadata: a new album has no relations behind the sync cursor, so
+        there is nothing to rewind, and a relations read under way looks it up once it meets
+        its relations. A later album listing brings the same record; one that
         lags it leaves it alone unless iCloud says it is gone (#272).
         """
         now_ms = int(time.time() * 1000)

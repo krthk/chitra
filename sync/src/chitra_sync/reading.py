@@ -1913,6 +1913,16 @@ class CloudKitReading:
         # Every album with a relation from the feed's start to last_token: one found later that isn't
         # here has nothing to go back for (sync_albums_metadata). None once that isn't sure.
         seen = self.db.album_relations_seen() if last_token else set()
+        looked_up = False  # on this page
+
+        def _kept(album_id: str) -> bool:
+            """Whether the catalog keeps the album. One made in Chitra since the read began isn't among those
+            it began with, and no listing will find it new (add_created_album): the catalog is asked once a page."""
+            nonlocal active_album_ids, looked_up
+            if album_id not in active_album_ids and not looked_up:
+                looked_up = True
+                active_album_ids = active_album_ids | set(self.db.get_album_sync_tags("icloud"))
+            return album_id in active_album_ids
 
         def _flush_relations(done: bool) -> None:
             nonlocal pages_since_flush
@@ -1972,6 +1982,7 @@ class CloudKitReading:
                     self._ended_short()
                     return False
 
+                looked_up = False
                 for rec in z.get("records") or ():
                     if not isinstance(rec, dict):
                         continue
@@ -1982,7 +1993,7 @@ class CloudKitReading:
                         parsed = _parse_relation_record_name(rname)
                         if parsed is not None:
                             item_id, container_id = parsed
-                            if container_id in active_album_ids:
+                            if _kept(container_id):
                                 pending_ops[(container_id, item_id)] = None
                         continue
                     if rec.get("serverErrorCode"):
@@ -2001,7 +2012,7 @@ class CloudKitReading:
                         seen = None
                     elif seen is not None:
                         seen.add(cid)
-                    if not cid or not iid or cid not in active_album_ids:
+                    if not cid or not iid or not _kept(cid):
                         continue
                     if bool(_field_val(rec, "isDeleted", False)):
                         pending_ops[(cid, iid)] = None
