@@ -942,8 +942,9 @@ private slots:
         QVERIFY(!m.changed);
         QVERIFY(m.editedChanged);
 
-        // A RAM-only day slice has no per-row edited_checksums: its first verify can't tell whether
-        // one changed, so says it may have (#864), and adopts a valid hash for subsequent verifies.
+        // A RAM-only day slice has no per-row edited_checksums: an unchanged verify must not
+        // spuriously report editedChanged, and adopts a valid hash for subsequent verifies. Once
+        // anything was written since its photos were read, one of them may have a new edit (#864).
         {
             chitra::CatalogFilter novFilter;
             novFilter.firstDay = 20261101;
@@ -956,8 +957,17 @@ private slots:
             QVERIFY(loader.waitAndDeliver(10000));
             QVERIFY(!messages.isEmpty());
             QVERIFY(!messages.first().changed);
-            QVERIFY(messages.first().editedChanged);
+            QVERIFY(!messages.first().editedChanged);
             QVERIFY(messages.first().snapshot->editedHashValid);
+            const std::string_view id = sliced->photo(0).field(chitra::GridText::AssetId);
+            const QByteArray inNovember(id.data(), qsizetype(id.size()));
+            QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'slice-e1' WHERE asset_id = '" + inNovember + "';"));
+            messages.clear();
+            loader.startUpdate(1, novFilter, 0, 0, sliced, true);
+            QVERIFY(loader.waitAndDeliver(10000));
+            QVERIFY(!messages.isEmpty());
+            QVERIFY(!messages.first().changed);
+            QVERIFY(messages.first().editedChanged);
         }
 
         // A tombstone changes the count, so even a delta falls back to reading everything;

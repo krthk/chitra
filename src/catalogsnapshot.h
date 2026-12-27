@@ -145,7 +145,7 @@ struct GridPhotos {
     // Order-independent hash of non-empty edited_checksums so verify detects edit-only updates
     // without keeping checksum strings in RAM (#537).
     quint64 editedHash = 0;
-    bool editedHashValid = true; // false for RAM-only day slices that never read edited_checksum
+    bool editedHashValid = true; // false for snapshots cut from another in memory, which never read edited_checksum
 
     int size() const { return int(items.size()); }
     bool isEmpty() const { return items.isEmpty(); }
@@ -271,6 +271,9 @@ struct CatalogSnapshot : GridPhotos {
     bool ranked = false;      // items are in a search's order (complete from the start), not by date
     int loaded = 0;           // items[0, loaded) carry data (startup fills the rest in chunks)
     qint64 maxRowid = 0;      // assets.rowid high-water mark this snapshot was read at
+    // The catalog's revision (CatalogDb::revision()) when its rows were read, 0: not known. While the catalog is still
+    // there, none of its photos' edits changed, though a snapshot cut from another can't know their hash (#864).
+    qint64 revision = 0;
 
     bool fullyLoaded() const { return loaded >= items.size(); }
 

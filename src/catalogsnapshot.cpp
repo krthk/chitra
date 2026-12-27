@@ -377,6 +377,7 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
     next->text.squeeze();
     next->loaded = next->size();
     next->maxRowid = base.maxRowid;
+    next->revision = base.revision; // its other photos weren't read again
     next->rebuildDays();
     return next;
 }
@@ -405,6 +406,7 @@ SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay) 
     for (auto it = begin; it != end; ++it)
         out->days.push_back({it->localDay, it->first - firstAsset, it->count});
     out->loaded = out->size();
+    out->revision = source.revision;
     if (out->size() == source.size()) {
         out->editedHash = source.editedHash;
         out->editedHashValid = source.editedHashValid;
@@ -439,6 +441,7 @@ SnapshotPtr pickHits(const CatalogSnapshot &library, const PhotoKeys &hits, int 
         return nullptr;
     out->rebuildDays();
     out->loaded = out->size();
+    out->revision = library.revision;
     if (out->size() == library.size()) {
         out->editedHash = library.editedHash;
         out->editedHashValid = library.editedHashValid;

@@ -5654,9 +5654,19 @@ private slots:
         QCOMPARE(keysOf(picked).size(), 100);
         QCOMPARE(keysOf(picked), catalogsRead(search));
         QVERIFY(fromLibrary(picked));
-        // Its first verify after only the edited version of one of them changed says so.
-        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'e-2' WHERE asset_id = '" + seed[4].id.toUtf8() + "';"));
+        // Read again with nothing written (after another read, which this verify can't count on), it has no new edit...
+        chitra::CatalogFilter favorites;
+        favorites.favoritesOnly = true;
+        loader.startFullLoad(3, favorites, 0, 0);
+        QVERIFY(take(Kind::FirstPart).snapshot);
         loader.startUpdate(3, search, 0, 0, picked, true);
+        const chitra::CatalogLoader::Message unchanged = take(Kind::Update);
+        QCOMPARE(unchanged.kind, Kind::Update);
+        QVERIFY(!unchanged.changed);
+        QVERIFY(!unchanged.editedChanged);
+        // ...and its first verify after only the edited version of one of them changed says so.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'e-2' WHERE asset_id = '" + seed[4].id.toUtf8() + "';"));
+        loader.startUpdate(4, search, 0, 0, picked, true);
         const chitra::CatalogLoader::Message update = take(Kind::Update);
         QCOMPARE(update.kind, Kind::Update);
         QVERIFY(!update.changed);
@@ -5666,7 +5676,7 @@ private slots:
         // Found, then deleted and hidden before the grid is built, with no batch yet: the catalog is read, without them.
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + seed[0].id.toUtf8() + "';"
                                 "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + seed[2].id.toUtf8() + "';"));
-        loader.startSearchInMemory(4, search, library, {}, 0, 0);
+        loader.startSearchInMemory(5, search, library, {}, 0, 0);
         const chitra::SnapshotPtr after = take(Kind::FirstPart).snapshot;
         QVERIFY(after);
         QCOMPARE(keysOf(after), catalogsRead(search));

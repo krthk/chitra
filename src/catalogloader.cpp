@@ -153,6 +153,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         filter.library = m_db->effectiveLibrary(filter.library);
         SnapshotPtr snap = makeSnapshot();
         const LastRead complete{snap, filter, m_db->revision()}; // once every row has been read
+        snap->revision = complete.revision;
         if (filter.hits) { // no index counts them by day, and there are few: all in one part
             snap->ranked = filter.hits->ranked;
             const bool read = m_db->streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
@@ -367,6 +368,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
             });
             next->text.squeeze();
             next->rebuildDays();
+            next->revision = revision;
             touched = changedDays(*base, *next, &membershipChanged);
         }
         if (cancelled(generation) || !next) {
@@ -388,8 +390,10 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
         m.counts = counts;
         m.changed = !touched.isEmpty();
-        // A snapshot cut from another in memory doesn't know its photos' edits: any of them may have changed.
-        m.editedChanged = verify && !membershipChanged && (!base->editedHashValid || base->editedHash != next->editedHash);
+        // A snapshot cut from another in memory doesn't know its photos' edits: any of them may have changed once
+        // anything was written since its rows were read.
+        m.editedChanged = verify && !membershipChanged
+            && (base->editedHashValid ? base->editedHash != next->editedHash : base->revision == 0 || base->revision != revision);
         if (m.changed) {
             if (base->daysMonotonic() && next->daysMonotonic())
                 m.runs = dayRuns(base->days, next->days, touched);
