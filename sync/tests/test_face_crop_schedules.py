@@ -9,10 +9,11 @@ the sync's thread last checked whether it may ask for more. After every step it 
 
 - a crop marked cached has its file, with that version's bytes; no file is without its row, no
   file of the current version is unmarked, and no partial file is left;
-- no GET starts after a pause, a sign-out, a newer session, a shutdown or a throttle, and none
-  within the throttle's wait;
+- every GET, a redirect's included, passes its worker's own last check, and none starts after a
+  pause, a sign-out, a newer session, a shutdown or a throttle, nor within the throttle's wait;
 - never more than four GETs at once, all on the pass's workers;
-- the account session's cookies and saved files never change;
+- the account session's cookies and saved files never change; each GET sends the account's
+  cookies, a redirect also the one its first hop set, and none of another GET's;
 - a crop iCloud answered is never asked for again, unless its answer came after a sign-out, a
   newer session or a shutdown, which keep nothing;
 - the crops counted as failed are exactly those whose own GET failed, and not since succeeded;
@@ -62,23 +63,26 @@ ANSWERS: list[tuple[int, Any]] = [
     (1, (429, b"", {"Retry-After": "120"})),  # throttles
     (1, (429, b"")),
     (1, (503, b"", {"Retry-After": "120"})),
+    (1, "redirect"),  # to another URL, with a cookie for this request only: followed once at most
 ]
 FAILS = {500, 503, 429, "drop"}  # charged to the crop, to be tried again
-THROTTLES = {"429", "503 120"}
+THROTTLES = {"429", "429 120", "503 120"}
+IN_FLIGHT = 4  # the owner's limit (#815), whatever the code's constant says
 # What happens meanwhile: what nothing may be asked for after, and whether it keeps what arrives.
 EVENTS = ("pause", "sign_out", "replace", "shutdown", "throttle")
 KEEPS = {"pause": True, "throttle": True, "sign_out": False, "replace": False, "shutdown": False}
 
 
 def _kind(answer: Any) -> str:
-    if answer is None or answer == "drop":
+    if answer is None or isinstance(answer, str):
         return str(answer)
-    return " ".join([str(answer[0]), *(v for v in (answer[2] if len(answer) > 2 else {}).values())])
+    after = (answer[2] if len(answer) > 2 else {}).get("Retry-After")
+    return f"{answer[0]} {after}" if after else str(answer[0])
 
 
 class _Slot:
-    def __init__(self, crop: str, checksum: str) -> None:
-        self.crop, self.checksum = crop, checksum
+    def __init__(self, crop: str, checksum: str, hop: bool) -> None:
+        self.crop, self.checksum, self.hop = crop, checksum, hop
         self.answer: Any = None
         self.answered = False
 
@@ -124,14 +128,20 @@ class Schedule:
 
     # --- the fake CDN, on the pass's workers ---------------------------------------------
     def _reply(self, request: requests.PreparedRequest) -> Any:
-        crop = (request.url or "").split("/")[-2]
+        crop, last = (request.url or "").split("/")[-2:]
         with self.zone.lock:
             checksum = self.zone.people[crop]["fields"]["resFaceCropFingerprint"]["value"]
-        slot = _Slot(crop, checksum)
+        slot = _Slot(crop, checksum, last == "hop")
         with self.cond:
             self.gets += 1
+            if not self.deciding:
+                self.violations.append(f"GET {crop} without its worker's last check")
             self.deciding = max(0, self.deciding - 1)
             self.cond.notify_all()
+            # Each GET has its own cookies: the account's, and on a redirect also what the first hop set.
+            cookie = request.headers.get("Cookie")
+            if cookie != ("ours=1; theirs=1" if slot.hop else "ours=1"):
+                self.violations.append(f"GET {crop} sent the cookies {cookie!r}")
             name = threading.current_thread().name
             if self.halted:
                 self.violations.append(f"GET {crop} after {self.halted}")
@@ -157,6 +167,8 @@ class Schedule:
             raise requests.ConnectionError("synthetic dropped connection")
         if answer is None:
             return 200, self.zone.crop_file(crop, int(checksum.split(".")[1])), {"Set-Cookie": "theirs=1; Path=/"}
+        if answer == "redirect":
+            return 302, b"", {"Location": f"https://fake.icloud-content.com/{crop}/hop", "Set-Cookie": "theirs=1; Path=/"}
         return answer
 
     def _watched_wait(self, fs: Any, **kwargs: Any) -> Any:
@@ -184,31 +196,31 @@ class Schedule:
         real_check = srv._people_interrupted
 
         def check(failed: set[str]) -> bool:
+            if threading.current_thread().name.startswith("chitra-faces"):
+                # A worker's last check before it asks, and its place among those under way, at once:
+                # no event comes between them (see below).
+                with self.cond:
+                    stop = real_check(failed)
+                    self.deciding += not stop
+                    return stop
             stop = real_check(failed)
-            # Right after the pass's last check before it asks for another crop, another thread acts.
+            # Right after the pass's last check before it hands out another crop, another thread acts,
+            # while no worker is between its own check and the CDN.
             if (not stop and not self.auto and sys._getframe(1).f_code.co_name == "_download_each_face_crop"
                     and self.inner.random() < 0.08):
-                with self.cond:  # not while a worker that has decided to ask is on its way to the CDN
-                    self.cond.wait_for(lambda: not self.deciding, STEP_S)
-                self._act(self.inner.choice(EVENTS), "after the check")
+                with self.cond:
+                    if not self.cond.wait_for(lambda: not self.deciding, STEP_S):
+                        self.hang("a worker on its way to the CDN")
+                    self._act(self.inner.choice(EVENTS), "after the check")
             return stop
         srv._people_interrupted = check
-        real_halted = getattr(srv, "_people_halted", None)
-        if real_halted is not None:
-            def halted() -> bool:
-                stop = real_halted()
-                if not stop and threading.current_thread().name.startswith("chitra-faces"):
-                    with self.cond:
-                        self.deciding += 1  # a worker has decided to ask: its GET is under way
-                return stop
-            srv._people_halted = halted
 
     def _session_files(self) -> dict[str, bytes]:
         return {p.name: p.read_bytes() for p in (self.tmp / "account-session").iterdir() if p.is_file()}
 
     def _act(self, event: str, when: str) -> None:
         """``event``, from another thread, as the app or another worker would; returns once it is done."""
-        if self.halted in ("sign_out", "shutdown"):
+        if self.srv._retired or self.srv._stop_event.is_set():
             return  # this server is done with
         self.log.append(f"{event} {when}")
         srv = self.srv
@@ -274,7 +286,7 @@ class Schedule:
         for crop, checksum in self.answered:
             if crop in rows and rows[crop] == (0, checksum):
                 problems.append(f"{crop} came but was not kept")
-        if self.peak > reading_mod.FACE_CROP_IN_FLIGHT:
+        if self.peak > IN_FLIGHT:
             problems.append(f"{self.peak} GETs at once")
         if self.save_threads:
             problems.append(f"the account session was saved on {self.save_threads}")
@@ -324,8 +336,10 @@ class Schedule:
     def _answer(self) -> None:
         if self.rng.random() < 0.1:
             self._act(self.rng.choice(EVENTS), "between answers")
-        slot = sorted(self.parked, key=lambda s: s.crop)[self.rng.randrange(len(self.parked))]
+        slot = sorted(self.parked, key=lambda s: (s.crop, s.hop))[self.rng.randrange(len(self.parked))]
         answer = self.rng.choices([a for _, a in ANSWERS], [w for w, _ in ANSWERS])[0]
+        if answer == "redirect" and slot.hop:
+            answer = None
         kind = _kind(answer)
         self.log.append(f"{slot.crop} {kind}")
         if self.keeps:
@@ -447,11 +461,13 @@ class FaceCropScheduleTests(unittest.TestCase):
                 folder = tempfile.TemporaryDirectory()
                 self.addCleanup(folder.cleanup)
                 srv = make_server(Path(folder.name), [run.zone])[0]
-                self.addCleanup(srv.shutdown)
-                with patch.object(reading_mod, "FACE_CROP_IN_FLIGHT", 1), \
-                        patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-                    srv.handle_command(START)
-                    srv._sync_thread.join(STEP_S)
+                try:
+                    with patch.object(reading_mod, "FACE_CROP_IN_FLIGHT", 1), \
+                            patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
+                        srv.handle_command(START)
+                        srv._sync_thread.join(STEP_S)
+                finally:
+                    srv.shutdown()  # not at the end of all the seeds
                 with contextlib.closing(sqlite3.connect(Path(folder.name) / "catalog.db")) as conn:
                     alone = {
                         "people": conn.execute("SELECT * FROM people ORDER BY person_id").fetchall(),
