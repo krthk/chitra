@@ -16,7 +16,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import patch
 
 from fake_cloudkit import FakeTransport, Fault, FakeZone, real_session
@@ -525,17 +525,24 @@ class PeopleTests(unittest.TestCase):
                 self.setUp()
                 whys: list[str] = []
                 transport = self.many_crops(lambda _n, _crop: whys.append(self.srv._sync_why))
-                check, acted = self.srv._people_interrupted, []
+                check, acted, errors = self.srv._people_interrupted, [], []
+
+                def act(event: Callable[[], None] = event) -> None:
+                    try:
+                        event()
+                    except BaseException as exc:  # checked on the test's thread
+                        errors.append(exc)
 
                 def interrupted(failed: set[str]) -> bool:
                     stop = check(failed)
                     if not stop and not acted and sys._getframe(1).f_code.co_name == "_download_each_face_crop":
-                        acted.append(threading.Thread(target=event))  # not on the sync's own thread
+                        acted.append(threading.Thread(target=act))  # not on the sync's own thread
                         acted[0].start()
                         acted[0].join(10)
                     return stop
                 self.srv._people_interrupted = interrupted
                 self.sync()
+                self.assertEqual(errors, [])
                 self.assertEqual(self.srv._failed_face_crops, set())
                 if event is queue_a_sync:  # the pass gives way at once, and the queued sync asks for each crop
                     self.assertEqual((len(acted), set(whys), len(transport.requests)), (1, {"queued"}, 39))
