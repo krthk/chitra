@@ -770,6 +770,17 @@ private slots:
         verifySamePins(before, [&](QPointF tip) { return anchor + (tip - anchor) * scale; });
         if (QTest::currentTestFailed())
             return;
+
+        // A pin whose thumbnail came late asks for it again, at an address the provider still reads.
+        const Pin retried = shownPins().first();
+        retried.item->setProperty("thumbRetryRev", 1);
+        const QString address = retried.image->property("source").toString();
+        QVERIFY2(address.contains("?c=") && address.endsWith("&v=1"), qPrintable(address));
+        QTRY_COMPARE(retried.image->property("status").toInt(), 1);
+        const QImage shown = ui.window->grabWindow();
+        const QPointF middle = retried.image->mapToScene(QPointF(retried.image->width() / 2, retried.image->height() / 2));
+        const QColor photo = shown.pixelColor((middle * shown.devicePixelRatio()).toPoint());
+        QVERIFY2(photo.red() > 200 && photo.green() > 60 && photo.green() < 120 && photo.blue() < 60, qPrintable(photo.name()));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

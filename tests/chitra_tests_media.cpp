@@ -3729,34 +3729,43 @@ private slots:
         }
     }
 
-    // A pin outlives a pan, so it has to hear of a new thumbnail of its photo, and the map has to
-    // ask again when its one ask for a set of pins could not be served (signed out at the time).
-    void mapPinsLoadNewThumbnailsAndAskAgain() {
+    // A pin outlives a reload of the photos, so its picture's address changes with every load: an
+    // edited photo's new thumbnail is then loaded without the pin being rebuilt. The map asks again
+    // when its one ask for a set of pins could not be served.
+    void mapPinsLoadTheirPicturesAgainAfterAReloadAndAskAgain() {
         QTemporaryDir dir;
         chitra::MapController map(dir.filePath("catalog.db"), nullptr);
         map.setDisplayMetrics(900, 600, 1);
         map.setCenterAndZoom(37, -113, 5);
         QSignalSpy thumbs(&map, &chitra::MapController::mapThumbnailsNeeded);
-        map.setGeoAssetsForTest({{"icloud", "sf", "SF.JPG", 1780500000000LL, 37.7749, -122.4194, chitra::FlagNone},
-                                 {"icloud", "denver", "DENVER.JPG", 1780300000000LL, 39.7392, -104.9903,
-                                  chitra::FlagNone}},
-                                /*autoFit=*/false);
-        const auto revs = [&] {
-            QMap<QString, int> out;
+        const QVector<chitra::GeoAsset> photos = {
+            {"icloud", "sf", "SF.JPG", 1780500000000LL, 37.7749, -122.4194, chitra::FlagNone},
+            {"icloud", "denver", "DENVER.JPG", 1780300000000LL, 39.7392, -104.9903, chitra::FlagNone}};
+        map.setGeoAssetsForTest(photos, /*autoFit=*/false);
+        const auto urls = [&] {
+            QMap<QString, QString> out;
             for (const QVariantMap &pin : mapPins(map))
-                out.insert(pin["pinKey"].toString(), pin["thumbRev"].toInt());
+                out.insert(pin["pinKey"].toString(), pin["coverThumbUrl"].toString());
             return out;
         };
-        QCOMPARE(revs(), (QMap<QString, int>{{"icloud|denver", 0}, {"icloud|sf", 0}}));
-        map.thumbnailArrived("icloud|sf");
-        map.thumbnailArrived("icloud|not-on-the-map");
-        QCOMPARE(revs(), (QMap<QString, int>{{"icloud|denver", 0}, {"icloud|sf", 1}}));
+        QCOMPARE(urls(), (QMap<QString, QString>{{"icloud|denver", "image://chitra/thumb/icloud%7Cdenver?c=1"},
+                                                 {"icloud|sf", "image://chitra/thumb/icloud%7Csf?c=1"}}));
         map.panByPixels(40, 12);
-        QCOMPARE(revs(), (QMap<QString, int>{{"icloud|denver", 0}, {"icloud|sf", 1}}));
+        QCOMPARE(urls().value("icloud|sf"), QString("image://chitra/thumb/icloud%7Csf?c=1")); // not on a move
 
-        QCOMPARE(thumbs.count(), 1);
+        auto *model = qobject_cast<QAbstractItemModel *>(map.pinModel());
+        QSignalSpy inserted(model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy reset(model, &QAbstractItemModel::modelReset);
+        map.setGeoAssetsForTest(photos, /*autoFit=*/false);
+        QCOMPARE(urls().value("icloud|sf"), QString("image://chitra/thumb/icloud%7Csf?c=2"));
+        QCOMPARE(inserted.count() + removed.count() + reset.count(), 0);
+
+        const int asked = thumbs.count();
+        map.panByPixels(40, 12);
+        QCOMPARE(thumbs.count(), asked);
         map.requestThumbnailsAgain();
-        QCOMPARE(thumbs.count(), 2);
+        QCOMPARE(thumbs.count(), asked + 1);
         QCOMPARE(thumbs.last().at(0).toStringList().size(), 2);
     }
 
@@ -4136,6 +4145,81 @@ private slots:
         QTest::qWait(50);
         QCOMPARE(due.graceExpired, 1);
         QCOMPARE(cancelled.graceExpired, 0);
+    }
+
+    // Places asks for its pins' thumbnails once for each set of pins, not on every move of the map.
+    // An ask made before iCloud is connected is dropped, so it is made again once it is, and again
+    // after a sync that left the photos as they were: a download may have failed meanwhile.
+    void mapPinsAskForThumbnailsAgainOnceICloudConnects() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QDir().mkpath(opts.dataDir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = "pin";
+            a.filename = "pin.jpg";
+            a.captureEpochMs = 1700000000000LL;
+            a.localDay = 20231114;
+            QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
+            QVERIFY(db.setAssetLocation("icloud", "pin", 37.7749, -122.4194));
+        }
+        const QString logPath = dir.filePath("requests.jsonl");
+        opts.syncExecutable = dir.filePath("mock-sync");
+        QVERIFY(write(opts.syncExecutable, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "log = Path(args[args.index('--db') + 1]).parent.parent / 'requests.jsonl'\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('cmd') == 'auth_resume':\n"
+            "        print(json.dumps({'event':'auth_state','state':'needs_login'}), flush=True)\n"
+            "    elif msg.get('cmd') == 'fetch_assets':\n"
+            "        with log.open('a') as f: f.write(json.dumps(msg) + '\\n')\n"
+            "    elif msg.get('cmd') == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.syncExecutable = standIn(opts.syncExecutable);
+        opts.autoStartICloud = true;
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.authState(), QString("needs_login"));
+        const auto asked = [&] {
+            QStringList ids;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject msg = QJsonDocument::fromJson(line).object();
+                if (msg.value("tier").toString() != "thumb") // previews are prepared meanwhile
+                    continue;
+                for (const auto &id : msg.value("asset_ids").toArray())
+                    ids << id.toString();
+            }
+            return ids;
+        };
+
+        std::unique_ptr<chitra::MapTileProvider> tiles(backend.createMapTileProvider());
+        auto detach = qScopeGuard([&backend] { backend.detachMapTileProvider(); });
+        auto *map = backend.mapController();
+        QSignalSpy needed(map, &chitra::MapController::mapThumbnailsNeeded);
+        map->setDisplayMetrics(900, 600, 1);
+        backend.setView("map");
+        QTRY_COMPARE(mapPins(*map).size(), 1);
+        QTRY_VERIFY(needed.count() >= 1);
+        const int before = needed.count();
+        for (int i = 0; i < 5; ++i)
+            map->panByPixels(3, 2);
+        QCOMPARE(needed.count(), before); // the same pin: not asked for on every move
+
+        emit backend.icloudSource()->authRequired("authenticated", {});
+        QTRY_COMPARE(asked(), QStringList({"pin"}));
+
+        emit backend.icloudSource()->syncProgress("icloud", 0, 0, "changes");
+        emit backend.icloudSource()->syncProgress("icloud", 0, 0, "idle");
+        QTRY_COMPARE(asked(), QStringList({"pin", "pin"}));
     }
 
     // A lookup of missing thumbnails still under way when it is no longer wanted asks the sidecar

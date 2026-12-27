@@ -284,7 +284,6 @@ QVariant MapPinModel::data(const QModelIndex &index, int role) const {
     case FocusYRole: return p.focusY;
     case IsVideoRole: return p.isVideo;
     case SelectedRole: return p.selected;
-    case ThumbRevRole: return p.thumbRev;
     default: return QVariant();
     }
 }
@@ -302,7 +301,6 @@ QHash<int, QByteArray> MapPinModel::roleNames() const {
         {FocusYRole, "focusY"},
         {IsVideoRole, "isVideo"},
         {SelectedRole, "selected"},
-        {ThumbRevRole, "thumbRev"},
     };
 }
 
@@ -343,9 +341,7 @@ void MapPinModel::syncPins(QVector<MapPinEntry> nextPins) {
             || dst.focusY != src.focusY
             || dst.isVideo != src.isVideo
             || dst.selected != src.selected) {
-            const int thumbRev = dst.thumbRev;
             dst = src;
-            dst.thumbRev = thumbRev;
             if (firstChanged < 0)
                 firstChanged = i;
             lastChanged = i;
@@ -368,16 +364,6 @@ void MapPinModel::syncPins(QVector<MapPinEntry> nextPins) {
         for (MapPinEntry &e : toAdd)
             m_pins.push_back(std::move(e));
         endInsertRows();
-    }
-}
-
-void MapPinModel::thumbnailArrived(const QString &key) {
-    for (int i = 0; i < m_pins.size(); ++i) {
-        if (m_pins.at(i).key != key)
-            continue;
-        ++m_pins[i].thumbRev;
-        emit dataChanged(index(i), index(i), {ThumbRevRole});
-        return;
     }
 }
 
@@ -606,7 +592,12 @@ void MapController::loadFromCatalog(bool autoFit, Library library) {
             read = db.effectiveLibrary(library);
             revision = db.revision();
             if (shown != 0 && revision == shown && read == shownLibrary) {
-                onGui([self] { self->setLoading(false); }); // a load this one replaced may have set it
+                // A load this one replaced may have set it. The photos are the same, but a sync has
+                // ended or the map was opened again: thumbnails that failed to come are asked for again.
+                onGui([self] {
+                    self->setLoading(false);
+                    self->requestThumbnailsAgain();
+                });
                 return;
             }
             onGui([self] { self->setLoading(true); });
@@ -661,6 +652,7 @@ void MapController::setGeoAssetsForTest(QVector<GeoAsset> assets, bool autoFit) 
 
 void MapController::applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit) {
     m_loading = false;
+    ++m_loads;
     m_pointsRevision = 0;
     m_requestedCovers.clear();
     releaseCells();
@@ -974,9 +966,12 @@ void MapController::recomputeScaleBar() {
     }
 }
 
-QString MapController::thumbUrlForAsset(const GeoAsset &asset) {
-    const QString key = QString::fromUtf8(QUrl::toPercentEncoding(asset.compositeKey()));
-    return QStringLiteral("image://chitra/thumb/") + key;
+// The address changes with every load of the photos. A pin outlives a load, and would go on
+// showing an edited photo's old thumbnail if its picture's address stayed as it was.
+QString MapController::thumbUrlForAsset(const GeoAsset &asset) const {
+    return QStringLiteral("image://chitra/thumb/%1?c=%2")
+        .arg(QString::fromUtf8(QUrl::toPercentEncoding(asset.compositeKey())))
+        .arg(m_loads);
 }
 
 MapController::Projection MapController::projection() const {
@@ -1353,10 +1348,6 @@ void MapController::closeDrawer() {
     m_selectedClusterCoverKey.clear();
     emit drawerChanged();
     recomputeClusters();
-}
-
-void MapController::thumbnailArrived(const QString &compositeKey) {
-    m_pinModel.thumbnailArrived(compositeKey);
 }
 
 void MapController::requestThumbnailsAgain() {

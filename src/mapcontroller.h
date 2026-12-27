@@ -117,7 +117,6 @@ struct MapPinEntry {
     double focusY = 0.5;
     bool isVideo = false;
     bool selected = false;
-    int thumbRev = 0; // goes up when a new thumbnail of the cover arrives, so the pin loads it
 };
 
 // Stable pin list model: a pin keeps its delegate, and so its loaded thumbnail, for as long
@@ -137,7 +136,6 @@ public:
         FocusYRole,
         IsVideoRole,
         SelectedRole,
-        ThumbRevRole,
     };
 
     explicit MapPinModel(QObject *parent = nullptr);
@@ -147,7 +145,6 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void syncPins(QVector<MapPinEntry> nextPins);
-    void thumbnailArrived(const QString &key);
     void clear();
 
 private:
@@ -242,9 +239,7 @@ public:
     Q_INVOKABLE void openVisiblePhotosDrawer();
     Q_INVOKABLE void closeDrawer();
     void pruneDrawerAsset(const QString &compositeKey);
-    // A thumbnail was downloaded: the pin that shows the photo loads it.
-    void thumbnailArrived(const QString &compositeKey);
-    // Asks for the pins' thumbnails once more, for when the first ask could not be served.
+    // Asks for the pins' thumbnails once more, for when the last ask could not be served.
     void requestThumbnailsAgain();
     Q_INVOKABLE void openDrawerPhoto(int index);
     // Loads the outlines that say where a search result is, off the GUI thread; emits
@@ -337,7 +332,7 @@ private:
     QVariantMap pointToDrawerVariant(int pointIndex) const;
     // How good each is as the cover of its cluster, once for the load: the index has the looks. Not for the GUI thread.
     static void scoreCovers(QVector<GeoAsset> &assets, const QString &dataDir, const std::function<bool()> &stopped);
-    static QString thumbUrlForAsset(const GeoAsset &asset);
+    QString thumbUrlForAsset(const GeoAsset &asset) const;
 
     QString m_dbPath;
     QThreadPool *m_ioPool = nullptr;
@@ -360,6 +355,7 @@ private:
     // Where each point is in the world, in 2^32nds of its width: whole numbers that wrap at the
     // date line as longitude does, and that are quick to go through for every photo.
     QVector<quint32> m_worldX, m_worldY;
+    int m_loads = 0; // how often photos were loaded: part of a thumbnail's address
     qint64 m_pointsRevision = 0; // CatalogDb::revision() m_points were read at, 0 if not known
     Library m_pointsLibrary = Library::Both;
     // The grid the pins are made from. It depends on the zoom only, and is built for the view and

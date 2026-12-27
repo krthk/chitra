@@ -674,13 +674,13 @@ Item {
                             required property double focusY
                             required property bool isVideo
                             required property bool selected
-                            required property int thumbRev
                             objectName: "mapPin_" + index
 
                             readonly property bool isCluster: pinCount > 1
                             readonly property bool isSelected: selected
                             readonly property bool isHovered: pinMouse.containsMouse
                             readonly property int framePx: isCluster ? 52 : 44
+                            property int thumbRetryRev: 0
 
                             width: framePx + 8
                             height: framePx + 14
@@ -700,6 +700,15 @@ Item {
 
                             Behavior on scale {
                                 NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
+                            }
+
+                            Connections {
+                                target: root.backendRef
+                                enabled: pinRoot.visible && pinThumbImg.status !== Image.Ready
+                                function onAssetThumbReady(key) {
+                                    if (key === pinRoot.pinKey && pinThumbImg.status !== Image.Ready)
+                                        pinRoot.thumbRetryRev += 1
+                                }
                             }
 
                             // Soft drop shadow
@@ -769,7 +778,7 @@ Item {
                                         focusX: pinRoot.focusX
                                         focusY: pinRoot.focusY
                                         source: pinRoot.coverThumbUrl
-                                                ? (pinRoot.coverThumbUrl + (pinRoot.thumbRev > 0 ? "?v=" + pinRoot.thumbRev : ""))
+                                                ? (pinRoot.coverThumbUrl + (pinRoot.thumbRetryRev > 0 ? "&v=" + pinRoot.thumbRetryRev : ""))
                                                 : ""
                                         sourceSize: Qt.size(
                                             Math.ceil(pinRoot.framePx * Math.max(1.0, Screen.devicePixelRatio || 1.0)),
@@ -1292,7 +1301,7 @@ Item {
                                 retainWhileLoading: true
                                 fillMode: Image.PreserveAspectCrop
                                 source: drawerTile.modelData.thumbUrl
-                                        ? (drawerTile.modelData.thumbUrl + (drawerTile.thumbRetryRev > 0 ? "?v=" + drawerTile.thumbRetryRev : ""))
+                                        ? (drawerTile.modelData.thumbUrl + (drawerTile.thumbRetryRev > 0 ? "&v=" + drawerTile.thumbRetryRev : ""))
                                         : ""
                                 sourceSize: Qt.size(
                                     Math.ceil(drawerTile.width * Math.max(1.0, Screen.devicePixelRatio || 1.0)),

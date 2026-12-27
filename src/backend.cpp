@@ -358,7 +358,6 @@ void Backend::initialize(bool autoStartICloud) {
             this, &Backend::openViewerForKeys);
     connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
             this, &Backend::requestMapThumbnails);
-    connect(this, &Backend::assetThumbReady, m_mapController.get(), &MapController::thumbnailArrived);
 
     m_info = std::make_unique<InfoPanel>(&m_db, &m_cache, m_settings.get());
     // The viewer header shows the place, so the subject follows a step at once (no frame with
