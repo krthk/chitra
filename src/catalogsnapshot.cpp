@@ -377,6 +377,7 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
     next->text.squeeze();
     next->loaded = next->size();
     next->maxRowid = base.maxRowid;
+    next->revision = base.revision; // its other photos weren't read again
     next->rebuildDays();
     return next;
 }
@@ -405,9 +406,45 @@ SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay) 
     for (auto it = begin; it != end; ++it)
         out->days.push_back({it->localDay, it->first - firstAsset, it->count});
     out->loaded = out->size();
+    out->revision = source.revision;
     if (out->size() == source.size()) {
         out->editedHash = source.editedHash;
         out->editedHashValid = source.editedHashValid;
+    } else {
+        out->editedHash = 0;
+        out->editedHashValid = false;
+    }
+    return out;
+}
+
+SnapshotPtr pickHits(const CatalogSnapshot &library, const PhotoKeys &hits, int firstDay, int lastDay) {
+    if (!library.fullyLoaded() || library.ranked)
+        return nullptr;
+    SnapshotPtr out = makeSnapshot();
+    out->text = library.text;
+    out->maxRowid = library.maxRowid;
+    const int minDay = firstDay > 0 ? firstDay : (lastDay > 0 ? 1 : INT_MIN);
+    const int maxDay = lastDay > 0 ? lastDay : INT_MAX;
+    const PhotoKeys::Lookup lookup(hits);
+    qsizetype found = 0, next = 0; // the hits are newest first too: mostly the next one
+    for (qsizetype i = 0; i < library.items.size() && found < hits.size(); ++i) {
+        const GridPhoto photo = library.photo(int(i));
+        const qsizetype at = lookup.find(photo.source(), photo.field(GridText::AssetId), next);
+        if (at < 0)
+            continue;
+        ++found;
+        next = at + 1;
+        if (photo.localDay >= minDay && photo.localDay <= maxDay)
+            out->items.push_back(library.items.at(i));
+    }
+    if (found < hits.size())
+        return nullptr;
+    out->rebuildDays();
+    out->loaded = out->size();
+    out->revision = library.revision;
+    if (out->size() == library.size()) {
+        out->editedHash = library.editedHash;
+        out->editedHashValid = library.editedHashValid;
     } else {
         out->editedHash = 0;
         out->editedHashValid = false;

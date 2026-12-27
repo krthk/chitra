@@ -2995,44 +2995,54 @@ void Backend::showSearch(SearchResultPtr result) {
     m_loadInFlight = true;
     m_pendingSearch = std::move(result);
 
-    // Date-only search over an already-loaded whole-library snapshot: slice its sorted days in
-    // RAM (sub-ms, zero SQLite queries, shared GridText arenas) while keeping the exact async
-    // delivery contract so callers that cancel during SearchController::found still supersede it.
-    // Only while that snapshot is settled: otherwise the catalog has what it lacks, and is read.
-    if (settled && !filter.hits && !filter.favoritesOnly && filter.mediaKinds == 0 && (filter.firstDay > 0 || filter.lastDay > 0)) {
+    // The whole library in memory, on screen or parked, while it is the catalog's: otherwise the catalog has what it
+    // lacks, and is read.
+    SnapshotPtr base;
+    if (settled) {
         CatalogFilter whole;
         whole.library = m_library;
-        SnapshotPtr base;
         if (m_activeView == QLatin1String("all") && currentFilter() == whole
             && m_snapshotComplete && m_rowModel.snapshot() && m_rowModel.snapshot()->fullyLoaded()) {
             base = m_rowModel.snapshot();
         } else if (m_parked.snapshot && m_parked.snapshot->fullyLoaded() && m_parked.filter == whole) {
             base = m_parked.snapshot;
         }
-        if (base && base->daysMonotonic()) {
-            SnapshotPtr sliced = sliceDays(*base, filter.firstDay, filter.lastDay);
-            CatalogCounts counts = m_counts;
-            const int generation = m_loadGeneration;
-            QMetaObject::invokeMethod(this, [this, generation, sliced = std::move(sliced), counts = std::move(counts)]() mutable {
-                if (generation != m_loadGeneration)
-                    return;
-                CatalogLoader::Message first;
-                first.kind = CatalogLoader::Message::Kind::FirstPart;
-                first.generation = generation;
-                first.snapshot = std::move(sliced);
-                first.counts = std::move(counts);
-                first.hasIndex = m_hasIndex; // the catalog wasn't read
-                onLoaderMessage(std::move(first));
-                if (generation != m_loadGeneration)
-                    return;
-                CatalogLoader::Message done;
-                done.kind = CatalogLoader::Message::Kind::LoadDone;
-                done.generation = generation;
-                done.consistent = true;
-                onLoaderMessage(std::move(done));
-            }, Qt::QueuedConnection);
-            return;
-        }
+        if (base && !base->daysMonotonic())
+            base.reset();
+    }
+
+    // Date-only search over an already-loaded whole-library snapshot: slice its sorted days in
+    // RAM (sub-ms, zero SQLite queries, shared GridText arenas) while keeping the exact async
+    // delivery contract so callers that cancel during SearchController::found still supersede it.
+    if (base && !filter.hits && !filter.favoritesOnly && filter.mediaKinds == 0 && (filter.firstDay > 0 || filter.lastDay > 0)) {
+        SnapshotPtr sliced = sliceDays(*base, filter.firstDay, filter.lastDay);
+        CatalogCounts counts = m_counts;
+        const int generation = m_loadGeneration;
+        QMetaObject::invokeMethod(this, [this, generation, sliced = std::move(sliced), counts = std::move(counts)]() mutable {
+            if (generation != m_loadGeneration)
+                return;
+            CatalogLoader::Message first;
+            first.kind = CatalogLoader::Message::Kind::FirstPart;
+            first.generation = generation;
+            first.snapshot = std::move(sliced);
+            first.counts = std::move(counts);
+            first.hasIndex = m_hasIndex; // the catalog wasn't read
+            onLoaderMessage(std::move(first));
+            if (generation != m_loadGeneration)
+                return;
+            CatalogLoader::Message done;
+            done.kind = CatalogLoader::Message::Kind::LoadDone;
+            done.generation = generation;
+            done.consistent = true;
+            onLoaderMessage(std::move(done));
+        }, Qt::QueuedConnection);
+        return;
+    }
+    // The photos a search found, picked from that library on the loader's thread instead of read back one by one
+    // (#862): 18 ms instead of 530 for 174,000 of 300,000. A ranked search keeps the order of its ranking.
+    if (base && filter.hits && !filter.hits->ranked) {
+        m_loader->startSearchInMemory(m_loadGeneration, filter, std::move(base), m_counts, m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
+        return;
     }
 
     m_loader->startFullLoad(m_loadGeneration, filter, m_rowModel.newCutoffEpochMs(), m_recentSinceMs);

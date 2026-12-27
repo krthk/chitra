@@ -53,6 +53,40 @@ QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix) {
 
 namespace {
 
+// The photos' keys as json_each() reads them: [["source_id","asset_id"],...]. Written directly, so that a search's read
+// of 174,000 photos spends 7 ms on it rather than 100 with QJsonDocument (#864), and nothing is kept between reads.
+std::string keysJson(const PhotoKeys &keys) {
+    std::string out;
+    out.reserve(size_t(keys.size()) * 48 + 2);
+    const auto quoted = [&out](std::string_view text) {
+        out += '"';
+        for (const char c : text) {
+            if (c == '"' || c == '\\') {
+                out += '\\';
+                out += c;
+            } else if (static_cast<unsigned char>(c) < 0x20) {
+                static constexpr char hex[] = "0123456789abcdef";
+                out += "\\u00";
+                out += hex[c >> 4];
+                out += hex[c & 15];
+            } else {
+                out += c;
+            }
+        }
+        out += '"';
+    };
+    out += '[';
+    for (qsizetype at = 0; at < keys.size(); ++at) {
+        out += at == 0 ? "[" : ",[";
+        quoted(keys.source(at));
+        out += ',';
+        quoted(keys.id(at));
+        out += ']';
+    }
+    out += ']';
+    return out;
+}
+
 QString columnText(sqlite3_stmt *stmt, int col) {
     const unsigned char *text = sqlite3_column_text(stmt, col);
     return text ? QString::fromUtf8(reinterpret_cast<const char *>(text)) : QString();
@@ -782,8 +816,9 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     sqlite3_stmt *stmt = nullptr;
     if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr)))
         return false;
+    const std::string hits = filter.hits ? keysJson(filter.hits->keys) : std::string();
     if (filter.hits)
-        sqlite3_bind_text(stmt, 5, filter.hits->keys.constData(), int(filter.hits->keys.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, hits.data(), int(hits.size()), SQLITE_STATIC); // stmt is done with before hits is
     const QByteArray srcUtf8 = filter.sourceId.toUtf8();
     const QByteArray albSrcUtf8 = filter.albumSourceId.toUtf8();
     const QByteArray albIdUtf8 = filter.albumId.toUtf8();

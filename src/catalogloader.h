@@ -66,6 +66,11 @@ public:
     // recentSinceMs: Recently Added's cutoff, for its sidebar count. The filter's library
     // counts only while the catalog has a Shared Library (CatalogDb::effectiveLibrary).
     void startFullLoad(int generation, const CatalogFilter &filter, qint64 newCutoffMs, qint64 recentSinceMs);
+    // The photos of a search that isn't ranked (filter.hits) from library, the whole library in memory while it is the
+    // catalog's, with the counts the GUI has: no SQL (#862). If anything was written since library was read, or it lacks
+    // one of them, they are read as startFullLoad reads them. library is only read.
+    void startSearchInMemory(int generation, const CatalogFilter &filter, SnapshotPtr library, CatalogCounts counts,
+                             qint64 newCutoffMs, qint64 recentSinceMs);
     // base must be fully loaded; it is only read.
     void startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs, qint64 recentSinceMs,
                      SnapshotPtr base, bool verify);
@@ -109,7 +114,9 @@ private:
     QString m_dbPath;
     std::unique_ptr<CatalogDb> m_db; // used only on the pool thread
     CountsCache m_countsCache;       // used only on the pool thread
+    void noteRead(const LastRead &read); // a complete read: m_lastRead, and m_libraryRead if it is the whole library's
     LastRead m_lastRead;             // used only on the pool thread
+    LastRead m_libraryRead;          // the last complete read of the whole library, which searches are taken from; ditto
     QThreadPool m_pool;
     std::unique_ptr<CatalogDb> m_albumDb; // used only on the album pool thread, as the next three
     QVector<AlbumInfo> m_lastAlbums;

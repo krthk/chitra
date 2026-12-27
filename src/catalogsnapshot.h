@@ -20,6 +20,7 @@
 #include <string_view>
 #include <type_traits>
 
+#include "photokeys.h"
 #include "types.h"
 
 namespace chitra {
@@ -144,7 +145,7 @@ struct GridPhotos {
     // Order-independent hash of non-empty edited_checksums so verify detects edit-only updates
     // without keeping checksum strings in RAM (#537).
     quint64 editedHash = 0;
-    bool editedHashValid = true; // false for RAM-only day slices that never read edited_checksum
+    bool editedHashValid = true; // false for snapshots cut from another in memory, which never read edited_checksum
 
     int size() const { return int(items.size()); }
     bool isEmpty() const { return items.isEmpty(); }
@@ -197,8 +198,8 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
 
 // The photos a search found (#465), as the grid is to show them.
 struct SearchHits {
-    QByteArray keys = "[]"; // JSON: [["source_id", "asset_id"], ...], best first
-    bool ranked = false;    // in that order and without days, not by date
+    PhotoKeys keys;      // best first, or newest first
+    bool ranked = false; // in that order and without days, not by date
 };
 using SearchHitsPtr = std::shared_ptr<const SearchHits>;
 
@@ -270,6 +271,9 @@ struct CatalogSnapshot : GridPhotos {
     bool ranked = false;      // items are in a search's order (complete from the start), not by date
     int loaded = 0;           // items[0, loaded) carry data (startup fills the rest in chunks)
     qint64 maxRowid = 0;      // assets.rowid high-water mark this snapshot was read at
+    // The catalog's revision (CatalogDb::revision()) when its rows were read, 0: not known. While the catalog is still
+    // there, none of its photos' edits changed, though a snapshot cut from another can't know their hash (#864).
+    qint64 revision = 0;
 
     bool fullyLoaded() const { return loaded >= items.size(); }
 
@@ -313,5 +317,10 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
 // undated photos with localDay <= 0 are excluded, matching CatalogDb::viewFilterSql).
 // Shares source's GridText arenas without copying strings. Requires source.daysMonotonic().
 SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay);
+// The photos of `hits` in `library`, a whole library's snapshot in grid order, taken on days in [firstDay, lastDay] as
+// sliceDays() takes them, in library's order and sharing its text: what CatalogDb::streamGridAssets reads for a search
+// that isn't ranked, while library is the catalog's (#862). Null when library lacks one of the hits, which only the
+// catalog has then, or isn't fully loaded.
+SnapshotPtr pickHits(const CatalogSnapshot &library, const PhotoKeys &hits, int firstDay, int lastDay);
 
 } // namespace chitra

@@ -241,7 +241,9 @@ QVector<chitra::CatalogFilter> everyKindOfView() {
     views[9].albumSourceId = "icloud_shared";
     views[9].albumId = "S1";
     auto hits = std::make_shared<chitra::SearchHits>();
-    hits->keys = "[[\"icloud\",\"a-0000-000\"],[\"icloud\",\"a-0001-002\"],[\"icloud_shared\",\"s\"]]";
+    hits->keys.add("icloud", "a-0000-000");
+    hits->keys.add("icloud", "a-0001-002");
+    hits->keys.add("icloud_shared", "s");
     hits->ranked = true;
     views[10].hits = hits;
     views[11].firstDay = 20261129;
@@ -941,7 +943,8 @@ private slots:
         QVERIFY(m.editedChanged);
 
         // A RAM-only day slice has no per-row edited_checksums: an unchanged verify must not
-        // spuriously report editedChanged, and adopts a valid hash for subsequent verifies.
+        // spuriously report editedChanged, and adopts a valid hash for subsequent verifies. Once
+        // anything was written since its photos were read, one of them may have a new edit (#864).
         {
             chitra::CatalogFilter novFilter;
             novFilter.firstDay = 20261101;
@@ -956,6 +959,15 @@ private slots:
             QVERIFY(!messages.first().changed);
             QVERIFY(!messages.first().editedChanged);
             QVERIFY(messages.first().snapshot->editedHashValid);
+            const std::string_view id = sliced->photo(0).field(chitra::GridText::AssetId);
+            const QByteArray inNovember(id.data(), qsizetype(id.size()));
+            QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = 'slice-e1' WHERE asset_id = '" + inNovember + "';"));
+            messages.clear();
+            loader.startUpdate(1, novFilter, 0, 0, sliced, true);
+            QVERIFY(loader.waitAndDeliver(10000));
+            QVERIFY(!messages.isEmpty());
+            QVERIFY(!messages.first().changed);
+            QVERIFY(messages.first().editedChanged);
         }
 
         // A tombstone changes the count, so even a delta falls back to reading everything;
