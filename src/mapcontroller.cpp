@@ -350,7 +350,7 @@ void MapPinModel::syncPins(QVector<MapPinEntry> nextPins) {
     if (firstChanged >= 0) {
         emit dataChanged(index(firstChanged), index(lastChanged),
                          {ClusterIndexRole, ScreenXRole, ScreenYRole, CountRole, CoverThumbUrlRole,
-                          CoverFilenameRole, IsVideoRole, SelectedRole});
+                          CoverFilenameRole, FocusXRole, FocusYRole, IsVideoRole, SelectedRole});
     }
 
     QVector<MapPinEntry> toAdd;
@@ -969,9 +969,9 @@ void MapController::recomputeScaleBar() {
 // The address changes with every load of the photos. A pin outlives a load, and would go on
 // showing an edited photo's old thumbnail if its picture's address stayed as it was.
 QString MapController::thumbUrlForAsset(const GeoAsset &asset) const {
+    // In one call: the key's own "%2B" must not be taken for the second place.
     return QStringLiteral("image://chitra/thumb/%1?c=%2")
-        .arg(QString::fromUtf8(QUrl::toPercentEncoding(asset.compositeKey())))
-        .arg(m_loads);
+        .arg(QString::fromUtf8(QUrl::toPercentEncoding(asset.compositeKey())), QString::number(m_loads));
 }
 
 MapController::Projection MapController::projection() const {

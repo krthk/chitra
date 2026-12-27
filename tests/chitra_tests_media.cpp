@@ -3738,9 +3738,10 @@ private slots:
         map.setDisplayMetrics(900, 600, 1);
         map.setCenterAndZoom(37, -113, 5);
         QSignalSpy thumbs(&map, &chitra::MapController::mapThumbnailsNeeded);
-        const QVector<chitra::GeoAsset> photos = {
+        // iCloud's names for photos have "+" and "/" in them.
+        QVector<chitra::GeoAsset> photos = {
             {"icloud", "sf", "SF.JPG", 1780500000000LL, 37.7749, -122.4194, chitra::FlagNone},
-            {"icloud", "denver", "DENVER.JPG", 1780300000000LL, 39.7392, -104.9903, chitra::FlagNone}};
+            {"icloud", "den+ver/1", "DENVER.JPG", 1780300000000LL, 39.7392, -104.9903, chitra::FlagNone}};
         map.setGeoAssetsForTest(photos, /*autoFit=*/false);
         const auto urls = [&] {
             QMap<QString, QString> out;
@@ -3748,7 +3749,7 @@ private slots:
                 out.insert(pin["pinKey"].toString(), pin["coverThumbUrl"].toString());
             return out;
         };
-        QCOMPARE(urls(), (QMap<QString, QString>{{"icloud|denver", "image://chitra/thumb/icloud%7Cdenver?c=1"},
+        QCOMPARE(urls(), (QMap<QString, QString>{{"icloud|den+ver/1", "image://chitra/thumb/icloud%7Cden%2Bver%2F1?c=1"},
                                                  {"icloud|sf", "image://chitra/thumb/icloud%7Csf?c=1"}}));
         map.panByPixels(40, 12);
         QCOMPARE(urls().value("icloud|sf"), QString("image://chitra/thumb/icloud%7Csf?c=1")); // not on a move
@@ -3757,9 +3758,22 @@ private slots:
         QSignalSpy inserted(model, &QAbstractItemModel::rowsInserted);
         QSignalSpy removed(model, &QAbstractItemModel::rowsRemoved);
         QSignalSpy reset(model, &QAbstractItemModel::modelReset);
+        QSignalSpy changed(model, &QAbstractItemModel::dataChanged);
+        photos[0].look.focusX = 80; // its faces were found meanwhile
+        photos[0].look.focusY = 30;
         map.setGeoAssetsForTest(photos, /*autoFit=*/false);
         QCOMPARE(urls().value("icloud|sf"), QString("image://chitra/thumb/icloud%7Csf?c=2"));
         QCOMPARE(inserted.count() + removed.count() + reset.count(), 0);
+        // The pin's item hears of everything that can change: what it shows is bound to the roles.
+        QVERIFY(changed.count() > 0);
+        const QList<int> told = changed.last().at(2).value<QList<int>>();
+        const QHash<int, QByteArray> names = model->roleNames();
+        for (auto it = names.cbegin(); it != names.cend(); ++it)
+            QVERIFY2(it.value() == "pinKey" || told.contains(it.key()), it.value().constData());
+        for (const QVariantMap &pin : mapPins(map)) {
+            if (pin["pinKey"].toString() == "icloud|sf")
+                QCOMPARE(QPointF(pin["focusX"].toDouble(), pin["focusY"].toDouble()), QPointF(0.8, 0.3));
+        }
 
         const int asked = thumbs.count();
         map.panByPixels(40, 12);
