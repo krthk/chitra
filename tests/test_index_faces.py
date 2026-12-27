@@ -202,7 +202,8 @@ class FacesTest(WorkerTest):
         done = self.build("--photo", "nothing", "--photo", "new")
         self.assertEqual((done["indexed"], done["sharpened"], done["skipped_no_image"]), (1, 1, 0))
         faces = done["faces"]
-        self.assertEqual((faces["read"], faces["found"], faces["waiting"], faces["needs_larger"]), (2, 2, 1, 1))
+        self.assertEqual((faces["read"], faces["found"], faces["waiting"], faces["needs_larger"]), (2, 2, 0, 0))  # of those named
+        self.assertEqual(self.face_status()["needs_larger"], 1)
         self.assertIn("nothing", self.library.indexed())
         self.assertEqual(self.status()["no_image"], 0)
         self.assertEqual((self.with_face(ANA), self.larger("thumb")), (["done", "new", "nothing"], ["old", "video"]))

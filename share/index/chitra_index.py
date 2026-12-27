@@ -35,7 +35,7 @@ import argparse
 from array import array
 from base64 import b64encode
 from collections import Counter, deque, namedtuple
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Set
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 import ctypes
@@ -686,13 +686,15 @@ class Photo:
 
 
 def live_photos(catalog: Path) -> list[Photo]:
-    return photos_and_newest(catalog)[0]
+    return live_photos_since(catalog, frozenset(), None)[0]
 
 
-def photos_and_newest(catalog: Path) -> tuple[list[Photo], int]:
-    """Every photo and video the index may hold, newest first, and the highest rowid there is: a photo that
-    a sync adds later gets a higher one, and keeps it. Cache keys as in CacheManager::lookupKeys."""
-    sql = """
+def live_photos_since(catalog: Path, only: Set[str], since: int | None) -> tuple[list[Photo], int, int]:
+    """Every photo and video the index may hold, or those with an ID in `only` if it has any, newest first; the
+    highest rowid there is: a photo that a sync adds later gets a higher one, and keeps it; and how many of all came
+    after rowid `since`. Cache keys as in CacheManager::lookupKeys."""
+    named, ids = named_only(only)
+    sql = f"""
         SELECT a.source_id, a.asset_id, a.key, a.media_kinds, a.edited_checksum, a.composite, a.video, a.original,
                t.rel_path, c.rel_path, p.rel_path, d.rel_path, e.rel_path, o.rel_path, q.rel_path
         FROM (SELECT a.source_id, a.asset_id, a.capture_epoch_ms, a.media_kinds, a.edited_checksum,
@@ -704,7 +706,7 @@ def photos_and_newest(catalog: Path) -> tuple[list[Photo], int]:
                           THEN COALESCE(m.original_checksum, '') END AS original
               FROM assets a
               LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
-              WHERE a.source_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0) a
+              WHERE a.source_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0{named}) a
         LEFT JOIN cache_entries t ON t.cache_key = a.key AND t.tier = 'thumb'
         LEFT JOIN cache_entries c ON c.cache_key = a.composite AND c.tier = 'thumb'
         LEFT JOIN cache_entries p ON p.cache_key = a.key AND p.tier = 'preview'
@@ -726,11 +728,18 @@ def photos_and_newest(catalog: Path) -> tuple[list[Photo], int]:
 
     try:
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
-            db.execute("BEGIN")  # both of the same moment, or a photo that comes in between counts twice
+            db.execute("BEGIN")  # all of the same moment, or a photo that comes in between counts twice
             newest, = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM assets").fetchone()
-            return [photo(*row) for row in db.execute(sql, (SOURCE,))], newest
+            later, = db.execute("SELECT COUNT(*) FROM assets NOT INDEXED WHERE rowid > ? AND source_id = ? "
+                                "AND is_deleted = 0 AND is_hidden = 0", (since, SOURCE)).fetchone()
+            return [photo(*row) for row in db.execute(sql, (SOURCE, *ids))], newest, later
     except sqlite3.Error as error:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
+
+
+def named_only(only: Set[str]) -> tuple[str, tuple[str, ...]]:
+    """What a query with `source_id = ?` goes on with to read only these photos, and its values. Nothing for all."""
+    return (" AND asset_id IN (SELECT value FROM json_each(?))", (json.dumps([*only]),)) if only else ("", ())
 
 
 def some(*paths: str | None) -> tuple[str, ...]:
@@ -910,6 +919,7 @@ class Index:
                 # New, or another model's: its vectors are of no use. The text and faces don't depend on it, and
                 # took downloads and hours.
                 db.execute("DELETE FROM embeddings")
+                db.execute("DELETE FROM meta WHERE key IN ('newest', 'lacking')")  # counted again by a build of all
                 db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", self.meta.items())
         return db
 
@@ -927,10 +937,17 @@ def has_renditions(db: sqlite3.Connection) -> bool:
 Embedded = namedtuple("Embedded", "image_key rendition")
 
 
-def embedded_rows(db: sqlite3.Connection) -> dict[tuple[str, str], Embedded]:
+def rows_of(db: sqlite3.Connection, table: str, columns: str, only: Set[str]) -> Iterator[tuple]:
+    """The ID and these columns of every photo in the table, or of those named in `only` if there are any."""
+    named, ids = named_only(only)
+    return db.execute(f"SELECT source_id, asset_id, {columns} FROM {table}" + (f" WHERE source_id = ?{named}" if only else ""),
+                      (SOURCE, *ids) if only else ())
+
+
+def embedded_rows(db: sqlite3.Connection, only: Set[str] = frozenset()) -> dict[tuple[str, str], Embedded]:
     rendition = "rendition" if has_renditions(db) else "NULL"
     return {(source, asset): Embedded(*row) for source, asset, *row in
-            db.execute(f"SELECT source_id, asset_id, image_key, {rendition} FROM embeddings")}
+            rows_of(db, "embeddings", f"image_key, {rendition}", only)}
 
 
 def embedded(row: Embedded | None, photo: Photo) -> bool:
@@ -959,18 +976,17 @@ def count_needs_thumbnail(cache: Path, photos: list[Photo], known: dict[tuple[st
 ReadRow = namedtuple("ReadRow", "id state image_key rule model rendition medium_key bad_medium")
 
 
-def ocr_rows(db: sqlite3.Connection) -> dict[tuple[str, str], ReadRow]:
-    return read_rows(db, "ocr", "rule")
+def ocr_rows(db: sqlite3.Connection, only: Set[str] = frozenset()) -> dict[tuple[str, str], ReadRow]:
+    return read_rows(db, "ocr", "rule", only)
 
 
-def face_rows(db: sqlite3.Connection) -> dict[tuple[str, str], ReadRow]:
-    return read_rows(db, "face_photos", "NULL")
+def face_rows(db: sqlite3.Connection, only: Set[str] = frozenset()) -> dict[tuple[str, str], ReadRow]:
+    return read_rows(db, "face_photos", "NULL", only)
 
 
-def read_rows(db: sqlite3.Connection, table: str, rule: str) -> dict[tuple[str, str], ReadRow]:
+def read_rows(db: sqlite3.Connection, table: str, rule: str, only: Set[str]) -> dict[tuple[str, str], ReadRow]:
     return {(source, asset): ReadRow(*row) for source, asset, *row in
-            db.execute(f"SELECT source_id, asset_id, id, state, image_key, {rule}, model, rendition, medium_key, bad_medium "
-                       f"FROM {table}")}
+            rows_of(db, table, f"id, state, image_key, {rule}, model, rendition, medium_key, bad_medium", only)}
 
 
 def outdated(row: ReadRow, photo: Photo) -> bool:
@@ -1022,10 +1038,13 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
     index, models = Index(args.data_dir / "index.db", model), args.data_dir / "models"
     with take_lock(args.data_dir), closing(index.open_for_build()) as db:
         # Before anything that can fail or take long: hidden and deleted photos leave the index, and
-        # so do the text and faces of edited ones.
-        photos, newest = photos_and_newest(args.data_dir / "catalog.db")
-        known = embedded_rows(db)
-        texts, seen = ocr_rows(db), face_rows(db)
+        # so do the text and faces of edited ones. With --photo only the photos named are read, here and in the index:
+        # another one's rows would look like those of a deleted photo. The others that are gone leave in the next build
+        # of all; until then a search doesn't find them either, as it goes by the catalog.
+        counted = db.execute("SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'newest'").fetchone() if args.photo else None
+        photos, newest, later = live_photos_since(args.data_dir / "catalog.db", args.photo, counted and counted[0])
+        known = embedded_rows(db, args.photo)
+        texts, seen = ocr_rows(db, args.photo), face_rows(db, args.photo)
         gone = (known.keys() | texts.keys() | seen.keys()) - {p.id for p in photos}
 
         def to_forget(rows: dict[tuple[str, str], ReadRow]) -> list[tuple[int]]:
@@ -1042,8 +1061,16 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             db.executemany("DELETE FROM face_photos WHERE id = ?", forget_faces)
             forget_names(db, with_faces)
             # So that a search knows how many it lacks without counting: these, and those above newest.
-            db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
-                ("newest", str(newest)), ("lacking", str(sum(not embedded(known.get(p.id), p) for p in photos)))])
+            if args.photo:
+                # Those that came since are counted now, and those named that were edited since: with a vector of
+                # another picture, and text or faces of it, which the build that counted them would have removed.
+                stale = sum(p.id in known and not embedded(known[p.id], p)
+                            and any(p.id in rows and outdated(rows[p.id], p) for rows in (texts, seen)) for p in photos)
+                db.execute("UPDATE meta SET value = value + ? WHERE key = 'lacking'", (later + stale,))
+                db.execute("UPDATE meta SET value = ? WHERE key = 'newest'", (newest,))
+            else:
+                db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
+                    ("newest", str(newest)), ("lacking", str(sum(not embedded(known.get(p.id), p) for p in photos)))])
 
         # With --photo the model isn't downloaded. Those named that aren't indexed yet are, with the model here: a
         # thumbnail downloaded for its faces is the first image of a photo synced without the window (#650).
@@ -1051,11 +1078,11 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         todo, again, named, skipped = [], [], [], 0
         for photo in photos:
             if embedded(row := known.get(photo.id), photo):
-                if args.photo and chosen(args, photo):
+                if args.photo:
                     named.append(photo)
-                if may_embed and chosen(args, photo) and (path := sharper_image(args.cache_dir, photo, row)):
+                if may_embed and (path := sharper_image(args.cache_dir, photo, row)):
                     again.append((photo, "thumb", path))
-            elif args.photo and not (may_embed and chosen(args, photo)):
+            elif not may_embed:
                 continue
             elif path := cached_image(args.cache_dir, photo.thumbs):
                 todo.append((photo, "thumb", path))
@@ -1083,13 +1110,14 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         done = embed_photos(db, model, models, todo, again, args, may_use_gpu, report)
         done |= {"removed": len(gone), "skipped_no_image": skipped, "pending": len(todo) - done["indexed"]}
         if not args.photo:
-            choose_for_text(db, model, models, photos)
+            choose_for_text(db, model, models, photos, args.photo)
         elif may_embed and has_ocr(db):  # else a build of all has yet to choose
             # Not only those embedded again just now: a run stopped after that left theirs undecided.
-            choose_for_text(db, model, models, named + [photo for photo, *_ in todo])
+            choose_for_text(db, model, models, named + [photo for photo, *_ in todo], args.photo)
         done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
-        done["needs_thumbnail"] = count_needs_thumbnail(args.cache_dir, photos, embedded_rows(db), face_rows(db), faces)
+        done["needs_thumbnail"] = count_needs_thumbnail(args.cache_dir, photos, embedded_rows(db, args.photo),
+                                                        face_rows(db, args.photo), faces)
         # Not in a build of some photos: that comes again and again as larger images are fetched.
         done["names"] = None if args.photo or args.no_names else name_all_faces(db, faces, args, report)
         report({"event": "done", **done})
@@ -1171,12 +1199,12 @@ def decoded(load: Callable, items: Iterable[tuple], ahead: int) -> Iterator[tupl
 
 def read_text(db: sqlite3.Connection, ocr, photos: list[Photo], args: argparse.Namespace,
               may_use_gpu: Callable[[], bool], report: Callable[[dict], None]) -> dict:
-    todo, rows = [], ocr_rows(db)
+    todo, rows = [], ocr_rows(db, args.photo)
     for photo in photos:
         row = rows.get(photo.id)
         if row is None or row.state == "skipped":
             continue
-        if chosen(args, photo) and (files := files_to_read(args.cache_dir, photo, row, unread(row, ocr))):
+        if files := files_to_read(args.cache_dir, photo, row, unread(row, ocr)):
             todo.append((row, files))
     del rows
     todo = todo[:args.limit]
@@ -1207,15 +1235,11 @@ def read_text(db: sqlite3.Connection, ocr, photos: list[Photo], args: argparse.N
             counts["failed" if lines is None else "read"] += 1
             provider = session.provider
             report(progress("text", counts.total(), len(todo), started, provider))
-    rows = ocr_rows(db)
+    rows = ocr_rows(db, args.photo)
     left = text_known(rows, ocr, [photo for photo in photos if photo.id in rows], args.cache_dir)
     return {"read": counts["read"], "failed": counts["failed"],
             **{key: left[key] for key in ("skipped", *WAITING, "thumbnail_only")},
             "provider": provider, "seconds": round(time.monotonic() - started, 1)}
-
-
-def chosen(args: argparse.Namespace, photo: Photo) -> bool:
-    return not args.photo or photo.asset_id in args.photo
 
 
 # Photos not looked at yet; those of them that need something larger than the preview they have; and,
@@ -1305,9 +1329,9 @@ def text_rule(model) -> str:
     return hashlib.sha256(rule.encode()).hexdigest()[:12]
 
 
-def choose_for_text(db: sqlite3.Connection, model, models: Path, photos: list[Photo]) -> None:
+def choose_for_text(db: sqlite3.Connection, model, models: Path, photos: list[Photo], only: Set[str]) -> None:
     """Decide for each photo not decided on by this rule whether to read it: skipped, or waiting."""
-    rule, rows, prompts = text_rule(model), ocr_rows(db), None
+    rule, rows, prompts = text_rule(model), ocr_rows(db, only), None
     new = [p for p in photos if undecided(rows.get(p.id), p, rule)]
     for chunk in batched(new, 1000):
         vectors = {}
@@ -1342,11 +1366,11 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
                may_use_gpu: Callable[[], bool], report: Callable[[dict], None]) -> dict:
     if not faces.downloaded(models):
         faces.download(models, report)
-    rows, photos = face_rows(db), [photo for photo in photos if not photo.video]
+    rows, photos = face_rows(db, args.photo), [photo for photo in photos if not photo.video]
     todo = []
     for photo in photos:
         row = rows.get(photo.id)
-        if chosen(args, photo) and (files := files_to_read(args.cache_dir, photo, row, row is None or row.model != faces.name)):
+        if files := files_to_read(args.cache_dir, photo, row, row is None or row.model != faces.name):
             todo.append((photo, row, files))
     todo = todo[:args.limit]
     known, new = crops_known(db, faces, args)
@@ -1395,7 +1419,7 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
             counts["found"] += len(found or ())
             provider = session.provider
             report(progress("faces", counts["read"] + counts["failed"], len(todo), started, provider))
-    left = faces_known(face_rows(db), faces, photos, args.cache_dir)
+    left = faces_known(face_rows(db, args.photo), faces, photos, args.cache_dir)
     return {"read": counts["read"], "failed": counts["failed"], "found": counts["found"],
             **{key: left[key] for key in FACES_WAITING}, "provider": provider,
             "seconds": round(time.monotonic() - started, 1)}

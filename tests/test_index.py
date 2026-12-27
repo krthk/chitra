@@ -307,7 +307,7 @@ class IndexTest(WorkerTest):
         for name in ("fetched", "other"):
             self.library.cache_image(f"ck-{name}", "thumb", b"0 0 0 1\nBoarding pass")
         done = self.build("--photo", "fetched")
-        self.assertEqual((done["sharpened"], done["text"]["read"], done["text"]["skipped"]), (1, 1, 1))
+        self.assertEqual((done["sharpened"], done["text"]["read"], done["text"]["skipped"]), (1, 1, 0))
         self.assertEqual([photo["state"] for photo in self.text("fetched", "other")], ["read", "skipped"])
         self.assertEqual(self.with_text("boarding"), ["fetched"])
 
@@ -348,6 +348,146 @@ class IndexTest(WorkerTest):
         done = self.build("--photo", "p")
         self.assertEqual((done["sharpened"], done["failed"], done["provider"], done["faces"]["found"]), (0, 0, None, 1))
         self.assertEqual((self.model.embedded, self.embedded_from()), ([], {"p": ("preview", vector("1 0 0 0"))}))
+
+    def add_mixed(self) -> None:
+        """A library in which every kind of change happens twice after it was indexed: to a photo that is named to the
+        next build and to one that isn't."""
+        for which in ("named", "other"):
+            for name in ("kept", "fetched", "hidden", "deleted", "expunged", "edited", "edited-text"):
+                self.library.add(f"{which}-{name}", b"0 0 0 1\nwords of %s\nface 1 0 0 0" % name.encode(),
+                                 tier="preview" if name == "fetched" else "thumb")
+            self.library.sql("UPDATE assets SET edited_checksum = ? WHERE asset_id = ?", f"old-{which}", f"{which}-edited-text")
+            self.library.cache_image(f"old-{which}", "display", b"0 0 0 1\nsharp\nface 0 1 0 0")
+            self.library.add(f"{which}-late-edit", b"1 0 0 0")  # edited before the build, with no image of it then
+            self.library.add(f"{which}-nothing", None)
+        self.build()
+        for which in ("named", "other"):
+            self.library.sql("UPDATE masters SET thumb_checksum = ? WHERE master_id = ?", f"late-{which}", f"m-{which}-late-edit")
+        self.build()
+        for which in ("named", "other"):
+            self.library.sql("UPDATE assets SET is_hidden = 1 WHERE asset_id = ?", f"{which}-hidden")
+            self.library.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = ?", f"{which}-deleted")
+            self.library.sql("DELETE FROM assets WHERE asset_id = ?", f"{which}-expunged")
+            self.library.sql("UPDATE masters SET thumb_checksum = ? WHERE master_id = ?", f"new-{which}", f"m-{which}-edited")
+            self.library.sql("UPDATE assets SET edited_checksum = 'new', has_adjustments = 1 WHERE asset_id = ?", f"{which}-edited-text")
+            self.library.add(f"{which}-new", b"0 0 0 1\nwords of new\nface 0 0 1 0")
+            self.library.add(f"{which}-new-nothing", None)
+            for key in (f"ck-{which}-fetched", f"new-{which}", f"late-{which}"):
+                self.library.cache_image(key, "thumb", b"0 0 0 1\nwords again\nface 0 1 0 0")
+
+    def all_rows(self) -> dict[str, list[tuple]]:
+        """What the index holds of each photo, its row numbers included."""
+        rows = {}
+        for sql in ("SELECT asset_id, 'embeddings', rowid, * FROM embeddings",
+                    "SELECT o.asset_id, 'ocr', o.*, t.text FROM ocr o LEFT JOIN ocr_text t ON t.rowid = o.id",
+                    "SELECT p.asset_id, 'face_photos', p.* FROM face_photos p",
+                    "SELECT p.asset_id, 'faces', f.* FROM face_photos p JOIN faces f ON f.photo = p.id ORDER BY f.photo, f.n"):
+            for asset, *row in self.index_sql(sql):
+                rows.setdefault(asset, []).append(tuple(row))
+        return rows
+
+    def lacking(self) -> int:
+        """How many photos a search says it can't find yet: Catalog::notIndexed()."""
+        meta = dict(self.index_sql("SELECT key, CAST(value AS INTEGER) FROM meta WHERE key IN ('lacking', 'newest')"))
+        with contextlib.closing(sqlite3.connect(self.library.catalog)) as db:
+            later, = db.execute("SELECT COUNT(*) FROM assets WHERE rowid > ? AND source_id = 'icloud' AND is_deleted = 0 "
+                                "AND is_hidden = 0", (meta["newest"],)).fetchone()
+        return meta["lacking"] + later
+
+    def test_a_build_of_some_photos_leaves_the_rows_of_all_others_as_they_are(self):
+        self.add_mixed()
+        with contextlib.closing(sqlite3.connect(self.library.catalog)) as db:
+            named = [f"--photo={asset}" for asset, in db.execute("SELECT asset_id FROM assets WHERE asset_id LIKE 'named-%'")]
+        named += ["--photo=named-expunged", "--photo=unknown"]
+        before = self.all_rows()
+        others = {asset: rows for asset, rows in before.items() if asset.startswith("other-")}
+        self.assertEqual(len(others), 8)
+        done = self.build(*named)
+        after = self.all_rows()
+        self.assertEqual({asset: rows for asset, rows in after.items() if asset.startswith("other-")}, others)
+        gone = {"hidden", "deleted", "expunged"}
+        self.assertEqual(done["removed"], 3)
+        self.assertEqual({asset.removeprefix("named-") for asset in after if asset.startswith("named-")},
+                         {"kept", "fetched", "edited", "edited-text", "late-edit", "new"})
+        self.assertEqual(after["named-kept"], before["named-kept"])
+        self.assertEqual(self.with_word("words"), sorted(
+            [f"named-{name}" for name in ("kept", "fetched", "edited", "edited-text", "late-edit", "new")]
+            + [f"other-{name}" for name in ("kept", "hidden", "deleted", "expunged", "edited")]))
+        # The next build of all does the same for the others.
+        self.assertEqual(self.build()["removed"], 3)
+        everything = self.all_rows()
+        self.assertEqual({asset.removeprefix("other-") for asset in everything if asset.startswith("other-")} & gone, set())
+        self.assertEqual({asset: rows for asset, rows in everything.items() if asset.startswith("named-")},
+                         {asset: rows for asset, rows in after.items() if asset.startswith("named-")})
+
+    def test_a_build_of_some_photos_reads_no_others(self):
+        for i in range(60):
+            self.library.add(f"p{i}", b"0 0 0 1\nwords\nface 1 0 0 0")
+        self.build()
+        for i in (3, 41):
+            self.library.cache_image(f"icloud|p{i}", "display", b"0 0 0 1\nsharp\nface 0 1 0 0")
+        read = {name: self.patch(chitra_index, name, side_effect=getattr(chitra_index, name))
+                for name in ("Photo", "Embedded", "ReadRow")}
+        done = self.build("--photo", "p3", "--photo", "p41")
+        self.assertEqual((done["text"]["read"], done["faces"]["read"], self.with_word("sharp")), (2, 2, ["p3", "p41"]))
+        self.assertEqual({call.args[1] for call in read["Photo"].call_args_list}, {"p3", "p41"})
+        self.assertEqual(read["Photo"].call_count, 2)
+        self.assertLessEqual(read["Embedded"].call_count, 2 * 2)  # as the build begins, and to count what is left
+        self.assertLessEqual(read["ReadRow"].call_count, 2 * 8)  # each stage reads them again
+
+    def test_a_search_says_how_many_photos_it_lacks_after_a_build_of_some(self):
+        self.add_mixed()
+        # A photo hidden or deleted since it was counted goes on counting (docs/architecture.md); here none was lacking.
+        def expected() -> int:
+            status = self.status()
+            return status["pending"] + status["no_image"]
+        # All but those edited since the last build: only their vector, of the old picture, is known to be there.
+        self.assertEqual(self.lacking(), expected() - 2)
+        for name in ("new", "edited", "late-edit", "nothing", "fetched"):
+            with self.subTest(name):
+                self.build("--photo", f"named-{name}")
+                self.assertEqual(self.lacking(), expected() - (2 if name == "new" else 1))
+        self.library.sql("UPDATE masters SET thumb_checksum = 'newer' WHERE master_id = 'm-named-new'")
+        self.build("--photo", "named-new")  # edited again, and no image of it yet
+        self.assertEqual(self.lacking(), expected() - 1)
+        self.build("--photo", "named-new")  # not counted twice
+        self.assertEqual(self.lacking(), expected() - 1)
+        self.build()
+        self.assertEqual(self.lacking(), expected())
+
+    def test_a_build_of_some_photos_killed_midway_loses_nothing_and_goes_on(self):
+        self.library.add("other", b"0 0 0 1\nwords")
+        self.build()
+        names = [f"p{i}" for i in range(6)]
+        for name in names:
+            self.library.add(name, b"0 0 0 1\nwords\nface 1 0 0 0")
+        before = self.all_rows()["other"]
+        named = [f"--photo={name}" for name in names]
+        for stage, left in (("KILL_AFTER", 4), ("KILL_AFTER_TEXTS", 0), ("KILL_AFTER_FACES", 0)):
+            for signum, code in ((signal.SIGKILL, -signal.SIGKILL), (signal.SIGTERM, 130)):
+                with self.subTest(stage=stage, signal=signum.name):
+                    run = subprocess.run([sys.executable, Path(__file__).with_name("index_worker.py"), "build", *named,
+                                          *self.library.args], capture_output=True, text=True, timeout=60,
+                                         env={**os.environ, stage: f"{int(signum)}:1"})
+                    self.assertEqual(run.returncode, code, run.stderr)
+                    self.assertEqual(self.all_rows()["other"], before)
+                    if stage != "KILL_AFTER":
+                        self.assertEqual(self.lacking(), left)
+                    self.assertEqual(self.lacking(), self.status()["pending"])
+        done = self.build(*named)
+        self.assertEqual((done["indexed"], done["text"]["read"], done["faces"]["read"]), (0, 0, 4))
+        self.assertEqual((self.with_word("words"), self.lacking()), (["other", *names], 0))
+        self.assertEqual({len(self.all_rows()[name]) for name in names}, {4})
+
+    def test_another_models_index_does_not_say_how_many_it_lacks_until_a_build_of_all(self):
+        for name in ("a", "b"):
+            self.library.add(name, b"1 0 0 0")
+        self.build()
+        self.model.revision = "2"
+        self.build("--photo", "a")
+        self.assertEqual(self.index_sql("SELECT * FROM meta WHERE key IN ('lacking', 'newest')"), [])
+        self.build()
+        self.assertEqual(self.lacking(), 0)
 
     def test_a_photo_embedded_again_keeps_its_row(self):
         def rows() -> dict[str, int]:
@@ -993,7 +1133,7 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.larger("medium"), ["new", "old", "thumb"])
         self.library.cache_image("icloud|old", "display", b"0 0 0 1\nsharp")
         done = self.build("--photo", "old")["text"]
-        self.assertEqual((done["read"], done["waiting"], done["needs_larger"]), (1, 1, 1))
+        self.assertEqual((done["read"], done["waiting"], done["needs_larger"]), (1, 0, 0))  # of those named
         self.assertEqual((self.with_word("sharp"), self.larger("medium")), (["old"], ["new", "thumb"]))
 
     def test_status_and_a_build_count_the_same_photos_without_an_image(self):
@@ -1013,7 +1153,7 @@ class IndexTest(WorkerTest):
         self.library.cache_image("icloud|later", "display", b"0 0 0 1\nwords")
         self.model.embedded.clear()
         done = self.build("--photo", "fetched", "--photo", "later")
-        self.assertEqual((done["indexed"], done["text"]["read"], done["text"]["thumbnail_only"]), (1, 2, 1))
+        self.assertEqual((done["indexed"], done["text"]["read"], done["text"]["thumbnail_only"]), (1, 2, 0))
         self.assertEqual((self.with_word("sharp"), self.with_word("words"), self.library.indexed() >= {"later"}),
                          (["fetched"], ["later"], True))
         self.library.cache_image("icloud|not", "display", b"0 0 0 1\nsharper")

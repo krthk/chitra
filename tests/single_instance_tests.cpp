@@ -1684,7 +1684,7 @@ private slots:
                  "if 'larger' in args:\n"
                  "    if os.path.exists(os.path.join(home, 'hang')):\n"
                  "        time.sleep(60)\n"
-                 "    print(json.dumps([{'source': 'icloud', 'id': 'p'}]))\n"
+                 "    print(json.dumps([{'source': 'icloud', 'id': 'p'}, {'source': 'icloud', 'id': 'q'}]))\n"
                  "elif '--photo=p' in args:\n"
                  "    emit(event='gpu_runtime_download')\n"
                  "    emit(event='warning', code='gpu_runtime', message='using the CPU')\n"
@@ -1692,7 +1692,7 @@ private slots:
                  "    emit(event='progress', stage='text', done=1, total=1)\n"
                  "    emit(event='done', text={'read': 1, 'thumbnail_only': 0})\n"
                  "else:\n"
-                 "    emit(event='done', provider=None, text={'read': 0, 'thumbnail_only': 1})\n");
+                 "    emit(event='done', provider=None, text={'read': 0, 'thumbnail_only': 2})\n");
         uv.close();
         QVERIFY(uv.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 
@@ -1711,17 +1711,23 @@ private slots:
         QVERIFY(hanging.remove());
 
         // What the second build has to say about the GPU runtime is passed on, once each, and how far it is.
-        process = fetchingCli({"index", "--fetch", "--json"}, sidecar);
+        QVERIFY(QFile::remove(log));
+        process = fetchingCli({"index", "--fetch", "--fetch-limit", "1", "--json"}, sidecar);
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
         QCOMPARE(process->exitCode(), 0);
         QStringList events;
+        QJsonObject event;
         for (const QByteArray &line : process->readAllStandardOutput().trimmed().split('\n'))
         {
-            const QJsonObject event = QJsonDocument::fromJson(line).object();
+            event = QJsonDocument::fromJson(line).object();
             events << (event.value("event").toString() + ' ' + event.value("stage").toString()).trimmed();
         }
         QCOMPARE(events, (QStringList{"done", "start fetch", "gpu_runtime_download", "warning", "start text", "progress text",
                                       "progress fetch", "fetch_done"}));
+        // The build of "p" counts only that one: "q" is left, and nobody read the whole library again to know.
+        QCOMPARE(event["remaining"].toInt(), 1);
+        QCOMPARE(fixtures::readFile(log).count("larger"), 1);
+        QCOMPARE(fixtures::readFile(log).count("status"), 0);
         process = fetchingCli({"index", "--fetch"}, sidecar);
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 30000);
         const QByteArray text = process->readAllStandardOutput();
