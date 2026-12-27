@@ -39,6 +39,33 @@ static QHash<QString, QString> townsIn(const QString &dbPath) {
     return towns;
 }
 
+// What SQLite does for each statement of the connections opened while this is here, in steps of its virtual machine:
+// the same on every machine, however busy.
+class SqlWork {
+public:
+    SqlWork() { sqlite3_auto_extension(reinterpret_cast<void (*)()>(watch)); }
+    ~SqlWork() { sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(watch)); }
+    // Since the last call, by the statements with this in them.
+    static qint64 steps(const char *part = "") {
+        qint64 sum = 0;
+        for (const auto &[sql, count] : std::exchange(s_done, {})) {
+            if (sql.contains(part))
+                sum += count;
+        }
+        return sum;
+    }
+
+private:
+    static int watch(sqlite3 *db, char **, const sqlite3_api_routines *) {
+        return sqlite3_trace_v2(db, SQLITE_TRACE_PROFILE, [](unsigned, void *, void *statement, void *) {
+            auto *done = static_cast<sqlite3_stmt *>(statement);
+            s_done.append({sqlite3_sql(done), sqlite3_stmt_status(done, SQLITE_STMTSTATUS_VM_STEP, 1)});
+            return 0;
+        }, nullptr);
+    }
+    static inline QVector<std::pair<QByteArray, qint64>> s_done;
+};
+
 class SearchTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -339,6 +366,218 @@ private slots:
         search->read("picnic");
         QTRY_COMPARE(search->reading().value(0).toMap().value("kind").toString(), QString("album"));
         QCOMPARE(find("picnic"), QString("5"));
+    }
+
+    // #819: a town or an album costs what it holds, and the cameras one pass, not a look at every photo: SQLite has no
+    // statistics to go by.
+    void searchReadsWhatItFindsNotTheLibrary() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        constexpr int kPhotos = 5000;
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("s", QDate(2025, 1, 3), kPhotos / 10, 10)));
+        // Five photos in the town and in the album; the others in ten towns and ten albums.
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET latitude = 36.974, longitude = -122.030;"
+            "INSERT INTO asset_towns SELECT rowid, latitude, longitude, iif(rowid % 1000 = 0, 'Small', 'Town ' || (rowid % 10)) FROM assets;"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT source_id, iif(rowid % 1000 = 0, 'small', 'a' || (rowid % 10)), asset_id FROM assets;"
+            "INSERT INTO asset_details (source_id, asset_id, camera_make, camera_model) SELECT source_id, asset_id, 'Canon', 'R' || (rowid % 3) FROM assets;"));
+        SqlWork work;
+        chitra::query::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto none = [] { return false; };
+        chitra::query::Filters town, album, both;
+        town.towns = both.towns = QStringList{"Small"};
+        album.albums = both.albums = {{"small"}};
+        for (const auto &filters : {town, album, both}) {
+            work.steps();
+            QCOMPARE(catalog.match(filters, none, &error).photos.size(), 5);
+            const qint64 match = work.steps();
+            QVERIFY2(match > 0 && match < kPhotos / 5, qPrintable(QString::number(match)));
+            QCOMPARE(catalog.shelf(filters, nullptr, {}, chitra::query::ShelfPlaces::Towns, false, none, &error).total, 5);
+            const qint64 shelf = work.steps();
+            QVERIFY2(shelf > 0 && shelf < kPhotos / 5, qPrintable(QString::number(shelf)));
+        }
+        QCOMPARE(catalog.names(&error).cameras.size(), 3);
+        const qint64 cameras = work.steps("asset_details"); // 8 a photo; 18 with each one's row
+        QVERIFY2(cameras > 0 && cameras < 12 * kPhotos, qPrintable(QString::number(cameras)));
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
+    // #819: a town or an album with each other filter: the photos of both, in the grid's order.
+    void townsAndAlbumsGoWithEveryFilter() {
+        using Filters = chitra::query::Filters;
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 300, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath,
+            "UPDATE assets SET latitude = 35.68, longitude = 139.69 WHERE rowid % 5 IN (1, 2);"
+            "UPDATE assets SET latitude = 36.974, longitude = -122.030 WHERE rowid % 5 = 3;"
+            "UPDATE assets SET latitude = 45.42, longitude = -75.7 WHERE rowid % 5 = 4;"
+            "INSERT INTO asset_towns SELECT rowid, latitude, longitude, CASE rowid % 5 WHEN 3 THEN 'Santa Cruz' WHEN 4 THEN 'Ottawa' ELSE 'Tokyo' END "
+            "FROM assets WHERE latitude IS NOT NULL;"
+            "UPDATE assets SET latitude = 48.857, longitude = 2.352 WHERE rowid % 25 = 3;" // moved since it was named
+            "UPDATE assets SET is_favorite = rowid % 3 = 0, media_kinds = CASE rowid % 7 WHEN 0 THEN 1 WHEN 1 THEN 128 ELSE 0 END, "
+            "is_hidden = rowid % 31 = 0, is_deleted = rowid % 37 = 0, zone_name = iif(rowid % 2, 'SharedSync-1', 'PrimarySync');"
+            "INSERT INTO asset_details (source_id, asset_id, camera_make, camera_model, lens_model) "
+            "SELECT source_id, asset_id, iif(rowid % 4, 'Canon', ''), 'R' || (rowid % 2), 'L' || (rowid % 3) FROM assets;"
+            "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'a1', 'album', 'One'), ('icloud', 'a2', 'album', 'Two'), "
+            "('icloud', 'a3', 'album', 'Three');"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT 'icloud', 'a1', asset_id FROM assets WHERE rowid % 4 != 0;"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT 'icloud', 'a2', asset_id FROM assets WHERE rowid % 3 != 0;"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT 'icloud', 'a3', asset_id FROM assets WHERE rowid % 6 = 0;"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT 'icloud_shared', 'a1', asset_id FROM assets;" // another source's
+            "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Ben');"));
+        QStringList ids;
+        for (const SyncRow &row : rows)
+            ids << row.id;
+        SearchWorker worker(opts.dataDir);
+        worker.find(ids);
+        worker.people({{"p1", int(ids.size())}}); // in every photo
+        QString error;
+        chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        chitra::IndexReader index(opts.dataDir);
+        QVERIFY(index.open(false));
+        const auto names = catalog.names(&error).places;
+        const auto japan = std::find_if(names.cbegin(), names.cend(), [](const auto &place) { return place.label == "Japan"; });
+        QVERIFY(japan != names.cend());
+
+        // The photos of each chip, by a plain query of its own.
+        const auto members = [&](const QByteArray &sql) {
+            QSet<QString> out;
+            sqlite3 *db = nullptr;
+            sqlite3_stmt *found = nullptr;
+            if (sqlite3_open_v2(dbPath.toUtf8().constData(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK
+                && sqlite3_prepare_v2(db, sql.constData(), -1, &found, nullptr) == SQLITE_OK) {
+                while (sqlite3_step(found) == SQLITE_ROW)
+                    out.insert(QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(found, 0))));
+            }
+            sqlite3_finalize(found);
+            sqlite3_close(db);
+            return out;
+        };
+        const auto town = [&](const QByteArray &towns) {
+            return members("SELECT a.asset_id FROM assets a, asset_towns t WHERE t.asset_row = a.rowid AND t.latitude = a.latitude "
+                           "AND t.longitude = a.longitude AND t.town IN (" + towns + ")");
+        };
+        const auto album = [&](const QByteArray &albums) {
+            return members("SELECT asset_id FROM album_assets WHERE source_id = 'icloud' AND album_id IN (" + albums + ")");
+        };
+        struct Chip {
+            const char *name;
+            QStringList towns;
+            QVector<QStringList> albums;
+            QSet<QString> inTowns, inAlbums;
+        };
+        const QVector<Chip> chips{
+            {"a town", {"Santa Cruz"}, {}, town("'Santa Cruz'"), {}},
+            {"towns", {"Ottawa", "Nowhere", "Santa Cruz", "Ottawa"}, {}, town("'Santa Cruz', 'Ottawa'"), {}},
+            {"an album", {}, {{"a1"}}, {}, album("'a1'")},
+            {"albums that share a title", {}, {{"a1", "a3", "a1", "none"}}, {}, album("'a1', 'a3'")},
+            {"two albums", {}, {{"a1"}, {"a2"}}, {}, album("'a1'") & album("'a2'")},
+            {"a town and an album", {"Tokyo"}, {{"a2"}}, town("'Tokyo'"), album("'a2'")},
+            {"a town and two albums", {"Tokyo"}, {{"a2"}, {"a1"}}, town("'Tokyo'"), album("'a1'") & album("'a2'")},
+        };
+        struct Other {
+            const char *name;
+            std::function<void(Filters &)> set;
+            bool place = false; // any of the places will do, a town too
+        };
+        const QVector<Other> others{
+            {"nothing", [](Filters &) {}},
+            {"from", [](Filters &f) { f.from = QDate(2024, 9, 1); }},
+            {"to", [](Filters &f) { f.to = QDate(2024, 9, 1); }},
+            {"album", [](Filters &f) { f.album = "Two"; }},
+            {"photos", [](Filters &f) { f.kind = "photo"; }},
+            {"videos", [](Filters &f) { f.kind = "video"; }},
+            {"favorites", [](Filters &f) { f.favorite = true; }},
+            {"camera", [](Filters &f) { f.camera = "canon"; }},
+            {"lens", [](Filters &f) { f.lens = "l1"; }},
+            {"place", [](Filters &f) { f.places = QStringList{"Canada"}; }, true},
+            {"near", [](Filters &f) { f.near = chitra::query::LatLon{48.857, 2.352}; }, true},
+            {"region", [&](Filters &f) { f.regions = {japan->region}; }, true},
+            {"no location", [](Filters &f) { f.noLocation = true; }},
+            {"Shared Library", [](Filters &f) { f.library = chitra::Library::Shared; }},
+            {"Personal Library", [](Filters &f) { f.library = chitra::Library::Personal; }},
+            {"media kind", [](Filters &f) { f.mediaKinds = {chitra::MediaScreenshot}; }},
+            {"whole camera", [](Filters &f) { f.cameras = QStringList{"Canon R1"}; }},
+            {"camera without a make", [](Filters &f) { f.cameras = QStringList{" R0"}; }},
+            {"around", [&](Filters &f) { f.aroundMs = rows[200].captureMs; f.windowMs = 60LL * 86400000; }},
+            {"without one", [&](Filters &f) { f.excludeId = rows[50].id; }},
+        };
+        const auto find = [&](const Filters &filters, bool ranked) {
+            chitra::query::IndexSearch ben;
+            ben.people = {{"p1"}};
+            const auto matches = ranked ? catalog.match(filters, index, ben, std::numeric_limits<int>::max(), &error)
+                                        : catalog.match(filters, [] { return false; }, &error);
+            QStringList out;
+            for (const auto &photo : matches.photos)
+                out << photo.id;
+            return out;
+        };
+        const QStringList library = find({}, false);
+        int some = 0;
+        for (const bool ranked : {false, true}) {
+            for (const Other &other : others) {
+                Filters filters;
+                other.set(filters);
+                const QStringList alone = find(filters, ranked);
+                const QSet<QString> without(alone.cbegin(), alone.cend());
+                QVERIFY2(!alone.isEmpty() && error.isEmpty(), other.name);
+                for (const Chip &chip : chips) {
+                    filters.towns = chip.towns;
+                    filters.albums = chip.albums;
+                    QStringList expected;
+                    for (const QString &id : library) {
+                        const bool placed = chip.towns.isEmpty() || chip.inTowns.contains(id);
+                        const bool allowed = other.place && !chip.towns.isEmpty() ? placed || without.contains(id)
+                                                                                  : placed && without.contains(id);
+                        if (allowed && (chip.albums.isEmpty() || chip.inAlbums.contains(id)))
+                            expected << id;
+                    }
+                    const QStringList found = find(filters, ranked);
+                    QVERIFY2(found == expected && error.isEmpty(),
+                             qPrintable(QStringLiteral("%1 with %2%3: %4 found, %5 expected. %6").arg(chip.name, other.name, ranked ? ", ranked" : "")
+                                            .arg(found.size()).arg(expected.size()).arg(error)));
+                    some += !expected.isEmpty();
+                }
+            }
+        }
+        QVERIFY(some > 200); // of 280: a town has no photo without a location, for one
+    }
+
+    // #819: a camera is a name while one can see a photo of it, with or without a make.
+    void camerasAreThoseOfPhotosOneCanSee() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 9, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QByteArray sql;
+        const auto took = [&](int row, const char *make, const char *model, const char *also = "") {
+            const QByteArray id = '\'' + rows[row].id.toUtf8() + '\'';
+            sql += QByteArray("INSERT INTO asset_details (source_id, asset_id, camera_make, camera_model) VALUES ('icloud', ") + id
+                + ", '" + make + "', '" + model + "');";
+            if (*also)
+                sql += QByteArray("UPDATE assets SET ") + also + " = 1 WHERE asset_id = " + id + ';';
+        };
+        took(0, "Canon", "R6", "is_deleted"); took(1, "Canon", "R6", "is_hidden"); took(2, "Canon", "R6"); // the last is seen
+        took(3, "Gone", "D1", "is_deleted"); took(4, "Gone", "H1", "is_hidden");
+        took(5, "", "R6"); took(6, "canon", "R6"); took(7, "Canon", ""); took(8, "\xc3\x89lan", "R6");
+        QVERIFY(execSql(dbPath, sql
+            + "INSERT INTO asset_details (source_id, asset_id, camera_make, camera_model) VALUES ('icloud', 'no such photo', 'Gone', 'N1'), "
+              "('icloud_shared', '" + rows[2].id.toUtf8() + "', 'Shared', 'S1');"));
+        chitra::query::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        QStringList cameras;
+        for (const auto &camera : catalog.names(&error).cameras)
+            cameras << camera.make + '/' + camera.model;
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(cameras, (QStringList{"/R6", "Canon/R6", "canon/R6", QStringLiteral("Élan/R6")}));
     }
 
     // #566: a place can be typed when a photo of the library is there, whatever is next to it.
