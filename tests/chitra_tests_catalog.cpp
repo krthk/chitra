@@ -1025,11 +1025,10 @@ private slots:
         QVERIFY(model.assetAt(int(seed.size()) - 1).value("isFavorite").toBool());
 
         // Given up on halfway: the load that follows it, of the same photos, still reads them.
-        loader.setAfterFirstPart([&] { loader.cancelBefore(3); });
+        loader.setAfterFirstPart([&] { loader.cancelBefore(3); }); // stays set: the worker may be in it for a while
         loader.startFullLoad(2, {}, 0, 0);
         QTRY_COMPARE(reads.count(LibraryReads::Grid), 3);
         QTRY_COMPARE(model.loadedCount(), chitra::CatalogLoader::kFirstPartRows);
-        loader.setAfterFirstPart({});
         loader.startUpdate(3, {}, 0, 0, model.snapshot(), true);
         QTRY_COMPARE(done, 3);
         QCOMPARE(reads.count(LibraryReads::Grid), 4);
@@ -1209,6 +1208,8 @@ private slots:
         opts.syncExecutable = writeBatchSidecar(dir, dbPath);
         QVERIFY(!opts.syncExecutable.isEmpty());
         opts.autoStartICloud = true;
+        QThreadPool *pool = nullptr; // where the map is read
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
         LibraryReads reads;
         chitra::Backend backend(opts);
         int syncs = 0;
@@ -1222,6 +1223,8 @@ private slots:
             backend.refreshNow();
             QTRY_COMPARE(syncs, before + 1);
             QTRY_VERIFY(!backend.isReadingCatalog());
+            QVERIFY(pool->waitForDone(10000));
+            QCoreApplication::sendPostedEvents(backend.mapController());
         };
         QTRY_COMPARE(syncs, 1);
         QTRY_COMPARE(backend.rowModel()->loadedCount(), 500);
