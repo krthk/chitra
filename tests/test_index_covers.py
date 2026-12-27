@@ -120,6 +120,18 @@ class CoversTest(WorkerTest):
         self.build()
         self.assertEqual((self.scores(), self.status()["covers_due"]), ({"a": 150, "b": 150}, False))
 
+    def test_photos_that_a_stopped_build_left_are_due(self):
+        self.add("a", "1 0 0 0")
+        self.build()
+        self.assertIs(self.status()["covers_due"], False)
+        self.add("b", "1 0 0 0")
+        with mock.patch.object(chitra_index, "score_covers"):  # stopped before it
+            self.build()
+        self.assertEqual(self.scores(), {"a": 150, "b": None})
+        self.assertIs(self.status()["covers_due"], True)
+        self.build()
+        self.assertEqual((self.scores(), self.status()["covers_due"]), ({"a": 150, "b": 150}, False))
+
     def test_a_build_of_some_photos_scores_only_those(self):
         for asset in ("a", "b"):
             self.add(asset, "1 0 0 0")

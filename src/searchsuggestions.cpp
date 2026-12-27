@@ -710,6 +710,8 @@ bool SearchSuggestions::takeBestCover(Recent &recent) const {
         || !same(recent.query.chips, m_chips))
         return false;
     const query::Shelf::Group &best = m_answer->all.best;
+    if (m_answer->checkedCovers.contains(best.cover) && !m_answer->visibleCovers.contains(best.cover))
+        return false; // hidden or deleted while it was counted
     if (recent.cover == best.cover && recent.focusX == best.focusX && recent.focusY == best.focusY)
         return false;
     recent.cover = best.cover;

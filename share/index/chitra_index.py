@@ -1575,6 +1575,18 @@ def covers_due(db: sqlite3.Connection, model) -> bool:
             and db.execute("SELECT value FROM meta WHERE key = 'covers'").fetchone() != (cover_rule(model),))
 
 
+# The photos that can be scored and aren't: with a vector of their picture now, and looked at for text.
+UNSCORED = ("face_photos p "
+            "CROSS JOIN embeddings e ON e.source_id = p.source_id AND e.asset_id = p.asset_id AND e.image_key = p.image_key "
+            "CROSS JOIN ocr o ON o.source_id = p.source_id AND o.asset_id = p.asset_id WHERE p.look IS NULL")
+
+
+def covers_missing(db: sqlite3.Connection, model) -> bool:
+    """A build of all has covers to score: by the rule now, or those that a stopped build left."""
+    return covers_due(db, model) or (bool(getattr(model, "cover_directions", ())) and has_ocr(db)
+                                     and db.execute(f"SELECT 1 FROM {UNSCORED} LIMIT 1").fetchone() is not None)
+
+
 def focus(boxes: list[tuple[int, int, int, int]], width: int, height: int) -> tuple[int | None, int | None]:
     """The centre of the box around the main faces, each (x, y, width, height), in percent of the picture."""
     if not boxes:
@@ -1606,10 +1618,8 @@ def score_covers(db: sqlite3.Connection, model, photos: list[Photo], only: Set[s
     screenshots = {p.id for p in photos if p.screenshot}
     # As rows_of: those named are looked up, so that a batch costs the same in any library.
     listed, named = ("json_each(:only) n CROSS JOIN ", " AND p.source_id = :source AND p.asset_id = n.value") if only else ("", "")
-    sql = (f"SELECT p.id, p.source_id, p.asset_id, p.width, p.height, o.state, e.vector FROM {listed}face_photos p "
-           "CROSS JOIN embeddings e ON e.source_id = p.source_id AND e.asset_id = p.asset_id AND e.image_key = p.image_key "
-           "CROSS JOIN ocr o ON o.source_id = p.source_id AND o.asset_id = p.asset_id "
-           f"WHERE p.look IS NULL AND p.id > :after{named} ORDER BY p.id LIMIT {COVER_CHUNK}")
+    sql = (f"SELECT p.id, p.source_id, p.asset_id, p.width, p.height, o.state, e.vector FROM {listed}{UNSCORED} "
+           f"AND p.id > :after{named} ORDER BY p.id LIMIT {COVER_CHUNK}")
     values = {"only": json.dumps([*only]), "source": SOURCE, "after": 0}
     while rows := db.execute(sql, values).fetchall():
         ids, sources, assets, widths, heights, states, vectors = zip(*rows)
@@ -2155,7 +2165,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
                 found = dict(db.execute("SELECT photo, COUNT(*) FROM faces GROUP BY photo"))
                 current_crops, crops = crops_known(db, faces, args)
                 unnamed = names_due(db, faces, naming_inputs(db, faces, current_crops)[0])
-                unscored = covers_due(db, model)
+                unscored = covers_missing(db, model)
     if crops is None:
         _, crops = crops_known(None, faces, args)
     stale = [p for p in photos if not embedded(known.get(p.id), p)]
