@@ -404,14 +404,21 @@ class Downloader:
         """Whether ``st`` runs for commands only, or did until it was cancelled or answered."""
         return st.active and (self._is_export(st) if st.wanted else not st.left_by_app)
 
+    def _running_locked(self) -> Iterator[tuple[str, _Fetch]]:
+        """The tier and state of each running download: a few, however many wait."""
+        for aid in self._dl_active:
+            for tier in TIERS:
+                if (st := self._fetch_state.get((aid, tier))) is not None and st.active:
+                    yield tier, st
+
     def _running_exports_locked(self) -> list[tuple[str, str]]:
         return [(aid, tier) for aid in self._dl_active for tier in TIERS
                 if (st := self._fetch_state.get((aid, tier))) is not None and self._runs_as_export(st)]
 
     def _thumb_workers_full_locked(self) -> bool:
         """Whether one more preview source or export would take the last thumbnail worker."""
-        return sum(st.active and (tier == "preview_source" or (st.on_thumb_worker and self._runs_as_export(st)))
-                   for (_, tier), st in self._fetch_state.items()) >= max(1, THUMB_DOWNLOAD_WORKERS - 1)
+        return sum(tier == "preview_source" or (st.on_thumb_worker and self._runs_as_export(st))
+                   for tier, st in self._running_locked()) >= max(1, THUMB_DOWNLOAD_WORKERS - 1)
 
     def _exports_blocked_locked(self, running: int) -> bool:
         """Whether an export has to wait: iCloud asked for that, or ``running`` others leave it no room."""
@@ -446,8 +453,7 @@ class Downloader:
                     return None
                 if (viewer_only and self._app_here() and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
                         and not head_state.active and head_state.gen == head[5]
-                        and sum(st.active and not st.on_thumb_worker
-                                for (_, tier), st in self._fetch_state.items() if tier in VIEWER_TIERS)
+                        and sum(tier in VIEWER_TIERS and not st.on_thumb_worker for tier, st in self._running_locked())
                         >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
                     # Read-ahead and `chitra export` never take the last free viewer worker: the
                     # photo the user steps to always finds one. (Without the app nobody steps.)

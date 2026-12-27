@@ -438,6 +438,7 @@ class SyncServerTests(unittest.TestCase):
         queue._fetch_state = {}
         for n in range(downloader_mod.THUMB_DOWNLOAD_WORKERS - 1):
             queue._fetch_state[(f"active-{n}", "preview_source")] = downloader_mod._Fetch(gen=n, prio=3, active=True)
+            queue._dl_active[f"active-{n}"] += 1  # running, as _start_locked has it
         queue._fetch_state[("next-preview", "preview_source")] = downloader_mod._Fetch(gen=10, prio=3)
         queue._dl_heap = [(3, 0, 10, "next-preview", "preview_source", 10)]
         self.assertIsNone(queue._pop_fetch_locked())
@@ -489,10 +490,11 @@ class SyncServerTests(unittest.TestCase):
         # A neighbour read ahead and then stepped onto: running, and now waited for.
         queue._fetch_state = {("N1", "display"): downloader_mod._Fetch(gen=1, prio=downloader_mod.PRIO_VIEWER_OR_EXPORT,
                                                                  active=True)}
+        queue._dl_active["N1"] += 1  # running, as _start_locked has it
         queue._fetch_state[("N2", "display")] = downloader_mod._Fetch(gen=2, prio=downloader_mod.PRIO_BACKGROUND)
         queue._viewer_heap = [(downloader_mod.PRIO_BACKGROUND, 0, 2, "N2", "display", 2)]
         self.assertIsNone(queue._pop_fetch_locked(viewer_only=True))  # the free worker waits for a step
-        del queue._fetch_state[("N1", "display")]
+        del queue._fetch_state[("N1", "display")], queue._dl_active["N1"]
         self.assertEqual(queue._pop_fetch_locked(viewer_only=True), ("N2", "display", 2))
 
     def test_a_fetch_queued_while_the_heap_is_compacted_still_reaches_a_worker(self) -> None:

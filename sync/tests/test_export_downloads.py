@@ -3,6 +3,7 @@ iCloud, and what goes before them (#826)."""
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import io
 import tempfile
@@ -620,6 +621,38 @@ class ExportDownloadTests(unittest.TestCase):
         self.assertEqual(set(self.ended("asset_failed")), {busy})
         names = [name for call, _ in self.icloud.lookup_calls for name in call]
         self.assertEqual({name for name in names if names.count(name) > 1}, {busy, f"M_{busy}"})
+
+    def test_nothing_follows_a_throttled_record_until_the_wait_is_over(self) -> None:
+        """A lookup that asks for a photo's new master record after (the catalog had an old one) waits too."""
+        busy, stale, fine = self.exports[:3]
+        for asked, own in ((fine, None), (busy, True)):
+            with self.subTest(asked=busy if own else fine):
+                self.again()
+                self.srv._auth_ready.clear()  # the workers take nothing
+                self.srv.db.upsert_asset_batch([dataclasses.replace(
+                    records_mod._asset_to_row(Photo(self.api, stale, 1), "PrimarySync"), master_id=f"M_old_{stale}")])
+
+                def lookup(**kwargs: Any) -> Any:
+                    answer = self.real_lookup(**kwargs)
+                    answer.records = [SimpleNamespace(recordName=busy, serverErrorCode="THROTTLED")
+                                      if rec.recordName == busy else rec for rec in answer.records]
+                    return answer
+
+                self.icloud.lookup = lookup
+                self.fetch([asked])
+                downloads = self.srv._downloader
+                with downloads._cond:
+                    name, tier, gen = downloads._pop_fetch_locked(viewer_only=True)
+                self.assertEqual(name, asked)
+                self.fetch([stale, busy if asked == fine else fine])  # they wait, so the lookup asks for them too
+                if own:  # its own record was throttled: that counts, however the lookup ended
+                    with self.assertRaises(ExportsHeldError) as caught:
+                        self.srv._lookup_for_export(asked, force_refresh=False, tier=tier, gen=gen)
+                    self.assertTrue(caught.exception.own)
+                else:
+                    self.assertIsNotNone(self.srv._lookup_for_export(asked, force_refresh=False, tier=tier, gen=gen))
+                self.assertTrue(self.held())
+                self.assertEqual(len(self.icloud.lookup_calls), 1, "a request went out during the wait")
 
     def test_a_photo_throttled_twice_fails_and_the_rest_go_on(self) -> None:
         self.cdn.answer = lambda asset, size: (_answer(429, {"Retry-After": "0.05"}) if asset == self.exports[3] else None)
