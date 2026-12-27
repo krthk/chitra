@@ -1386,17 +1386,18 @@ name alone.
 (`Basemap::nearestPlaceName`), else its state or country. Naming 300k photos takes about 3 s, too long for each read of
 the names, so `TownNames` keeps each photo's town in `asset_towns` (migration 023): the city of `nearestPlaceName`
 (`Basemap::nearestTownName`), or `''` where that is a state or country. It is derived data and may be emptied at any
-time. A pass runs on a thread at nice 19 3 s after the catalog opens and after the last batch of a sync, on its
-own connection: it names the library's photos with a location that have no row or have moved since theirs was named,
-2,000 to a transaction, and writes a name only while its photo is still where it was named. The first pass of a run
-also drops the rows of photos that are gone or have no location now. A row is keyed by the photo's `rowid` and holds
-the location it was named from; every read (`names`, the town filter, the shelf) takes it only for a photo exactly
-there, so a moved photo is no town's until it is named again, and a rowid that SQLite gives to another photo can't
-lend it a wrong town (a location has one town). `asset_towns_map` holds a hash of the map's labels: another map
-empties the table first. Removing the library deletes it with the rest (`clear_icloud_library`); a pass under way
-stops and names nothing more. At 300k photos with locations the first pass takes about 6 s, a pass with nothing to
-name about 0.3 s. The towns add about 20 ms to the names (about 280 ms), nothing to the shelf's count when it opens, and
-about 110 ms for the first word typed, off the GUI thread.
+time. A pass runs on a thread at nice 19 3 s after the catalog opens and after the last batch of a sync, on its own
+connection: it names the library's photos with a location that have no row or have moved since theirs was named, read
+once by the index of locations and named 2,000 to a transaction, and writes a name only while its photo is still where
+it was named. The first pass of a run also drops the rows of photos that are gone or have no location now. A row is
+keyed by the photo's `rowid` and holds the location it was named from; every read (`names`, the town filter, the shelf)
+takes it only for a photo exactly there, so a moved photo is no town's until it is named again, and a rowid that SQLite
+gives to another photo can't lend it a wrong town (a location has one town). `asset_towns_map` holds a hash of the
+map's labels: another map empties the table first. Removing the library deletes it with the rest
+(`clear_icloud_library`); a pass under way stops and names nothing more. In a library of 300k photos, 225k of them with
+locations, the first pass takes about 5 s, one after a sync of a few photos about 0.2 s, and the first of a run with
+nothing to name about 1.4 s. The towns add about 20 ms to the names (about 280 ms), nothing to the shelf's count when it
+opens, and about 110 ms for the first word typed, off the GUI thread.
 
 A search is one step of the history however often it changes. The grid it began from is parked
 (its snapshot, kept only while the search is open), so `Esc` puts it back at once on the same row

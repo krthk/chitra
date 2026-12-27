@@ -465,6 +465,63 @@ private slots:
         QCOMPARE(pass.named + pass.removed, 0);
     }
 
+    // #818: a pass goes over the library once, not once for each 2,000 photos it names, and reads the rows of the
+    // photos with a location only.
+    void townNamesReadTheLibraryOnce() {
+        const auto pagesFor = [](int photos, int located) -> qint64 {
+            QTemporaryDir dir;
+            const QString dbPath = dir.filePath("catalog.db");
+            const QByteArray place = "i % " + QByteArray::number(photos / located) + " = 0";
+            if (!seedICloudCatalog(dbPath, {})
+                || !execSql(dbPath, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < "
+                                    + QByteArray::number(photos)
+                                    + ") INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                                      "local_day, added_epoch_ms, is_favorite, is_hidden, is_deleted, latitude, longitude) "
+                                      "SELECT 'icloud', printf('p%05d', i), 'PrimarySync', '', i, 20250103, i, 0, 0, 0, "
+                                      "CASE WHEN " + place + " THEN 36.97 + (i % 100) * 0.0001 END, "
+                                      "CASE WHEN " + place + " THEN -122.03 END FROM n;"))
+                return -1;
+            chitra::Basemap basemap;
+            PageReadCounter pages;
+            const chitra::townnames::Pass pass = chitra::townnames::fill(dbPath, basemap, [] { return false; });
+            return pass.error.isEmpty() && pass.named == located ? pages.take() : -1;
+        };
+        // Twice the photos, about twice the work. Sorting the library for each chunk made it over three times.
+        const qint64 small = pagesFor(6000, 6000);
+        const qint64 large = pagesFor(12000, 12000);
+        QVERIFY(small > 0 && large > 0);
+        QVERIFY2(large < small * 5 / 2, qPrintable(QStringLiteral("%1 pages read, then %2").arg(small).arg(large)));
+        // The same few photos with a location in a library twenty times as large: nothing like twenty times the work.
+        const qint64 few = pagesFor(2000, 50);
+        const qint64 sparse = pagesFor(40000, 50);
+        QVERIFY(few > 0 && sparse > 0);
+        QVERIFY2(sparse < few * 3 / 2, qPrintable(QStringLiteral("%1 pages read, then %2").arg(few).arg(sparse)));
+    }
+
+    // #744: a photo that moves while a pass is naming it isn't given the name of where it was; the next pass names it.
+    void townNamesLeaveAMovedPhotoForTheNextPass() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("t", QDate(2025, 1, 3), 2, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 36.974, longitude = -122.030;"));
+        chitra::Basemap basemap;
+        // Asked whether to stop between its steps, so last between naming and writing: the photo has moved again each time.
+        int asked = 0;
+        const QString moved = rows[1].id;
+        chitra::townnames::Pass pass = chitra::townnames::fill(dbPath, basemap, [&] {
+            execSql(dbPath, QStringLiteral("UPDATE assets SET latitude = %1, longitude = -121.894 WHERE asset_id = '%2';")
+                                .arg(36.6 + 0.001 * ++asked).arg(moved).toUtf8());
+            return false;
+        });
+        QVERIFY2(pass.error.isEmpty(), qPrintable(pass.error));
+        QCOMPARE(pass.named, 1);
+        QVERIFY(!townsIn(dbPath).contains(moved));
+        pass = chitra::townnames::fill(dbPath, basemap, [] { return false; });
+        QCOMPARE(pass.named, 1);
+        QCOMPARE(townsIn(dbPath).value(moved), QString("Monterey"));
+    }
+
     // #744: the app names the towns of photos once the catalog is open, and again after a sync changed it.
     void townNamesFollowTheSync() {
         QTemporaryDir dir;

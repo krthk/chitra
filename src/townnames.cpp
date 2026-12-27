@@ -53,11 +53,11 @@ QByteArray columnBytes(sqlite3_stmt *stmt, int col) {
     return QByteArray(reinterpret_cast<const char *>(sqlite3_column_text(stmt, col)), sqlite3_column_bytes(stmt, col));
 }
 
-struct Named {
-    qint64 row = 0; // in assets
+// A photo to name: its row in assets and where it is.
+struct Photo {
+    qint64 row = 0;
     double lat = 0;
     double lon = 0;
-    QByteArray town;
 };
 
 // Deletes these rows of asset_towns in one transaction.
@@ -151,40 +151,48 @@ Pass fill(const QString &dbPath, Basemap &basemap, const std::function<bool()> &
         pass.removed += std::min<qsizetype>(kChunk, gone.size() - at);
     }
 
-    // The photos to name, a page at a time in the order of their rows (+: not in the order of an index, which
-    // would sort them for each page): named outside any transaction, and written while each is still where it
-    // was named.
-    Statement page(db.db, "SELECT a.rowid, a.latitude, a.longitude FROM assets a LEFT JOIN asset_towns t ON t.asset_row = a.rowid "
-                          "WHERE a.rowid > ?1 AND +a.source_id IN (SELECT source_id FROM sources WHERE kind = 'icloud') "
-                          "AND a.is_deleted = 0 AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
-                          "AND (t.town IS NULL OR t.latitude != a.latitude OR t.longitude != a.longitude) "
-                          "ORDER BY a.rowid LIMIT 2000");
+    // The photos to name, read once: a query for each chunk would go over the library for each one. By the index
+    // of locations, which has all but the source, so only a photo that needs a name has its row read.
+    QVector<Photo> todo;
+    {
+        Statement find(db.db, "SELECT a.rowid, a.latitude, a.longitude FROM assets a INDEXED BY idx_assets_geo "
+                              "LEFT JOIN asset_towns t ON t.asset_row = a.rowid CROSS JOIN assets s ON s.rowid = a.rowid "
+                              "WHERE a.is_deleted = 0 AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
+                              "AND (t.town IS NULL OR t.latitude != a.latitude OR t.longitude != a.longitude) "
+                              "AND s.source_id IN (SELECT source_id FROM sources WHERE kind = 'icloud')");
+        if (!find)
+            return failed(db.error());
+        int rc = SQLITE_ROW;
+        while ((rc = sqlite3_step(find.stmt)) == SQLITE_ROW) {
+            todo.append({sqlite3_column_int64(find.stmt, 0), sqlite3_column_double(find.stmt, 1),
+                         sqlite3_column_double(find.stmt, 2)});
+            if (todo.size() % kChunk == 0 && stopped()) {
+                pass.stopped = true;
+                return pass;
+            }
+        }
+        if (rc != SQLITE_DONE)
+            return failed(db.error());
+    }
+    std::sort(todo.begin(), todo.end(), [](const Photo &a, const Photo &b) { return a.row < b.row; });
+
+    // A chunk at a time, in the order of their rows: named outside any transaction, and written while each is
+    // still where it was read. One that moved, or came, meanwhile is for the pass the sync asks for.
     Statement write(db.db, "INSERT OR REPLACE INTO asset_towns (asset_row, latitude, longitude, town) SELECT ?1, ?2, ?3, ?4 "
                            "WHERE EXISTS (SELECT 1 FROM assets WHERE rowid = ?1 AND latitude = ?2 AND longitude = ?3)");
-    if (!page || !write)
+    if (!write)
         return failed(db.error());
-    qint64 after = 0;
-    QVector<Named> batch;
-    batch.reserve(kChunk);
-    for (;;) {
+    QVector<QByteArray> towns;
+    towns.reserve(kChunk);
+    for (qsizetype at = 0; at < todo.size(); at += kChunk) {
         if (stopped()) {
             pass.stopped = true;
             return pass;
         }
-        batch.clear();
-        sqlite3_bind_int64(page.stmt, 1, after);
-        int rc = SQLITE_ROW;
-        while ((rc = sqlite3_step(page.stmt)) == SQLITE_ROW) {
-            after = sqlite3_column_int64(page.stmt, 0);
-            batch.append({after, sqlite3_column_double(page.stmt, 1), sqlite3_column_double(page.stmt, 2), {}});
-        }
-        sqlite3_reset(page.stmt);
-        if (rc != SQLITE_DONE)
-            return failed(db.error());
-        if (batch.isEmpty())
-            return pass;
-        for (Named &photo : batch)
-            photo.town = basemap.nearestTownName(photo.lat, photo.lon).toUtf8();
+        const qsizetype end = std::min<qsizetype>(at + kChunk, todo.size());
+        towns.clear();
+        for (qsizetype i = at; i < end; ++i)
+            towns.append(basemap.nearestTownName(todo[i].lat, todo[i].lon).toUtf8());
         if (stopped()) {
             pass.stopped = true;
             return pass;
@@ -192,11 +200,11 @@ Pass fill(const QString &dbPath, Basemap &basemap, const std::function<bool()> &
         if (!db.exec("BEGIN IMMEDIATE"))
             return failed(db.error());
         bool ok = true;
-        for (const Named &photo : std::as_const(batch)) {
-            sqlite3_bind_int64(write.stmt, 1, photo.row);
-            sqlite3_bind_double(write.stmt, 2, photo.lat);
-            sqlite3_bind_double(write.stmt, 3, photo.lon);
-            bindText(write.stmt, 4, photo.town);
+        for (qsizetype i = at; i < end; ++i) {
+            sqlite3_bind_int64(write.stmt, 1, todo[i].row);
+            sqlite3_bind_double(write.stmt, 2, todo[i].lat);
+            sqlite3_bind_double(write.stmt, 3, todo[i].lon);
+            bindText(write.stmt, 4, towns[i - at]);
             ok = sqlite3_step(write.stmt) == SQLITE_DONE;
             pass.named += sqlite3_changes(db.db);
             sqlite3_reset(write.stmt);
@@ -207,6 +215,7 @@ Pass fill(const QString &dbPath, Basemap &basemap, const std::function<bool()> &
         if (!db.exec(ok ? "COMMIT" : "ROLLBACK") || !ok)
             return failed(ok ? db.error() : error);
     }
+    return pass;
 }
 
 } // namespace townnames
