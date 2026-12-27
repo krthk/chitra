@@ -710,11 +710,12 @@ class DeltaTests(_Tmp):
         return _query_one(self.db, "SELECT sync_token FROM sync_zones WHERE zone_name = 'PrimarySync'")[0]
 
     def _failing_delta(self, exc: Exception, *, page: int, chunk: int, fail_from: int = 1) -> tuple[FakeZone, EventSink]:
-        """6 new photos (12 change records) plus a deletion, with lookups failing from the Nth on."""
+        """6 new photos that need a lookup (12 change records) plus a deletion, with lookups failing
+        from the Nth on."""
         zone = FakeZone(count=250, changes_page=page)
         self.sync_once(zone)
         zone.remove_permanently([100])
-        zone.add_new(6)
+        zone.add_new_without_fields(6)
         lookups = 0
 
         def hook(kind: str, offset: int) -> None:
@@ -766,7 +767,7 @@ class DeltaTests(_Tmp):
 
     def test_record_throttled_inside_a_successful_lookup_stays_pending(self) -> None:
         zone = self._crawled(250)
-        zone.add_new(1)
+        zone.add_new_without_fields(1)
         srv, _, service = make_server(self.tmp, [zone])
         client = service.library("PrimarySync").all._client
         try:
@@ -781,7 +782,7 @@ class DeltaTests(_Tmp):
 
     def test_shutdown_during_a_lookup_does_not_skip_the_rest_of_the_delta(self) -> None:
         zone = self._crawled(250)
-        zone.add_new(60)  # three lookup batches
+        zone.add_new_without_fields(60)  # three lookup batches
         srv, _, _ = make_server(self.tmp, [zone])
         zone.fault_hook = lambda kind, offset: srv._stop_event.set() if kind == "lookup" else None
         try:
@@ -926,7 +927,8 @@ class DeltaTests(_Tmp):
         zone = FakeZone(count=250, changes_page=10)
         self.sync_once(zone)
         zone.touch_stand_ins([f"SHARED-{i}" for i in range(15)])
-        (new,) = zone.add_new(1)  # its asset and master records are the 16th and 17th
+        # Its asset and master records are the 16th and 17th, and need a lookup.
+        (new,) = zone.add_new_without_fields(1)
         zone.touch_stand_ins([f"SHARED-{i}" for i in range(15, 30)])
         with patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 5):
             # The 4th page request fails: pages 1-3 were read, page 2 is the last read in full.

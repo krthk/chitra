@@ -600,6 +600,30 @@ def _parse_relation_record_name(record_name: str) -> tuple[str, str] | None:
     return record_name[:idx], record_name[idx + len(sep) :]
 
 
+# What _asset_to_row() takes from a photo's two records and iCloud has of every photo it is done
+# with: a record without one of these isn't whole. iCloud leaves out a field that isn't set, so
+# the absence of any other (a favorite's flag, a place) says nothing.
+_ROW_FIELDS = {
+    "CPLAsset": ("masterRef", "assetDate", "addedDate"),
+    "CPLMaster": ("filenameEnc", "itemType", "resOriginalWidth", "resOriginalHeight", "resOriginalRes",
+                  "resOriginalFingerprint", "resJPEGThumbRes", "resJPEGThumbFingerprint"),
+}
+# The master's other files whose checksum goes into the row. Not every photo has them, but one that
+# comes without its fingerprint would leave the photo with the checksum of another file. (Of the rest,
+# the videos and the CPLAsset's own files, the row takes no checksum: only that they are there.)
+_ROW_FILES = ("resOriginalAlt", "resJPEGMed")
+
+
+def _has_row_fields(rec: Any) -> bool:
+    """Whether a photo can be stored from this asset or master; False for a record of another type."""
+    kind = getattr(rec, "recordType", "")
+    wanted = _ROW_FIELDS.get(kind, ())
+    if kind == "CPLMaster":
+        wanted += tuple(f"{file}Fingerprint" for file in _ROW_FILES if _field_val(rec, f"{file}Res") is not None)
+    return (bool(wanted) and not rec.deleted and getattr(rec, "serverErrorCode", None) is None
+            and all(_field_val(rec, name) is not None for name in wanted))
+
+
 def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> AssetRow:
     asset_rec = getattr(asset, "asset_record", None) or {}
     master_rec = getattr(asset, "master_record", None) or {}

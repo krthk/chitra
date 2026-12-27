@@ -166,7 +166,7 @@ class SignOutTests(AccountTestCase):
         zone.download_hook = hang
         self.send("fetch_assets", tier="original", asset_ids=["alice-A0000007"])
         self.assertTrue(download_held.wait(timeout=5))
-        zone.add_new(3)
+        zone.add_new_without_fields(3)
         held, release = self.hold_zone(zone, "lookup")
         self.send("sync_start", mode="incremental")
         self.assertTrue(held.wait(timeout=5))
@@ -478,7 +478,7 @@ class AccountMismatchTests(AccountTestCase):
 
     def test_the_old_account_s_late_sync_cannot_write_into_the_cleared_library(self) -> None:
         zone = self.zones[ALICE]
-        zone.add_new(3)
+        zone.add_new_without_fields(3)
         held, release = self.hold_zone(zone, "lookup")
         self.send("sync_start", mode="incremental")
         self.assertTrue(held.wait(timeout=5))
