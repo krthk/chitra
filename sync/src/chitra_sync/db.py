@@ -11,7 +11,7 @@ import os
 import sqlite3
 import threading
 import time
-from dataclasses import astuple, dataclass, fields
+from dataclasses import astuple, dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
@@ -1400,8 +1400,10 @@ class SyncDatabase:
         refresh its cover & count.
 
         When ``only_replace_zone`` is set (e.g. ``'PrimarySync'`` on a Shared Library account),
-        existing memberships pointing to assets in other zones (``SharedSync-*``) are preserved.
-        So are those awaiting the listing (``add_album_member``) that ``members`` leaves out.
+        existing memberships pointing to assets in other zones (``SharedSync-*``) are preserved,
+        and a photo still in the album keeps what its relation said of it: the listing doesn't say
+        which photo is the album's key, and the relation comes again only once it changes.
+        Memberships awaiting the listing (``add_album_member``) that ``members`` leaves out stay too.
         Those that Chitra took out of the album (``remove_album_members``) stay out.
         Returns ``(db_changes, resolved_cover_asset_id)``.
         """
@@ -1412,6 +1414,11 @@ class SyncDatabase:
             rows = [m for m in rows if (source_id, album_id, m.asset_id) not in self._removed_members]
             before = self._conn.total_changes
             if only_replace_zone:
+                kept = {str(r[0]): r for r in cur.execute(
+                    "SELECT asset_id, position, added_epoch_ms, is_key_asset FROM album_assets"
+                    " WHERE source_id = ? AND album_id = ? AND awaiting_listing = 0", (source_id, album_id))}
+                rows = [replace(m, position=k[1], added_epoch_ms=k[2], is_key_asset=bool(k[3]))
+                        if (k := kept.get(m.asset_id)) else m for m in rows]
                 # Looked up member by member: NOT IN would list every photo of the other zones
                 # for each album (#820).
                 cur.execute(

@@ -976,6 +976,10 @@ removes the ones iCloud says are gone (deleted, marked deleted or not found). A 
 fails or gives no clear answer keeps the photo and leaves the membership checkpoint pending, so
 the next sync asks again.
 
+A listing doesn't say which photo is the album's cover; its relation does (`isKeyAsset`). On an
+account with a Shared Library, where the relations are read, a photo that stays in a re-read album
+therefore keeps what its relation said (`replace_album_members`): the relation comes again only when it changes.
+
 ### Schema Migrations (F0.3)
 
 The schema is defined only by the numbered SQL files in `share/migrations/NNN_name.sql`. `PRAGMA user_version` records the last one applied. Both processes run the same files with the same rules: C++ `SchemaMigrations` (`src/schemamigrations.*`, called from `CatalogDb::open`) and Python `chitra_sync.schema` (called from `SyncDatabase.__init__`).
