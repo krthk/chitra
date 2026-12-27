@@ -1288,6 +1288,7 @@ private:
     // How the photos of the grid look as covers (#843), by flat index: only while Years or Months shows.
     enum class Looks { None, Reading, Known };
     Looks m_looksState = Looks::None;
+    bool m_hasIndex = true;            // false: none when the catalog was last read, so there is nothing to wait for
     std::vector<PhotoLook> m_looks;    // empty: no index, so the catalog's facts decide
     std::atomic<int> m_looksRead = 0;  // the newest read: an older one stops, and what it found is for nothing
     qint64 m_lastThumbBytes = -1;

@@ -3324,7 +3324,12 @@ private slots:
         backend.setGridGranularity("days");
         worker.removeIndex();
         backend.setGridGranularity("months");
-        QCOMPARE(pictures(backend.monthSummaries()), QString("0 2 5")); // at once
+        QTRY_COMPARE_WITH_TIMEOUT(pictures(backend.monthSummaries()), QString("0 2 5"), kWorkerMs);
+        backend.setGridGranularity("days");
+        backend.setView("favorites"); // what reads its photos sees that there is no index: nothing to wait for
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 1, kWorkerMs);
+        backend.setGridGranularity("months");
+        QCOMPARE(pictures(backend.monthSummaries()), QString("5")); // at once
         QCOMPARE(backend.monthSummaries().first().toMap().value("heroes").toList().first().toMap().value("focusX").toDouble(), 0.5);
     }
 

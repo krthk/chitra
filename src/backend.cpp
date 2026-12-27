@@ -1518,6 +1518,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
     }
     if (msg.generation != m_loadGeneration)
         return;
+    if (msg.kind == CatalogLoader::Message::Kind::FirstPart || msg.kind == CatalogLoader::Message::Kind::Update)
+        m_hasIndex = msg.hasIndex;
     switch (msg.kind) {
     case CatalogLoader::Message::Kind::FirstPart: {
         const SearchResultPtr committed = m_pendingSearch;
@@ -2898,6 +2900,7 @@ IndexJob *Backend::indexJob() {
             if (m_search)
                 m_search->indexChanged(); // the shelf's people
             // The covers of Years and Months on screen stay; the next to be made have the new scores.
+            m_hasIndex = true; // it may have made one
             const bool waiting = m_looksState == Looks::Reading;
             forgetLooks();
             if (waiting)
@@ -4431,7 +4434,7 @@ void Backend::rebuildSummariesIfActive() {
 }
 
 void Backend::readLooks() {
-    if (m_opts.demo || !indexworker::hasIndex(m_opts.dataDir)) {
+    if (m_opts.demo || !m_hasIndex) {
         m_looksState = Looks::Known;
         return;
     }

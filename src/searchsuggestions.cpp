@@ -320,12 +320,14 @@ void SearchSuggestions::startCount() {
             covers << recent.cover;
     }
     m_pool.start([this, generation = m_generation.load(), chips = m_chips, library = m_library, paths = m_paths, ordered,
-                  epoch = m_indexEpoch, catalogEpoch = m_catalogEpoch, covers] {
+                  epoch = m_indexEpoch, catalogEpoch = m_catalogEpoch, covers]() mutable {
         const auto stop = [this, generation] { return generation != m_generation; };
         if (stop())
             return;
         QString error;
         const std::shared_ptr<Answer> answer = count(chips, library, paths, stop, &error);
+        if (error.isEmpty() && !answer->all.best.cover.isEmpty())
+            covers << answer->all.best.cover; // to be one of theirs, and kept
         if (error.isEmpty() && !covers.isEmpty()) {
             // The recent searches' pictures, should one have been hidden or deleted since.
             query::Catalog catalog(paths.dataDir, paths.cacheDir);

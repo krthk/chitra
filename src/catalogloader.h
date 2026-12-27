@@ -43,6 +43,7 @@ public:
         bool editedChanged = false; // Update: any edited_checksum changed (#537)
         bool consistent = true;    // LoadDone: rows matched the skeleton
         CatalogCounts counts;      // FirstPart, Update
+        bool hasIndex = false;     // FirstPart, Update: the library has an image index
         QVector<AlbumInfo> albums; // Albums: every active album with live counts (unsorted)
         QString error;             // Failed, Albums (the list could not be read)
     };

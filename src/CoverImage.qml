@@ -13,7 +13,7 @@ Item {
     property alias sourceSize: picture.sourceSize
     property alias asynchronous: picture.asynchronous
     property alias cache: picture.cache
-    property alias retainWhileLoading: picture.retainWhileLoading
+    property bool retainWhileLoading: false // from Qt 6.8 on
     readonly property alias status: picture.status
 
     // The point of the picture on screen, which with retainWhileLoading is the old one until
@@ -24,6 +24,9 @@ Item {
     function takeFocus() {
         if (picture.status === Image.Loading)
             return
+        // Not while it loads: that would drop what is loading (see LoadingThumbnail).
+        if (retainWhileLoading && "retainWhileLoading" in picture && !picture["retainWhileLoading"])
+            picture["retainWhileLoading"] = true
         shownX = focusX === undefined ? 0.5 : focusX
         shownY = focusY === undefined ? 0.5 : focusY
     }

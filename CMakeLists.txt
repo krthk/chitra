@@ -341,14 +341,14 @@ if(chitra_naming_python)
   add_test(NAME chitra_index_covers_tests
     COMMAND "${chitra_naming_python}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_covers.py" -v)
 elseif(CHITRA_REQUIRE_NAMING_TESTS)
-  message(FATAL_ERROR "No Python with numpy for chitra_index_names_tests: install python-numpy, or pass -DCHITRA_NAMING_PYTHON")
+  message(FATAL_ERROR "No Python with numpy for chitra_index_names_tests and chitra_index_covers_tests: install python-numpy, or pass -DCHITRA_NAMING_PYTHON")
 else()
-  set(chitra_skip_naming "No Python with numpy: the face naming tests are skipped (pass -DCHITRA_NAMING_PYTHON=<a python with numpy>)")
+  set(chitra_skip_naming "No Python with numpy: the face naming and cover score tests are skipped (pass -DCHITRA_NAMING_PYTHON=<a python with numpy>)")
   message(STATUS "${chitra_skip_naming}")
   add_test(NAME chitra_index_names_tests COMMAND "${CMAKE_COMMAND}" -E echo "${chitra_skip_naming}")
-  set_tests_properties(chitra_index_names_tests PROPERTIES SKIP_REGULAR_EXPRESSION "face naming tests are skipped")
+  set_tests_properties(chitra_index_names_tests PROPERTIES SKIP_REGULAR_EXPRESSION "cover score tests are skipped")
   add_test(NAME chitra_index_covers_tests COMMAND "${CMAKE_COMMAND}" -E echo "${chitra_skip_naming}")
-  set_tests_properties(chitra_index_covers_tests PROPERTIES SKIP_REGULAR_EXPRESSION "face naming tests are skipped")
+  set_tests_properties(chitra_index_covers_tests PROPERTIES SKIP_REGULAR_EXPRESSION "cover score tests are skipped")
 endif()
 # The commands that drive it, in the built binary.
 add_test(NAME chitra_cli_index_tests

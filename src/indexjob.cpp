@@ -195,7 +195,7 @@ void IndexJob::takeStatus(const QJsonObject &status) {
                            || status.value(QStringLiteral("sharper")).toInteger() > 0
                            || of("text", "waiting") > of("text", "needs_larger") || of("text", "larger_here") > 0
                            || of("faces", "waiting") > of("faces", "needs_larger") || of("faces", "crops") > 0
-                           || status.value(QStringLiteral("covers_due")).toBool(); // once, after an update (#843)
+                           || status.value(QStringLiteral("covers_due")).toBool(); // after an update, or a stopped build (#843)
         const bool names = status.value(QStringLiteral("faces"))[QLatin1String("names_due")].toBool();
         plan.insert(QStringLiteral("local"), local || names);
         plan.insert(QStringLiteral("onlyNames"), names && !local); // AutoIndex names once its fetching is done
