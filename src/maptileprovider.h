@@ -60,10 +60,13 @@ public:
 
     // Where the map looks, in tiles of level z (halves of the view's width and height included).
     // Tiles asked for are drawn in the order the eye wants them: those in view first, from the
-    // middle out, then the ring kept around the view for panning, then another level's.
+    // middle out, then the ring kept around the view for panning, then another level's. A thread
+    // that is free takes the best tile for where the map looks by then, not when it was asked for.
     void setViewFocus(int z, double centerX, double centerY, double halfWidth, double halfHeight);
     // The higher, the sooner. Public for unit tests.
     int renderPriority(int z, int x, int y) const;
+    // The threads that draw tiles. Public for unit tests.
+    QThreadPool *renderPool() { return &m_renderPool; }
 
     // Shared lazily-loaded Basemap instance (for screen-space labels, search, reverse geocoding).
     Basemap *basemap() const { return m_basemap.get(); }
@@ -88,8 +91,16 @@ private:
         bool valid = false;
     };
 
+    struct PendingTile {
+        QString key;
+        TileCoord coord;
+        int pixelSize = 0;
+    };
+
     static TileCoord parseTileId(const QString &id);
-    void renderAndDeliver(const QString &key, const TileCoord &coord, int pixelSize);
+    int priorityLocked(int z, int x, int y) const;
+    // Draws the tile that is wanted most of those waiting, if any.
+    void renderNext();
     void deliverTile(const QString &key, const QImage &image);
 
     std::atomic<bool> m_stopping{false};
@@ -105,6 +116,8 @@ private:
     QCache<QString, QImage> m_memCache;
     // Responses that are alive: each one detaches itself before it is destroyed.
     QHash<QString, QList<MapTileResponse *>> m_waiters;
+    // Asked for and not begun. One renderNext() is queued for each.
+    QVector<PendingTile> m_pending;
 
     QThreadPool m_renderPool;
 };

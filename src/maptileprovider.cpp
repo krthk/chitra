@@ -98,6 +98,10 @@ void MapTileProvider::setViewFocus(int z, double centerX, double centerY, double
 
 int MapTileProvider::renderPriority(int z, int x, int y) const {
     QMutexLocker locker(&m_mutex);
+    return priorityLocked(z, x, y);
+}
+
+int MapTileProvider::priorityLocked(int z, int x, int y) const {
     if (z != m_focusZ)
         return -200;
     // To the tile's middle, the short way around the world.
@@ -185,26 +189,47 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
         auto &waiters = m_waiters[key];
         const bool alreadyPending = !waiters.isEmpty();
         waiters.append(resp);
-        if (alreadyPending)
+        // Still waiting from an image that has gone since: it is drawn for this one.
+        if (alreadyPending
+            || std::any_of(m_pending.cbegin(), m_pending.cend(), [&](const PendingTile &t) { return t.key == key; }))
             return resp;
+        m_pending.push_back({key, coord, pixelSize});
     }
 
-    m_renderPool.start([this, key, coord, pixelSize] { renderAndDeliver(key, coord, pixelSize); },
-                       renderPriority(coord.z, coord.x, coord.y));
+    m_renderPool.start([this] { renderNext(); });
 
     return resp;
 }
 
-void MapTileProvider::renderAndDeliver(const QString &key, const TileCoord &coord, int pixelSize) {
+void MapTileProvider::renderNext() {
+    PendingTile next;
     {
         QMutexLocker locker(&m_mutex);
-        if (m_stopping.load() || m_waiters.value(key).isEmpty())
+        if (m_stopping.load())
             return;
+        int best = -1;
+        int bestPriority = 0;
+        for (int i = 0; i < m_pending.size();) {
+            const PendingTile &tile = m_pending.at(i);
+            if (!m_waiters.contains(tile.key)) { // no image wants it any more
+                m_pending.removeAt(i);
+                continue;
+            }
+            const int priority = priorityLocked(tile.coord.z, tile.coord.x, tile.coord.y);
+            if (best < 0 || priority > bestPriority) {
+                best = i;
+                bestPriority = priority;
+            }
+            ++i;
+        }
+        if (best < 0)
+            return;
+        next = m_pending.takeAt(best);
     }
     QImage rendered;
     if (m_basemap)
-        rendered = m_basemap->renderTile(coord.style, coord.z, coord.x, coord.y, pixelSize);
-    deliverTile(key, rendered);
+        rendered = m_basemap->renderTile(next.coord.style, next.coord.z, next.coord.x, next.coord.y, next.pixelSize);
+    deliverTile(next.key, rendered);
 }
 
 void MapTileProvider::detachWaiter(const QString &key, MapTileResponse *response) {

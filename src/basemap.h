@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <QCache>
 #include <QImage>
 #include <QMutex>
@@ -94,6 +95,10 @@ public:
 
     void unload();
 
+    // For tests: fills each polygon feature whole, as one path. The pieces and bands it is drawn in
+    // otherwise are there for speed and have to give the same picture.
+    void setWholeFills(bool whole);
+
 private:
     struct TileEntry {
         quint32 key = 0; // x | (y << 16)
@@ -137,10 +142,11 @@ private:
     QVariantList rankedPlaces(int limit, const std::function<int(const QString &)> &scoreOf);
     std::shared_ptr<const DecodedTile> loadSourceTile(int levelIdx, int srcX, int srcY);
     std::shared_ptr<const QImage> loadReliefTile(int reliefLevelIdx, int rx, int ry);
-    static std::shared_ptr<DecodedTile> decodeTileBlob(const QByteArray &raw);
+    static std::shared_ptr<DecodedTile> decodeTileBlob(const QByteArray &raw, bool pieces);
 
     QString m_configuredPath;
     mutable QMutex m_mutex;
+    std::atomic<bool> m_wholeFills{false};
     QString m_filePath;
     bool m_loadAttempted = false;
     bool m_valid = false;

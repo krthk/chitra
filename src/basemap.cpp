@@ -247,6 +247,12 @@ bool Basemap::ensureLoaded() {
     return m_valid;
 }
 
+void Basemap::setWholeFills(bool whole) {
+    QMutexLocker locker(&m_mutex);
+    m_wholeFills.store(whole);
+    m_tileCache.clear();
+}
+
 void Basemap::unload() {
     QMutexLocker locker(&m_mutex);
     m_tileCache.clear();
@@ -408,7 +414,7 @@ bool Basemap::loadLocked() {
     return true;
 }
 
-std::shared_ptr<Basemap::DecodedTile> Basemap::decodeTileBlob(const QByteArray &raw) {
+std::shared_ptr<Basemap::DecodedTile> Basemap::decodeTileBlob(const QByteArray &raw, bool pieces) {
     auto tile = std::make_shared<DecodedTile>();
     const auto *p = reinterpret_cast<const uchar *>(raw.constData());
     const auto *end = p + raw.size();
@@ -433,7 +439,7 @@ std::shared_ptr<Basemap::DecodedTile> Basemap::decodeTileBlob(const QByteArray &
         // ring in the file; a ring of another polygon that lies inside may share the path too, since
         // the fill is odd-even. Each piece has its own bounds, so a tile skips those outside it.
         // Lines stay whole: where two ends meet, a see-through pen would draw twice.
-        const bool polygon = feat.layer <= LayerLake;
+        const bool polygon = pieces && feat.layer <= LayerLake;
         Feature piece = feat;
         qint16 outerMinX = 0, outerMinY = 0, outerMaxX = 0, outerMaxY = 0;
         const auto finishPiece = [&] {
@@ -526,7 +532,7 @@ std::shared_ptr<const Basemap::DecodedTile> Basemap::loadSourceTile(int levelIdx
     if (raw.isEmpty())
         return nullptr;
 
-    std::shared_ptr<const DecodedTile> decoded = decodeTileBlob(raw);
+    std::shared_ptr<const DecodedTile> decoded = decodeTileBlob(raw, !m_wholeFills.load());
     if (!decoded)
         return nullptr;
 
@@ -718,11 +724,12 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
         const double bandSpan = double(kBandRows) / scale;
         QVector<QVector<QPointF>> bandPts(bandCount);
         // Adds the polygon's paths to `out`: its outline, or one path per band it reaches. Says which.
+        const bool wholeFills = m_wholeFills.load();
         auto bandPaths = [&](const Feature &feat, QVector<QPainterPath> &out) {
             int points = 0;
             for (const auto &pts : feat.parts)
                 points += int(pts.size());
-            if (points < kBandMinPoints) {
+            if (wholeFills || points < kBandMinPoints) {
                 QPainterPath path = buildPath(feat, true);
                 if (!path.isEmpty())
                     out.push_back(std::move(path));

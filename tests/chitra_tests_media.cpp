@@ -3971,39 +3971,90 @@ private slots:
         QVERIFY(provider.renderPriority(4, 15, 5) > provider.renderPriority(4, 2, 5));
         provider.setViewFocus(4, 8.5, 5.5, 1.0, 1.0);
 
+        // One thread, held until everything is asked for: tiles are then finished in the order they
+        // are taken.
+        QThreadPool *pool = provider.renderPool();
+        pool->setMaxThreadCount(1);
+        QSemaphore gate;
+        pool->start([&gate] { gate.acquire(); });
+        auto open = qScopeGuard([&gate] { gate.release(); });
         std::vector<std::unique_ptr<QQuickImageResponse>> responses;
         QStringList order;
-        const auto ask = [&](const QString &id, int px) {
-            responses.emplace_back(provider.requestImageResponse(id, QSize(px, px)));
+        const auto ask = [&](const QString &id) {
+            responses.emplace_back(provider.requestImageResponse(id, QSize(256, 256)));
             QObject::connect(responses.back().get(), &QQuickImageResponse::finished, [&order, id] { order << id; });
         };
-        // Slow tiles, full of coast, keep every thread busy while the others queue up.
-        for (const char *slow : {"dark/1/0/0", "dark/1/1/0", "dark/2/1/1", "dark/2/2/1"})
-            ask(QString::fromLatin1(slow), 1024);
-        for (int y = 9; y <= 12; ++y) {
-            for (int x = 0; x < 10; ++x)
-                ask(QStringLiteral("dark/4/%1/%2").arg(x).arg(y), 256);
-        }
-        QStringList inView;
-        for (int y = 4; y <= 6; ++y) {
-            for (int x = 7; x <= 9; ++x) {
-                inView << QStringLiteral("dark/4/%1/%2").arg(x).arg(y);
-                ask(inView.last(), 256);
+        const auto tiles = [](int z, int x0, int x1, int y0, int y1) {
+            QStringList ids;
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x)
+                    ids << QStringLiteral("dark/%1/%2/%3").arg(z).arg(x).arg(y);
             }
-        }
+            return ids;
+        };
+        const QStringList otherLevel = tiles(3, 2, 4, 3, 3);
+        const QStringList far = tiles(4, 0, 9, 9, 12);
+        const QStringList firstView = tiles(4, 7, 9, 4, 6);
+        for (const QString &id : otherLevel + far + firstView)
+            ask(id);
+        // The map moves before a thread is free: what is in view by then comes first, though it was
+        // asked for as part of the ring, and the view it left waits with the rest.
+        provider.setViewFocus(4, 3.5, 10.5, 1.0, 1.0);
+        const QStringList nowInView = tiles(4, 2, 4, 9, 11);
+        open.dismiss();
+        gate.release();
         QTRY_COMPARE_WITH_TIMEOUT(int(order.size()), int(responses.size()), 60000);
-        int last = 0;
-        for (const QString &id : std::as_const(inView))
-            last = std::max(last, int(order.indexOf(id)));
-        // Behind the slow four and the nine themselves, and a tile each other thread took meanwhile.
-        // In the order asked for, the last of them is the 53rd.
-        QVERIFY2(last < 25, qPrintable(QString("The last tile in view was number %1 of %2: %3")
-                                           .arg(last + 1).arg(order.size()).arg(order.join(' '))));
+        QCOMPARE(order.first(), QString("dark/4/3/10")); // the middle of the view
+        QStringList first = order.mid(0, nowInView.size()), expected = nowInView;
+        first.sort();
+        expected.sort();
+        QVERIFY2(first == expected, qPrintable(order.join(' ')));
+        QStringList last = order.mid(order.size() - otherLevel.size());
+        last.sort();
+        QVERIFY2(last == otherLevel, qPrintable(order.join(' ')));
+        // Nearer the view before farther from it.
+        QVERIFY2(order.indexOf("dark/4/5/10") < order.indexOf("dark/4/8/5"), qPrintable(order.join(' ')));
     }
 
-    // Big polygons are filled in bands of rows, and a layer's polygons one by one (#855). The map
-    // must not show it: the same land and water whatever the tile's size (the bands of a small and
-    // a large tile fall on different places), no line along a cut, and seas and holes where they are.
+    // Polygons are drawn in pieces and bands of rows because that is quicker. The picture has to be
+    // the one that filling each feature whole gives: land, lakes, ice, towns and relief, in both styles.
+    void basemapPiecesAndBandsDrawWhatWholeFillsDo() {
+        chitra::Basemap bm(chitra::Basemap::findBasemapFile());
+        const std::tuple<int, int, int> tiles[] = {{0, 0, 0},   {1, 1, 0},   {2, 2, 1},    {3, 4, 2},    {3, 1, 3},     {4, 8, 5},
+                                                   {5, 9, 12},  {5, 17, 10}, {6, 33, 21},  {7, 66, 43},  {8, 135, 93},  {10, 301, 385}};
+        for (const QString style : {"light", "dark"}) {
+            for (const int px : {384, 768}) {
+                QVector<QImage> fast;
+                bm.setWholeFills(false);
+                for (const auto &[z, x, y] : tiles)
+                    fast.push_back(bm.renderTile(style, z, x, y, px));
+                bm.setWholeFills(true);
+                int at = 0;
+                for (const auto &[z, x, y] : tiles) {
+                    const QImage whole = bm.renderTile(style, z, x, y, px);
+                    const QImage &pieces = fast.at(at++);
+                    QCOMPARE(pieces.size(), whole.size());
+                    int worst = 0, off = 0;
+                    for (int row = 0; row < px; ++row) {
+                        const QRgb *a = reinterpret_cast<const QRgb *>(pieces.constScanLine(row));
+                        const QRgb *b = reinterpret_cast<const QRgb *>(whole.constScanLine(row));
+                        for (int col = 0; col < px; ++col) {
+                            const int d = std::max({std::abs(qRed(a[col]) - qRed(b[col])), std::abs(qGreen(a[col]) - qGreen(b[col])),
+                                                    std::abs(qBlue(a[col]) - qBlue(b[col]))});
+                            worst = std::max(worst, d);
+                            off += d > 2;
+                        }
+                    }
+                    // Where two pieces touch, the edge of each is smoothed alone: a few pixels of a
+                    // coast differ by a little (26 at most, by 11 levels). A lost island, hole or
+                    // band, or a cut beside a row, is hundreds of pixels.
+                    QVERIFY2(worst <= 48 && off <= 80, qPrintable(QString("%1 tile %2/%3/%4 at %5 px: worst %6, %7 pixels off")
+                                                         .arg(style).arg(z).arg(x).arg(y).arg(px).arg(worst).arg(off)));
+                }
+            }
+        }
+    }
+
     void basemapTilesShowTheSameMapAtEverySize() {
         chitra::Basemap bm(chitra::Basemap::findBasemapFile());
         const auto isWater = [](QRgb c) { return qBlue(c) - qRed(c) > 10; }; // in the light style
