@@ -35,7 +35,7 @@ import tempfile
 import unittest
 from contextlib import ExitStack, closing
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 from unittest.mock import patch
 
 from fake_cloudkit import FakeAsset, FakeZone
@@ -55,6 +55,7 @@ LEFT_OUT = {"CPLAsset": ("masterRef", "assetDate", "addedDate"),
             "CPLMaster": ("filenameEnc", "itemType", "resOriginalWidth", "resOriginalHeight", "resOriginalRes",
                           "resOriginalFingerprint", "resJPEGThumbRes", "resJPEGThumbFingerprint",
                           "resJPEGMedFingerprint", "resOriginalAltFingerprint")}
+OPTIONAL_FILES = ("resJPEGMedFingerprint", "resOriginalAltFingerprint")
 SEEDS = int(os.environ.get("FEED_DIFF_SEEDS", "16"))
 ROUNDS = 7
 
@@ -66,14 +67,21 @@ class Killed(BaseException):
 Op = tuple[Any, ...]
 
 
+def alternatives(zone: FakeZone, keys: Iterable[int]) -> None:
+    """A third of the photos have an alternative original (a RAW's JPEG), whose checksum the row takes."""
+    for key in keys:
+        if key % 3 == 1:
+            zone.master_details.setdefault(key, {}).update(FakeZone._file("resOriginalAlt", key))
+
+
 def apply(zones: list[FakeZone], op: Op) -> None:
     """One change in iCloud, the same in each copy of the library."""
     kind, z, *args = op
     zone = zones[z]
     if kind == "new":
-        zone.add_new(args[0])
+        alternatives(zone, zone.add_new(args[0]))
     elif kind == "new_bare":
-        zone.add_new_without_fields(args[0])
+        alternatives(zone, zone.add_new_without_fields(args[0]))
     elif kind == "duplicate":  # a new photo that keeps another one's master
         (new,) = zone.add_new(1)
         zone.shared_masters[new] = args[0]
@@ -97,8 +105,10 @@ def apply(zones: list[FakeZone], op: Op) -> None:
     elif kind == "master_change":  # its files change, and the photos it is the master of change with it
         for key in args[0]:
             master = zone.master_key(key)
-            zone.master_details[master] = {f"{file}Fingerprint": f"{file}{master}.v{args[1]}"
-                                           for file in ("resJPEGThumb", "resJPEGMed")}
+            details = zone.master_details.setdefault(master, {})  # an alternative original stays, and changes too
+            details |= {f"{file}Fingerprint": f"{file}{master}.v{args[1]}"
+                        for file in ("resJPEGThumb", "resJPEGMed", "resOriginalAlt")
+                        if file != "resOriginalAlt" or "resOriginalAltRes" in details}
             zone.changes.append((zone.master_name(master), "CPLMaster", False))
             for other in range(zone.next_key):
                 if zone.master_key(other) == master and zone.exists(other):
@@ -132,6 +142,7 @@ def library() -> list[FakeZone]:
     zones = [FakeZone(count=40), FakeZone("SharedSync-A", 24, prefix="S")]
     for zone in zones:
         zone.soft_delete([3])
+        alternatives(zone, range(zone.next_key))
     zones[0].add_album("AL1", [1, 2, 5, 8])
     zones[0].add_album("AL2", [])
     return zones
@@ -282,7 +293,12 @@ def plan(rng: random.Random, zones: list[FakeZone], draw: Draw, tokens: list[str
                 p.feed_leaves_out[z].add(name)
             elif roll < odd * 0.75:  # fields every finished photo has, or a file's fingerprint
                 record = zone.photo_record(name)
-                if fields := [f for f in LEFT_OUT[record["recordType"]] if f in record["fields"]]:
+                fields = [f for f in LEFT_OUT[record["recordType"]] if f in record["fields"]]
+                # Half the time only the fingerprint of a file not every photo has: those need a rule of
+                # their own, and the alternative original is on a third of the masters.
+                if (fingerprints := [f for f in fields if f in OPTIONAL_FILES]) and rng.random() < 0.5:
+                    p.feed_fields[z][name] = {rng.choice(fingerprints): None}
+                elif fields:
                     p.feed_fields[z][name] = dict.fromkeys(rng.sample(fields, min(len(fields), rng.randint(1, 3))))
         p.odd_from[z] = rng.choice((1, 1, 2, 3))
         if rng.random() < 0.15:  # throttled in the feed and in the lookup that follows: both paths wait
