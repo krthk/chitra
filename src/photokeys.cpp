@@ -27,24 +27,29 @@ std::string_view PhotoKeys::text(qsizetype part) const {
 }
 
 void PhotoKeys::index() {
+    m_slots = table();
+}
+
+std::vector<qint32> PhotoKeys::table() const {
     size_t count = 16;
     while (count < m_ends.size() * 2)
         count *= 2;
-    m_slots.assign(count, -1);
+    std::vector<qint32> out(count, -1);
     for (qsizetype at = 0; at < size(); ++at) {
         size_t slot = hashOf(source(at), id(at)) & (count - 1);
-        while (m_slots[slot] >= 0)
+        while (out[slot] >= 0)
             slot = (slot + 1) & (count - 1);
-        m_slots[slot] = qint32(at);
+        out[slot] = qint32(at);
     }
+    return out;
 }
 
-qsizetype PhotoKeys::find(std::string_view source, std::string_view id, qsizetype guess) const {
+qsizetype PhotoKeys::find(const std::vector<qint32> &table, std::string_view source, std::string_view id, qsizetype guess) const {
     if (guess < size() && this->id(guess) == id && this->source(guess) == source)
         return guess;
-    const size_t mask = m_slots.size() - 1;
-    for (size_t slot = hashOf(source, id) & mask; m_slots[slot] >= 0; slot = (slot + 1) & mask) {
-        const qsizetype at = m_slots[slot];
+    const size_t mask = table.size() - 1;
+    for (size_t slot = hashOf(source, id) & mask; table[slot] >= 0; slot = (slot + 1) & mask) {
+        const qsizetype at = table[slot];
         if (this->id(at) == id && this->source(at) == source)
             return at;
     }

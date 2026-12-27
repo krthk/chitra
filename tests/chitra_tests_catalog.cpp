@@ -244,7 +244,6 @@ QVector<chitra::CatalogFilter> everyKindOfView() {
     hits->keys.add("icloud", "a-0000-000");
     hits->keys.add("icloud", "a-0001-002");
     hits->keys.add("icloud_shared", "s");
-    hits->keys.index();
     hits->ranked = true;
     views[10].hits = hits;
     views[11].firstDay = 20261129;

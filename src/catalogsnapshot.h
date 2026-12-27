@@ -198,7 +198,7 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
 
 // The photos a search found (#465), as the grid is to show them.
 struct SearchHits {
-    PhotoKeys keys;      // best first, or newest first; index()ed before it is shared
+    PhotoKeys keys;      // best first, or newest first
     bool ranked = false; // in that order and without days, not by date
 };
 using SearchHitsPtr = std::shared_ptr<const SearchHits>;

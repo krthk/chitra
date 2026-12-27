@@ -5385,7 +5385,7 @@ private slots:
     // field's do, or are any photos at all. Written after the library was read, a favorite or a delete changes no photo
     // it finds, and a new photo makes it read the catalog instead; once read again, the library is the catalog's.
     void searchFromMemoryIsTheCatalogsRead() {
-        const QStringList ids = {"a", "a0", "a00", "B", "b", "b-1", "Z", "\u00e9", "e\u0301", "\u65e5", "~", "0"};
+        const QStringList ids = {"a", "a0", "a00", "B", "b", "b-1", "Z", "\u00e9", "e\u0301", "\u65e5", "~", "0", "q\"", "s\\", "t\t"};
         const QStringList cameras = {"Apple iPhone 15", "Canon EOS R5", "Sony A7"};
         const int days[] = {0, 20231231, 20240101, 20240101, 20240615, 20250102};
         int compared = 0, fellBack = 0, photos = 0;
@@ -5546,7 +5546,6 @@ private slots:
                     chitra::PhotoKeys hits;
                     for (const chitra::query::Matches::Match &photo : matches.photos)
                         hits.add(photo.source.toStdString(), photo.id.toStdString());
-                    hits.index();
                     compare(hits, firstDay, lastDay, exact, matched);
                     if (QTest::currentTestFailed())
                         return;
@@ -5565,7 +5564,6 @@ private slots:
                 chitra::PhotoKeys hits;
                 for (const QString &key : some)
                     hits.add(key.section('|', 0, 0).toStdString(), key.section('|', 1).toStdString());
-                hits.index();
                 const int firstDay = below(3) == 0 ? days[1 + below(5)] : 0;
                 compare(hits, firstDay, below(3) == 0 ? days[1 + below(5)] : 0, true, false);
                 if (QTest::currentTestFailed())

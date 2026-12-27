@@ -10,8 +10,6 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QSet>
 
 #include <sqlite3.h>
@@ -54,6 +52,40 @@ QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix) {
 }
 
 namespace {
+
+// The photos' keys as json_each() reads them: [["source_id","asset_id"],...]. Written directly, so that a search's read
+// of 174,000 photos spends 7 ms on it rather than 100 with QJsonDocument (#864), and nothing is kept between reads.
+std::string keysJson(const PhotoKeys &keys) {
+    std::string out;
+    out.reserve(size_t(keys.size()) * 48 + 2);
+    const auto quoted = [&out](std::string_view text) {
+        out += '"';
+        for (const char c : text) {
+            if (c == '"' || c == '\\') {
+                out += '\\';
+                out += c;
+            } else if (static_cast<unsigned char>(c) < 0x20) {
+                static constexpr char hex[] = "0123456789abcdef";
+                out += "\\u00";
+                out += hex[c >> 4];
+                out += hex[c & 15];
+            } else {
+                out += c;
+            }
+        }
+        out += '"';
+    };
+    out += '[';
+    for (qsizetype at = 0; at < keys.size(); ++at) {
+        out += at == 0 ? "[" : ",[";
+        quoted(keys.source(at));
+        out += ',';
+        quoted(keys.id(at));
+        out += ']';
+    }
+    out += ']';
+    return out;
+}
 
 QString columnText(sqlite3_stmt *stmt, int col) {
     const unsigned char *text = sqlite3_column_text(stmt, col);
@@ -784,15 +816,9 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     sqlite3_stmt *stmt = nullptr;
     if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr)))
         return false;
-    if (filter.hits) {
-        QJsonArray keys; // [["source_id", "asset_id"], ...]
-        for (qsizetype at = 0; at < filter.hits->keys.size(); ++at) {
-            const std::string_view source = filter.hits->keys.source(at), id = filter.hits->keys.id(at);
-            keys << QJsonArray{QString::fromUtf8(source.data(), qsizetype(source.size())), QString::fromUtf8(id.data(), qsizetype(id.size()))};
-        }
-        const QByteArray json = QJsonDocument(keys).toJson(QJsonDocument::Compact);
-        sqlite3_bind_text(stmt, 5, json.constData(), int(json.size()), SQLITE_TRANSIENT);
-    }
+    const std::string hits = filter.hits ? keysJson(filter.hits->keys) : std::string();
+    if (filter.hits)
+        sqlite3_bind_text(stmt, 5, hits.data(), int(hits.size()), SQLITE_STATIC); // stmt is done with before hits is
     const QByteArray srcUtf8 = filter.sourceId.toUtf8();
     const QByteArray albSrcUtf8 = filter.albumSourceId.toUtf8();
     const QByteArray albIdUtf8 = filter.albumId.toUtf8();
