@@ -178,7 +178,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             post(std::move(m));
             if (read) {
                 if (!m_db->readFailed())
-                    m_lastRead = complete;
+                    noteRead(complete);
                 Message done;
                 done.kind = Message::Kind::LoadDone;
                 done.generation = generation;
@@ -257,9 +257,17 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         done.generation = generation;
         done.consistent = !m_db->readFailed() && !overflow && idx == total;
         if (done.consistent)
-            m_lastRead = complete;
+            noteRead(complete);
         post(std::move(done));
     });
+}
+
+void CatalogLoader::noteRead(const LastRead &read) {
+    m_lastRead = read;
+    CatalogFilter whole;
+    whole.library = read.filter.library;
+    if (read.filter == whole) // a search, or another view, read since doesn't make it any less the library's
+        m_libraryRead = read;
 }
 
 void CatalogLoader::startSearchInMemory(int generation, const CatalogFilter &filter, SnapshotPtr library, CatalogCounts counts,
@@ -267,13 +275,11 @@ void CatalogLoader::startSearchInMemory(int generation, const CatalogFilter &fil
     m_pool.start([this, generation, filter, library = std::move(library), counts = std::move(counts), newCutoffMs, recentSinceMs]() mutable {
         if (cancelled(generation))
             return;
-        if (m_lastRead.snapshot.lock() == library)
-            m_searchedRead = m_lastRead; // for the next search from it too, which replaces m_lastRead
         // The library is what the catalog would give only while nothing was written since every row of it was read: a
         // photo deleted or hidden after the search found it, and before its batch is here, isn't in the catalog's read.
         QString err;
-        const bool current = m_searchedRead.revision > 0 && m_searchedRead.snapshot.lock() == library && ensureOpen(&err)
-            && m_db->revision() == m_searchedRead.revision;
+        const bool current = m_libraryRead.revision > 0 && m_libraryRead.snapshot.lock() == library && ensureOpen(&err)
+            && m_db->revision() == m_libraryRead.revision;
         SnapshotPtr found = current ? pickHits(*library, filter.hits->keys, filter.firstDay, filter.lastDay) : nullptr;
         library.reset();
         if (!found) { // read the catalog, next on this thread
@@ -290,8 +296,8 @@ void CatalogLoader::startSearchInMemory(int generation, const CatalogFilter &fil
             return;
         // What the catalog would have given at that revision: a sync that brings nothing needn't read it again (startUpdate).
         CatalogFilter read = filter;
-        read.library = m_searchedRead.filter.library; // as it was read then
-        m_lastRead = {first.snapshot, read, m_searchedRead.revision};
+        read.library = m_libraryRead.filter.library; // as it was read then
+        m_lastRead = {first.snapshot, read, m_libraryRead.revision};
         post(std::move(first));
         Message done;
         done.kind = Message::Kind::LoadDone;
@@ -382,7 +388,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         if (cancelled(generation))
             return;
         if (readAll && !m_db->readFailed())
-            m_lastRead = {next, filter, revision};
+            noteRead({next, filter, revision});
 
         Message m;
         m.kind = Message::Kind::Update;

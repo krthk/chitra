@@ -5597,9 +5597,10 @@ private slots:
         QVERIFY(compared > 1500 && photos > 20000 && fellBack > 300); // both ways, many times
     }
 
-    // A photo deleted or hidden after a search found it, and before its grid is built with no batch yet, is left out as
-    // the catalog's read leaves it out; and the first change to the edited version of a photo a search took from memory
-    // reaches the viewer, though such a snapshot doesn't know its photos' edits (#864).
+    // A search after a ranked one, which the catalog read, is still taken from memory. A photo deleted or hidden after
+    // a search found it, and before its grid is built with no batch yet, is left out as the catalog's read leaves it
+    // out; and the first change to the edited version of a photo a search took from memory reaches the viewer, though
+    // such a snapshot doesn't know its photos' edits (#864).
     void searchFromMemoryAfterAWriteIsTheCatalogs() {
         QTemporaryDir dir;
         const QString dbPath = dir.filePath("catalog.db");
@@ -5646,6 +5647,14 @@ private slots:
             hits->keys.add("icloud", seed[i].id.toStdString());
         chitra::CatalogFilter search;
         search.hits = hits;
+        // A ranked search first, which the catalog reads (#864 review).
+        auto best = std::make_shared<chitra::SearchHits>();
+        best->keys.add("icloud", seed[7].id.toStdString());
+        best->ranked = true;
+        chitra::CatalogFilter ranked;
+        ranked.hits = best;
+        loader.startFullLoad(2, ranked, 0, 0);
+        QCOMPARE(keysOf(take(Kind::FirstPart).snapshot), QStringList{"icloud|" + seed[7].id});
 
         // Nothing written since the library was read: from memory.
         loader.startSearchInMemory(2, search, library, {}, 0, 0);
