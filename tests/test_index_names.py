@@ -406,10 +406,20 @@ class NameFacesTest(unittest.TestCase):
         expected = np.where(reached, state.argmax(1), nearest)
         for f, p in labels:
             expected[f] = p
+        # How sure: by the strongest link to a face of that name, if the links gave it; else by the picture; confirmed, 1.
+        same = (expected[:, None] == expected[None]) & (expected[:, None] >= 0)
+        by_link = np.where(same, linked, 0).max(1).clip(0.65)
+        by_picture = np.where(expected >= 0, (vec @ refs.T)[alone, expected], 0)
+        along = reached & linked.any(1)
+        sure = np.minimum(np.where(along, by_link, by_picture), 1)
+        sure[[f for f, _ in labels]] = 1
         for piece in (chitra_index.NAME_PIECE, 2000):
             with mock.patch.object(chitra_index, "NAME_PIECE", piece), mock.patch.object(chitra_index, "NAME_STATE", 7 * n):
-                owner, _ = chitra_index.name_faces(vec, year, alone, refs, ref_person, labels, nots, people)
+                owner, score = chitra_index.name_faces(vec, year, alone, refs, ref_person, labels, nots, people)
             self.assertEqual(np.flatnonzero(owner != expected).tolist(), [])
+            self.assertLess(float(np.abs(score - sure).max()), 1e-5)  # float32 rounding, and no more
+        # Whom both would name the same, one way or the other: only the score tells them apart.
+        self.assertGreater(np.count_nonzero(along & (expected == nearest) & (np.abs(by_link - by_picture) > 0.01)), 100)
         self.assertGreater(np.count_nonzero(reached), n / 2)
         self.assertGreater(np.count_nonzero(~reached & (expected >= 0)), 20)
         self.assertGreater(np.count_nonzero(expected < 0), 20)
