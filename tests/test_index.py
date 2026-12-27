@@ -1487,13 +1487,17 @@ class ThreadsTest(unittest.TestCase):
             def _init_sess_opts(config):
                 return Options()
 
-        def rapid_ocr(params):
-            made["text"] = OrtInferSession._init_sess_opts({})
-            return mock.Mock()
+        class RapidOcr:  # it makes each model's session when that is first asked for
+            def __init__(self, params):
+                for part in ("det", "cls", "rec"):
+                    setattr(self, f"_load_{part}_model", partial(self.load, f"text {part}"))
+
+            def load(self, name):
+                made.setdefault(name, OrtInferSession._init_sess_opts({}))
 
         own = OrtInferSession._init_sess_opts
         runtime = mock.Mock(SessionOptions=Options, InferenceSession=session)
-        ocr = mock.MagicMock(__file__="", RapidOCR=rapid_ocr)
+        ocr = mock.MagicMock(__file__="", RapidOCR=RapidOcr)
         numpy = mock.MagicMock()
         numpy.mgrid.__getitem__.return_value = mock.MagicMock(), mock.MagicMock()
         modules = {"numpy": numpy, "onnxruntime": runtime, "rapidocr": ocr,
@@ -1503,14 +1507,16 @@ class ThreadsTest(unittest.TestCase):
             chitra_index.SiglipImages("images", 384, use_gpu)
             chitra_index.FaceReader("detector", "embedder", use_gpu)
             if not use_gpu:
-                chitra_index.TextReader({}, False)
-        self.assertIs(OrtInferSession._init_sess_opts, own)
+                engine = chitra_index.TextReader({}, False).engine
+                self.assertIs(OrtInferSession._init_sess_opts, own)
+                for load in (engine._load_det_model, engine._load_cls_model, engine._load_rec_model):
+                    load()  # as reading the first photo does
         return made
 
     def test_text_and_faces_take_few_threads_that_sleep_while_they_wait(self):
         for cores, threads in ((24, 4), (8, 4), (4, 0)):  # 0: the runtime's own count
             made = self.options(cores)
-            for name in ("detector", "embedder", "text"):
+            for name in ("detector", "embedder", "text det", "text cls", "text rec"):
                 with self.subTest(cores=cores, model=name):
                     self.assertEqual(made[name].intra_op_num_threads, threads)
                     self.assertEqual(made[name].entries, {"session.intra_op.allow_spinning": "0"})

@@ -413,11 +413,14 @@ class TextReader:
         if self.provider == "cpu":
             from rapidocr.inference_engine.onnxruntime.main import OrtInferSession
 
-            # RapidOCR's own settings have no way to stop the spinning.
+            # RapidOCR's own settings have no way to stop the spinning. It makes each session when that is first used.
             made = OrtInferSession._init_sess_opts
             OrtInferSession._init_sess_opts = staticmethod(lambda config: few_threads(made(config)))
             try:
                 self.engine = rapidocr.RapidOCR(params=options)
+                self.engine._load_det_model()
+                self.engine._load_cls_model()
+                self.engine._load_rec_model()
             finally:
                 OrtInferSession._init_sess_opts = staticmethod(made)
 
