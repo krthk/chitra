@@ -6,6 +6,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <cmath>
 
 namespace chitra {
 
@@ -84,6 +85,28 @@ void MapTileProvider::setViewportPixels(int widthPx, int heightPx) {
         m_memCacheBudget = budget;
         m_memCache.setMaxCost(int(budget));
     }
+}
+
+void MapTileProvider::setViewFocus(int z, double centerX, double centerY, double halfWidth, double halfHeight) {
+    QMutexLocker locker(&m_mutex);
+    m_focusZ = z;
+    m_focusX = centerX;
+    m_focusY = centerY;
+    m_focusHalfWidth = halfWidth;
+    m_focusHalfHeight = halfHeight;
+}
+
+int MapTileProvider::renderPriority(int z, int x, int y) const {
+    QMutexLocker locker(&m_mutex);
+    if (z != m_focusZ)
+        return -200;
+    // To the tile's middle, the short way around the world.
+    const double count = double(1 << z);
+    double dx = std::abs(double(x) + 0.5 - m_focusX);
+    dx = std::min(dx, count - dx);
+    const double dy = std::abs(double(y) + 0.5 - m_focusY);
+    const bool inView = dx < m_focusHalfWidth + 0.5 && dy < m_focusHalfHeight + 0.5;
+    return (inView ? 0 : -100) - std::min(99, int(std::max(dx, dy)));
 }
 
 void MapTileProvider::clearMemoryCache() {
@@ -166,9 +189,8 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
             return resp;
     }
 
-    m_renderPool.start([this, key, coord, pixelSize] {
-        renderAndDeliver(key, coord, pixelSize);
-    });
+    m_renderPool.start([this, key, coord, pixelSize] { renderAndDeliver(key, coord, pixelSize); },
+                       renderPriority(coord.z, coord.x, coord.y));
 
     return resp;
 }

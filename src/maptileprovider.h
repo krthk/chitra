@@ -58,6 +58,13 @@ public:
     // Scales the decoded tile cache to ~3 full viewports at the display's physical resolution.
     void setViewportPixels(int widthPx, int heightPx);
 
+    // Where the map looks, in tiles of level z (halves of the view's width and height included).
+    // Tiles asked for are drawn in the order the eye wants them: those in view first, from the
+    // middle out, then the ring kept around the view for panning, then another level's.
+    void setViewFocus(int z, double centerX, double centerY, double halfWidth, double halfHeight);
+    // The higher, the sooner. Public for unit tests.
+    int renderPriority(int z, int x, int y) const;
+
     // Shared lazily-loaded Basemap instance (for screen-space labels, search, reverse geocoding).
     Basemap *basemap() const { return m_basemap.get(); }
 
@@ -89,6 +96,11 @@ private:
     std::unique_ptr<Basemap> m_basemap;
 
     mutable QMutex m_mutex;
+    int m_focusZ = -1;
+    double m_focusX = 0.0;
+    double m_focusY = 0.0;
+    double m_focusHalfWidth = 0.0;
+    double m_focusHalfHeight = 0.0;
     qint64 m_memCacheBudget = kDefaultMemCacheBytes;
     QCache<QString, QImage> m_memCache;
     // Responses that are alive: each one detaches itself before it is destroyed.

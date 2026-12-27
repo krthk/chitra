@@ -3957,6 +3957,117 @@ private slots:
         QVERIFY(!map.drawerOpen());
     }
 
+    // The tiles in view are drawn before the ring kept around the view and before another level's,
+    // whatever order they were asked for in: the ring's top row used to come first (#855).
+    void mapTilesInViewAreDrawnFirst() {
+        chitra::MapTileProvider provider;
+        provider.setViewFocus(4, 8.5, 5.5, 1.0, 1.0); // tiles 7..9 by 4..6 are in view
+        QVERIFY(provider.renderPriority(4, 8, 5) > provider.renderPriority(4, 7, 5)); // from the middle out
+        QCOMPARE(provider.renderPriority(4, 7, 5), provider.renderPriority(4, 9, 5));
+        QVERIFY(provider.renderPriority(4, 7, 4) > provider.renderPriority(4, 6, 5)); // then the ring
+        QVERIFY(provider.renderPriority(4, 10, 5) > provider.renderPriority(4, 12, 5));
+        QVERIFY(provider.renderPriority(4, 12, 5) > provider.renderPriority(3, 4, 2)); // another level last
+        provider.setViewFocus(4, 0.2, 5.5, 1.0, 1.0); // the short way around the world
+        QVERIFY(provider.renderPriority(4, 15, 5) > provider.renderPriority(4, 2, 5));
+        provider.setViewFocus(4, 8.5, 5.5, 1.0, 1.0);
+
+        std::vector<std::unique_ptr<QQuickImageResponse>> responses;
+        QStringList order;
+        const auto ask = [&](const QString &id, int px) {
+            responses.emplace_back(provider.requestImageResponse(id, QSize(px, px)));
+            QObject::connect(responses.back().get(), &QQuickImageResponse::finished, [&order, id] { order << id; });
+        };
+        // Slow tiles, full of coast, keep every thread busy while the others queue up.
+        for (const char *slow : {"dark/1/0/0", "dark/1/1/0", "dark/2/1/1", "dark/2/2/1"})
+            ask(QString::fromLatin1(slow), 1024);
+        for (int y = 9; y <= 12; ++y) {
+            for (int x = 0; x < 10; ++x)
+                ask(QStringLiteral("dark/4/%1/%2").arg(x).arg(y), 256);
+        }
+        QStringList inView;
+        for (int y = 4; y <= 6; ++y) {
+            for (int x = 7; x <= 9; ++x) {
+                inView << QStringLiteral("dark/4/%1/%2").arg(x).arg(y);
+                ask(inView.last(), 256);
+            }
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(int(order.size()), int(responses.size()), 60000);
+        int last = 0;
+        for (const QString &id : std::as_const(inView))
+            last = std::max(last, int(order.indexOf(id)));
+        // Behind the slow four and the nine themselves, and a tile each other thread took meanwhile.
+        // In the order asked for, the last of them is the 53rd.
+        QVERIFY2(last < 25, qPrintable(QString("The last tile in view was number %1 of %2: %3")
+                                           .arg(last + 1).arg(order.size()).arg(order.join(' '))));
+    }
+
+    // Big polygons are filled in bands of rows, and a layer's polygons one by one (#855). The map
+    // must not show it: the same land and water whatever the tile's size (the bands of a small and
+    // a large tile fall on different places), no line along a cut, and seas and holes where they are.
+    void basemapTilesShowTheSameMapAtEverySize() {
+        chitra::Basemap bm(chitra::Basemap::findBasemapFile());
+        const auto isWater = [](QRgb c) { return qBlue(c) - qRed(c) > 10; }; // in the light style
+        const auto name = [](int z, int x, int y) { return QString("tile %1/%2/%3").arg(z).arg(x).arg(y); };
+        for (const auto &[z, tx, ty] : {std::tuple{1, 1, 0}, std::tuple{2, 2, 1}, std::tuple{3, 4, 2},
+                                         std::tuple{3, 1, 3}, std::tuple{5, 9, 12}, std::tuple{8, 135, 93}}) {
+            const QImage small = bm.renderTile("light", z, tx, ty, 256);
+            const QImage large = bm.renderTile("light", z, tx, ty, 768);
+            QCOMPARE(large.size(), QSize(768, 768));
+            const QImage shrunk = large.scaled(256, 256, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            int water = 0;
+            QVector<int> differing(256, 0); // per row
+            for (int y = 0; y < 256; ++y) {
+                for (int x = 0; x < 256; ++x) {
+                    water += isWater(small.pixel(x, y));
+                    differing[y] += isWater(small.pixel(x, y)) != isWater(shrunk.pixel(x, y));
+                }
+            }
+            QVERIFY2(water > 256 * 256 / 20 && water < 256 * 256 * 19 / 20, qPrintable(name(z, tx, ty)));
+            // A band is 10 rows of the small tile or more. Coasts and thin lines differ here and there.
+            std::sort(differing.begin(), differing.end(), std::greater<int>());
+            QVERIFY2(differing.at(7) < 26, qPrintable(QString("%1: 8 rows differ in %2 or more of 256 pixels")
+                                                          .arg(name(z, tx, ty)).arg(differing.at(7))));
+
+            // A seam is a row of land unlike the rows above and below it, which are alike.
+            const auto gray = [&](int x, int y) { return qGray(large.pixel(x, y)); };
+            for (int row = 32; row < 768; row += 32) {
+                int seam = 0;
+                for (int x = 0; x < 768; ++x) {
+                    const int above = gray(x, row - 2);
+                    if (!isWater(large.pixel(x, row - 2)) && std::abs(above - gray(x, row + 1)) <= 1
+                        && (std::abs(gray(x, row - 1) - above) > 2 || std::abs(gray(x, row) - above) > 2))
+                        ++seam;
+                }
+                QVERIFY2(seam < 24, qPrintable(QString("%1: %2 pixels of a seam at row %3")
+                                                   .arg(name(z, tx, ty)).arg(seam).arg(row)));
+            }
+        }
+
+        // Places far from any coast or line, by what most of the pixels around them show.
+        const auto waterAt = [&](int z, double lat, double lon) {
+            const double wx = chitra::MapController::lonToWorldX(lon) * (1 << z);
+            const double wy = chitra::MapController::latToWorldY(lat) * (1 << z);
+            const QImage tile = bm.renderTile("light", z, int(wx), int(wy), 768);
+            const int px = std::clamp(int((wx - int(wx)) * 768), 2, 765);
+            const int py = std::clamp(int((wy - int(wy)) * 768), 2, 765);
+            int water = 0;
+            for (int dy = -2; dy <= 2; ++dy) {
+                for (int dx = -2; dx <= 2; ++dx)
+                    water += isWater(tile.pixel(px + dx, py + dy));
+            }
+            return water > 12;
+        };
+        const std::pair<double, double> land[] = {{23, 10}, {23, 45}, {60, 100}, {-25, 134}, {-10, -55}, {38.5, -98.5}};
+        const std::pair<double, double> sea[] = {{30, -40}, {-20, 80}, {34.5, 18.5}, {43.2, 34}, {60, -86},
+                                                 {25, -90},  {40, 135}, {15, 88},     {41.5, 51}};
+        for (const int z : {1, 3, 5, 8}) {
+            for (const auto &[lat, lon] : land)
+                QVERIFY2(!waterAt(z, lat, lon), qPrintable(QString("water at %1, %2 at zoom %3").arg(lat).arg(lon).arg(z)));
+            for (const auto &[lat, lon] : sea)
+                QVERIFY2(waterAt(z, lat, lon), qPrintable(QString("land at %1, %2 at zoom %3").arg(lat).arg(lon).arg(z)));
+        }
+    }
+
     void offlineBasemapRenderingAndCorruptionResilience() {
         const QString basemapPath = chitra::Basemap::findBasemapFile();
         QVERIFY2(!basemapPath.isEmpty() && QFileInfo::exists(basemapPath),

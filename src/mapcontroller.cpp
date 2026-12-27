@@ -889,6 +889,10 @@ void MapController::recomputeTiles() {
     const int maxTx = int(std::floor((originPxX + m_viewportWidth) / drawTileSize)) + 1;
     const int minTy = std::max(0, int(std::floor(originPxY / drawTileSize)) - 1);
     const int maxTy = std::min(numTiles - 1, int(std::floor((originPxY + m_viewportHeight) / drawTileSize)) + 1);
+    if (m_tileProvider) {
+        m_tileProvider->setViewFocus(tileZ, centerPxX / drawTileSize, centerPxY / drawTileSize,
+                                     m_viewportWidth * 0.5 / drawTileSize, m_viewportHeight * 0.5 / drawTileSize);
+    }
 
     const int approxCount = std::max(0, (maxTy - minTy + 1) * (maxTx - minTx + 1));
     entries.reserve(approxCount);
