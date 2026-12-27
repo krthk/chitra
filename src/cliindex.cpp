@@ -49,7 +49,7 @@ struct Fetch {
     const char *flag;
     const char *size; // as in `chitra export --size` and for the worker
     int defaultLimit, maxLimit;
-    qsizetype batch; // thumbnails are small, and starting the worker for each batch takes seconds
+    qsizetype batch; // thumbnails are small, and starting the GPU for each batch takes seconds
     int progressStep; // downloads between two progress events: what is said follows what arrives
 };
 constexpr Fetch kFetches[] = {
@@ -387,21 +387,23 @@ int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &
 }
 
 // After a build: has `fetcher` download a larger image of the photos that need one, and has the
-// worker look at those again. `done` is the last build's last event, and is replaced. *goOn is
+// worker look at those again. `built` is the last event of that build, of the whole library. *goOn is
 // false when asking for more is of no use now. *summary is set to the fetch_done event, which the
 // caller shows: the faces are named after it, and it is the last line.
-int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limit, bool cpu, bool json,
+int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, int limit, bool cpu, bool json,
                 Progress &progress, const ShowLine &show, bool *goOn, QJsonObject *summary) {
     const bool thumbnails = what.tier == chitra::CacheTier::Thumb;
     const QString size = QLatin1String(what.size);
     const auto emitEvent = [&](const QJsonObject &event) {
         show(QJsonDocument(event).toJson(QJsonDocument::Compact) + '\n', event);
     };
-    const auto remaining = [&] {
-        const QJsonValue text = done->value(QStringLiteral("text")), faces = done->value(QStringLiteral("faces"));
-        return thumbnails ? faces[QStringLiteral("needs_larger")].toInteger() + done->value(QStringLiteral("needs_thumbnail")).toInteger()
+    // How many photos `larger` would list, of those the build that ended with `done` looked at.
+    const auto needing = [&](const QJsonObject &done) {
+        const QJsonValue text = done.value(QStringLiteral("text")), faces = done.value(QStringLiteral("faces"));
+        return thumbnails ? faces[QStringLiteral("needs_larger")].toInteger() + done.value(QStringLiteral("needs_thumbnail")).toInteger()
                           : text[QStringLiteral("needs_larger")].toInteger() + text[QStringLiteral("thumbnail_only")].toInteger();
     };
+    qint64 remaining = needing(built);
     qint64 requested = 0, fetched = 0, sharpened = 0, read = 0, facesRead = 0, facesFound = 0;
     QJsonArray failures;
     const auto finish = [&](QLatin1StringView outcome) {
@@ -416,7 +418,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
                           {QStringLiteral("read"), read},
                           {QStringLiteral("faces_read"), facesRead},
                           {QStringLiteral("faces_found"), facesFound},
-                          {QStringLiteral("remaining"), remaining()},
+                          {QStringLiteral("remaining"), remaining},
                    {QStringLiteral("failures"), failures}};
         if (outcome == QLatin1StringView("offline") || outcome == QLatin1StringView("not_shareable"))
             event.insert(QStringLiteral("reason"), fetcher.problem());
@@ -429,7 +431,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
                                 {QStringLiteral("message"), QStringLiteral("Stopped; what was downloaded and read is kept")}}}});
         return kCancelled;
     };
-    if (remaining() == 0)
+    if (remaining == 0)
         return finish(QLatin1StringView("done"));
 
     QByteArray listed;
@@ -445,8 +447,10 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
         return cancelled();
     if (listCode != 0)
         return listCode;
+    const QJsonArray list = QJsonDocument::fromJson(listed).array();
+    remaining = list.size();
     QVector<CachedFile> wanted;
-    for (const QJsonValue &photo : QJsonDocument::fromJson(listed).array()) {
+    for (const QJsonValue &photo : list) {
         if (wanted.size() == limit)
             break;
         CachedFile file;
@@ -488,7 +492,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
             return cancelled();
         if (end == Downloads::TimedOut)
             outcome = QLatin1StringView("timed_out");
-        if (arguments.size() > none) {
+        if (const qsizetype looked = arguments.size() - none; looked > 0) {
             if (cpu)
                 arguments << QStringLiteral("--cpu");
             QJsonObject last;
@@ -505,7 +509,7 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, QJsonObject *done, int limi
             }, &last);
             if (code != 0)
                 return code;
-            *done = last;
+            remaining += needing(last) - looked; // asking `larger` again would read the whole library
             sharpened += last.value(QStringLiteral("sharpened")).toInteger();
             read += last.value(QStringLiteral("text"))[QStringLiteral("read")].toInteger();
             facesRead += last.value(QStringLiteral("faces"))[QStringLiteral("read")].toInteger();
@@ -641,7 +645,7 @@ int runIndex(const QStringList &args) {
         if (code == 0 && goOn && parser.isSet(QLatin1String(what.flag))) {
             showSummary();
             code = g_stopped ? kCancelled
-                             : fetchLarger(what, fetcher, &last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
+                             : fetchLarger(what, fetcher, last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
                                            parser.isSet(QStringLiteral("cpu")), json, progress, show, &goOn, &summary);
         }
     }
