@@ -426,11 +426,17 @@ class Run:
                 self.changed_in_read = True
                 album = self.make_here(register=not late)
                 self.history.append(f"made in Chitra {album} on page {n}")
-                if late:
+                if late:  # and more changes after its relations, for the read to save a position past them
                     self.to_register.append(album)
-                    taken_at[0] = n + rng.randint(1, 3)
+                    self.op_padding()
             if self.to_register and n >= taken_at[0]:  # before this page's records are read
+                self.changed_in_read = True
                 self.register(self.to_register.pop())
+                taken_at[0] = 10**9
+            if self.to_register and taken_at[0] == 10**9 and any(  # the read passes over its relation
+                    ((r.get("fields") or {}).get("containerId") or {}).get("value") == self.to_register[-1]
+                    for r in records):
+                taken_at[0] = n + 1 + rng.randrange(3)  # before a save, or after one
             return on_page(n, records)
 
         world.on_relations_page = relations_page
