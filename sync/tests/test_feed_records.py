@@ -277,6 +277,35 @@ class FeedRecordTests(unittest.TestCase):
         with closing(sqlite3.connect(self.root / "catalog.db")) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM album_assets").fetchone(), (3,))
 
+    def test_an_error_for_a_new_album_has_the_albums_listed_and_one_for_a_photo_does_not(self) -> None:
+        """A name the catalog doesn't know: only the lookup can tell what it is."""
+        zone = FakeZone(count=20)
+        zone.add_album("AL1", [1, 2])
+        self.sync(self.root, zone)
+        listed = zone.rpc_counts["albums"]
+
+        photo = zone.asset_name(zone.add_new(1)[0])
+        zone.feed_errors = zone.record_errors = {photo: "THROTTLED"}
+        for _ in range(3):  # nor at every sync while the throttle stays
+            self.sync(self.root, zone)
+        zone.record_errors = {}
+        self.sync(self.root, zone)
+        self.assertEqual(len(self.stored(self.root, photo)), 1)
+        gone = zone.asset_name(zone.add_new_without_fields(1)[0])
+        zone.lookup_missing = {gone}  # a photo, says its record, though a lookup no longer finds it
+        self.sync(self.root, zone)
+        self.assertEqual(zone.rpc_counts["albums"], listed)
+
+        zone.add_album("AL2", [])
+        zone.feed_errors = {"AL2": "INTERNAL_ERROR"}
+        self.sync(self.root, zone)
+        with closing(sqlite3.connect(self.root / "catalog.db")) as conn:
+            self.assertEqual(conn.execute("SELECT title FROM albums ORDER BY title").fetchall(),
+                             [("Album AL1",), ("Album AL2",)])
+        self.assertEqual(zone.rpc_counts["albums"], listed + 1)
+        self.sync(self.root, zone)
+        self.assertEqual(zone.rpc_counts["albums"], listed + 1, "once")
+
     def test_photos_deleted_later_in_the_delta_are_not_looked_up_and_do_not_stay_in_memory(self) -> None:
         for gone in ("deleted", "moved"):
             with self.subTest(gone):
@@ -556,6 +585,15 @@ class RealRecordTests(unittest.TestCase):
                 self.assertEqual(lookups[0], [asked + name])
                 (_, _, thumb, *_, favorite), = self.rows(name)
                 self.assertEqual((thumb, favorite), (f"resJPEGThumb-{name}", 0) if asked else (f"resJPEGThumb-{name}", 1))
+
+        for name, last, asked in (("WHOLE", lambda m: m, []), ("PART", part, [["M_PART"]])):
+            with self.subTest("stored between two versions of its master", last=name), \
+                    patch.object(reading_mod, "CHANGES_APPLY_CHUNK", 2):
+                old, asset = older(name)
+                other_master, other = self.photo(f"{name}-NEXT")
+                new = copy.deepcopy(self.hosts.assets_in["PrimarySync"][f"M_{name}"])
+                self.assertEqual(self.delta([other_master, asset, old, other, last(new)]), asked)
+                self.assertEqual(self.rows(name)[0][2], f"resJPEGThumb-{name}")
 
         self.assertEqual(self.delta([{"serverErrorCode": "INTERNAL_ERROR"}, *self.photo("LAST")]), [], "no name to ask for")
 

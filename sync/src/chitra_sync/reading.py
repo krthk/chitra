@@ -210,8 +210,9 @@ def _zone_changes(lib: Any, since: str) -> Iterator[tuple[str, str, bool, bool, 
         before, last = last, {rec.recordName: rec if _has_row_fields(rec) else None for rec in page.records}
         for rec in page.records:
             if isinstance(rec, CKRecord):
-                brought: dict[str, CKRecord | None] = {rec.recordName: rec} if _has_row_fields(rec) else {}
-                if brought and (name := _extract_master_ref_name(rec)):
+                newest = last[rec.recordName]  # if the page names it twice, not an older one meanwhile
+                brought: dict[str, CKRecord | None] = {rec.recordName: newest} if newest else {}
+                if name := _extract_master_ref_name(newest):
                     brought[name] = last[name] if name in last else before.get(name)
                 yield (rec.recordName, rec.recordType, bool(rec.deleted),
                        bool(_field_val(rec, "isSparsePrivateRecord", 0)), token, brought)
@@ -869,7 +870,7 @@ class CloudKitReading:
         self._delta_read_to_end = False
         self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
 
-        changed: dict[str, None] = {}  # insertion-ordered set of changed asset ids
+        changed: dict[str, str] = {}  # the changed assets' ids, in order, with their type: "" for an error entry
         # Their records and masters, the last the delta held of each; None for a master that is yet to
         # come, or to be looked up.
         brought: dict[str, CKRecord | None] = {}
@@ -893,6 +894,16 @@ class CloudKitReading:
             """The photo no longer waits, and its records are not held: memory must not grow with the delta."""
             changed.pop(name, None)
             brought.pop(_extract_master_ref_name(brought.pop(name, None)) or "", None)
+
+        def _albums_changed() -> None:
+            nonlocal albums_dirty
+            if not albums_dirty:
+                self.db.upsert_zone_state(
+                    USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
+                    initial_crawl_done=False,
+                )
+                self._recently_deleted_stale(zone_name)  # any change in the zone
+            albums_dirty = True
 
         def _flush() -> None:
             nonlocal reread, people_changed, stand_ins
@@ -921,6 +932,8 @@ class CloudKitReading:
                     asset = resolved.pop(rid, None)
                     if asset is None:
                         recording.skipped(self._run_skips, "CPLAsset", "not_found", rid)
+                        if not changed[rid]:
+                            _albums_changed()  # an error entry, and no photo: it could be a new album's
                         continue
                     try:
                         rows.append(_asset_to_row(asset, zone_name))
@@ -985,13 +998,7 @@ class CloudKitReading:
                 if rec_type in ("CPLAlbum", "CPLContainerRelation") or (
                     not rec_type and (rec_name in album_ids or _parse_relation_record_name(rec_name))
                 ):
-                    if not albums_dirty:
-                        self.db.upsert_zone_state(
-                            USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
-                            initial_crawl_done=False,
-                        )
-                        self._recently_deleted_stale(zone_name)  # any change in the zone
-                    albums_dirty = True
+                    _albums_changed()
                     # A photo joining or leaving an album changes only their relation, not the
                     # album's record or its change tag. The relation's name has the album's id.
                     relation = _parse_relation_record_name(rec_name)
@@ -1015,7 +1022,7 @@ class CloudKitReading:
                     _forget(rec_name)  # an older version of it
                     for name in records:  # its master, if an error entry for that came before
                         changed.pop(name, None)
-                    changed[rec_name] = None
+                    changed[rec_name] = rec_type
                     brought |= records
                 elif rec_type in PEOPLE_RECORD_TYPES:
                     people_changed = True
