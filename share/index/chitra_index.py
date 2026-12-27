@@ -62,6 +62,9 @@ import urllib.request
 # onnxruntime reports its use to Microsoft, with an id it keeps in ~/.cache. Its disable_telemetry_events() doesn't
 # stop the connection; this does, set before the first import of it.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+# numpy's OpenBLAS otherwise splits every small product of the face naming over all cores, where its threads mostly
+# wait for each other: 30 times the CPU, and slower too (#821). It reads this once, when numpy is first imported.
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 FORMAT_VERSION = 1  # the app reads the index too: src/indexreader.cpp has this and the names of the models below
 SOURCE = "icloud"
@@ -1497,25 +1500,29 @@ def face_links(vec, year, photo, step=lambda: None):
         lo = int(np.searchsorted(years, years[a] - NAME_WINDOW))
         hi = int(np.searchsorted(years, years[b - 1] + NAME_WINDOW, side="right"))
         rows = vec[order[a:b]]
-        best = np.full((b - a, 0), -1, np.float32)
-        best_at = np.zeros((b - a, 0), np.int64)
+        # The strongest of each so far: which of the rows, which face (as a place in `order`), how alike.
+        row, at, like = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
         for c in range(lo, hi, LINK_COLUMNS):
             d = min(c + LINK_COLUMNS, hi)
             alike = link_piece(rows, vec[order[c:d]])
-            alike[np.abs(years[a:b, None] - years[None, c:d]) > NAME_WINDOW] = -1
+            # Too far apart: with the years in order, only faces at the ends of the window can be, and only for some rows.
+            ends = np.flatnonzero((years[c:d] < years[b - 1] - NAME_WINDOW) | (years[c:d] > years[a] + NAME_WINDOW))
+            alike[:, ends] = np.where(np.abs(years[a:b, None] - years[c + ends]) > NAME_WINDOW, -1, alike[:, ends])
             alike[photos[a:b, None] == photos[None, c:d]] = -1
             # The strongest of these, then of those and the strongest before.
-            top = np.argpartition(-alike, NAME_LINKS - 1, axis=1)[:, :NAME_LINKS] if alike.shape[1] > NAME_LINKS \
-                else np.broadcast_to(np.arange(alike.shape[1]), alike.shape)
-            best = np.concatenate([best, np.take_along_axis(alike, top, axis=1)], axis=1)
-            best_at = np.concatenate([best_at, top + c], axis=1)
-            if best.shape[1] > NAME_LINKS:
-                top = np.argpartition(-best, NAME_LINKS - 1, axis=1)[:, :NAME_LINKS]
-                best, best_at = np.take_along_axis(best, top, axis=1), np.take_along_axis(best_at, top, axis=1)
-        keep = best >= NAME_STRONG
-        out_i.append(order[np.broadcast_to(np.arange(a, b)[:, None], best.shape)[keep]])
-        out_j.append(order[best_at[keep]])
-        out_w.append(best[keep])
+            few = min(NAME_LINKS, d - c)
+            least = np.partition(alike, -few, axis=1)[:, -few, None]
+            strong = alike >= np.maximum(least, NAME_STRONG)
+            if np.count_nonzero(strong) > strong.shape[0] * NAME_LINKS:  # copies of a face are all as alike: the first few
+                for i in np.flatnonzero(np.count_nonzero(strong, axis=1) > NAME_LINKS):
+                    tied = np.flatnonzero(strong[i])
+                    strong[i, tied[np.argsort(-alike[i, tied], kind="stable")[NAME_LINKS:]]] = False
+            r, q = np.divmod(np.flatnonzero(strong), d - c)
+            row, at, like = strongest(np.concatenate([row, r]), np.concatenate([at, q + c]),
+                                      np.concatenate([like, alike[r, q]]))
+        out_i.append(order[a + row])
+        out_j.append(order[at])
+        out_w.append(like)
         step()
     if not out_i:
         return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
@@ -1528,6 +1535,17 @@ def face_links(vec, year, photo, step=lambda: None):
 def link_piece(rows, columns):
     """How alike each of some faces is to each of others (a test counts the sizes)."""
     return rows @ columns.T
+
+
+def strongest(row, at, like):
+    """Of pairs (row, at, how alike), the NAME_LINKS strongest of each row."""
+    import numpy as np
+
+    by = np.argsort(row * 2.0 - like, kind="stable")  # by row, the strongest first: a likeness is under 2
+    row = row[by]
+    keep = np.arange(len(row)) - np.searchsorted(row, row) < NAME_LINKS
+    by = by[keep]
+    return row[keep], at[by], like[by]
 
 
 class Likeness:
@@ -1637,7 +1655,9 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     lo, hi, w = face_links(vec, year, photo, step)
     src, dst, raw = np.concatenate([lo, hi]), np.concatenate([hi, lo]), np.concatenate([w, w])
     del lo, hi, w
-    by = np.argsort(src, kind="stable")
+    # By face, those with as many links as each other together: then the links of so many faces are a matrix.
+    many = np.bincount(src, minlength=n)
+    by = np.lexsort((src, many[src]))
     src, dst, raw = src[by], dst[by], raw[by]
     del by
     degree = np.bincount(src, weights=raw, minlength=n)
@@ -1645,8 +1665,11 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     degree[~linked] = 1
     weight = (raw / np.sqrt(degree[src] * degree[dst])).astype(np.float32)
     del degree
-    nodes, edge_at = np.unique(src, return_index=True)
-    ends = np.append(edge_at, len(src))
+    linked_to = []  # for each number of links there is: the faces with so many, whom each is linked to, how strongly
+    end = 0
+    for k, faces in zip(*np.unique(many[linked], return_counts=True)):
+        begin, end = end, end + k * faces
+        linked_to.append((src[begin:end:k], dst[begin:end].reshape(-1, k), weight[begin:end].reshape(-1, 1, k)))
 
     # The names spread along the links (label propagation), for a few people at a time: one person's name doesn't
     # change another's. What is kept of each face: the most of one name, whose, and of all.
@@ -1669,12 +1692,10 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
         for _ in range(NAME_ROUNDS):
             if len(src):
                 new = np.zeros_like(state)
-                a = 0
-                while a < len(nodes):  # pieces of about per_step links
-                    b = min(len(nodes), max(a + 1, int(np.searchsorted(ends, ends[a] + per_step, side="right")) - 1))
-                    e0, e1 = ends[a], ends[b]
-                    new[nodes[a:b]] = np.add.reduceat(weight[e0:e1, None] * state[dst[e0:e1]], edge_at[a:b] - e0, axis=0)
-                    a = b
+                for some, others, how in linked_to:  # pieces of about per_step links
+                    at_most = max(1, per_step // others.shape[1])
+                    for a in range(0, len(some), at_most):
+                        new[some[a:a + at_most]] = np.matmul(how[a:a + at_most], state[others[a:a + at_most]])[:, 0]
                 state = new
                 state *= NAME_KEEP
                 state[starts] += (1 - NAME_KEEP) * first
