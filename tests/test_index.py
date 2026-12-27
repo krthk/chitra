@@ -1,11 +1,14 @@
 """The image index worker (#435) with a stand-in model: no download, no onnxruntime, no GPU.
 tests/test_index_model.py runs the real model."""
 from base64 import b64encode
+from collections import Counter
 import contextlib
+from functools import partial
 import io
 import json
 import os
 from pathlib import Path
+import random
 import re
 import signal
 import sqlite3
@@ -455,6 +458,110 @@ class IndexTest(WorkerTest):
         self.build()
         self.assertEqual(self.lacking(), expected())
 
+    def edit(self, name: str, key: str, image: bytes | None = None) -> None:
+        self.library.sql("UPDATE masters SET thumb_checksum = ? WHERE master_id = ?", key, f"m-{name}")
+        if image:
+            self.library.sql("DELETE FROM cache_entries WHERE cache_key = ?", key)
+            self.library.cache_image(key, "thumb", image)
+
+    def test_a_photo_a_build_was_stopped_at_is_not_taken_off_the_count_twice(self):
+        self.library.add("p", b"1 0 0 0")
+        with mock.patch.object(chitra_index, "choose_for_text", side_effect=chitra_index.Cancelled):
+            self.run_worker("build", "--json-progress")  # its vector is written, and nothing about its text or faces
+        self.assertEqual(self.lacking(), 0)
+        self.edit("p", "ck-2", b"0 1 0 0")
+        self.assertEqual(self.build("--photo", "p")["indexed"], 1)
+        self.assertEqual(self.lacking(), 0)
+
+    def test_a_photo_edited_again_before_it_is_embedded_counts_once(self):
+        self.library.add("p", b"1 0 0 0", media_kinds=chitra_index.SCREENSHOT)
+        self.build()
+        self.edit("p", "ck-2")  # no image of it yet
+        self.build()  # as a screenshot its text is waited for all the same
+        self.assertEqual(self.lacking(), 1)
+        self.edit("p", "ck-3")
+        for _ in range(2):
+            self.build("--photo", "p")
+            self.assertEqual(self.lacking(), 1)
+        self.library.cache_image("ck-3", "thumb", b"0 1 0 0")
+        self.assertEqual(self.build("--photo", "p")["indexed"], 1)
+        self.assertEqual(self.lacking(), 0)
+        self.edit("p", "ck-2")
+        self.build("--photo", "p")
+        self.edit("p", "ck-3")  # back to the picture its vector is of
+        self.assertEqual(self.build("--photo", "p")["indexed"], 0)
+        self.assertEqual(self.lacking(), 0)
+
+    def test_a_photo_hidden_as_all_were_counted_counts_once_it_is_named(self):
+        for name in ("p", "q"):
+            self.library.add(name, None)
+        self.library.sql("UPDATE assets SET is_hidden = 1")
+        self.build()
+        self.library.sql("UPDATE assets SET is_hidden = 0")
+        self.library.cache_image("ck-p", "thumb", b"1 0 0 0")
+        self.assertEqual(self.build("--photo", "p")["indexed"], 1)
+        self.assertEqual(self.lacking(), 0)
+        self.build("--photo", "q")
+        self.assertEqual(self.lacking(), 1)
+        self.library.sql("UPDATE assets SET is_hidden = 1")
+        self.build("--photo", "q")
+        self.assertEqual(self.lacking(), 0)
+
+    def test_the_count_of_photos_lacking_stays_right_whatever_happens(self):
+        """Random changes, builds of some and of all, some of them stopped, against a count of everything."""
+        def lack() -> set[str]:
+            with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db:
+                known = chitra_index.embedded_rows(db)
+            return {p.asset_id for p in chitra_index.live_photos(self.library.catalog)
+                    if not chitra_index.embedded(known.get(p.id), p)}
+
+        def newest() -> int:
+            return self.index_sql("SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'newest'")[0][0]
+
+        def came_since(rowid: int) -> set[str]:
+            with contextlib.closing(sqlite3.connect(self.library.catalog)) as db:
+                return {asset for asset, in db.execute("SELECT asset_id FROM assets WHERE rowid > ?", (rowid,))}
+
+        def embed_once(images, some: list) -> list[bytes]:
+            if images.batches:
+                raise chitra_index.Cancelled
+            return embed(images, some)
+
+        embed = FakeImages.embed
+        stops = {"counted": "embed_photos", "embedded": "choose_for_text", "text": "read_text", "faces": "read_faces"}
+        stopped = {stop: partial(mock.patch.object, chitra_index, name, side_effect=chitra_index.Cancelled)
+                   for stop, name in stops.items()}
+        stopped |= {"one embedded": partial(mock.patch.object, FakeImages, "embed", embed_once), None: contextlib.nullcontext}
+        self.library.add("p0", None)
+        self.build()
+        rng, names, counted, seen = random.Random(822), ["p0"], {"p0"}, Counter()
+        for step in range(400):
+            what = rng.choice(["add", "edit", "edit", "edit", "image", "show", "show", "some", "some", "some", "some", "all"])
+            name = rng.choice(names)
+            if what == "add" and len(names) < 12:
+                names.append(f"p{len(names)}")
+                self.library.add(names[-1], rng.choice([None, b"0 0 0 1\nwords\nface 1 0 0 0"]))
+            elif what == "edit":  # also back to an earlier picture
+                self.edit(name, f"{name}-{rng.randrange(3)}", rng.choice([None, b"0 1 0 0\nface 1 0 0 0", b"0 0 0 1\nwords"]))
+            elif what == "image":
+                self.library.sql("DELETE FROM cache_entries WHERE cache_key LIKE ?", f"%{name}%")
+            elif what == "show":
+                column = rng.choice(["is_hidden", "is_deleted"])
+                self.library.sql(f"UPDATE assets SET {column} = 1 - {column} WHERE asset_id = ?", name)
+            elif what in ("some", "all"):
+                named = {*rng.sample(names, min(len(names), rng.randint(1, 4))), "unknown"} if what == "some" else set()
+                looked = named | came_since(newest()) if named else {*names}
+                stop = rng.choice([None, *stopped])
+                with stopped[stop]():
+                    code, _ = self.run_worker("build", "--json-progress", "--batch", str(rng.randint(1, 3)),
+                                              *(f"--photo={each}" for each in sorted(named)))
+                self.assertIn(code, (0, 130))
+                # A build of some looks at those named and those that are new. The others count as when last looked at.
+                counted = (counted - looked) | (lack() & looked)
+                seen[what, code] += 1
+                self.assertEqual(self.lacking(), len(counted), (step, what, named, stop))
+        self.assertGreater(min(seen[what, code] for what in ("some", "all") for code in (0, 130)), 5, seen)
+
     def test_a_build_of_some_photos_killed_midway_loses_nothing_and_goes_on(self):
         self.library.add("other", b"0 0 0 1\nwords")
         self.build()
@@ -478,6 +585,16 @@ class IndexTest(WorkerTest):
         self.assertEqual((done["indexed"], done["text"]["read"], done["faces"]["read"]), (0, 0, 4))
         self.assertEqual((self.with_word("words"), self.lacking()), (["other", *names], 0))
         self.assertEqual({len(self.all_rows()[name]) for name in names}, {4})
+
+    def test_an_index_that_does_not_know_which_photos_it_counted_says_nothing_until_a_build_of_all(self):
+        for name in ("a", "b"):
+            self.library.add(name, None)
+        self.build()
+        self.index_sql("DROP TABLE lacking")  # as before #822
+        self.build("--photo", "a")
+        self.assertEqual(self.index_sql("SELECT * FROM meta WHERE key IN ('lacking', 'newest')"), [])
+        self.build()
+        self.assertEqual(self.lacking(), 2)
 
     def test_another_models_index_does_not_say_how_many_it_lacks_until_a_build_of_all(self):
         for name in ("a", "b"):

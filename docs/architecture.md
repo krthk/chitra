@@ -683,8 +683,10 @@ the server finishes by itself, albums included, and then ends. Nothing is reside
   thumbnail share of the cache limit, and the build that follows each batch looks at them for everything, their description too.
 - **`not_indexed`** costs a search by description or likeness next to nothing: each build leaves in the index's
   `meta` how many photos it lacks (`lacking`) and the catalog's highest rowid (`newest`), and only the photos above that are
-  counted. A `build --photo` keeps both right for the photos it names and those that are new. It is an estimate between builds of
-  all: a photo hidden or deleted meanwhile still counts, one unhidden, restored or edited doesn't.
+  counted. The index's `lacking` table holds the IDs behind the number, so that a photo is added or taken off once, whatever
+  happened to it since. A `build --photo` keeps all this right for the photos it names and those that are new. For the
+  others it is an estimate between builds of all: a photo hidden or deleted meanwhile still counts, one unhidden, restored or
+  edited doesn't.
   It counts vectors, so `--ocr` and people leave it out: text and faces are looked at after those.
 
 **One sidecar per library (#617).** One server process serves the app and every command, over

@@ -689,10 +689,10 @@ def live_photos(catalog: Path) -> list[Photo]:
     return live_photos_since(catalog, frozenset(), None)[0]
 
 
-def live_photos_since(catalog: Path, only: Set[str], since: int | None) -> tuple[list[Photo], int, int]:
+def live_photos_since(catalog: Path, only: Set[str], since: int | None) -> tuple[list[Photo], int, list[tuple[str, str]]]:
     """Every photo and video the index may hold, or those with an ID in `only` if it has any, newest first; the
-    highest rowid there is: a photo that a sync adds later gets a higher one, and keeps it; and how many of all came
-    after rowid `since`. Cache keys as in CacheManager::lookupKeys."""
+    highest rowid there is: a photo that a sync adds later gets a higher one, and keeps it; and the IDs of all that
+    came after rowid `since`. Cache keys as in CacheManager::lookupKeys."""
     named, ids = named_only(only)
     sql = f"""
         SELECT a.source_id, a.asset_id, a.key, a.media_kinds, a.edited_checksum, a.composite, a.video, a.original,
@@ -730,8 +730,8 @@ def live_photos_since(catalog: Path, only: Set[str], since: int | None) -> tuple
         with closing(sqlite3.connect(f"{catalog.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             db.execute("BEGIN")  # all of the same moment, or a photo that comes in between counts twice
             newest, = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM assets").fetchone()
-            later, = db.execute("SELECT COUNT(*) FROM assets NOT INDEXED WHERE rowid > ? AND source_id = ? "
-                                "AND is_deleted = 0 AND is_hidden = 0", (since, SOURCE)).fetchone()
+            later = db.execute("SELECT source_id, asset_id FROM assets NOT INDEXED WHERE rowid > ? AND source_id = ? "
+                               "AND is_deleted = 0 AND is_hidden = 0", (since, SOURCE)).fetchall()
             return [photo(*row) for row in db.execute(sql, (SOURCE, *ids))], newest, later
     except sqlite3.Error as error:
         raise IndexFailure("catalog_unavailable", f"Can't read {catalog}: {error}") from error
@@ -915,6 +915,11 @@ class Index:
                 db.execute("DROP TABLE IF EXISTS face_names")
                 db.execute("DELETE FROM meta WHERE key IN ('names', 'names_inputs')")
                 db.execute(NAMES_TABLE)
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'lacking'").fetchone():
+                # The photos that meta `lacking` counts: those without a vector of the picture they have now.
+                db.execute("CREATE TABLE lacking (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
+                           "PRIMARY KEY (source_id, asset_id)) WITHOUT ROWID")
+                db.execute("DELETE FROM meta WHERE key IN ('newest', 'lacking')")  # counted again by a build of all
             if not self.meta.items() <= dict(db.execute("SELECT key, value FROM meta")).items():
                 # New, or another model's: its vectors are of no use. The text and faces don't depend on it, and
                 # took downloads and hours.
@@ -1041,8 +1046,8 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
         # so do the text and faces of edited ones. With --photo only the photos named are read, here and in the index:
         # another one's rows would look like those of a deleted photo. The others that are gone leave in the next build
         # of all; until then a search doesn't find them either, as it goes by the catalog.
-        counted = db.execute("SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'newest'").fetchone() if args.photo else None
-        photos, newest, later = live_photos_since(args.data_dir / "catalog.db", args.photo, counted and counted[0])
+        since = db.execute("SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'newest'").fetchone() if args.photo else None
+        photos, newest, later = live_photos_since(args.data_dir / "catalog.db", args.photo, since and since[0])
         known = embedded_rows(db, args.photo)
         texts, seen = ocr_rows(db, args.photo), face_rows(db, args.photo)
         gone = (known.keys() | texts.keys() | seen.keys()) - {p.id for p in photos}
@@ -1060,17 +1065,16 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             db.executemany("DELETE FROM faces WHERE photo = ?", forget_faces)
             db.executemany("DELETE FROM face_photos WHERE id = ?", forget_faces)
             forget_names(db, with_faces)
-            # So that a search knows how many it lacks without counting: these, and those above newest.
-            if args.photo:
-                # Those that came since are counted now, and those named that were edited since: with a vector of
-                # another picture, and text or faces of it, which the build that counted them would have removed.
-                stale = sum(p.id in known and not embedded(known[p.id], p)
-                            and any(p.id in rows and outdated(rows[p.id], p) for rows in (texts, seen)) for p in photos)
-                db.execute("UPDATE meta SET value = value + ? WHERE key = 'lacking'", (later + stale,))
-                db.execute("UPDATE meta SET value = ? WHERE key = 'newest'", (newest,))
-            else:
-                db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [
-                    ("newest", str(newest)), ("lacking", str(sum(not embedded(known.get(p.id), p) for p in photos)))])
+            # So that a search knows how many it lacks without counting: these, and those above newest. With --photo
+            # those named and those that came since are looked at, and the others stay as they were counted.
+            counted = {(source, asset) for source, asset, _ in rows_of(db, "lacking", "NULL", args.photo)}
+            lacking = {p.id for p in photos if not embedded(known.get(p.id), p)}.union(later)
+            db.executemany("DELETE FROM lacking WHERE source_id = ? AND asset_id = ?", counted - lacking)
+            db.executemany("INSERT OR IGNORE INTO lacking VALUES (?, ?)", lacking - counted)
+            if since or not args.photo:  # else it was never counted
+                total, = db.execute("SELECT COUNT(*) FROM lacking").fetchone()
+                db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [("newest", str(newest)), ("lacking", str(total))])
+            del counted, lacking, later
 
         # With --photo the model isn't downloaded. Those named that aren't indexed yet are, with the model here: a
         # thumbnail downloaded for its faces is the first image of a photo synced without the window (#650).
@@ -1163,8 +1167,9 @@ def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Ph
                 # Skipped because of what the preview showed: choose_for_text decides again, by the new vector.
                 db.executemany("DELETE FROM ocr WHERE source_id = ? AND asset_id = ? AND state = 'skipped'",
                                [photo.id for (kind, photo, *_), _ in readable if kind == "sharpened"])
-                db.execute("UPDATE meta SET value = value - ? WHERE key = 'lacking'",
-                           (sum(kind == "indexed" for (kind, *_), _ in readable),))
+                counted = db.executemany("DELETE FROM lacking WHERE source_id = ? AND asset_id = ?",
+                                         [photo.id for (_, photo, *_), _ in readable]).rowcount
+                db.execute("UPDATE meta SET value = value - ? WHERE key = 'lacking'", (counted,))
             for (kind, *_), _ in readable:
                 counts[kind] += 1
             counts["failed"] += len(items) - len(readable)
