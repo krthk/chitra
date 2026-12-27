@@ -254,17 +254,20 @@ class BatchesTest(WorkerTest):
         return mock.patch.object(cls, name, stopping)
 
     def batch(self, index: Index, library: RandomLibrary, named: set[str], rng: random.Random) -> dict:
-        """Builds the photos named, as `chitra index --fetch` does, maybe stopped once first; checks that the rows of
-        all others stay as they were. Returns the `done` event and whether it was stopped."""
+        """Builds the photos named, as `chitra index --fetch` does, maybe stopped once first and then run again; checks
+        that the rows of all others stay as they were. Returns the `done` event and whether a run was stopped."""
         argv = [f"--photo={name}" for name in sorted(named)]
         before, newest = index.rows(), index.meta("newest")
         came = {asset for asset, in library.sql("SELECT asset_id FROM assets WHERE rowid > ? AND source_id = 'icloud' "
                                                 "AND is_deleted = 0 AND is_hidden = 0", newest)}
-        stops = rng.random() < 0.4
-        for stop in ([True, False] if stops else [False]):
+        stopped, stop = False, rng.random() < 0.4
+        while True:
+            fired = sum(self.fired.values())
             with self.stopped(rng) if stop else contextlib.nullcontext():
                 code, done = self.run_build(index.data, *argv)
-            self.assertEqual(code, 130 if stop and done is None else 0)
+            # Stopped exactly when the stop was reached; a build that didn't reach it is the batch's own run.
+            stopping = sum(self.fired.values()) > fired
+            self.assertEqual(code, 130 if stopping else 0)
             after = index.rows()
             # Every row of a photo not named stays as it was, row numbers included. The only change: a photo that came
             # after the last count is counted as lacking (Catalog::notIndexed counts it so too).
@@ -274,7 +277,9 @@ class BatchesTest(WorkerTest):
                     kept.append(("lacking",))
                 self.assertEqual(sorted(after.get(asset, []), key=repr), sorted(kept, key=repr), asset)
             self.assertEqual(index.meta("lacking"), len(index.lacking()))  # what a search says it lacks
-        return {**done, "stopped": stops}
+            if not stopping:
+                return {**done, "stopped": stopped}
+            stopped, stop = True, False
 
     def expected_left(self, index: Index, named: set[str]) -> dict:
         """What is left of these photos by the counts of the build of all, from its index."""
