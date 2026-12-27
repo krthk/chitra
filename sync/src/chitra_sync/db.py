@@ -1445,8 +1445,8 @@ class SyncDatabase:
         refresh its cover & count.
 
         When ``only_replace_zone`` is set (e.g. ``'PrimarySync'`` on a Shared Library account),
-        existing memberships pointing to assets in other zones (``SharedSync-*``) are preserved,
-        and a photo still in the album keeps what its relation said of it: the listing doesn't say
+        existing memberships pointing to assets in other zones (``SharedSync-*``), or to none in the
+        catalog yet, are preserved, and a photo still in the album keeps what its relation said of it: the listing doesn't say
         which photo is the album's key, and the relation comes again only once it changes. That
         goes for a photo Chitra added too, which awaits the listing no more once it is in it.
         Memberships awaiting the listing (``add_album_member``) that ``members`` leaves out stay too.
@@ -1468,17 +1468,18 @@ class SyncDatabase:
                     (json.dumps([m.asset_id for m in rows]), source_id, album_id))}
                 rows = [replace(m, position=k[1], added_epoch_ms=k[2] or m.added_epoch_ms, is_key_asset=bool(k[3]))
                         if (k := kept.get(m.asset_id)) else m for m in rows]
-                # Looked up member by member: NOT IN would list every photo of the other zones
-                # for each album (#820).
+                # Those of this zone that it leaves out. Not one whose photo isn't in the catalog yet: it can
+                # be another zone's, and its relation doesn't come again. Looked up member by member: IN
+                # would list every photo of the zone for each album (#820).
                 cur.execute(
                     """
                     DELETE FROM album_assets
                     WHERE source_id = ? AND album_id = ? AND awaiting_listing = 0
-                      AND NOT EXISTS (
+                      AND EXISTS (
                           SELECT 1 FROM assets a
                           WHERE a.source_id = album_assets.source_id
                             AND a.asset_id = album_assets.asset_id
-                            AND a.zone_name != ?
+                            AND a.zone_name = ?
                       )
                     """,
                     (source_id, album_id, only_replace_zone),

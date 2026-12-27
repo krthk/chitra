@@ -514,6 +514,8 @@ class MembersReadAgainTests(unittest.TestCase):
         self.assertEqual(self.member("cover"), (2048, 500, 1, 0, 0))
         self.assertEqual(self.member("added"), added)
         self.assertEqual(self.db.members_awaiting_listing(), [])  # "added" has no row among the photos
+        with self.db._write() as cur:
+            cur.execute("INSERT INTO assets (source_id, asset_id, zone_name) VALUES ('icloud', 'cover', 'PrimarySync')")
         self.listing(AlbumMemberRow("other"))
         self.assertIsNone(self.member("cover"))  # awaited no more, so the listing decides
 
@@ -523,6 +525,15 @@ class MembersReadAgainTests(unittest.TestCase):
         self.listing(AlbumMemberRow("timeless", added_epoch_ms=900), AlbumMemberRow("timed", added_epoch_ms=900))
         self.assertEqual(self.member("timeless"), (7, 900, 1, 0, 0))
         self.assertEqual(self.member("timed"), (8, 500, 0, 0, 0))
+
+    def test_a_member_whose_photo_is_yet_to_come_stays(self) -> None:
+        """A Shared Library photo whose crawl isn't there yet: no listing shows it, and its relation doesn't come again."""
+        self.db.merge_album_relations("icloud", [("A", AlbumMemberRow(aid, position=7)) for aid in ("S1", "S2", "P1", "P2")])
+        with self.db._write() as cur:
+            cur.executemany("INSERT INTO assets (source_id, asset_id, zone_name) VALUES ('icloud', ?, ?)",
+                            [("S1", "SharedSync-1"), ("P1", "PrimarySync"), ("P2", "PrimarySync")])
+        self.listing(AlbumMemberRow("P1"))
+        self.assertEqual([aid for aid in ("S1", "S2", "P1", "P2") if self.member(aid)], ["S1", "S2", "P1"])
 
     def test_only_the_listed_members_are_read(self) -> None:
         """Not the Shared Library's, which no listing shows and which can be most of the album."""
