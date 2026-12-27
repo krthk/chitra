@@ -14,9 +14,10 @@ pyicloud objects.
 Every remote mutation appends to a change log; a sync token is a position in
 that log (``tok-<zone>-<n>``), and the client's ``iter_changes(zone_req=...)``
 replays it in ``changes/zone`` pages of pyicloud's own models, each with the token
-of its end. A deletion without a type is a ``CKTombstoneRecord``. The Personal
-Library's stand-ins of Shared Library photos (``touch_stand_ins``) carry
-``isSparsePrivateRecord`` (#793).
+of its end. A photo's asset and master come with the fields ``records/lookup`` gives of
+them, as a sample of a real account's did (#825). A deletion without a type is a
+``CKTombstoneRecord``. The Personal Library's stand-ins of Shared Library photos
+(``touch_stand_ins``) carry ``isSparsePrivateRecord`` (#793).
 
 User albums are CPLAlbum records and one CPLContainerRelation per member, named
 ``<asset>-IN-<album>``. Assumed, not checked against a live account: a photo joining or
@@ -104,27 +105,13 @@ def real_session(cookie_dir: str, transport: FakeTransport) -> PyiCloudSession:
     return session
 
 
-class _Fields:
-    __slots__ = ("_data",)
-
-    def __init__(self, data: dict[str, Any]) -> None:
-        self._data = data
-
-    def get_value(self, key: str) -> Any:
-        return self._data.get(key)
-
-
-class FakeRecord:
-    __slots__ = ("recordName", "recordType", "fields")
-
-    def __init__(
-        self, record_name: str, record_type: str, master_ref: str | None = None, extra: dict[str, Any] | None = None
-    ) -> None:
-        self.recordName = record_name
-        self.recordType = record_type
-        data: dict[str, Any] = {"masterRef": SimpleNamespace(recordName=master_ref)} if master_ref else {}
-        data.update(extra or {})
-        self.fields = _Fields(data)
+def _field(name: str, value: Any) -> dict[str, Any]:
+    """A record's field as iCloud sends it. A value of a field ending in "Enc" is base64 already."""
+    kind = ("ENCRYPTED_BYTES" if name.endswith("Enc") or name == "faces"
+            else "TIMESTAMP" if name in ("assetDate", "addedDate", "dateExpunged", "lastSharedDate")
+            else "REFERENCE" if name.endswith("Ref") else "ASSETID" if isinstance(value, dict)
+            else "INT64" if isinstance(value, int) else "STRING")
+    return {"type": kind, "value": value}
 
 
 class FakeAsset:
@@ -135,7 +122,8 @@ class FakeAsset:
         "added_date", "dimensions", "asset_record", "master_record", "versions", "_zone",
     )
 
-    def __init__(self, zone: "FakeZone", key: int) -> None:
+    def __init__(self, zone: "FakeZone", key: int, asset_record: Any = None, master_record: Any = None) -> None:
+        """``asset_record`` and ``master_record``: those iCloud sent, instead of the zone's as they are now."""
         self._zone = zone
         name = zone.asset_name(key)
         self.asset_id = name
@@ -167,6 +155,8 @@ class FakeAsset:
         self.master_record = {"fields": {"itemType": {"value": zone.master_item_type(key)}}}
         for field, value in zone.master_details.get(zone.master_key(key), {}).items():
             self.master_record["fields"][field] = {"value": value}
+        if asset_record is not None:
+            self.asset_record, self.master_record = asset_record, master_record
         rev = over.get("rev", 0)
         if video:
             self.versions = {
@@ -194,10 +184,10 @@ class _FakeClient:
         del zone_id
         zone = self._zone
         zone.rpc("lookup", len(record_names))
-        records: list[FakeRecord] = []
+        records: list[Any] = []
         for rn in record_names:
             if rn in zone.albums:
-                records.append(FakeRecord(rn, "CPLAlbum"))
+                records.append(CKRecord(recordName=rn, recordType="CPLAlbum"))
                 continue
             if rn in zone.deleted_albums:
                 records.append(CKTombstoneRecord(recordName=rn, deleted=True))
@@ -216,17 +206,7 @@ class _FakeClient:
             if rn in zone.lookup_tombstones:
                 records.append(CKTombstoneRecord(recordName=rn, deleted=True))
                 continue
-            if rn == zone.asset_name(key):
-                extra = {"duration": round(zone.video_duration_sec(key) * 1000)} if zone.is_video(key) else {}
-                extra.update(zone.subtype_fields(key) | zone.asset_details.get(key, {}))
-                rtype, master_ref = "CPLAsset", zone.master_name(zone.master_key(key))
-            else:
-                extra = {"itemType": zone.master_item_type(key)} | zone.master_details.get(key, {})
-                rtype, master_ref = "CPLMaster", None
-            if desired_keys is not None:  # CloudKit then returns no other field
-                extra = {k: v for k, v in extra.items() if k in desired_keys}
-                master_ref = master_ref if "masterRef" in desired_keys else None
-            records.append(FakeRecord(rn, rtype, master_ref=master_ref, extra=extra))
+            records.append(CKRecord.model_validate(zone.photo_record(rn, desired_keys)))
         return SimpleNamespace(records=records)
 
     def query(self, *, query: Any, **_: Any) -> Any:
@@ -234,16 +214,14 @@ class _FakeClient:
         raise PhotosApiError(f"no such index: {query.recordType}", status=400)
 
     def iter_changes(self, *, zone_req: Any) -> Iterator[CKZoneChangesZone]:
-        """changes/zone. Unfiltered, the photos' delta: the log as it is, a record each time it
-        changed. Filtered (``desiredRecordTypes``), for the people or for the photos' faces."""
+        """changes/zone, a record once, where it last changed. Unfiltered, the photos' delta.
+        Filtered (``desiredRecordTypes``), for the people or for the photos' faces."""
         zone = self._zone
         token = zone_req.syncToken
         if zone_req.desiredRecordTypes is None:
             yield from self._photo_changes(token)
             return
         faces = "CPLAsset" in zone_req.desiredRecordTypes
-        last: dict[str, int] = {}  # where each record last changed
-        logged = -1  # the length of the log when ``last`` was made
         while True:
             (zone.faces_requests if faces else zone.people_requests).append(token)
             zone.rpc("faces" if faces else "people", 0)
@@ -253,13 +231,7 @@ class _FakeClient:
             with zone.lock:
                 end = min(len(zone.changes), pos + zone.changes_page)
                 records = []
-                if logged != len(zone.changes):  # not once a record: there are 300k in the scale tests
-                    last = {change[0]: i for i, change in enumerate(zone.changes)}
-                    logged = len(zone.changes)
-                for i in range(pos, end):
-                    name, rtype, deleted = zone.changes[i]
-                    if last[name] != i:
-                        continue  # a record comes once, where it last changed
+                for name, rtype, deleted in zone.last_changes(pos, end):
                     if deleted:
                         records.append({"recordName": name, "deleted": True})
                     elif rtype in zone_req.desiredRecordTypes:
@@ -281,11 +253,12 @@ class _FakeClient:
                 raise _stale_token()
             with zone.lock:
                 end = min(len(zone.changes), pos + zone.changes_page)
-                records = [{"recordName": name, "deleted": True} if rtype is None else {
-                    "recordName": name, "recordType": rtype, "deleted": deleted,
-                    "fields": {"isSparsePrivateRecord": {"type": "INT64", "value": 1}}
-                    if rtype == "CPLAsset" and name in zone.stand_ins else {}}
-                    for name, rtype, deleted in zone.changes[pos:end]]
+                records = [{"recordName": name, "deleted": True} if rtype is None
+                           else zone.photo_record(name, [] if name in zone.feed_without_fields else None)
+                           if rtype in ("CPLAsset", "CPLMaster") and not deleted
+                           else {"recordName": name, "recordType": rtype, "deleted": deleted, "fields": {}}
+                           for name, rtype, deleted in zone.last_changes(pos, end)
+                           if name not in zone.feed_leaves_out]
                 more = end < len(zone.changes)
             token = zone.token(end)
             yield CKZoneChangesZone.model_validate({
@@ -324,19 +297,21 @@ class FakeAlbum:
 
     def _process_photo_list_response(self, records: list[Any]) -> Iterator[FakeAsset]:
         zone = self._zone
-        masters: set[str] = set()
-        assets_by_master: dict[str, list[str]] = {}
+        masters: dict[str, Any] = {}
+        assets_by_master: dict[str, list[Any]] = {}
         for rec in records:
+            if not isinstance(rec, CKRecord):  # a tombstone or an error entry
+                continue
             if rec.recordType == "CPLAsset":
                 mref = rec.fields.get_value("masterRef")
-                assets_by_master.setdefault(getattr(mref, "recordName", ""), []).append(rec.recordName)
+                assets_by_master.setdefault(getattr(mref, "recordName", ""), []).append(rec)
             elif rec.recordType == "CPLMaster":
-                masters.add(rec.recordName)
-        for mname in masters:
-            for aname in assets_by_master.get(mname, ()):
-                key = zone.key_for_name(aname)
+                masters[rec.recordName] = rec
+        for mname, master in masters.items():
+            for rec in assets_by_master.get(mname, ()):
+                key = zone.key_for_name(rec.recordName)
                 if key is not None:
-                    yield FakeAsset(zone, key)
+                    yield FakeAsset(zone, key, rec, master)
 
 
 class FakeDeletedAlbum:
@@ -429,6 +404,12 @@ class FakeZone:
         self.trashed: list[int] = []  # in Recently Deleted, oldest deletion first
         self.overrides: dict[int, dict[str, Any]] = {}
         self.changes: list[tuple[str, str | None, bool]] = []
+        self._last_change: dict[str, int] = {}  # where each record is last in ``changes``,
+        self._last_change_of = 0  # and the length ``changes`` had then
+        # Record names the photos' delta sends without their fields, so that a sync must look them up,
+        # and those it doesn't send though they changed.
+        self.feed_without_fields: set[str] = set()
+        self.feed_leaves_out: set[str] = set()
         self.rpc_counts: dict[str, int] = {"query": 0, "lookup": 0, "changes": 0}
         self.lookup_names = 0
         self.downloads: list[tuple[str, str]] = []
@@ -550,6 +531,13 @@ class FakeZone:
         pos = int(token[len(head):])
         return pos if pos <= len(self.changes) else None
 
+    def last_changes(self, pos: int, end: int) -> list[tuple[str, str | None, bool]]:
+        """The changes from ``pos`` to ``end``, without a record that changed again since."""
+        for i in range(self._last_change_of, len(self.changes)):
+            self._last_change[self.changes[i][0]] = i
+        self._last_change_of = len(self.changes)
+        return [change for i, change in enumerate(self.changes[pos:end], pos) if self._last_change[change[0]] == i]
+
     # --- hooks ----------------------------------------------------------
     def rpc(self, kind: str, size: int, *, offset: int = -1) -> None:
         with self.lock:
@@ -584,6 +572,13 @@ class FakeZone:
             self.live = array("q", reversed(keys)) + self.live
             for key in keys:
                 self._log_asset(key, with_master=True)
+            return keys
+
+    def add_new_without_fields(self, count: int) -> list[int]:
+        """Photos taken now whose records the photos' delta sends without their fields."""
+        with self.lock:
+            keys = self.add_new(count)
+            self.feed_without_fields.update(name(k) for k in keys for name in (self.asset_name, self.master_name))
             return keys
 
     def _drop_live(self, keys: set[int]) -> None:
@@ -638,12 +633,13 @@ class FakeZone:
                 self._log_asset(key, with_master=False)
 
     def edit(self, keys: list[int]) -> None:
-        """An edit on the phone: new derivative checksums."""
+        """An edit on the phone: new derivative checksums. The files of an edit are the CPLAsset's, so
+        its CPLMaster is assumed not to change."""
         with self.lock:
             for key in keys:
                 over = self.overrides.setdefault(key, {})
                 over["rev"] = over.get("rev", 0) + 1
-                self._log_asset(key, with_master=True)
+                self._log_asset(key, with_master=False)
 
     def add_album(self, album_id: str, keys: list[int]) -> None:
         with self.lock:
@@ -709,6 +705,39 @@ class FakeZone:
                 if key is not None:
                     self.gone.add(key)
                 self.changes.append((name, None, True))
+
+    def photo_record(self, name: str, desired_keys: list[str] | None = None) -> dict[str, Any]:
+        """The CPLAsset or CPLMaster record of this name, as records/lookup and changes/zone send it."""
+        key = self.key_for_name(name)
+        fields: dict[str, Any]
+        if name in self.stand_ins:
+            rtype, fields = "CPLAsset", {"isSparsePrivateRecord": 1}
+        elif key is not None and name == self.master_name(key):
+            rtype = "CPLMaster"
+            fields = {"filenameEnc": base64.b64encode(f"IMG_{key:07d}".encode()).decode(),
+                      "itemType": self.master_item_type(key)}
+            for file in ("resOriginal", "resJPEGThumb", "resJPEGMed"):
+                fields |= {f"{file}Res": {"fileChecksum": f"{file}{key}", "size": 1000}, f"{file}Width": 4032,
+                           f"{file}Height": 3024, f"{file}Fingerprint": f"{file}{key}"}
+            fields |= self.master_details.get(key, {})
+        elif key is not None:
+            rtype, over = "CPLAsset", self.overrides.get(key, {})
+            taken = int(self.created_at(key).timestamp() * 1000)
+            fields = {"masterRef": {"recordName": self.master_name(self.master_key(key)), "action": "DELETE_SELF"},
+                      "assetDate": taken, "addedDate": taken, "timeZoneOffset": 3600 * ((key % 5) - 2),
+                      "isFavorite": int(over.get("favorite", key % 17 == 0)),
+                      "isHidden": int(over.get("hidden", False)), "isDeleted": int(over.get("deleted", False))}
+            if "expunge_ms" in over:
+                fields["dateExpunged"] = over["expunge_ms"]
+            if self.is_video(key):
+                fields["duration"] = round(self.video_duration_sec(key) * 1000)
+            fields |= self.subtype_fields(key) | self.asset_details.get(key, {})
+            if name in self.faces:
+                fields["faces"] = base64.b64encode(self.faces[name]).decode()
+        else:
+            raise KeyError(name)
+        return {"recordName": name, "recordType": rtype, "fields": {
+            k: _field(k, v) for k, v in fields.items() if desired_keys is None or k in desired_keys}}
 
     def faces_record(self, name: str, desired_keys: list[str]) -> dict[str, Any]:
         faces = self.faces.get(name)
