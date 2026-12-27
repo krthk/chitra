@@ -1412,16 +1412,20 @@ class SyncDatabase:
             rows = [m for m in rows if (source_id, album_id, m.asset_id) not in self._removed_members]
             before = self._conn.total_changes
             if only_replace_zone:
+                # Looked up member by member: NOT IN would list every photo of the other zones
+                # for each album (#820).
                 cur.execute(
                     """
                     DELETE FROM album_assets
                     WHERE source_id = ? AND album_id = ? AND awaiting_listing = 0
-                      AND asset_id NOT IN (
-                          SELECT a.asset_id FROM assets a
-                          WHERE a.source_id = ? AND a.zone_name != ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM assets a
+                          WHERE a.source_id = album_assets.source_id
+                            AND a.asset_id = album_assets.asset_id
+                            AND a.zone_name != ?
                       )
                     """,
-                    (source_id, album_id, source_id, only_replace_zone),
+                    (source_id, album_id, only_replace_zone),
                 )
             else:
                 cur.execute(
