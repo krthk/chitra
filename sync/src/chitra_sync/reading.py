@@ -1913,14 +1913,33 @@ class CloudKitReading:
         # Every album with a relation from the feed's start to last_token: one found later that isn't
         # here has nothing to go back for (sync_albums_metadata). None once that isn't sure.
         seen = self.db.album_relations_seen() if last_token else set()
+        # An album made in Chitra while the read runs is in no listing (add_created_album). Each album
+        # the read doesn't keep is looked up once: if the catalog takes it later, the relations
+        # passed over since the last save make that save drop the position instead.
+        kept = set(active_album_ids)
+        not_kept: set[str] = set()
+        passed: set[str] = set()
+        stored_token = state.sync_token if state is not None else None
 
-        def _flush_relations(done: bool) -> None:
-            nonlocal pages_since_flush
+        def _kept(album_id: str) -> bool:
+            if album_id not in kept and album_id not in not_kept:
+                (kept if self.db.album_kept(album_id) else not_kept).add(album_id)
+            return album_id in kept
+
+        def _flush_relations(done: bool) -> bool:
+            nonlocal pages_since_flush, stored_token
             upserts = [(cid, row) for (cid, _iid), row in pending_ops.items() if row is not None]
             deletes = [(cid, iid) for (cid, iid), row in pending_ops.items() if row is None]
             chg, covers = self.db.merge_album_relations("icloud", upserts, deletes)
             pending_ops.clear()
-            self.db.save_album_relations_position(last_token, pages_total, done=done, seen=seen)
+            moved = self.db.save_album_relations_position(last_token, pages_total, done=done, seen=seen,
+                                                          since=stored_token, passed=passed)
+            passed.clear()
+            if moved:
+                stored_token = last_token or stored_token
+            else:  # the next sync reads them from the start
+                self._log("Album relations: an album made here may have some behind the position; reading them again")
+                self._ended_short()
             pages_since_flush = 0
             if chg > 0:
                 self._emit({"event": "albums_updated"})
@@ -1928,6 +1947,7 @@ class CloudKitReading:
                 self._downloader.queue_fetches(
                     tier="thumb", asset_ids=list(covers.values()), priority=PRIO_EAGER_NEWEST
                 )
+            return moved
 
         self._emit_sync_progress(zone_name, 0, 0, "albums", force=True)
         try:
@@ -1982,7 +2002,7 @@ class CloudKitReading:
                         parsed = _parse_relation_record_name(rname)
                         if parsed is not None:
                             item_id, container_id = parsed
-                            if container_id in active_album_ids:
+                            if _kept(container_id):
                                 pending_ops[(container_id, item_id)] = None
                         continue
                     if rec.get("serverErrorCode"):
@@ -2001,7 +2021,10 @@ class CloudKitReading:
                         seen = None
                     elif seen is not None:
                         seen.add(cid)
-                    if not cid or not iid or cid not in active_album_ids:
+                    if not cid or not iid:
+                        continue
+                    if not _kept(cid):
+                        passed.add(cid)
                         continue
                     if bool(_field_val(rec, "isDeleted", False)):
                         pending_ops[(cid, iid)] = None
@@ -2030,7 +2053,8 @@ class CloudKitReading:
                 pages_since_flush += 1
 
                 if not more_coming:
-                    _flush_relations(done=True)
+                    if not _flush_relations(done=True):
+                        break
                     chg_all, covers_all = self.db.refresh_album_summaries("icloud", stopping=self._sync_stopping)
                     if chg_all > 0:
                         self._emit({"event": "albums_updated"})
@@ -2043,7 +2067,8 @@ class CloudKitReading:
                     break
 
                 if pages_since_flush >= ALBUM_RELATIONS_FLUSH_PAGES:
-                    _flush_relations(done=False)
+                    if not _flush_relations(done=False):
+                        break
                     self.db.pace_bulk_write()
                     self._emit_sync_progress(zone_name, pages_total, 0, "albums")
         except Exception as exc:

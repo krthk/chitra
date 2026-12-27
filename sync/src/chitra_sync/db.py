@@ -1336,15 +1336,31 @@ class SyncDatabase:
             return self._album_relations_seen_locked(self._conn.cursor())
 
     def save_album_relations_position(self, token: str | None, pages: int, *, done: bool,
-                                      seen: set[str] | None) -> None:
+                                      seen: set[str] | None, since: str | None = None,
+                                      passed: Iterable[str] = ()) -> bool:
         """Move the position and, in the same transaction, the albums ``seen`` behind it; None if they
         aren't all known, also for the token they were known for before. Without a token the stored
-        position stays."""
+        position stays.
+
+        Not if the stored position is no longer ``since``, the one the read found or last stored:
+        an album made in Chitra dropped it meanwhile (add_created_album). Nor if the catalog keeps
+        an album now whose relations the read ``passed`` over since then: the position is dropped,
+        so the next read starts over. Returns whether the position moved."""
         rows = [(ALBUM_RELATIONS_ZONE_KEY, token, pages, int(done))]
         if token and seen is not None:
             rows.append((ALBUM_RELATIONS_SEEN_KEY, json.dumps({"token": token, "albums": sorted(seen)}), len(seen), 1))
         now_ms = int(time.time() * 1000)
         with self._write() as cur:
+            stored = cur.execute("SELECT sync_token FROM sync_zones WHERE source_id = 'icloud' AND zone_name = ?",
+                                 (ALBUM_RELATIONS_ZONE_KEY,)).fetchone()
+            if (stored[0] if stored else None) != since:
+                return False
+            if cur.execute("SELECT 1 FROM json_each(?) j CROSS JOIN albums a ON a.source_id = 'icloud'"
+                           " AND a.album_id = j.value WHERE a.is_deleted = 0 LIMIT 1",
+                           (json.dumps(sorted(set(passed))),)).fetchone():
+                cur.execute("DELETE FROM sync_zones WHERE source_id = 'icloud' AND zone_name IN (?, ?)",
+                            (ALBUM_RELATIONS_ZONE_KEY, ALBUM_RELATIONS_SEEN_KEY))
+                return False
             if seen is None:
                 cur.execute("DELETE FROM sync_zones WHERE source_id = 'icloud' AND zone_name = ?", (ALBUM_RELATIONS_SEEN_KEY,))
             cur.executemany(
@@ -1355,6 +1371,13 @@ class SyncDatabase:
                 " total_remote_count = excluded.total_remote_count, initial_crawl_done = excluded.initial_crawl_done,"
                 " last_sync_epoch_ms = excluded.last_sync_epoch_ms",
                 [(*row, now_ms) for row in rows])
+        return True
+
+    def album_kept(self, album_id: str) -> bool:
+        """Whether the catalog keeps this user album."""
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM albums WHERE source_id = 'icloud' AND album_id = ?"
+                                      " AND is_deleted = 0", (album_id,)).fetchone() is not None
 
     @staticmethod
     def _mark_albums_deleted_locked(cur: sqlite3.Cursor, source_id: str, album_ids: list[str]) -> None:
@@ -2027,12 +2050,20 @@ class SyncDatabase:
     def add_created_album(self, album_id: str, title: str) -> None:
         """A user album Chitra just created in iCloud, so it shows (and takes uploads) at once.
 
-        Not through upsert_albums: a new album has no relations behind the sync cursor, so
-        there is nothing to rewind. A later album listing brings the same record; one that
+        Not through sync_albums_metadata. iCloud has the album before the catalog does, so another
+        device's relation of it may already be behind the relations' position: then, or if that
+        isn't known, the position is dropped and the next read starts over (#823). A read under way
+        looks the album up when it meets its relations, and doesn't store its position over this
+        (save_album_relations_position). A later album listing brings the same record; one that
         lags it leaves it alone unless iCloud says it is gone (#272).
         """
         now_ms = int(time.time() * 1000)
         with self._write() as cur:
+            if not cur.execute("SELECT 1 FROM albums WHERE source_id = 'icloud' AND album_id = ?", (album_id,)).fetchone():
+                seen = self._album_relations_seen_locked(cur)
+                if seen is None or album_id in seen:
+                    cur.execute("DELETE FROM sync_zones WHERE source_id = 'icloud' AND zone_name IN (?, ?)",
+                                (ALBUM_RELATIONS_ZONE_KEY, ALBUM_RELATIONS_SEEN_KEY))
             cur.execute("INSERT OR IGNORE INTO albums (source_id, album_id, zone_name, kind, title, position,"
                         " updated_epoch_ms) VALUES ('icloud', ?, 'PrimarySync', 'album', ?, ?, ?)",
                         (album_id, title, now_ms, now_ms))
