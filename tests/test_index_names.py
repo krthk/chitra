@@ -340,20 +340,21 @@ class NameFacesTest(unittest.TestCase):
 
     def test_names_and_links_are_those_of_the_plain_method(self):
         # Every pair in one matrix and every link in another, which only a small library has room for. Ten people
-        # over four years, some faces of nobody, some without a date, some corrected, several in a photo.
+        # over four years, two more nobody named, whose faces no name reaches, some faces of nobody, some without a
+        # date, some corrected, several in a photo.
         rng = np.random.default_rng(3)
         n, people, dim = 900, 10, 32
 
         def scaled(v):
             return (v / np.linalg.norm(v, axis=-1, keepdims=True)).astype(np.float32)
 
-        face = scaled(rng.normal(size=(people, dim)))
-        who = rng.integers(-3, people, n)
+        face = scaled(rng.normal(size=(people + 2, dim)))
+        who = rng.integers(-3, people + 2, n)
         vec = scaled(np.where(who[:, None] >= 0, face[who], scaled(rng.normal(size=(n, dim)))) + 0.11 * rng.normal(size=(n, dim)))
         year = np.where(rng.random(n) < 0.05, np.nan, rng.uniform(2020, 2024, n))
-        refs, ref_person = scaled(face + 0.1 * rng.normal(size=(people, dim))), list(range(people))
+        refs, ref_person = scaled(face[:people] + 0.1 * rng.normal(size=(people, dim))), list(range(people))
         labels = [(f, int(rng.integers(people))) for f in range(0, 200, 10)]
-        nots = [(f, int(who[f])) for f in range(205, 400, 10) if who[f] >= 0]
+        nots = [(f, int(who[f])) for f in range(205, 400, 10) if 0 <= who[f] < people]
         photo = np.arange(n) // 3
         years = year.astype(np.float32)
 
@@ -423,6 +424,48 @@ class NameFacesTest(unittest.TestCase):
         self.assertGreater(np.count_nonzero(reached), n / 2)
         self.assertGreater(np.count_nonzero(~reached & (expected >= 0)), 20)
         self.assertGreater(np.count_nonzero(expected < 0), 20)
+        self.assertGreater(np.count_nonzero(linked.any(1) & (state.sum(1) == 0)), 50)  # linked, but beyond every name
+
+    def test_names_spread_only_over_faces_a_name_can_reach(self):
+        # A family of 30 faces with a reference picture, and 600 faces of others nobody named, linked among themselves
+        # as much: a name never reaches those, so spreading over them is work for nothing (#821 took 6-15 s of it at
+        # 300,000 faces). They keep today's rule: nobody, as they are like no picture.
+        rng = np.random.default_rng(5)
+        dim = 16
+        family, others = axis(0, dim), axis(1, dim)
+
+        def around(base, count):
+            v = base + 0.08 * rng.normal(size=(count, dim)).astype(np.float32)
+            return list(v / np.linalg.norm(v, axis=1, keepdims=True))
+
+        faces = Faces()
+        named = [faces.add(v, 2020 + 0.01 * i) for i, v in enumerate(around(family, 30))]
+        strangers = [faces.add(v, 2020 + 0.0005 * i) for i, v in enumerate(around(others, 600))]
+        faces.ref(family, 0)
+        spread_rows = []
+        matmul = np.matmul
+
+        def counted(a, b, *args, **kwargs):
+            spread_rows.append(len(a))
+            return matmul(a, b, *args, **kwargs)
+
+        with mock.patch.object(np, "matmul", counted):
+            owner, _ = faces.name(people=1)
+        self.assertEqual((set(owner[named]), set(owner[strangers])), ({0}, {NOBODY}))
+        lo, _, _ = chitra_index.face_links(np.array(faces.vectors), np.array(faces.years), np.array(faces.photos))
+        self.assertGreater(np.count_nonzero(np.isin(lo, strangers)), 5 * len(strangers))  # as linked as the family
+        self.assertEqual(sum(spread_rows), chitra_index.NAME_ROUNDS * len(named))
+
+    def test_a_name_reaches_as_many_links_as_there_are_rounds(self):
+        # A chain of faces, each like the next (0.7) and not the one after it (0.49): a confirmed face's name goes one
+        # link a round, so with 6 rounds the 6 faces after it hold some, and the others none.
+        chain = Faces()
+        chain.add(axis(0), 2022.0)
+        for i in range(1, 12):
+            chain.add(like(chain.vectors[-1], 0.7, axis(i)), 2022.0 + 0.01 * i)
+        with mock.patch.object(chitra_index, "NAME_ROUNDS", 6):
+            owner, _ = chain.name(labels=[(0, 0)], people=1)
+        self.assertEqual(owner.tolist(), [0] * 7 + [NOBODY] * 5)
 
     def test_the_worker_leaves_the_other_cores_alone(self):
         # Every thread of numpy's that is there spins between the many small products of the naming (#821).
@@ -642,6 +685,11 @@ class NamesInBuildTest(WorkerTest):
         with mock.patch.object(chitra_index, "name_faces", side_effect=AssertionError("named")):
             self.assertEqual(self.build()["names"]["named"], 0)
         self.assertEqual(self.status()["faces"]["names_due"], False)
+
+    def test_a_library_without_faces_names_nothing(self):
+        self.photo("p")  # a picture of Ana, but no photo with a face
+        self.assertEqual(self.build()["names"]["named"], 0)
+        self.assertEqual((self.names(), self.status()["faces"]["names_due"]), ({}, False))
 
     def test_a_build_of_some_photos_names_nothing(self):
         self.photo("p", f"{A} @ 10 10")

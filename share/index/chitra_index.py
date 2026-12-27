@@ -1897,9 +1897,22 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     lo, hi, w = face_links(vec, year, photo, step)
     src, dst, raw = np.concatenate([lo, hi]), np.concatenate([hi, lo]), np.concatenate([w, w])
     del lo, hi, w
-    # By face, those with as many links as each other together: then the links of so many faces are a matrix.
+    # A name moves one link a round, so only faces as few links from where a name starts as there are rounds ever hold
+    # any of it: the names spread over these alone, and the others stay at zero.
+    near, front = np.zeros(n, bool), np.zeros(n, bool)
+    near[starts] = front[starts] = True
+    for _ in range(NAME_ROUNDS if len(src) else 0):
+        more = dst[front[src]]
+        more = more[~near[more]]
+        if not len(more):
+            break
+        front[:] = False
+        front[more] = near[more] = True
+    del front
+    # By face, those with as many links as each other together: then the links of so many faces are a matrix, whose
+    # first rows are those of the faces near enough.
     many = np.bincount(src, minlength=n)
-    by = np.lexsort((src, many[src]))
+    by = np.lexsort((src, ~near[src], many[src]))
     src, dst, raw = src[by], dst[by], raw[by]
     del by
     degree = np.bincount(src, weights=raw, minlength=n)
@@ -1909,9 +1922,11 @@ def name_faces(vec, year, photo, refs, ref_person, labels, nots, people: int, re
     del degree
     linked_to = []  # for each number of links there is: the faces with so many, whom each is linked to, how strongly
     end = 0
+    near_with = np.bincount(many[near & linked], minlength=len(many) and int(many.max()) + 1)  # faces near, by links
     for k, faces in zip(*np.unique(many[linked], return_counts=True)):
-        begin, end = end, end + k * faces
-        linked_to.append((src[begin:end:k], dst[begin:end].reshape(-1, k), weight[begin:end].reshape(-1, 1, k)))
+        begin, end, of_near = end, end + k * faces, near_with[k]
+        linked_to.append((src[begin:begin + k * of_near:k], dst[begin:begin + k * of_near].reshape(-1, k),
+                          weight[begin:begin + k * of_near].reshape(-1, 1, k)))
 
     # The names spread along the links (label propagation), for a few people at a time: one person's name doesn't
     # change another's. What is kept of each face: the most of one name, whose, and of all.
@@ -2090,27 +2105,36 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
             raise IndexFailure("catalog_unavailable", f"Can't read the catalog: {error}") from error
         if not names_due(db, faces, digest):
             return None
-        count, size = read.execute(
-            f"SELECT COUNT(*), MAX(LENGTH(f.vector)) FROM {LIVE_FACE_PHOTOS} JOIN faces f ON f.photo = p.id WHERE p.model = ?",
-            (faces.name,)).fetchone()
-        dim = (size or 0) // 2
-        # Without a reference picture or a confirmed face, no name has anywhere to start: not even the faces are read.
-        if not count or not (inputs["refs"] or any(label[2] for label in inputs["labels"])):
+
+        def none_named() -> dict:
             with db:
                 db.execute("DELETE FROM face_names")
                 db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [("names", faces.name), ("names_inputs", digest)])
             return {"named": 0, "confirmed": 0, "seconds": round(time.monotonic() - started, 1)}
-        vec = np.zeros((count, dim), np.float32)
-        photo = np.zeros(count, np.int64)
-        number = np.zeros(count, np.int64)
+
+        # Without a reference picture or a confirmed face, no name has anywhere to start: not even the faces are read.
+        if not (inputs["refs"] or any(label[2] for label in inputs["labels"])):
+            return none_named()
+        # In one pass, as float16 pieces: counting them first walked every face and the catalog once more.
+        ids, ns, pieces = array("q"), array("q"), []
         rows = read.execute(f"SELECT f.photo, f.n, f.vector FROM {LIVE_FACE_PHOTOS} JOIN faces f ON f.photo = p.id "
                             "WHERE p.model = ? ORDER BY f.photo, f.n", (faces.name,))
-        at = 0
         while batch := rows.fetchmany(8192):
-            ids, ns, vectors = zip(*batch)
-            photo[at:at + len(batch)], number[at:at + len(batch)] = ids, ns
-            vec[at:at + len(batch)] = np.frombuffer(b"".join(vectors), np.float16).reshape(len(batch), dim)
-            at += len(batch)
+            some_ids, some_ns, vectors = zip(*batch)
+            ids.extend(some_ids)
+            ns.extend(some_ns)
+            pieces.append(np.frombuffer(b"".join(vectors), np.float16).reshape(len(batch), -1))
+        if not pieces:
+            return none_named()
+        dim = pieces[0].shape[1]
+        photo, number = np.array(ids, np.int64), np.array(ns, np.int64)
+        del ids, ns
+        vec = np.empty((len(photo), dim), np.float32)
+        at = 0
+        for piece in pieces:
+            vec[at:at + len(piece)] = piece
+            at += len(piece)
+        del pieces
         boxes = {}  # of the photos with a confirmed face: photo: [(face, centre x, centre y)]
         for asset in {label[0] for label in inputs["labels"]}:
             for photo_id, width, height, n, x, y, w, h in read.execute(

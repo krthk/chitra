@@ -1213,7 +1213,8 @@ otherwise contact Microsoft. The worker is the only one that writes
        weighted by likeness), leaving out faces confirmed as someone else or said not to be that person: the
        look-alikes somebody corrected are often the very faces most like a picture. They spread along the links (label propagation: 0.9 kept a round, 40 rounds), for as
        many people at a time as 16 M numbers hold (55 at 300,000 faces): one person's name doesn't change another's.
-       A face takes a name that holds half or more of what reaches it.
+       A name goes one link a round, so it spreads only over the faces within 40 links of where one starts: the others
+       hold none, and the step leaves them alone. A face takes a name that holds half or more of what reaches it.
     3. A face no name reaches goes by today's rule. A face somebody said is not someone ("Not Ana") is never theirs.
        A confirmed face is its person.
     4. A person is in a photo once: the surest face keeps the name (a confirmed one first, then one a name reached,
