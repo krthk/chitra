@@ -336,11 +336,36 @@ private slots:
                                                             "INSERT INTO no_such_table VALUES (1);\n"}}));
         QVERIFY(writeMigrationSet(next, -1, {{nextStepName(), kNextStep}}));
 
-        { // The app's own readers still never migrate.
+        { // The app's own readers and secondary writers never migrate or create a missing DB (#735).
             CatalogDb db(path, next);
             QString err;
             QVERIFY(!db.openReadOnly(&err));
             QVERIFY2(err.contains("Open the Chitra window"), qPrintable(err));
+            QVERIFY(!db.openExisting(&err));
+            QVERIFY2(err.contains("does not match"), qPrintable(err));
+        }
+        {
+            const QString missing = dir.filePath("missing.db");
+            CatalogDb db(missing);
+            QString err;
+            QVERIFY(!db.openExisting(&err));
+            QVERIFY(!QFile::exists(missing));
+            CatalogDb current(path);
+            QVERIFY2(current.openExisting(&err), qPrintable(err));
+            chitra::SourceInfo src;
+            src.sourceId = QStringLiteral("icloud");
+            src.kind = QStringLiteral("icloud");
+            src.label = QStringLiteral("iCloud Photos");
+            QVERIFY(current.upsertSource(src));
+            QVERIFY(current.setNewPhotosCutoff(QStringLiteral("icloud"), 42));
+            sqlite3 *raw = nullptr;
+            QCOMPARE(sqlite3_open_v2(path.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+            sqlite3_stmt *stmt = nullptr;
+            QCOMPARE(sqlite3_prepare_v2(raw, "SELECT last_opened_epoch_ms FROM sources WHERE source_id = 'icloud';", -1, &stmt, nullptr), SQLITE_OK);
+            QCOMPARE(sqlite3_step(stmt), SQLITE_ROW);
+            QCOMPARE(sqlite3_column_int64(stmt, 0), qint64(42));
+            sqlite3_finalize(stmt);
+            sqlite3_close(raw);
         }
         QVERIFY(!QDir(SchemaMigrations::backupDirectory(path)).exists());
 

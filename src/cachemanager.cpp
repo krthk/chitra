@@ -197,7 +197,7 @@ void CacheManager::writeUses(int waitMs) {
     // Kept open: opening one checks the schema, which costs more than the writes.
     if (!m_useWriter)
         m_useWriter = std::make_unique<CatalogDb>(m_db->dbPath());
-    if (!m_useWriter->open())
+    if (!m_useWriter->openExisting())
         return;
     for (auto it = uses.cbegin(); it != uses.cend(); ++it) {
         if (!m_useWriter->touchCacheEntry(it->key, it->tier, it->epochMs, waitMs))
