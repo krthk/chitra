@@ -317,8 +317,8 @@ class _PageAhead:
     """Fetch later pages of one index while the crawl parses and stores the current one.
 
     A page is only ever returned for the offset it was fetched at. Each page is asked
-    for once; the crawl decides what a failed page means. Once a page is throttled,
-    no worker asks iCloud for another.
+    for once; the crawl decides what a failed page means. Once a page is throttled or
+    its session refused, no worker asks iCloud for another.
     """
 
     def __init__(self, fetch: Callable[[int], list], *, stop: Callable[[], bool], limit: int) -> None:
@@ -329,19 +329,19 @@ class _PageAhead:
         self._lock = threading.Lock()
         self._futs: dict[int, Future[list]] = {}
         self._closed = False
-        self._throttle: Exception | None = None
+        self._halt: Exception | None = None
 
     def take(self, offset: int) -> Future[list] | None:
         """The fetch started for ``offset``. None when there is none: the walk left the
         scheduled offsets, so the other pages in flight are dropped too. Raises the
-        throttle a dropped page met, so the crawl still waits for it."""
+        throttle or refusal a dropped page met, so the crawl still waits for or reports it."""
         with self._lock:
             fut = self._futs.pop(offset, None)
-            throttle = self._throttle
+            halt = self._halt
         if fut is None:
             self.drop()
-            if throttle is not None:
-                raise throttle
+            if halt is not None:
+                raise halt
         return fut
 
     def schedule_from(self, start: int, step: int, total: int) -> None:
@@ -352,7 +352,7 @@ class _PageAhead:
         if self._limit <= 1 or step <= 0 or total <= 0 or self._stop():
             return
         with self._lock:
-            if self._closed or self._throttle is not None:
+            if self._closed or self._halt is not None:
                 return
             if self._futs and start not in self._futs:
                 # The walk left the offsets fetched ahead (a page of odd size): they would
@@ -383,15 +383,15 @@ class _PageAhead:
             self._futs.clear()
         self._pool.shutdown(wait=True, cancel_futures=True)
 
-    def throttle(self) -> Exception | None:
-        """The throttle a page met, if any: no page may be asked for after it."""
+    def halt(self) -> Exception | None:
+        """The first throttle or refusal a page met, if any: no page may be asked for after it."""
         with self._lock:
-            return self._throttle
+            return self._halt
 
     def _fetch_once(self, offset: int) -> list:
         with self._lock:
-            if self._throttle is not None:
-                raise self._throttle
+            if self._halt is not None:
+                raise self._halt
             if self._closed:
                 raise InterruptedError("crawl pipeline closed")
         if self._stop():
@@ -399,9 +399,9 @@ class _PageAhead:
         try:
             return self._fetch(offset)
         except Exception as exc:
-            if _throttle_wait_s(exc) is not None:
+            if _throttle_wait_s(exc) is not None or _is_refusal(exc):
                 with self._lock:
-                    self._throttle = self._throttle or exc
+                    self._halt = self._halt or exc
             raise
 
 
@@ -1186,6 +1186,11 @@ class CloudKitReading:
         ahead: _PageAhead | None = None
         # After a 429 the rest of this crawl asks one page at a time.
         throttled = False
+
+        def waits_end() -> bool:
+            # A sign-in doesn't stop the sync, but the old session's crawl must not hold up the next.
+            return self._sync_stopping() or self._session_replaced()
+
         # Every page query, the pipeline's and the crawl's own: never more than CRAWL_IN_FLIGHT at once.
         slots = threading.BoundedSemaphore(max(1, CRAWL_IN_FLIGHT))
         # The last asset of the page stored last. A page fetched ahead must start with it
@@ -1231,11 +1236,11 @@ class CloudKitReading:
         def _query(page_offset: int) -> list:
             assert get_at is not None
             with slots:
-                # Checked just before sending: a sibling's 429, a newer sign-in or a stop may
-                # have come while this query waited for its slot or between tries.
-                throttle = ahead.throttle() if ahead is not None else None
-                if throttle is not None:
-                    raise throttle
+                # Checked just before sending: a sibling's 429 or refusal, a newer sign-in or a
+                # stop may have come while this query waited for its slot or between tries.
+                halt = ahead.halt() if ahead is not None else None
+                if halt is not None:
+                    raise halt
                 if self._session_replaced() or self._sync_stopping():
                     raise InterruptedError("crawl stopping")
                 return list(get_at(page_offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
@@ -1253,7 +1258,7 @@ class CloudKitReading:
                     if (tries >= CRAWL_PAGE_TRIES or not _page_retryable(exc)
                             or self._session_replaced() or self._sync_stopping()):
                         raise
-                if not _wait_unless(self._sync_stopping, 0.5 * tries):
+                if not _wait_unless(waits_end, 0.5 * tries):
                     raise InterruptedError("crawl stopping")
 
         def _enable_ahead() -> None:
@@ -1278,7 +1283,7 @@ class CloudKitReading:
                         raise
                     # A dropped connection: the crawl reads the page again itself, and the
                     # worker's attempt was the first of its tries.
-                    if not _wait_unless(self._sync_stopping, 0.5):
+                    if not _wait_unless(waits_end, 0.5):
                         raise InterruptedError("crawl stopping") from exc
                     tries = 1
             started = time.perf_counter()
@@ -1300,7 +1305,7 @@ class CloudKitReading:
                 throttled = True
                 _close_ahead()
                 self._log(f"iCloud throttled the crawl of {zone_name}; waiting {wait_s:g} s, then one page at a time")
-                if not _wait_unless(self._sync_stopping, wait_s):
+                if not _wait_unless(waits_end, wait_s):
                     raise InterruptedError("crawl stopping") from exc
                 return _read_page(page_offset), False
 

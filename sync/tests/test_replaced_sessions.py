@@ -207,7 +207,7 @@ class ReplacedSessionTests(unittest.TestCase):
     def test_a_crawl_throttled_when_the_session_is_replaced_asks_nothing_more(self) -> None:
         # A sign-in replaces the session while the crawl waits out a 429: the old session's
         # crawl stops quietly, without asking for the throttled page again.
-        album, asked, replaced_after = self.old_lib.all, [], []
+        album, asked, replaced_after, wait_ends = self.old_lib.all, [], [], []
         real = album._get_photos_at
 
         def throttle_first(offset: int, direction: Any, page_size: int) -> Any:
@@ -221,11 +221,14 @@ class ReplacedSessionTests(unittest.TestCase):
             if not replaced_after:
                 self._sign_in_again()
                 replaced_after.append(len(asked))
+                # The sign-in ends the wait: the old crawl doesn't sleep out the 429 first.
+                wait_ends.append(stopping())
             return True
 
         with patch.object(reading_mod, "_wait_unless", wait):
             self._sync()
         self.assertEqual(replaced_after, [1])
+        self.assertEqual(wait_ends, [True], "a sign-in did not end the old crawl's wait")
         self.assertEqual(asked, [0], "the old session's crawl asked iCloud again after the sign-in")
         self._assert_new_session_signed_in()
         self.assertEqual(self._events("error"), [])

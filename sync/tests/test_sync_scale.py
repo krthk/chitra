@@ -482,7 +482,7 @@ class CrawlPipelineTests(_Tmp):
             try:
                 return original(ahead, offset)
             finally:
-                if ahead.throttle() is not None:
+                if ahead.halt() is not None:
                     recorded.set()
 
         def before(offset: int) -> None:
@@ -512,6 +512,55 @@ class CrawlPipelineTests(_Tmp):
         self.assertFalse(any(n == "error" for n, _ in sink.order))
         self.assert_matches_remote(zone)
         self.assertEqual(self._done(), 1)
+
+    def test_a_refusal_met_by_a_dropped_page_ends_the_crawl(self) -> None:
+        # Page 196, fetched ahead, is refused (401); page 147 holds one asset more than asked
+        # for, so the walk leaves the offsets fetched ahead and drops 196 unread. The refusal
+        # still ends the crawl as a serial one would, and nothing more is asked of iCloud.
+        zone = FakeZone(count=800)
+        settled = threading.Event()
+        refused: list[int] = []
+        known_at: list[int] = []
+        original = reading_mod._PageAhead._fetch_once
+
+        def fetch_once(ahead: Any, offset: int) -> list:
+            try:
+                return original(ahead, offset)
+            finally:
+                if offset == 196 and refused and not settled.is_set():
+                    with q.lock:  # the pipeline has seen the 401 by now
+                        known_at.append(len(q.log))
+                    settled.set()
+
+        def before(offset: int) -> None:
+            if offset == 196 and _crawl_thread() and not refused:
+                # After pages 49 and 98 were answered, so the crawl takes them both.
+                for page in (49, 98):
+                    q.ended.setdefault(page, threading.Event()).wait(10)
+                refused.append(offset)
+                raise PhotosAuthError("HTTP 401: unauthorized")
+
+        def shape(offset: int, assets: list) -> list:
+            if offset != 147 or not _crawl_thread():
+                return assets
+            settled.wait(10)  # answered after 196 was refused
+            with zone.lock:
+                key = zone.live[offset + len(assets)]
+            return assets + [type(assets[0])(zone, key)]
+
+        with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), \
+                patch.object(reading_mod._PageAhead, "_fetch_once", fetch_once):
+            q.before, q.shape = before, shape
+            sink = self.sync_once(zone)
+        self.assertEqual((refused, len(known_at)), ([196], 1))
+        self.assertEqual([e[1] for e in q.log[known_at[0]:] if e[0] == "start"], [],
+                         "the crawl asked iCloud for a page after the session was refused")
+        states = [e["state"] for name, e in sink.order if name == "auth_state"]
+        self.assertIn("session_expired", states)
+        self.assertFalse(any(n == "error" for n, _ in sink.order))
+        self.assertEqual(self._done(), 0)
+        # Every page up to the odd one is kept; the walk stopped where it left the pages fetched ahead.
+        self.assertEqual(len(db_active_names(self.db)), 198)
 
     def test_a_dropped_page_fetched_ahead_shares_the_retry_budget(self) -> None:
         # The worker's attempt is the page's first try: two more, after 0.5 s and 1 s.
