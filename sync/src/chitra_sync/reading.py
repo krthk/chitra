@@ -2605,8 +2605,13 @@ class CloudKitReading:
             self.db.people_done(zone_name)
 
     def _people_interrupted(self, failed: set[str]) -> bool:
-        return (self._sync_stopping() or self._session_replaced() or self._sync_next_mode is not None
-                or self._face_crops_held_until > 0 or len(failed) >= FACE_CROP_MAX_FAILURES)
+        return self._people_halted() or self._sync_next_mode is not None or len(failed) >= FACE_CROP_MAX_FAILURES
+
+    def _people_halted(self) -> bool:
+        """Whether the people pass may ask iCloud for nothing more: a pause, a shutdown or sign-out, a
+        newer session, or a throttle. A worker asks too, as any of them can come after a crop was
+        handed to it."""
+        return self._sync_stopping() or self._session_replaced() or self._face_crops_held_until > 0
 
     def _hold_face_crops(self, wait_s: float | None) -> None:
         """After a throttle, end the people pass and start none for ``wait_s``. None: it was no throttle."""
@@ -2632,22 +2637,26 @@ class CloudKitReading:
             failed.update(crop_ids)
             self._failed_face_crops.update(crop_ids)
 
-        def get(url: str) -> bytes:
-            """On a worker, which only asks: this thread writes the files and the catalog."""
+        def get(url: str) -> bytes | None:
+            """On a worker, which only asks: this thread writes the files and the catalog. None:
+            the pass was halted before this crop was asked for."""
+            if self._people_halted():
+                return None
             try:
                 return self._open_url_download_service(_private_service(getattr(lib, "service", None)), url).content
             except Exception as exc:
                 self._hold_face_crops(_throttle_wait_s(exc))  # now, while this thread may be busy with a file
                 raise
 
-        def store(crop_id: str, got: Future[bytes]) -> None:
+        def store(crop_id: str, got: Future[bytes | None]) -> None:
             self._run_pages += 1
             if self._stop_event.is_set() or self._session_replaced():
                 return  # a pause keeps the crops under way: they would be asked for twice
             try:
+                if (data := got.result()) is None:
+                    return  # not asked for: neither failed nor kept
                 written = self._downloader.stream_to_file(
-                    got.result(), target=self.cache_dir / face_crop_rel_path(crop_id), asset_id=crop_id,
-                    tier="face", gen=0)
+                    data, target=self.cache_dir / face_crop_rel_path(crop_id), asset_id=crop_id, tier="face", gen=0)
             except _ExpiredAssetUrlError:
                 expired.append(crop_id)
                 return
@@ -2674,7 +2683,7 @@ class CloudKitReading:
                 urls = self._fresh_face_crop_urls(lib, zone_name, expired, fail)
             expired.extend(crop_id for crop_id, url in urls.items() if not url)
             todo = ((crop_id, url) for crop_id, url in urls.items() if url)
-            running: dict[Future[bytes], str] = {}
+            running: dict[Future[bytes | None], str] = {}
             with ThreadPoolExecutor(FACE_CROP_IN_FLIGHT, thread_name_prefix="chitra-faces") as pool:
                 while True:
                     while (len(running) < FACE_CROP_IN_FLIGHT and not self._people_interrupted(failed)
