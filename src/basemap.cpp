@@ -247,6 +247,12 @@ bool Basemap::ensureLoaded() {
     return m_valid;
 }
 
+void Basemap::setWholeFills(bool whole) {
+    QMutexLocker locker(&m_mutex);
+    m_wholeFills.store(whole);
+    m_tileCache.clear();
+}
+
 void Basemap::unload() {
     QMutexLocker locker(&m_mutex);
     m_tileCache.clear();
@@ -408,7 +414,7 @@ bool Basemap::loadLocked() {
     return true;
 }
 
-std::shared_ptr<Basemap::DecodedTile> Basemap::decodeTileBlob(const QByteArray &raw) {
+std::shared_ptr<Basemap::DecodedTile> Basemap::decodeTileBlob(const QByteArray &raw, bool pieces) {
     auto tile = std::make_shared<DecodedTile>();
     const auto *p = reinterpret_cast<const uchar *>(raw.constData());
     const auto *end = p + raw.size();
@@ -427,9 +433,22 @@ std::shared_ptr<Basemap::DecodedTile> Basemap::decodeTileBlob(const QByteArray &
         if (!readVarint(p, end, partCount) || partCount > 100000ULL)
             return nullptr;
 
-        feat.parts.reserve(int(partCount));
-        qint16 minX = 32767, minY = 32767, maxX = -32768, maxY = -32768;
-        bool hasPts = false;
+        // A layer's polygons come as one feature: all the land of a tile, say. Drawn as one path, each
+        // island costs as much as the whole coast, so a polygon feature is split into pieces that are
+        // drawn alone: a ring with the rings inside its bounds. A polygon's holes follow its outer
+        // ring in the file; a ring of another polygon that lies inside may share the path too, since
+        // the fill is odd-even. Each piece has its own bounds, so a tile skips those outside it.
+        // Lines stay whole: where two ends meet, a see-through pen would draw twice.
+        const bool polygon = pieces && feat.layer <= LayerLake;
+        Feature piece = feat;
+        qint16 outerMinX = 0, outerMinY = 0, outerMaxX = 0, outerMaxY = 0;
+        const auto finishPiece = [&] {
+            if (piece.parts.isEmpty())
+                return;
+            bytes += sizeof(Feature);
+            tile->features.push_back(std::move(piece));
+            piece = feat;
+        };
 
         for (quint64 pi = 0; pi < partCount; ++pi) {
             quint64 ptCount = 0;
@@ -439,6 +458,7 @@ std::shared_ptr<Basemap::DecodedTile> Basemap::decodeTileBlob(const QByteArray &
             pts.reserve(int(ptCount));
             qint64 cx = 0;
             qint64 cy = 0;
+            qint16 minX = 32767, minY = 32767, maxX = -32768, maxY = -32768;
             for (quint64 qi = 0; qi < ptCount; ++qi) {
                 quint64 dx = 0, dy = 0;
                 if (!readVarint(p, end, dx) || !readVarint(p, end, dy))
@@ -451,21 +471,28 @@ std::shared_ptr<Basemap::DecodedTile> Basemap::decodeTileBlob(const QByteArray &
                 minY = std::min(minY, iy);
                 maxX = std::max(maxX, ix);
                 maxY = std::max(maxY, iy);
-                hasPts = true;
                 pts.push_back(QPointF(double(cx), double(cy)));
             }
+            if (pts.isEmpty())
+                continue;
+            const bool inside = polygon && !piece.parts.isEmpty() && minX >= outerMinX && maxX <= outerMaxX
+                && minY >= outerMinY && maxY <= outerMaxY;
+            if (piece.parts.isEmpty() || (polygon && !inside)) {
+                finishPiece();
+                piece.minX = outerMinX = minX;
+                piece.minY = outerMinY = minY;
+                piece.maxX = outerMaxX = maxX;
+                piece.maxY = outerMaxY = maxY;
+            } else {
+                piece.minX = std::min(piece.minX, minX);
+                piece.minY = std::min(piece.minY, minY);
+                piece.maxX = std::max(piece.maxX, maxX);
+                piece.maxY = std::max(piece.maxY, maxY);
+            }
             bytes += qint64(pts.size()) * sizeof(QPointF) + 32;
-            feat.parts.push_back(std::move(pts));
+            piece.parts.push_back(std::move(pts));
         }
-
-        if (hasPts) {
-            feat.minX = minX;
-            feat.minY = minY;
-            feat.maxX = maxX;
-            feat.maxY = maxY;
-            bytes += sizeof(Feature);
-            tile->features.push_back(std::move(feat));
-        }
+        finishPiece();
     }
 
     tile->approxBytes = std::max<qint64>(1024, bytes);
@@ -505,7 +532,7 @@ std::shared_ptr<const Basemap::DecodedTile> Basemap::loadSourceTile(int levelIdx
     if (raw.isEmpty())
         return nullptr;
 
-    std::shared_ptr<const DecodedTile> decoded = decodeTileBlob(raw);
+    std::shared_ptr<const DecodedTile> decoded = decodeTileBlob(raw, !m_wholeFills.load());
     if (!decoded)
         return nullptr;
 
@@ -618,6 +645,9 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
     }
 
     const Palette pal = paletteForStyle(style);
+    double reliefOpacity = 0.0;
+    if (reliefTile && !reliefTile->isNull())
+        reliefOpacity = pal.reliefStrength * (z == 6 ? 0.65 : (z == 7 ? 0.30 : 1.0));
     QImage img(pixelSize, pixelSize, QImage::Format_RGB32);
     img.fill(pal.ocean);
 
@@ -684,7 +714,74 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
             return path;
         };
 
-        // Pass 1: Ocean bathymetry bands (0, 1, 2)
+        // Qt's antialiased fill starts over, on the whole outline, each time a band of rows holds
+        // more edges than its small pool: a long coast is walked many times. A big polygon is
+        // therefore cut into bands of rows first, each drawn alone. The cuts are on whole rows of the
+        // picture, where a row is covered by one band or the other, so they leave no seam.
+        constexpr int kBandRows = 32;
+        constexpr int kBandMinPoints = 256;
+        const int bandCount = (pixelSize + kBandRows - 1) / kBandRows;
+        const double bandSpan = double(kBandRows) / scale;
+        QVector<QVector<QPointF>> bandPts(bandCount);
+        // Adds the polygon's paths to `out`: its outline, or one path per band it reaches. Says which.
+        const bool wholeFills = m_wholeFills.load();
+        auto bandPaths = [&](const Feature &feat, QVector<QPainterPath> &out) {
+            int points = 0;
+            for (const auto &pts : feat.parts)
+                points += int(pts.size());
+            if (wholeFills || points < kBandMinPoints) {
+                QPainterPath path = buildPath(feat, true);
+                if (!path.isEmpty())
+                    out.push_back(std::move(path));
+                return false;
+            }
+            // What lies above or below the picture goes to its first or last band.
+            const auto bandOf = [&](double ty) {
+                return std::clamp(int(std::floor((ty - subY0) / bandSpan)), 0, bandCount - 1);
+            };
+            QVector<QPainterPath> paths(bandCount);
+            for (const auto &pts : feat.parts) {
+                if (pts.size() < 3)
+                    continue;
+                QPointF prev = pts.last();
+                int prevBand = bandOf(prev.y());
+                for (const QPointF &pt : pts) {
+                    const int band = bandOf(pt.y());
+                    while (prevBand != band) {
+                        const int next = prevBand + (band > prevBand ? 1 : -1);
+                        const double cutY = subY0 + double(std::max(prevBand, next)) * bandSpan;
+                        const QPointF cut(prev.x() + (pt.x() - prev.x()) * (cutY - prev.y()) / (pt.y() - prev.y()),
+                                          cutY);
+                        bandPts[prevBand].push_back(cut);
+                        bandPts[next].push_back(cut);
+                        prevBand = next;
+                    }
+                    bandPts[band].push_back(pt);
+                    prev = pt;
+                }
+                for (int b = 0; b < bandCount; ++b) {
+                    QVector<QPointF> &ring = bandPts[b];
+                    if (ring.size() >= 3) {
+                        paths[b].moveTo(ring.at(0));
+                        for (int i = 1; i < ring.size(); ++i)
+                            paths[b].lineTo(ring.at(i));
+                        paths[b].closeSubpath();
+                    }
+                    ring.clear();
+                }
+            }
+            for (QPainterPath &path : paths) {
+                if (!path.isEmpty()) {
+                    path.setFillRule(Qt::OddEvenFill);
+                    out.push_back(std::move(path));
+                }
+            }
+            return true;
+        };
+
+        // Pass 1: Ocean bathymetry bands (0, 1, 2). Their colors are a few levels apart, so
+        // smoothing their edges shows nothing, and the fill without it is several times cheaper.
+        painter.setRenderHint(QPainter::Antialiasing, false);
         for (const Feature &feat : srcTile->features) {
             if (feat.layer > LayerBathy4000)
                 break;
@@ -703,11 +800,13 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
                 painter.setBrush(pal.bathy4000);
             painter.drawPath(path);
         }
+        painter.setRenderHint(QPainter::Antialiasing, true);
 
-        // Pass 2: Land fill (accumulate landPath to clip shaded relief cleanly onto land)
-        QPainterPath landClip;
-        landClip.setFillRule(Qt::OddEvenFill);
-        bool hasLand = false;
+        // Pass 2: Land fill
+        QVector<QPainterPath> landPaths;
+        QVector<QPainterPath> coastPaths;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(pal.land);
         for (const Feature &feat : srcTile->features) {
             if (feat.layer != LayerLand)
                 continue;
@@ -716,45 +815,37 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
             if (feat.maxX < cullMinX || feat.minX > cullMaxX
                 || feat.maxY < cullMinY || feat.minY > cullMaxY)
                 continue;
-            const QPainterPath path = buildPath(feat, true);
-            if (path.isEmpty())
-                continue;
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(pal.land);
-            painter.drawPath(path);
-            landClip.addPath(path);
-            hasLand = true;
+            const int first = int(landPaths.size());
+            const bool banded = bandPaths(feat, landPaths);
+            for (int i = first; i < landPaths.size(); ++i)
+                painter.drawPath(landPaths.at(i));
+            // The coast is the land's own outline, not that of its bands.
+            if (banded)
+                coastPaths.push_back(buildPath(feat, true));
+            else if (first < landPaths.size())
+                coastPaths.push_back(landPaths.at(first));
         }
 
-        // Pass 2b: Subtle shaded relief clipped strictly inside land polygons
-        if (hasLand && reliefTile && !reliefTile->isNull()) {
-            double fade = 1.0;
-            if (z == 6)
-                fade = 0.65;
-            else if (z == 7)
-                fade = 0.30;
-            const double opacity = pal.reliefStrength * fade;
-            if (opacity > 0.01) {
+        // Pass 2a: Subtle shaded relief, clipped strictly inside the land. One clip per path the
+        // land was filled with: a clip of all of it at once is the whole coast as one path again.
+        if (reliefOpacity > 0.01) {
+            const double rSpan = double(reliefTile->width()) / double(1 << rdz);
+            const QRectF srcRect(double(x - (rx << rdz)) * rSpan, double(y - (ry << rdz)) * rSpan, rSpan, rSpan);
+            for (const QPainterPath &path : std::as_const(landPaths)) {
                 painter.save();
-                painter.setClipPath(landClip);
+                painter.setClipPath(path);
                 painter.resetTransform();
-                painter.setOpacity(opacity);
-
-                const double rSpan = double(reliefTile->width()) / double(1 << rdz);
-                const double rx0 = double(x - (rx << rdz)) * rSpan;
-                const double ry0 = double(y - (ry << rdz)) * rSpan;
-                const QRectF srcRect(rx0, ry0, rSpan, rSpan);
+                painter.setOpacity(reliefOpacity);
                 painter.drawImage(QRectF(0, 0, pixelSize, pixelSize), *reliefTile, srcRect);
                 painter.restore();
             }
         }
 
-        // Pass 2c: Crisp coastline stroke over land + relief
-        if (hasLand) {
-            painter.setPen(coastPen);
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPath(landClip);
-        }
+        // Pass 2b: Crisp coastline stroke over land + relief
+        painter.setPen(coastPen);
+        painter.setBrush(Qt::NoBrush);
+        for (const QPainterPath &path : std::as_const(coastPaths))
+            painter.drawPath(path);
 
         // Pass 3: Glaciers, urban areas, lakes, rivers, roads, state & country borders
         for (const Feature &feat : srcTile->features) {

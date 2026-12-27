@@ -6,6 +6,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <cmath>
 
 namespace chitra {
 
@@ -86,6 +87,33 @@ void MapTileProvider::setViewportPixels(int widthPx, int heightPx) {
     }
 }
 
+void MapTileProvider::setViewFocus(int z, double centerX, double centerY, double halfWidth, double halfHeight) {
+    QMutexLocker locker(&m_mutex);
+    m_focusZ = z;
+    m_focusX = centerX;
+    m_focusY = centerY;
+    m_focusHalfWidth = halfWidth;
+    m_focusHalfHeight = halfHeight;
+}
+
+int MapTileProvider::renderPriority(int z, int x, int y) const {
+    QMutexLocker locker(&m_mutex);
+    return priorityLocked(z, x, y);
+}
+
+int MapTileProvider::priorityLocked(int z, int x, int y) const {
+    if (z != m_focusZ)
+        return -20000;
+    // To the tile's middle, the short way around the world.
+    const double count = double(1 << z);
+    double dx = std::abs(double(x) + 0.5 - m_focusX);
+    dx = std::min(dx, count - dx);
+    const double dy = std::abs(double(y) + 0.5 - m_focusY);
+    const bool inView = dx < m_focusHalfWidth + 0.5 && dy < m_focusHalfHeight + 0.5;
+    // In sixteenths of a tile: whole tiles would tie the four around the middle of the view.
+    return (inView ? 0 : -10000) - std::min(9999, int(std::hypot(dx, dy) * 16.0));
+}
+
 void MapTileProvider::clearMemoryCache() {
     {
         QMutexLocker locker(&m_mutex);
@@ -162,27 +190,47 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
         auto &waiters = m_waiters[key];
         const bool alreadyPending = !waiters.isEmpty();
         waiters.append(resp);
-        if (alreadyPending)
+        // Still waiting from an image that has gone since: it is drawn for this one.
+        if (alreadyPending
+            || std::any_of(m_pending.cbegin(), m_pending.cend(), [&](const PendingTile &t) { return t.key == key; }))
             return resp;
+        m_pending.push_back({key, coord, pixelSize});
     }
 
-    m_renderPool.start([this, key, coord, pixelSize] {
-        renderAndDeliver(key, coord, pixelSize);
-    });
+    m_renderPool.start([this] { renderNext(); });
 
     return resp;
 }
 
-void MapTileProvider::renderAndDeliver(const QString &key, const TileCoord &coord, int pixelSize) {
+void MapTileProvider::renderNext() {
+    PendingTile next;
     {
         QMutexLocker locker(&m_mutex);
-        if (m_stopping.load() || m_waiters.value(key).isEmpty())
+        if (m_stopping.load())
             return;
+        int best = -1;
+        int bestPriority = 0;
+        for (int i = 0; i < m_pending.size();) {
+            const PendingTile &tile = m_pending.at(i);
+            if (!m_waiters.contains(tile.key)) { // no image wants it any more
+                m_pending.removeAt(i);
+                continue;
+            }
+            const int priority = priorityLocked(tile.coord.z, tile.coord.x, tile.coord.y);
+            if (best < 0 || priority > bestPriority) {
+                best = i;
+                bestPriority = priority;
+            }
+            ++i;
+        }
+        if (best < 0)
+            return;
+        next = m_pending.takeAt(best);
     }
     QImage rendered;
     if (m_basemap)
-        rendered = m_basemap->renderTile(coord.style, coord.z, coord.x, coord.y, pixelSize);
-    deliverTile(key, rendered);
+        rendered = m_basemap->renderTile(next.coord.style, next.coord.z, next.coord.x, next.coord.y, next.pixelSize);
+    deliverTile(next.key, rendered);
 }
 
 void MapTileProvider::detachWaiter(const QString &key, MapTileResponse *response) {
