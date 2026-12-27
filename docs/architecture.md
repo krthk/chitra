@@ -1282,7 +1282,8 @@ downloaded now, signed out included), `not_shareable` ([the library's folder can
 nothing can download), both with a `reason`, or `timed_out` (no download ended for 5 minutes); the exit code is 0 for all of them, as the index
 is built. A worker that fails or is stopped ends the output with its `error` and exit code.
 
-`tests/test_index.py` and `tests/test_index_faces.py` cover all of this with stand-in models. `tests/test_index_model.py`
+`tests/test_index.py` and `tests/test_index_faces.py` cover all of this with stand-in models; `tests/test_index_batches.py` builds
+seeded random libraries both whole and in batches of named photos (`--photo`) and compares every row and count. `tests/test_index_model.py`
 runs the real ones over the CC0 pack, rendered text and painted portraits (`fixtures/portraits`), and says how; it is not part of the suite.
 
 #### The description helper (#561)

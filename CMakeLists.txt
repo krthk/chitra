@@ -312,6 +312,10 @@ set_tests_properties(chitra_index_tests PROPERTIES LABELS "pure-python")
 add_test(NAME chitra_index_faces_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_faces.py" -v)
 set_tests_properties(chitra_index_faces_tests PROPERTIES LABELS "pure-python")
+# Builds of some photos against builds of all, on seeded random libraries (#822).
+add_test(NAME chitra_index_batches_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_batches.py" -v)
+set_tests_properties(chitra_index_batches_tests PROPERTIES LABELS "pure-python")
 # Naming the faces (#679) needs numpy, which the worker gets from its script header and the sidecar's Python lacks. Its
 # tests run with a Python that has it already, prepared beforehand, as the tests never install anything: CI's system
 # Python (python-numpy in ci/packages.txt), or -DCHITRA_NAMING_PYTHON=<a python>. Without one they are skipped, said
