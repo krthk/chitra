@@ -568,7 +568,7 @@ private slots:
         QTest::addColumn<QString>("title");
         QTest::addColumn<QString>("detail");
         QTest::addColumn<QString>("button");
-        QTest::newRow("on battery") << true << "" << "Search isn’t ready yet" << "Indexing paused on battery" << "Resume Indexing";
+        QTest::newRow("on a low battery") << true << "" << "Search isn’t ready yet" << "Indexing paused, battery is low" << "Resume Indexing";
         QTest::newRow("no network") << false << "download_failed" << "Search isn’t ready yet"
                                     << "Couldn’t download search files. Check your connection and try again." << "Retry Indexing";
     }

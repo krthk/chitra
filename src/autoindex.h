@@ -25,7 +25,7 @@ class IndexJob;
 class AutoIndex : public QObject {
     Q_OBJECT
     // "off" (search.index = "manual", or the demo) | "idle" | "working" | "stopped" (by the user, until the
-    // next start of the app) | "battery" | "failed" (once per start)
+    // next start of the app) | "battery": it is low | "failed" (once per start)
     Q_PROPERTY(QString state READ state NOTIFY changed)
     // Of "failed": why; "" when it is that uv isn't installed.
     Q_PROPERTY(QString failure READ failure NOTIFY changed)
@@ -61,9 +61,11 @@ public:
         // Called off this object's thread.
         std::function<void()> takeOver = {};
     };
+    // Low: on battery, with less than kLowBattery percent or an unknown charge.
+    enum class Power { Mains, Battery, Low };
     // What a look at the catalog, the cache and the power supply says. Reads only.
     struct Look {
-        bool battery = false;
+        Power power = Power::Mains;
         bool photos = false;     // some have an image here
         QByteArray fingerprint;  // of everything that can give the index new work
         bool settled = false;    // it is as when there was none left…
@@ -113,7 +115,7 @@ public:
     // Calls `then` once no run without the window is left (Host::takeOver): at once if there can't be one. Nothing
     // begins before that. Also when this is destroyed first.
     void whenAlone(std::function<void()> then);
-    // The user wants it now: after a stop or a failure, or on battery.
+    // The user wants it now: after a stop or a failure, or on a low battery.
     Q_INVOKABLE void resume();
     // Until then, or the next start of the app.
     Q_INVOKABLE void stop();
@@ -121,11 +123,11 @@ public:
     // The run in progress is its own.
     bool isWorking() const { return m_state == QLatin1String("working"); }
     bool isBusy() const { return m_busy; }
-    // It stopped that run itself, for a changed setting or because the computer was unplugged.
-    bool isInterrupting() const { return m_restart || m_unplugged; }
+    // It stopped that run itself, for a changed setting or because of the battery.
+    bool isInterrupting() const { return m_restart || m_batteryLow || m_newSpeed; }
 
     static Look look(const IndexQuestion::Paths &paths, const QString &powerSupplies);
-    static bool onBattery(const QString &powerSupplies);
+    static Power power(const QString &powerSupplies);
 signals:
     void changed();
     void logged(const QString &line);
@@ -163,8 +165,10 @@ private:
     bool m_planning = false;  // the job was asked what there is to do
     bool m_stepping = false;  // the job runs for this
     bool m_restart = false;   // the setting changed: that run is stopped, not the work
-    bool m_unplugged = false; // the same, because the computer was
-    bool m_wanted = false;    // by the user: also on battery
+    bool m_batteryLow = false; // that run is stopped, and the work rests
+    bool m_newSpeed = false;  // that run is stopped, to go on at the other one
+    bool m_gentle = false;   // its speed: on battery
+    bool m_wanted = false;    // by the user: also on a low battery
     bool m_recheck = false;   // whatever was remembered
     bool m_doubted = false;
     bool m_sawImage = false;

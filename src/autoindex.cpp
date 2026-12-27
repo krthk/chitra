@@ -25,7 +25,9 @@ namespace {
 constexpr qint64 kLargeImageRoom = 250'000'000;
 // Fewer thumbnails than this aren't worth a run.
 constexpr int kFewThumbnails = 100;
-// How often a run's progress makes it look whether the computer still is plugged in.
+// On battery it goes on gently (#841), until less than this is left: percent.
+constexpr int kLowBattery = 20;
+// How often a run's progress makes it look at the power supply.
 constexpr qint64 kPowerSeenMs = 30'000;
 // Milliseconds since 1970 that no use of the app has: an image downloaded for the index gets its time
 // in seconds instead, which sorts it before all the user opened, and after older ones of its kind.
@@ -78,27 +80,30 @@ AutoIndex::~AutoIndex() {
         then();
 }
 
-bool AutoIndex::onBattery(const QString &powerSupplies) {
+AutoIndex::Power AutoIndex::power(const QString &powerSupplies) {
     const auto read = [](const QDir &supply, const char *name) {
         QFile file(supply.filePath(QLatin1String(name)));
         return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed() : QByteArray();
     };
     bool discharging = false;
+    int charge = -1; // of the fullest: a laptop with two empties one after the other
     const QDir all(powerSupplies);
     for (const QString &name : all.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         const QDir supply(all.filePath(name));
         if (read(supply, "scope") == "Device")
             continue; // a mouse's
         if (read(supply, "type") != "Battery" && read(supply, "online") == "1")
-            return false;
+            return Power::Mains;
         discharging |= read(supply, "status") == "Discharging";
+        if (const QByteArray percent = read(supply, "capacity"); !percent.isEmpty())
+            charge = std::max(charge, percent.toInt());
     }
-    return discharging;
+    return !discharging ? Power::Mains : charge < kLowBattery ? Power::Low : Power::Battery;
 }
 
 AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString &powerSupplies) {
     Look out;
-    out.battery = onBattery(powerSupplies);
+    out.power = power(powerSupplies);
     const Reader catalog(QDir(paths.dataDir).filePath(QStringLiteral("catalog.db")));
     // Another build may have other models, or look at the photos here in another way.
     QByteArray seen = buildVersion().toUtf8();
@@ -180,7 +185,7 @@ void AutoIndex::setMode(const QString &mode) {
     m_waitingFor = QStringLiteral("checking");
     if (m_stepping) {
         // Unless the user just stopped it: that holds.
-        m_restart = m_restart || m_unplugged || !m_host.job()->isStopping();
+        m_restart = isInterrupting() || !m_host.job()->isStopping();
         m_host.job()->stop(); // ended() goes on from there
         return;
     }
@@ -269,7 +274,7 @@ QString AutoIndex::waitingFor(const Look &look, const QString &mode) {
     // What was remembered comes after what is so now.
     if (look.settled && mode == QLatin1String("local"))
         return QStringLiteral("setting");
-    if (look.battery)
+    if (look.power == Power::Low)
         return QStringLiteral("battery");
     return look.settled && look.waitingFor != QLatin1String("setting") ? look.waitingFor : QStringLiteral("app");
 }
@@ -280,7 +285,7 @@ bool AutoIndex::leavesWork(const QString &mode) {
         return false;
     m_look = look(m_host.paths, m_host.powerSupplies);
     // Never before the user was told what the first run downloads: the notice is the window's.
-    return m_look.photos && !m_look.battery && (m_introduced || m_look.introduced)
+    return m_look.photos && m_look.power != Power::Low && (m_introduced || m_look.introduced)
         && !(m_look.settled && m_look.settledLevel >= reach());
 }
 
@@ -299,7 +304,7 @@ void AutoIndex::resume() {
 }
 
 void AutoIndex::stop() {
-    m_restart = m_unplugged = false; // the user's word counts
+    m_restart = m_batteryLow = m_newSpeed = false; // the user's word counts
     if (m_stepping)
         m_host.job()->stop(); // ended() goes on from there
     else if (isWorking()) // between two steps
@@ -341,7 +346,7 @@ void AutoIndex::looked(const Look &look) {
         waitFor(waiting);
         return;
     }
-    if (look.battery && !m_wanted) {
+    if (look.power == Power::Low && !m_wanted) {
         rest(QStringLiteral("battery"));
         return;
     }
@@ -424,7 +429,8 @@ void AutoIndex::step(const QString &kind, int fetch) {
     m_lastStep = kind;
     m_stepping = true;
     m_powerSeen.invalidate();
-    if (!m_host.job()->startStep(kind, fetch)) {
+    m_gentle = m_look.power != Power::Mains;
+    if (!m_host.job()->startStep(kind, fetch, m_gentle)) {
         waitFor(QStringLiteral("checking"));
         return;
     }
@@ -439,20 +445,21 @@ void AutoIndex::step(const QString &kind, int fetch) {
     setState(QStringLiteral("working"));
 }
 
-// Of the running step. Whoever is on battery now gets it back; no timer looks for that.
+// Of the running step. On a low battery it ends; plugged in or unplugged since, it goes on at the other speed. No
+// timer looks for that.
 void AutoIndex::progressed() {
-    if (!m_stepping || m_wanted || m_unplugged || m_host.job()->isStopping()
+    if (!m_stepping || m_host.job()->isStopping()
         || (m_powerSeen.isValid() && !m_powerSeen.hasExpired(kPowerSeenMs)))
         return;
     m_powerSeen.start();
     m_pool.start([this, generation = m_generation, supplies = m_host.powerSupplies] {
-        if (!onBattery(supplies))
-            return;
-        QMetaObject::invokeMethod(this, [this, generation] {
-            if (m_stepping && generation == m_generation && !m_host.job()->isStopping()) {
-                m_unplugged = true;
-                m_host.job()->stop();
-            }
+        QMetaObject::invokeMethod(this, [this, generation, now = power(supplies)] {
+            if (!m_stepping || generation != m_generation || m_host.job()->isStopping())
+                return;
+            m_batteryLow = now == Power::Low && !m_wanted;
+            m_newSpeed = !m_batteryLow && (now != Power::Mains) != m_gentle;
+            if (m_batteryLow || m_newSpeed)
+                m_host.job()->stop(); // ended() goes on from there
         }, Qt::QueuedConnection);
     });
 }
@@ -466,15 +473,22 @@ void AutoIndex::ended(const QString &message, bool failed) {
             consider();
         return;
     }
-    const bool unplugged = std::exchange(m_unplugged, false);
+    const bool batteryLow = std::exchange(m_batteryLow, false);
+    const bool newSpeed = std::exchange(m_newSpeed, false);
     if (std::exchange(m_restart, false)) {
         rest(m_mode == QLatin1String("manual") ? QStringLiteral("off") : QStringLiteral("idle"));
         consider();
         return;
     }
+    if (newSpeed && job->wasStopped()) {
+        m_lastStep.clear(); // it did not end by itself
+        m_recheck = true;
+        begin();
+        return;
+    }
     if (job->wasStopped()) {
         rest(m_mode == QLatin1String("manual") ? QStringLiteral("off")
-             : unplugged                       ? QStringLiteral("battery") : QStringLiteral("stopped"));
+             : batteryLow                      ? QStringLiteral("battery") : QStringLiteral("stopped"));
         return;
     }
     if (job->errorCode() == QLatin1String("locked")) { // `chitra index` runs in a terminal: it does the work
@@ -499,7 +513,7 @@ void AutoIndex::ended(const QString &message, bool failed) {
 void AutoIndex::rest(const QString &state, const QString &failure) {
     m_busy = false;
     m_planning = false;
-    m_stepping = m_restart = m_unplugged = false;
+    m_stepping = m_restart = m_batteryLow = m_newSpeed = false;
     m_wanted = false;
     m_failure = failure;
     setState(state);

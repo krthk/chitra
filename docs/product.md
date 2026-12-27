@@ -611,7 +611,7 @@ window; then no Chitra process is left. Nothing is resident and nothing periodic
 without the window, and nothing retries a sign-in there. What needs the user (signing in, a
 code, held deletions, an upload in its Undo window) waits for the app. On by default, with a setting to turn it
 off (`icloud.work_after_close`), and no desktop notification: `chitra status` shows it and
-`chitra stop` ends it. Getting search ready goes on in the same way (#641), on AC power only.
+`chitra stop` ends it. Getting search ready goes on in the same way (#641), on battery only as Q76 says.
 
 **Q59. Is the image model 384 px for everyone (#596)?** ✅ **Decided (2026-12-25):** Yes: one model,
 384 px. The right photo comes first more often, mostly for questions about a detail in it.
@@ -737,7 +737,7 @@ meet a schema they don't know.
 **Q73. Does an agent's read get new photos indexed without the app (#759)?** ✅ **Decided (2026-12-26):** Yes. A
 command that starts a sync it doesn't wait for (a read's, or `chitra sync`'s past `--timeout`) also starts the index
 run after the window, in a mode that first waits for that sync to end, then applies the conditions it has after
-`chitra sync`: not on battery, search not manual, the app not open, photos waiting. It waits as a guest of the
+`chitra sync`: not on a low battery (Q76), search not manual, the app not open, photos waiting. It waits as a guest of the
 library's server for the sync's end, not for the server to exit, which would miss one still being started, wait
 through hours of later passes, and lose the server its downloads use. It never starts a sync or a server itself: after
 a recent sync it doesn't wait, and it ends when none can run. The command doesn't wait for it, and starts it only
@@ -758,5 +758,12 @@ without text (an upload's arrow, the play sign on a map pin) stay round. The tex
 monitor at scale 1 a capital is then under 7 pixels tall, and Chinese fills in, for a badge 2 px narrower. Not
 chosen: no box, over a darkened edge of the photo (hard to read on snow), and LIVE as its icon alone, which only
 says "photo".
+
+**Q76. Does indexing go on when the computer runs on battery (#841)?** ✅ **Decided (2026-12-27):** Yes, until the
+battery is below 20%. Then it pauses, and **Resume Indexing** still goes on. It is to be as fast as it can be
+without wasting battery: an NVIDIA card is used as when plugged in, and without one two processor cores, which took the least
+energy for each photo (#841). A few new photos take seconds, so search needn't miss them at 95%. A first index of a large
+library does cost battery: on a small laptop, describing 1,000 photos took about 4.5 Wh. Not chosen: pausing at any charge, as before;
+every core until it is low (heat, fans, a fast drain); only new photos (needs a rule for what is new). This changes Q58 and Q73.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

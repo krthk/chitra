@@ -125,7 +125,7 @@ Item {
         const _lang = translator.language
         switch (backend.autoIndex.state) {
         case "stopped": return qsTr("Indexing paused")
-        case "battery": return qsTr("Indexing paused on battery")
+        case "battery": return qsTr("Indexing paused, battery is low")
         case "failed": return backend.autoIndex.failure || qsTr("Install uv to search photos")
         case "working": return ""
         }

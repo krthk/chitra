@@ -225,16 +225,16 @@ bool IndexJob::start() {
     return true;
 }
 
-bool IndexJob::startStep(const QString &kind, int fetch) {
+bool IndexJob::startStep(const QString &kind, int fetch, bool gentle) {
     if (m_process || !m_mayRun() || m_command.isEmpty())
         return false;
     m_setup = m_plan.value(QStringLiteral("setup")).toBool();
     m_downloadSkipped = false;
-    launch(kind, fetch, /*makeWay=*/true);
+    launch(kind, fetch, /*makeWay=*/true, gentle);
     return true;
 }
 
-void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
+void IndexJob::launch(const QString &kind, int fetch, bool makeWay, bool gentle) {
     indexworker::Command command;
     command.program = m_command.first();
     command.arguments = m_command.mid(1) << QStringLiteral("index") << QStringLiteral("--json");
@@ -245,6 +245,8 @@ void IndexJob::launch(const QString &kind, int fetch, bool makeWay) {
         command.arguments << QStringLiteral("--make-way");
     if (fetch > 0 && makeWay) // AutoIndex's steps: it names once, when no fetching is left
         command.arguments << QStringLiteral("--no-names");
+    if (gentle)
+        command.arguments << QStringLiteral("--gentle");
     m_errorCode.clear();
     m_outcome.clear();
     m_left = 0;

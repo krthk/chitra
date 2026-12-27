@@ -825,7 +825,7 @@
   "Search isn’t ready yet": "Поиск ещё не готов",
   "Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra индексирует ваши фото. Можно продолжать им пользоваться; фото остаются на этом компьютере.",
   "Indexing paused": "Индексация приостановлена",
-  "Indexing paused on battery": "Индексация приостановлена: работа от батареи",
+  "Indexing paused, battery is low": "Индексация приостановлена: батарея разряжена",
   "Indexing paused while offline": "Индексация приостановлена: нет связи",
   "Indexing paused, cache is full": "Индексация приостановлена: кэш заполнен",
   "Some photos aren’t indexed yet": "Часть фото ещё не проиндексирована",

@@ -1464,11 +1464,21 @@ class IndexTest(WorkerTest):
         self.assertEqual(gpu, script["dependencies"])
         self.assertEqual(chitra_index.EXCLUDE_NEWER, script["tool"]["uv"]["exclude-newer"])
 
+    def test_a_build_is_told_to_be_gentle(self):
+        self.library.add("p", b"1 0 0 0")
+        seen = []
+        embedder = self.model.image_embedder
+        self.model.image_embedder = lambda *args: seen.append(chitra_index.gentle) or embedder(*args)
+        self.build("--gentle")
+        self.library.add("q", b"1 0 0 0")
+        self.build()
+        self.assertEqual(seen, [True, False])
+
 
 class ThreadsTest(unittest.TestCase):
     """What the real models are set up with (#840), with stand-ins for their runtimes."""
 
-    def options(self, cores: int, use_gpu: bool = False) -> dict[str, types.SimpleNamespace]:
+    def options(self, cores: int, use_gpu: bool = False, gentle: bool = False) -> dict[str, types.SimpleNamespace]:
         made = {}
 
         class Options:
@@ -1503,7 +1513,8 @@ class ThreadsTest(unittest.TestCase):
         modules = {"numpy": numpy, "onnxruntime": runtime, "rapidocr": ocr,
                    "rapidocr.inference_engine": ocr, "rapidocr.inference_engine.onnxruntime": ocr,
                    "rapidocr.inference_engine.onnxruntime.main": mock.Mock(OrtInferSession=OrtInferSession)}
-        with mock.patch.dict(sys.modules, modules), mock.patch.object(os, "cpu_count", return_value=cores):
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(os, "cpu_count", return_value=cores), \
+                mock.patch.object(chitra_index, "gentle", gentle):
             chitra_index.SiglipImages("images", 384, use_gpu)
             chitra_index.FaceReader("detector", "embedder", use_gpu)
             if not use_gpu:
@@ -1520,6 +1531,21 @@ class ThreadsTest(unittest.TestCase):
                 with self.subTest(cores=cores, model=name):
                     self.assertEqual(made[name].intra_op_num_threads, threads)
                     self.assertEqual(made[name].entries, {"session.intra_op.allow_spinning": "0"})
+
+    def test_on_battery_every_model_takes_few_threads(self):
+        made, few = self.options(24, gentle=True), chitra_index.BATTERY_THREADS
+        self.assertEqual({name: options.intra_op_num_threads for name, options in made.items()},
+                         dict.fromkeys(("images", "detector", "embedder", "text det", "text cls", "text rec"), few))
+        self.assertEqual({options.entries.get("session.intra_op.allow_spinning") for options in made.values()}, {"0"})
+        self.assertEqual({options.intra_op_num_threads for options in self.options(24, use_gpu=True, gentle=True).values()}, {0})
+
+    def test_on_battery_a_gpu_still_gets_its_photos_as_fast(self):
+        for gentle, provider, workers in ((True, "cpu", 1), (True, "cuda", 8), (False, "cpu", 8)):
+            with self.subTest(gentle=gentle, provider=provider), mock.patch.object(chitra_index, "gentle", gentle), \
+                    mock.patch.object(os, "cpu_count", return_value=24), \
+                    mock.patch.object(chitra_index, "ThreadPoolExecutor", wraps=chitra_index.ThreadPoolExecutor) as pool:
+                self.assertEqual(list(chitra_index.decoded(str.upper, [("a", "b")], 2, provider)), [(("a", "b"), "B")])
+                pool.assert_called_once_with(workers)
 
     def test_describing_photos_and_the_gpu_keep_the_runtimes_own(self):
         for made in ({"images": self.options(24)["images"]}, self.options(24, use_gpu=True)):

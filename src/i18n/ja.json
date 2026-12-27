@@ -675,7 +675,7 @@
   "Search isn’t ready yet": "検索の準備がまだできていません",
   "Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.": "写真をインデックスしています。その間もChitraは使えます。写真はこのコンピュータから外に出ません。",
   "Indexing paused": "インデックス作成を一時停止中",
-  "Indexing paused on battery": "バッテリー使用中のためインデックス作成を一時停止中",
+  "Indexing paused, battery is low": "バッテリー残量が少ないためインデックス作成を一時停止中",
   "Indexing paused while offline": "オフラインのためインデックス作成を一時停止中",
   "Indexing paused, cache is full": "キャッシュがいっぱいのためインデックス作成を一時停止中",
   "Some photos aren’t indexed yet": "一部の写真はまだインデックスされていません",

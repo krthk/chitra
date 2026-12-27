@@ -507,11 +507,11 @@ class CliSyncTests(WorkCase):
     def test_no_index_run_follows_a_reads_sync_where_none_may_run(self) -> None:
         self.index_waits()
         battery = self.root / "on-battery"
-        for name, kind, status in (("AC", "Mains", None), ("BAT0", "Battery", "Discharging")):
+        for name, kind, status in (("AC", "Mains", None), ("BAT0", "Battery", "Discharging")):  # at an unknown charge, which counts as low
             (battery / name).mkdir(parents=True)
             (battery / name / "type").write_text(f"{kind}\n")
             (battery / name / ("status" if status else "online")).write_text(f"{status or 0}\n")
-        for case, env in (("manual", {"CHITRA_SEARCH_INDEX": "manual"}), ("on battery", {"CHITRA_POWER_SUPPLIES": str(battery)}),
+        for case, env in (("manual", {"CHITRA_SEARCH_INDEX": "manual"}), ("on a low battery", {"CHITRA_POWER_SUPPLIES": str(battery)}),
                           ("the app open", {})):
             with self.subTest(case):
                 app = self.open() if case == "the app open" else None

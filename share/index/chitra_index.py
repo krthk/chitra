@@ -82,6 +82,7 @@ MIN_CUDA_VERSION = 13000  # what onnxruntime-gpu 1.32 is built for: driver 580 o
 GPU_ENV_MARKER = "CHITRA_INDEX_GPU_RUNTIME"
 GPU_MEMORY_LIMIT = 2 << 30
 READER_THREADS = 4  # few_threads(): the fastest measured, for text and for faces
+BATTERY_THREADS = 2  # the same, on battery and for every model: faster than one, and less energy for each photo
 
 SERVE_IDLE_SECONDS = 90  # `embed --serve` ends when no description comes for this long
 
@@ -267,19 +268,26 @@ class SiglipTexts:
         return vectors
 
 
-def few_threads(options):
-    """These onnxruntime options for a small model on the CPU: text and faces. With a thread for each core, which is
-    the default, its threads mostly wait for each other, and use the CPU while they do: on 24 threads, text then took
-    9 times the CPU and faces 16 times, and both were slower (#840). Describing photos does get faster with each core."""
-    if (os.cpu_count() or 1) >= 2 * READER_THREADS:
+gentle = False  # `build --gentle`: on battery
+
+
+def few_threads(options, small: bool = True):
+    """These onnxruntime options for a model on the CPU; the small ones are those for text and faces. With a thread for
+    each core, which is the default, their threads mostly wait for each other, and use the CPU while they do: on 24
+    threads, text then took 9 times the CPU and faces 16 times, and both were slower (#840). Describing photos does get
+    faster with each core, but takes up to twice the CPU for it: too much on battery (#841)."""
+    if gentle:
+        options.intra_op_num_threads = min(BATTERY_THREADS, os.cpu_count() or 1)
+    elif small and (os.cpu_count() or 1) >= 2 * READER_THREADS:
         options.intra_op_num_threads = READER_THREADS
-    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    if gentle or small:
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return options
 
 
 def open_sessions(models: dict[Path, tuple[str, tuple[int, ...]]], use_gpu: bool, small: bool = False) -> tuple[list, str, str]:
     """onnxruntime sessions for these files (each with its input's name and shape), all on the GPU or
-    all on the CPU, there with few_threads() if the models are small; which of the two (cuda or cpu), and why not the GPU."""
+    all on the CPU, there with few_threads(); which of the two (cuda or cpu), and why not the GPU."""
     import numpy as np
     import onnxruntime as ort
 
@@ -288,8 +296,8 @@ def open_sessions(models: dict[Path, tuple[str, tuple[int, ...]]], use_gpu: bool
         for path, (name, shape) in models.items():
             options = ort.SessionOptions()
             options.log_severity_level = 3
-            if small and provider == "CPUExecutionProvider":
-                few_threads(options)
+            if provider == "CPUExecutionProvider":
+                few_threads(options, small)
             session = ort.InferenceSession(path, options, providers=[(provider, provider_options)])
             if session.get_providers()[0] != provider:  # onnxruntime falls back without an error
                 raise RuntimeError(f"onnxruntime couldn't load {provider}")
@@ -1062,6 +1070,8 @@ def take_lock(data: Path):
 def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: Callable[[dict], None]) -> None:
     if not (args.data_dir / "catalog.db").is_file():
         raise IndexFailure("catalog_unavailable", f"No catalog in {args.data_dir}")
+    global gentle
+    gentle = args.gentle
     if GPU_ENV_MARKER not in os.environ:  # a restart on the GPU runtime is already nice
         os.nice(10)  # the app comes first
     index, models = Index(args.data_dir / "index.db", model), args.data_dir / "models"
@@ -1178,7 +1188,7 @@ def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Ph
         report({"event": "start", "stage": "images", "total": len(todo),
                 "again": sum(kind == "sharpened" for kind, *_ in todo), "provider": session.provider})
         started = time.monotonic()
-        for items in batched(decoded(session.model.load, todo, 2 * batch), batch):
+        for items in batched(decoded(session.model.load, todo, 2 * batch, session.provider), batch):
             readable = [(item, image) for item, image in items if image is not None]
             # As many at once as the model that runs takes: fewer on the CPU, also after the GPU failed.
             vectors = [vector for some in batched(readable, args.batch or session.model.batch)
@@ -1209,17 +1219,18 @@ def progress(stage: str, done: int, total: int, started: float, provider: str) -
             "rate": round(done / (time.monotonic() - started), 1), "provider": provider}
 
 
-def decoded(load: Callable, items: Iterable[tuple], ahead: int) -> Iterator[tuple[tuple, object]]:
+def decoded(load: Callable, items: Iterable[tuple], ahead: int, provider: str) -> Iterator[tuple[tuple, object]]:
     """Each item with what `load` makes of its last element, None when that fails.
 
-    `ahead` images are decoded while the caller works; no more than that are in memory."""
+    `ahead` images are decoded while the caller works; no more than that are in memory. On battery also one at a time,
+    but a GPU (`provider`) never waits for that."""
     def attempt(source):
         try:
             return load(source)
         except Exception:  # Pillow raises many types for a damaged file
             return None
 
-    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+    with ThreadPoolExecutor(1 if gentle and provider == "cpu" else min(8, os.cpu_count() or 1)) as pool:
         items = iter(items)
         loading = deque((item, pool.submit(attempt, item[-1])) for item in islice(items, ahead))
         while loading:
@@ -1247,7 +1258,7 @@ def read_text(db: sqlite3.Connection, ocr, photos: list[Photo], args: argparse.N
                 "provider": session.provider})
         started = time.monotonic()
         # Decoding is much quicker than reading, so two at hand are enough.
-        for (row, _), (file, image, bad, damaged) in decoded(partial(first_readable, session.model.load), todo, 2):
+        for (row, _), (file, image, bad, damaged) in decoded(partial(first_readable, session.model.load), todo, 2, session.provider):
             lines = None
             if file:
                 with suppress(ReadFailed):  # left as it is, for the next build
@@ -1421,7 +1432,7 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
         again = sum(row is not None and row.model == faces.name for _, row, _ in todo)
         report({"event": "start", "stage": "faces", "total": len(todo), "again": again, "provider": session.provider})
         started = time.monotonic()
-        for (photo, row, _), (file, image, bad, damaged) in decoded(partial(first_readable, session.model.load), todo, 8):
+        for (photo, row, _), (file, image, bad, damaged) in decoded(partial(first_readable, session.model.load), todo, 8, session.provider):
             found = None
             if file:
                 with suppress(ReadFailed):  # left as it is, for the next build
@@ -1946,7 +1957,7 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
     nots = [(face, person[other]) for face, (_, who, other) in placed.items() if other and other != who]
     begun = time.monotonic()
 
-    def told(done: int, total: int) -> None:  # also how the app knows to stop on battery
+    def told(done: int, total: int) -> None:  # also when the app looks at the battery
         report({"event": "start", "stage": "names", "total": total, "provider": "cpu"} if done == 0
                else progress("names", done, total, begun, "cpu"))
 
@@ -2178,6 +2189,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
                          help="only look at this photo again (can be repeated), if it has a larger image now: its text, its "
                               "faces and, if it is indexed, what it shows; index nothing new")
     command.add_argument("--cpu", action="store_true", help="don't use the GPU")
+    command.add_argument("--gentle", action="store_true", help="on battery: use the CPU sparingly; with a GPU this changes nothing")
     command.add_argument("--no-names", action="store_true",
                          help="don't name the faces at the end: `name` does, once more photos are looked at")
     command.add_argument("--json-progress", dest="json", action="store_true")

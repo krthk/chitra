@@ -925,7 +925,7 @@
   "Search isn’t ready yet": "البحث غير جاهز بعد",
   "Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.": "يفهرس Chitra صورك. يمكنك متابعة استخدامه في الأثناء، وتبقى صورك على هذا الكمبيوتر.",
   "Indexing paused": "الفهرسة متوقفة مؤقتًا",
-  "Indexing paused on battery": "الفهرسة متوقفة مؤقتًا على البطارية",
+  "Indexing paused, battery is low": "الفهرسة متوقفة مؤقتًا، البطارية منخفضة",
   "Indexing paused while offline": "الفهرسة متوقفة مؤقتًا دون اتصال",
   "Indexing paused, cache is full": "الفهرسة متوقفة مؤقتًا، الذاكرة المؤقتة ممتلئة",
   "Some photos aren’t indexed yet": "لم تُفهرس بعض الصور بعد",

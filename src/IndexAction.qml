@@ -31,7 +31,7 @@ RowLayout {
         const _lang = root.languageKey
         switch (!automatic ? "" : waitingFor !== "" ? waitingFor : auto.state) {
         case "stopped": return qsTr("Indexing paused")
-        case "battery": return qsTr("Indexing paused on battery")
+        case "battery": return qsTr("Indexing paused, battery is low")
         case "failed": return auto.failure || qsTr("Install uv to search photos")
         case "photos": return qsTr("No photos here yet. They’ll be indexed as they arrive.")
         case "offline": return qsTr("Indexing paused while offline")

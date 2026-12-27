@@ -794,6 +794,11 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual((self.root / "argv").read_text().split("\n")[:2], ["build", "--json-progress"])
         self.assertIn("--no-names", (self.root / "argv").read_text().split("\n"))
 
+    def test_gentle_reaches_the_build(self):
+        self.assertEqual(self.run_cli("index", "--gentle", "--json",
+                                      CHITRA_INDEX_WORKER=self.fake_worker('{"event": "done"}', 0)).returncode, 0)
+        self.assertIn("--gentle", (self.root / "argv").read_text().split("\n"))
+
     def test_naming_after_a_fetch_that_crashes_ends_with_an_error(self):
         # The fetch is done (offline here), then the worker that names the faces dies without a word.
         script = self.root / "dies_naming.py"

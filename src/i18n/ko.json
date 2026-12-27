@@ -675,7 +675,7 @@
   "Search isn’t ready yet": "검색이 아직 준비되지 않았습니다",
   "Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra가 사진을 색인하고 있습니다. 그동안에도 계속 사용할 수 있으며, 사진은 이 컴퓨터를 벗어나지 않습니다.",
   "Indexing paused": "색인 생성 일시 정지됨",
-  "Indexing paused on battery": "배터리 사용 중 색인 생성 일시 정지됨",
+  "Indexing paused, battery is low": "배터리가 부족해 색인 생성 일시 정지됨",
   "Indexing paused while offline": "오프라인 상태라 색인 생성 일시 정지됨",
   "Indexing paused, cache is full": "캐시가 가득 차 색인 생성 일시 정지됨",
   "Some photos aren’t indexed yet": "일부 사진이 아직 색인되지 않았습니다",

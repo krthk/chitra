@@ -59,7 +59,7 @@ bool due(const Backend::Options &options) {
         return false;
     const AutoIndex::Look look = AutoIndex::look({options.dataDir, options.cacheDir, false}, options.powerSupplies);
     // Never before the user was told what the first run downloads: the notice is the window's.
-    return look.photos && look.introduced && !look.battery && !(look.settled && look.waitingFor.isEmpty());
+    return look.photos && look.introduced && look.power != AutoIndex::Power::Low && !(look.settled && look.waitingFor.isEmpty());
 }
 
 } // namespace

@@ -407,7 +407,11 @@ class SingleInstanceTests : public QObject {
             QFile f(home.filePath(file));
             return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
         }
-        bool plugIn(bool on) const { return write("power/AC/online", on ? "1" : "0") && write("power/BAT0/status", on ? "Charging" : "Discharging"); }
+        // Unplugged, the battery is low unless a test says otherwise.
+        bool plugIn(bool on, int percent = 10) const {
+            return write("power/AC/online", on ? "1" : "0") && write("power/BAT0/status", on ? "Charging" : "Discharging")
+                && write("power/BAT0/capacity", QByteArray::number(percent));
+        }
         bool init() {
             letNewChildrenBeStopped();
             const QString sidecar = home.filePath("fetch-sync");
@@ -2158,7 +2162,7 @@ private slots:
         QCOMPARE(lib.index().value("waiting_for"), QJsonValue("battery"));
         auto text = chitraCli({"status"});
         finish(*text);
-        QVERIFY(text->readAllStandardOutput().contains("paused on battery"));
+        QVERIFY(text->readAllStandardOutput().contains("battery is low"));
         lib.open();
         QTRY_COMPARE_WITH_TIMEOUT(lib.app->autoIndex()->state(), QStringLiteral("battery"), 15000);
         lib.close();
@@ -2168,6 +2172,24 @@ private slots:
         lib.open();
         QTRY_VERIFY_WITH_TIMEOUT(lib.app->autoIndex()->state() == "idle" && lib.app->autoIndex()->waitingFor().isEmpty(), 30000);
         QCOMPARE(lib.asked(), 4);
+    }
+
+    // #841: it stops for a moment to go on gently, and isn't over then.
+    void theIndexWithoutTheWindowGoesOnWhenUnplugged() {
+        IndexedAlone lib;
+        QVERIFY(lib.init());
+        lib.open();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 1, 30000);
+        lib.close();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), 2, 30000);
+        QVERIFY(lib.plugIn(false, 80));
+        QVERIFY(QFile::remove(lib.home.filePath("hold")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.alone(), 30000);
+        QCOMPARE(lib.index().value("waiting_for"), QJsonValue(""));
+        QFile log(lib.options.dataDir + "/index-after-close.log");
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const QByteArray said = log.readAll();
+        QVERIFY2(said.contains("--gentle"), said);
     }
 
     // Until it is gone, a library is neither removed nor migrated.
