@@ -103,14 +103,15 @@ int MapTileProvider::renderPriority(int z, int x, int y) const {
 
 int MapTileProvider::priorityLocked(int z, int x, int y) const {
     if (z != m_focusZ)
-        return -200;
+        return -20000;
     // To the tile's middle, the short way around the world.
     const double count = double(1 << z);
     double dx = std::abs(double(x) + 0.5 - m_focusX);
     dx = std::min(dx, count - dx);
     const double dy = std::abs(double(y) + 0.5 - m_focusY);
     const bool inView = dx < m_focusHalfWidth + 0.5 && dy < m_focusHalfHeight + 0.5;
-    return (inView ? 0 : -100) - std::min(99, int(std::max(dx, dy)));
+    // In sixteenths of a tile: whole tiles would tie the four around the middle of the view.
+    return (inView ? 0 : -10000) - std::min(9999, int(std::max(dx, dy) * 16.0));
 }
 
 void MapTileProvider::clearMemoryCache() {

@@ -3969,6 +3969,9 @@ private slots:
         QVERIFY(provider.renderPriority(4, 12, 5) > provider.renderPriority(3, 4, 2)); // another level last
         provider.setViewFocus(4, 0.2, 5.5, 1.0, 1.0); // the short way around the world
         QVERIFY(provider.renderPriority(4, 15, 5) > provider.renderPriority(4, 2, 5));
+        provider.setViewFocus(4, 8.1, 5.1, 1.0, 1.0); // off the middle of a tile: the nearer of its neighbors
+        QVERIFY(provider.renderPriority(4, 8, 5) > provider.renderPriority(4, 7, 4));
+        QVERIFY(provider.renderPriority(4, 7, 4) > provider.renderPriority(4, 9, 6));
         provider.setViewFocus(4, 8.5, 5.5, 1.0, 1.0);
 
         // One thread, held until everything is asked for: tiles are then finished in the order they
@@ -4014,6 +4017,51 @@ private slots:
         QVERIFY2(last == otherLevel, qPrintable(order.join(' ')));
         // Nearer the view before farther from it.
         QVERIFY2(order.indexOf("dark/4/5/10") < order.indexOf("dark/4/8/5"), qPrintable(order.join(' ')));
+    }
+
+    // A tile whose image went away before a thread was free is not drawn. One asked for again
+    // meanwhile is.
+    void mapTilesNoLongerWantedAreNotDrawn() {
+        chitra::MapTileProvider provider;
+        QThreadPool *pool = provider.renderPool();
+        pool->setMaxThreadCount(1);
+        QSemaphore gate;
+        const auto hold = [&] { pool->start([&gate] { gate.acquire(); }); };
+        auto open = qScopeGuard([&gate] { gate.release(); });
+        const QSize size(256, 256);
+        const auto ask = [&](const char *id) {
+            return std::unique_ptr<QQuickImageResponse>(provider.requestImageResponse(QString::fromLatin1(id), size));
+        };
+        hold();
+        auto dropped = ask("dark/4/8/5");
+        auto again = ask("dark/4/9/5");
+        auto kept = ask("dark/4/7/5");
+        QSignalSpy keptDone(kept.get(), &QQuickImageResponse::finished);
+        dropped->cancel();
+        again->cancel();
+        again = ask("dark/4/9/5");
+        QSignalSpy againDone(again.get(), &QQuickImageResponse::finished);
+        gate.release();
+        QTRY_COMPARE_WITH_TIMEOUT(againDone.count(), 1, 30000);
+        QTRY_COMPARE_WITH_TIMEOUT(keptDone.count(), 1, 30000);
+        std::unique_ptr<QQuickTextureFactory> drawn(again->textureFactory());
+        QVERIFY(drawn);
+        QCOMPARE(drawn->image().size(), size);
+        QCOMPARE(drawn->image().pixelColor(128, 128).alpha(), 255);
+        QVERIFY(pool->waitForDone(30000));
+
+        // Asked for now, a tile that was drawn comes from memory at once, and the dropped one has
+        // to wait for a thread.
+        hold();
+        auto late = ask("dark/4/8/5");
+        QSignalSpy lateDone(late.get(), &QQuickImageResponse::finished);
+        auto cached = ask("dark/4/9/5");
+        QSignalSpy cachedDone(cached.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(cachedDone.count(), 1);
+        QCOMPARE(lateDone.count(), 0);
+        gate.release();
+        QTRY_COMPARE_WITH_TIMEOUT(lateDone.count(), 1, 30000);
+        open.dismiss();
     }
 
     // Polygons are drawn in pieces and bands of rows because that is quicker. The picture has to be
