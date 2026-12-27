@@ -441,7 +441,7 @@ sidebar, so their pass still sends `catalog_batch`. The UI reads those like any 
 and the whole view once at the `idle` a pass always stops with, also when it gives way.
 
 Only zones whose crawl is done are backfilled. The checkpoints that `sync_zones` keeps next to
-the real zones (`PrimarySync:AlbumMembers`, `PrimarySync:AlbumRelations`, `SharedStream:v2`)
+the real zones (`PrimarySync:AlbumMembers`, `PrimarySync:AlbumRelations` and its `…Seen`, `SharedStream:v2`)
 have no assets, so those from before 008 or 017 keep the flag at 0; nothing reads it.
 
 ### Asset details (migration 017)
@@ -955,11 +955,21 @@ the membership checkpoint stays pending for the next sync, and every zone's phot
 still sync. A refused session still ends the sync.
 Discovery emits the existing `albums` busy phase before network requests. A zone
 delta that changes albums invalidates an early listing and triggers rediscovery
-before completing membership. Discovering a new or restored user album atomically
-invalidates the cross-zone relation cursor, so relations skipped before that album
-was known can be replayed even after interruption/restart. Unchanged albums and
-renames retain the cursor. This recovery may require a full relation scan for the
-newly discovered album set; ordinary incremental refreshes keep their cursor.
+before completing membership. Discovering a user album that may have relations behind the
+cross-zone relation cursor atomically invalidates that cursor, so relations skipped before the
+album was known can be replayed even after interruption/restart. That reads the Personal zone's
+whole feed again, hundreds of pages on a large library. Unchanged albums and renames retain the cursor.
+
+A new album with no relation behind the cursor doesn't need that (#823). Next to the cursor,
+`PrimarySync:AlbumRelationsSeen` keeps the id of every album that a relation read since the feed's
+start named, whether or not the catalog had that album: JSON in its `sync_token`, about 40 bytes an
+album, written in the transaction that moves the cursor. If none of the albums found is among them,
+their discovery keeps the cursor and only marks the read as owed, in the same transaction. The feed is
+read from its start if any album found is among them or has a row in the catalog already (deleted
+there: its relations were read, then dropped), and if the ids aren't known. They are known only for
+the cursor whose token they hold, so not for one stored before #823, and not after a page with an
+entry iCloud returned as an error, until the next read from the start.
+
 Steady incremental sync still lists user albums only when dirty or unfinished, on a
 crawled catalog only after the photo-zone deltas (also when album members are still
 owed, #640), and processes photo-zone deltas before listing Shared Albums. That

@@ -1,8 +1,8 @@
-"""Album members that only the Personal Library's change feed tells of (offline only).
+"""Where the album relations are read from after a new album is found (#823, offline only).
 
-The Personal Library's zone here is a change feed read a page at a time, each record with the times
-iCloud saved it, as CloudKit gives them. The members in question are Shared Library photos: no album
-listing shows those, so a relation the feed is not read back to is a photo missing from its album.
+The Personal Library's zone here is a change feed read a page at a time. The members in question are
+Shared Library photos: no album listing shows those, so a relation the feed is not read back to is a
+photo missing from its album.
 """
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
-from chitra_sync.db import ALBUM_RELATIONS_ZONE_KEY
+from chitra_sync import reading as reading_mod
+from chitra_sync.db import ALBUM_RELATIONS_SEEN_KEY, ALBUM_RELATIONS_ZONE_KEY
 from chitra_sync.server import SyncServer
 from test_libraries import OWNER, CloudKitHosts, _zone
 
@@ -32,7 +34,6 @@ class Feed(CloudKitHosts):
         self.private_zones = [_zone("PrimarySync", OWNER, "t0"), _zone(SHARED, OWNER, "t0")]
         self.shared_zones = []
         self.photos_in = {SHARED: [f"S{n}" for n in range(9)], "PrimarySync": ["P0"]}
-        self.clock = 1_700_000_000_000  # iCloud's, never this machine's
         self.records: dict[str, tuple[int, dict[str, Any]]] = {}  # by name: (change number, record), in feed order
         self.saved = 0
         self.positions: list[str | None] = []  # the token of each page of relations asked for
@@ -42,15 +43,12 @@ class Feed(CloudKitHosts):
             self.save(f"X{n}", "CPLAsset", isSparsePrivateRecord=1)
 
     def save(self, name: str, kind: str, **values: Any) -> None:
-        self.clock += 1000
         self.saved += 1
-        old = self.records.pop(name, None)
-        times = {"modified": {"timestamp": self.clock, "userRecordName": "_u", "deviceID": "1"}}
-        times["created"] = old[1]["created"] if old else times["modified"]
+        self.records.pop(name, None)
         self.records[name] = (self.saved, {
             "recordName": name, "recordType": kind, "recordChangeTag": str(self.saved), "deleted": False,
             "fields": {k: {"type": "INT64" if isinstance(v, int) else "ENCRYPTED_BYTES" if k.endswith("Enc") else "STRING",
-                           "value": v} for k, v in values.items()}, **times})
+                           "value": v} for k, v in values.items()}})
 
     def new_album(self, name: str, *photos: str, deleted: int = 0) -> None:
         self.save(name, "CPLAlbum", albumNameEnc=base64.b64encode(name.encode()).decode(), albumType=0,
@@ -130,8 +128,27 @@ class AlbumRelationsTests(unittest.TestCase):
         self.srv._run_sync(mode)
         self.assertNotIn("Album member sync failed", self.log.getvalue())
 
+    def interrupted_sync(self) -> None:
+        """Stopped as soon as the album listing is stored, then a new process."""
+        emit = self.srv._emit
+
+        def stop(event: dict[str, Any], *clients: Any) -> None:
+            emit(event, *clients)
+            if event.get("event") == "albums_updated":
+                self.srv._sync_cancel.set()
+
+        with patch.object(self.srv, "_emit", stop):
+            self.sync()
+        self.assertEqual(self.icloud.positions, [])
+        self.srv.shutdown()
+        self.start()
+
     def positions(self) -> list[str | None]:
         return self.icloud.positions
+
+    def saved_position(self) -> str | None:
+        state = self.srv.db.get_zone_state(ALBUM_RELATIONS_ZONE_KEY)
+        return state and state.sync_token
 
     def members(self) -> dict[str, list[str]]:
         with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as conn:
@@ -152,6 +169,37 @@ class AlbumRelationsTests(unittest.TestCase):
         self.sync()
         self.assertEqual(shown(), found)
 
+    def assert_went_on_from(self, position: str | None) -> None:
+        self.assertIsNotNone(position)
+        self.assertEqual(self.positions(), [position])  # one page, from there
+
+    def assert_started_over(self) -> None:
+        self.assertIsNone(self.positions()[0])
+        self.assertGreater(len(self.positions()), 4)
+
+    # -- goes on
+
+    def test_a_new_album_is_read_from_the_saved_position(self) -> None:
+        for name in ("NEW", "NEWER"):  # the second after a position that itself came from going on
+            position = self.saved_position()
+            self.icloud.new_album(name, "P0", "S1", "S2")
+            self.sync()
+            self.assert_went_on_from(position)
+            self.assertEqual(self.members()[name], ["P0", "S1", "S2"])
+            self.positions().clear()
+        self.assert_nothing_missed()
+
+    def test_several_new_albums_and_changes_to_an_old_one(self) -> None:
+        position = self.saved_position()
+        self.icloud.new_album("NEW", "S1")
+        self.icloud.leave("S0", "OLD")
+        self.icloud.join("S3", "OLD")
+        self.icloud.new_album("NEW2", "S2", "S1")
+        self.sync()
+        self.assert_went_on_from(position)
+        self.assertEqual(self.members(), {"NEW": ["S1"], "NEW2": ["S1", "S2"], "OLD": ["P0", "S3"]})
+        self.assert_nothing_missed()
+
     def test_an_album_read_again_keeps_the_cover_chosen_for_it(self) -> None:
         """Its listing doesn't say which photo that is, and the relation that does doesn't come again."""
         self.icloud.make_key("P0", "OLD")
@@ -162,6 +210,256 @@ class AlbumRelationsTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as conn:
             self.assertEqual(conn.execute("SELECT cover_asset_id FROM albums").fetchall(), [("P0",)])
         self.assert_nothing_missed()
+
+    def test_interrupted_between_the_listing_and_the_relations(self) -> None:
+        position = self.saved_position()
+        self.icloud.new_album("NEW", "S1")
+        self.interrupted_sync()
+        # The album is known from here on, so nothing but this says that its members are owed.
+        self.assertFalse(self.srv.db.get_zone_state(ALBUM_RELATIONS_ZONE_KEY).initial_crawl_done)
+        self.sync()
+        self.assert_went_on_from(position)
+        self.assertEqual(self.members()["NEW"], ["S1"])
+        self.assert_nothing_missed()
+
+    def test_first_seen_after_syncs_that_could_not_list_the_albums(self) -> None:
+        position = self.saved_position()
+        self.icloud.album_listing_error = (503, {"serverErrorCode": "TRY_AGAIN_LATER"})
+        self.icloud.new_album("NEW", "S1")
+        self.sync()
+        self.icloud.join("S2", "NEW")
+        self.sync()
+        self.assertEqual((self.positions(), self.saved_position()), ([], position))
+        self.icloud.album_listing_error = None
+        self.sync()
+        self.assert_went_on_from(position)
+        self.assertEqual(self.members()["NEW"], ["S1", "S2"])
+        self.assert_nothing_missed()
+
+    def test_a_connection_dropped_during_the_read(self) -> None:
+        """What was read before the drop is kept, and the next sync goes on after it."""
+        for flush_every in (1, 50):
+            with self.subTest(flush_every=flush_every), \
+                    patch.object(reading_mod, "ALBUM_RELATIONS_FLUSH_PAGES", flush_every):
+                name = f"NEW{flush_every}"
+                position = self.saved_position()
+                self.icloud.new_album(name, "S1")
+                for n in range(3 * PAGE):
+                    self.icloud.save(f"X{n}", "CPLAsset", isSparsePrivateRecord=1)
+                self.icloud.join("S2", name)
+                self.icloud.drop_after = 2
+                self.sync()
+                self.assertEqual(self.positions()[0], position)
+                self.icloud.drop_after = None
+                self.positions().clear()
+                position = self.saved_position()
+                self.icloud.new_album(name + "-NEXT", "S3")  # found with the read half done
+                self.sync()
+                self.assertEqual(self.positions()[0], position)
+                self.assertEqual((self.members()[name], self.members()[name + "-NEXT"]), (["S1", "S2"], ["S3"]))
+                self.assert_nothing_missed()
+                self.positions().clear()
+
+    def test_after_a_stale_token_or_a_full_sync(self) -> None:
+        """Both read from the start, so what was seen is found out anew: GONE has no photo by then."""
+        for how in ("stale", "full"):
+            with self.subTest(how):
+                self.setUp()
+                self.icloud.join("S1", "GONE")
+                self.sync()
+                self.assertEqual(self.srv.db.album_relations_seen(), {"GONE", "OLD"})
+                self.icloud.leave("S1", "GONE")
+                self.icloud.join("S3", "OLD")
+                if how == "stale":
+                    self.icloud.stale_tokens.add(self.saved_position())
+                self.sync("full" if how == "full" else "incremental")
+                self.assertEqual(self.srv.db.album_relations_seen(), {"OLD"})
+                self.positions().clear()
+                position = self.saved_position()
+                self.icloud.new_album("NEW", "S1")
+                self.sync()
+                self.assert_went_on_from(position)
+                self.assertEqual(self.members(), {"NEW": ["S1"], "OLD": ["P0", "S0", "S3"]})
+
+    def test_an_older_album_goes_on_if_none_of_its_photos_was_passed_over(self) -> None:
+        self.icloud.new_album("LATE")
+        self.icloud.unlisted.add("LATE")
+        self.sync()
+        self.icloud.unlisted.clear()
+        self.positions().clear()
+        position = self.saved_position()
+        self.icloud.join("S1", "LATE")
+        self.sync()
+        self.assert_went_on_from(position)
+        self.assertEqual(self.members()["LATE"], ["S1"])
+        self.assert_nothing_missed()
+
+    def test_a_photo_not_in_the_catalog_yet_is_a_member_all_the_same(self) -> None:
+        position = self.saved_position()
+        self.icloud.join("S-unseen", "OLD")
+        self.sync()
+        self.assert_went_on_from(position)
+        self.assertEqual(self.members()["OLD"], ["P0", "S-unseen", "S0"])
+
+    # -- starts over
+
+    def late_album(self) -> None:
+        """An album whose relations were passed over because the listing didn't show it yet."""
+        self.icloud.new_album("LATE", "S1", "S2")
+        self.icloud.unlisted.add("LATE")
+        self.sync()
+        self.assertNotIn("LATE", self.members())
+        self.icloud.unlisted.clear()
+        self.positions().clear()
+
+    def test_an_album_from_before_the_position_starts_over(self) -> None:
+        for alone in (True, False):
+            with self.subTest(alone=alone):
+                self.setUp()
+                self.late_album()
+                if alone:
+                    self.icloud.join("S3", "OLD")
+                else:
+                    self.icloud.new_album("NEW", "S4")
+                self.interrupted_sync()
+                self.sync()
+                self.assert_started_over()
+                self.assertEqual(self.members()["LATE"], ["S1", "S2"])
+                self.assert_nothing_missed()
+
+    def test_a_restored_album_starts_over(self) -> None:
+        self.icloud.new_album("BACK", "S1")
+        self.sync()
+        self.icloud.albums["BACK"]["fields"]["isDeleted"]["value"] = 1
+        self.icloud.join("S3", "OLD")
+        self.sync()
+        self.assertNotIn("BACK", self.members())
+        self.icloud.new_album("BACK")  # its relations stay where they were in the feed
+        self.positions().clear()
+        self.sync()
+        self.assert_started_over()
+        self.assertEqual(self.members()["BACK"], ["S1"])
+        self.assert_nothing_missed()
+
+    def test_a_relation_read_before_its_album_was_ever_there(self) -> None:
+        """A device that saves the relation first: nothing in iCloud's times would tell."""
+        self.icloud.join("S1", "EARLY")
+        self.icloud.join("S3", "OLD")
+        self.sync()
+        self.positions().clear()
+        self.icloud.new_album("EARLY", "S2")
+        self.sync()
+        self.assert_started_over()
+        self.assertEqual(self.members()["EARLY"], ["S1", "S2"])
+        self.assert_nothing_missed()
+
+    def test_the_albums_seen_stay_known_over_later_syncs(self) -> None:
+        self.late_album()
+        self.icloud.unlisted.add("LATE")
+        for change in (lambda: self.icloud.leave("S0", "OLD"), lambda: self.icloud.new_album("NEW", "S4")):
+            change()
+            self.sync()
+        self.icloud.unlisted.clear()
+        self.positions().clear()
+        self.icloud.join("S3", "OLD")
+        self.sync()
+        self.assert_started_over()
+        self.assertEqual(self.members(), {"LATE": ["S1", "S2"], "NEW": ["S4"], "OLD": ["P0", "S3"]})
+
+    def test_an_album_passed_over_just_before_the_connection_drops(self) -> None:
+        for flush_every in (1, 50):  # stored by a flush on the way, or by the one after the drop
+            with self.subTest(flush_every=flush_every), \
+                    patch.object(reading_mod, "ALBUM_RELATIONS_FLUSH_PAGES", flush_every):
+                self.setUp()
+                position = self.saved_position()
+                self.icloud.new_album("LATE", "S1")
+                self.icloud.unlisted.add("LATE")
+                self.icloud.join("S3", "OLD")
+                for n in range(2 * PAGE):
+                    self.icloud.save(f"X{n}", "CPLAsset", isSparsePrivateRecord=1)
+                self.icloud.drop_after = 1
+                self.sync()
+                self.assertNotEqual(self.saved_position(), position)
+                self.icloud.drop_after = None
+                self.icloud.unlisted.clear()
+                self.positions().clear()
+                self.sync()
+                self.assert_started_over()
+                self.assertEqual(self.members()["LATE"], ["S1"])
+                self.assert_nothing_missed()
+
+    def test_the_position_never_moves_without_the_albums_seen(self) -> None:
+        position = self.saved_position()
+        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as conn:
+            for when in ("INSERT", "UPDATE"):
+                conn.execute(f"CREATE TRIGGER no_{when} BEFORE {when} ON sync_zones"
+                             f" WHEN NEW.zone_name = '{ALBUM_RELATIONS_SEEN_KEY}' AND NEW.sync_token LIKE '%LATE%'"
+                             " BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+            self.late_album()
+            self.assertEqual(self.saved_position(), position)
+            self.assertNotIn("LATE", self.srv.db.album_relations_seen())
+            conn.execute("DROP TRIGGER no_INSERT")
+            conn.execute("DROP TRIGGER no_UPDATE")
+        self.sync()
+        self.assertEqual(self.members()["LATE"], ["S1", "S2"])
+        self.assert_nothing_missed()
+
+    def test_an_album_whose_row_is_gone_starts_over(self) -> None:
+        """Its relations were read while the catalog had it, and went with it."""
+        with self.srv.db._write() as cur:
+            cur.execute("DELETE FROM album_assets WHERE album_id = 'OLD'")
+            cur.execute("DELETE FROM albums WHERE album_id = 'OLD'")
+        self.icloud.new_album("NEW", "S1")
+        self.sync()
+        self.assert_started_over()
+        self.assertEqual(self.members(), {"NEW": ["S1"], "OLD": ["P0", "S0"]})
+        self.assert_nothing_missed()
+
+    def test_an_entry_icloud_could_not_give_makes_the_albums_seen_unknown(self) -> None:
+        """It may be any album's relation. Reading from the start makes them known again."""
+        self.icloud.join("S3", "OLD")
+        self.icloud.records["broken"] = (self.icloud.saved, {"recordName": "broken", "serverErrorCode": "INTERNAL_ERROR"})
+        self.sync()
+        self.icloud.records.pop("broken")
+        self.icloud.join("S4", "OLD")  # later pages without one say nothing of it
+        self.sync()
+        self.assertIsNone(self.srv.db.album_relations_seen())
+        self.positions().clear()
+        self.icloud.new_album("NEW", "S1")
+        self.sync()
+        self.assert_started_over()
+        self.assertEqual(self.srv.db.album_relations_seen(), {"NEW", "OLD"})
+
+    def test_a_position_from_an_older_chitra_starts_over(self) -> None:
+        for older in ("moved it", "stored it first"):
+            with self.subTest(older):
+                self.setUp()
+                self.late_album()
+                position = self.saved_position()
+                with self.srv.db._write() as cur:
+                    if older == "stored it first":
+                        cur.execute("DELETE FROM sync_zones WHERE zone_name = ?", (ALBUM_RELATIONS_SEEN_KEY,))
+                self.icloud.join("S3", "OLD")
+                if older == "moved it":  # past a relation of a second album it passes over
+                    self.icloud.new_album("LATER", "S4")
+                    self.icloud.unlisted |= {"LATE", "LATER"}
+                    self.srv.db.upsert_zone_state(ALBUM_RELATIONS_ZONE_KEY, sync_token=f"t{self.icloud.saved}",
+                                                  total_remote_count=1, initial_crawl_done=True)
+                    self.assertNotEqual(self.saved_position(), position)
+                    self.icloud.unlisted = {"LATE"}
+                self.assertIsNone(self.srv.db.album_relations_seen())
+                self.sync()
+                self.assert_started_over()
+                self.assert_nothing_missed()
+
+    def test_clearing_the_library_forgets_the_albums_seen(self) -> None:
+        self.srv.db.clear_icloud_library()
+        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as conn:
+            self.assertEqual(conn.execute("SELECT zone_name FROM sync_zones").fetchall(), [])
+        self.icloud.new_album("NEW", "S1")
+        self.sync()
+        self.assert_started_over()
+        self.assertEqual(self.members(), {"NEW": ["S1"], "OLD": ["P0", "S0"]})
 
 
 if __name__ == "__main__":

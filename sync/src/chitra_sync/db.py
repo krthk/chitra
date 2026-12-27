@@ -19,6 +19,9 @@ from . import schema
 
 
 ALBUM_RELATIONS_ZONE_KEY = "PrimarySync:AlbumRelations"
+# Which albums have a relation behind that position (#823): in sync_token, as JSON, the "albums" and the
+# "token" of the position they are for. For any other token, or with no such row, they are unknown.
+ALBUM_RELATIONS_SEEN_KEY = "PrimarySync:AlbumRelationsSeen"
 # No zone: its last_sync_epoch_ms is when a sync last read all that iCloud had changed, also when
 # that was nothing. The commands read it too (src/catalogquery.cpp).
 LAST_SYNC_KEY = "LastSync"
@@ -1230,16 +1233,24 @@ class SyncDatabase:
             params = [p for p in params if p[1] not in self._deleted_albums]
             before = self._conn.total_changes
             if source_id == "icloud":
-                known = {str(r[0]) for r in cur.execute(
-                    "SELECT album_id FROM albums WHERE source_id = ? AND kind = 'album' AND is_deleted = 0",
+                known = {str(r[0]): bool(r[1]) for r in cur.execute(
+                    "SELECT album_id, kind = 'album' AND is_deleted = 0 FROM albums WHERE source_id = ?",
                     (source_id,),
                 )}
-                if any(a.kind == "album" and not a.is_deleted and a.album_id not in known for a in batch):
+                found = {a.album_id for a in batch
+                         if a.kind == "album" and not a.is_deleted and not known.get(a.album_id)}
+                if found:
                     # Relations for an album absent from an earlier listing may
                     # already be behind the cursor. Rewind atomically with its
                     # discovery so interruption/restart cannot lose that history.
-                    cur.execute("DELETE FROM sync_zones WHERE source_id = ? AND zone_name = ?",
-                                (source_id, ALBUM_RELATIONS_ZONE_KEY))
+                    # If none is, the read only goes on, and is owed (#823).
+                    seen = self._album_relations_seen_locked(cur)
+                    if seen is None or found & (known.keys() | seen):
+                        cur.execute("DELETE FROM sync_zones WHERE source_id = ? AND zone_name IN (?, ?)",
+                                    (source_id, ALBUM_RELATIONS_ZONE_KEY, ALBUM_RELATIONS_SEEN_KEY))
+                    else:
+                        cur.execute("UPDATE sync_zones SET initial_crawl_done = 0 WHERE source_id = ? AND zone_name = ?",
+                                    (source_id, ALBUM_RELATIONS_ZONE_KEY))
             if params:
                 cur.executemany(
                     """
@@ -1283,6 +1294,38 @@ class SyncDatabase:
                 self._mark_albums_deleted_locked(cur, source_id, gone_ids)
             changed = self._conn.total_changes - before
         return changed
+
+    @staticmethod
+    def _album_relations_seen_locked(cur: sqlite3.Cursor) -> set[str] | None:
+        tokens = dict(cur.execute("SELECT zone_name, sync_token FROM sync_zones WHERE source_id = 'icloud'"
+                                  " AND zone_name IN (?, ?)", (ALBUM_RELATIONS_ZONE_KEY, ALBUM_RELATIONS_SEEN_KEY)))
+        seen = json.loads(tokens.get(ALBUM_RELATIONS_SEEN_KEY) or "{}")
+        return set(seen["albums"]) if seen and seen["token"] == tokens.get(ALBUM_RELATIONS_ZONE_KEY) else None
+
+    def album_relations_seen(self) -> set[str] | None:
+        """The albums with a relation behind the album relations' position, whether or not the catalog
+        had them; None if that isn't known of every page from the feed's start."""
+        with self._lock:
+            return self._album_relations_seen_locked(self._conn.cursor())
+
+    def save_album_relations_position(self, token: str | None, pages: int, *, done: bool,
+                                      seen: set[str] | None) -> None:
+        """Move the position and, in the same transaction, the albums ``seen`` behind it. Those stored
+        before stay for the token they are for: none is known of a new one if ``seen`` is None, and
+        without a token the stored position stays."""
+        rows = [(ALBUM_RELATIONS_ZONE_KEY, token, pages, int(done))]
+        if token and seen is not None:
+            rows.append((ALBUM_RELATIONS_SEEN_KEY, json.dumps({"token": token, "albums": sorted(seen)}), len(seen), 1))
+        now_ms = int(time.time() * 1000)
+        with self._write() as cur:
+            cur.executemany(
+                "INSERT INTO sync_zones (source_id, zone_name, sync_token, total_remote_count, initial_crawl_done,"
+                " last_sync_epoch_ms) VALUES ('icloud', ?, ?, ?, ?, ?)"
+                " ON CONFLICT(source_id, zone_name) DO UPDATE SET"
+                " sync_token = COALESCE(excluded.sync_token, sync_zones.sync_token),"
+                " total_remote_count = excluded.total_remote_count, initial_crawl_done = excluded.initial_crawl_done,"
+                " last_sync_epoch_ms = excluded.last_sync_epoch_ms",
+                [(*row, now_ms) for row in rows])
 
     @staticmethod
     def _mark_albums_deleted_locked(cur: sqlite3.Cursor, source_id: str, album_ids: list[str]) -> None:

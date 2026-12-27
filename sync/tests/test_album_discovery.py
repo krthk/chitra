@@ -77,6 +77,24 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.assertEqual(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token, "known")
         db.sync_albums_metadata("icloud", [old, new])
         self.assertIsNone(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY))
+        # An album known to have no relation behind the position (#823) only leaves the read owed,
+        # and that too rolls back with a failed transaction.
+        db.save_album_relations_position("known", 1, done=True, seen={"old", "new"})
+        later = AlbumRow(source_id="icloud", album_id="later", zone_name="PrimarySync", kind="album", title="Later")
+        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as conn:
+            conn.execute("CREATE TRIGGER reject_later BEFORE INSERT ON albums WHEN NEW.album_id='later' "
+                         "BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.sync_albums_metadata("icloud", [old, new, later])
+            self.assertTrue(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY).initial_crawl_done)
+            conn.execute("DROP TRIGGER reject_later")
+        db.sync_albums_metadata("icloud", [old, new, later])
+        state = db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY)
+        self.assertEqual((state.sync_token, state.initial_crawl_done), ("known", False))
+        # One the catalog had before starts over whatever is known.
+        db.sync_albums_metadata("icloud", [old, new], gone=["later"])
+        db.sync_albums_metadata("icloud", [old, new, later])
+        self.assertIsNone(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY))
 
     def test_early_listing_is_refreshed_when_zone_delta_changes_albums(self):
         # A crawled zone but no albums kept yet: the albums are listed before the photos' changes.
