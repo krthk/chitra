@@ -253,6 +253,7 @@ void IndexJob::launch(const QString &kind, int fetch, bool makeWay, bool gentle)
     m_failed = m_read = 0;
     m_looked = m_plan.value(QStringLiteral("looked")).toMap();
     m_stopping = m_wasStopped = m_succeeded = false;
+    m_heedsGentle = true;
     m_process = new QProcess(this);
     indexworker::prepare(*m_process, command, /*background=*/true);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
@@ -311,6 +312,10 @@ void IndexJob::show(const QJsonObject &event) {
     }
     if (m_stopping)
         return;
+    if (kind == QLatin1String("download") || kind == QLatin1String("gpu_runtime_download"))
+        m_heedsGentle = false;
+    else if (const QString provider = event.value(QStringLiteral("provider")).toString(); !provider.isEmpty())
+        m_heedsGentle = provider == QLatin1String("cpu") && event.value(QStringLiteral("stage")) != QLatin1String("names");
     if (kind == QLatin1String("download")) {
         setStatus(tr("Downloading search files: %1 of %2")
                       .arg(sized(event.value(QStringLiteral("done_bytes")).toInteger()),

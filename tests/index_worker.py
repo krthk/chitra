@@ -3,6 +3,7 @@
 Run as a script it is the worker with a stand-in model, for tests that need a real process.
 KILL_AFTER=<signal>:<batches> makes it signal itself once that many batches are embedded, and
 KILL_AFTER_TEXTS once that many photos' text is read, KILL_AFTER_FACES once that many were looked at for faces.
+ASKED is a file that gets a line with the arguments of each one.
 SERVE_IDLE is how many seconds `embed --serve` waits, and SERVE_PIDS a file that gets a line for each one started."""
 import contextlib
 import importlib.util
@@ -345,4 +346,6 @@ if __name__ == "__main__":
     if "--serve" in sys.argv:
         with open(os.environ.get("SERVE_PIDS", os.devnull), "a") as pids:
             pids.write(f"{os.getpid()}\n")
+    with open(os.environ.get("ASKED", os.devnull), "a") as asked:
+        asked.write(" ".join(sys.argv[1:]) + "\n")
     sys.exit(chitra_index.main(sys.argv[1:], FakeModel(), FakeOcr(), FakeFaces()))

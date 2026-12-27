@@ -4871,6 +4871,78 @@ private slots:
         QCOMPARE(launched.size(), 2);
     }
 
+    // Nor is anything started over where the speed makes no difference: a download least of all.
+    void autoIndexChangesSpeedWhereItMatters_data() {
+        QTest::addColumn<QJsonObject>("event");
+        QTest::addColumn<bool>("matters");
+        const auto at = [](const char *stage, const char *provider) {
+            return QJsonObject{{"event", "progress"}, {"stage", stage}, {"done", 1}, {"total", 3}, {"provider", provider}};
+        };
+        QTest::newRow("the model") << QJsonObject{{"event", "download"}, {"done_bytes", 1}, {"total_bytes", 3}} << false;
+        QTest::newRow("the GPU runtime") << QJsonObject{{"event", "gpu_runtime_download"}} << false;
+        QTest::newRow("on a GPU") << at("images", "cuda") << false;
+        QTest::newRow("naming") << at("names", "cpu") << false;
+        QTest::newRow("on the CPU") << at("images", "cpu") << true;
+    }
+    void autoIndexChangesSpeedWhereItMatters() {
+        QFETCH(QJsonObject, event);
+        QFETCH(bool, matters);
+        AutoIndexed lib;
+        QVERIFY(lib.init(/*online=*/false));
+        lib.opts.indexPowerSeenMs = 0; // each progress looks
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 0, 3));
+        lib.worker->build({event});
+        lib.worker->holdBuild(true);
+        lib.start();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json"}), kWorkerMs);
+        chitra::IndexJob *const job = lib.backend->indexJob();
+        QTRY_COMPARE_WITH_TIMEOUT(job->heedsGentle(), matters, kWorkerMs);
+        if (matters)
+            QTRY_VERIFY_WITH_TIMEOUT(!job->progress().isEmpty(), kWorkerMs);
+        QTest::qWait(5);
+        QVERIFY(lib.plugIn(false, 80));
+        emit job->statusChanged();
+        if (matters) {
+            QTRY_COMPARE_WITH_TIMEOUT(lib.asked().last(), QString("index --json --gentle"), kWorkerMs);
+        } else {
+            QTest::qWait(300); // it would take a few
+            QVERIFY(job->isRunning() && !job->isStopping());
+            QCOMPARE(lib.asked().size(), 2);
+            QVERIFY(lib.plugIn(false, 10)); // that does stop it
+            emit job->statusChanged();
+            QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("battery"), kWorkerMs);
+        }
+    }
+
+    // What a step read before it was cut short may need naming, whether or not the library looks different.
+    void autoIndexNamesAfterAChangeOfSpeed() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.opts.indexPowerSeenMs = 0;
+        lib.worker->makeIndex();
+        QJsonObject unnamed = lib.status(0, 0);
+        unnamed["faces"] = QJsonObject{{"waiting", 0}, {"needs_larger", 0}, {"names_due", true}};
+        lib.worker->statuses({lib.status(70, 0, 3), lib.status(70, 0), unnamed, lib.status(0, 0)});
+        lib.worker->holdBuild(true);
+        QVERIFY(lib.startConnected());
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 2, kWorkerMs);
+        lib.worker->hold(true);
+        lib.worker->holdBuild(false);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 3, kWorkerMs); // the photos here are done
+        lib.worker->holdBuild(true);
+        lib.worker->hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 4, kWorkerMs); // it fetches
+        QTest::qWait(5);
+        QVERIFY(lib.plugIn(false, 80));
+        emit lib.backend->indexJob()->statusChanged();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 6, kWorkerMs);
+        QCOMPARE(lib.asked().mid(3), (QStringList{"index --json --fetch-thumbnails --fetch-limit 70 --no-names", "status",
+                                                  "index --json --gentle"}));
+        lib.worker->holdBuild(false);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
+    }
+
     // An image that chitra-sync recorded for the index as used long ago (`make_way`, see
     // test_shared_server.py) leaves a full cache first; one the user opened since stays theirs.
     void imagesForTheIndexMakeWay() {

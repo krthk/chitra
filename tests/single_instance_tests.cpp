@@ -1280,11 +1280,13 @@ private slots:
             for (qsizetype i = 0; i < names.size(); ++i)
                 values.at(i).isNull() ? qunsetenv(names.at(i)) : qputenv(names.at(i), values.at(i));
             qunsetenv("CHITRA_INDEX_WORKER");
+            qunsetenv("ASKED");
         });
         qputenv("XDG_DATA_HOME", home.path().toUtf8());
         qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
         qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
         qputenv("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        qputenv("ASKED", home.filePath("asked").toUtf8());
         const QString cacheDir = home.filePath("cache/chitra");
         QVERIFY(QDir().mkpath(home.filePath("chitra")) && QDir().mkpath(cacheDir + "/thumb") && QDir().mkpath(cacheDir + "/display"));
 
@@ -1385,9 +1387,14 @@ private slots:
         QCOMPARE(readFrom("p56"), QStringLiteral("thumb"));
 
         // More than the cache can hold: each batch is read before the next replaces it.
-        process = fetchingCli({"index", "--fetch", "--json"}, sidecar);
+        QVERIFY(QFile::remove(home.filePath("asked")));
+        process = fetchingCli({"index", "--fetch", "--json", "--gentle", "--cpu"}, sidecar);
         QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 60000);
         QCOMPARE(process->exitCode(), 0);
+        const QStringList builds = QString::fromUtf8(fixtures::readFile(home.filePath("asked"))).split('\n').filter(QRegularExpression("^build "));
+        QVERIFY(builds.filter("--photo=").size() > 1);
+        for (const QString &build : builds)
+            QVERIFY2(build.contains("--gentle") && build.contains("--cpu"), qPrintable(build)); // each batch, too
         // #535: how many larger images have arrived is said for each, not only once a batch is read.
         const QByteArray lines = process->readAllStandardOutput().trimmed();
         QList<int> arrived, each;

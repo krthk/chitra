@@ -27,8 +27,6 @@ constexpr qint64 kLargeImageRoom = 250'000'000;
 constexpr int kFewThumbnails = 100;
 // On battery it goes on gently (#841), until less than this is left: percent.
 constexpr int kLowBattery = 20;
-// How often a run's progress makes it look at the power supply.
-constexpr qint64 kPowerSeenMs = 30'000;
 // Milliseconds since 1970 that no use of the app has: an image downloaded for the index gets its time
 // in seconds instead, which sorts it before all the user opened, and after older ones of its kind.
 constexpr qint64 kLongAgoMs = 100'000'000'000;
@@ -445,11 +443,11 @@ void AutoIndex::step(const QString &kind, int fetch) {
     setState(QStringLiteral("working"));
 }
 
-// Of the running step. On a low battery it ends; plugged in or unplugged since, it goes on at the other speed. No
-// timer looks for that.
+// Of the running step. On a low battery it ends; plugged in or unplugged since, it goes on at the other speed,
+// but not where that would only start a download over. No timer looks for that.
 void AutoIndex::progressed() {
     if (!m_stepping || m_host.job()->isStopping()
-        || (m_powerSeen.isValid() && !m_powerSeen.hasExpired(kPowerSeenMs)))
+        || (m_powerSeen.isValid() && !m_powerSeen.hasExpired(m_host.powerSeenMs)))
         return;
     m_powerSeen.start();
     m_pool.start([this, generation = m_generation, supplies = m_host.powerSupplies] {
@@ -457,7 +455,7 @@ void AutoIndex::progressed() {
             if (!m_stepping || generation != m_generation || m_host.job()->isStopping())
                 return;
             m_batteryLow = now == Power::Low && !m_wanted;
-            m_newSpeed = !m_batteryLow && (now != Power::Mains) != m_gentle;
+            m_newSpeed = !m_batteryLow && (now != Power::Mains) != m_gentle && m_host.job()->heedsGentle();
             if (m_batteryLow || m_newSpeed)
                 m_host.job()->stop(); // ended() goes on from there
         }, Qt::QueuedConnection);
@@ -482,6 +480,7 @@ void AutoIndex::ended(const QString &message, bool failed) {
     }
     if (newSpeed && job->wasStopped()) {
         m_lastStep.clear(); // it did not end by itself
+        m_localDone.clear(); // what it read may need naming, as below
         m_recheck = true;
         begin();
         return;

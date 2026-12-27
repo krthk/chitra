@@ -57,6 +57,7 @@ public:
         std::function<CacheLimit()> cacheLimit;
         QString powerSupplies = QStringLiteral("/sys/class/power_supply");
         qint64 downloadsAgainMs = 3'600'000; // after downloads that didn't help
+        qint64 powerSeenMs = 30'000; // how often a run's progress makes it look at the power supply, at most
         // The app's: ends the run that goes on without its window (indexafterclose.h), and waits for that.
         // Called off this object's thread.
         std::function<void()> takeOver = {};

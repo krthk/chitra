@@ -64,6 +64,8 @@ public:
     // One step of what the plan for "all" says: "local", or "faces" or "text" with as many photos to download.
     // gentle: on battery, sparing the processor.
     bool startStep(const QString &kind, int fetch, bool gentle);
+    // Whether `gentle` makes a difference to what it is at: not to a download, on a GPU or to naming, as far as it says.
+    bool heedsGentle() const { return m_heedsGentle; }
     // Of the last run, once it has ended.
     bool wasStopped() const { return m_wasStopped; }
     bool wasSetup() const { return m_setup; }
@@ -114,6 +116,7 @@ private:
     bool m_stopping = false;
     bool m_wasStopped = false;
     bool m_succeeded = false;
+    bool m_heedsGentle = true;
     QString m_statusText;
     QString m_timeLeft;
     QJsonObject m_progress;

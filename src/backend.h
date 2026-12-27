@@ -273,6 +273,7 @@ public:
         std::function<void()> startIndexAfterClose;
         QString powerSupplies = QStringLiteral("/sys/class/power_supply");
         qint64 indexDownloadsAgainMs = 3'600'000; // AutoIndex::Host::downloadsAgainMs
+        qint64 indexPowerSeenMs = 30'000;         // AutoIndex::Host::powerSeenMs
         // The desktop portal's bus name, asked to hold off idle during a slideshow and to
         // choose an app for Open with. Empty: never asked (tests, unless they give a fake
         // portal's name).
