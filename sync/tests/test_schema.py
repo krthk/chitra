@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -80,6 +81,27 @@ def migration_set(tmp: Path, up_to: int | None = None, extra: dict[str, str] | N
     for name, sql in (extra or {}).items():
         (folder / name).write_text(sql)
     return schema.load_migrations(folder)
+
+
+def every_row(path: Path) -> dict[str, list[tuple]]:
+    """Every row of every table, every column."""
+    tables = [r[0] for r in query(path, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+    return {t: sorted(query(path, f"SELECT * FROM '{t}'"), key=repr) for t in tables}
+
+
+def fill_every_table(conn: sqlite3.Connection) -> set[str]:
+    """A row in each table that takes one made of plain values; the tables that took none."""
+    refused = set()
+    for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                                 ).fetchall():
+        columns = conn.execute(f"PRAGMA table_info('{table}')").fetchall()
+        values = [2 if "INT" in (c[2] or "").upper() else 2.5 if "REAL" in (c[2] or "").upper() else f"{table}-{c[1]}"
+                  for c in columns]
+        try:
+            conn.execute(f"INSERT INTO '{table}' VALUES ({', '.join('?' * len(values))})", values)
+        except sqlite3.IntegrityError:
+            refused.add(table)
+    return refused
 
 
 # The normalized schema of a catalog v0.1.1 created (see test_the_baseline_is_the_v01_schema).
@@ -504,6 +526,37 @@ class MigrateTests(unittest.TestCase):
                                        "VALUES ('k', 'thumb', 't'), ('k', 'preview', 'p')"), 0)
                 self.assertEqual(moved("DELETE FROM cache_entries WHERE tier = 'thumb'"), 0)
                 self.assertEqual(moved("DELETE FROM cache_entries"), 1)
+
+    def test_revision_step_from_every_version_keeps_every_row_and_fails_whole(self) -> None:
+        # 026 only adds the revision and its triggers: from each schema a catalog can have, every row of
+        # every table stays as it was, and a step that fails halfway leaves no trigger behind.
+        step = (SHARE_MIGRATIONS / "026_catalog_revision.sql").read_text()
+        for start in range(V01, 26):
+            with self.subTest(start):
+                db = self.tmp / f"every-{start}.db"
+                schema.migrate(db, migrations=migration_set(self.tmp, start))
+                with contextlib.closing(sqlite3.connect(str(db))) as conn, conn:
+                    conn.executescript(SAMPLE_ROWS)
+                    refused = fill_every_table(conn)
+                    if start >= 11:  # its states are checked: an upload waiting, as a real queue holds one
+                        self.assertEqual(refused, {"upload_queue"})
+                        conn.execute("INSERT INTO upload_queue (path, album_id, state, created_ms)"
+                                     " VALUES ('/synthetic/a.jpg', 'trip', 'queued', 1)")
+                    else:
+                        self.assertEqual(refused, set())
+                self.assertEqual([t for t, rows in every_row(db).items() if not rows], [])
+                schema.migrate(db, migrations=migration_set(self.tmp, 25))
+                schema_before, rows_before = schema_dump(db), every_row(db)
+                with self.assertRaises(schema.MigrationError):
+                    schema.migrate(db, migrations=migration_set(self.tmp, 25, {
+                        "026_catalog_revision.sql": step + "INSERT INTO no_such_table VALUES (1);\n"}))
+                self.assertEqual(user_version(db), 25)
+                self.assertEqual(schema_dump(db), schema_before)
+                self.assertEqual(every_row(db), rows_before)
+                self.assertEqual(schema.migrate(db, migrations=migration_set(self.tmp, 26)).applied, (26,))
+                after = every_row(db)
+                self.assertEqual(after.pop("catalog_revision"), [(1,)])
+                self.assertEqual(after, rows_before)
 
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)
