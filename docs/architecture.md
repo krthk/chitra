@@ -1236,8 +1236,10 @@ otherwise contact Microsoft. The worker is the only one that writes
     and a build under 1 GB; the time grows with the faces in a window, and with the people named whose names spread. It
     uses one core by choice: numpy's OpenBLAS would split each small product over all of them, where its threads mostly
     wait for each other (46 CPU-minutes on 24 threads, and slower, #821), so the worker sets `OPENBLAS_NUM_THREADS=1`
-    before numpy loads. The models run in ONNX Runtime, which has threads of its own. Its `start` and `progress` events
-    (`stage` `names`, in steps: link pieces, then rounds) let the app stop it, as any stage, when it runs on battery.
+    before numpy loads. The models run in ONNX Runtime, which has threads of its own: one for each core to describe
+    photos, but without a GPU at most four for text and faces, whose small models gain nothing from more (#840). The
+    `start` and `progress` events of naming (`stage` `names`, in steps: link pieces, then rounds) let the app stop it,
+    as any stage, when it runs on battery.
   - *Privacy:* the vectors exist only in `index.db`. Only people named in iCloud can be searched for;
     nothing groups or names the faces of others.
 - **What is in it:** `icloud` photos and videos that are neither hidden nor deleted and have a

@@ -1065,7 +1065,9 @@ class IndexTest(WorkerTest):
 
         onnxruntime = mock.Mock(RunOptions=Ort.RunOptions)
         rapidocr = mock.Mock(RapidOCR=engine, __file__="/nowhere/__init__.py")
-        with mock.patch.dict(sys.modules, numpy=mock.Mock(), onnxruntime=onnxruntime, rapidocr=rapidocr):
+        inside = "rapidocr.inference_engine.onnxruntime.main"  # with an import of each package it is in
+        modules = {name: rapidocr for name in ("rapidocr", "rapidocr.inference_engine", "rapidocr.inference_engine.onnxruntime", inside)}
+        with mock.patch.dict(sys.modules, modules, numpy=mock.Mock(), onnxruntime=onnxruntime):
             reader = chitra_index.TextReader({}, True)
             self.assertEqual((reader.provider, reader.warning), ("cuda", ""))
             reader.engine("a photo")
@@ -1461,6 +1463,63 @@ class IndexTest(WorkerTest):
         gpu = [dep.replace("-gpu[cuda,cudnn]", "") for dep in chitra_index.GPU_DEPENDENCIES]
         self.assertEqual(gpu, script["dependencies"])
         self.assertEqual(chitra_index.EXCLUDE_NEWER, script["tool"]["uv"]["exclude-newer"])
+
+
+class ThreadsTest(unittest.TestCase):
+    """What the real models are set up with (#840), with stand-ins for their runtimes."""
+
+    def options(self, cores: int, use_gpu: bool = False) -> dict[str, types.SimpleNamespace]:
+        made = {}
+
+        class Options:
+            def __init__(self):
+                self.intra_op_num_threads, self.entries = 0, {}
+
+            def add_session_config_entry(self, key, value):
+                self.entries[key] = value
+
+        def session(path, options, providers):
+            made[path] = options
+            return mock.Mock(get_providers=lambda: [providers[0][0]])
+
+        class OrtInferSession:
+            @staticmethod
+            def _init_sess_opts(config):
+                return Options()
+
+        def rapid_ocr(params):
+            made["text"] = OrtInferSession._init_sess_opts({})
+            return mock.Mock()
+
+        own = OrtInferSession._init_sess_opts
+        runtime = mock.Mock(SessionOptions=Options, InferenceSession=session)
+        ocr = mock.MagicMock(__file__="", RapidOCR=rapid_ocr)
+        numpy = mock.MagicMock()
+        numpy.mgrid.__getitem__.return_value = mock.MagicMock(), mock.MagicMock()
+        modules = {"numpy": numpy, "onnxruntime": runtime, "rapidocr": ocr,
+                   "rapidocr.inference_engine": ocr, "rapidocr.inference_engine.onnxruntime": ocr,
+                   "rapidocr.inference_engine.onnxruntime.main": mock.Mock(OrtInferSession=OrtInferSession)}
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(os, "cpu_count", return_value=cores):
+            chitra_index.SiglipImages("images", 384, use_gpu)
+            chitra_index.FaceReader("detector", "embedder", use_gpu)
+            if not use_gpu:
+                chitra_index.TextReader({}, False)
+        self.assertIs(OrtInferSession._init_sess_opts, own)
+        return made
+
+    def test_text_and_faces_take_few_threads_that_sleep_while_they_wait(self):
+        for cores, threads in ((24, 4), (8, 4), (4, 0)):  # 0: the runtime's own count
+            made = self.options(cores)
+            for name in ("detector", "embedder", "text"):
+                with self.subTest(cores=cores, model=name):
+                    self.assertEqual(made[name].intra_op_num_threads, threads)
+                    self.assertEqual(made[name].entries, {"session.intra_op.allow_spinning": "0"})
+
+    def test_describing_photos_and_the_gpu_keep_the_runtimes_own(self):
+        for made in ({"images": self.options(24)["images"]}, self.options(24, use_gpu=True)):
+            for name, options in made.items():
+                with self.subTest(model=name):
+                    self.assertEqual((options.intra_op_num_threads, options.entries), (0, {}))
 
 
 if __name__ == "__main__":

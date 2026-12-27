@@ -81,6 +81,7 @@ EXCLUDE_NEWER = "2026-12-23T00:00:00Z"
 MIN_CUDA_VERSION = 13000  # what onnxruntime-gpu 1.32 is built for: driver 580 or newer
 GPU_ENV_MARKER = "CHITRA_INDEX_GPU_RUNTIME"
 GPU_MEMORY_LIMIT = 2 << 30
+READER_THREADS = 4  # few_threads(): the fastest measured, for text and for faces
 
 SERVE_IDLE_SECONDS = 90  # `embed --serve` ends when no description comes for this long
 
@@ -266,9 +267,19 @@ class SiglipTexts:
         return vectors
 
 
-def open_sessions(models: dict[Path, tuple[str, tuple[int, ...]]], use_gpu: bool) -> tuple[list, str, str]:
+def few_threads(options):
+    """These onnxruntime options for a small model on the CPU: text and faces. With a thread for each core, which is
+    the default, its threads mostly wait for each other, and use the CPU while they do: on 24 threads, text then took
+    9 times the CPU and faces 16 times, and both were slower (#840). Describing photos does get faster with each core."""
+    if (os.cpu_count() or 1) >= 2 * READER_THREADS:
+        options.intra_op_num_threads = READER_THREADS
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    return options
+
+
+def open_sessions(models: dict[Path, tuple[str, tuple[int, ...]]], use_gpu: bool, small: bool = False) -> tuple[list, str, str]:
     """onnxruntime sessions for these files (each with its input's name and shape), all on the GPU or
-    all on the CPU; which of the two (cuda or cpu), and why not the GPU."""
+    all on the CPU, there with few_threads() if the models are small; which of the two (cuda or cpu), and why not the GPU."""
     import numpy as np
     import onnxruntime as ort
 
@@ -277,6 +288,8 @@ def open_sessions(models: dict[Path, tuple[str, tuple[int, ...]]], use_gpu: bool
         for path, (name, shape) in models.items():
             options = ort.SessionOptions()
             options.log_severity_level = 3
+            if small and provider == "CPUExecutionProvider":
+                few_threads(options)
             session = ort.InferenceSession(path, options, providers=[(provider, provider_options)])
             if session.get_providers()[0] != provider:  # onnxruntime falls back without an error
                 raise RuntimeError(f"onnxruntime couldn't load {provider}")
@@ -398,7 +411,15 @@ class TextReader:
             except Exception as error:
                 self.warning = f"CUDA didn't start, using the CPU: {last_line(error)}"
         if self.provider == "cpu":
-            self.engine = rapidocr.RapidOCR(params=options)
+            from rapidocr.inference_engine.onnxruntime.main import OrtInferSession
+
+            # RapidOCR's own settings have no way to stop the spinning.
+            made = OrtInferSession._init_sess_opts
+            OrtInferSession._init_sess_opts = staticmethod(lambda config: few_threads(made(config)))
+            try:
+                self.engine = rapidocr.RapidOCR(params=options)
+            finally:
+                OrtInferSession._init_sess_opts = staticmethod(made)
 
     @classmethod
     def load(cls, path: str):
@@ -484,7 +505,7 @@ class FaceReader:
         import numpy as np
 
         [self.detector, self.embedder], self.provider, self.warning = open_sessions(
-            {detector: ("input", (1, 3, self.side, self.side)), embedder: ("data", (1, 3, 112, 112))}, use_gpu)
+            {detector: ("input", (1, 3, self.side, self.side)), embedder: ("data", (1, 3, 112, 112))}, use_gpu, small=True)
         cells = []
         for stride in (8, 16, 32):
             rows, columns = np.mgrid[:self.side // stride, :self.side // stride]
