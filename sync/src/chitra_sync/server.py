@@ -487,7 +487,6 @@ class SyncServer(CloudKitReading):
         if previous is None:
             self._log_schema_upgrade()
 
-        self._export_lookup_lock = threading.Lock()  # one lookup for the commands' downloads at a time
         # The lambdas look the method up at each call, as a direct call would.
         self._downloader = Downloader(
             db=self.db,
@@ -3838,15 +3837,21 @@ class SyncServer(CloudKitReading):
             return (zone_name, fresh)
         return None
 
-    def _ask_for_download(self, asset_id: str, tier: str, send: Callable[[], Any]) -> Any:
+    def _ask_for_download(
+        self, asset_id: str, tier: str, send: Callable[[], Any], busy: list[Any] | None = None) -> Any:
         """Send one request to iCloud for a running download: the only way out for a command's.
 
         Raises ExportsHeldError without sending while exports wait, and when iCloud throttles this
-        very request, which makes them wait. The window's requests just go out.
+        very request, which makes them wait. The window's requests just go out. ``busy`` gets the
+        records that iCloud throttled inside an export's answer.
         """
         export = self._downloader.admit_request(asset_id, tier)
         try:
-            return send()
+            answer = send()
+            if export and busy is not None:
+                busy.extend(rec for rec in getattr(answer, "records", None) or ()
+                            if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS)
+            return answer
         except Exception as exc:
             if not export or (wait_s := _asked_to_wait_s(exc)) is None:
                 raise
@@ -3857,21 +3862,20 @@ class SyncServer(CloudKitReading):
         """What _lookup_live_asset answers, for a command's download. One request asks for it and for the
         next exports that wait, and there is one such request at a time."""
         held: list[ExportsHeldError] = []
-        busy: list[Any] = []  # records that iCloud throttled inside an answer
+        busy: list[Any] = []
 
         def ask(send: Callable[[], Any]) -> Any:
             try:
-                answer = self._ask_for_download(asset_id, tier, send)
+                return self._ask_for_download(asset_id, tier, send, busy)
             except ExportsHeldError as exc:
                 held.append(exc)  # the lookups below only log it
                 raise
-            busy.extend(rec for rec in getattr(answer, "records", None) or ()
-                        if getattr(rec, "serverErrorCode", None) in RETRYABLE_RECORD_ERRORS)
-            return answer
 
-        with self._export_lookup_lock:
+        with self._downloader.export_lookup(asset_id, tier) as my_turn:
             if self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen)):
                 return None
+            if not my_turn:
+                return self._lookup_live_asset(asset_id, force_refresh, wait_for_batch=tier == "thumb", tier=tier, gen=gen)
             ids = [asset_id]
             if not force_refresh:
                 found = self._get_cached_live_asset(asset_id)

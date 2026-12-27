@@ -7,6 +7,7 @@ and reaches the workers through the callables given to ``Downloader``.
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import heapq
 import itertools
@@ -15,7 +16,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Hashable, Iterable
+from typing import Any, Callable, Hashable, Iterable, Iterator
 
 from . import recording
 from .db import PARTIAL_PREFIX, SyncDatabase, sharded_rel_path
@@ -79,6 +80,7 @@ class _Fetch:
     requeue_prio: int | None = None
     on_thumb_worker: bool = False  # running, on a thumbnail worker
     throttled: bool = False  # iCloud throttled it before
+    left_by_app: bool = False  # nobody waits any more, and the last who did was the app
     # Who waits for it, each with the priority and order it asked for. None stands for the app
     # and for what the sync itself queues, whose events are the app's too.
     wanted: dict[Hashable, tuple[int, int]] = dataclasses.field(default_factory=dict)
@@ -154,6 +156,7 @@ class Downloader:
         self._dl_gen = itertools.count(1)
         self._fetch_state: dict[tuple[str, str], _Fetch] = {}
         self._dl_active: collections.Counter[str] = collections.Counter()  # asset ids being downloaded
+        self._looking_up = False  # an export's lookup is under way
         self._commands: set[Hashable] = set()  # clients but the app that have asked for downloads
         self._exports_from = 0.0  # no export starts before this time.monotonic(): iCloud asked to wait
         self._exports_slow = False  # throttled: one at a time, until the commands that ran have left
@@ -326,6 +329,7 @@ class Downloader:
                     self._move_locked(key, st)
             elif st.active:
                 st.cancelled = True
+                st.left_by_app = client is None
                 st.requeue_prio = None
             else:
                 del self._fetch_state[key]
@@ -367,7 +371,7 @@ class Downloader:
                 return tuple(st.wanted)
             if st.requeue_prio is not None:
                 return ()
-            clients, st.wanted = tuple(st.wanted), {}
+            clients, st.wanted, st.left_by_app = tuple(st.wanted), {}, None in st.wanted
             return clients
 
     def _makes_way(self, key: tuple[str, str]) -> bool:
@@ -395,14 +399,17 @@ class Downloader:
         st = self._fetch_state.get((entry[3], entry[4]))
         return st is not None and not st.active and st.gen == entry[5] and self._is_export(st)
 
+    def _runs_as_export(self, st: _Fetch) -> bool:
+        """Whether ``st`` runs for commands only, or did until it was cancelled or answered."""
+        return st.active and (self._is_export(st) if st.wanted else not st.left_by_app)
+
     def _running_exports_locked(self) -> list[tuple[str, str]]:
-        """Whatever runs without the window waiting for it, so also one that was just cancelled."""
         return [(aid, tier) for aid in self._dl_active for tier in TIERS
-                if (st := self._fetch_state.get((aid, tier))) is not None and st.active and None not in st.wanted]
+                if (st := self._fetch_state.get((aid, tier))) is not None and self._runs_as_export(st)]
 
     def _thumb_workers_full_locked(self) -> bool:
         """Whether one more preview source or export would take the last thumbnail worker."""
-        return sum(st.active and (tier == "preview_source" or (st.on_thumb_worker and self._is_export(st)))
+        return sum(st.active and (tier == "preview_source" or (st.on_thumb_worker and self._runs_as_export(st)))
                    for (_, tier), st in self._fetch_state.items()) >= max(1, THUMB_DOWNLOAD_WORKERS - 1)
 
     def _exports_blocked_locked(self, running: int) -> bool:
@@ -477,15 +484,15 @@ class Downloader:
         """Assets being downloaded, then the next ``limit`` queued thumbnails, in the order served. No exports."""
         with self._cond:
             exports = {aid for aid, _ in self._running_exports_locked()}
-            out: list[str] = [aid for aid in self._dl_active if aid not in exports]
-            limit += len(out)
-            for entry in heapq.nsmallest(limit + min(self._dl_stale, limit), self._dl_heap):
-                st = self._fetch_state.get((entry[3], entry[4]))
-                if st is not None and not st.active and st.gen == entry[5] and not self._is_export(st):
-                    out.append(entry[3])
-                    if len(out) >= limit:
-                        break
-            return out
+            running = [aid for aid in self._dl_active if aid not in exports]
+            look = limit + min(self._dl_stale, limit)
+            while True:
+                queued = [e[3] for e in heapq.nsmallest(look, self._dl_heap)
+                          if (st := self._fetch_state.get((e[3], e[4]))) is not None
+                          and not st.active and st.gen == e[5] and not self._is_export(st)]
+                if len(queued) >= limit or look >= len(self._dl_heap):
+                    return running + queued[:limit]
+                look *= 4  # exports took their places
 
     def next_exports(self, limit: int) -> list[str]:
         """Assets of the running exports, then of the next ``limit`` that wait, in the order served."""
@@ -504,6 +511,22 @@ class Downloader:
             if self._exports_blocked_locked(len(running) - 1):
                 raise ExportsHeldError(own=False)
             return True
+
+    @contextlib.contextmanager
+    def export_lookup(self, asset_id: str, tier: str) -> Iterator[bool]:
+        """The turn to look exports up, one at a time. False once the window wants the photo too: it doesn't wait."""
+        key = (asset_id, tier)
+        with self._cond:
+            while (busy := self._looking_up) and key in self._running_exports_locked() and not self._stop_event.is_set():
+                self._cond.wait()
+            self._looking_up = True
+        try:
+            yield not busy
+        finally:
+            if not busy:
+                with self._cond:
+                    self._looking_up = False
+                    self._cond.notify_all()
 
     def hold_exports(self, wait_s: float) -> None:
         """iCloud throttled an export: none starts for ``wait_s``, then one at a time."""

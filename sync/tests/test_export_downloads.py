@@ -321,6 +321,81 @@ class ExportDownloadTests(unittest.TestCase):
                 else:
                     self.assertTrue(downloads.admit_request(photo, "display"))
 
+    def test_what_only_the_window_wanted_is_no_export_once_cancelled(self) -> None:
+        self.srv._auth_ready.clear()
+        downloads, photo = self.srv._downloader, self.others[0]
+        for leaving, export in (([None], False), (["command", None], False), ([None, "command"], True)):
+            with self.subTest(leaving=leaving):
+                for client in leaving:
+                    self.fetch([photo], "display", "high", client=client)
+                with downloads._cond:
+                    self.assertEqual(downloads._pop_fetch_locked(viewer_only=True)[0], photo)
+                for client in leaving:
+                    self.srv.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": [photo]}, client)
+                self.assertEqual(self.running_exports(), [(photo, "display")] if export else [])
+                self.assertEqual(downloads.admit_request(photo, "display"), export)
+                with downloads._cond:  # as the worker does when it has ended
+                    del downloads._dl_active[photo], downloads._fetch_state[photo, "display"]
+
+    def test_a_cancelled_export_still_takes_its_thumbnail_worker(self) -> None:
+        self.srv._auth_ready.clear()
+        self.fetch(self.exports[:4], "display")
+        downloads = self.srv._downloader
+        with downloads._cond:
+            self.assertEqual([downloads._pop_fetch_locked()[1] for _ in range(4)], ["display"] * 4)
+        self.srv.handle_command({"cmd": "cancel_fetches", "tier": "display", "asset_ids": self.exports[:4]}, "command")
+        self.fetch(self.others[:5], "preview_source", "normal", client=None)
+        with downloads._cond:
+            self.assertEqual([(downloads._pop_fetch_locked() or [None])[0] for _ in range(2)], [self.others[0], None])
+
+    def test_the_resolver_sees_the_window_behind_many_exports(self) -> None:
+        self.srv._auth_ready.clear()
+        self.fetch([f"export-many-{n}" for n in range(900)], "thumb")
+        self.fetch(self.others, "thumb", "normal", client=None)
+        self.assertEqual(self.srv._downloader.queue_head_ids(100), self.others)
+        self.assertEqual(self.srv._downloader.queue_head_ids(10), self.others[:10])
+
+    def test_a_photo_the_window_opens_leaves_the_exports_lookup_queue(self) -> None:
+        asked = threading.Event()
+
+        def lookup(**kwargs: Any) -> Any:
+            if len(kwargs["record_names"]) > 2:  # the exports' batch
+                asked.set()
+                self.release.wait(GUARD_SEC)
+            return self.real_lookup(**kwargs)
+
+        self.icloud.lookup = lookup
+        self.fetch(self.exports[:20])
+        self.wait(lambda: len(self.running_exports()) == 4 and asked.is_set(), "three that wait")
+        photo = self.exports[3]
+        self.assertIn((photo, "display"), self.running_exports())
+        self.fetch([photo], "display", "high", client=None)
+        self.wait(lambda: photo in self.ended(), "the photo")
+        self.assertEqual(set(self.ended()), {photo})
+        self.release.set()
+        self.wait_for_files(self.exports[:20])
+
+    def test_a_throttled_record_of_the_windows_request_starts_no_wait(self) -> None:
+        self.srv._auth_ready.clear()
+        downloads, photo = self.srv._downloader, self.exports[0]
+        self.icloud.lookup = lambda **_: SimpleNamespace(
+            records=[SimpleNamespace(recordName=photo, serverErrorCode="THROTTLED")])
+        for window, held in ((True, False), (False, True)):
+            with self.subTest(window=window):
+                self.fetch([photo])
+                with downloads._cond:
+                    gen = downloads._pop_fetch_locked()[2]
+                if window:  # it came to want the photo after its lookup had its turn
+                    self.fetch([photo], "display", "high", client=None)
+                try:
+                    self.srv._lookup_for_export(photo, force_refresh=False, tier="display", gen=gen)
+                except ExportsHeldError:
+                    self.assertFalse(window)
+                self.assertEqual(self.held(), held)
+                with downloads._cond:
+                    downloads._fetch_state.clear()
+                    downloads._dl_active.clear()
+
     def test_a_shared_album_photo_is_looked_up_alone(self) -> None:
         names, album = self.shared_album(400, gone=1)
         real = album._get_photos_at
