@@ -298,10 +298,8 @@ class SiglipTexts:
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
         # The CPU computes in 32 bits, so every run makes such a copy of the weights; the arena would keep it.
         options.enable_cpu_mem_arena = False
-        # Else its threads go on taking CPU time after a run, waiting for the next.
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        if gentle:  # the prompts that choose what to read for text (#841)
-            few_threads(options)
+        # Else its threads go on taking CPU time after a run, waiting for the next. On battery, few of them (#841).
+        few_threads(options, small=False)
         # The table stays in the file, mapped: of its 256,000 rows only those of the text's tokens are ever read.
         # (It starts at an odd byte. Only Gather uses it, which copies rows as bytes.)
         name, offset, shape = model.token_table
@@ -328,17 +326,19 @@ class SiglipTexts:
 gentle = False  # `build --gentle`: on battery
 
 
-def few_threads(options, small: bool = True):
-    """These onnxruntime options for a model on the CPU; the small ones are those for text and faces. With a thread for
-    each core, which is the default, their threads mostly wait for each other, and use the CPU while they do: on 24
-    threads, text then took 9 times the CPU and faces 16 times, and both were slower (#840). Describing photos does get
-    faster with each core, but takes up to twice the CPU for it: too much on battery (#841)."""
-    if gentle:
+def few_threads(options, small: bool = True, cpu: bool = True):
+    """These onnxruntime options for every model; the small ones are those for text and faces. With a thread for each
+    core, which is the default on the CPU, their threads mostly wait for each other, and use the CPU while they do: on
+    24 threads, text then took 9 times the CPU and faces 16 times, and both were slower (#840). Describing photos does
+    get faster with each core, but takes up to twice the CPU for it: too much on battery (#841).
+
+    Waiting threads sleep for every model, on the GPU too: spinning, they took 1.8 to 3.5 times the CPU when describing
+    photos, and were slower too on a busy machine, which is when the app indexes, at the lowest priority."""
+    if cpu and gentle:
         options.intra_op_num_threads = min(BATTERY_THREADS, os.cpu_count() or 1)
-    elif small and (os.cpu_count() or 1) >= 2 * READER_THREADS:
+    elif cpu and small and (os.cpu_count() or 1) >= 2 * READER_THREADS:
         options.intra_op_num_threads = READER_THREADS
-    if gentle or small:
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return options
 
 
@@ -353,8 +353,7 @@ def open_sessions(models: dict[Path, tuple[str, tuple[int, ...]]], use_gpu: bool
         for path, (name, shape) in models.items():
             options = ort.SessionOptions()
             options.log_severity_level = 3
-            if provider == "CPUExecutionProvider":
-                few_threads(options, small)
+            few_threads(options, small, cpu=provider == "CPUExecutionProvider")
             session = ort.InferenceSession(path, options, providers=[(provider, provider_options)])
             if session.get_providers()[0] != provider:  # onnxruntime falls back without an error
                 raise RuntimeError(f"onnxruntime couldn't load {provider}")
@@ -449,45 +448,46 @@ class TextReader:
         for name, sha256 in files.items():
             if hashlib.sha256((Path(rapidocr.__file__).parent / "models" / name).read_bytes()).hexdigest() != sha256:
                 raise RuntimeError(f"{name} is not the expected model")
+        from rapidocr.inference_engine.onnxruntime.main import OrtInferSession
+
         ort.set_default_logger_severity(3)
         self.provider, self.warning = "cpu", ""
         options = {"Global.log_level": "critical"}
-        if use_gpu:
-            ort.preload_dlls(directory="")
-            cuda = "EngineConfig.onnxruntime.cuda_ep_cfg"
-            try:
-                self.engine = rapidocr.RapidOCR(params=options | {
-                    "EngineConfig.onnxruntime.use_cuda": True,
-                    # The default times every algorithm for each new image size.
-                    f"{cuda}.cudnn_conv_algo_search": "HEURISTIC",
-                    f"{cuda}.arena_extend_strategy": "kSameAsRequested",
-                    f"{cuda}.gpu_mem_limit": GPU_MEMORY_LIMIT})
-                # onnxruntime keeps the memory of each run for the next, but every photo and width of a line
-                # asks for blocks of another size: kept, they reach the limit after a few pages of text.
-                tidy = ort.RunOptions()
-                tidy.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
-                for part in (self.engine._load_det_model(), self.engine._load_cls_model(), self.engine._load_rec_model()):
-                    session = part.session.session
-                    if session.get_providers()[0] != "CUDAExecutionProvider":
-                        raise RuntimeError("onnxruntime couldn't load CUDAExecutionProvider")
-                    session.run = partial(session.run, run_options=tidy)
-                self.engine(np.zeros((64, 64, 3), np.uint8))
-                self.provider = "cuda"
-            except Exception as error:
-                self.warning = f"CUDA didn't start, using the CPU: {last_line(error)}"
-        if self.provider == "cpu":
-            from rapidocr.inference_engine.onnxruntime.main import OrtInferSession
-
-            # RapidOCR's own settings have no way to stop the spinning. It makes each session when that is first used.
-            made = OrtInferSession._init_sess_opts
-            OrtInferSession._init_sess_opts = staticmethod(lambda config: few_threads(made(config)))
-            try:
+        # RapidOCR's own settings have no way to stop the spinning. It makes each session when that is first used.
+        made = OrtInferSession._init_sess_opts
+        OrtInferSession._init_sess_opts = staticmethod(
+            lambda config: few_threads(made(config), cpu=not config.get("use_cuda", False)))
+        try:
+            if use_gpu:
+                ort.preload_dlls(directory="")
+                cuda = "EngineConfig.onnxruntime.cuda_ep_cfg"
+                try:
+                    self.engine = rapidocr.RapidOCR(params=options | {
+                        "EngineConfig.onnxruntime.use_cuda": True,
+                        # The default times every algorithm for each new image size.
+                        f"{cuda}.cudnn_conv_algo_search": "HEURISTIC",
+                        f"{cuda}.arena_extend_strategy": "kSameAsRequested",
+                        f"{cuda}.gpu_mem_limit": GPU_MEMORY_LIMIT})
+                    # onnxruntime keeps the memory of each run for the next, but every photo and width of a line
+                    # asks for blocks of another size: kept, they reach the limit after a few pages of text.
+                    tidy = ort.RunOptions()
+                    tidy.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
+                    for part in (self.engine._load_det_model(), self.engine._load_cls_model(), self.engine._load_rec_model()):
+                        session = part.session.session
+                        if session.get_providers()[0] != "CUDAExecutionProvider":
+                            raise RuntimeError("onnxruntime couldn't load CUDAExecutionProvider")
+                        session.run = partial(session.run, run_options=tidy)
+                    self.engine(np.zeros((64, 64, 3), np.uint8))
+                    self.provider = "cuda"
+                except Exception as error:
+                    self.warning = f"CUDA didn't start, using the CPU: {last_line(error)}"
+            if self.provider == "cpu":
                 self.engine = rapidocr.RapidOCR(params=options)
                 self.engine._load_det_model()
                 self.engine._load_cls_model()
                 self.engine._load_rec_model()
-            finally:
-                OrtInferSession._init_sess_opts = staticmethod(made)
+        finally:
+            OrtInferSession._init_sess_opts = staticmethod(made)
 
     @classmethod
     def load(cls, path: str):
