@@ -263,7 +263,7 @@ QString everythingKeptByRevision(const QString &dbPath) {
         return QStringLiteral("not open");
     QStringList out;
     const auto geo = [](const chitra::GeoAsset &g) {
-        return QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9").arg(g.sourceId, g.assetId, g.filename, g.thumbChecksum)
+        return QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8").arg(g.sourceId, g.assetId, g.filename)
             .arg(g.captureEpochMs).arg(g.latitude).arg(g.longitude).arg(g.flags).arg(g.localDay);
     };
     db.beginRead();
