@@ -537,7 +537,14 @@ class MigrateTests(unittest.TestCase):
                 schema.migrate(db, migrations=migration_set(self.tmp, start))
                 with contextlib.closing(sqlite3.connect(str(db))) as conn, conn:
                     conn.executescript(SAMPLE_ROWS)
-                    self.assertEqual(fill_every_table(conn), {"upload_queue"} if start >= 11 else set())
+                    refused = fill_every_table(conn)
+                    if start >= 11:  # its states are checked: an upload waiting, as a real queue holds one
+                        self.assertEqual(refused, {"upload_queue"})
+                        conn.execute("INSERT INTO upload_queue (path, album_id, state, created_ms)"
+                                     " VALUES ('/synthetic/a.jpg', 'trip', 'queued', 1)")
+                    else:
+                        self.assertEqual(refused, set())
+                self.assertEqual([t for t, rows in every_row(db).items() if not rows], [])
                 schema.migrate(db, migrations=migration_set(self.tmp, 25))
                 schema_before, rows_before = schema_dump(db), every_row(db)
                 with self.assertRaises(schema.MigrationError):
