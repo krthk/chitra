@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 from fake_cloudkit import FakeTransport, Fault, FakeZone, real_session
 from pyicloud.common.cloudkit.models import CKRecord
+from pyicloud.exceptions import PyiCloudPCSTimeoutException
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosRateLimited
 from scale_harness import make_server
 
@@ -515,7 +516,11 @@ class PeopleTests(unittest.TestCase):
 
         def queue_a_sync() -> None:
             self.srv._sync_after_upload()
-        for event in (pause, sign_out, replace, shut_down, lambda: self.srv._hold_face_crops(60), queue_a_sync):
+
+        def refused() -> None:  # by another request under the same session
+            self.assertTrue(self.srv._report_refused(self.srv._current_session(), PyiCloudPCSTimeoutException("no")))
+        for event in (pause, sign_out, replace, shut_down, lambda: self.srv._hold_face_crops(60), queue_a_sync,
+                      refused):
             with self.subTest(event.__name__):
                 self.setUp()
                 whys: list[str] = []
@@ -578,15 +583,14 @@ class PeopleTests(unittest.TestCase):
     def test_a_redirect_is_not_followed_once_the_pass_has_stopped(self) -> None:
         """A pause comes while a crop's first answer, a redirect, is on its way: the next hop isn't asked
         for, and the crop is neither failed nor kept (#844)."""
-        together = threading.Barrier(4)
+        together = threading.Barrier(4, action=lambda: self.srv.handle_command({"cmd": "sync_stop"}))
 
         def answer(n: int, crop: str) -> Any:
             if n > 4:
                 return None
-            together.wait(10)
+            together.wait(10)  # all four under way, then the pause, then their answers
             if n == 1:
                 self.redirected = crop
-                self.srv.handle_command({"cmd": "sync_stop"})
                 return 302, b"", {"Location": f"https://fake.icloud-content.com/{crop}/hop"}
             return None
         transport = self.many_crops(answer)

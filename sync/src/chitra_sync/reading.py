@@ -1207,11 +1207,13 @@ class CloudKitReading:
             return self._replaced_locked(self._sync_session)
 
     def _session_gone(self) -> bool:
-        """Whether this sync's session is no longer the open one: a newer sign-in replaced it, a sign-in
-        to another account closed it (account_mismatch), or signing out has begun."""
+        """Whether this sync's session is no longer usable: a newer sign-in replaced it or has begun, a
+        sign-in to another account closed it (account_mismatch), iCloud refused it, or signing out has
+        begun."""
         api, guard = self._sync_session
         with self._state_lock:
-            return self._retired or self._api is not api or self._api_guard is not guard
+            return (self._retired or self._api is not api or self._api_guard is not guard
+                    or not self._auth_ready.is_set())
 
     def _crawl_zone_newest_first(
         self,
