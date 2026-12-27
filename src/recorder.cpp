@@ -127,8 +127,8 @@ struct State {
     char *map = nullptr;
     Header *hdr = nullptr;
     Event *events = nullptr;
-    // dropped[slot] is idx + 1 when put() dropped event idx for an earlier producer still in its slot:
-    // that seq never comes, and the writer goes on past it.
+    // dropped[slot] is idx + 1 when put() dropped event idx for an earlier producer still in its slot,
+    // and so any event of the slot before it: that seq never comes, and the writer goes on past it.
     std::unique_ptr<std::atomic<uint64_t>[]> dropped{new std::atomic<uint64_t>[kCapacity]()};
     char *arena = nullptr;
     QStringList recoverFiles; // earlier rings to write out, oldest first
@@ -197,6 +197,17 @@ void wakeWriter(State *s, const char *reason) {
     s->wakeCv.notify_one();
 }
 
+// put() dropped event idx while an earlier producer still had its slot. The note only moves forward,
+// whichever of two drops in one slot comes last, and the writer, which may have stopped there
+// already, goes on past it.
+void noteDropped(State *s, uint64_t idx) {
+    std::atomic<uint64_t> &note = s->dropped[idx & (kCapacity - 1)];
+    uint64_t noted = note.load(std::memory_order_relaxed);
+    while (noted < idx + 1 && !note.compare_exchange_weak(noted, idx + 1, std::memory_order_relaxed)) {
+    }
+    wakeWriter(s, "gap");
+}
+
 void put(State *s, uint16_t kind, int64_t t, uint8_t a = 0, uint8_t b = 0, uint32_t s0 = 0, uint32_t s1 = 0,
          uint32_t s2 = 0, uint32_t n0 = 0, uint32_t n1 = 0, uint32_t n2 = 0, uint32_t n3 = 0) {
     constexpr auto relaxed = std::memory_order_relaxed;
@@ -210,10 +221,10 @@ void put(State *s, uint16_t kind, int64_t t, uint8_t a = 0, uint8_t b = 0, uint3
         if ((seq & ~kWriting) >= idx + 1)
             return; // lapped: the slot is a later event's, and the writer counts this one as lost
         if (seq & kWriting) { // an earlier event's producer is still writing it: never wait for it
-            s->dropped[idx & (kCapacity - 1)].store(idx + 1, relaxed);
+            noteDropped(s, idx);
             return;
         }
-    } while (!e.seq.compare_exchange_weak(seq, (idx + 1) | kWriting, relaxed));
+    } while (!e.seq.compare_exchange_weak(seq, (idx + 1) | kWriting, std::memory_order_acquire, relaxed));
     if (hook)
         hook(idx, true);
     std::atomic_thread_fence(std::memory_order_release);
@@ -851,7 +862,7 @@ void flush(State *s, const char *reason, bool final) {
         const Event &e = s->events[idx & (kCapacity - 1)];
         const uint64_t seq = e.seq.load(std::memory_order_acquire);
         if ((seq & ~kWriting) <= idx + 1 && seq != idx + 1 && !final) {
-            if (s->dropped[idx & (kCapacity - 1)].load(std::memory_order_relaxed) != idx + 1)
+            if (s->dropped[idx & (kCapacity - 1)].load(std::memory_order_relaxed) < idx + 1)
                 break; // a producer is still writing it: the next flush takes it
             ++lost;
             continue;

@@ -41,42 +41,26 @@ QList<QJsonObject> recordedLines(const QString &dir) {
     return out;
 }
 
-// A producer whose event is held inside put(), before or after it takes its slot: its thread
-// waits there until release(), at the latest when this goes, also when a check failed.
-class HeldProducer {
-public:
-    static constexpr int64_t kCode = 999999;
-    HeldProducer(bool afterClaim, int64_t t0) {
-        s_afterClaim = afterClaim;
-        s_held = s_release = false;
-        rec::setPutPauseHookForTest([](uint64_t, bool claimed) {
-            if (!t_mine || claimed != s_afterClaim)
-                return;
-            s_held = true;
-            while (!s_release)
-                std::this_thread::yield();
-        });
-        m_thread = std::thread([t0] {
-            t_mine = true;
-            rec::busy(t0 + kCode * 1000000, (kCode + 1) * 1000);
-        });
-    }
-    ~HeldProducer() {
-        release();
-        rec::setPutPauseHookForTest(nullptr);
-    }
-    static bool held() { return s_held; }
-    void release() {
-        s_release = true;
-        if (m_thread.joinable())
-            m_thread.join();
-    }
-
-private:
-    static inline std::atomic<bool> s_afterClaim{false}, s_held{false}, s_release{false};
-    static inline thread_local bool t_mine = false;
-    std::thread m_thread;
+// Holds the put() of the thread that set t_gate, before or after it takes its slot (t_gateAfterClaim),
+// until released. The hook is set with setPutPauseHookForTest(holdAtGate).
+struct PutGate {
+    std::atomic<bool> held{false}, released{false};
 };
+// How the held producer and the one that laps it meet, in aProducerInAnotherEventsSlotDropsItsOwn.
+enum Order { Lapped, EarlierWriting, WriterFirst, TwoLaps };
+
+thread_local PutGate *t_gate = nullptr;
+thread_local bool t_gateAfterClaim = false;
+
+void holdAtGate(uint64_t, bool claimed) {
+    PutGate *gate = t_gate;
+    if (!gate || claimed != t_gateAfterClaim)
+        return;
+    t_gate = nullptr; // one put
+    gate->held = true;
+    while (!gate->released)
+        std::this_thread::yield();
+}
 
 // The codes of the busy events that rec::busy(t0 + code ms, (code + 1) us) recorded, and how many
 // were dropped. Fails if one came out torn: its time and duration from two different events.
@@ -774,57 +758,101 @@ private slots:
 
     // A producer that finds its slot taken never waits and never writes into another event: lapped
     // before it took the slot, it drops its event and the newer one stays whole; finding an earlier
-    // producer still writing there, it drops its own, and the writer goes on past it at once,
-    // without waiting for the recording to stop (#753).
+    // producer still writing there, it drops its own, and the writer goes on past it while recording,
+    // also if it got there first, and whichever of two drops in that slot is noted last (#753).
     void aProducerInAnotherEventsSlotDropsItsOwn_data() {
-        QTest::addColumn<bool>("afterClaim");
-        QTest::newRow("lapped before it took the slot") << false;
-        QTest::newRow("an earlier one still writing there") << true;
+        QTest::addColumn<int>("order");
+        QTest::newRow("lapped before it took the slot") << int(Lapped);
+        QTest::newRow("an earlier one still writing there") << int(EarlierWriting);
+        QTest::newRow("the writer at the gap before its note") << int(WriterFirst);
+        QTest::newRow("two laps, the older drop noted last") << int(TwoLaps);
     }
     void aProducerInAnotherEventsSlotDropsItsOwn() {
-        QFETCH(bool, afterClaim);
+        QFETCH(int, order);
+        // A guard against a hang, ten times a write-out of the whole ring under the sanitizer, on a starved
+        // CPU; a failed QTRY waits twice as long again, within the test function timeout.
+        static constexpr int kSlow = 60000;
+        constexpr int64_t kHeldCode = 999999;
         QTemporaryDir dir;
         QVERIFY(rec::start(dir.path(), {}));
-        const auto stop = qScopeGuard([] {
+        rec::holdWriterForTest(true); // only the test's wakes, and a noted drop's
+        rec::setPutPauseHookForTest(holdAtGate);
+        const int64_t t0 = rec::now();
+        const int64_t cap = rec::capacityForTest();
+        const auto busy = [t0](int64_t code) { rec::busy(t0 + code * 1000000, (code + 1) * 1000); };
+        const auto written = [&dir] { return busyCodes(recordedLines(dir.path())); };
+        const auto flushOnce = [] {
+            const uint64_t n = rec::flushesForTest();
+            rec::flushSoon("test");
+            QTRY_VERIFY_WITH_TIMEOUT(rec::flushesForTest() > n, kSlow);
+        };
+        PutGate first, last; // the held event's put; the last put of the first lap, in its slot
+        std::atomic<bool> lapped{false};
+        std::thread held, lapping;
+        const auto cleanup = qScopeGuard([&] {
+            first.released = last.released = true;
+            if (held.joinable())
+                held.join();
+            if (lapping.joinable())
+                lapping.join();
+            rec::setPutPauseHookForTest(nullptr);
             rec::holdWriterForTest(false);
             rec::stop();
         });
-        const int64_t t0 = rec::now();
-        const int64_t cap = rec::capacityForTest();
-        HeldProducer held(afterClaim, t0);
-        QTRY_VERIFY(HeldProducer::held());
-        rec::holdWriterForTest(true);
-        // The last of these lands in the held event's slot. On a thread of its own, so that a put()
-        // that waits shows up as a failure rather than a hang.
-        std::atomic<bool> lapped{false};
-        std::thread lapping([&] {
-            for (int64_t code = 1; code <= cap; ++code)
-                rec::busy(t0 + code * 1000000, (code + 1) * 1000);
+        held = std::thread([&] {
+            t_gate = &first;
+            t_gateAfterClaim = order != Lapped;
+            busy(kHeldCode);
+        });
+        QTRY_VERIFY(first.held.load());
+        // On a thread of its own, so that a put() that waits fails the test rather than hanging it.
+        const bool holdLast = order == WriterFirst || order == TwoLaps;
+        lapping = std::thread([&] {
+            for (int64_t code = 1; code <= cap; ++code) {
+                if (code == cap && holdLast)
+                    t_gate = &last;
+                busy(code);
+            }
             lapped = true;
         });
-        const auto join = qScopeGuard([&] {
-            held.release();
-            lapping.join();
-        });
-        QTRY_VERIFY_WITH_TIMEOUT(lapped.load(), 60000);
-        rec::busy(t0 + (cap + 1) * 1000000, (cap + 2) * 1000); // after the gap
-        if (!afterClaim)
-            held.release(); // its event goes, and the newer one in the slot stays
-        rec::holdWriterForTest(false);
-        const uint64_t flushes = rec::flushesForTest();
-        rec::flushSoon("test");
-        QTRY_VERIFY(rec::flushesForTest() > flushes);
+        if (holdLast)
+            QTRY_VERIFY_WITH_TIMEOUT(last.held.load(), kSlow);
+        else
+            QTRY_VERIFY_WITH_TIMEOUT(lapped.load(), kSlow);
+        if (order == TwoLaps) {
+            for (int64_t code = cap + 1; code <= 2 * cap; ++code)
+                busy(code); // the last of these is dropped and noted first
+            last.released = true;
+            lapping.join(); // the first lap's drop, noted last
+        }
+        const int64_t after = (order == TwoLaps ? 2 * cap : cap) + 1;
+        busy(after); // behind the gap
+        if (order == Lapped) {
+            first.released = true; // it gives up its event, and the newer one in its slot stays
+            held.join();
+        }
+        flushOnce();
+        if (order == WriterFirst) {
+            QVERIFY(!written().codes.contains(after)); // stopped at the gap, not noted yet
+            const uint64_t n = rec::flushesForTest();
+            last.released = true; // noted now: the writer is woken and goes on
+            QTRY_VERIFY_WITH_TIMEOUT(rec::flushesForTest() > n, kSlow);
+        }
+        BusyCodes got = written(); // the earlier producer may still be writing
+        QVERIFY2(got.torn.isEmpty(), qPrintable(got.torn));
+        QVERIFY(got.codes.contains(after));
+        QCOMPARE(got.codes.contains(cap), order == Lapped); // the newer event, or dropped for the earlier one
 
-        BusyCodes got = busyCodes(recordedLines(dir.path())); // the earlier producer may still be writing
-        QVERIFY2(got.torn.isEmpty(), qPrintable(got.torn));
-        QVERIFY(got.codes.contains(cap + 1));
-        QCOMPARE(got.codes.contains(cap), !afterClaim); // the newer event, or dropped for the earlier one
-        held.release();
+        first.released = last.released = true;
+        if (held.joinable())
+            held.join();
+        if (lapping.joinable())
+            lapping.join();
         rec::stop();
-        got = busyCodes(recordedLines(dir.path()));
+        got = written();
         QVERIFY2(got.torn.isEmpty(), qPrintable(got.torn));
-        QVERIFY(!got.codes.contains(HeldProducer::kCode)); // lapped: its slot was let go of meanwhile
-        QCOMPARE(got.codes.size() + got.dropped, cap + 2);
+        QVERIFY(!got.codes.contains(kHeldCode)); // lapped: its slot was let go of meanwhile
+        QCOMPARE(got.codes.size() + got.dropped, after + 1);
     }
 
     // What the app's start says, loading its QML included, is recorded: the message handler
