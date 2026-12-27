@@ -308,10 +308,12 @@ def catalog(path: Path) -> dict[str, list[tuple]]:
 
 
 def departed(zones: list[FakeZone]) -> set[str]:
-    """The names of the photos that left their zone (purged, or moved to the Shared Library), and of the
-    albums deleted."""
-    return {name(k) for zone in zones for k in zone.gone for name in (zone.asset_name, zone.master_name)} | {
-        name for zone in zones for name in zone.lookup_missing | zone.deleted_albums}
+    """The names of the photos that left their zone (purged, or moved to the Shared Library) and of their
+    masters, whose rows stay as each catalog last had them, and of the albums deleted."""
+    moved = {zone.master_name(zone.master_key(key)) for zone in zones for name in zone.lookup_missing
+             if (key := zone.key_for_name(name)) is not None} | {name for zone in zones for name in zone.lookup_missing}
+    return {name(k) for zone in zones for k in zone.gone for name in (zone.asset_name, zone.master_name)} | moved | {
+        name for zone in zones for name in zone.deleted_albums}
 
 
 def held(*catalogs: dict[str, list[tuple]]) -> set[str]:
@@ -502,6 +504,12 @@ class FeedDifferentialTests(unittest.TestCase):
                 tally["names_looked_up"] += sum(map(len, many))
                 if not any(p.lookup_errors):  # else the path that asks for more may meet the throttle sooner
                     self.assertLessEqual(len(few), len(many), what)
+                if any(event == "during" for event, _ops in p.at_page.values()):
+                    # The photo count is noted at the end of the delta, before the Recently Deleted pass:
+                    # a photo deleted while the sync read counts there in the path that took it from the
+                    # list, and not in the one whose lookup came after (the next delta evens it).
+                    mine, other = ({**tables, "sync_zones": [(*row[:3], None, *row[4:]) for row in tables["sync_zones"]]}
+                                   for tables in (mine, other))
                 self.assertSameCatalog(mine, other, what, excused)
             else:
                 tally["apart"] += 1
