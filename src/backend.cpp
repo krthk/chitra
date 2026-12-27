@@ -1118,6 +1118,8 @@ void Backend::attachSource(ICloudSource *source) {
                 // updates and tombstones (favorites, deletes on the iPhone) keep their rowid,
                 // so only this verify pass shows them. The media types backfill changes rows
                 // between two idles, so the second verifies too if a batch came in between.
+                // Each of these reads finds out first whether anything it shows was written since
+                // its last one (CatalogDb::revision()), and else keeps what it has.
                 if (phase == QLatin1String("idle") && m_previews)
                     m_previews->refresh();
                 if (phase == QLatin1String("idle") && isBusyPhase(prevPhase))

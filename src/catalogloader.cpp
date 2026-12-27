@@ -43,10 +43,20 @@ void CatalogLoader::startAlbumsRead(Library library) {
             m_albumDb = std::make_unique<CatalogDb>(m_dbPath);
             m_albumDb->open(&m.error);
         }
-        if (m_albumDb->isOpen())
-            m.albums = m_albumDb->listAlbums(QString(), m_albumDb->effectiveLibrary(m_albumLibrary.load()));
-        else if (m.error.isEmpty())
+        if (m_albumDb->isOpen()) {
+            m_albumDb->beginRead();
+            const Library library = m_albumDb->effectiveLibrary(m_albumLibrary.load());
+            const qint64 revision = m_albumDb->revision();
+            if (revision == 0 || revision != m_lastAlbumsRevision || library != m_lastAlbumsLibrary) {
+                m_lastAlbums = m_albumDb->listAlbums(QString(), library, &m.error);
+                m_lastAlbumsLibrary = library;
+                m_lastAlbumsRevision = m.error.isEmpty() ? revision : 0;
+            }
+            m_albumDb->endRead();
+            m.albums = m_lastAlbums;
+        } else if (m.error.isEmpty()) {
             m.error = QStringLiteral("catalog not open");
+        }
         post(std::move(m));
     });
 }
@@ -62,8 +72,8 @@ bool CatalogLoader::ensureOpen(QString *error) {
 CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs,
                                         qint64 recentSinceMs) {
     const QString sideSourceId = filter.isAlbum() ? QString() : filter.sourceId;
-    const qint64 version = m_db->dataVersion();
-    if (m_countsCache.valid && version > 0 && version == m_countsCache.dataVersion
+    const qint64 revision = m_db->revision();
+    if (revision > 0 && revision == m_countsCache.revision
         && filter.library == m_countsCache.library
         && sideSourceId == m_countsCache.sideSourceId
         && newCutoffMs == m_countsCache.newCutoffMs
@@ -118,10 +128,7 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
             s.itemCount = m_db->countAssetsForFilter(source);
         }
     }
-    if (version > 0) {
-        m_countsCache = {true, version, filter.library, sideSourceId, newCutoffMs, recentSinceMs,
-                         filter.deletedOnly, c};
-    }
+    m_countsCache = {revision, filter.library, sideSourceId, newCutoffMs, recentSinceMs, filter.deletedOnly, c};
     return c;
 }
 
@@ -142,6 +149,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         m_db->beginRead();
         filter.library = m_db->effectiveLibrary(filter.library);
         SnapshotPtr snap = makeSnapshot();
+        const LastRead complete{snap, filter, m_db->revision()}; // once every row has been read
         if (filter.hits) { // no index counts them by day, and there are few: all in one part
             snap->ranked = filter.hits->ranked;
             const bool read = m_db->streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
@@ -164,6 +172,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
                 return;
             post(std::move(m));
             if (read) {
+                m_lastRead = complete;
                 Message done;
                 done.kind = Message::Kind::LoadDone;
                 done.generation = generation;
@@ -240,6 +249,8 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         done.kind = Message::Kind::LoadDone;
         done.generation = generation;
         done.consistent = !overflow && idx == total;
+        if (done.consistent)
+            m_lastRead = complete;
         post(std::move(done));
     });
 }
@@ -260,10 +271,24 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         }
         m_db->beginRead();
         filter.library = m_db->effectiveLibrary(filter.library);
+        const qint64 revision = m_db->revision();
+        if (revision > 0 && revision == m_lastRead.revision && m_lastRead.snapshot.lock() == base
+            && m_lastRead.filter == filter) {
+            // Nothing was written since every row of base was read.
+            Message m;
+            m.kind = Message::Kind::Update;
+            m.generation = generation;
+            m.counts = readCounts(filter, base->size(), newCutoffMs, recentSinceMs);
+            m.snapshot = base;
+            m_db->endRead();
+            post(std::move(m));
+            return;
+        }
         const qint64 maxRowid = m_db->maxAssetRowid();
         SnapshotPtr next;
         QSet<int> touched;
         bool membershipChanged = false;
+        bool readAll = false;
         // Photos enter and leave an album or Recently Deleted without a new rowid, and those a
         // search found are a fixed list.
         if (filter.isAlbum() || filter.deletedOnly || filter.hits)
@@ -291,7 +316,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
             next = makeSnapshot();
             next->ranked = base->ranked;
             next->items.reserve(base->items.size());
-            m_db->streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
+            readAll = m_db->streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
                 next->add(row);
                 return !cancelled(generation);
             });
@@ -309,6 +334,8 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         m_db->endRead();
         if (cancelled(generation))
             return;
+        if (readAll)
+            m_lastRead = {next, filter, revision};
 
         Message m;
         m.kind = Message::Kind::Update;

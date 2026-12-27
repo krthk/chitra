@@ -4,6 +4,7 @@
 // then the remaining rows in chunks, all from one WAL read snapshot. An update reads only
 // rows inserted since the base snapshot (rowid delta) or, when verifying, every row, and
 // posts the next snapshot plus the day runs PhotoRowModel turns into insert/remove signals.
+// While CatalogDb::revision() stands still it answers from what it read last, and reads nothing.
 // Results are delivered on the GUI thread, in order, through the handler.
 
 #pragma once
@@ -86,11 +87,16 @@ private:
     void post(Message &&msg);
     void deliver();
 
-    // Cached sidebar counts for the last observed PRAGMA data_version on m_db (used only on m_pool).
-    // Skipping the 10-query count pass when nothing wrote to catalog.db avoids ~24-50 ms on view/album/search loads.
+    // The snapshot last read in full, and what it shows. Only a read that got every row is kept here.
+    struct LastRead {
+        std::weak_ptr<const CatalogSnapshot> snapshot;
+        CatalogFilter filter;
+        qint64 revision = 0;
+    };
+
+    // The sidebar counts at a revision of the catalog: the 10-query count pass takes ~24-50 ms.
     struct CountsCache {
-        bool valid = false;
-        qint64 dataVersion = 0;
+        qint64 revision = 0; // 0: none yet
         Library library = Library::Both;
         QString sideSourceId;
         qint64 newCutoffMs = 0;
@@ -102,8 +108,12 @@ private:
     QString m_dbPath;
     std::unique_ptr<CatalogDb> m_db; // used only on the pool thread
     CountsCache m_countsCache;       // used only on the pool thread
+    LastRead m_lastRead;             // used only on the pool thread
     QThreadPool m_pool;
-    std::unique_ptr<CatalogDb> m_albumDb; // used only on the album pool thread
+    std::unique_ptr<CatalogDb> m_albumDb; // used only on the album pool thread, as the next three
+    QVector<AlbumInfo> m_lastAlbums;
+    Library m_lastAlbumsLibrary = Library::Both;
+    qint64 m_lastAlbumsRevision = 0; // 0: none yet
     QThreadPool m_albumPool;
     std::atomic<bool> m_albumsQueued{false};
     std::atomic<Library> m_albumLibrary{Library::Both}; // the newest request's

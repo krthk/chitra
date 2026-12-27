@@ -372,10 +372,10 @@ void MapController::setBottomInset(double inset) {
 
 void MapController::loadFromCatalog(bool autoFit, Library library) {
     const int gen = m_loadGen.fetch_add(1) + 1;
-    if (!m_loading) {
-        m_loading = true;
-        emit dataChanged();
-    }
+    // Photos on the map stay as they are while the catalog does, and so does what is said of them.
+    const qint64 shown = autoFit ? 0 : m_pointsRevision;
+    if (shown == 0)
+        setLoading(true);
     if (!m_ioPool) {
         CatalogDb db(m_dbPath);
         QVector<GeoAsset> loaded;
@@ -388,22 +388,47 @@ void MapController::loadFromCatalog(bool autoFit, Library library) {
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<MapController> self(this);
     const QString dbPath = m_dbPath;
-    m_ioPool->start([self, locker, dbPath, autoFit, library, gen] {
+    m_ioPool->start([self, locker, dbPath, autoFit, library, gen, shown, shownLibrary = m_pointsLibrary] {
+        const auto onGui = [&](auto &&then) {
+            QMetaObject::invokeMethod(
+                self.data(),
+                [self, locker, gen, then = std::forward<decltype(then)>(then)]() mutable {
+                    if (self && self->m_loadGen.load() == gen)
+                        then();
+                },
+                Qt::QueuedConnection);
+        };
         if (!self || self->m_loadGen.load() != gen)
             return;
         CatalogDb db(dbPath);
         QVector<GeoAsset> loaded;
-        if (db.open())
-            loaded = db.loadGeoAssets(db.effectiveLibrary(library));
-        QMetaObject::invokeMethod(
-            self.data(),
-            [self, locker, loaded = std::move(loaded), autoFit, gen]() mutable {
-                if (!self || self->m_loadGen.load() != gen)
-                    return;
-                self->applyLoadedAssets(std::move(loaded), autoFit);
-            },
-            Qt::QueuedConnection);
+        qint64 revision = 0;
+        Library read = library;
+        if (db.open()) {
+            db.beginRead();
+            read = db.effectiveLibrary(library);
+            revision = db.revision();
+            if (shown != 0 && revision == shown && read == shownLibrary) {
+                onGui([self] { self->setLoading(false); }); // a load this one replaced may have set it
+                return;
+            }
+            onGui([self] { self->setLoading(true); });
+            bool complete = false;
+            loaded = db.loadGeoAssets(read, &complete);
+            if (!complete)
+                revision = 0;
+        }
+        onGui([self, loaded = std::move(loaded), autoFit, revision, read]() mutable {
+            self->applyLoadedAssets(std::move(loaded), autoFit);
+            self->m_pointsRevision = revision;
+            self->m_pointsLibrary = read;
+        });
     });
+}
+
+void MapController::setLoading(bool loading) {
+    if (std::exchange(m_loading, loading) != loading)
+        emit dataChanged();
 }
 
 void MapController::setGeoAssetsForTest(QVector<GeoAsset> assets, bool autoFit) {
@@ -413,6 +438,7 @@ void MapController::setGeoAssetsForTest(QVector<GeoAsset> assets, bool autoFit) 
 
 void MapController::applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit) {
     m_loading = false;
+    m_pointsRevision = 0;
     m_points.clear();
     m_points.reserve(assets.size());
     for (GeoAsset &a : assets) {
@@ -446,6 +472,7 @@ void MapController::clear() {
     if (m_points.isEmpty() && m_clusters.isEmpty() && !m_drawerOpen && !m_loading && m_visibleTiles.isEmpty())
         return;
     m_loading = false;
+    m_pointsRevision = 0;
     m_points.clear();
     m_points.squeeze();
     m_clusters.clear();

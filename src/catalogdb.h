@@ -120,7 +120,7 @@ public:
 
     // Geospatial index (Map view)
     int countGeoAssets(Library library = Library::Both) const;
-    QVector<GeoAsset> loadGeoAssets(Library library = Library::Both) const;
+    QVector<GeoAsset> loadGeoAssets(Library library = Library::Both, bool *complete = nullptr) const;
     bool setAssetLocation(const QString &sourceId, const QString &assetId, double latitude, double longitude);
 
     // Info panel (F1.4): what the in-RAM LightAsset leaves out. Read on demand, off the GUI thread.
@@ -141,9 +141,10 @@ public:
     QVector<QPair<int, int>> loadDayCounts(const CatalogFilter &filter) const;
     // Highest assets.rowid; rows inserted later get a larger one.
     qint64 maxAssetRowid() const;
-    // PRAGMA data_version on this connection: changes whenever another connection commits.
-    // Call inside an active read snapshot so it reflects what that snapshot sees.
-    qint64 dataVersion() const;
+    // Moves with every write to what the grid, the counts, the album list and the map read, and with
+    // every removed preview, by any process (migration 026). 0: could not be read. Call it inside the
+    // read it is for, or before it: a write in between is then read again, not missed.
+    qint64 revision() const;
     // Streams the filter's photos in grid order. afterRowid >= 0 limits it to rows inserted
     // after that rowid (a rowid range scan). The sink returns false to stop early.
     bool streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,

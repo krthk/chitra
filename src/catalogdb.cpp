@@ -646,18 +646,18 @@ qint64 CatalogDb::maxAssetRowid() const {
     return out;
 }
 
-qint64 CatalogDb::dataVersion() const {
+qint64 CatalogDb::revision() const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)
         return 0;
     sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db, "PRAGMA data_version;", -1, &stmt, nullptr) != SQLITE_OK)
+    if (sqlite3_prepare_v2(m_db, "SELECT revision FROM catalog_revision;", -1, &stmt, nullptr) != SQLITE_OK)
         return 0;
-    qint64 version = 0;
+    qint64 out = 0;
     if (sqlite3_step(stmt) == SQLITE_ROW)
-        version = sqlite3_column_int64(stmt, 0);
+        out = sqlite3_column_int64(stmt, 0);
     sqlite3_finalize(stmt);
-    return version;
+    return out;
 }
 
 bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
@@ -1417,7 +1417,7 @@ CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const
     return out;
 }
 
-QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
+QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library, bool *complete) const {
     QMutexLocker locker(&m_mutex);
     QVector<GeoAsset> out;
     if (!m_db)
@@ -1441,7 +1441,8 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
     if (sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr) != SQLITE_OK)
         return out;
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         GeoAsset g;
         g.sourceId = columnText(stmt, 0);
         g.assetId = columnText(stmt, 1);
@@ -1461,6 +1462,8 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
         g.localDay = sqlite3_column_int(stmt, 12);
         out.push_back(std::move(g));
     }
+    if (complete)
+        *complete = rc == SQLITE_DONE;
     sqlite3_finalize(stmt);
     return out;
 }

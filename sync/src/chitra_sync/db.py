@@ -92,6 +92,27 @@ _UPSERT_DETAILS_SQL = f"""
 """
 
 
+def _rows_written(cur: sqlite3.Cursor) -> int:
+    """How many rows the connection has written, for the difference across writes of one transaction.
+
+    ``total_changes`` counts what triggers write too: one move of the revision for each row (migration 026).
+    """
+    conn = cur.connection
+    return conn.total_changes - conn.execute("SELECT revision FROM catalog_revision").fetchone()[0]
+
+
+def _insert_rows(cur: sqlite3.Cursor, insert: str, on_conflict: str, rows: list[tuple]) -> None:
+    """``INSERT INTO t (…)`` with many rows in one statement, for the tables whose triggers move ``catalog_revision``.
+
+    SQLite guards each statement that fires a trigger with a savepoint, which for one asset and its indexes
+    spills to a temporary file: with a statement for each row, a crawl holds the write lock three times as long.
+    """
+    for start in range(0, len(rows), 500):  # SQLite takes 32,766 values in a statement
+        chunk = rows[start:start + 500]
+        values = ", ".join(["(" + ", ".join("?" * len(chunk[0])) + ")"] * len(chunk))
+        cur.execute(f"{insert} VALUES {values} {on_conflict}", list(itertools.chain.from_iterable(chunk)))
+
+
 def _upsert_details(cur: sqlite3.Cursor, rows: Iterable[tuple[str, str, AssetDetails]]) -> None:
     """Store ``(source_id, asset_id, details)``, writing only rows that differ."""
     cur.executemany(_UPSERT_DETAILS_SQL,
@@ -618,7 +639,7 @@ class SyncDatabase:
         crawl_offset: int | None = None,
         source_id: str = "icloud",
     ) -> tuple[int, int]:
-        """Insert or update a batch of assets and masters in a single WAL transaction using executemany.
+        """Insert or update a batch of assets and masters in a single WAL transaction.
 
         Returns ``(changed_active, changed_deleted)`` reflecting only rows that were actually
         inserted or modified. A change to ``asset_details`` alone doesn't count: nothing on
@@ -695,13 +716,16 @@ class SyncDatabase:
 
         with self._write() as cur:
             staged = self._record_batch_deletions(cur, batch)
-            before_masters = self._conn.total_changes
-            cur.executemany(
+            before_masters = _rows_written(cur)
+            _insert_rows(
+                cur,
                 """
                 INSERT INTO masters (
                     source_id, master_id, filename, item_type, width, height,
                     original_checksum, thumb_checksum, medium_checksum, resources_json, is_deleted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                )
+                """,
+                """
                 ON CONFLICT(source_id, master_id) DO UPDATE SET
                     filename = CASE WHEN excluded.filename != '' THEN excluded.filename ELSE masters.filename END,
                     item_type = excluded.item_type,
@@ -724,10 +748,11 @@ class SyncDatabase:
                 """,
                 master_params,
             )
-            master_changes = self._conn.total_changes - before_masters
+            master_changes = _rows_written(cur) - before_masters
 
-            before_assets = self._conn.total_changes
-            cur.executemany(
+            before_assets = _rows_written(cur)
+            _insert_rows(
+                cur,
                 """
                 INSERT INTO assets (
                     source_id, asset_id, zone_name, master_id,
@@ -735,7 +760,9 @@ class SyncDatabase:
                     is_favorite, is_hidden, is_deleted, is_live_photo,
                     has_adjustments, edited_checksum, latitude, longitude, duration_ms,
                     media_kinds, in_recently_deleted, expunge_epoch_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                )
+                """,
+                """
                 ON CONFLICT(source_id, asset_id) DO UPDATE SET
                     zone_name = excluded.zone_name,
                     master_id = excluded.master_id,
@@ -775,7 +802,7 @@ class SyncDatabase:
                 """,
                 asset_params,
             )
-            asset_changes = self._conn.total_changes - before_assets
+            asset_changes = _rows_written(cur) - before_assets
             _upsert_details(cur, [(r.source_id, r.asset_id, r.details) for r in batch if r.details is not None])
 
             if zone_name is not None and crawl_offset is not None:
@@ -1228,7 +1255,7 @@ class SyncDatabase:
         with self._write() as cur:
             batch = [a for a in batch if a.album_id not in self._deleted_albums]
             params = [p for p in params if p[1] not in self._deleted_albums]
-            before = self._conn.total_changes
+            before = _rows_written(cur)
             if source_id == "icloud":
                 known = {str(r[0]) for r in cur.execute(
                     "SELECT album_id FROM albums WHERE source_id = ? AND kind = 'album' AND is_deleted = 0",
@@ -1281,7 +1308,7 @@ class SyncDatabase:
                 )
             if gone_ids:
                 self._mark_albums_deleted_locked(cur, source_id, gone_ids)
-            changed = self._conn.total_changes - before
+            changed = _rows_written(cur) - before
         return changed
 
     @staticmethod
@@ -1410,7 +1437,7 @@ class SyncDatabase:
             if album_id in self._deleted_albums:
                 return 0, ""
             rows = [m for m in rows if (source_id, album_id, m.asset_id) not in self._removed_members]
-            before = self._conn.total_changes
+            before = _rows_written(cur)
             if only_replace_zone:
                 # Looked up member by member: NOT IN would list every photo of the other zones
                 # for each album (#820).
@@ -1433,12 +1460,14 @@ class SyncDatabase:
                     (source_id, album_id),
                 )
             if rows:
-                cur.executemany(
+                _insert_rows(
+                    cur,
                     """
                     INSERT OR REPLACE INTO album_assets (
                         source_id, album_id, asset_id, position, added_epoch_ms, is_key_asset, can_remove
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    )
                     """,
+                    "",
                     [
                         (
                             source_id,
@@ -1466,7 +1495,7 @@ class SyncDatabase:
                 sync_tag=sync_tag,
                 fallback_rows=rows if not only_replace_zone else None,
             )
-            changed = self._conn.total_changes - before
+            changed = _rows_written(cur) - before
         return changed, resolved_cover
 
     def merge_album_relations(
@@ -1489,18 +1518,21 @@ class SyncDatabase:
         with self._write() as cur:
             up_list = [(alb_id, m) for alb_id, m in up_list if alb_id not in self._deleted_albums
                        and (source_id, alb_id, m.asset_id) not in self._removed_members]
-            before = self._conn.total_changes
+            before = _rows_written(cur)
             if del_list:
                 cur.executemany(
                     "DELETE FROM album_assets WHERE source_id = ? AND album_id = ? AND asset_id = ?",
                     [(source_id, alb_id, aid) for alb_id, aid in del_list],
                 )
             if up_list:
-                cur.executemany(
+                _insert_rows(
+                    cur,
                     """
                     INSERT INTO album_assets (
                         source_id, album_id, asset_id, position, added_epoch_ms, is_key_asset
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    )
+                    """,
+                    """
                     ON CONFLICT(source_id, album_id, asset_id) DO UPDATE SET
                         position = excluded.position,
                         added_epoch_ms = CASE WHEN excluded.added_epoch_ms > 0 THEN excluded.added_epoch_ms ELSE album_assets.added_epoch_ms END,
@@ -1522,7 +1554,7 @@ class SyncDatabase:
                 cov = self._refresh_one_album_summary_locked(cur, source_id, alb_id)
                 if cov:
                     covers[alb_id] = cov
-            changed = self._conn.total_changes - before
+            changed = _rows_written(cur) - before
         return changed, covers
 
     def refresh_album_summaries(
@@ -1546,9 +1578,9 @@ class SyncDatabase:
             if stopping is not None and stopping():
                 break
             with self._write() as cur:
-                before = self._conn.total_changes
+                before = _rows_written(cur)
                 cov = self._refresh_one_album_summary_locked(cur, source_id, alb_id)
-                changed += self._conn.total_changes - before
+                changed += _rows_written(cur) - before
             if cov:
                 covers[alb_id] = cov
             self.pace_bulk_write()
@@ -1602,7 +1634,7 @@ class SyncDatabase:
         """
         batch = [(int(k) & ~int(keep), int(keep), sid, aid) for k, keep, sid, aid in updates]
         with self._write() as cur:
-            before = self._conn.total_changes
+            before = _rows_written(cur)
             if batch:
                 cur.executemany(
                     """
@@ -1611,7 +1643,7 @@ class SyncDatabase:
                     """,
                     [(keep, k, sid, aid, keep, k) for k, keep, sid, aid in batch],
                 )
-            updated = self._conn.total_changes - before
+            updated = _rows_written(cur) - before
             cur.execute(
                 """
                 UPDATE sync_zones

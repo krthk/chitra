@@ -1,0 +1,1 @@
+../../../../share/migrations/026_catalog_revision.sql

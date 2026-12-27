@@ -855,6 +855,54 @@ private:
     static inline std::atomic<qint64> s_pages{0};
 };
 
+// The full reads of what the app shows, and the tables of every statement prepared, on connections opened
+// while it exists.
+class LibraryReads {
+public:
+    LibraryReads() {
+        for (std::atomic<int> &n : s_reads)
+            n = 0;
+        s_tables.clear();
+        sqlite3_auto_extension(reinterpret_cast<void (*)()>(&attach));
+    }
+    ~LibraryReads() { sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(&attach)); }
+    LibraryReads(const LibraryReads &) = delete;
+    LibraryReads &operator=(const LibraryReads &) = delete;
+
+    enum Kind { Grid, Albums, Map, Previews, Kinds };
+    int count(Kind kind) const { return s_reads[kind]; }
+    QSet<QString> tables() const {
+        QMutexLocker locker(&s_mutex);
+        return s_tables;
+    }
+
+private:
+    static int attach(sqlite3 *db, const char **, const void *) {
+        sqlite3_trace_v2(db, SQLITE_TRACE_STMT, &trace, nullptr);
+        sqlite3_set_authorizer(db, &prepared, nullptr);
+        return SQLITE_OK;
+    }
+    static int trace(unsigned, void *, void *stmt, void *) {
+        const QByteArrayView sql(sqlite3_sql(static_cast<sqlite3_stmt *>(stmt)));
+        if (sql.contains("'rpreplay%'"))
+            s_reads[Grid] += !sql.contains("rowid > ?2"); // not one of new photos only
+        s_reads[Albums] += sql.contains("FROM albums al ");
+        s_reads[Map] += sql.contains("a.zone_name, a.local_day FROM assets a");
+        s_reads[Previews] += sql.contains("p.tier='preview'");
+        return 0;
+    }
+    static int prepared(void *, int action, const char *table, const char *, const char *, const char *) {
+        if (action == SQLITE_READ) {
+            QMutexLocker locker(&s_mutex);
+            s_tables.insert(QString::fromUtf8(table));
+        }
+        return SQLITE_OK;
+    }
+    static inline std::atomic<int> s_reads[Kinds];
+    static inline QMutex s_mutex;
+    static inline QSet<QString> s_tables;
+};
+
 inline bool execSql(const QString &dbPath, const QByteArray &sql) {
     sqlite3 *db = nullptr;
     if (sqlite3_open(dbPath.toUtf8().constData(), &db) != SQLITE_OK)

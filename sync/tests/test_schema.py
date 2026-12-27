@@ -468,6 +468,43 @@ class MigrateTests(unittest.TestCase):
                 finally:
                     catalog.close()
 
+    def test_revision_step_moves_with_each_row_of_what_the_app_shows(self) -> None:
+        # Which tables those are is checked against the app's reads by everyTableTheAppShowsMovesTheRevision.
+        for start in (V01, 25):
+            with self.subTest(start):
+                db = self.tmp / f"revision-from-{start}.db"
+                schema.migrate(db, migrations=migration_set(self.tmp, start))
+                make_rows = sqlite3.connect(str(db))
+                make_rows.executescript(SAMPLE_ROWS)
+                make_rows.close()
+                data_before = data_dump(db)
+                self.assertIn(26, schema.migrate(db).applied)
+                self.assertEqual(data_dump(db), data_before)
+                conn = sqlite3.connect(str(db))
+                self.addCleanup(conn.close)
+
+                def moved(sql: str) -> int:
+                    before = conn.execute("SELECT revision FROM catalog_revision").fetchone()[0]
+                    conn.execute(sql)
+                    return conn.execute("SELECT revision FROM catalog_revision").fetchone()[0] - before
+
+                self.assertEqual(moved("UPDATE assets SET is_favorite = 1"), 1)
+                self.assertEqual(moved("UPDATE masters SET width = 5"), 1)
+                self.assertEqual(moved("UPDATE assets SET is_favorite = 1 WHERE asset_id = 'none'"), 0)
+                self.assertEqual(moved("INSERT INTO assets (source_id, asset_id) VALUES ('icloud', 'A_img') "
+                                       "ON CONFLICT DO UPDATE SET is_favorite = 1 WHERE is_favorite != 1"), 0)
+                self.assertEqual(moved("INSERT OR REPLACE INTO assets (source_id, asset_id) VALUES ('icloud', 'A_img')"), 1)
+                self.assertEqual(moved("INSERT INTO album_assets (source_id, album_id, asset_id) "
+                                       "VALUES ('icloud', 'a', '1'), ('icloud', 'a', '2'), ('icloud', 'b', '3')"), 3)
+                self.assertEqual(moved("DELETE FROM album_assets WHERE album_id = 'a'"), 2)
+                # What every sync and download writes.
+                self.assertEqual(moved("INSERT INTO sync_zones (source_id, zone_name) VALUES ('icloud', 'PrimarySync')"), 0)
+                self.assertEqual(moved("UPDATE sync_zones SET sync_token = 'next'"), 0)
+                self.assertEqual(moved("INSERT INTO cache_entries (cache_key, tier, rel_path) "
+                                       "VALUES ('k', 'thumb', 't'), ('k', 'preview', 'p')"), 0)
+                self.assertEqual(moved("DELETE FROM cache_entries WHERE tier = 'thumb'"), 0)
+                self.assertEqual(moved("DELETE FROM cache_entries"), 1)
+
     def test_next_step_runs_only_the_new_step_after_a_backup(self) -> None:
         make_populated_db(self.db)
         data_before = data_dump(self.db)

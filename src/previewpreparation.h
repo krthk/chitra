@@ -37,6 +37,10 @@ private:
     std::atomic<bool> m_stopping{false};
     QHash<QString, Item> m_pending;
     qint64 m_afterRowid = 0;
+    qint64 m_passRevision = 0;    // CatalogDb::revision() this pass started at
+    qint64 m_preparedRevision = 0; // the last at which a whole pass had nothing to ask for, 0: none. A photo
+                                   // iCloud has no picture of may lack its preview: one comes with a sync.
+    bool m_foundWork = false;     // this pass asked or failed, so the next one has to look again
     int m_jobs = 0;
     bool m_enabled = false;
     bool m_active = false;

@@ -890,6 +890,72 @@ private slots:
         QVERIFY(asked.contains("nothing"));
     }
 
+    // A pass over the library that had nothing to ask for isn't made again until something was written that
+    // could need a preview, or one is removed. What failed or was cut short is, as ever.
+    void previewPreparationLooksAgainOnlyAfterAWrite() {
+        QTemporaryDir dir;
+        const QString data = dir.filePath("data"), root = dir.filePath("cache"), dbPath = QDir(data).filePath("catalog.db");
+        const auto paths = seedCapLibrary(data, root);
+        for (auto it = paths.cbegin(); it != paths.cend(); ++it)
+            if (it.key().startsWith("a20"))
+                QVERIFY(writeTestImage(it.value(), Qt::blue, 400, 300));
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        chitra::CacheManager cache(&db, root);
+        LibraryReads reads;
+        chitra::PreviewPreparation prep(dbPath, root);
+        QSignalSpy requests(&prep, &chitra::PreviewPreparation::thumbnailsNeeded);
+        QSignalSpy ready(&prep, &chitra::PreviewPreparation::previewReady);
+        QSignalSpy finished(&prep, &chitra::PreviewPreparation::finished);
+        const auto scans = [&](const std::function<void()> &start) {
+            const int before = reads.count(LibraryReads::Previews);
+            const auto passes = finished.size();
+            start();
+            [&] { QTRY_COMPARE(finished.size(), passes + 1); }();
+            return reads.count(LibraryReads::Previews) - before;
+        };
+        QVERIFY(scans([&] { prep.setEnabled(true); }) > 0);
+        QCOMPARE(ready.size(), 20);
+        QCOMPARE(scans([&] { prep.refresh(); }), 0);
+        QVERIFY(execSql(dbPath, "INSERT OR REPLACE INTO sync_zones (source_id, zone_name, sync_token) VALUES ('icloud', 'PrimarySync', 'next');"));
+        QCOMPARE(scans([&] { prep.refresh(); }), 0);
+
+        // A preview removed is made again, from the thumbnail that is there.
+        QVERIFY(db.removeCacheEntry("t-a2026-1", chitra::CacheTier::Preview, db.lookupCacheRelPath("t-a2026-1", chitra::CacheTier::Preview)));
+        QVERIFY(scans([&] { prep.refresh(); }) > 0);
+        QCOMPARE(ready.size(), 21);
+        QVERIFY(db.hasCacheEntry("t-a2026-1", chitra::CacheTier::Preview));
+        QCOMPARE(scans([&] { prep.refresh(); }), 0);
+
+        // Another picture for a photo: asked for in every pass until it comes.
+        QVERIFY(execSql(dbPath, "UPDATE masters SET thumb_checksum = 'edited' WHERE master_id = (SELECT master_id FROM assets WHERE asset_id = 'a2026-1');"));
+        const auto fail = connect(&prep, &chitra::PreviewPreparation::thumbnailsNeeded, &prep, [&](const QString &source, const QStringList &ids) {
+            for (const QString &id : ids)
+                QMetaObject::invokeMethod(&prep, [&prep, source, id] { prep.assetFailed(source, id, chitra::CacheTier::PreviewSource); }, Qt::QueuedConnection);
+        });
+        for (int pass = 1; pass <= 3; ++pass) {
+            QVERIFY(scans([&] { prep.refresh(); }) > 0);
+            QCOMPARE(requests.size(), pass);
+            QCOMPARE(requests.last()[1].toStringList(), QStringList("a2026-1"));
+        }
+        disconnect(fail);
+
+        // Cut short by going offline with the request out: asked for again once back.
+        prep.refresh();
+        QTRY_COMPARE(requests.size(), 4);
+        prep.offline();
+        const auto passes = finished.size();
+        prep.setEnabled(true); // the pass goes on to its end, and another one starts
+        QTRY_COMPARE(requests.size(), 5);
+        prep.assetReady("icloud", "a2026-1", chitra::CacheTier::PreviewSource,
+                        cache.storeBytes("edited", chitra::CacheTier::PreviewSource, "jpg", readFile(paths.value("a2026-2"))));
+        QTRY_COMPARE(finished.size(), passes + 2);
+        QVERIFY(db.hasCacheEntry("edited", chitra::CacheTier::Preview));
+        scans([&] { prep.refresh(); });
+        QCOMPARE(scans([&] { prep.refresh(); }), 0);
+        QCOMPARE(requests.size(), 5);
+    }
+
     void previewPreparationReusesInterruptedCopiesAndFiltersSources() {
         QTemporaryDir dir;
         const QString data = dir.filePath("data"), root = dir.filePath("cache");

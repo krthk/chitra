@@ -234,6 +234,7 @@ private:
     };
 
     void applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit);
+    void setLoading(bool loading);
     void recomputeViewport();
     void recomputeTiles();
     void recomputeLabels();
@@ -263,6 +264,8 @@ private:
     std::atomic<int> m_loadGen{0};
 
     QVector<IndexedPoint> m_points;
+    qint64 m_pointsRevision = 0; // CatalogDb::revision() m_points were read at, 0 if not known
+    Library m_pointsLibrary = Library::Both;
     QVector<Cluster> m_clusters;
     QVariantList m_clustersList;
     QVariantList m_visibleTiles;
