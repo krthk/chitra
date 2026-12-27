@@ -495,14 +495,14 @@ class UploadPostTests(SharedAlbumRig):
 
     def test_a_copy_uploaded_while_its_photo_is_posted_keeps_its_own_post(self) -> None:
         """A later drop's row, made while the pass posts the same photo, is neither lost nor taken for it."""
-        def later_drop(_: Any) -> None:  # as finish_upload records a later drop of the same file
+        drops = iter([(int(time.time() * 1000),)])
+
+        def later_drop(_: Any) -> None:  # as finish_upload records a later drop of the same file, once
             with self.srv.db._write() as cur:
-                cur.execute("INSERT INTO shared_posts_waiting VALUES ('MINE', 'A_IMG1', ?)", (int(time.time() * 1000),))
+                cur.executemany("INSERT INTO shared_posts_waiting VALUES ('MINE', 'A_IMG1', ?)", drops)
         self.hosts.on["webputasset"] = later_drop
+        # The upload may start a second pass, right after the first: it posts the later drop then.
         self.upload("IMG1.JPG")
-        self.assertEqual(self.sent_names(), ["IMG1.jpg"])
-        self.assertEqual(self.waiting(), [("MINE", "A_IMG1")])
-        del self.hosts.on["webputasset"]
         self.again()
         self.again()
         self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG1.jpg"])  # once for each drop

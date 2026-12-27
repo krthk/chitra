@@ -404,6 +404,7 @@ class SyncServer(CloudKitReading):
         # didn't store: it gives way to a sync_start, queued the same way.
         self._sync_backfilling = False
         self._failed_face_crops: set[str] = set()  # not downloaded by an earlier people pass
+        self._face_crops_held_until = 0.0  # iCloud throttled the last people pass: none starts before this
         # The user paused syncing: as the app's `hello` says, then sync_stop until sync_start. Only these
         # set it. It holds every sync, and turns a guest's away.
         self._user_paused = previous._user_paused if previous else False
@@ -1376,7 +1377,8 @@ class SyncServer(CloudKitReading):
         # The catalog goes first. A sync whose requests start failing would otherwise store
         # what it has and save a position past changes it never applied.
         self.db.close()
-        self._stop_event.set()
+        with self._downloader.commit_lock:  # no download leaves its file after this
+            self._stop_event.set()
         self._auth_ready.clear()
         with self._state_lock:
             guard = self._session_guard
@@ -3931,9 +3933,8 @@ class SyncServer(CloudKitReading):
                 close_fn = getattr(resp, "close", None)
                 if callable(close_fn):
                     close_fn()
-                failed = _AssetHttpError(status)
-                failed.response = resp  # type: ignore[attr-defined]  # says whether to wait
-                raise failed
+                resp_headers = getattr(resp, "headers", None) or {}
+                raise _AssetHttpError(status, parse_retry_after(resp_headers.get("Retry-After")))
             return resp
         return None
 
