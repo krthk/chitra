@@ -9,17 +9,19 @@ import base64
 import contextlib
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import patch
 
 from fake_cloudkit import FakeTransport, Fault, FakeZone, real_session
 from pyicloud.common.cloudkit.models import CKRecord
+from pyicloud.exceptions import PyiCloudPCSTimeoutException
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosRateLimited
 from scale_harness import make_server
 
@@ -493,6 +495,135 @@ class PeopleTests(unittest.TestCase):
                 self.assertEqual(self.srv._failed_face_crops, set())
                 self.sync()
                 self.assert_complete()
+
+    def test_what_comes_just_after_the_last_check_stops_the_crop_handed_out_next(self) -> None:
+        """Another thread pauses, signs out, signs in anew, shuts down, notes a throttle or queues a sync just
+        after the pass's check, before it hands the next crop to a worker: that crop isn't asked for either
+        (#815). A queued sync asks for it, once (#844)."""
+        def pause() -> None:
+            self.srv.handle_command({"cmd": "sync_stop"})
+
+        def sign_out() -> None:
+            self.successor = self.srv.handle_command({"cmd": "sign_out"})
+
+        def replace() -> None:
+            with self.srv._state_lock:
+                self.srv._api_guard = object()
+                self.srv._user_paused = True
+
+        def shut_down() -> None:
+            self.srv._stop_event.set()
+
+        def queue_a_sync() -> None:
+            self.srv._sync_after_upload()
+
+        def refused() -> None:  # by another request under the same session
+            self.assertTrue(self.srv._report_refused(self.srv._current_session(), PyiCloudPCSTimeoutException("no")))
+        for event in (pause, sign_out, replace, shut_down, lambda: self.srv._hold_face_crops(60), queue_a_sync,
+                      refused):
+            with self.subTest(event.__name__):
+                self.setUp()
+                whys: list[str] = []
+                transport = self.many_crops(lambda _n, _crop: whys.append(self.srv._sync_why))
+                check, acted, errors = self.srv._people_interrupted, [], []
+
+                def act(event: Callable[[], None] = event) -> None:
+                    try:
+                        event()
+                    except BaseException as exc:  # checked on the test's thread
+                        errors.append(exc)
+
+                def interrupted(failed: set[str]) -> bool:
+                    stop = check(failed)
+                    if not stop and not acted and sys._getframe(1).f_code.co_name == "_download_each_face_crop":
+                        acted.append(threading.Thread(target=act))  # not on the sync's own thread
+                        acted[0].start()
+                        acted[0].join(10)
+                    return stop
+                self.srv._people_interrupted = interrupted
+                self.sync()
+                self.assertEqual(errors, [])
+                self.assertEqual(self.srv._failed_face_crops, set())
+                if event is queue_a_sync:  # the pass gives way at once, and the queued sync asks for each crop
+                    self.assertEqual((len(acted), set(whys), len(transport.requests)), (1, {"queued"}, 39))
+                    self.assert_complete()
+                    continue
+                self.assertEqual((len(acted), len(transport.requests), self.files()), (1, 0, {}))
+                if event is sign_out:
+                    self.srv.shutdown()
+                    self.srv = self.successor
+
+    def test_nothing_is_asked_for_or_stored_once_signing_out_has_begun(self) -> None:
+        """Signing out marks the server retired, closes the catalog, then stops it. From the first step on,
+        no crop is handed out or stored, also before the stop (#844)."""
+        retiring, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+        sign_out = threading.Thread(target=lambda: setattr(self, "successor", old.handle_command({"cmd": "sign_out"})))
+        together = threading.Barrier(4, action=sign_out.start)  # once all four are under way
+
+        def answer(n: int, _crop: str) -> None:
+            if n <= 4:
+                together.wait(10)
+                retiring.wait(10)  # they come back while signing out waits at the catalog
+        transport = self.many_crops(answer)
+        old = self.srv
+        close = old.db.close
+
+        def close_later() -> None:
+            retiring.set()
+            go_on.wait(10)
+            close()
+        with patch.object(old.db, "close", close_later):
+            self.sync()
+            go_on.set()
+            self.wait_for_successor()
+        self.assertEqual((len(transport.requests), self.files(), old._failed_face_crops), (4, {}, set()))
+        old.shutdown()
+        self.srv = self.successor
+
+    def wait_for_successor(self) -> None:
+        deadline = time.monotonic() + 10
+        while getattr(self, "successor", None) is None:
+            self.assertLess(time.monotonic(), deadline, "signing out never ended")
+            time.sleep(0.005)
+
+    def test_a_redirect_is_not_followed_once_the_pass_has_stopped(self) -> None:
+        """A pause comes while a crop's first answer, a redirect, is on its way: the next hop isn't asked
+        for, and the crop is neither failed nor kept (#844)."""
+        together = threading.Barrier(4, action=lambda: self.srv.handle_command({"cmd": "sync_stop"}))
+
+        def answer(n: int, crop: str) -> Any:
+            if n > 4:
+                return None
+            together.wait(10)  # all four under way, then the pause, then their answers
+            if n == 1:
+                self.redirected = crop
+                return 302, b"", {"Location": f"https://fake.icloud-content.com/{crop}/hop"}
+            return None
+        transport = self.many_crops(answer)
+        self.sync()
+        self.assertEqual([r.url for r in transport.requests if r.url.endswith("/hop")], [])
+        self.assertEqual((len(transport.requests), len(self.files()), self.srv._failed_face_crops), (4, 3, set()))
+        self.assertEqual(self.crops()[self.redirected][1], 0)
+
+    def test_a_crops_cookies_stay_with_its_own_request(self) -> None:
+        """A redirect's second hop sends the cookie its first set; neither another crop's request nor the
+        account's session gets it (#815, #844)."""
+        def answer(n: int, crop: str) -> Any:
+            if crop == "C1" and not self.redirected:
+                self.redirected = True
+                return 302, b"", {"Location": f"https://fake.icloud-content.com/{crop}/hop",
+                                  "Set-Cookie": "redirect=1; Path=/"}
+            return None
+        self.redirected = False
+        transport = self.many_crops(answer)
+        self.session.cookies.set("ours", "1", domain="fake.icloud-content.com")
+        self.sync()
+        self.assert_complete()
+        sent = {r.url.split("/", 3)[3]: r.headers.get("Cookie") for r in transport.requests}
+        self.assertEqual(sent.pop("C1/hop"), "ours=1; redirect=1")  # the copy takes cookies
+        self.assertEqual(set(sent.values()), {"ours=1"})
+        self.assertEqual(self.session.cookies.get_dict(), {"ours": "1"})
 
     def test_after_a_throttle_nothing_more_is_asked_for_until_the_wait_is_over(self) -> None:
         for status, header, wait_s in ((429, {"Retry-After": "120"}, 120), (503, {"Retry-After": "120"}, 120),
