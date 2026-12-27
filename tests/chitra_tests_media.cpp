@@ -3960,10 +3960,12 @@ private slots:
     // The tiles in view are drawn before the ring kept around the view and before another level's,
     // whatever order they were asked for in: the ring's top row used to come first (#855).
     void mapTilesInViewAreDrawnFirst() {
+        QSemaphore gate; // outlives the provider, whose threads wait on it
         chitra::MapTileProvider provider;
         provider.setViewFocus(4, 8.5, 5.5, 1.0, 1.0); // tiles 7..9 by 4..6 are in view
         QVERIFY(provider.renderPriority(4, 8, 5) > provider.renderPriority(4, 7, 5)); // from the middle out
         QCOMPARE(provider.renderPriority(4, 7, 5), provider.renderPriority(4, 9, 5));
+        QVERIFY(provider.renderPriority(4, 7, 5) > provider.renderPriority(4, 7, 4)); // beside it before corner to corner
         QVERIFY(provider.renderPriority(4, 7, 4) > provider.renderPriority(4, 6, 5)); // then the ring
         QVERIFY(provider.renderPriority(4, 10, 5) > provider.renderPriority(4, 12, 5));
         QVERIFY(provider.renderPriority(4, 12, 5) > provider.renderPriority(3, 4, 2)); // another level last
@@ -3978,7 +3980,6 @@ private slots:
         // are taken.
         QThreadPool *pool = provider.renderPool();
         pool->setMaxThreadCount(1);
-        QSemaphore gate;
         pool->start([&gate] { gate.acquire(); });
         auto open = qScopeGuard([&gate] { gate.release(); });
         std::vector<std::unique_ptr<QQuickImageResponse>> responses;
@@ -4022,10 +4023,10 @@ private slots:
     // A tile whose image went away before a thread was free is not drawn. One asked for again
     // meanwhile is.
     void mapTilesNoLongerWantedAreNotDrawn() {
+        QSemaphore gate; // outlives the provider, whose threads wait on it
         chitra::MapTileProvider provider;
         QThreadPool *pool = provider.renderPool();
         pool->setMaxThreadCount(1);
-        QSemaphore gate;
         const auto hold = [&] { pool->start([&gate] { gate.acquire(); }); };
         auto open = qScopeGuard([&gate] { gate.release(); });
         const QSize size(256, 256);

@@ -111,7 +111,7 @@ int MapTileProvider::priorityLocked(int z, int x, int y) const {
     const double dy = std::abs(double(y) + 0.5 - m_focusY);
     const bool inView = dx < m_focusHalfWidth + 0.5 && dy < m_focusHalfHeight + 0.5;
     // In sixteenths of a tile: whole tiles would tie the four around the middle of the view.
-    return (inView ? 0 : -10000) - std::min(9999, int(std::max(dx, dy) * 16.0));
+    return (inView ? 0 : -10000) - std::min(9999, int(std::hypot(dx, dy) * 16.0));
 }
 
 void MapTileProvider::clearMemoryCache() {
