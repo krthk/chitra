@@ -261,6 +261,42 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
     });
 }
 
+void CatalogLoader::startSearchInMemory(int generation, const CatalogFilter &filter, SnapshotPtr library, CatalogCounts counts,
+                                        qint64 newCutoffMs, qint64 recentSinceMs) {
+    m_pool.start([this, generation, filter, library = std::move(library), counts = std::move(counts), newCutoffMs, recentSinceMs]() mutable {
+        if (cancelled(generation))
+            return;
+        SnapshotPtr found = pickHits(*library, filter.hits->keys, filter.firstDay, filter.lastDay);
+        if (!found) { // the catalog has a photo that the library in memory lacks: next on this thread
+            startFullLoad(generation, filter, newCutoffMs, recentSinceMs);
+            return;
+        }
+        // Where library is all of a read of this thread's, these are what it would have read for the search then: a
+        // sync that brings nothing needn't read them again (startUpdate), and one that brings something will.
+        if (m_lastRead.snapshot.lock() == library)
+            m_searchedRead = m_lastRead; // for the next search from it, which replaces m_lastRead too
+        if (m_searchedRead.revision > 0 && m_searchedRead.snapshot.lock() == library) {
+            CatalogFilter read = filter;
+            read.library = m_searchedRead.filter.library; // as it was read then
+            m_lastRead = {found, read, m_searchedRead.revision};
+        }
+        library.reset();
+        Message first;
+        first.kind = Message::Kind::FirstPart;
+        first.generation = generation;
+        first.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
+        first.counts = std::move(counts);
+        first.snapshot = std::move(found);
+        if (cancelled(generation))
+            return;
+        post(std::move(first));
+        Message done;
+        done.kind = Message::Kind::LoadDone;
+        done.generation = generation;
+        post(std::move(done));
+    });
+}
+
 void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qint64 newCutoffMs,
                                 qint64 recentSinceMs, SnapshotPtr base, bool verify) {
     m_pool.start([this, generation, filter = filter, newCutoffMs, recentSinceMs, base, verify]() mutable {

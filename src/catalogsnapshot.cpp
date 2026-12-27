@@ -415,4 +415,37 @@ SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay) 
     return out;
 }
 
+SnapshotPtr pickHits(const CatalogSnapshot &library, const PhotoKeys &hits, int firstDay, int lastDay) {
+    if (!library.fullyLoaded() || library.ranked)
+        return nullptr;
+    SnapshotPtr out = makeSnapshot();
+    out->text = library.text;
+    out->maxRowid = library.maxRowid;
+    const int minDay = firstDay > 0 ? firstDay : (lastDay > 0 ? 1 : INT_MIN);
+    const int maxDay = lastDay > 0 ? lastDay : INT_MAX;
+    qsizetype found = 0, next = 0; // the hits are newest first too: mostly the next one
+    for (qsizetype i = 0; i < library.items.size() && found < hits.size(); ++i) {
+        const GridPhoto photo = library.photo(int(i));
+        const qsizetype at = hits.find(photo.source(), photo.field(GridText::AssetId), next);
+        if (at < 0)
+            continue;
+        ++found;
+        next = at + 1;
+        if (photo.localDay >= minDay && photo.localDay <= maxDay)
+            out->items.push_back(library.items.at(i));
+    }
+    if (found < hits.size())
+        return nullptr;
+    out->rebuildDays();
+    out->loaded = out->size();
+    if (out->size() == library.size()) {
+        out->editedHash = library.editedHash;
+        out->editedHashValid = library.editedHashValid;
+    } else {
+        out->editedHash = 0;
+        out->editedHashValid = false;
+    }
+    return out;
+}
+
 } // namespace chitra

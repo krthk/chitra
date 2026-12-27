@@ -1437,8 +1437,13 @@ selection, viewer, Info and export every view has. `SearchController` is created
    It is started from the GUI thread because the kernel's SIGTERM on the parent's death follows
    the thread that forked.
 3. `Catalog::match`, on the search's own thread, finds the photos in [the index](#reading-the-index-559-560), and `CatalogLoader` reads them
-   (`CatalogFilter.hits`) as one complete first part. Places, albums, kinds and cameras are `query::Filters`, as on the
-   command line, but by id: the name was looked up while typing; a town by its name (`Filters::towns`). Every chip must
+   (`CatalogFilter.hits`, their keys in a `PhotoKeys`) as one complete first part. While the whole library in memory is
+   the catalog's (`catalogSettled()`, the same rule as a date search's), a search that isn't ranked takes them from it
+   on the loader's thread instead (`pickHits`, #862: 18 ms instead of 530 for 174,000 of 300,000 photos); if one of them
+   isn't there, the catalog is read as before. Such a search counts as a read at the library's
+   [revision](#catalog-revision-migration-026), so a sync that brings nothing doesn't read it again. Places, albums,
+   kinds and cameras are `query::Filters`, as on the command line, but by id: the name was looked up while typing; a
+   town by its name (`Filters::towns`). Every chip must
    match, but places: a photo in any of them will do (#697), towns, countries and states alike. Without a description,
    quoted text or a person they need no index.
    Dates, favorites and one kind alone are a plain `CatalogFilter`, as a view's.

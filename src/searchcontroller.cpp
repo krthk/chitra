@@ -2,8 +2,6 @@
 
 #include <QCoreApplication>
 #include <QDate>
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
 #include <QQmlEngine>
@@ -660,10 +658,14 @@ void SearchController::showHits(int generation, const query::Matches &matches, b
                                 const PhotoLook &look) {
     if (generation != m_generation)
         return;
-    QJsonArray keys;
-    for (const query::Matches::Match &photo : matches.photos)
-        keys << QJsonArray{photo.source, photo.id};
-    const auto hits = std::make_shared<const SearchHits>(SearchHits{QJsonDocument(keys).toJson(QJsonDocument::Compact), ranked});
+    auto found = std::make_shared<SearchHits>();
+    found->ranked = ranked;
+    for (const query::Matches::Match &photo : matches.photos) {
+        const QByteArray source = photo.source.toUtf8(), id = photo.id.toUtf8();
+        found->keys.add({source.constData(), size_t(source.size())}, {id.constData(), size_t(id.size())});
+    }
+    found->keys.index();
+    const SearchHitsPtr hits = std::move(found);
     const QString cover = matches.photos.isEmpty() ? QString() : matches.photos.first().source + QLatin1Char('|') + matches.photos.first().id;
     QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak = !matches.weakPeople.isEmpty(), error, cover,
                                      unlocated, look] {

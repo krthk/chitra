@@ -241,7 +241,10 @@ QVector<chitra::CatalogFilter> everyKindOfView() {
     views[9].albumSourceId = "icloud_shared";
     views[9].albumId = "S1";
     auto hits = std::make_shared<chitra::SearchHits>();
-    hits->keys = "[[\"icloud\",\"a-0000-000\"],[\"icloud\",\"a-0001-002\"],[\"icloud_shared\",\"s\"]]";
+    hits->keys.add("icloud", "a-0000-000");
+    hits->keys.add("icloud", "a-0001-002");
+    hits->keys.add("icloud_shared", "s");
+    hits->keys.index();
     hits->ranked = true;
     views[10].hits = hits;
     views[11].firstDay = 20261129;

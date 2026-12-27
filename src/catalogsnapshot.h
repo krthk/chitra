@@ -20,6 +20,7 @@
 #include <string_view>
 #include <type_traits>
 
+#include "photokeys.h"
 #include "types.h"
 
 namespace chitra {
@@ -197,8 +198,8 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
 
 // The photos a search found (#465), as the grid is to show them.
 struct SearchHits {
-    QByteArray keys = "[]"; // JSON: [["source_id", "asset_id"], ...], best first
-    bool ranked = false;    // in that order and without days, not by date
+    PhotoKeys keys;      // best first, or newest first; index()ed before it is shared
+    bool ranked = false; // in that order and without days, not by date
 };
 using SearchHitsPtr = std::shared_ptr<const SearchHits>;
 
@@ -313,5 +314,10 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
 // undated photos with localDay <= 0 are excluded, matching CatalogDb::viewFilterSql).
 // Shares source's GridText arenas without copying strings. Requires source.daysMonotonic().
 SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay);
+// The photos of `hits` in `library`, a whole library's snapshot in grid order, taken on days in [firstDay, lastDay] as
+// sliceDays() takes them, in library's order and sharing its text: what CatalogDb::streamGridAssets reads for a search
+// that isn't ranked, while library is the catalog's (#862). Null when library lacks one of the hits, which only the
+// catalog has then, or isn't fully loaded.
+SnapshotPtr pickHits(const CatalogSnapshot &library, const PhotoKeys &hits, int firstDay, int lastDay);
 
 } // namespace chitra

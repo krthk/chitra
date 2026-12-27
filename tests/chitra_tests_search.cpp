@@ -10,6 +10,9 @@
 #include "syncbridge.h"
 #include "townnames.h"
 
+#include <algorithm>
+#include <random>
+
 // What starts the helper for the index in this folder.
 static chitra::indexworker::Command helperCommand(const QTemporaryDir &dir) {
     return chitra::IndexQuestion::prepare(chitra::DescriptionHelper::arguments(), {dir.path(), dir.path()}).command;
@@ -5376,6 +5379,226 @@ private slots:
         QVERIFY(chitra::sliceDays(*base, 20241231, 20240101)->isEmpty());
     }
 
+    // #862: a search's photos picked from the whole library in memory are the very rows CatalogDb reads back for it,
+    // in the same order, over seeded random libraries: days, times and ids that tie, ids that sort by their bytes, both
+    // libraries, Shared Albums and uploads, hidden and deleted photos. The hits come from Catalog::match, as the search
+    // field's do, or are any photos at all. Written after the library was read, a favorite or a delete changes no photo
+    // it finds, and a new photo makes it read the catalog instead; once read again, the library is the catalog's.
+    void searchFromMemoryIsTheCatalogsRead() {
+        const QStringList ids = {"a", "a0", "a00", "B", "b", "b-1", "Z", "\u00e9", "e\u0301", "\u65e5", "~", "0"};
+        const QStringList cameras = {"Apple iPhone 15", "Canon EOS R5", "Sony A7"};
+        const int days[] = {0, 20231231, 20240101, 20240101, 20240615, 20250102};
+        int compared = 0, fellBack = 0, photos = 0;
+        for (int seed = 1; seed <= 60; ++seed) {
+            std::mt19937 random(seed);
+            const auto below = [&](int n) { return int(random() % unsigned(n)); };
+            QTemporaryDir dir;
+            const QString data = dir.filePath("data"), dbPath = data + "/catalog.db";
+            QVERIFY(QDir().mkpath(data));
+            {
+                chitra::CatalogDb db(dbPath);
+                QVERIFY(db.open());
+                QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+                if (seed % 3 != 0)
+                    QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
+                QVERIFY(db.upsertSource({"upload", "upload", "Uploads", "{}", 0, 0}));
+            }
+            QStringList keys; // "source|id" of every row
+            int added = 0;
+            const auto insert = [&](int count) {
+                QByteArray sql = "BEGIN;";
+                for (int i = 0; i < count; ++i) {
+                    const int pick = below(20);
+                    const QString source = pick < 16 ? "icloud" : pick < 18 ? "icloud_shared" : "upload";
+                    const QString id = ids[below(int(ids.size()))] + (below(3) == 0 ? QString() : QString::number(added));
+                    if (keys.contains(source + '|' + id))
+                        continue;
+                    keys << source + '|' + id;
+                    ++added;
+                    const QByteArray s = source.toUtf8(), a = id.toUtf8(), n = QByteArray::number(added);
+                    const int day = days[below(6)];
+                    const qint64 capture = day == 0 ? 0 : 1700000000000LL + below(4) * 1000;
+                    sql += "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, thumb_checksum) VALUES ('" + s
+                        + "', 'm" + n + "', 'IMG_" + n + (below(5) == 0 ? ".PNG" : ".HEIC") + "', '" + (below(6) == 0 ? "video" : "image")
+                        + "', " + QByteArray::number(100 + below(4000)) + ", " + QByteArray::number(100 + below(4000)) + ", 't" + n + "');";
+                    sql += "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, tz_offset_sec, local_day, "
+                           "added_epoch_ms, is_favorite, is_hidden, is_deleted, is_live_photo, has_adjustments, edited_checksum, media_kinds, "
+                           "duration_ms) VALUES ('" + s + "', '" + a + "', '" + (below(3) == 0 ? "SharedSync-1" : "PrimarySync") + "', 'm" + n
+                        + "', " + QByteArray::number(capture) + ", " + QByteArray::number(below(3) * 3600) + ", " + QByteArray::number(day)
+                        + ", " + QByteArray::number(1000 + below(9) * 1000) + ", " + QByteArray::number(below(3) == 0) + ", "
+                        + QByteArray::number(below(12) == 0) + ", " + QByteArray::number(below(12) == 0) + ", " + QByteArray::number(below(4) == 0)
+                        + ", " + QByteArray::number(below(5) == 0) + ", '" + (below(4) == 0 ? "e" + n : QByteArray()) + "', "
+                        + QByteArray::number(1 << below(9)) + ", " + QByteArray::number(below(90000)) + ");";
+                    const QStringList camera = cameras[below(3)].split(' ');
+                    sql += "INSERT INTO asset_details (source_id, asset_id, camera_make, camera_model) VALUES ('" + s + "', '" + a + "', '"
+                        + camera[0].toUtf8() + "', '" + camera.mid(1).join(' ').toUtf8() + "');";
+                }
+                QVERIFY(execSql(dbPath, sql + "COMMIT;"));
+            };
+            insert(20 + below(200));
+            if (QTest::currentTestFailed())
+                return;
+            const chitra::Library library = chitra::Library(below(3));
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            // As CatalogLoader reads the whole library, and a search's photos.
+            const auto read = [&](chitra::CatalogFilter filter) {
+                filter.library = db.effectiveLibrary(filter.library);
+                chitra::SnapshotPtr snap = chitra::makeSnapshot();
+                db.beginRead();
+                const bool ok = db.streamGridAssets(filter, -1, [&](const chitra::GridAssetRow &row) {
+                    snap->add(row);
+                    return true;
+                });
+                db.endRead();
+                snap->text.squeeze();
+                snap->rebuildDays();
+                snap->loaded = snap->size();
+                return ok ? snap : nullptr;
+            };
+            chitra::CatalogFilter whole;
+            whole.library = library;
+            chitra::SnapshotPtr memory = read(whole);
+            QVERIFY(memory && memory->daysMonotonic());
+            const auto inMemory = [&](const chitra::PhotoKeys &hits) {
+                for (qsizetype at = 0; at < hits.size(); ++at) {
+                    bool found = false;
+                    for (int i = 0; !found && i < memory->size(); ++i)
+                        found = memory->photo(i).hasKey(hits.source(at), hits.id(at));
+                    if (!found)
+                        return false;
+                }
+                return true;
+            };
+            const auto keysOf = [](const chitra::CatalogSnapshot &s) {
+                QStringList out;
+                for (int i = 0; i < s.size(); ++i)
+                    out << s.photo(i).compositeKey();
+                return out;
+            };
+            // exact: every field of every photo and the days; else the photos, in order.
+            // inMemory: each of the hits is in memory, so it must be taken from there.
+            const auto compare = [&](const chitra::PhotoKeys &hits, int firstDay, int lastDay, bool exact, bool matched) {
+                chitra::CatalogFilter filter;
+                filter.library = library;
+                auto shared = std::make_shared<chitra::SearchHits>();
+                shared->keys = hits;
+                filter.hits = shared;
+                filter.firstDay = firstDay;
+                filter.lastDay = lastDay;
+                const chitra::SnapshotPtr sql = read(filter);
+                const chitra::SnapshotPtr ram = chitra::pickHits(*memory, hits, firstDay, lastDay);
+                QVERIFY(sql);
+                const QByteArray where = QByteArray("seed ") + QByteArray::number(seed) + " library " + QByteArray::number(int(library))
+                    + " days " + QByteArray::number(firstDay) + ".." + QByteArray::number(lastDay);
+                if (!ram) {
+                    QVERIFY2(!inMemory(hits), where + ": every photo is in memory, but it read the catalog");
+                    QVERIFY2(!matched, where + ": photos a search found aren't in memory");
+                    ++fellBack;
+                    return;
+                }
+                QVERIFY2(inMemory(hits), where);
+                QCOMPARE(keysOf(*ram), keysOf(*sql));
+                if (exact) {
+                    for (int i = 0; i < sql->size(); ++i)
+                        QVERIFY2(ram->photo(i) == sql->photo(i), where + " photo " + QByteArray::number(i));
+                    QCOMPARE(ram->days.size(), sql->days.size());
+                    for (int d = 0; d < sql->days.size(); ++d) {
+                        QCOMPARE(ram->days[d].localDay, sql->days[d].localDay);
+                        QCOMPARE(ram->days[d].first, sql->days[d].first);
+                        QCOMPARE(ram->days[d].count, sql->days[d].count);
+                    }
+                    QVERIFY(ram->fullyLoaded() && !ram->ranked);
+                    if (!ram->isEmpty())
+                        QCOMPARE(ram->text.arenas().constFirst().constData(), memory->text.arenas().constFirst().constData());
+                }
+                ++compared;
+                photos += ram->size();
+            };
+            // What the search field finds: by date, favorite, kind and camera, in the library chosen.
+            const auto searches = [&](bool exact, bool matched) {
+                chitra::query::Catalog catalog(data, dir.filePath("cache"));
+                QString error;
+                QVERIFY2(catalog.open(&error), qPrintable(error));
+                for (int search = 0; search < 8; ++search) {
+                    chitra::query::Filters filters;
+                    filters.library = library;
+                    int firstDay = 0, lastDay = 0;
+                    if (below(2) == 0) {
+                        firstDay = days[1 + below(5)];
+                        lastDay = below(2) == 0 ? 0 : std::max(firstDay, days[1 + below(5)]);
+                        if (below(4) == 0) { // up to a day
+                            lastDay = firstDay;
+                            firstDay = 0;
+                        }
+                        if (firstDay > 0)
+                            filters.from = QDate(firstDay / 10000, firstDay / 100 % 100, firstDay % 100);
+                        if (lastDay > 0)
+                            filters.to = QDate(lastDay / 10000, lastDay / 100 % 100, lastDay % 100);
+                    }
+                    filters.favorite = below(4) == 0;
+                    if (below(4) == 0)
+                        filters.mediaKinds << (1 << below(9));
+                    if (below(3) == 0)
+                        filters.cameras << cameras[below(3)];
+                    const chitra::query::Matches matches = catalog.match(filters, [] { return false; }, &error);
+                    QVERIFY2(error.isEmpty(), qPrintable(error));
+                    chitra::PhotoKeys hits;
+                    for (const chitra::query::Matches::Match &photo : matches.photos)
+                        hits.add(photo.source.toStdString(), photo.id.toStdString());
+                    hits.index();
+                    compare(hits, firstDay, lastDay, exact, matched);
+                    if (QTest::currentTestFailed())
+                        return;
+                }
+            };
+            searches(true, true);
+            if (QTest::currentTestFailed())
+                return;
+            // Any photos at all, in any order: those of the other library, Shared Albums, hidden, deleted or unknown too.
+            for (int search = 0; search < 8; ++search) {
+                QStringList some = keys;
+                std::shuffle(some.begin(), some.end(), random);
+                some = some.mid(0, below(int(some.size()) + 1));
+                if (below(4) == 0)
+                    some << "icloud|nowhere";
+                chitra::PhotoKeys hits;
+                for (const QString &key : some)
+                    hits.add(key.section('|', 0, 0).toStdString(), key.section('|', 1).toStdString());
+                hits.index();
+                const int firstDay = below(3) == 0 ? days[1 + below(5)] : 0;
+                compare(hits, firstDay, below(3) == 0 ? days[1 + below(5)] : 0, true, false);
+                if (QTest::currentTestFailed())
+                    return;
+            }
+            // Written after memory was read and not read since: a favorite and a delete, as the sidecar writes them…
+            QByteArray writes = "BEGIN;";
+            for (int i = 0; i < 1 + below(6); ++i) {
+                const QString key = keys[below(int(keys.size()))];
+                writes += "UPDATE assets SET " + QByteArray(below(2) == 0 ? "is_favorite = 1 - is_favorite" : "is_deleted = 1")
+                    + " WHERE source_id = '" + key.section('|', 0, 0).toUtf8() + "' AND asset_id = '" + key.section('|', 1).toUtf8() + "';";
+            }
+            QVERIFY(execSql(dbPath, writes + "COMMIT;"));
+            searches(false, true);
+            if (QTest::currentTestFailed())
+                return;
+            // …and new photos: whatever a search finds of them, it reads from the catalog (compare checks that).
+            insert(1 + below(5));
+            if (QTest::currentTestFailed())
+                return;
+            searches(false, false);
+            if (QTest::currentTestFailed())
+                return;
+            // After the sync the library is read again, and is the catalog's.
+            memory = read(whole);
+            searches(true, true);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        qInfo("%d searches compared (%d photos), %d read from the catalog", compared, photos, fellBack);
+        QVERIFY(compared > 1500 && photos > 20000 && fellBack > 300); // both ways, many times
+    }
+
     // #558: date-only search slices an up-to-date library snapshot in RAM (including when
     // refining from another search), falls back to SQLite from filtered views, and refreshes
     // counts, snapshots and cached people when catalog.db changes.
@@ -5547,6 +5770,168 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("search") && !search->isRunning(), kWorkerMs);
         QCOMPARE(model->totalAssets(), 252);
         QVERIFY(text() != library);
+    }
+
+    // #862: a search that isn't ranked takes its photos from the library in memory while that is the catalog's, and
+    // they are the photos the catalog reads for it, in its order: settled, with a favorite or a delete written that no
+    // batch told of yet, while a batch waits (the catalog is read then), right after the sync, and with a photo found
+    // that memory doesn't hold yet (the catalog is read then too).
+    void searchTakesThePhotosInMemoryWhileTheyAreTheCatalogs() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // December 2024 and January 2025, and enough that a batch waits for more instead of being read at once.
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 15), 31, 8);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QStringList hers; // every third photo, and those that come
+        for (qsizetype i = 0; i < rows.size(); i += 3)
+            hers << rows[i].id;
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name) VALUES ('icloud', 'p1', 'Elena');"
+                                "UPDATE assets SET is_favorite = 1 WHERE asset_id IN ('" + rows[3].id.toUtf8() + "', '" + rows[4].id.toUtf8() + "');"));
+        SearchWorker worker(opts.dataDir);
+        worker.faces("p1", hers);
+        LibraryReads reads;
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 248, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::ICloudSource *sync = backend.icloudSource();
+        chitra::SearchResultPtr found;
+        connect(search, &chitra::SearchController::found, this, [&](const chitra::SearchResultPtr &result) { found = result; });
+
+        const auto shown = [&] {
+            QStringList out;
+            for (int i = 0; i < model->totalAssets(); ++i)
+                out << model->compositeKeyAt(i);
+            return out;
+        };
+        // What the catalog reads for the search shown, now.
+        const auto catalogsRead = [&] {
+            chitra::CatalogFilter filter;
+            filter.hits = found->hits;
+            if (const chitra::SearchChip *date = found->query.date()) {
+                filter.firstDay = date->firstDay;
+                filter.lastDay = date->lastDay;
+            }
+            chitra::CatalogDb db(dbPath);
+            QStringList out;
+            if (db.open())
+                db.streamGridAssets(filter, -1, [&](const chitra::GridAssetRow &row) {
+                    out << QString::fromUtf8(row.sourceId.data(), qsizetype(row.sourceId.size())) + '|'
+                            + QString::fromUtf8(row.assetId.data(), qsizetype(row.assetId.size()));
+                    return true;
+                });
+            return out;
+        };
+        // Photos taken from memory share the text of the library's (held here, so that no other text can take its place).
+        chitra::SnapshotPtr library = model->snapshot();
+        const auto fromLibrary = [&] {
+            return model->snapshot()->text.arenas().constFirst().constData() == library->text.arenas().constFirst().constData();
+        };
+        const auto run = [&](const QString &typed) {
+            found.reset();
+            search->run(typed);
+            return QTest::qWaitFor([&] { return backend.activeView() == QString("search") && !search->isRunning() && found; }, kWorkerMs);
+        };
+        const auto leave = [&](int photos) {
+            backend.leaveSearch();
+            return QTest::qWaitFor([&] { return backend.activeView() == QString("all") && model->loadedCount() == photos; }, kWorkerMs);
+        };
+
+        // Settled: a person, and with a date or a favorite too. Nothing is read back.
+        for (const QString &typed : {QString("Elena"), QString("Elena December 2024"), QString("Elena favorites")}) {
+            const int grid = reads.count(LibraryReads::Grid);
+            QVERIFY2(run(typed), qPrintable(typed));
+            QCOMPARE(reads.count(LibraryReads::Grid), grid);
+            QVERIFY(model->totalAssets() > 0);
+            QCOMPARE(shown(), catalogsRead());
+            QVERIFY(fromLibrary());
+            QVERIFY(leave(248));
+        }
+        QCOMPARE(model->totalAssets(), 248);
+        QVERIFY(run("Elena"));
+        QCOMPARE(model->totalAssets(), int(hers.size()));
+        // A sync that brought nothing reads them no more than the library's (#851).
+        const int grid = reads.count(LibraryReads::Grid);
+        emit sync->syncProgress("icloud", 0, 0, "changes");
+        emit sync->syncProgress("icloud", 0, 0, "idle");
+        QVERIFY(backend.isReadingCatalog());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.isReadingCatalog(), kWorkerMs);
+        QCOMPARE(reads.count(LibraryReads::Grid), grid);
+        QCOMPARE(model->totalAssets(), int(hers.size()));
+
+        // A delete and a favorite the sidecar wrote, before its batch is here: the same photos, from memory. (The
+        // library parked behind the search reads what it missed of that sync first.)
+        QVERIFY(leave(248));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.isReadingCatalog(), kWorkerMs);
+        library = model->snapshot();
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + hers[1].toUtf8() + "';"
+                                "UPDATE assets SET is_favorite = 1 WHERE asset_id = '" + hers[2].toUtf8() + "';"));
+        for (const QString &typed : {QString("Elena"), QString("Elena favorites")}) {
+            QVERIFY2(run(typed), qPrintable(typed));
+            QCOMPARE(shown(), catalogsRead());
+            QVERIFY(fromLibrary());
+            QVERIFY(leave(248));
+        }
+        QVERIFY(run("Elena"));
+        QCOMPARE(model->totalAssets(), int(hers.size()) - 1);
+        QVERIFY(run("Elena favorites"));
+        QVERIFY(shown().contains("icloud|" + hers[2]));
+
+        // A batch with a new photo of hers waits for more: the catalog is read, and has it.
+        QVERIFY(leave(248));
+        SyncRow row;
+        row.id = "new-1";
+        row.localDay = 20250115;
+        row.captureMs = QDateTime(QDate(2025, 1, 15), QTime(23, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+        QVERIFY(execSql(dbPath, syncUpsertSql({row})));
+        hers << row.id;
+        worker.people({}); // a face_photos row for it
+        worker.faces("p1", hers);
+        emit sync->syncProgress("icloud", 0, 0, "indexing");
+        emit sync->catalogChanged(false);
+        QVERIFY(run("Elena"));
+        QCOMPARE(shown(), catalogsRead());
+        QCOMPARE(shown().first(), "icloud|new-1");
+        QVERIFY(!fromLibrary());
+        // Another that moves a photo of hers to another day: memory would still have it where it was.
+        QVERIFY(leave(248));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET local_day = 20241220, capture_epoch_ms = "
+                                    + QByteArray::number(QDateTime(QDate(2024, 12, 20), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch())
+                                    + " WHERE asset_id = '" + hers[3].toUtf8() + "';"));
+        emit sync->catalogChanged(false);
+        QVERIFY(run("Elena"));
+        QCOMPARE(shown(), catalogsRead());
+        QVERIFY(shown().indexOf("icloud|" + hers[3]) > shown().indexOf("icloud|" + hers[20]));
+        QVERIFY(!fromLibrary());
+
+        // Right after the sync the library is the catalog's again, and the search is taken from it. The pass after
+        // the sync is seen by a favorite that only it reads.
+        backend.leaveSearch();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == QString("all") && model->compositeKeyAt(0) == "icloud|new-1", kWorkerMs);
+        QCOMPARE(backend.favoritesCount(), 2);
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_favorite = 1 WHERE asset_id = '" + rows[5].id.toUtf8() + "';"));
+        emit sync->syncProgress("icloud", 0, 0, "idle");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.favoritesCount(), 3, kWorkerMs);
+        QCOMPARE(model->loadedCount(), 248);
+        library = model->snapshot();
+        QVERIFY(run("Elena"));
+        QCOMPARE(shown(), catalogsRead());
+        QVERIFY(fromLibrary());
+
+        // A photo of hers that the sidecar wrote before telling: not in memory, so the catalog is read.
+        QVERIFY(leave(248));
+        row.id = "new-2";
+        row.captureMs -= 60000;
+        QVERIFY(execSql(dbPath, syncUpsertSql({row})));
+        hers << row.id;
+        worker.people({});
+        worker.faces("p1", hers);
+        QVERIFY(run("Elena"));
+        QCOMPARE(shown(), catalogsRead());
+        QVERIFY(shown().contains("icloud|new-2"));
+        QVERIFY(!fromLibrary());
     }
 };
 

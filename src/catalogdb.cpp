@@ -10,6 +10,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QSet>
 
 #include <sqlite3.h>
@@ -782,8 +784,15 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     sqlite3_stmt *stmt = nullptr;
     if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr)))
         return false;
-    if (filter.hits)
-        sqlite3_bind_text(stmt, 5, filter.hits->keys.constData(), int(filter.hits->keys.size()), SQLITE_TRANSIENT);
+    if (filter.hits) {
+        QJsonArray keys; // [["source_id", "asset_id"], ...]
+        for (qsizetype at = 0; at < filter.hits->keys.size(); ++at) {
+            const std::string_view source = filter.hits->keys.source(at), id = filter.hits->keys.id(at);
+            keys << QJsonArray{QString::fromUtf8(source.data(), qsizetype(source.size())), QString::fromUtf8(id.data(), qsizetype(id.size()))};
+        }
+        const QByteArray json = QJsonDocument(keys).toJson(QJsonDocument::Compact);
+        sqlite3_bind_text(stmt, 5, json.constData(), int(json.size()), SQLITE_TRANSIENT);
+    }
     const QByteArray srcUtf8 = filter.sourceId.toUtf8();
     const QByteArray albSrcUtf8 = filter.albumSourceId.toUtf8();
     const QByteArray albIdUtf8 = filter.albumId.toUtf8();
