@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 from unittest.mock import patch
 
-from pyicloud.services.photos.exceptions import PhotosAuthError
+from pyicloud.services.photos.exceptions import PhotosAuthError, PhotosRateLimited
 from test_server import _FakeAsset, _FakeLibrary, _FakeService, _parse_events
 
 from chitra_sync import records as records_mod
@@ -203,6 +203,35 @@ class ReplacedSessionTests(unittest.TestCase):
         self.assertEqual(self._events("error"), [])
         self.assertTrue(self.new_lib.all.get_at_calls)
         self.assertEqual(self.srv.db.count_zone_assets("PrimarySync"), len(self.assets))
+
+    def test_a_crawl_throttled_when_the_session_is_replaced_asks_nothing_more(self) -> None:
+        # A sign-in replaces the session while the crawl waits out a 429: the old session's
+        # crawl stops quietly, without asking for the throttled page again.
+        album, asked, replaced_after, wait_ends = self.old_lib.all, [], [], []
+        real = album._get_photos_at
+
+        def throttle_first(offset: int, direction: Any, page_size: int) -> Any:
+            asked.append(offset)
+            if len(asked) == 1:
+                raise PhotosRateLimited("slow down", retry_after=7.0)
+            yield from real(offset, direction, page_size)
+        album._get_photos_at = throttle_first
+
+        def wait(stopping: Any, seconds: float) -> bool:
+            if not replaced_after:
+                self._sign_in_again()
+                replaced_after.append(len(asked))
+                # The sign-in ends the wait: the old crawl doesn't sleep out the 429 first.
+                wait_ends.append(stopping())
+            return True
+
+        with patch.object(reading_mod, "_wait_unless", wait):
+            self._sync()
+        self.assertEqual(replaced_after, [1])
+        self.assertEqual(wait_ends, [True], "a sign-in did not end the old crawl's wait")
+        self.assertEqual(asked, [0], "the old session's crawl asked iCloud again after the sign-in")
+        self._assert_new_session_signed_in()
+        self.assertEqual(self._events("error"), [])
 
     def test_a_sign_in_while_a_sync_runs_gets_its_sync(self) -> None:
         # Nothing fails: the old session's sync finishes, and the sync_start that came with
