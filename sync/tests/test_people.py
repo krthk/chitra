@@ -548,6 +548,39 @@ class PeopleTests(unittest.TestCase):
                 self.sync()
                 self.assert_complete()
 
+    def test_a_throttled_record_ends_the_lookups_of_new_urls(self) -> None:
+        self.restart()
+        lib = self.srv._api.library("PrimarySync")
+        found = SimpleNamespace(recordName="C0", serverErrorCode="THROTTLED")
+        with patch.object(type(reading_mod._all_photos(lib)._client), "lookup",
+                          return_value=SimpleNamespace(records=[found])) as lookup:
+            self.srv._fresh_face_crop_urls(lib, "PrimarySync", [f"C{n}" for n in range(120)], lambda *_: None)
+        self.assertEqual(lookup.call_count, 1)
+
+    def test_the_longest_of_two_waits_counts(self) -> None:
+        """Two downloads are throttled at the same moment, and the shorter wait is noted last."""
+        self.restart()
+        long_noted = threading.Event()
+        now = time.monotonic()
+
+        def clock() -> float:
+            if threading.current_thread() is short:
+                long_noted.wait(0.2)
+            return now
+
+        def note_long() -> None:
+            self.srv._hold_face_crops(300)
+            long_noted.set()
+        short = threading.Thread(target=self.srv._hold_face_crops, args=(1,))
+        long = threading.Thread(target=note_long)
+        with patch.object(reading_mod, "time", SimpleNamespace(monotonic=clock)):
+            for thread in (short, long):
+                thread.start()
+                time.sleep(0.02)
+            short.join()
+            long.join()
+        self.assertEqual(self.srv._face_crops_held_until, now + 300)
+
     def test_signing_out_leaves_no_time_for_a_late_file(self) -> None:
         """Nothing gets its name after sign-out has begun to remove files, or for the next account (#815)."""
         for held, files in (("fsync", 0), ("replace", 1)):

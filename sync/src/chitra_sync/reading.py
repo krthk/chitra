@@ -2611,7 +2611,8 @@ class CloudKitReading:
     def _hold_face_crops(self, wait_s: float | None) -> None:
         """After a throttle, end the people pass and start none for ``wait_s``. None: it was no throttle."""
         if wait_s is not None:
-            self._face_crops_held_until = max(self._face_crops_held_until, time.monotonic() + wait_s)
+            with self._state_lock:  # the workers note theirs too, and the longest counts
+                self._face_crops_held_until = max(self._face_crops_held_until, time.monotonic() + wait_s)
 
     def _download_face_crops(self, lib: Any, zone_name: str, urls: dict[str, str | None], failed: set[str]) -> None:
         """Download each crop from its URL, or from a fresh one if it has none or it expired.
@@ -2707,6 +2708,8 @@ class CloudKitReading:
                     self._hold_face_crops(CRAWL_THROTTLE_WAIT_S if code == "THROTTLED" else None)
                 elif url := _extract_record_download_url(rec, FACE_CROP_FILE_KEY):
                     urls[rec.recordName] = url
+            if self._face_crops_held_until > 0:
+                break
         return urls
 
     def _delete_people(self, record_names: list[str]) -> None:
