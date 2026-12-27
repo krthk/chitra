@@ -3912,8 +3912,9 @@ class SyncServer(CloudKitReading):
                 resolved = self._batch_lookup_assets(asking, zone_name, pairs)
         if asset_id in resolved:
             return zone_name, resolved[asset_id]
-        # Its own record throttled counts, even when what came after it had to wait.
-        if held and not any(getattr(rec, "recordName", None) == asset_id for rec in busy):
+        # Its own record throttled (the asset's, or its master's) counts, even when what came after it had to wait.
+        mine = {asset_id, infos[asset_id].get("master_id")}
+        if held and not any(getattr(rec, "recordName", None) in mine for rec in busy):
             raise held[0]
         if busy:
             raise ExportsHeldError(own=True)

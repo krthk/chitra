@@ -7,6 +7,7 @@ there and a zone id pyicloud refuses went unnoticed. These run them.
 
 import base64
 import copy
+import dataclasses
 import datetime as dt
 import io
 import itertools
@@ -33,6 +34,7 @@ from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync import writes as writes_mod
 from chitra_sync.db import SyncDatabase
+from chitra_sync.downloader import ExportsHeldError
 from chitra_sync.probe import _discover_libraries
 from chitra_sync.server import SyncServer
 from test_server import _FakeAsset, _parse_events
@@ -350,6 +352,56 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def events(self, name: str) -> list[dict[str, Any]]:
         return [e for e in _parse_events(self.out) if e.get("event") == name]
+
+    def test_a_throttled_record_in_an_exports_lookup_holds_the_lookup_after_it(self) -> None:
+        """CloudKit throttles one record inside a 200 answer, through pyicloud's own session and client:
+        exports wait from then on, so the lookup of a photo's new master record (the catalog has an old
+        one) waits too. A throttle of the photo's own master is its own (review of #850)."""
+        names = ["ASKED", "STALE", "BUSY"]
+        stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
+        for throttled, own in (("BUSY", False), ("M_ASKED", True)):
+            with self.subTest(throttled=throttled):
+                if own:  # afresh
+                    self.doCleanups()
+                    self.setUp()
+                self.srv.db.upsert_asset_batch([dataclasses.replace(
+                    records_mod._asset_to_row(_FakeAsset(name, f"{name}.JPG", stamp), "PrimarySync"),
+                    master_id=f"M_old_{name}" if name == "STALE" else f"M_{name}") for name in names])
+                self.hosts.assets_in["PrimarySync"] = {r["recordName"]: r for name in names for r in _photo(name)}
+                self.srv._ensure_libraries()
+                self.srv._auth_ready.clear()  # the download workers take nothing: the lookup runs here
+                answer = self.hosts.answer
+
+                def throttle(request: Any, throttled: str = throttled, answer: Any = answer) -> tuple[int, bytes]:
+                    status, body, *headers = answer(request)
+                    if str(request.url).endswith("/records/lookup"):
+                        reply = json.loads(body)
+                        reply["records"] = [{"recordName": r["recordName"], "serverErrorCode": "THROTTLED"}
+                                            if r["recordName"] == throttled else r for r in reply["records"]]
+                        body = json.dumps(reply).encode()
+                    return status, body, *headers
+
+                self.hosts.answer = throttle
+                downloads = self.srv._downloader
+                self.srv.handle_command({"cmd": "fetch_assets", "tier": "display", "asset_ids": ["ASKED"],
+                                         "priority": "export"}, "command")
+                with downloads._cond:
+                    name, tier, gen = downloads._pop_fetch_locked(viewer_only=True)
+                self.assertEqual(name, "ASKED")
+                self.srv.handle_command({"cmd": "fetch_assets", "tier": "display", "asset_ids": ["STALE", "BUSY"],
+                                         "priority": "export"}, "command")
+                self.hosts.requests.clear()
+                if own:
+                    with self.assertRaises(ExportsHeldError) as caught:
+                        self.srv._lookup_for_export(name, force_refresh=False, tier=tier, gen=gen)
+                    self.assertTrue(caught.exception.own)
+                else:
+                    self.assertIsNotNone(self.srv._lookup_for_export(name, force_refresh=False, tier=tier, gen=gen))
+                self.assertGreater(downloads._exports_from, time.monotonic(), "no wait after the throttled record")
+                lookups = [body for _, endpoint, body in self.hosts.requests if endpoint == "/records/lookup"]
+                self.assertEqual(len(lookups), 1, f"a request went out during the wait: {lookups}")
+                self.assertEqual({r["recordName"] for r in lookups[0]["records"]},
+                                 {"ASKED", "M_ASKED", "STALE", "M_old_STALE", "BUSY", "M_BUSY"})
 
     def test_a_refused_private_zones_list_ends_the_session_though_the_shared_one_answers(self) -> None:
         self.hosts.zones_list_refused = {"private"}
