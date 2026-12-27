@@ -2108,10 +2108,10 @@ class SyncServerTests(unittest.TestCase):
                 db.claim_library("", "alice@example.com")
                 db.upsert_asset_batch([photo(f"s{n}", "SharedSync-1") for n in range(3000)]
                                       + [photo(i, "PrimarySync") for i in ("p-stays", "p-goes")])
-                # "gone" has no row in the catalog; "added" is one Chitra added that no listing has yet.
+                # "unknown" has no row in the catalog yet; "added" is one Chitra added that no listing has yet.
                 db.merge_album_relations("icloud", upserts=[
                     ("alb", AlbumMemberRow(asset_id=i, position=n))
-                    for n, i in enumerate(("s1", "s2999", "p-stays", "p-goes", "gone"))], deletes=[])
+                    for n, i in enumerate(("s1", "s2999", "p-stays", "p-goes", "unknown"))], deletes=[])
                 db.add_album_member("alb", "added")
                 steps = 0
 
@@ -2129,7 +2129,7 @@ class SyncServerTests(unittest.TestCase):
                 self.assertEqual(
                     [r[0] for r in db._conn.execute(
                         "SELECT asset_id FROM album_assets WHERE album_id = 'alb' ORDER BY asset_id")],
-                    ["added", "p-stays", "s1", "s2999"])
+                    ["added", "p-stays", "s1", "s2999", "unknown"])
             finally:
                 db.close()
 

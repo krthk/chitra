@@ -1886,6 +1886,9 @@ class CloudKitReading:
         pages_since_flush = 0
         pages_total = 0
         last_token = sync_token
+        # Every album with a relation from the feed's start to last_token: one found later that isn't
+        # here has nothing to go back for (sync_albums_metadata). None once that isn't sure.
+        seen = self.db.album_relations_seen() if last_token else set()
 
         def _flush_relations(done: bool) -> None:
             nonlocal pages_since_flush
@@ -1893,12 +1896,7 @@ class CloudKitReading:
             deletes = [(cid, iid) for (cid, iid), row in pending_ops.items() if row is None]
             chg, covers = self.db.merge_album_relations("icloud", upserts, deletes)
             pending_ops.clear()
-            self.db.upsert_zone_state(
-                ALBUM_RELATIONS_ZONE_KEY,
-                sync_token=last_token,
-                total_remote_count=pages_total,
-                initial_crawl_done=done,
-            )
+            self.db.save_album_relations_position(last_token, pages_total, done=done, seen=seen)
             pages_since_flush = 0
             if chg > 0:
                 self._emit({"event": "albums_updated"})
@@ -1943,6 +1941,7 @@ class CloudKitReading:
                             f"Album relation token stale ({z.get('serverErrorCode')}); resetting cursor"
                         )
                         last_token = None
+                        seen = set()
                         pending_ops.clear()
                         continue
                     self._log(f"Album relation changes/zone error: {z.get('serverErrorCode')}")
@@ -1962,6 +1961,9 @@ class CloudKitReading:
                             if container_id in active_album_ids:
                                 pending_ops[(container_id, item_id)] = None
                         continue
+                    if rec.get("serverErrorCode"):
+                        seen = None  # it could be any album's relation
+                        continue
                     if rt != "CPLContainerRelation":
                         continue
                     cid = str(_field_val(rec, "containerId", "") or "")
@@ -1971,6 +1973,10 @@ class CloudKitReading:
                         if parsed is not None:
                             iid = iid or parsed[0]
                             cid = cid or parsed[1]
+                    if not cid:
+                        seen = None
+                    elif seen is not None:
+                        seen.add(cid)
                     if not cid or not iid or cid not in active_album_ids:
                         continue
                     if bool(_field_val(rec, "isDeleted", False)):

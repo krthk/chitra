@@ -11,7 +11,7 @@ import os
 import sqlite3
 import threading
 import time
-from dataclasses import astuple, dataclass, fields
+from dataclasses import astuple, dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
@@ -19,6 +19,9 @@ from . import schema
 
 
 ALBUM_RELATIONS_ZONE_KEY = "PrimarySync:AlbumRelations"
+# Which albums have a relation behind that position (#823): in sync_token, as JSON, the "albums" and the
+# "token" of the position they are for. For any other token, or with no such row, they are unknown.
+ALBUM_RELATIONS_SEEN_KEY = "PrimarySync:AlbumRelationsSeen"
 # No zone: its last_sync_epoch_ms is when a sync last read all that iCloud had changed, also when
 # that was nothing. The commands read it too (src/catalogquery.cpp).
 LAST_SYNC_KEY = "LastSync"
@@ -1257,16 +1260,24 @@ class SyncDatabase:
             params = [p for p in params if p[1] not in self._deleted_albums]
             before = _rows_written(cur)
             if source_id == "icloud":
-                known = {str(r[0]) for r in cur.execute(
-                    "SELECT album_id FROM albums WHERE source_id = ? AND kind = 'album' AND is_deleted = 0",
+                known = {str(r[0]): bool(r[1]) for r in cur.execute(
+                    "SELECT album_id, kind = 'album' AND is_deleted = 0 FROM albums WHERE source_id = ?",
                     (source_id,),
                 )}
-                if any(a.kind == "album" and not a.is_deleted and a.album_id not in known for a in batch):
+                found = {a.album_id for a in batch
+                         if a.kind == "album" and not a.is_deleted and not known.get(a.album_id)}
+                if found:
                     # Relations for an album absent from an earlier listing may
                     # already be behind the cursor. Rewind atomically with its
                     # discovery so interruption/restart cannot lose that history.
-                    cur.execute("DELETE FROM sync_zones WHERE source_id = ? AND zone_name = ?",
-                                (source_id, ALBUM_RELATIONS_ZONE_KEY))
+                    # If none is, the read only goes on, and is owed (#823).
+                    seen = self._album_relations_seen_locked(cur)
+                    if seen is None or found & (known.keys() | seen):
+                        cur.execute("DELETE FROM sync_zones WHERE source_id = ? AND zone_name IN (?, ?)",
+                                    (source_id, ALBUM_RELATIONS_ZONE_KEY, ALBUM_RELATIONS_SEEN_KEY))
+                    else:
+                        cur.execute("UPDATE sync_zones SET initial_crawl_done = 0 WHERE source_id = ? AND zone_name = ?",
+                                    (source_id, ALBUM_RELATIONS_ZONE_KEY))
             if params:
                 cur.executemany(
                     """
@@ -1310,6 +1321,40 @@ class SyncDatabase:
                 self._mark_albums_deleted_locked(cur, source_id, gone_ids)
             changed = _rows_written(cur) - before
         return changed
+
+    @staticmethod
+    def _album_relations_seen_locked(cur: sqlite3.Cursor) -> set[str] | None:
+        tokens = dict(cur.execute("SELECT zone_name, sync_token FROM sync_zones WHERE source_id = 'icloud'"
+                                  " AND zone_name IN (?, ?)", (ALBUM_RELATIONS_ZONE_KEY, ALBUM_RELATIONS_SEEN_KEY)))
+        seen = json.loads(tokens.get(ALBUM_RELATIONS_SEEN_KEY) or "{}")
+        return set(seen["albums"]) if seen and seen["token"] == tokens.get(ALBUM_RELATIONS_ZONE_KEY) else None
+
+    def album_relations_seen(self) -> set[str] | None:
+        """The albums with a relation behind the album relations' position, whether or not the catalog
+        had them; None if that isn't known of every page from the feed's start."""
+        with self._lock:
+            return self._album_relations_seen_locked(self._conn.cursor())
+
+    def save_album_relations_position(self, token: str | None, pages: int, *, done: bool,
+                                      seen: set[str] | None) -> None:
+        """Move the position and, in the same transaction, the albums ``seen`` behind it; None if they
+        aren't all known, also for the token they were known for before. Without a token the stored
+        position stays."""
+        rows = [(ALBUM_RELATIONS_ZONE_KEY, token, pages, int(done))]
+        if token and seen is not None:
+            rows.append((ALBUM_RELATIONS_SEEN_KEY, json.dumps({"token": token, "albums": sorted(seen)}), len(seen), 1))
+        now_ms = int(time.time() * 1000)
+        with self._write() as cur:
+            if seen is None:
+                cur.execute("DELETE FROM sync_zones WHERE source_id = 'icloud' AND zone_name = ?", (ALBUM_RELATIONS_SEEN_KEY,))
+            cur.executemany(
+                "INSERT INTO sync_zones (source_id, zone_name, sync_token, total_remote_count, initial_crawl_done,"
+                " last_sync_epoch_ms) VALUES ('icloud', ?, ?, ?, ?, ?)"
+                " ON CONFLICT(source_id, zone_name) DO UPDATE SET"
+                " sync_token = COALESCE(excluded.sync_token, sync_zones.sync_token),"
+                " total_remote_count = excluded.total_remote_count, initial_crawl_done = excluded.initial_crawl_done,"
+                " last_sync_epoch_ms = excluded.last_sync_epoch_ms",
+                [(*row, now_ms) for row in rows])
 
     @staticmethod
     def _mark_albums_deleted_locked(cur: sqlite3.Cursor, source_id: str, album_ids: list[str]) -> None:
@@ -1427,8 +1472,11 @@ class SyncDatabase:
         refresh its cover & count.
 
         When ``only_replace_zone`` is set (e.g. ``'PrimarySync'`` on a Shared Library account),
-        existing memberships pointing to assets in other zones (``SharedSync-*``) are preserved.
-        So are those awaiting the listing (``add_album_member``) that ``members`` leaves out.
+        existing memberships pointing to assets in other zones (``SharedSync-*``), or to none in the
+        catalog yet, are preserved, and a photo still in the album keeps what its relation said of it: the listing doesn't say
+        which photo is the album's key, and the relation comes again only once it changes. That
+        goes for a photo Chitra added too, which awaits the listing no more once it is in it.
+        Memberships awaiting the listing (``add_album_member``) that ``members`` leaves out stay too.
         Those that Chitra took out of the album (``remove_album_members``) stay out.
         Returns ``(db_changes, resolved_cover_asset_id)``.
         """
@@ -1439,17 +1487,26 @@ class SyncDatabase:
             rows = [m for m in rows if (source_id, album_id, m.asset_id) not in self._removed_members]
             before = _rows_written(cur)
             if only_replace_zone:
-                # Looked up member by member: NOT IN would list every photo of the other zones
-                # for each album (#820).
+                # Only the photos listed: the other zones' can be most of the album. CROSS JOIN looks
+                # each up by key.
+                kept = {str(r[0]): r for r in cur.execute(
+                    "SELECT aa.asset_id, aa.position, aa.added_epoch_ms, aa.is_key_asset FROM json_each(?) listed"
+                    " CROSS JOIN album_assets aa ON aa.source_id = ? AND aa.album_id = ? AND aa.asset_id = listed.value",
+                    (json.dumps([m.asset_id for m in rows]), source_id, album_id))}
+                rows = [replace(m, position=k[1], added_epoch_ms=k[2] or m.added_epoch_ms, is_key_asset=bool(k[3]))
+                        if (k := kept.get(m.asset_id)) else m for m in rows]
+                # Those of this zone that it leaves out. Not one whose photo isn't in the catalog yet: it can
+                # be another zone's, and its relation doesn't come again. Looked up member by member: IN
+                # would list every photo of the zone for each album (#820).
                 cur.execute(
                     """
                     DELETE FROM album_assets
                     WHERE source_id = ? AND album_id = ? AND awaiting_listing = 0
-                      AND NOT EXISTS (
+                      AND EXISTS (
                           SELECT 1 FROM assets a
                           WHERE a.source_id = album_assets.source_id
                             AND a.asset_id = album_assets.asset_id
-                            AND a.zone_name != ?
+                            AND a.zone_name = ?
                       )
                     """,
                     (source_id, album_id, only_replace_zone),
