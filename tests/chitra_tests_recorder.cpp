@@ -781,20 +781,25 @@ private slots:
         const int64_t cap = rec::capacityForTest();
         const auto busy = [t0](int64_t code) { rec::busy(t0 + code * 1000000, (code + 1) * 1000); };
         const auto written = [&dir] { return busyCodes(recordedLines(dir.path())); };
-        const auto flushOnce = [] {
-            const uint64_t n = rec::flushesForTest();
-            rec::flushSoon("test");
-            QTRY_VERIFY_WITH_TIMEOUT(rec::flushesForTest() > n, kSlow);
+        // A noted drop wakes the writer itself, which may begin a write-out before the events behind the
+        // gap: the second of two that the test asks for begins after them.
+        const auto writeOut = [] {
+            for (int round = 0; round < 2; ++round) {
+                const uint64_t n = rec::flushesForTest();
+                rec::flushSoon("test");
+                QTRY_VERIFY_WITH_TIMEOUT(rec::flushesForTest() > n, kSlow);
+            }
         };
         PutGate first, last; // the held event's put; the last put of the first lap, in its slot
-        std::atomic<bool> lapped{false};
-        std::thread held, lapping;
+        std::atomic<bool> lapped{false}, lappedAgain{false};
+        std::thread held, lapping, lappingAgain;
         const auto cleanup = qScopeGuard([&] {
             first.released = last.released = true;
             if (held.joinable())
                 held.join();
-            if (lapping.joinable())
-                lapping.join();
+            for (std::thread *thread : {&lapping, &lappingAgain})
+                if (thread->joinable())
+                    thread->join();
             rec::setPutPauseHookForTest(nullptr);
             rec::holdWriterForTest(false);
             rec::stop();
@@ -820,8 +825,12 @@ private slots:
         else
             QTRY_VERIFY_WITH_TIMEOUT(lapped.load(), kSlow);
         if (order == TwoLaps) {
-            for (int64_t code = cap + 1; code <= 2 * cap; ++code)
-                busy(code); // the last of these is dropped and noted first
+            lappingAgain = std::thread([&] {
+                for (int64_t code = cap + 1; code <= 2 * cap; ++code)
+                    busy(code); // the last of these is dropped and noted first
+                lappedAgain = true;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(lappedAgain.load(), kSlow);
             last.released = true;
             lapping.join(); // the first lap's drop, noted last
         }
@@ -831,7 +840,7 @@ private slots:
             first.released = true; // it gives up its event, and the newer one in its slot stays
             held.join();
         }
-        flushOnce();
+        writeOut();
         if (order == WriterFirst) {
             QVERIFY(!written().codes.contains(after)); // stopped at the gap, not noted yet
             const uint64_t n = rec::flushesForTest();
