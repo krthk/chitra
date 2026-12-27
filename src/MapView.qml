@@ -757,13 +757,16 @@ Item {
                                     clip: true
                                     color: root.selectionColor
 
-                                    Image {
+                                    CoverImage {
                                         id: pinThumbImg
+                                        objectName: "mapPinPicture"
                                         anchors.fill: parent
                                         asynchronous: true
                                         cache: false
                                         retainWhileLoading: true
-                                        fillMode: Image.PreserveAspectCrop
+                                        clip: false // the frame clips
+                                        focusX: pinRoot.modelData.focusX
+                                        focusY: pinRoot.modelData.focusY
                                         source: pinRoot.modelData.coverThumbUrl
                                                 ? (pinRoot.modelData.coverThumbUrl + (pinRoot.thumbRetryRev > 0 ? "?v=" + pinRoot.thumbRetryRev : ""))
                                                 : ""

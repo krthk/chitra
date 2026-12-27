@@ -3,12 +3,15 @@
 #include "basemap.h"
 #include "translator.h"
 #include "catalogdb.h"
+#include "heropicker.h"
+#include "indexreader.h"
 #include "maptileprovider.h"
 #include "placedata.h"
 #include "regions.h"
 
 #include <QDateTime>
 #include <QEventLoopLocker>
+#include <QFileInfo>
 #include <QHash>
 #include <QLocale>
 #include <QMetaObject>
@@ -381,6 +384,7 @@ void MapController::loadFromCatalog(bool autoFit, Library library) {
         QVector<GeoAsset> loaded;
         if (db.openReadOnly())
             loaded = db.loadGeoAssets(db.effectiveLibrary(library));
+        scoreCovers(loaded, QFileInfo(m_dbPath).path(), [] { return false; });
         applyLoadedAssets(std::move(loaded), autoFit);
         return;
     }
@@ -416,6 +420,8 @@ void MapController::loadFromCatalog(bool autoFit, Library library) {
             loaded = db.loadGeoAssets(read);
             if (db.readFailed())
                 revision = 0;
+            db.endRead();
+            scoreCovers(loaded, QFileInfo(dbPath).path(), [&] { return !self || self->m_loadGen.load() != gen; });
         }
         onGui([self, loaded = std::move(loaded), autoFit, revision, read]() mutable {
             self->applyLoadedAssets(std::move(loaded), autoFit);
@@ -423,6 +429,31 @@ void MapController::loadFromCatalog(bool autoFit, Library library) {
             self->m_pointsLibrary = read;
         });
     });
+}
+
+void MapController::scoreCovers(QVector<GeoAsset> &assets, const QString &dataDir, const std::function<bool()> &stopped) {
+    IndexReader index(dataDir);
+    index.setStop(stopped);
+    if (!assets.isEmpty() && index.open(false)) { // else the catalog's facts decide
+        PhotoKeys photos;
+        for (const GeoAsset &asset : std::as_const(assets))
+            photos.add(asset.sourceId.toStdString(), asset.assetId.toStdString());
+        std::vector<PhotoLook> looks;
+        index.readLooks(photos, &looks);
+        for (qsizetype i = 0; i < assets.size(); ++i)
+            assets[i].look = looks[size_t(i)];
+    }
+    QHash<int, int> days;
+    for (const GeoAsset &asset : std::as_const(assets))
+        ++days[asset.localDay];
+    for (GeoAsset &asset : assets) {
+        CoverFacts facts;
+        facts.flags = asset.flags;
+        facts.dayCount = days.value(asset.localDay);
+        facts.forPlace = true;
+        facts.look = asset.look;
+        asset.coverScore = qint16(coverScore(facts));
+    }
 }
 
 void MapController::setLoading(bool loading) {
@@ -786,6 +817,12 @@ void MapController::recomputeClusters() {
         double minLon = 180.0;
         double maxLon = -180.0;
         QVector<int> indices;
+        int cover = -1;
+    };
+    // Of equals the newest, which comes first in m_points.
+    const auto betterCover = [this](int a, int b) {
+        const int x = m_points.at(a).asset.coverScore, y = m_points.at(b).asset.coverScore;
+        return x != y ? x > y : a < b;
     };
 
     QHash<CellKey, int> cellToBucket;
@@ -832,6 +869,8 @@ void MapController::recomputeClusters() {
         b.minLon = std::min(b.minLon, p.asset.longitude);
         b.maxLon = std::max(b.maxLon, p.asset.longitude);
         b.indices.push_back(i);
+        if (b.cover < 0 || betterCover(i, b.cover))
+            b.cover = i;
     }
 
     QVector<int> order(buckets.size());
@@ -875,8 +914,8 @@ void MapController::recomputeClusters() {
             dst.minLon = std::min(dst.minLon, cand.minLon);
             dst.maxLon = std::max(dst.maxLon, cand.maxLon);
             dst.indices.append(cand.indices);
-            if (cand.indices.first() < dst.indices.first())
-                std::swap(dst.indices[0], dst.indices[dst.indices.size() - cand.indices.size()]);
+            if (betterCover(cand.cover, dst.cover))
+                dst.cover = cand.cover;
         }
     }
 
@@ -897,8 +936,9 @@ void MapController::recomputeClusters() {
         c.minLon = b.minLon;
         c.maxLon = b.maxLon;
         c.pointIndices = std::move(b.indices);
+        c.cover = b.cover;
 
-        const GeoAsset &cover = m_points.at(c.pointIndices.first()).asset;
+        const GeoAsset &cover = m_points.at(c.cover).asset;
         const QString coverKey = cover.compositeKey();
         coverKeys.push_back(coverKey);
 
@@ -913,6 +953,8 @@ void MapController::recomputeClusters() {
             {QStringLiteral("coverKey"), coverKey},
             {QStringLiteral("coverThumbUrl"), thumbUrlForAsset(cover)},
             {QStringLiteral("coverFilename"), cover.filename},
+            {QStringLiteral("focusX"), focusPoint(cover.look.focusX)},
+            {QStringLiteral("focusY"), focusPoint(cover.look.focusY)},
             {QStringLiteral("isVideo"), cover.isVideo()},
             {QStringLiteral("isLivePhoto"), cover.isLivePhoto()},
             {QStringLiteral("minLat"), c.minLat},
@@ -998,13 +1040,13 @@ void MapController::activateCluster(int clusterIndex) {
 
     // Single photo pin: open directly in the full-screen viewer!
     if (cluster.pointIndices.size() == 1) {
-        const QString clickedKey = m_points.at(cluster.pointIndices.first()).asset.compositeKey();
+        const QString clickedKey = m_points.at(cluster.cover).asset.compositeKey();
         QStringList navKeys;
         navKeys.reserve(m_clusters.size());
         int startIdx = 0;
         for (const Cluster &c : m_clusters) {
             if (c.pointIndices.size() == 1) {
-                const QString k = m_points.at(c.pointIndices.first()).asset.compositeKey();
+                const QString k = m_points.at(c.cover).asset.compositeKey();
                 if (k == clickedKey)
                     startIdx = int(navKeys.size());
                 navKeys.push_back(k);
@@ -1016,7 +1058,7 @@ void MapController::activateCluster(int clusterIndex) {
         return;
     }
 
-    m_selectedClusterCoverKey = m_points.at(cluster.pointIndices.first()).asset.compositeKey();
+    m_selectedClusterCoverKey = m_points.at(cluster.cover).asset.compositeKey();
     const double latSpan = cluster.maxLat - cluster.minLat;
     const double lonSpan = cluster.maxLon - cluster.minLon;
     const bool canExpand = (latSpan > 0.0005 || lonSpan > 0.0005)

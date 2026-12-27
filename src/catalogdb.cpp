@@ -1,5 +1,6 @@
 #include "catalogdb.h"
 
+#include "heropicker.h"
 #include "indexafterclose.h"
 #include "processlock.h"
 #include "singleinstance.h"
@@ -1476,7 +1477,7 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
         return out;
     const bool hasShared = hasSharedAlbumsSourceLocked();
     QString sql = QStringLiteral(
-        "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
+        "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), a.media_kinds, "
         "       a.capture_epoch_ms, a.latitude, a.longitude, "
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
         "       a.zone_name, a.local_day "
@@ -1498,11 +1499,10 @@ QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
         g.sourceId = columnText(stmt, 0);
         g.assetId = columnText(stmt, 1);
         g.filename = columnText(stmt, 2);
-        g.thumbChecksum = columnText(stmt, 3);
         g.captureEpochMs = sqlite3_column_int64(stmt, 4);
         g.latitude = sqlite3_column_double(stmt, 5);
         g.longitude = sqlite3_column_double(stmt, 6);
-        quint8 flags = FlagNone;
+        quint8 flags = coverFlags(sqlite3_column_int(stmt, 3));
         if (sqlite3_column_int(stmt, 7) != 0) flags |= FlagFavorite;
         const QString itemType = columnText(stmt, 8);
         if (itemType == QLatin1String("video")) flags |= FlagVideo;

@@ -1,12 +1,14 @@
 #include "catalogloader.h"
 
 #include <QDeadlineTimer>
+#include <QFileInfo>
 #include <QMetaObject>
 
 #include <climits>
 #include <utility>
 
 #include "catalogdb.h"
+#include "indexworker.h"
 
 namespace chitra {
 
@@ -164,6 +166,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             Message m;
             m.kind = read ? Message::Kind::FirstPart : Message::Kind::Failed;
             m.generation = generation;
+            m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
             m.counts = readCounts(filter, snap->size(), newCutoffMs, recentSinceMs);
             m.snapshot = std::move(snap);
             m_db->endRead();
@@ -199,6 +202,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             Message m;
             m.kind = Message::Kind::FirstPart;
             m.generation = generation;
+            m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
             m.snapshot = snap; // the GUI owns it now: never touched here again
             m.counts = counts;
             post(std::move(m));
@@ -280,6 +284,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
             Message m;
             m.kind = Message::Kind::Update;
             m.generation = generation;
+            m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
             m.counts = readCounts(filter, base->size(), newCutoffMs, recentSinceMs);
             m.snapshot = base;
             m_db->endRead();
@@ -342,6 +347,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         Message m;
         m.kind = Message::Kind::Update;
         m.generation = generation;
+        m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
         m.counts = counts;
         m.changed = !touched.isEmpty();
         m.editedChanged = verify && !membershipChanged && base->editedHashValid

@@ -69,11 +69,11 @@ magenta = "#ea76cb"
 VIEW_PRESETS: dict[str, dict] = {
     "grid": {"keys": "", "delay_ms": 1400, "info_open": False},
     "days": {"keys": "3", "delay_ms": 1400, "info_open": False},
-    "months": {"keys": "2", "delay_ms": 1600, "info_open": False},
-    "years": {"keys": "1", "delay_ms": 1600, "info_open": False},
+    "months": {"keys": "2", "delay_ms": 1600, "info_open": False, "covers": True},
+    "years": {"keys": "1", "delay_ms": 1600, "info_open": False, "covers": True},
     "viewer": {"keys": "Return", "delay_ms": 1500, "info_open": False},
     "info": {"keys": "Return", "delay_ms": 1700, "info_open": True},
-    "map": {"keys": "P", "delay_ms": 1800, "info_open": False},
+    "map": {"keys": "P", "delay_ms": 1800, "info_open": False, "covers": True},
     "deletions": {"keys": "", "delay_ms": 1400, "info_open": False, "held_deletions": 12},
     "diagnostics": {"keys": "D", "delay_ms": 1200, "info_open": False},
     "shortcuts": {"keys": "?", "delay_ms": 1200, "info_open": False},
@@ -848,6 +848,17 @@ def add_faces(db: sqlite3.Connection, catalog: sqlite3.Connection, photos: list[
     for n, assets in enumerate(photos):
         db.executemany("INSERT INTO faces SELECT id, ?, 0, 0, 50, 50, 0.9, ? FROM face_photos WHERE asset_id = ?",
                        [(n, stand_in_face(n), asset) for asset in assets])
+    # How the real models score these photos as covers: what `chitra index` wrote for this library.
+    covers = json.loads((Path(__file__).resolve().parents[1] / "fixtures/cc0/covers.json").read_text())
+    db.executemany("UPDATE face_photos SET look = ?, place = ?, focus_x = ?, focus_y = ? WHERE asset_id = ?",
+                   [(*scores, asset) for asset, scores in covers.items()])
+
+
+def stage_covers(root: Path, session: Path) -> dict[str, str]:
+    """An image index that says no more than how the photos look as covers."""
+    with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as catalog, closing(make_index(root, session)) as db, db:
+        add_faces(db, catalog, [], 96)
+    return dict(STAND_INS)
 
 
 def stand_in_face(person: int) -> bytes:
@@ -1043,6 +1054,8 @@ def capture_shot(
                 env.update(stage_search(root, session, preset.get("found")))
         if preset.get("people"):
             env.update(stage_people(root, session, preset.get("found")))
+        if preset.get("covers"):
+            env.update(stage_covers(root, session))
         if preset.get("index"):
             env.update(stage_index(root, session, preset["index"]))
         if preset.get("auto_index"):

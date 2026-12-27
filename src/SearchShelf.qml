@@ -640,7 +640,7 @@ FocusScope {
                             border.width: tile.current ? 2 : 0
                             border.color: root.accent
 
-                            Image {
+                            CoverImage {
                                 id: picture
                                 objectName: "picture"
                                 anchors.fill: parent
@@ -648,7 +648,10 @@ FocusScope {
                                 visible: source !== ""
                                 source: !tile.entry ? "" : tile.person ? tile.entry.face : (tile.entry.cover || "")
                                 asynchronous: true
-                                fillMode: Image.PreserveAspectCrop
+                                // A face is already cropped around its person.
+                                focusX: tile.person || !tile.entry ? undefined : tile.entry.focusX
+                                focusY: tile.person || !tile.entry ? undefined : tile.entry.focusY
+                                clip: tile.person || tile.current // else the frame clips
                                 sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
                                 opacity: hover.hovered ? 0.88 : 1
                             }
@@ -978,12 +981,15 @@ FocusScope {
                     radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
                     color: root.surface
                     clip: true
-                    Image {
+                    CoverImage {
+                        objectName: "cover"
                         anchors.fill: parent
                         anchors.margins: cell.chosen && cell.current ? 4 : cell.chosen || cell.current ? 2 : 0
                         source: cell.modelData.cover
+                        focusX: cell.modelData.focusX
+                        focusY: cell.modelData.focusY
+                        clip: cell.chosen || cell.current // else the box clips
                         asynchronous: true
-                        fillMode: Image.PreserveAspectCrop
                         sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
                     }
                     // The keyboard's ring outside, the chosen stretch's inside it: both show where they meet.

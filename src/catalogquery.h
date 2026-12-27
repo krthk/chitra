@@ -142,13 +142,19 @@ struct Matches {
 };
 
 // What the search field's shelf offers (#697), among the photos of a search: how many each day, country or
-// state, and person has, and the newest photo of each for its picture.
+// state, and person has, and the best photo of each for its picture (coverScore()).
 struct Shelf {
     struct Group {
         qint64 photos = 0;
-        QString cover; // the newest, as "source|id"; none for people
+        QString cover; // as "source|id"; none for people
+        int score = 0; // the cover's
+        qint8 focusX = -1; // and where its faces are, as PhotoLook has it
+        qint8 focusY = -1;
+        // The photos of a later day too, whose cover this takes if it is as good.
+        void add(const Group &later);
     };
     qint64 total = 0;
+    Group best; // of all these photos: the best day's cover
     std::map<int, Group> days;    // by local_day, 0: no date
     QHash<int, Group> regions;    // Regions ids: countries, and states but those with all of their country's photos;
                                   // only when asked for
@@ -222,7 +228,8 @@ public:
                       const QVector<QStringList> &people = {});
     // The shelf of the photos that the filters, and wanted.people and wanted.words, allow, in one read of each: their
     // places and people only when asked for. The people and those of `wanted` need the index, whose failure() says
-    // why when it is the one that can't answer. Whoever no longer wants it gets nothing.
+    // why when it is the one that can't answer. Given one for neither, it only says which photos look best.
+    // Whoever no longer wants it gets nothing.
     Shelf shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places, bool people,
                 const std::function<bool()> &stopped, QString *error);
     QJsonArray albums(QString *error);

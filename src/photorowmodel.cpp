@@ -908,7 +908,20 @@ void PhotoRowModel::notifyAssetsChanged() {
     emit assetsChanged();
 }
 
-QVariantList PhotoRowModel::buildYearSummaries() const {
+QVariantList PhotoRowModel::heroMaps(const QVector<int> &flatIndices, const std::vector<PhotoLook> *looks) const {
+    QVariantList heroes;
+    heroes.reserve(flatIndices.size());
+    for (const int at : flatIndices) {
+        const PhotoLook look = looks && size_t(at) < looks->size() ? (*looks)[size_t(at)] : PhotoLook();
+        QVariantMap hero = lightAssetToMap(*m_snap, at, false);
+        hero.insert(QStringLiteral("focusX"), focusPoint(look.focusX));
+        hero.insert(QStringLiteral("focusY"), focusPoint(look.focusY));
+        heroes.push_back(hero);
+    }
+    return heroes;
+}
+
+QVariantList PhotoRowModel::buildYearSummaries(const std::vector<PhotoLook> *looks, bool heroes) const {
     QVariantList out;
     if (!m_snap || m_snap->days.isEmpty())
         return out;
@@ -929,12 +942,6 @@ QVariantList PhotoRowModel::buildYearSummaries() const {
                 yearMaxMonth = c;
         }
 
-        const QVector<int> heroIndices = pickYearHeroes(*m_snap, year, 5);
-        QVariantList heroes;
-        heroes.reserve(heroIndices.size());
-        for (int idx : heroIndices)
-            heroes.push_back(lightAssetToMap(*m_snap, idx, false));
-
         out.push_back(QVariantMap{
             {QStringLiteral("year"), year},
             {QStringLiteral("yearLabel"), ym.value(QStringLiteral("yearLabel"))},
@@ -942,13 +949,13 @@ QVariantList PhotoRowModel::buildYearSummaries() const {
             {QStringLiteral("activeMonths"), ym.value(QStringLiteral("activeMonths"))},
             {QStringLiteral("monthCounts"), monthCounts},
             {QStringLiteral("maxMonthCount"), yearMaxMonth},
-            {QStringLiteral("heroes"), heroes},
+            {QStringLiteral("heroes"), heroes ? heroMaps(pickYearHeroes(*m_snap, year, 5, looks), looks) : QVariantList()},
         });
     }
     return out;
 }
 
-QVariantList PhotoRowModel::buildMonthSummaries() const {
+QVariantList PhotoRowModel::buildMonthSummaries(const std::vector<PhotoLook> *looks, bool heroes) const {
     QVariantList out;
     if (!m_snap || m_snap->days.isEmpty())
         return out;
@@ -965,12 +972,6 @@ QVariantList PhotoRowModel::buildMonthSummaries() const {
             if (count <= 0)
                 continue;
             const int month = mm.value(QStringLiteral("month")).toInt();
-            const QVector<int> heroIndices = pickMonthHeroes(*m_snap, year, month, 3);
-            QVariantList heroes;
-            heroes.reserve(heroIndices.size());
-            for (int idx : heroIndices)
-                heroes.push_back(lightAssetToMap(*m_snap, idx, false));
-
             out.push_back(QVariantMap{
                 {QStringLiteral("year"), year},
                 {QStringLiteral("month"), month},
@@ -979,7 +980,7 @@ QVariantList PhotoRowModel::buildMonthSummaries() const {
                 {QStringLiteral("fullLabel"), mm.value(QStringLiteral("fullLabel"))},
                 {QStringLiteral("monthName"), loc.standaloneMonthName(month, QLocale::LongFormat)},
                 {QStringLiteral("count"), count},
-                {QStringLiteral("heroes"), heroes},
+                {QStringLiteral("heroes"), heroes ? heroMaps(pickMonthHeroes(*m_snap, year, month, 3, looks), looks) : QVariantList()},
             });
         }
     }

@@ -24,6 +24,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QMutex>
+#include <QPainter>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -781,6 +782,21 @@ inline bool seedMultiYearCatalog(const QString &dataDir, const QString &rootDir)
     return fixtures::seedAssets(db, source.sourceId, assets, files);
 }
 
+// A picture for cover crops: red, with a green band at the start of its longer side and a blue one at its
+// end, each 15% of it. Returns its file URL.
+inline QString bandedPicture(const QString &path, const QSize &size) {
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(QColor("#d02040"));
+    const bool wide = size.width() > size.height();
+    const int band = (wide ? size.width() : size.height()) * 15 / 100;
+    QPainter painter(&image);
+    painter.fillRect(wide ? QRect(0, 0, band, size.height()) : QRect(0, 0, size.width(), band), QColor("#208050"));
+    painter.fillRect(wide ? QRect(size.width() - band, 0, band, size.height())
+                          : QRect(0, size.height() - band, size.width(), band), QColor("#2040d0"));
+    painter.end();
+    return image.save(path) ? QUrl::fromLocalFile(path).toString() : QString();
+}
+
 // seedMultiYearCatalog, with twenty people and a pet. Three have a face picture: those are of
 // painted portraits (fixtures/portraits). "p-lost" has one that isn't there.
 inline bool seedPeopleCatalog(const QString &dataDir, const QString &rootDir) {
@@ -1256,6 +1272,16 @@ inline bool seedInfoCatalog(const QString &dataDir, const QString &rootDir) {
     return fixtures::seedAssets(db, "icloud", assets) && db.setAssetLocation("icloud", "info-0", 38.7139, -9.1334);
 }
 
+// The color near the right edge of a picture on screen; empty until it is there.
+inline QString rightEdgeOf(QQuickWindow *window, QQuickItem *picture) {
+    if (!picture || picture->property("status").toInt() != 1)
+        return {};
+    window->update();
+    const QImage frame = grabScene(window);
+    const QPointF point = picture->mapToScene(QPointF(picture->width() - 6, picture->height() / 2));
+    return frame.pixelColor((point * frame.devicePixelRatio()).toPoint()).name();
+}
+
 // Drive the real backend at its external sidecar boundary; state and media stay synthetic.
 inline QString syncStatusSidecar(const QString &directory) {
     const QString file = QDir(directory).filePath("sync-status.py");
@@ -1316,6 +1342,19 @@ inline bool execCatalog(const QString &dataDir, const QByteArray &sql) {
     const int rc = sqlite3_exec(raw, sql.constData(), nullptr, nullptr, nullptr);
     sqlite3_close(raw);
     return rc == SQLITE_OK;
+}
+
+// Gives a photo of iCloud a bandedPicture() four times as wide as high for its thumbnail.
+inline bool giveWideThumbnail(const QString &dataDir, const QString &rootDir, const QString &assetId) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    const QString path = QDir(rootDir).filePath("wide-" + assetId + ".png");
+    QFile file(path);
+    if (!db.open() || bandedPicture(path, QSize(400, 100)).isEmpty() || !file.open(QIODevice::ReadOnly))
+        return false;
+    chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+    return !cache.storeBytes("wide-" + assetId, chitra::CacheTier::Thumb, "png", file.readAll()).isEmpty()
+        && execCatalog(dataDir, "UPDATE masters SET thumb_checksum = 'wide-" + assetId.toUtf8() + "' WHERE master_id = "
+                                "(SELECT master_id FROM assets WHERE asset_id = '" + assetId.toUtf8() + "');");
 }
 
 // seedMultiYearCatalog, last looked at when added times were 1000, with one photo added since.

@@ -766,4 +766,11 @@ energy for each photo (#841). A few new photos take seconds, so search needn't m
 library does cost battery: on a small laptop, describing 1,000 photos took about 4.5 Wh. Not chosen: pausing at any charge, as before;
 every core until it is low (heat, fans, a fast drain); only new photos (needs a rule for what is new). This changes Q58 and Q73.
 
+**Q77. Which photo stands for a month, a year or a place (#843)?** ✅ **Decided (2026-12-27):** The best one by a score
+from the image index and the catalog's facts, not the newest. Receipts, screenshots, blurry and undressed photos
+come last; a favorite counts most, so that is how to pick a cover. The map, countries, states and towns prefer the photo
+that shows the place, dates don't. Tiles crop around the faces. Albums keep iCloud's cover. Condition: the search
+shelf opens no slower. Not chosen: the catalog's facts alone, which cropped receipts pass and which do little for
+someone who seldom marks favorites; and learning from the user's favorites, which was no better at the first pick.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

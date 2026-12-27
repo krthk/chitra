@@ -3365,6 +3365,98 @@ private slots:
         QVERIFY(covered);
     }
 
+    // A map tile shows the best photo of its cluster, by the index and the catalog (#843), and is that photo's wherever
+    // the tile stands for it. The photos in the drawer stay newest first.
+    void mapTilesShowTheBestPhoto() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("m", QDate(2025, 6, 10), 1, 5);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto change = [&](int row, const char *set) {
+            return execSql(dbPath, QByteArray("UPDATE assets SET ") + set + " WHERE asset_id = '" + rows[row].id.toUtf8() + "';");
+        };
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 37.77, longitude = -122.41;"));
+        QVERIFY(change(0, "media_kinds = 128")); // a screenshot
+        QVERIFY(change(3, "latitude = 35.68, longitude = 139.69"));
+        QThreadPool pool;
+        chitra::MapController map(dbPath, &pool);
+        map.setViewportWidth(900);
+        map.setViewportHeight(600);
+        map.setCenterAndZoom(36.0, -170.0, 2.0);
+        // Each tile as "row of its cover x count, focus", by count.
+        const auto tiles = [&]() -> QString {
+            map.loadFromCatalog(true); // reads it again, whatever changed
+            if (!QTest::qWaitFor([&] { return !map.loading(); }))
+                return "still loading";
+            map.setCenterAndZoom(36.0, -170.0, 2.0);
+            QStringList out;
+            for (const QVariant &value : map.clusters()) {
+                const QVariantMap tile = value.toMap();
+                const QString key = tile.value("coverKey").toString();
+                const auto row = std::find_if(rows.cbegin(), rows.cend(), [&](const SyncRow &r) { return key == "icloud|" + r.id; });
+                out << QStringLiteral("%1x%2 %3 %4").arg(row - rows.cbegin()).arg(tile.value("count").toInt())
+                           .arg(tile.value("focusX").toDouble()).arg(tile.value("focusY").toDouble());
+            }
+            out.sort();
+            return out.join(", ");
+        };
+        QCOMPARE(tiles(), QString("1x4 0.5 0.5, 3x1 0.5 0.5")); // no index: not the screenshot
+        SearchWorker worker(dir.path());
+        worker.people({});
+        QCOMPARE(tiles(), QString("1x4 0.5 0.5, 3x1 0.5 0.5")); // no scores
+        worker.look(rows[1].id, 100);
+        worker.look(rows[2].id, 0, 500, 80, 30);
+        worker.look(rows[3].id, -1000, 0, 10, 100);
+        QCOMPARE(tiles(), QString("2x4 0.8 0.3, 3x1 0.1 1")); // the one that shows the place
+
+        // Selected, opened and in the drawer it is the same tile.
+        const auto large = [&] {
+            for (int i = 0; i < map.clusters().size(); ++i) {
+                if (map.clusters().at(i).toMap().value("count").toInt() == 4)
+                    return i;
+            }
+            return -1;
+        };
+        map.activateCluster(large());
+        QVERIFY(map.drawerOpen());
+        QStringList drawer;
+        for (const QVariant &photo : map.drawerPhotos())
+            drawer << photo.toMap().value("compositeKey").toString();
+        QCOMPARE(drawer, QStringList({"icloud|" + rows[0].id, "icloud|" + rows[1].id, "icloud|" + rows[2].id, "icloud|" + rows[4].id}));
+        map.setCenterAndZoom(36.0, -170.0, 2.0);
+        const QVariantMap selected = map.clusters().at(large()).toMap();
+        QVERIFY(selected.value("selected").toBool());
+        QCOMPARE(selected.value("coverKey").toString(), "icloud|" + rows[2].id);
+        map.closeDrawer();
+        QSignalSpy opened(&map, &chitra::MapController::openViewerRequested);
+        map.activateCluster(1 - large());
+        QCOMPARE(opened.count(), 1);
+        QCOMPARE(opened.first().at(0).toStringList(), QStringList("icloud|" + rows[3].id));
+
+        // Of groups that become one tile, the better cover, or the newer of equals.
+        const auto merged = [&](int first, int second) {
+            QVector<chitra::GeoAsset> points;
+            for (int i = 0; i < 6; ++i) { // three either side of the edge of a cell, a few pixels apart
+                chitra::GeoAsset point;
+                point.sourceId = "icloud";
+                point.assetId = QString::number(i);
+                point.captureEpochMs = 1000 - i;
+                point.latitude = 10;
+                point.longitude = i < 3 ? -1 : 1;
+                point.coverScore = qint16(i == 1 ? first : i == 4 ? second : 0);
+                points << point;
+            }
+            map.setGeoAssetsForTest(points, false);
+            map.setCenterAndZoom(10, 0, 2.0);
+            return map.clusters().size() == 1 ? map.clusters().first().toMap().value("coverKey").toString() : QString("not one tile");
+        };
+        QCOMPARE(merged(20, 30), QString("icloud|4"));
+        QCOMPARE(merged(30, 20), QString("icloud|1"));
+        QCOMPARE(merged(30, 30), QString("icloud|1"));
+        QCOMPARE(merged(0, 0), QString("icloud|0"));
+        pool.waitForDone();
+    }
+
     void mapControllerProjectionClusteringZoomAndTileCache() {
         const double lat = 37.7749;
         const double lon = -122.4194;
@@ -3379,10 +3471,10 @@ private slots:
         map.setViewportHeight(600);
 
         QVector<chitra::GeoAsset> pts = {
-            {"icloud", "sf-1", "SF1.JPG", "", 1780500000000LL, 37.7749, -122.4194, chitra::FlagNone},
-            {"icloud", "sf-2", "SF2.JPG", "", 1780400000000LL, 37.7751, -122.4190, chitra::FlagNone},
-            {"icloud", "sf-3", "SF3.JPG", "", 1780300000000LL, 37.8024, -122.4058, chitra::FlagNone},
-            {"icloud", "tokyo-1", "TK1.JPG", "", 1780200000000LL, 35.6762, 139.6503, chitra::FlagNone},
+            {"icloud", "sf-1", "SF1.JPG", 1780500000000LL, 37.7749, -122.4194, chitra::FlagNone},
+            {"icloud", "sf-2", "SF2.JPG", 1780400000000LL, 37.7751, -122.4190, chitra::FlagNone},
+            {"icloud", "sf-3", "SF3.JPG", 1780300000000LL, 37.8024, -122.4058, chitra::FlagNone},
+            {"icloud", "tokyo-1", "TK1.JPG", 1780200000000LL, 35.6762, 139.6503, chitra::FlagNone},
         };
         map.setGeoAssetsForTest(pts, /*autoFit=*/false);
         map.setCenterAndZoom(36.0, -170.0, 2.0);

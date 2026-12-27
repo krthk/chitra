@@ -212,8 +212,9 @@ public:
     Q_INVOKABLE int moveRowPreservingColumn(int currentFlatIndex, int deltaRows) const;
 
     // On-demand compressed view summaries (computed only when Years/Months view is active).
-    QVariantList buildYearSummaries() const;
-    QVariantList buildMonthSummaries() const;
+    // `looks` as pickYearHeroes() takes them. Without `heroes`, those of each card are left empty.
+    QVariantList buildYearSummaries(const std::vector<PhotoLook> *looks = nullptr, bool heroes = true) const;
+    QVariantList buildMonthSummaries(const std::vector<PhotoLook> *looks = nullptr, bool heroes = true) const;
 
 signals:
     // Emitted when setColumns starts changing the layout (bench timing).
@@ -260,6 +261,8 @@ private:
     QString formatMonthLabel(int year, int month) const;
     GridTile gridTile(const CatalogSnapshot &snap, int flatIndex) const;
     QVariantList gridTiles(const CatalogSnapshot &snap, int first, int count) const;
+    // The pictures of a card: what assetAt() says of each, with "focusX" and "focusY" (0 to 1) to crop around.
+    QVariantList heroMaps(const QVector<int> &flatIndices, const std::vector<PhotoLook> *looks) const;
     QVariantMap lightAssetToMap(const CatalogSnapshot &snap, int flatIndex, bool includeDateText = false) const;
 
     SnapshotPtr m_snap;

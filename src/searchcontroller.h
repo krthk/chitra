@@ -177,7 +177,8 @@ private:
     void findInIndex(const QByteArray &described); // what the worker made of the description, if there is one
     // On m_pool's thread.
     void findInCatalog();
-    void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error, qsizetype unlocated = 0);
+    void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error, qsizetype unlocated = 0,
+                  const PhotoLook &look = {});
     query::Filters filters() const { return filtersFor(m_query.chips, m_library); }
     bool pick(SearchQuery query); // searches for it, if it is another
     bool pick(const SearchChip &chip, const QVariant &typed); // what was picked, with this

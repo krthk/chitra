@@ -7,6 +7,9 @@
 
 #include <QUrlQuery>
 #include <cmath>
+#include <atomic>
+#include <QSemaphore>
+#include <QQuickImageProvider>
 
 // F0.8c fixture: 4 iCloud photos from Nov 2026 (green cached thumbnails) and 4 from
 // Jun 2015 (blue cached thumbnails), with a tiny thumbnail cap in settings.ini. The cap
@@ -68,6 +71,26 @@ static bool seedCappedICloud(const QString &dataDir, const QString &rootDir) {
             return false;
     return true;
 }
+
+// Banded pictures by name; "held" ones don't load before release().
+class BandedProvider : public QQuickImageProvider {
+public:
+    BandedProvider() : QQuickImageProvider(QQuickImageProvider::Image, ForceAsynchronousImageLoading) {}
+    QImage requestImage(const QString &id, QSize *size, const QSize &) override {
+        ++requests;
+        if (id.startsWith("held"))
+            gate.tryAcquire(1, 30000);
+        QTemporaryDir dir;
+        const QSize pixels = id.endsWith("tall") ? QSize(100, 400) : QSize(400, 100);
+        chitra_test::bandedPicture(dir.filePath("p.png"), pixels);
+        const QImage image(dir.filePath("p.png"));
+        if (size)
+            *size = image.size();
+        return image;
+    }
+    std::atomic<int> requests{0};
+    QSemaphore gate;
+};
 
 class GridUiTests : public UiTestBase {
     Q_OBJECT
@@ -980,6 +1003,133 @@ private slots:
         QCOMPARE(tile->size(), size);
         QVERIFY(image->property("delayedLoad").toBool());
         QVERIFY(ui.snapshot("ready"));
+    }
+
+    // A cover crops around its point, always covers its box, and only moves what it has decoded.
+    void coverImageCropsAroundItsFocus() {
+        QQmlEngine engine;
+        auto *provider = new BandedProvider; // the engine's
+        engine.addImageProvider("banded", provider);
+        QQuickWindow window;
+        window.resize(240, 120);
+        window.setColor(Qt::white);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport \"qrc:/\"\nItem { width: 240; height: 120\n"
+                          "CoverImage { objectName: 'cover'; x: 10; y: 10; width: 100; height: 100; asynchronous: true\n"
+                          "  retainWhileLoading: true; sourceSize: Qt.size(100, 100) }\n"
+                          "Image { objectName: 'plain'; x: 130; y: 10; width: 100; height: 100; asynchronous: true\n"
+                          "  fillMode: Image.PreserveAspectCrop; sourceSize: Qt.size(100, 100) } }", QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        auto *scene = qobject_cast<QQuickItem *>(object.get());
+        scene->setParentItem(window.contentItem());
+        auto *cover = named(scene, "cover");
+        auto *plain = named(scene, "plain");
+
+        const auto at = [&](int x, int y) {
+            window.update();
+            const QImage frame = grabScene(&window);
+            return frame.pixelColor((QPointF(cover->x() + x, cover->y() + y) * frame.devicePixelRatio()).toPoint()).name();
+        };
+        const QString red("#d02040"), green("#208050"), blue("#2040d0");
+        for (const bool tall : {false, true}) {
+            const QString source = tall ? "image://banded/tall" : "image://banded/wide";
+            cover->setProperty("source", source);
+            plain->setProperty("source", source);
+            cover->setProperty("focusX", QVariant());
+            cover->setProperty("focusY", QVariant());
+            QTRY_COMPARE(cover->property("status").toInt(), 1);
+            QTRY_COMPARE(plain->property("status").toInt(), 1);
+            // The two ends of the longer side, just inside the box.
+            const auto start = [&] { return tall ? at(50, 1) : at(1, 50); };
+            const auto end = [&] { return tall ? at(50, 98) : at(98, 50); };
+            // With no point it's the middle, pixel for pixel as PreserveAspectCrop.
+            QTRY_COMPARE(start(), red);
+            QCOMPARE(end(), red);
+            const QImage frame = grabScene(&window);
+            QCOMPARE(cropScene(frame, QRect(10, 10, 100, 100)), cropScene(frame, QRect(130, 10, 100, 100)));
+            const int requests = provider->requests;
+            const char *axis = tall ? "focusY" : "focusX";
+            cover->setProperty(axis, 0.95);
+            QTRY_COMPARE(end(), blue);
+            cover->setProperty(axis, 1.0);
+            QTRY_COMPARE(end(), blue); // no further than the picture's edge
+            cover->setProperty(axis, 0.0);
+            QTRY_COMPARE(start(), green);
+            QVERIFY(end() != QString("#ffffff"));
+            cover->setX(12);
+            QCOMPARE(start(), green);
+            cover->setX(10);
+            QCOMPARE(provider->requests.load(), requests);
+        }
+
+        // A new picture with a new point: the old one stays where it was until the new one is there.
+        cover->setProperty("source", "image://banded/wide");
+        cover->setProperty("focusX", 0.0);
+        cover->setProperty("focusY", QVariant());
+        QTRY_COMPARE(cover->property("status").toInt(), 1);
+        QTRY_COMPARE(at(1, 50), green);
+        cover->setProperty("focusX", 1.0);
+        cover->setProperty("source", "image://banded/held-wide");
+        QCoreApplication::processEvents();
+        QCOMPARE(cover->property("status").toInt(), 2); // Image.Loading
+        if (QLibraryInfo::version() >= QVersionNumber(6, 8)) // older Qt keeps no picture while the next loads
+            QCOMPARE(at(1, 50), green);
+        provider->gate.release();
+        QTRY_COMPARE(at(98, 50), blue);
+    }
+
+    // The heroes of the year and month cards crop around their photo's point.
+    void compressedHeroesCropAroundTheirFocus() {
+        UiHarness ui;
+        QVERIFY(ui.init("hero-focus", "en", false, seedCappedICloud));
+        const QString url = bandedPicture(ui.dir.filePath("wide.png"), QSize(1600, 100));
+        QVERIFY(!url.isEmpty());
+        for (const QString view : {"years", "months"}) {
+            click(ui.window, named(ui.root, "granularity_" + view));
+            QTRY_COMPARE(ui.backend->gridGranularity(), view);
+            auto *list = named(ui.root, view + "List");
+            QVERIFY(list);
+            QObject *views = list->parentItem();
+            const char *property = view == "years" ? "yearSummaries" : "monthSummaries";
+            for (const bool focused : {false, true}) {
+                QVariantMap hero{{"thumbUrl", url}, {"compositeKey", QString()}};
+                if (focused)
+                    hero.insert("focusX", 0.97);
+                // Two heroes, so that the second slot's wiring is checked too.
+                QVariantMap summary = ui.backend->property(property).toList().value(0).toMap();
+                summary.insert("heroes", QVariantList{hero, hero});
+                QVERIFY(views->setProperty(property, QVariantList{summary}));
+                const QString card = view == "years"
+                    ? QStringLiteral("yearCard_%1").arg(summary.value("year").toInt())
+                    : QStringLiteral("monthCard_%1_%2").arg(summary.value("year").toInt()).arg(summary.value("month").toInt());
+                for (int slot = 0; slot < 2; ++slot) {
+                    const auto rightEdge = [&]() -> QString {
+                        QList<QQuickItem *> heroes;
+                        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                            if (item->property("compositeKey").isValid() && item->width() > 0)
+                                heroes << item;
+                            for (QQuickItem *child : item->childItems())
+                                walk(child);
+                        };
+                        if (auto *found = named(ui.root, card))
+                            walk(found);
+                        if (heroes.size() != 2)
+                            return {};
+                        ui.window->update();
+                        const QImage frame = grabScene(ui.window);
+                        const QPointF point = heroes[slot]->mapToScene(QPointF(heroes[slot]->width() - 4, heroes[slot]->height() / 4));
+                        return frame.pixelColor((point * frame.devicePixelRatio()).toPoint()).name();
+                    };
+                    QTRY_COMPARE(rightEdge(), QString(focused ? "#2040d0" : "#d02040"));
+                }
+            }
+        }
+        // The catalog is offline, which warns; the bindings must not.
+        QCOMPARE(ui.warnings.filter(QStringLiteral("Unable to assign")), QStringList());
+        QCOMPARE(ui.warnings.filter(QStringLiteral("Error:")), QStringList());
     }
 
     void cachedThumbnailsDoNotInstantiatePreviews() {

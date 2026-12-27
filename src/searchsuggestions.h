@@ -5,7 +5,9 @@
 // are there the old ones stay. SearchController makes it when the shelf first asks for it, and picking from it is
 // SearchController's (pickPerson() and the like). Main thread.
 //
-// Every "cover" and "face" is an image URL for an Image's source, or "" when there is none. Days are local days
+// Every "cover" and "face" is an image URL for an Image's source, or "" when there is none. A cover is the best photo
+// of its group (#843), and has "focusX" and "focusY" beside it: the point to keep in sight where it is cropped, 0 to 1,
+// the middle (0.5) when not known. Days are local days
 // as numbers, yyyymmdd (20251231), as SearchController.pickDates() takes them.
 
 #pragma once
@@ -124,10 +126,11 @@ public:
     void catalogChanged();
     // The same for the index, which may count the people of the whole library otherwise: their order too.
     void indexChanged();
-    // What a search found photos for, kept if it has two chips or more. `cover`: a photo it found, as "source|id".
+    // What a search found photos for, kept if it has two chips or more. `cover`: a photo it found, as "source|id". Unless
+    // it is the best match of a description, the best photo that the count for the same chips finds takes its place.
     // One search keeps one recent search, its last state: from a field without chips to one without again
     // (endSearch()), what it remembers takes the place of what it remembered before.
-    void remember(const SearchQuery &query, const QString &cover);
+    void remember(const SearchQuery &query, const QString &cover, const PhotoLook &look = {}); // look: the cover's
     void endSearch();
     // The library was removed: nothing of it stays, here or in settings.ini.
     void forgetLibrary();
@@ -137,6 +140,8 @@ public:
     struct Recent {
         SearchQuery query;
         QString cover;
+        qint8 focusX = -1; // the cover's, as PhotoLook has it
+        qint8 focusY = -1;
     };
     const Recent *recent(int index) const;
     // For tests: whether a count runs on its thread or its answer is still to come (#758), and how many were begun.
@@ -199,6 +204,7 @@ private:
     void setReady(bool ready);
     void loadRecents();
     void addRecent(const Recent &recent);
+    bool takeBestCover(Recent &recent) const; // from the count, if it is of its chips: whether it changed
     void saveRecents();
 
     const IndexQuestion::Paths m_paths;

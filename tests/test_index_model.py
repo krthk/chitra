@@ -125,6 +125,21 @@ for path in sys.argv[3:]:
 print(json.dumps(counts))
 """
 
+COVER_DIRECTIONS = """
+import sys
+from base64 import b85decode
+from pathlib import Path
+sys.path[:0] = sys.argv[1:3]
+import numpy
+import cover_directions
+model, models = cover_directions.chitra_index.Siglip2(), Path(sys.argv[3])
+if not model.downloaded(models):
+    model.download(models, lambda event: None)
+for made, kept in zip(cover_directions.directions(model, models), model.cover_directions, strict=True):
+    a, b = (numpy.frombuffer(x, numpy.int8).astype(float) for x in (made, b85decode(kept)))
+    print(a @ b / numpy.linalg.norm(a) / numpy.linalg.norm(b))
+"""
+
 
 def rows(library: Library, sql: str, *values) -> list[tuple]:
     with contextlib.closing(sqlite3.connect(library.data / "index.db")) as db:
@@ -249,6 +264,13 @@ class ModelTest(unittest.TestCase):
                 named.setdefault(person, set()).add(photo)
             self.assertEqual(named, {portrait["file"]: photos[portrait["person"]] for portrait in portraits
                                      if portrait["file"].startswith("crop-")})
+
+    def test_the_cover_directions_are_what_the_tool_makes(self):
+        cosines = subprocess.run(["uv", "run", "--isolated", "--no-project", "--with", "numpy==2.5.5", "--with", "onnxruntime==1.32.0",
+                                  "--with", "sentencepiece==0.2.3", "python", "-c", COVER_DIRECTIONS, WORKER.parent,
+                                  ROOT / "tools/index", Path(MODELS).resolve()], stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+        self.assertEqual(len(cosines), 5)
+        self.assertGreater(min(map(float, cosines)), 0.999)
 
     def test_the_helper_gives_the_vectors_of_the_model_as_it_is(self):
         """What keeps its memory low (SiglipTexts) changes no bit of them, and does keep it low (#561)."""

@@ -46,6 +46,8 @@
 #include "idleinhibitor.h"
 #include "indexafterclose.h"
 #include "indexjob.h"
+#include "indexreader.h"
+#include "indexworker.h"
 #include "infopanel.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
@@ -1516,6 +1518,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
     }
     if (msg.generation != m_loadGeneration)
         return;
+    if (msg.kind == CatalogLoader::Message::Kind::FirstPart || msg.kind == CatalogLoader::Message::Kind::Update)
+        m_hasIndex = msg.hasIndex;
     switch (msg.kind) {
     case CatalogLoader::Message::Kind::FirstPart: {
         const SearchResultPtr committed = m_pendingSearch;
@@ -1592,8 +1596,10 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         }
         applyCounts(msg.counts, msg.changed);
         reconcileFavoriteWrite();
-        if (msg.changed)
+        if (msg.changed) {
+            forgetLooks();
             rebuildSummariesIfActive();
+        }
         startNextReload();
         break;
     }
@@ -2893,6 +2899,12 @@ IndexJob *Backend::indexJob() {
                 m_people->refresh(); // also for Esc from one of them
             if (m_search)
                 m_search->indexChanged(); // the shelf's people
+            // The covers of Years and Months on screen stay; the next to be made have the new scores.
+            m_hasIndex = true; // it may have made one
+            const bool waiting = m_looksState == Looks::Reading;
+            forgetLooks();
+            if (waiting)
+                rebuildSummariesIfActive();
         });
         m_autoIndex->watch(m_indexJob.get());
         QQmlEngine::setObjectOwnership(m_indexJob.get(), QQmlEngine::CppOwnership);
@@ -3006,6 +3018,7 @@ void Backend::showSearch(SearchResultPtr result) {
                 first.generation = generation;
                 first.snapshot = std::move(sliced);
                 first.counts = std::move(counts);
+                first.hasIndex = m_hasIndex; // the catalog wasn't read
                 onLoaderMessage(std::move(first));
                 if (generation != m_loadGeneration)
                     return;
@@ -3179,6 +3192,8 @@ void Backend::showSnapshot(SnapshotPtr snapshot, const CatalogCounts &counts, Re
 void Backend::replaceSnapshot(SnapshotPtr snapshot) {
     const QString before = gridGranularity();
     m_rowModel.resetSnapshot(std::move(snapshot));
+    forgetLooks();
+    m_summariesOf.clear(); // the cards are of other photos
     if (gridGranularity() != before)
         emit gridGranularityChanged();
 }
@@ -4394,19 +4409,69 @@ void Backend::setUtilitiesOpen(bool open) {
 }
 
 void Backend::rebuildSummariesIfActive() {
-    if (gridGranularity() == QLatin1String("years")) {
-        m_yearSummaries = m_rowModel.buildYearSummaries();
-        m_monthSummaries.clear();
-        emit summariesChanged();
-    } else if (gridGranularity() == QLatin1String("months")) {
-        m_monthSummaries = m_rowModel.buildMonthSummaries();
-        m_yearSummaries.clear();
-        emit summariesChanged();
-    } else if (!m_yearSummaries.isEmpty() || !m_monthSummaries.isEmpty()) {
-        m_yearSummaries.clear();
-        m_monthSummaries.clear();
-        emit summariesChanged();
+    const QString shown = gridGranularity();
+    const bool years = shown == QLatin1String("years");
+    if (!years && shown != QLatin1String("months")) {
+        forgetLooks();
+        m_summariesOf.clear();
+        if (!m_yearSummaries.isEmpty() || !m_monthSummaries.isEmpty()) {
+            m_yearSummaries.clear();
+            m_monthSummaries.clear();
+            emit summariesChanged();
+        }
+        return;
     }
+    if (m_looksState == Looks::None)
+        readLooks();
+    // No picture shows only to be replaced by a better one: new cards have none until it is known how the photos
+    // look, and those on screen stay as they are.
+    const bool known = m_looksState == Looks::Known;
+    if (!known && m_summariesOf == shown)
+        return;
+    m_summariesOf = shown;
+    m_yearSummaries = years ? m_rowModel.buildYearSummaries(&m_looks, known) : QVariantList();
+    m_monthSummaries = years ? QVariantList() : m_rowModel.buildMonthSummaries(&m_looks, known);
+    emit summariesChanged();
+}
+
+void Backend::readLooks() {
+    if (m_opts.demo || !m_hasIndex) {
+        m_looksState = Looks::Known;
+        return;
+    }
+    const SnapshotPtr snapshot = m_rowModel.snapshot();
+    if (!snapshot || !m_snapshotComplete)
+        return; // this thread still fills it, so no other may read it: LoadDone comes here again
+    m_looksState = Looks::Reading;
+    m_ioPool.start([this, read = ++m_looksRead, snapshot, dataDir = m_opts.dataDir] { // ~Backend waits for m_ioPool
+        const auto stopped = [this, read] { return read != m_looksRead || m_stopping; };
+        IndexReader index(dataDir);
+        index.setStop(stopped);
+        std::vector<PhotoLook> looks;
+        if (index.open(false)) {
+            PhotoKeys photos;
+            for (int i = 0; i < snapshot->loaded; ++i) {
+                const GridPhoto photo = snapshot->photo(i);
+                photos.add(photo.source(), photo.field(GridText::AssetId));
+            }
+            index.readLooks(photos, &looks);
+        }
+        if (stopped())
+            return;
+        QMetaObject::invokeMethod(this, [this, read, looks = std::move(looks)]() mutable {
+            if (read != m_looksRead)
+                return;
+            m_looks = std::move(looks);
+            m_looksState = Looks::Known;
+            rebuildSummariesIfActive();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::forgetLooks() {
+    ++m_looksRead;
+    m_looksState = Looks::None;
+    m_looks = {};
 }
 
 void Backend::updateActiveMonthForRow(int rowIndex) {

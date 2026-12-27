@@ -141,6 +141,7 @@ struct SearchResult {
     Library library = Library::Both; // the one searched
     QString cover{}; // a photo it found, as "source|id"; empty: none, or a view filter
     qsizetype unlocated = 0; // a description with a place: how many photos without a location match it too
+    PhotoLook look{}; // the cover's, when the index was read
 };
 using SearchResultPtr = std::shared_ptr<const SearchResult>;
 

@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import argparse
 from array import array
-from base64 import b64encode
+from base64 import b64encode, b85decode
 from collections import Counter, deque, namedtuple
 from collections.abc import Callable, Iterable, Iterator, Set
 from concurrent.futures import ThreadPoolExecutor
@@ -211,6 +211,61 @@ class Siglip2(HubModel):
                     "a product label with text", "a presentation slide", "a ticket",
                     "a photo with a lot of text", "a handwritten note")
     text_threshold = 0.068
+    # Cover scores (#843): five directions among its vectors, each 768 int8 as base85: good rather than bad,
+    # then a landscape, a scenic view and a landmark rather than bad, and undressed rather than good. They belong
+    # to this checkpoint's text model: make them again with tools/index/cover_directions.py.
+    cover_directions = (
+        "?A-AK7Y6hX0u&AV01Wis0{jo`^b7Oo{QeH`0rCVP4iO&l3IO!{2K@XD3jX{C{tof{00ZOw`~m_71_%%H4Ep>9>hvZV5E2UZ@&^+D?Fa!79uW"
+        "cX`1&dL<NY7_=@j@1{p|_$C-&<A`}gz;{Sy=b^a%F<82A(r=lBB*Am{4$-wEvS3KZ)DG64AS2Mq%D|KSAd5z*xT2<isy^bz*~{s!j<EC1L22"
+        "lx6L=>-V|?D*pX7z%+k3=#ML5Eb$L0u2in@%{`Y0}t-v^8^GH_a5^C7y<?X_1^Fd+z$l(3Gzeu+5+(Z1tl8pAO8Ir;06)*_V@l0$`bea673%"
+        "b?*kP3_x=+ZHUA6``UnE~_8Ji76Bh>P2Ko*R?8gTJ3kd!c{R9gL_viWo>-7fo2KeOr`wIUF`tb-64b}?$3l;MP1pfvHI1uvg`0MiJ2l)E;_P"
+        "5~l{QDX02n_`m>k$k4^ZZBa0`>0t1Mv#={qg)G_zV^Z-U;>%AnouJ=?VS=?e^gl`u+#|{4fjx7ySMq6%+mZ{}SgR<^}Wp1_{{i{1xs34ekB`"
+        "858&P{OtY#;Q9sj@f+z9_8SKU0q*Vx<^Trd{q7VF02LDV@#Xvk^6?Mx^7|D85!?dRFya#S@bL~B008p{`|SV=3hDLu;{g)|6yg!&3Ig{70TA"
+        "&2A^I)~1PcG){37-a78(T(;q?3Q{Q39m_UqXM{n7RR^#K147X|YN0r~s+{QK+(?f3%u>j@16{^i>V2>ufS@%-BI0tfN+0q+qS2>bH|1N#a0{"
+        "{961_XyAj%M1nl2n7ZI@&*bG`}_bB?g;n!@#hK=^6mBTFY)FP1P})H@fqg^{@?ZZ>H7#F1L_t22=Va#&Icm~{Q>sg`s)z%^8@<q;`R&S|KuJ"
+        "C2<^)R_yh$U`~dj=^8fz@3JvuB{r33t1`7n}CjABb3E=(v`P2mR`~n;c9P#iT^%M{S`ve*p{r?CA;Qs^u3<CoK3I+@m{RH|)",
+        "2j1oh85Hyf`TP|P{Qv^=|NZ;n@e1Mb0p<$e73BK`4EGfP@c!)n3=RMQ69)wY`YQzb`26GX0R#pN=KUn}`tb$-<@*>b6c!8o5&#eV{sjdM2Lt"
+        "op;0PrJ`}Y_T^7Hr=3hV*|8yMjR`0w)T77_#a^7-Kb7yU2{{OJVx5d7r;;r03f4k7yZE&UDR@BZ`Y2mJ{L_tyad1^EvA_9gcJ@fP9%CI9LK`"
+        "04r^>=yO_=?m`w4*<6=4*l-+`waE%@EH;TAo2Va3j6ZU^!nNi6&UCW6budz_WSh;fdcpf1o{l_2o&NG03s6E3jhBV^a=<7_W|<-*$e^w6!r}"
+        "8-t8>)0u2Wd9T@xp4C@C4@+b)L12y#e4f+QZ-q{BP4;~jH>jww;_vZ-*@&pF=?)%U5`TY0``}hbt1>gGY1rPcI6!Z=MCjbEX<m~z71o#8n2C"
+        "(J_3-uWC1OovK0to8$+3`&269DZ42@LcE0q*_;1_%8R>i7C9A?EiI`3xBc|NG<@1PJ}_>oNxH`41Hr3liH9=mzi;-v#gj=Lqcn^CI>D81oAZ"
+        "4iV@C{sRN_-vk5$4;lCo1R3lO2k-U;?)Cc+|MdaU01_$o^x6Fa^7{k+=nWO^4%h+kC*KV30PY<V`}^w}`~m_I583($<Ld|rBkLdW3jOf>>j("
+        "T12l)&A>k$p|^$!al8W;K)*Y*(w{rvXa^77;l|JUE~<Oc8y2>ALN?ezcx1?v<S_xl0;_Ye^N|J~d64f_cF`2Er44hH4*3IHD(7yIrE`x*}m`"
+        "~V2{@C4Qr)Bg_z2NL)K2MPh~1pyKU2@u^O{r>n0@aymIFY){s7!ULN|1tm_``7II_XGtI_VFqN|LFkyyAu%v`}+Oj?(+rw1n~gc3<MYE2k{9"
+        "48}7^l2Lk~O`2*|i;tm%G^bG+J@c8!l3kUt#8v!B(3I7cH1Lyt_5B(P){_*!5?idL0`u_nE`4s^B_wWn$2p0ww_W}tO`1kuH",
+        "3;6gG7b5=%<QD@B5%m1`2>KN9><#_*7x*Co4Ce9*1qUba_YC$4{{Qk96$c9l@(Ke7=M3`k?-LCJ1N0091l<M_=jRYJ7xoMD`3(LB`wS%$4+;"
+        "16>j5kK?*9-8{_X_o7!Dc;5cc``1p@~AAQ}t&1Nz?&9t|1t>+uT^7Xa`X?eO;X5E1$9D+2cO>=Eeh0v87c1jYUY_s$ja;}!593<mJ{CIIXN7"
+        "ythW=Nk74=kyN$`1rLn1o-p+3J3Z7`YHzoKI!`*0TlGo4f^XB@f7g^@&y<W_VfD^f%F0j2I?IH1`qNM6dNGy9~1Zv>H!l41^)i`(*OPb7wz`"
+        "<+xrU!0tpWZDHjF~2mJ;G1sfUW0~rbQ7Y_Ob_P-GF1r_EW@Anc4+wBSb@bK;c)$QW#2oC-Z`~w6!0^|h;`Tgn%`w$5AC;#~Z=<@^d4FLb?@0"
+        "jZc82cFf3<CfB>kS9;_w5@E1qt~M^Zf||@%Zuv@%sr5_y6%35A*{2=?4e=^AF+*^brFE?jHmC00|ct2O#hN>iOFQ;vW$k;QSTx`YHPo7xE4B"
+        "D+=5P`ts=r&JOw;02%)i=^*t1@9O#e*Z~3l0S5rc2n!Ge?e+=w`40O5;{yWsAMohxAN>sb1@jC83<mxJ0s#pR{o(2O8|f7O2lN5w{tFWZ{{Q"
+        "n13<w7A;|u@f`~&nD3=aGN^9t+?_5R}s^6S;@0q^DT^8fS<7!K+O{0<NM2H_C|@b>}y1_S*62k`3>6c7ph{Q>^^5ewez1q&D^1nvJ8`WE&R_"
+        "WA+%^A6<v&kFbp6#xts4-NeW{QwpV{POh;?*Q-)^#JkZ76R-O_5ly~>k<0|=Josx1n>L#>hu)$2m}i5*B%W35)%3K^5_)#02To3`wa&H4d)L"
+        "74Ft*k2L=cr`wRL2`4#T{`~V3O`u6nt77hsM6cZ#00rwL4?Dz-v82$za?*R29{0$P*_xt)E4h0nu=?C=b3=Iec1N;37`~LtV",
+        "4AIUXH2LNd6ARc29rO^?|NbNk>iziT82au49_AMq9wQO|5FhO8@hJo+H}}6BBm@v54f4<P|1K0B)e9@<8u14A`r!x)CL$&N_bMFw^A96TFeB"
+        "E<>E=J^{u~hE+Y%uN<Mk^03F+bu+VcwXIw&g~2>bN!8#ER+@h#sJL-6eU<pc-e2m$8HJtFwq_8TAJ;qT_>BAMvfAOZ;I{~HG83H#q9Hx}g>9"
+        "tiCz7zGI$@Dug`A>f%q3^CCZI~Cmy{S*iy?#loP2_XFC5zn9t2@Loa?gB#Z`r*I@mm};P3+*B3<sZ}z07OQ~C>#<L3nM4=0MZ`v&JfDxD#!U"
+        "3;R+w@+yyf<0|gQb8yETp11|p12^sC}59|ma?+5Y_^#TAS|MUV2&iElF?D_xh=Mw_`>=_IM0^SVpIPKl{>hAab3;6p8LF?%FD(~&iBN_hK_@"
+        "CPWA>bP^5(oSZ{5T%;-tl<;6!qr|6WsLe{K@kowfhF`4g264IO+NS_9f~K*6+PY2^Q7q*BCDB91;dc0Snps3G(m{!TtN<u?P6iASLW65!?3>"
+        "{OJDj-}m?l#}Xs;6Da>a%24I{|KtS&-1YST{{#mJB^D0q{KED7^64z><@+WX|K0?#M)mpP2;KbB{{QSO@!~BS1?tWc9~IX72lOrN1OE2e;_("
+        "{_Bvl;05$^gM>lf!Azz)_2<OJ#i)cg1V`{=6`2G0B72g~;hF9_rU=IsIJ<{H=S$mbUf;QSEg0R*l1{}&So*Alzx3mp9L7TO9h2N2&1@b>@;;"
+        "wkXq5C_5y^xqOGTLK033GEc__xtE63eM&q|LGnS>gnd)NZt7m7X{T0(KhKN{DJKZ-RcTH+Tk<~`4R>W!SgB)><#ny<;Nhk2{RJn%kTO94zL*"
+        "RDD;>Y8z2w|)AGyM0}~k%1qa^I{@eY-1{ehFC-Ud#63Y+P;^PMTFY^fg9r@Ne;rIpH=o17T5y=fby#n~S83X<s2KE01BK!bD",
+        "6x|=r`wt4u7_9I1|KIv678w2t1RnO{H7EoU6buRd>c89@^yJ|V54;8i)cpGrD*D$F3jhn!0qpQJ$_M!f*g6s%BM9QV;oAZc6anc4ECu}a@&*"
+        "103JlH#7x?cI;wlXZ>kgC{<|`^8C-(yR>f!|n3k2L1&h^vo4k_ju4<#Mjf8a;y3HK)n;=erZ6UqJa_v#8j`X&+wA@A=w_UI_jEItVl?*&ERA"
+        "MO&<1s~Jk0`nH*?CU}v)C&^;-M|6Z1qTD;ya(*!^6myF#RpCO{}Ar^0^0s1;WjAKR1xp-)gtWL_3J4P*5Ktts|^0l<M8A41py58ULqL!`zN;"
+        "e2m8ti2oBsY4>204@y+}^1H;c69|a{Y{qpbu2M_$|>?$zx_5~E*LkB7~FaSN>9Tgn{74P;G8}|A71Qi!Q8}kep*C8(&;PCL_(d;D-%_-^sBR"
+        "3a0_rLz~E$syb9s>9L>JzUV5)&2(6$0hJ8S?$x6XysK;>!{U2PXgR_$<fv{Us_m1L!KzB&7f|+b0wK3Et}y?%O2i*%JBz5fJGAG5K^C0xJO_"
+        "#P{_L-51a20{{U4A>|7c1NR6C1?(fy5B}8u{{jPO^Wz8b?M({q^ceX5DG2rw0x$SKyc(n(`VjKX5-A}E2`|0u^b{T?!{N`=@g)u>%n%#j`~="
+        "T5@ie>q@(T{^@5b{S2L0UfBoGfB7x@hL<{Sq7$t(i+9_K8@?DP!;BT?@N6*WQXJR9pW?jHX64FUTL8U^6&9rPu^;L7<n+Y0&K^b9UC00rhK8"
+        "`mWE=ru*#IN9?F73&G&87=$f)f5gEA^0`mCK?j)J5U_%j~Nf^CBWtWGYaIr8z2nx|MUI5>J0JiElB|XSuo)M^Y#S=2H@>I>IeuF2LJ{p{5A0"
+        "x$|W563jp=>9vT@RLJAQH2*B>!=^F6~4fga4<mUwj1|#qTEDz)g2pH-G@;LnNBKzz2^X&)Y^8V}cBk~zg8|2;L4HYcf8YBT7",
+    )
+    # Measured on a real library: the mean and standard deviation of a photo's likeness to the first direction,
+    # and of the most to the three of places; and the likeness to the last above which a photo counts as undressed.
+    cover_look = (0.0788, 0.0741)
+    cover_place = (0.0592, 0.0698)
+    cover_undressed = 0.15
     gpu_runtime = True  # wants GPU_DEPENDENCIES when there is a GPU; the tests' stand-in doesn't
 
     def image_embedder(self, models: Path, use_gpu: bool) -> SiglipImages:
@@ -875,6 +930,36 @@ FACE_TABLES = {
     vector BLOB) WITHOUT ROWID""",
 }
 
+# How good a photo is as a cover (#843), added to face_photos by score_covers; NULL look: not scored. look:
+# points the app adds to its own. place: more of them, for tiles that show a place. focus_x, focus_y: what a
+# tile should crop around, in percent of the picture; NULL without faces. ALTER TABLE adds them, as a changed
+# CREATE TABLE text above would drop the faces, which took hours to find.
+COVER_COLUMNS = ("look", "place", "focus_x", "focus_y")
+# The model's part is in its cover_* attributes.
+LOOK_POINTS = 75            # a standard deviation of look
+PLACE_POINTS = 150          # and of place,
+PLACE_MOST = 600            # which is at most this either way
+TEXT_PENALTY = 600          # a screenshot, or likely to hold text
+UNDRESSED_PENALTY = 3000    # more than all that the app and place can add
+FOCUS_FACE = 0.7            # faces at least this high, as a share of the highest, are what a crop goes by
+COVER_CHUNK = 4096          # photos scored in one transaction
+
+
+def add_cover_columns(db: sqlite3.Connection) -> None:
+    have = {name for _, name, *_ in db.execute("PRAGMA table_info(face_photos)")}
+    for column in COVER_COLUMNS:
+        if column not in have:
+            db.execute(f"ALTER TABLE face_photos ADD COLUMN {column} INTEGER")
+
+
+def with_cover_columns(create: str) -> str:
+    """What sqlite_schema holds for face_photos, made by `create`, once add_cover_columns has run."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(create)
+        add_cover_columns(db)
+        return db.execute("SELECT sql FROM sqlite_schema WHERE name = 'face_photos'").fetchone()[0]
+
+
 # Who each face is (#679), decided for all of them at once at the end of a build (name_faces): only faces with a
 # name have a row. person: the people.person_id it went to, merges followed then. score: how sure, as a likeness.
 # meta `names` holds the face model they are of, `names_inputs` the fingerprint of what they were made from; writing
@@ -936,7 +1021,8 @@ class Index:
                 db.execute("CREATE VIRTUAL TABLE ocr_text USING "
                            "fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3')")
             for table, sql in FACE_TABLES.items():
-                if db.execute("SELECT sql FROM sqlite_schema WHERE name = ?", (table,)).fetchone() != (sql,):
+                made = [(sql,), (with_cover_columns(sql),)] if table == "face_photos" else [(sql,)]
+                if db.execute("SELECT sql FROM sqlite_schema WHERE name = ?", (table,)).fetchone() not in made:
                     for other in FACE_TABLES:
                         db.execute(f"DROP TABLE IF EXISTS {other}")
                     db.execute("DELETE FROM meta WHERE key = 'faces'")
@@ -944,6 +1030,7 @@ class Index:
                         db.execute(create)
                     db.execute("DROP TABLE IF EXISTS face_names")  # of the faces that are gone
                     break
+            add_cover_columns(db)
             if db.execute("SELECT sql FROM sqlite_schema WHERE name = 'face_names'").fetchone() != (NAMES_TABLE,):
                 db.execute("DROP TABLE IF EXISTS face_names")
                 db.execute("DELETE FROM meta WHERE key IN ('names', 'names_inputs')")
@@ -1158,6 +1245,7 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             choose_for_text(db, model, models, named + [photo for photo, *_ in todo], args.photo)
         done["text"] = read_text(db, ocr, photos, args, may_use_gpu, report)
         done["faces"] = read_faces(db, faces, models, photos, args, may_use_gpu, report)
+        score_covers(db, model, photos, args.photo)
         done["needs_thumbnail"] = count_needs_thumbnail(args.cache_dir, photos, embedded_rows(db, args.photo),
                                                         face_rows(db, args.photo), faces)
         # Not in a build of some photos: that comes again and again as larger images are fetched.
@@ -1202,6 +1290,8 @@ def embed_photos(db: sqlite3.Connection, model, models: Path, new: list[tuple[Ph
                                "image_key = excluded.image_key, vector = excluded.vector, rendition = excluded.rendition",
                                [(*photo.id, photo.image_key, vector, rendition)
                                 for ((_, photo, rendition, _), _), vector in zip(readable, vectors)])
+                db.executemany("UPDATE face_photos SET look = NULL WHERE source_id = ? AND asset_id = ?",
+                               [photo.id for (_, photo, *_), _ in readable])
                 # Skipped because of what the preview showed: choose_for_text decides again, by the new vector.
                 db.executemany("DELETE FROM ocr WHERE source_id = ? AND asset_id = ? AND state = 'skipped'",
                                [photo.id for (kind, photo, *_), _ in readable if kind == "sharpened"])
@@ -1393,6 +1483,8 @@ def choose_for_text(db: sqlite3.Connection, model, models: Path, photos: list[Ph
                 old = rows.get(photo.id)
                 if photo.screenshot or scores.get(photo.id, -1) >= model.text_threshold:
                     state = old.state if old and old.state != "skipped" else "waiting"
+                    if old and old.state == "skipped":  # now it counts as text in its cover score
+                        db.execute("UPDATE face_photos SET look = NULL WHERE source_id = ? AND asset_id = ?", photo.id)
                 elif photo.id in scores:
                     state = "skipped"
                     if old:
@@ -1448,7 +1540,7 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
                         "height, bad_medium) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source_id, asset_id) DO UPDATE SET "
                         "state = excluded.state, model = excluded.model, rendition = excluded.rendition, "
                         "medium_key = excluded.medium_key, width = excluded.width, height = excluded.height, "
-                        "bad_medium = excluded.bad_medium RETURNING id",
+                        "bad_medium = excluded.bad_medium, look = NULL RETURNING id",
                         (*photo.id, "failed" if found is None else "read", photo.image_key, faces.name,
                          file and file.rendition, file and file.key, *size, bad)).fetchone()
                     rows = [(photo_id, n, *face) for n, face in enumerate(found or ())]
@@ -1467,6 +1559,91 @@ def read_faces(db: sqlite3.Connection, faces, models: Path, photos: list[Photo],
     return {"read": counts["read"], "failed": counts["failed"], "found": counts["found"],
             **{key: left[key] for key in FACES_WAITING}, "provider": provider,
             "seconds": round(time.monotonic() - started, 1)}
+
+
+def cover_rule(model) -> str:
+    """Changes with anything a cover score depends on, so that all photos are scored again."""
+    rule = json.dumps([model.name, model.revision, model.cover_directions, model.cover_look, model.cover_place,
+                       model.cover_undressed, LOOK_POINTS, PLACE_POINTS, PLACE_MOST, TEXT_PENALTY, UNDRESSED_PENALTY,
+                       FOCUS_FACE, text_rule(model)])
+    return hashlib.sha256(rule.encode()).hexdigest()[:12]
+
+
+def covers_due(db: sqlite3.Connection, model) -> bool:
+    """The next build of all scores every cover: none were yet, or by another rule."""
+    return (bool(getattr(model, "cover_directions", ()))
+            and db.execute("SELECT value FROM meta WHERE key = 'covers'").fetchone() != (cover_rule(model),))
+
+
+# The photos that can be scored and aren't: with a vector of their picture now, and looked at for text.
+UNSCORED = ("face_photos p "
+            "CROSS JOIN embeddings e ON e.source_id = p.source_id AND e.asset_id = p.asset_id AND e.image_key = p.image_key "
+            "CROSS JOIN ocr o ON o.source_id = p.source_id AND o.asset_id = p.asset_id WHERE p.look IS NULL")
+
+
+def covers_missing(db: sqlite3.Connection, model) -> bool:
+    """A build of all has covers to score: by the rule now, or those that a stopped build left."""
+    return covers_due(db, model) or (bool(getattr(model, "cover_directions", ())) and has_ocr(db)
+                                     and db.execute(f"SELECT 1 FROM {UNSCORED} LIMIT 1").fetchone() is not None)
+
+
+def focus(boxes: list[tuple[int, int, int, int]], width: int, height: int) -> tuple[int | None, int | None]:
+    """The centre of the box around the main faces, each (x, y, width, height), in percent of the picture."""
+    if not boxes:
+        return None, None
+    least = FOCUS_FACE * max(box[3] for box in boxes)
+    main = [box for box in boxes if box[3] >= least]
+    x, y = (min(100, max(0, round(50 * (min(b[i] for b in main) + max(b[i] + b[i + 2] for b in main)) / size)))
+            for i, size in enumerate((width, height)))
+    return x, y
+
+
+def score_covers(db: sqlite3.Connection, model, photos: list[Photo], only: Set[str]) -> None:
+    """Scores as covers the photos not scored yet that have a vector and were looked at for text and faces. It
+    takes what is in the index: no model is loaded."""
+    directions = getattr(model, "cover_directions", ())
+    if not directions:
+        return
+    due = covers_due(db, model)
+    if due:
+        if only:  # the next build of all scores them all again
+            return
+        with db:
+            db.execute("UPDATE face_photos SET look = NULL")
+
+    import numpy as np
+
+    unit = np.stack([np.frombuffer(b85decode(d), np.int8) for d in directions]).astype(np.float32)
+    unit /= np.linalg.norm(unit, axis=1, keepdims=True)
+    screenshots = {p.id for p in photos if p.screenshot}
+    # As rows_of: those named are looked up, so that a batch costs the same in any library.
+    listed, named = ("json_each(:only) n CROSS JOIN ", " AND p.source_id = :source AND p.asset_id = n.value") if only else ("", "")
+    sql = (f"SELECT p.id, p.source_id, p.asset_id, p.width, p.height, o.state, e.vector FROM {listed}{UNSCORED} "
+           f"AND p.id > :after{named} ORDER BY p.id LIMIT {COVER_CHUNK}")
+    values = {"only": json.dumps([*only]), "source": SOURCE, "after": 0}
+    while rows := db.execute(sql, values).fetchall():
+        ids, sources, assets, widths, heights, states, vectors = zip(*rows)
+        values["after"] = ids[-1]
+        likeness = np.frombuffer(b"".join(vectors), "<f2").reshape(len(rows), -1).astype(np.float32) @ unit.T
+        penalty = np.array([TEXT_PENALTY * (state != "skipped" or (source, asset) in screenshots)
+                            for source, asset, state in zip(sources, assets, states)])
+        penalty += UNDRESSED_PENALTY * (likeness[:, 4] > model.cover_undressed)
+        mean, deviation = model.cover_look
+        look = np.rint(LOOK_POINTS * (likeness[:, 0] - mean) / deviation).astype(int) - penalty
+        mean, deviation = model.cover_place
+        place = np.clip(np.rint(PLACE_POINTS * (likeness[:, 1:4].max(axis=1) - mean) / deviation),
+                        -PLACE_MOST, PLACE_MOST).astype(int)
+        boxes = {}
+        for photo, *box in db.execute("SELECT photo, x, y, width, height FROM faces "
+                                      "WHERE photo IN (SELECT value FROM json_each(?))", (json.dumps(ids),)):
+            boxes.setdefault(photo, []).append(box)
+        with db:
+            db.executemany("UPDATE face_photos SET look = ?, place = ?, focus_x = ?, focus_y = ? WHERE id = ?",
+                           [(a, b, *focus(boxes.get(row, []), width, height), row)
+                            for row, a, b, width, height in zip(ids, look.tolist(), place.tolist(), widths, heights)])
+    if due:  # only now: a build that was stopped leaves them due, so that another one is started for them
+        with db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('covers', ?)", (cover_rule(model),))
 
 
 def current(row: ReadRow | None, faces, photo: Photo) -> bool:
@@ -1977,7 +2154,7 @@ def name_all_faces(db: sqlite3.Connection, faces, args: argparse.Namespace,
 def status(args: argparse.Namespace, model, ocr, faces) -> dict:
     index = Index(args.data_dir / "index.db", model)
     photos = live_photos(args.data_dir / "catalog.db")
-    state, known, texts, seen, found, crops, unnamed = index.state(), {}, {}, {}, {}, None, False
+    state, known, texts, seen, found, crops, unnamed, unscored = index.state(), {}, {}, {}, {}, None, False, False
     if state == "ok":
         with closing(reading(args, index.path)) as db:
             known = embedded_rows(db)
@@ -1988,6 +2165,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
                 found = dict(db.execute("SELECT photo, COUNT(*) FROM faces GROUP BY photo"))
                 current_crops, crops = crops_known(db, faces, args)
                 unnamed = names_due(db, faces, naming_inputs(db, faces, current_crops)[0])
+                unscored = covers_missing(db, model)
     if crops is None:
         _, crops = crops_known(None, faces, args)
     stale = [p for p in photos if not embedded(known.get(p.id), p)]
@@ -2020,6 +2198,7 @@ def status(args: argparse.Namespace, model, ocr, faces) -> dict:
         "faces": {"found": sum(found.get(row.id, 0) for p in photos if current(row := seen.get(p.id), faces, p)),
                   "crops": len(crops), "names_due": unnamed, **{key: looked_at[key] for key in ("read", "failed", *FACES_WAITING)}},
         "face_model": faces.name,
+        "covers_due": unscored,
     }
 
 

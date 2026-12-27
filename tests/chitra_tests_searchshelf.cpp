@@ -794,6 +794,187 @@ private slots:
         QCOMPARE(library.shown(backend), QString("0 1 2"));
     }
 
+    // The picture of a group is its best photo (#843), by the index's scores and the catalog's facts: another for a
+    // place than for its days. Without scores the facts decide, and the counts are the same however it is.
+    void shelfCoversAreTheBestPhotos() {
+        using chitra::query::ShelfPlaces;
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("c", QDate(2026, 1, 3), 2, 4); // 0-3 on the 3rd, 4-7 on the 2nd
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 35.68, longitude = 139.69 WHERE asset_id != '" + rows[7].id.toUtf8() + "';"
+                                "INSERT INTO asset_towns SELECT rowid, latitude, longitude, 'Tokyo' FROM assets WHERE latitude IS NOT NULL;"
+                                "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'p1', 'Anna', 1);"));
+        SearchWorker worker(opts.dataDir);
+        worker.faces("p1", {rows[0].id, rows[5].id});
+        const auto change = [&](int row, const char *set) {
+            return execSql(dbPath, QByteArray("UPDATE assets SET ") + set + " WHERE asset_id = '" + rows[row].id.toUtf8() + "';");
+        };
+        const auto at = [&](const chitra::query::Shelf::Group &group) {
+            const auto row = std::find_if(rows.cbegin(), rows.cend(), [&](const SyncRow &r) { return group.cover == "icloud|" + r.id; });
+            return row == rows.cend() ? -1 : int(row - rows.cbegin());
+        };
+        // The rows of the covers: of the 3rd, the 2nd, all, Japan (and its state, which has all of its photos), Tokyo.
+        chitra::query::Shelf found;
+        const auto covers = [&](bool indexed = true, bool people = true) -> QString {
+            QString error;
+            const auto none = [] { return false; };
+            chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+            chitra::IndexReader index(opts.dataDir), again(opts.dataDir);
+            if (!catalog.open(&error) || (indexed && !(index.open(false) && again.open(false))))
+                return "not open: " + error;
+            found = catalog.shelf({}, indexed ? &index : nullptr, {}, ShelfPlaces::Regions, indexed && people, none, &error);
+            const auto towns = catalog.shelf({}, indexed ? &again : nullptr, {}, ShelfPlaces::Towns, false, none, &error);
+            if (!error.isEmpty() || found.total != 8 || found.days.size() != 2 || found.regions.size() != 1 || towns.towns.size() != 1)
+                return "wrong groups: " + error;
+            if (found.days.at(20260103).photos != 4 || found.days.at(20260102).photos != 4 || found.best.photos != 8
+                || found.regions.cbegin()->photos != 7 || towns.towns.value("Tokyo").photos != 7)
+                return "wrong counts";
+            if (indexed && people && found.people.value("Anna").photos != 2)
+                return "wrong people";
+            return QStringLiteral("%1 %2 %3 %4 %5").arg(at(found.days.at(20260103))).arg(at(found.days.at(20260102))).arg(at(found.best))
+                .arg(at(*found.regions.cbegin())).arg(at(towns.towns.value("Tokyo")));
+        };
+        // Nothing tells them apart: the newest.
+        QCOMPARE(covers(false), QString("0 4 0 0 0"));
+        QCOMPARE(covers(), QString("0 4 0 0 0"));
+        // The catalog's facts, the same without an index, without scores, and in an index from before there were any.
+        QVERIFY(change(2, "has_adjustments = 1"));     // a receipt, cropped
+        QVERIFY(change(4, "media_kinds = 1"));         // a video
+        QVERIFY(change(5, "media_kinds = 128"));       // a screenshot
+        for (const bool indexed : {false, true})
+            QCOMPARE(covers(indexed), QString("2 6 2 2 2"));
+        worker.dropLooks();
+        QCOMPARE(covers(), QString("2 6 2 2 2"));
+        QCOMPARE(int(found.days.at(20260103).focusX), -1);
+
+        worker.removeIndex();
+        SearchWorker scored(opts.dataDir);
+        scored.faces("p1", {rows[0].id, rows[5].id});
+        scored.look(rows[2].id, -600);
+        QCOMPARE(covers(), QString("0 6 0 0 0")); // the edited receipt loses to an ordinary photo
+        QVERIFY(change(3, "is_favorite = 1"));
+        QCOMPARE(covers(), QString("3 6 3 3 3")); // a favorite wins
+        scored.look(rows[3].id, -1000);
+        QCOMPARE(covers(), QString("0 6 0 0 0")); // but not one that nobody would want there
+        scored.look(rows[1].id, 80, 0, 30, 20);
+        QCOMPARE(covers(), QString("1 6 1 1 1"));
+        QCOMPARE(int(found.days.at(20260103).focusX), 30);
+        QCOMPARE(int(found.best.focusY), 20);
+        // What shows the place is the picture of the place only, and also where people can't be counted.
+        scored.look(rows[6].id, 0, 500, 70, 60);
+        for (const bool people : {true, false}) {
+            QCOMPARE(covers(true, people), QString("1 6 1 6 6"));
+            QCOMPARE(int(found.regions.cbegin()->focusX), 70);
+        }
+        scored.look(rows[7].id, 60, 600); // without a location it is of no place
+        QCOMPARE(covers(), QString("1 7 1 6 6"));
+    }
+
+    // Every list of the shelf has the best cover of its group, with the point to crop around.
+    void shelfListsHaveTheBestCovers() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        const auto &rows = library.rows;
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
+                        "INSERT INTO asset_towns SELECT rowid, latitude, longitude, 'Ottawa' FROM assets WHERE latitude > 45;"));
+        library.worker->look(rows[8].id, 200, 0, 90, 10);  // 26 December, in Ottawa
+        library.worker->look(rows[6].id, 0, 500, 40, 100); // 28 December, too
+        chitra::SearchSuggestions shelf({library.opts.dataDir, library.opts.cacheDir, false});
+        auto names = std::make_shared<chitra::SearchNames>(*placeNames(library.opts));
+        names->add({"Ottawa"}, {chitra::SearchChip::Place, "Ottawa", {}, {"Ottawa"}, 0, 0, chitra::SearchChip::kTown});
+        shelf.setNames(names);
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.years().isEmpty(), kWorkerMs);
+        const auto listed = [](const QVariantList &list) { return ShelfLibrary::listed(list, {"cover", "focusX", "focusY"}); };
+        const auto entry = [&](int row, const char *focus) { return thumb(rows[row].id) + ' ' + focus; };
+        QCOMPARE(listed(shelf.years()), entry(0, "0.5 0.5") + ", " + entry(8, "0.9 0.1"));
+        QCOMPARE(listed(shelf.months()), entry(34, "0.5 0.5") + ", " + entry(8, "0.9 0.1") + ", " + entry(0, "0.5 0.5"));
+        shelf.loadDays(20251226, 20251228);
+        QCOMPARE(listed(shelf.days()), entry(8, "0.9 0.1") + ", " + entry(7, "0.5 0.5") + ", " + entry(6, "0.4 1"));
+        QCOMPARE(ShelfLibrary::listed(shelf.places(), {"label"}), QString("Canada, Japan, Chile"));
+        QCOMPARE(listed(shelf.places()), entry(6, "0.4 1") + ", " + entry(0, "0.5 0.5") + ", " + entry(10, "0.5 0.5"));
+        shelf.setTyped("otta");
+        QTRY_COMPARE_WITH_TIMEOUT(listed(shelf.towns()), entry(6, "0.4 1"), kWorkerMs);
+    }
+
+    // A recent search gets the best photo that the shelf's count for its chips finds, kept between runs. One with a
+    // description keeps its best match.
+    void recentSearchesHaveTheBestPhoto() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        const auto &rows = library.rows;
+        library.worker->look(rows[2].id, 200, 0, 20, 30);
+        const auto pictures = [](chitra::SearchSuggestions *shelf) { return ShelfLibrary::listed(shelf->recents(), {"cover", "focusX", "focusY"}); };
+        const QString best = thumb(rows[2].id) + " 0.2 0.3";
+        {
+            chitra::Backend backend(library.opts, nullptr);
+            QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+            chitra::SearchController *search = backend.search();
+            chitra::SearchSuggestions *shelf = search->suggestions();
+            QSignalSpy loaded(shelf, &chitra::SearchSuggestions::recentsChanged);
+            QVERIFY(loaded.wait(kWorkerMs));
+            search->run("anna japan");
+            QVERIFY(searchEnds(search));
+            QCOMPARE(pictures(shelf), thumb(rows[0].id) + " 0.5 0.5"); // nothing is counted with the shelf closed
+            QCOMPARE(shelf->countsBegun(), 0);
+            shelf->setActive(true);
+            QTRY_COMPARE_WITH_TIMEOUT(pictures(shelf), best, kWorkerMs);
+            QCOMPARE(shelf->countsBegun(), 1); // the shelf's own
+            // Searched for again with the shelf closed, it stays.
+            shelf->setActive(false);
+            backend.leaveSearch();
+            search->run("anna japan");
+            QVERIFY(searchEnds(search));
+            QCOMPARE(pictures(shelf), best);
+            // The count is there before the search ends, or after: the same.
+            backend.leaveSearch();
+            shelf->setActive(true);
+            QVERIFY(search->pickPerson("Anna"));
+            QVERIFY(searchEnds(search));
+            QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady(), kWorkerMs);
+            QVERIFY(search->pickPerson("Ben"));
+            QVERIFY(searchEnds(search));
+            QTRY_COMPARE_WITH_TIMEOUT(pictures(shelf), best + ", " + best, kWorkerMs);
+        }
+        chitra::SearchSuggestions again({library.opts.dataDir, library.opts.cacheDir, false});
+        QTRY_COMPARE_WITH_TIMEOUT(pictures(&again), best + ", " + best, kWorkerMs);
+
+        // The count is of the chips alone, and the description has a best match among them.
+        again.forgetRecent(1);
+        const QVector<chitra::SearchChip> chips{{chitra::SearchChip::Person, "Anna", "anna", {"Anna"}},
+                                                {chitra::SearchChip::Person, "Cy", "cy", {"Cy"}}};
+        again.setNames(placeNames(library.opts));
+        again.setChips(chips);
+        again.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(again.isReady(), kWorkerMs);
+        again.remember({chips, "dogs"}, "icloud|" + rows[1].id);
+        QCOMPARE(pictures(&again), thumb(rows[1].id) + " 0.5 0.5, " + best);
+        again.endSearch();
+        again.remember({chips, {}}, "icloud|" + rows[1].id); // the count is there already
+        QCOMPARE(pictures(&again), best + ", " + thumb(rows[1].id) + " 0.5 0.5, " + best);
+    }
+
+    // The picture of a search by description is its best match, cropped around the faces in it.
+    void aDescribedSearchsPictureHasItsFaces() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        library.worker->find({library.rows[1].id, library.rows[2].id}, {0.5, 0.4});
+        library.worker->look(library.rows[1].id, 0, 0, 90, 10);
+        library.worker->look(library.rows[2].id, 300, 0, 20, 30);
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        QSignalSpy loaded(search->suggestions(), &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(loaded.wait(kWorkerMs));
+        search->run("anna japan dogs");
+        QVERIFY(searchEnds(search));
+        QCOMPARE(search->text(), QString("dogs"));
+        QCOMPARE(ShelfLibrary::listed(search->suggestions()->recents(), {"cover", "focusX", "focusY"}), thumb(library.rows[1].id) + " 0.9 0.1");
+    }
+
     // A date and a kind of photo filter the view, and find their photos only as it reads them: such a search is kept
     // as a recent one once it has some, with the first of them for its picture (#710).
     void viewFiltersAreRememberedWithTheirPhotos() {

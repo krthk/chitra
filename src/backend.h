@@ -26,6 +26,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "albumsmodel.h"
 #include "cachelimit.h"
@@ -945,6 +946,8 @@ private:
     void settleSaveProblem();
     void updateActiveMonthForRow(int rowIndex);
     void rebuildSummariesIfActive();
+    void readLooks();
+    void forgetLooks(); // those of other photos than now, or for a view that closed
     void setNotice(const QString &msg, int ms = 4000);
     void clearFavoriteWrite();
     void reconcileFavoriteWrite();
@@ -1281,6 +1284,13 @@ private:
     bool m_utilitiesOpen = false;
     QVariantList m_yearSummaries;
     QVariantList m_monthSummaries;
+    QString m_summariesOf; // the granularity the lists are of, for the view shown now
+    // How the photos of the grid look as covers (#843), by flat index: only while Years or Months shows.
+    enum class Looks { None, Reading, Known };
+    Looks m_looksState = Looks::None;
+    bool m_hasIndex = true;            // false: none when the catalog was last read, so there is nothing to wait for
+    std::vector<PhotoLook> m_looks;    // empty: no index, so the catalog's facts decide
+    std::atomic<int> m_looksRead = 0;  // the newest read: an older one stops, and what it found is for nothing
     qint64 m_lastThumbBytes = -1;
     qint64 m_lastPreviewBytes = 0;
     int m_previewFiles = 0;

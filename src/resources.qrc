@@ -22,6 +22,7 @@
         <file alias="LoadingThumbnail.qml">LoadingThumbnail.qml</file>
         <file alias="TimelineRail.qml">TimelineRail.qml</file>
         <file alias="CompressedViews.qml">CompressedViews.qml</file>
+        <file alias="CoverImage.qml">CoverImage.qml</file>
         <file alias="WheelScroller.qml">WheelScroller.qml</file>
         <file alias="InfoPanel.qml">InfoPanel.qml</file>
         <file alias="PreferencesSheet.qml">PreferencesSheet.qml</file>

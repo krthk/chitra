@@ -18,10 +18,25 @@ enum AssetFlag : quint8 {
     FlagLivePhoto = 1 << 2,
     FlagEdited    = 1 << 3,
     FlagShared    = 1 << 4,
-    // In a GridAsset only: what the hero picker needs of the filename (CatalogDb::streamGridAssets).
+    // For picking covers (heropicker.h) only: what a GridAsset has of the filename (CatalogDb::streamGridAssets),
+    // and what assets.media_kinds says where a cover is picked without one.
     FlagScreenshotName = 1 << 5,
     FlagPngName        = 1 << 6,
+    FlagPanorama       = 1 << 7,
 };
+
+// What the image index says of a photo as a cover (#843, docs/architecture.md). As made: not scored.
+struct PhotoLook {
+    qint16 look = 0;   // points as a cover
+    qint16 place = 0;  // more points for showing where it was taken
+    qint8 focusX = -1; // where its faces are, in percent of the picture; -1: none
+    qint8 focusY = -1;
+};
+
+// The same as QML gets it, 0 to 1: the middle where there are no faces.
+inline double focusPoint(qint8 percent) {
+    return percent < 0 ? 0.5 : percent / 100.0;
+}
 
 // The library switcher's choice (#22): the user's own library, the iCloud Shared Library, or both.
 enum class Library : quint8 { Both, Personal, Shared };
@@ -151,12 +166,13 @@ struct GeoAsset {
     QString sourceId;
     QString assetId;
     QString filename;
-    QString thumbChecksum;
     qint64 captureEpochMs = 0;
     double latitude = 0.0;
     double longitude = 0.0;
     quint8 flags = FlagNone;
     qint32 localDay = 0; // yyyymmdd where it was taken; 0 if unknown
+    PhotoLook look = {};
+    qint16 coverScore = 0; // as the cover of a place, from all of these (MapController)
 
     bool isVideo() const { return (flags & FlagVideo) != 0; }
     bool isLivePhoto() const { return (flags & FlagLivePhoto) != 0; }
