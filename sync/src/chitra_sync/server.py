@@ -1376,7 +1376,8 @@ class SyncServer(CloudKitReading):
         # The catalog goes first. A sync whose requests start failing would otherwise store
         # what it has and save a position past changes it never applied.
         self.db.close()
-        self._stop_event.set()
+        with self._downloader.commit_lock:  # no download leaves its file after this
+            self._stop_event.set()
         self._auth_ready.clear()
         with self._state_lock:
             guard = self._session_guard

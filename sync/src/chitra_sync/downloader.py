@@ -148,6 +148,7 @@ class Downloader:
         self._on_cancel = on_cancel
         self._app_here = app_here
 
+        self.commit_lock = threading.Lock()  # held to give a file its name, and to end that (_retire)
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)  # download workers and uploads wait here
         self._dl_heap: list[tuple[int, int, int, str, str, int]] = []
@@ -785,7 +786,10 @@ class Downloader:
                 handle.flush()
                 os.fsync(handle.fileno())
 
-            os.replace(tmp_name, target)
+            with self.commit_lock:
+                if self._stop_event.is_set():
+                    return 0
+                os.replace(tmp_name, target)
             replaced = True
             return total_bytes
         finally:

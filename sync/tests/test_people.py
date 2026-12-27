@@ -10,6 +10,7 @@ import contextlib
 import shutil
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 from scale_harness import make_server
 
+from chitra_sync import downloader as downloader_mod
 from chitra_sync import records as records_mod
 from chitra_sync import reading as reading_mod
 from chitra_sync import server as S
@@ -396,6 +398,36 @@ class PeopleTests(unittest.TestCase):
                 self.zone.crop_status = {}
                 self.sync()
                 self.assert_complete()
+
+    def test_signing_out_leaves_no_time_for_a_late_file(self) -> None:
+        """Nothing gets its name after sign-out has begun to remove files, or for the next account (#815)."""
+        for held, files in (("fsync", 0), ("replace", 1)):
+            with self.subTest(held):
+                self.setUp()
+                self.restart()
+                reached, go_on, signed_out = threading.Event(), threading.Event(), threading.Event()
+                real = getattr(downloader_mod.os, held)
+
+                def hold(*args: Any) -> None:
+                    reached.set()
+                    go_on.wait(10)
+                    real(*args)
+
+                def sign_out() -> None:
+                    self.srv = old.handle_command({"cmd": "sign_out"})
+                    signed_out.set()
+                old = self.srv
+                with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0), patch.object(downloader_mod.os, held, hold):
+                    old.handle_command(START)
+                    self.assertTrue(reached.wait(10))
+                    leaving = threading.Thread(target=sign_out)
+                    leaving.start()
+                    # Before the file has its name, sign-out goes ahead; while it gets it, sign-out waits.
+                    self.assertEqual(signed_out.wait(10 if held == "fsync" else 0.3), held == "fsync")
+                    go_on.set()
+                    leaving.join(10)
+                    old._sync_thread.join(10)
+                self.assertEqual(len(self.files()), files)
 
     def test_crops_that_always_fail_do_not_use_up_every_pass(self) -> None:
         for n in range(5, 12):
