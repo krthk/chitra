@@ -162,6 +162,11 @@ struct AlbumInfo {
 };
 
 // Compact geospatial entry loaded off the GUI thread ONLY when Map view is open.
+// The smallest box that holds some places, in degrees.
+struct GeoBounds {
+    double minLat = 0.0, maxLat = 0.0, minLon = 0.0, maxLon = 0.0;
+};
+
 struct GeoAsset {
     QString sourceId;
     QString assetId;

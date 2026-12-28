@@ -1505,6 +1505,26 @@ CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const
     return out;
 }
 
+std::optional<GeoBounds> CatalogDb::geoBounds(Library library) const {
+    QMutexLocker locker(&m_mutex);
+    if (!m_db)
+        return std::nullopt;
+    const QByteArray sql = (QStringLiteral("SELECT MIN(latitude), MAX(latitude), MIN(longitude), MAX(longitude) FROM assets "
+                                           "WHERE is_deleted = 0 AND is_hidden = 0 "
+                                           "AND latitude IS NOT NULL AND longitude IS NOT NULL")
+                            + excludeNonLibrarySql(QLatin1String("source_id"), hasSharedAlbumsSourceLocked())
+                            + librarySql(library, QLatin1String("")) + QLatin1Char(';')).toUtf8();
+    sqlite3_stmt *stmt = nullptr;
+    if (!readOkLocked(sqlite3_prepare_v2(m_db, sql.constData(), int(sql.size()), &stmt, nullptr)))
+        return std::nullopt;
+    std::optional<GeoBounds> bounds;
+    if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_type(stmt, 0) != SQLITE_NULL)
+        bounds = GeoBounds{sqlite3_column_double(stmt, 0), sqlite3_column_double(stmt, 1),
+                           sqlite3_column_double(stmt, 2), sqlite3_column_double(stmt, 3)};
+    readOkLocked(sqlite3_finalize(stmt));
+    return bounds;
+}
+
 QVector<GeoAsset> CatalogDb::loadGeoAssets(Library library) const {
     QMutexLocker locker(&m_mutex);
     QVector<GeoAsset> out;

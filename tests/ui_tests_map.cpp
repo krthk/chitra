@@ -89,6 +89,46 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Places opens on the photos and stays there: no tile of another view is drawn first.
+    void mapOpensOnThePhotosWithoutAJump() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-opening", "en", false, seedInfoCatalog));
+        auto *map = ui.backend->mapController();
+        auto *tiles = qobject_cast<QAbstractItemModel *>(map->tileModel());
+        for (int visit = 0; visit < 2; ++visit) {
+            QStringList views;
+            const auto drawn = connect(map, &chitra::MapController::viewportChanged, this, [&] {
+                if (tiles->rowCount() > 0)
+                    views << QString("%1 %2 %3").arg(map->zoom(), 0, 'f', 3).arg(map->centerLat(), 0, 'f', 3)
+                                 .arg(map->centerLon(), 0, 'f', 3);
+            });
+            // A big library is still being read when the page is there.
+            QVERIFY(ui.ioPool->waitForDone(10000));
+            QSemaphore busy;
+            for (int i = 0; i < 2; ++i)
+                ui.ioPool->start([&busy] { busy.acquire(); });
+            auto free = qScopeGuard([&] { busy.release(2); ui.ioPool->waitForDone(); });
+            click(ui.window, named(ui.root, "navMap"));
+            QTRY_VERIFY(named(ui.root, "mapViewport") && named(ui.root, "mapViewport")->width() > 0);
+            QVERIFY(!ui.window->grabWindow().isNull()); // laid out and drawn
+            QCOMPARE(tiles->rowCount(), 0);
+            QVERIFY(map->loading());
+            free.dismiss();
+            busy.release(2);
+            QVERIFY(ui.ioPool->waitForDone(10000));
+            QTRY_VERIFY(!map->loading());
+            QTRY_VERIFY(map->visiblePhotoCount() > 0);
+            QVERIFY(tiles->rowCount() > 0);
+            disconnect(drawn);
+            views.removeDuplicates();
+            QVERIFY2(views.size() == 1, qPrintable(views.join(" | ")));
+            map->setCenterAndZoom(-40, 100, 5); // left somewhere else
+            click(ui.window, named(ui.root, "navAll"));
+            QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // The zoom column stays one clean stack: equal buttons on one axis, each icon's ink
     // centred on its button (font glyphs for + − ◎ sat off-centre and in mixed weights),
     // and the buttons zoom by one level and fit.

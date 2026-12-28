@@ -540,7 +540,9 @@ void MapController::setDisplayMetrics(double viewportWidth, double viewportHeigh
         m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
                                           int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
     }
-    if (sizeChanged)
+    if (sizeChanged && m_openedOn)
+        openOn(m_openedOn);
+    else if (sizeChanged)
         recomputeViewport();
 }
 
@@ -554,6 +556,8 @@ void MapController::setBottomInset(double inset) {
 
 void MapController::loadFromCatalog(bool autoFit, Library library) {
     const int gen = m_loadGen.fetch_add(1) + 1;
+    autoFit = autoFit || m_fitPending; // the load this one replaces was to fit the map
+    m_fitPending = autoFit && !m_hasFittedOnce && m_ioPool;
     // Photos on the map stay as they are while the catalog does, and so does what is said of them.
     const qint64 shown = autoFit ? 0 : m_pointsRevision;
     if (shown == 0)
@@ -601,6 +605,12 @@ void MapController::loadFromCatalog(bool autoFit, Library library) {
                 return;
             }
             onGui([self] { self->setLoading(true); });
+            if (autoFit) {
+                onGui([self, bounds = db.geoBounds(read)] {
+                    if (self->m_fitPending)
+                        self->openOn(bounds);
+                });
+            }
             loaded = db.loadGeoAssets(read);
             if (db.readFailed())
                 revision = 0;
@@ -650,8 +660,28 @@ void MapController::setGeoAssetsForTest(QVector<GeoAsset> assets, bool autoFit) 
     applyLoadedAssets(std::move(assets), autoFit);
 }
 
+void MapController::openOn(const std::optional<GeoBounds> &bounds) {
+    m_fitPending = false;
+    m_openedOn = bounds;
+    if (!bounds) {
+        recomputeViewport();
+        return;
+    }
+    m_hasFittedOnce = true;
+    fitView(*bounds);
+}
+
+// The map was told what to show, so fitting it to all photos would undo that.
+void MapController::wasSentElsewhere() {
+    m_openedOn.reset();
+    if (std::exchange(m_fitPending, false))
+        m_hasFittedOnce = true;
+}
+
 void MapController::applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit) {
     m_loading = false;
+    m_fitPending = false;
+    m_openedOn.reset();
     ++m_loads;
     m_pointsRevision = 0;
     m_requestedCovers.clear();
@@ -681,6 +711,8 @@ void MapController::applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit) {
 
 void MapController::clear() {
     m_loadGen.fetch_add(1);
+    m_fitPending = false;
+    m_openedOn.reset();
     m_regions.reset();
     if (m_tileProvider)
         m_tileProvider->clearMemoryCache();
@@ -719,6 +751,7 @@ void MapController::panByPixels(double dx, double dy) {
     const double cy = latToWorldY(m_centerLat) - dy / worldPx;
     m_centerLon = worldXToLon(cx);
     m_centerLat = worldYToLat(cy);
+    m_openedOn.reset();
     recomputeViewport();
 }
 
@@ -742,6 +775,7 @@ void MapController::zoomAt(double deltaZoom, double anchorX, double anchorY) {
     m_zoom = nextZoom;
     m_centerLon = worldXToLon(newCenterWorldX);
     m_centerLat = worldYToLat(newCenterWorldY);
+    m_openedOn.reset();
     recomputeViewport();
 }
 
@@ -757,12 +791,16 @@ void MapController::setCenterAndZoom(double lat, double lon, double zoom) {
     m_centerLat = clampLat(lat);
     m_centerLon = wrapLon(lon);
     m_zoom = std::clamp(zoom, minimumZoom(), kMaxZoom);
+    wasSentElsewhere();
     recomputeViewport();
 }
 
 void MapController::fitAllPhotos() {
+    if (m_fitPending || m_openedOn)
+        return; // under way, or done
     if (m_points.isEmpty()) {
         setCenterAndZoom(20.0, 0.0, 2.5);
+        m_hasFittedOnce = false; // photos still being read are fitted when they are here
         return;
     }
     double minLat = 90.0, maxLat = -90.0;
@@ -777,16 +815,21 @@ void MapController::fitAllPhotos() {
 }
 
 void MapController::fitBounds(double minLat, double maxLat, double minLon, double maxLon) {
+    wasSentElsewhere();
+    fitView({minLat, maxLat, minLon, maxLon});
+}
+
+void MapController::fitView(GeoBounds bounds) {
     // Keep pins comfortably inside the visible map area (above any open overlay drawer)
     // and clear of the floating zoom controls.
     const double usableH = std::max(140.0, m_viewportHeight - m_bottomInset);
     const double padW = std::max(120.0, m_viewportWidth - 200.0);
     const double padH = std::max(120.0, usableH - 160.0);
 
-    const double x0 = lonToWorldX(minLon);
-    const double x1 = lonToWorldX(maxLon);
-    const double y0 = latToWorldY(maxLat); // smaller y = further north
-    const double y1 = latToWorldY(minLat);
+    const double x0 = lonToWorldX(bounds.minLon);
+    const double x1 = lonToWorldX(bounds.maxLon);
+    const double y0 = latToWorldY(bounds.maxLat); // smaller y = further north
+    const double y1 = latToWorldY(bounds.minLat);
 
     const double dx = std::abs(x1 - x0);
     const double dy = std::abs(y1 - y0);
@@ -810,6 +853,8 @@ void MapController::fitBounds(double minLat, double maxLat, double minLon, doubl
 }
 
 void MapController::recomputeViewport() {
+    if (m_fitPending)
+        return;
     // At most one world's width is visible, including after a window resize.
     m_zoom = std::clamp(m_zoom, minimumZoom(), kMaxZoom);
     // Clamp the whole viewport inside the finite north/south Mercator extent.

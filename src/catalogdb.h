@@ -124,6 +124,8 @@ public:
     // Geospatial index (Map view)
     int countGeoAssets(Library library = Library::Both) const;
     QVector<GeoAsset> loadGeoAssets(Library library = Library::Both) const;
+    // The box around all of loadGeoAssets(), much sooner than those are read. Empty when there are none.
+    std::optional<GeoBounds> geoBounds(Library library = Library::Both) const;
     bool setAssetLocation(const QString &sourceId, const QString &assetId, double latitude, double longitude);
 
     // Info panel (F1.4): what the in-RAM LightAsset leaves out. Read on demand, off the GUI thread.
