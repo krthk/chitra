@@ -1,4 +1,4 @@
-# Sync Protocol v30 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v31 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync`'s server, `sync/src/chitra_sync/hub.py` and `server.py`). The UI never talks to Apple;
@@ -146,6 +146,7 @@ locking anyway (v23; until v22 the app was served alone there).
 | 28 | `album_added.waiting`; `album_waiting`; `album_waiting_cancel`. A Shared Library photo without its record in `PrimarySync` waits instead of being `not_addable` |
 | 29 | `album_remove`, `shared_album_remove`; correlated `album_removed`, `shared_album_removed` |
 | 30 | `upload.post_album_id`: files uploaded to the library, then posted to a Shared Album; `shared_album_progress` and `shared_album_added` with `from_upload`, `waiting` and `last`; `hello.upload_posts` |
+| 31 | `sync_start.trigger` (`focus`): focus-triggered incremental sync skips re-listing Shared Albums while a recent clean listing is still fresh |
 
 Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
 an older sidecar refuses the new form as `invalid_request` without writing anything), v22, which dropped an event, and v23,
@@ -221,7 +222,7 @@ file-based paths. There is no adaptive quality.
 | `auth_2fa` | `code` | Submit the 6-digit code and trust the session |
 | `sign_out` | `remove_library` (bool, v11, optional) | Stop all work, drop the session cookies and saved Apple ID, then `sync_progress` `idle` and `auth_state` `needs_login`. The app's queued downloads are dropped without an `asset_failed` each. A request that is still running is not waited for; its result is discarded. Touches the catalog and cache only with `remove_library`, see [Removing the library](#removing-the-library-v11) |
 | `clear_library` | — | v6. Answers `account_mismatch`: replace the old account's library with the new account's. See below. Ignored in any other state |
-| `sync_start` | `mode`: `incremental` \| `full` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it. From a guest: [see below](#a-guests-sync-v20) |
+| `sync_start` | `mode`: `incremental` \| `full`, `trigger` (optional, v31): `focus` | Start a sync unless one is running; ignored while signed out. One that arrives while a stopped sync winds down runs right after it. When `trigger` is `focus` on an incremental sync, Shared Albums are not re-listed while a clean listing completed recently and no Shared Album write or pending post needs them; manual refreshes (`R`, no `trigger`) always list them. From a guest: [see below](#a-guests-sync-v20) |
 | `sync_stop` | — | v3. Stop the running sync at its next checkpoint (an interrupted crawl resumes from there on the next `sync_start`), then `sync_progress` `idle`. Drops a `sync_start` queued behind an earlier stop. Downloads are unaffected. A no-op when nothing runs |
 | `libraries_open` | — | v9. Open the libraries again if the Personal library isn't open, without a sync: no `sync_progress`, no saved position, and the pause stays. While paused, window focus and `R` send it instead of `sync_start`, only when signed in with writes on and `canAlbums` off. Ignored while signed out or the session isn't usable, once the Personal library is open, and while a discovery (sign-in's, a sync's, a download's or a write's) is under way: that one's result stands for it. A refused session ends as a sync's would; any other failure waits for the next `libraries_open`, sync or write |
 | `work_after_close` | `on` (bool) | v19. The setting `hello` told of was changed |

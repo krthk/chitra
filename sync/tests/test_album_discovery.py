@@ -246,3 +246,169 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.assertEqual(self.srv.db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY).sync_token,
                          checkpoint.sync_token)
         self.assertEqual(self.rows("SELECT title FROM albums WHERE album_id='late'"), [("Renamed",)])
+
+    def test_focus_sync_skips_shared_albums_during_cooldown_while_manual_and_writes_refresh(self):
+        now = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        shared_photo = _FakeAsset("shared-p1", "SHARED.JPG", now)
+        listing_calls = []
+        fail_listing = [False]
+
+        class FakeSharedAlbum:
+            id = "sa-1"
+            name = "Family"
+            _album_ctag = "tag-1"
+            sharing_type = "owned"
+            creation_date = now
+
+            def _get_len(self):
+                return 1
+
+            def _get_photos_at(self, offset, direction, page_size):
+                return [shared_photo] if offset == 0 else []
+
+        class PhotoStreamLibrary:
+            def refresh_albums(self):
+                listing_calls.append("list")
+                if fail_listing[0]:
+                    raise RuntimeError("shared streams timeout")
+                return {"sa-1": FakeSharedAlbum()}
+
+        self.api.photos._shared_library = PhotoStreamLibrary()
+        clock = [1000.0]
+
+        with patch.object(reading_mod, "_boottime_sec", side_effect=lambda: clock[0]):
+            # First run: initial Shared Albums sync always lists them.
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 1)
+            self.assertEqual(self.rows("SELECT asset_id FROM album_assets WHERE source_id='icloud_shared'"),
+                             [("shared-p1",)])
+
+            # Focus sync within cooldown skips Shared Albums listing while still reading photo zones.
+            clock[0] += 60.0
+            new_photo = _FakeAsset("photo-during-cooldown", "NEW.JPG", now + dt.timedelta(minutes=1))
+            self.primary.all._client.add_asset(new_photo)
+            self.primary._changes = [{"recordName": new_photo.id, "recordType": "CPLAsset"}]
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 1)
+            self.assertIn(("photo-during-cooldown",),
+                          self.rows("SELECT asset_id FROM assets WHERE source_id='icloud'"))
+            self.primary._changes = []
+
+            # Manual refresh (R) via sync_start clears cooldown and lists Shared Albums immediately.
+            self.srv.handle_command({"cmd": "sync_start", "mode": "incremental"})
+            self.srv._sync_thread.join(timeout=5.0)
+            self.assertEqual(len(listing_calls), 2)
+
+            # Focus sync again within cooldown skips.
+            clock[0] += 120.0
+            self.srv.handle_command({"cmd": "sync_start", "mode": "incremental", "trigger": "focus"})
+            self.srv._sync_thread.join(timeout=5.0)
+            self.assertEqual(len(listing_calls), 2)
+
+            # Invalidating a Shared Album tag (after a post or removal) forces focus sync to list again.
+            self.srv.db.read_shared_album_again("sa-1")
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 3)
+
+            # After cooldown expires, focus sync lists Shared Albums again.
+            clock[0] += reading_mod.SHARED_ALBUMS_FOCUS_COOLDOWN_SEC + 1.0
+            fail_listing[0] = True
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 4)
+
+            # A failed listing does not start a fresh cooldown: the next focus retries immediately.
+            fail_listing[0] = False
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 5)
+
+            # Full sync ignores cooldown even when triggered by focus.
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("full")
+            self.assertEqual(len(listing_calls), 6)
+
+            # A failed listing forced while an earlier cooldown is still active invalidates
+            # freshness so the next incremental focus sync retries immediately.
+            fail_listing[0] = True
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("full")
+            self.assertEqual(len(listing_calls), 7)
+            fail_listing[0] = False
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 8)
+
+            # A successful Shared Album post removal clears cooldown even though the album's
+            # sync_tag is preserved, so the next focus sync reconciles the remote album.
+            class RemovableAlbum(FakeSharedAlbum):
+                service = SimpleNamespace()
+                _album_location = "https://ss.invalid/"
+                _library = SimpleNamespace(shared_streams_url="https://ss.invalid/webgetalbumslist")
+
+            self.srv._icloud_writes = True
+            self.srv._shared_stream_lib = self.api.photos._shared_library
+            with patch.object(self.srv, "_list_shared_albums", return_value=[RemovableAlbum()]), \
+                 patch.object(server_mod, "delete_assets", return_value={"shared-p1": True}):
+                self.srv._write_shared_album_remove(
+                    {"event": "shared_album_removed", "id": 2, "album_id": "sa-1"}, ["shared-p1"])
+            self.assertEqual(self.srv.db.get_album_sync_tags("icloud_shared").get("sa-1"), "tag-1")
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 9)
+
+            # A post attempt that finds the album closed (closed=True, posted=False) also clears
+            # cooldown so the next focus sync reconciles the gone album.
+            import threading
+            with patch.object(self.srv, "_album_to_post_to", return_value=None):
+                self.srv._post_run(
+                    "sa-1", ["photo"], request_id=3, cancelled=threading.Event(),
+                    session=self.srv._current_session())
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 10)
+
+            # Invalidating freshness mid-sync (e.g. a concurrent removal) prevents the older
+            # listing from restoring freshness once it finishes.
+            orig_read = self.srv._read_shared_album
+
+            def invalidate_during_read(*args, **kwargs):
+                self.srv._invalidate_shared_albums_freshness()
+                return orig_read(*args, **kwargs)
+
+            self.srv.db.read_shared_album_again("sa-1")
+            with patch.object(self.srv, "_read_shared_album", side_effect=invalidate_during_read):
+                self.srv._sync_trigger = "focus"
+                self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 11)
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 12)
+
+            # A manual sync_start arriving while a focus sync has already passed photo reads
+            # queues a follow-up manual run instead of being dropped.
+            with self.srv._state_lock:
+                self.srv._sync_running = True
+                self.srv._sync_reading = False
+                self.srv._sync_trigger = "focus"
+                self.srv._sync_next_mode = None
+                self.srv._sync_next_trigger = "manual"
+            try:
+                self.srv.handle_command({"cmd": "sync_start", "mode": "incremental"})
+                with self.srv._state_lock:
+                    self.assertEqual(self.srv._sync_next_mode, "incremental")
+                    self.assertEqual(self.srv._sync_next_trigger, "manual")
+            finally:
+                with self.srv._state_lock:
+                    self.srv._sync_running = False
+                    self.srv._sync_next_mode = None
