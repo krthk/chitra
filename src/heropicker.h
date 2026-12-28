@@ -27,6 +27,8 @@ struct CoverFacts {
 };
 // The higher, the better a cover; of equals the newest is taken.
 int coverScore(const CoverFacts &photo);
+// Below this a photo shouldn't be a cover: a receipt, a screenshot, a blur. An ordinary one has at least 25, a video -200.
+constexpr int kPoorCover = -200;
 // What assets.media_kinds says that counts for a cover, where the filename and the size aren't read.
 quint8 coverFlags(int mediaKinds);
 

@@ -873,6 +873,68 @@ private slots:
         QCOMPARE(covers(), QString("1 7 1 6 6"));
     }
 
+    // The best photo of a country is in one of its states. The country takes another one, so that the two tiles differ,
+    // and of another day, so that they don't show the same scene. The states keep their best (#867).
+    void aCountryHasAnotherCoverThanItsStates() {
+        using chitra::query::ShelfPlaces;
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        // 0-2 on the 5th in California, 3-5 on the 4th there, 6-8 on the 3rd in Nevada, 9-11 on the 2nd in Ontario.
+        const QVector<SyncRow> rows = syncRows("c", QDate(2026, 1, 5), 4, 3);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const auto move = [&](std::initializer_list<int> which, const char *position) {
+            QByteArray sql;
+            for (const int row : which)
+                sql += QByteArray("UPDATE assets SET ") + position + " WHERE asset_id = '" + rows[row].id.toUtf8() + "';";
+            return execSql(dbPath, sql);
+        };
+        const char *const california = "latitude = 37.75, longitude = -119.6", *const nevada = "latitude = 39.5, longitude = -117.0",
+                   *const ontario = "latitude = 45.42, longitude = -75.7";
+        QVERIFY(move({0, 1, 2, 3, 4, 5}, california) && move({6, 7, 8}, nevada) && move({9, 10, 11}, ontario));
+        SearchWorker worker(opts.dataDir);
+        worker.look(rows[0].id, 0, 500);
+        worker.look(rows[1].id, 0, 450); // the same scene
+        worker.look(rows[3].id, 0, 300, 20, 30);
+        worker.look(rows[6].id, 0, 400);
+        const auto covers = [&](const chitra::query::Filters &filters = {}) -> QString {
+            QString error;
+            chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+            chitra::IndexReader index(opts.dataDir);
+            if (!catalog.open(&error) || !index.open(false))
+                return "not open: " + error;
+            const auto found = catalog.shelf(filters, &index, {}, ShelfPlaces::Regions, false, [] { return false; }, &error);
+            QStringList out;
+            chitra::Regions regions(QStringLiteral(":/regions/world.crg"));
+            for (auto it = found.regions.cbegin(); it != found.regions.cend(); ++it) {
+                const auto row = std::find_if(rows.cbegin(), rows.cend(), [&](const SyncRow &r) { return it->cover == "icloud|" + r.id; });
+                out << QStringLiteral("%1 %2 of %3 at %4").arg(regions.region(it.key()).name).arg(row - rows.cbegin()).arg(it->photos).arg(it->focusX);
+            }
+            out.sort();
+            return error + out.join(", ");
+        };
+        // Not 1, of the day of California's, nor 6, which is Nevada's. Canada has no state's tile beside it.
+        QCOMPARE(covers(), QString("California 0 of 6 at -1, Canada 9 of 3 at -1, Nevada 6 of 3 at -1, United States 3 of 9 at 20"));
+        // The other day has only poor ones: another of the same day, before the same one twice.
+        for (const int row : {3, 4, 5})
+            worker.look(rows[row].id, -600);
+        QCOMPARE(covers(), QString("California 0 of 6 at -1, Canada 9 of 3 at -1, Nevada 6 of 3 at -1, United States 1 of 9 at -1"));
+        // Nothing else is any good: the same one twice, before a receipt.
+        for (const int row : {1, 2, 7, 8})
+            worker.look(rows[row].id, -600);
+        QCOMPARE(covers(), QString("California 0 of 6 at -1, Canada 9 of 3 at -1, Nevada 6 of 3 at -1, United States 0 of 9 at -1"));
+        // A photo of each state: nothing else is there.
+        chitra::query::Filters one;
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_favorite = 1 WHERE asset_id IN ('" + rows[0].id.toUtf8() + "', '" + rows[6].id.toUtf8() + "');"));
+        one.favorite = true;
+        QCOMPARE(covers(one), QString("California 0 of 1 at -1, Nevada 6 of 1 at -1, United States 0 of 2 at -1"));
+        // The best photo of the country is in none of its states that have a tile: nothing repeats.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_favorite = 0;"));
+        QVERIFY(move({6, 7, 8}, california));
+        QCOMPARE(covers(), QString("Canada 9 of 3 at -1, United States 0 of 9 at -1"));
+    }
+
     // Every list of the shelf has the best cover of its group, with the point to crop around.
     void shelfListsHaveTheBestCovers() {
         ShelfLibrary library;

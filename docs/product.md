@@ -773,4 +773,9 @@ that shows the place, dates don't. Tiles crop around the faces. Albums keep iClo
 shelf opens no slower. Not chosen: the catalog's facts alone, which cropped receipts pass and which do little for
 someone who seldom marks favorites; and learning from the user's favorites, which was no better at the first pick.
 
+**Q78. Can a country and its state have the same cover (#867)?** ✅ **Decided (2026-12-27):** No, unless nothing else is
+any good. The country gives way, as it has more photos to choose from, and takes its best photo of a day that no state's
+cover is from. Not chosen: simply its next best photo (often the same scene seconds later), one of another state (poor
+where nearly all photos are of one), a collage (too small on a tile), and states only after picking a country.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
