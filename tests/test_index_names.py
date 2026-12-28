@@ -572,7 +572,8 @@ class LinksKeptTest(unittest.TestCase):
                 library.add()
             people, labels = 3, [(int(f), int(rng.integers(3))) for f in rng.choice(100, 8, replace=False)]
             refs = library.people[:3] + 0.1 * rng.normal(size=(3, library.dim)).astype(np.float32)
-            with mock.patch.object(chitra_index, "LINK_ROWS", 16), mock.patch.object(chitra_index, "LINK_COLUMNS", 40):
+            with mock.patch.object(chitra_index, "LINK_ROWS", 16), mock.patch.object(chitra_index, "LINK_COLUMNS", 40), \
+                    mock.patch.object(chitra_index, "LINK_EXACT", 64):
                 before, _, _ = self.check(library, None, people, labels, refs, "first")
                 worked, out_of = 0, 0
                 for step in range(40):
@@ -663,6 +664,53 @@ class LinksKeptTest(unittest.TestCase):
                 library.add(library.photos[ana][1].copy(), 2021.2)
         rows, all_rows = self.changed(copies)
         self.assertEqual(rows, 3)  # the new faces alone: nothing was lost
+
+    def test_a_face_read_again_as_its_signs_turned_has_its_links_worked_out_again(self):
+        # Two unit vectors as unlike as can be (-1), with the same bits at other places: a fingerprint that weighs each
+        # place's bits linearly gave both the same, so the face kept the links of the other.
+        one = np.zeros(16, np.float16)
+        one[[0, 8]], one[[1, 7]] = 0.5, -0.5
+        other = one.copy()
+        other[[0, 8]], other[[1, 7]] = -0.5, 0.5  # only those four signs: the zeros stay +0
+        self.assertNotEqual(chitra_index.fingerprints(one[None]).tolist(), chitra_index.fingerprints(other[None]).tolist())
+        library = Library(np.random.default_rng(13), people=2)
+        for i in range(12):
+            near = (one if i % 2 else other).astype(np.float32) + 0.05 * library.rng.normal(size=16)
+            library.add((near / np.linalg.norm(near))[None].astype(np.float16), 2021 + 0.01 * i)
+        ana = library.add(one[None], 2021.05)
+        refs = np.array([one, other], np.float32)
+        before, _, _ = self.check(library, None, 2, [], refs, "first")
+        library.photos[ana] = (2021.05, other[None])
+        self.check(library, before, 2, [], refs, "read again")
+
+    def test_near_copies_are_worked_out_exactly_a_bounded_batch_at_a_time(self):
+        # Faces a float16 step apart from each other: all within the product's error of each other, so every pair is
+        # looked at again exactly; a piece of them once took gigabytes at once.
+        rng = np.random.default_rng(14)
+        dim, count = 64, 128
+        base = unit(*rng.normal(size=dim)).astype(np.float16)
+        vec = np.repeat(base[None], count, 0)
+        bits = vec.view(np.uint16)
+        bits[np.arange(count), np.arange(count) % dim] += (1 + np.arange(count) // dim).astype(np.uint16)
+        self.assertEqual(len(np.unique(vec, axis=0)), count)  # no copies: the copy cap leaves them all
+        vec = vec.astype(np.float32)
+        year, photo = np.full(count, 2021.0), np.arange(count)
+        sizes = []
+        exact = chitra_index.exact_likeness
+
+        def counted(a, b):
+            sizes.append(a.size)
+            return exact(a, b)
+
+        with mock.patch.object(chitra_index, "exact_likeness", counted), \
+                mock.patch.object(chitra_index, "LINK_EXACT", 64 * dim, create=True):
+            batched = chitra_index.face_links(vec, year, photo)
+        self.assertGreater(sum(sizes), 20 * count * dim)  # most pairs looked at again
+        self.assertLessEqual(max(sizes), 64 * dim)
+        with mock.patch.object(chitra_index, "LINK_EXACT", 1 << 40, create=True):
+            whole = chitra_index.face_links(vec, year, photo)
+        for mine, theirs in zip(batched, whole):
+            self.assertEqual(mine.tolist(), theirs.tolist())
 
     def test_a_change_of_model_works_out_every_link_again(self):
         rng = np.random.default_rng(7)
@@ -922,7 +970,11 @@ class NamesInBuildTest(WorkerTest):
         self.build()
         named = self.names()
         # Arrays of other lengths, or a link to a face past the end: not as store_links wrote them.
-        for wrong in ("SET src = substr(src, 5)", "SET sig = x''", "SET dst = CAST(x'ffffff7f' || substr(dst, 5) AS BLOB)"):
+        # Likenesses no naming stores (none, under the bar, past 1) are not either.
+        for wrong in ("SET src = substr(src, 5)", "SET sig = x''", "SET dst = CAST(x'ffffff7f' || substr(dst, 5) AS BLOB)",
+                      "SET likeness = zeroblob(length(likeness))",
+                      "SET likeness = CAST(x'0000c07f' || substr(likeness, 5) AS BLOB)",
+                      "SET likeness = CAST(x'0000c03f' || substr(likeness, 5) AS BLOB)"):
             with self.subTest(wrong):
                 self.index(f"UPDATE face_links {wrong}")
                 self.photo(f"new {wrong}", "face 0 0 1 0 @ 10 10")  # a stranger: the names of the others stay

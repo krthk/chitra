@@ -1737,6 +1737,9 @@ LINK_ROWS, LINK_COLUMNS = 512, 8192
 # The most a float32 product of two such vectors of up to 512 numbers can be off (512 * 2 ** -24, twice), which
 # few_strongest works out again those within.
 LINK_ERROR = 2.0 ** -14
+# Numbers (pairs by dimensions) few_strongest works out exactly at a time: faces all a float16 step apart from each
+# other put every pair of a piece within that error.
+LINK_EXACT = 1 << 21
 NAME_PIECE = 8 << 20
 NAME_STATE = 16 << 20
 
@@ -1881,9 +1884,14 @@ def few_strongest(alike, least, mine, others):
         starts = np.flatnonzero(group)
         first = np.arange(len(r)) - starts[np.cumsum(group) - 1] < NAME_LINKS
         r, q = r[first], q[first]
-    like = exact_likeness(mine[r], others[q])
-    sure = like >= least[r, 0]
-    return strongest(r[sure], q[sure], like[sure])
+    found = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
+    batch = max(1, LINK_EXACT // mine.shape[1])
+    for a in range(0, len(r), batch):
+        rb, qb = r[a:a + batch], q[a:a + batch]
+        like = exact_likeness(mine[rb], others[qb])
+        sure = like >= least[rb, 0]
+        found = strongest(*(np.concatenate([was, now]) for was, now in zip(found, (rb[sure], qb[sure], like[sure]))))
+    return found
 
 
 def exact_likeness(a, b):
@@ -2214,14 +2222,16 @@ def reading(args: argparse.Namespace, index: Path) -> sqlite3.Connection:
 
 
 def fingerprints(vectors):
-    """Of float16 vectors, three sums of their bits by fixed weights (integers under 2 ** 21): exact in float64, in any
-    order, so the same vector always gives the same, and another one (read again, or of another model) another, but
-    once in about 2 ** 60."""
+    """Of float16 vectors, a BLAKE2b digest of each one's bytes, as three int64: the same vector always gives the same,
+    and another one (read again, or of another model) another. Sums of the bits by fixed weights were cheaper, but two
+    vectors with some signs turned could give the same."""
+    import hashlib
+
     import numpy as np
 
-    k = np.arange(vectors.shape[1], dtype=np.int64)[:, None]
-    weights = ((k * np.array([2654435761, 2246822519, 3266489917]) + 12345) % (1 << 21) + 1).astype(np.float64)
-    return (vectors.view(np.uint16).astype(np.float64) @ weights).astype(np.int64)
+    rows = np.ascontiguousarray(vectors).view(np.uint8).reshape(len(vectors), -1)
+    return np.frombuffer(b"".join(hashlib.blake2b(row, digest_size=24).digest() for row in rows),
+                         np.int64).reshape(-1, 3)
 
 
 def links_made(faces, dim: int) -> str:
@@ -2229,7 +2239,7 @@ def links_made(faces, dim: int) -> str:
     return f"{NAMING} {faces.name} {dim} {NAME_WINDOW} {NAME_LINKS} {NAME_STRONG} {LINK_SIG}"
 
 
-LINK_SIG = "sig-1"  # change it with fingerprints()
+LINK_SIG = "sig-2"  # change it with fingerprints()
 
 
 def stored_links(db: sqlite3.Connection, made: str) -> dict | None:
@@ -2250,8 +2260,12 @@ def stored_links(db: sqlite3.Connection, made: str) -> dict | None:
               "year": np.frombuffer(year, np.float64), "sig": np.frombuffer(sig, np.int64).reshape(-1, 3),
               "src": np.frombuffer(src, np.int32), "dst": np.frombuffer(dst, np.int32),
               "likeness": np.frombuffer(like, np.float32)}
-    ends = np.concatenate([stored["src"], stored["dst"]])
-    return stored if not len(ends) or (ends.min() >= 0 and ends.max() < faces) else None
+    ends, like = np.concatenate([stored["src"], stored["dst"]]), stored["likeness"]
+    if len(ends) and (ends.min() < 0 or ends.max() >= faces):
+        return None
+    # As few_strongest finds them: NAME_STRONG or more, and at most 1 but for float16's rounding of two unit vectors
+    # (each up to 2 ** -11 longer); not a number is neither.
+    return stored if np.all((like >= NAME_STRONG - LINK_ERROR) & (like <= 1 + 2.0 ** -9)) else None
 
 
 def store_links(db: sqlite3.Connection, made: str, photo, number, year, sig, i, j, w) -> None:
