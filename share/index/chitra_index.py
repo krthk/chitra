@@ -1740,6 +1740,7 @@ LINK_ERROR = 2.0 ** -14
 # Numbers (pairs by dimensions) few_strongest works out exactly at a time: faces all a float16 step apart from each
 # other put every pair of a piece within that error.
 LINK_EXACT = 1 << 21
+LINK_GAINS = 1 << 20  # new faces' links into kept lists held before they are merged (more, once they are more)
 NAME_PIECE = 8 << 20
 NAME_STATE = 16 << 20
 
@@ -1816,8 +1817,14 @@ class Links:
 
         vec, order, years, photos, floor = self.vec, self.order, self.years, self.photos, self.floor
         found, gained = [], (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32))
+        # New faces' gains not yet merged into `gained`: merged once they outnumber it (or LINK_GAINS), so each gain is
+        # sorted a few times in all, not with every piece of columns. Pieces without a new face, or columns without a
+        # kept list, have none.
+        pending, held = [], 0
+        kept = floor is not None and bool(np.isfinite(floor).any())
         for a, b in self.pieces:
             places = self.rows[a:b]
+            joining = kept and bool(self.new[places].any())
             first, last = years[places[0]], years[places[-1]]
             lo = int(np.searchsorted(years, first - NAME_WINDOW))
             hi = int(np.searchsorted(years, last + NAME_WINDOW, side="right"))
@@ -1835,13 +1842,18 @@ class Links:
                 # The strongest of these, then of those and the strongest before.
                 r, q, w = few_strongest(alike, NAME_STRONG, rows, columns)
                 row, at, like = strongest(np.concatenate([row, r]), np.concatenate([at, q + c]), np.concatenate([like, w]))
-                if floor is not None:  # what the new faces among the rows add to the lists kept
+                if joining and np.isfinite(floor[c:d]).any():  # what the new faces among the rows add to kept lists
                     joins = np.where(self.new[places, None], alike, -1).T
                     q, r, w = few_strongest(joins, floor[c:d], columns, rows)
-                    gained = strongest(np.concatenate([gained[0], q + c]), np.concatenate([gained[1], places[r]]),
-                                       np.concatenate([gained[2], w]))
+                    pending.append((q + c, places[r], w))
+                    held += len(q)
+                    if held > max(len(gained[0]), LINK_GAINS):
+                        gained = strongest(*(np.concatenate([was, *now]) for was, now in zip(gained, zip(*pending))))
+                        pending, held = [], 0
             found.append((places[row], at, like))
             step()
+        if pending:
+            gained = strongest(*(np.concatenate([was, *now]) for was, now in zip(gained, zip(*pending))))
         empty = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32)
         i, j, w = (np.concatenate(part) for part in zip(*found)) if found else empty
         if self.kept is not None:

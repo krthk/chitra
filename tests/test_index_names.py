@@ -573,7 +573,7 @@ class LinksKeptTest(unittest.TestCase):
             people, labels = 3, [(int(f), int(rng.integers(3))) for f in rng.choice(100, 8, replace=False)]
             refs = library.people[:3] + 0.1 * rng.normal(size=(3, library.dim)).astype(np.float32)
             with mock.patch.object(chitra_index, "LINK_ROWS", 16), mock.patch.object(chitra_index, "LINK_COLUMNS", 40), \
-                    mock.patch.object(chitra_index, "LINK_EXACT", 64):
+                    mock.patch.object(chitra_index, "LINK_GAINS", seed * 4), mock.patch.object(chitra_index, "LINK_EXACT", 64):
                 before, _, _ = self.check(library, None, people, labels, refs, "first")
                 worked, out_of = 0, 0
                 for step in range(40):
@@ -711,6 +711,19 @@ class LinksKeptTest(unittest.TestCase):
             whole = chitra_index.face_links(vec, year, photo)
         for mine, theirs in zip(batched, whole):
             self.assertEqual(mine.tolist(), theirs.tolist())
+
+    def test_a_naming_without_new_faces_adds_nothing_to_kept_lists(self):
+        # A hidden photo: the lists that had it are worked out again, and no new face can join any other.
+        library, ana = self.scene()
+        before, _, _ = self.check(library, None, 2, [], library.people, "first")
+        library.hidden.add(ana)
+        calls, pieces = [], []
+        few, piece = chitra_index.few_strongest, chitra_index.link_piece
+        with mock.patch.object(chitra_index, "few_strongest", lambda *a: calls.append(1) or few(*a)), \
+                mock.patch.object(chitra_index, "link_piece", lambda *a: pieces.append(1) or piece(*a)):
+            name_with(library, before, 2, [], library.people)
+        self.assertGreater(len(pieces), 0)
+        self.assertEqual(len(calls), len(pieces))  # the links of the rows, and no gains
 
     def test_a_change_of_model_works_out_every_link_again(self):
         rng = np.random.default_rng(7)
