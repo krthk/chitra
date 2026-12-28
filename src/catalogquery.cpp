@@ -1534,24 +1534,84 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         return std::pair(x.localDay, x.ms) != std::pair(y.localDay, y.ms) ? std::pair(x.localDay, x.ms) > std::pair(y.localDay, y.ms)
                                                                           : photos.id(a) > photos.id(b);
     };
-    for (qsizetype at = 0; at < photos.size(); ++at) {
+    const auto scoreOf = [&](qsizetype at, bool forPlace) {
         const Photo &photo = known[size_t(at)];
         CoverFacts facts;
         facts.flags = photo.flags;
         facts.dayCount = int(tallies[size_t(photo.day)].photos);
+        facts.forPlace = forPlace;
         facts.look = looks[size_t(at)];
-        const int score = coverScore(facts);
-        facts.forPlace = true;
-        const int asPlace = coverScore(facts);
+        return coverScore(facts);
+    };
+    const auto better = [&](qsizetype at, int score, const Tally &tally) {
+        return tally.cover < 0 || score > tally.score || (score == tally.score && newer(at, tally.cover));
+    };
+    for (qsizetype at = 0; at < photos.size(); ++at) {
+        const Photo &photo = known[size_t(at)];
+        const int score = scoreOf(at, false), asPlace = scoreOf(at, true);
         for (const int group : {photo.day, photo.places[0], photo.places[1]}) {
             if (group < 0)
                 continue;
             Tally &tally = tallies[size_t(group)];
             const int here = tally.isPlace ? asPlace : score;
-            if (tally.cover < 0 || here > tally.score || (here == tally.score && newer(at, tally.cover))) {
+            if (better(at, here, tally)) {
                 tally.score = here;
                 tally.cover = at;
             }
+        }
+    }
+
+    // The best photo of a country is in one of its states, so it is that state's cover too, on the tile beside it. The
+    // country takes the best of the days that no cover of its states is from, else (or if that is a poor one) its best
+    // other photo. It keeps the one it had if that is poor as well (#867).
+    struct Others {
+        std::vector<qsizetype> states; // their covers
+        bool repeats = false;
+        Tally otherDay, otherPhoto;
+    };
+    std::unordered_map<int, Others> countries; // by the country's group
+    for (const auto &[region, tally] : regions) {
+        const Regions::Region place = m_regions->region(region);
+        const auto country = regions.find(place.country);
+        if (country == regions.end() || country->first == region || place.name.isEmpty()) // a nameless part has no tile
+            continue;
+        Others &others = countries[country->second];
+        others.states.push_back(tallies[size_t(tally)].cover);
+        others.repeats |= others.states.back() == tallies[size_t(country->second)].cover;
+    }
+    std::vector<Others *> repeating(tallies.size(), nullptr);
+    bool anyRepeats = false;
+    for (auto &[country, others] : countries) {
+        if (others.repeats) {
+            repeating[size_t(country)] = &others;
+            anyRepeats = true;
+        }
+    }
+    for (qsizetype at = 0; anyRepeats && at < photos.size(); ++at) {
+        const Photo &photo = known[size_t(at)];
+        Others *others = photo.places[0] < 0 ? nullptr : repeating[size_t(photo.places[0])];
+        if (!others)
+            continue;
+        const int score = scoreOf(at, true);
+        const auto none = [&](auto &&same) { return std::none_of(others->states.cbegin(), others->states.cend(), same); };
+        if (better(at, score, others->otherPhoto) && none([&](qsizetype cover) { return cover == at; })) {
+            others->otherPhoto.score = score;
+            others->otherPhoto.cover = at;
+        }
+        if (better(at, score, others->otherDay) && none([&](qsizetype cover) { return known[size_t(cover)].day == photo.day; })) {
+            others->otherDay.score = score;
+            others->otherDay.cover = at;
+        }
+    }
+    for (const auto &[country, others] : countries) {
+        if (!others.repeats)
+            continue;
+        for (const Tally &other : {others.otherDay, others.otherPhoto}) {
+            if (other.cover < 0 || other.score < kPoorCover)
+                continue;
+            tallies[size_t(country)].score = other.score;
+            tallies[size_t(country)].cover = other.cover;
+            break;
         }
     }
 

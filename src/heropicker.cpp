@@ -6,9 +6,6 @@ namespace chitra {
 
 namespace {
 
-// Below this a photo shouldn't be a cover: a receipt, a screenshot, a blur. An ordinary one has at least 25, a video -200.
-constexpr int kPoor = -200;
-
 struct Candidate {
     int flatIndex = -1;
     int day = 0;
@@ -63,7 +60,7 @@ QVector<int> selectSpread(const QVector<Candidate> &all, int maxCount, bool spre
 
     // The poor ones come only after all of these passes have had the others: rather two photos of one month than
     // the receipt that is the only one of another.
-    const auto poor = std::partition_point(sorted.cbegin(), sorted.cend(), [](const Candidate &c) { return c.score >= kPoor; });
+    const auto poor = std::partition_point(sorted.cbegin(), sorted.cend(), [](const Candidate &c) { return c.score >= kPoorCover; });
     for (const auto end : {poor, sorted.cend()}) {
         // Pass 1: distinct months (for Year) or distinct days (for Month).
         for (auto c = sorted.cbegin(); c != end && picked.size() < maxCount; ++c) {

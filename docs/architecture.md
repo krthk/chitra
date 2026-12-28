@@ -1345,7 +1345,9 @@ search field has one, and so has `chitra mcp`. `chitra search` is over after one
     One that shows somebody undressed or a medical scene loses 3,000: more than all else can add. They are still the
     cover of a group with nothing else.
   - `place` is points for showing where it was taken (a landscape, a view, a landmark), -600 to 600. Only covers of
-    places count it.
+    places count it. A country's best photo is in one of its states, so on the shelf it would be that state's cover too:
+    the country takes the best of the days that none of its states' covers is from, else its best other photo, and
+    keeps the repeated one only if those are poor (#867).
   - `focus_x` and `focus_y` are the point to crop around, in percent of the picture: the middle of the box round the
     faces at least 0.7 times as high as the highest. In a library's covers the crop to the middle cut through the main
     face in 12% of square tiles and 19% of wide ones, this one in 1%. NULL without faces.
