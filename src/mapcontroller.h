@@ -356,9 +356,11 @@ private:
     // Places was opened and is to show all photos, but where they are isn't read yet: nothing is drawn,
     // as it would be of another place.
     bool m_fitPending = false;
-    // What the map was fitted to while the photos are still being read, until it is moved: the view may
-    // get its size only after that.
+    // What the map was fitted to as it opened. Kept until it is moved, or the photos are here and the
+    // view has said its size, whichever of these two is later. The view says it only if it differs from
+    // the last visit's, so without that the first resize still fits the map.
     std::optional<GeoBounds> m_openedOn;
+    bool m_sized = false; // the view has said its size since Places was opened
     std::atomic<int> m_loadGen{0};
 
     QVector<GeoAsset> m_points; // newest first

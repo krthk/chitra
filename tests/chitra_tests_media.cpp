@@ -3679,6 +3679,15 @@ private slots:
             QVERIFY(!views.isEmpty());
             QVERIFY(same(views.last(), fitted));
         }
+        {   // Sized only after the photos are here, as with a small library: fitted to that size too.
+            // A window resized later keeps the zoom.
+            chitra::MapController map(dbPath, &pool);
+            QVERIFY(!open(map, [] {}).isEmpty());
+            map.setDisplayMetrics(1000, 700, 1);
+            QVERIFY(same(fitted, {map.zoom(), map.centerLat(), map.centerLon(), false}));
+            map.setDisplayMetrics(700, 500, 1);
+            QCOMPARE(map.zoom(), fitted.zoom);
+        }
         {   // Moved while the photos are read: it stays there.
             chitra::MapController map(dbPath, &pool);
             const auto views = open(map, [&] { map.setDisplayMetrics(1000, 700, 1); }, [&] { map.zoomAt(2, 500, 350); });
@@ -3722,9 +3731,15 @@ private slots:
         {   // No photo has a place: the world.
             QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = NULL, longitude = NULL;"));
             chitra::MapController map(dbPath, &pool);
-            const auto views = open(map, [&] { map.setDisplayMetrics(1000, 700, 1); });
-            QVERIFY(!views.isEmpty());
-            QVERIFY(rowCount(map) > 0);
+            for (int visit = 0; visit < 2; ++visit) { // also after a visit that ended close up
+                const auto views = open(map, [&] { map.setDisplayMetrics(1000, 700, 1); });
+                QVERIFY(!views.isEmpty());
+                for (const View &view : views)
+                    QVERIFY(same(view, {2.5, 20, 0, false}));
+                QVERIFY(rowCount(map) > 0);
+                map.setCenterAndZoom(48.86, 2.35, 11);
+                map.clear();
+            }
         }
     }
 

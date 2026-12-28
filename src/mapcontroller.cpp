@@ -540,10 +540,13 @@ void MapController::setDisplayMetrics(double viewportWidth, double viewportHeigh
         m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
                                           int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
     }
+    m_sized = true;
     if (sizeChanged && m_openedOn)
         openOn(m_openedOn);
     else if (sizeChanged)
         recomputeViewport();
+    if (!m_loading)
+        m_openedOn.reset();
 }
 
 void MapController::setBottomInset(double inset) {
@@ -664,7 +667,7 @@ void MapController::openOn(const std::optional<GeoBounds> &bounds) {
     m_fitPending = false;
     m_openedOn = bounds;
     if (!bounds) {
-        recomputeViewport();
+        setCenterAndZoom(20.0, 0.0, 2.5); // the world, not where the last visit ended
         return;
     }
     m_hasFittedOnce = true;
@@ -681,7 +684,8 @@ void MapController::wasSentElsewhere() {
 void MapController::applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit) {
     m_loading = false;
     m_fitPending = false;
-    m_openedOn.reset();
+    if (m_sized)
+        m_openedOn.reset();
     ++m_loads;
     m_pointsRevision = 0;
     m_requestedCovers.clear();
@@ -713,6 +717,7 @@ void MapController::clear() {
     m_loadGen.fetch_add(1);
     m_fitPending = false;
     m_openedOn.reset();
+    m_sized = false;
     m_regions.reset();
     if (m_tileProvider)
         m_tileProvider->clearMemoryCache();
@@ -800,7 +805,7 @@ void MapController::setCenterAndZoom(double lat, double lon, double zoom) {
 }
 
 void MapController::fitAllPhotos() {
-    if (m_fitPending || m_openedOn)
+    if (m_fitPending || (m_openedOn && m_points.isEmpty()))
         return; // under way, or done
     if (m_points.isEmpty()) {
         setCenterAndZoom(20.0, 0.0, 2.5);
