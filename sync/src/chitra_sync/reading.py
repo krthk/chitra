@@ -91,6 +91,13 @@ SHARED_STREAM_SYNC_SENTINEL = "SharedStream:v2"
 SHARED_ALBUMS_FOCUS_COOLDOWN_SEC = 900.0
 GC_COLLECT_EVERY_PAGES = 20
 
+
+def _boottime_sec() -> float:
+    """Suspend-aware monotonic seconds (CLOCK_BOOTTIME on Linux), so laptop sleep counts."""
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
+
 # F0.8b scale limits (measured with sync/tests/scale_harness.py at 300k assets).
 # Each crawl page after the first starts this many ranks before the last one stored,
 # so a page that does not reach back to the stored frontier proves rows moved up
@@ -655,7 +662,7 @@ class CloudKitReading:
             synced_at = self._shared_albums_synced_at
         if trigger != "focus" or mode == "full" or discover_shared_first:
             return False
-        if synced_at is None or (time.monotonic() - synced_at) >= SHARED_ALBUMS_FOCUS_COOLDOWN_SEC:
+        if synced_at is None or (_boottime_sec() - synced_at) >= SHARED_ALBUMS_FOCUS_COOLDOWN_SEC:
             return False
         if any(not tag for tag in self.db.get_album_sync_tags("icloud_shared").values()):
             return False
@@ -2213,18 +2220,22 @@ class CloudKitReading:
         if self._sync_stopping():
             return None
         self._emit_sync_progress("SharedStream", 0, 0, "albums", force=True)
+        with self._state_lock:
+            gen = self._shared_albums_gen
+        listed_at = _boottime_sec()
         try:
             shared_albums = self._list_shared_albums(shared_lib)
             if shared_albums is None:
+                self._invalidate_shared_albums_freshness()
                 return None
         except Exception as exc:
-            with self._state_lock:
-                self._shared_albums_synced_at = None
+            self._invalidate_shared_albums_freshness()
             if self._sync_lost_session(exc):
                 return None
             self._log(f"Shared Albums listing failed: {exc}")
             self._ended_short()
             return None
+        self._shared_albums_discovered_stamp = (gen, listed_at)
 
         album_rows: list[AlbumRow] = []
         album_map: dict[str, Any] = {}
@@ -2320,11 +2331,11 @@ class CloudKitReading:
         if discovered is None:
             discovered = self._discover_shared_albums(shared_lib)
         if discovered is None:
-            with self._state_lock:
-                self._shared_albums_synced_at = None
+            self._invalidate_shared_albums_freshness()
             return
         if self._sync_stopping():
             return
+        stamp = getattr(self, "_shared_albums_discovered_stamp", None)
         album_map = discovered
         existing_tags = self.db.get_album_sync_tags("icloud_shared")
         v2_state = self.db.get_zone_state(SHARED_STREAM_SYNC_SENTINEL, source_id="icloud_shared")
@@ -2365,7 +2376,8 @@ class CloudKitReading:
 
         if all_ok and not self._sync_stopping():
             with self._state_lock:
-                self._shared_albums_synced_at = time.monotonic()
+                if stamp is not None and self._shared_albums_gen == stamp[0]:
+                    self._shared_albums_synced_at = stamp[1]
             if need_count_verify:
                 self.db.upsert_zone_state(
                     SHARED_STREAM_SYNC_SENTINEL,
@@ -2375,8 +2387,7 @@ class CloudKitReading:
                     source_id="icloud_shared",
                 )
         elif not all_ok:
-            with self._state_lock:
-                self._shared_albums_synced_at = None
+            self._invalidate_shared_albums_freshness()
 
     def _queue_missing_album_covers(self) -> None:
         """Queue thumbnail fetches for any active album covers not yet cached on disk."""

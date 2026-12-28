@@ -5000,10 +5000,15 @@ exit 1
         QTRY_COMPARE(syncStarts().size(), 2);
         QCOMPARE(syncStarts().at(1).value("trigger").toString(), QString("focus"));
 
-        // Manual refresh (R) omits trigger="focus".
+        // Manual refresh (R) omits trigger="focus", including from the Shared Albums source.
         backend.refreshNow();
         QTRY_COMPARE(syncStarts().size(), 3);
         QVERIFY(!syncStarts().at(2).contains("trigger"));
+
+        backend.showSource("icloud_shared");
+        backend.refreshNow();
+        QTRY_COMPARE(syncStarts().size(), 4);
+        QVERIFY(!syncStarts().at(3).contains("trigger"));
     }
 };
 

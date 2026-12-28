@@ -407,6 +407,8 @@ class SyncServer(CloudKitReading):
         self._sync_next_trigger: str = "manual"
         self._sync_trigger: str = "manual"
         self._shared_albums_synced_at: float | None = None
+        self._shared_albums_gen: int = 0
+        self._shared_albums_discovered_stamp: tuple[int, float] | None = None
         # The running sync is done with the library and only backfills what older versions
         # didn't store: it gives way to a sync_start, queued the same way.
         self._sync_backfilling = False
@@ -1031,8 +1033,7 @@ class SyncServer(CloudKitReading):
             mode = str(msg.get("mode") or "incremental")
             trigger = "focus" if msg.get("trigger") == "focus" else "manual"
             if trigger != "focus":
-                with self._state_lock:
-                    self._shared_albums_synced_at = None
+                self._invalidate_shared_albums_freshness()
             self._user_paused = self._resting = False
             if trigger == "focus":
                 self._start_sync(mode=mode, why="app", trigger="focus")
@@ -1455,6 +1456,7 @@ class SyncServer(CloudKitReading):
                 self._shared_stream_lib = None
                 self._shared_stream_albums.clear()
                 self._shared_albums_synced_at = None
+                self._shared_albums_gen += 1
                 self._shared_stream_service = None
                 self._shared_stream_urls.clear()
             if mine:
@@ -2040,6 +2042,11 @@ class SyncServer(CloudKitReading):
             self._sync_told = True
             self._emit({"event": "sync_outcome", "ok": ok})
 
+    def _invalidate_shared_albums_freshness(self) -> None:
+        with self._state_lock:
+            self._shared_albums_synced_at = None
+            self._shared_albums_gen += 1
+
     def _start_sync(self, *, mode: str, unless_paused: bool = False, why: str = "app", trigger: str = "manual") -> None:
         with self._state_lock:
             if not (unless_paused and (self._user_paused or self._resting)):
@@ -2054,7 +2061,8 @@ class SyncServer(CloudKitReading):
         if self._api is None:
             return False
         if self._sync_running:
-            if self._sync_cancel.is_set() or self._sync_backfilling or (for_guest and not self._sync_reading):
+            manual_override = trigger != "focus" and self._sync_trigger == "focus" and not self._sync_reading
+            if self._sync_cancel.is_set() or self._sync_backfilling or (for_guest and not self._sync_reading) or manual_override:
                 full = "full" in (mode, self._sync_next_mode)
                 was_queued = self._sync_next_mode is not None
                 self._sync_next_mode = "full" if full else mode
@@ -2970,15 +2978,14 @@ class SyncServer(CloudKitReading):
             if closed:
                 self._log("Shared Album post: the album is gone or takes no posts any more")
             if not self._retired:  # signed out meanwhile: this catalog is someone else's now
+                if closed or posted or refusal is not None:
+                    self._invalidate_shared_albums_freshness()
                 try:
                     if closed:
                         self.db.stop_posts(album_id)
                         self._emit({"event": "albums_updated"})
                     if posted:
                         self.db.read_shared_album_again(album_id)
-                    if closed or posted:
-                        with self._state_lock:
-                            self._shared_albums_synced_at = None
                 except Exception as exc:  # the next listing says it again: still answer
                     self._log(f"Shared Album post: could not update the catalog: {type(exc).__name__}")
             if posted and refusal is None and usable():
@@ -3239,9 +3246,8 @@ class SyncServer(CloudKitReading):
             # Not its text, which can quote what iCloud answered.
             self._log(f"Shared Album remove: stopped by {type(exc).__name__}")
         finally:
-            if sent and not self._retired:
-                with self._state_lock:
-                    self._shared_albums_synced_at = None
+            if (sent or gone or refusal is not None) and not self._retired:
+                self._invalidate_shared_albums_freshness()
             if sent and len(removed) + sum(code == "not_yours" for code in failed.values()) < len(ids):
                 try:
                     if not self._retired:
@@ -3251,8 +3257,6 @@ class SyncServer(CloudKitReading):
             with self._favorite_lock:
                 self._shared_album_remove_busy = False
             if gone:  # the next listing takes it out of the catalog
-                with self._state_lock:
-                    self._shared_albums_synced_at = None
                 self._emit({**reply, "ok": False, "code": "album_unavailable", "removed": [], "failed": []})
             else:
                 self._answer_removal(reply, ids, removed, failed, began, session, refusal)

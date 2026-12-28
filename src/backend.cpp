@@ -6125,7 +6125,8 @@ void Backend::refreshNow() {
     clearNotice();
     updateRecentCutoff();
     appendDebugLog(QStringLiteral("Manual library refresh requested."));
-    if (m_icloudSource && (m_activeSourceId.isEmpty() || m_activeSourceId == QLatin1String("icloud"))) {
+    if (m_icloudSource && (m_activeSourceId.isEmpty() || m_activeSourceId == QLatin1String("icloud")
+                           || m_activeSourceId == QLatin1String("icloud_shared"))) {
         if (m_icloudSource->isRunning() || m_opts.autoStartICloud)
             m_icloudSource->refresh();
         if (m_syncPaused && m_authState == QLatin1String("authenticated"))
