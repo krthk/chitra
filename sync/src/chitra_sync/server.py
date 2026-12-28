@@ -2976,6 +2976,7 @@ class SyncServer(CloudKitReading):
                         self._emit({"event": "albums_updated"})
                     if posted:
                         self.db.read_shared_album_again(album_id)
+                    if closed or posted:
                         with self._state_lock:
                             self._shared_albums_synced_at = None
                 except Exception as exc:  # the next listing says it again: still answer
@@ -3238,12 +3239,13 @@ class SyncServer(CloudKitReading):
             # Not its text, which can quote what iCloud answered.
             self._log(f"Shared Album remove: stopped by {type(exc).__name__}")
         finally:
+            if sent and not self._retired:
+                with self._state_lock:
+                    self._shared_albums_synced_at = None
             if sent and len(removed) + sum(code == "not_yours" for code in failed.values()) < len(ids):
                 try:
                     if not self._retired:
                         self.db.read_shared_album_again(album_id)
-                        with self._state_lock:
-                            self._shared_albums_synced_at = None
                 except Exception as exc:  # still answer
                     self._log(f"Shared Album remove: could not have the album read again: {type(exc).__name__}")
             with self._favorite_lock:

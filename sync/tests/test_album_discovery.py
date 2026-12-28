@@ -326,3 +326,47 @@ class AlbumDiscoveryTests(unittest.TestCase):
             self.srv._sync_trigger = "focus"
             self.srv._run_sync("full")
             self.assertEqual(len(listing_calls), 6)
+
+            # A failed listing forced while an earlier cooldown is still active invalidates
+            # freshness so the next incremental focus sync retries immediately.
+            fail_listing[0] = True
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("full")
+            self.assertEqual(len(listing_calls), 7)
+            fail_listing[0] = False
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 8)
+
+            # A successful Shared Album post removal clears cooldown even though the album's
+            # sync_tag is preserved, so the next focus sync reconciles the remote album.
+            class RemovableAlbum(FakeSharedAlbum):
+                service = SimpleNamespace()
+                _album_location = "https://ss.invalid/"
+                _library = SimpleNamespace(shared_streams_url="https://ss.invalid/webgetalbumslist")
+
+            self.srv._icloud_writes = True
+            self.srv._shared_stream_lib = self.api.photos._shared_library
+            with patch.object(self.srv, "_list_shared_albums", return_value=[RemovableAlbum()]), \
+                 patch.object(server_mod, "delete_assets", return_value={"shared-p1": True}):
+                self.srv._write_shared_album_remove(
+                    {"event": "shared_album_removed", "id": 2, "album_id": "sa-1"}, ["shared-p1"])
+            self.assertEqual(self.srv.db.get_album_sync_tags("icloud_shared").get("sa-1"), "tag-1")
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 9)
+
+            # A post attempt that finds the album closed (closed=True, posted=False) also clears
+            # cooldown so the next focus sync reconciles the gone album.
+            import threading
+            with patch.object(self.srv, "_album_to_post_to", return_value=None):
+                self.srv._post_run(
+                    "sa-1", ["photo"], request_id=3, cancelled=threading.Event(),
+                    session=self.srv._current_session())
+            clock[0] += 10.0
+            self.srv._sync_trigger = "focus"
+            self.srv._run_sync("incremental")
+            self.assertEqual(len(listing_calls), 10)

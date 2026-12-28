@@ -2218,6 +2218,8 @@ class CloudKitReading:
             if shared_albums is None:
                 return None
         except Exception as exc:
+            with self._state_lock:
+                self._shared_albums_synced_at = None
             if self._sync_lost_session(exc):
                 return None
             self._log(f"Shared Albums listing failed: {exc}")
@@ -2317,7 +2319,11 @@ class CloudKitReading:
             return
         if discovered is None:
             discovered = self._discover_shared_albums(shared_lib)
-        if discovered is None or self._sync_stopping():
+        if discovered is None:
+            with self._state_lock:
+                self._shared_albums_synced_at = None
+            return
+        if self._sync_stopping():
             return
         album_map = discovered
         existing_tags = self.db.get_album_sync_tags("icloud_shared")
@@ -2368,6 +2374,9 @@ class CloudKitReading:
                     initial_crawl_done=True,
                     source_id="icloud_shared",
                 )
+        elif not all_ok:
+            with self._state_lock:
+                self._shared_albums_synced_at = None
 
     def _queue_missing_album_covers(self) -> None:
         """Queue thumbnail fetches for any active album covers not yet cached on disk."""
