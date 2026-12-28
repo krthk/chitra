@@ -2495,8 +2495,16 @@ private slots:
             QCOMPARE(trip, count(album, library));
             QCOMPARE(family, 1);
             QStringList geo;
-            for (const chitra::GeoAsset &g : db.loadGeoAssets(library))
+            chitra::GeoBounds box{90, -90, 180, -180};
+            for (const chitra::GeoAsset &g : db.loadGeoAssets(library)) {
                 geo << g.assetId;
+                box = {std::min(box.minLat, g.latitude), std::max(box.maxLat, g.latitude),
+                       std::min(box.minLon, g.longitude), std::max(box.maxLon, g.longitude)};
+            }
+            const auto bounds = db.geoBounds(library);
+            QVERIFY(bounds);
+            QCOMPARE(QRectF(QPointF(bounds->minLon, bounds->minLat), QPointF(bounds->maxLon, bounds->maxLat)),
+                     QRectF(QPointF(box.minLon, box.minLat), QPointF(box.maxLon, box.maxLat)));
             QCOMPARE(db.countGeoAssets(library), int(geo.size()));
             QVERIFY(!geo.contains("x1"));
             const auto inGeo = [&](const char *prefix) { return !geo.filter(QRegularExpression(QStringLiteral("^") + prefix)).isEmpty(); };

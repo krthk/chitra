@@ -596,6 +596,7 @@ struct UiHarness {
     QList<QUrl> openedUrls;
     bool openerWorks = true;
     std::function<void()> whileOpening; // runs inside the opener, before it answers
+    QThreadPool *ioPool = nullptr; // the backend's, to keep its two workers busy
 
     ~UiHarness();
 

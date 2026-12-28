@@ -3613,6 +3613,136 @@ private slots:
         QTest::qWait(50);
     }
 
+    // Places opens on the photos: where they are is read before they are, and until then nothing is
+    // drawn. It used to draw the view it was left at and jump to the photos once all were read.
+    void mapOpensWhereThePhotosAre() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("m", QDate(2025, 6, 10), 1, 3);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 37.77, longitude = -122.41;"));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 48.86, longitude = 2.35 WHERE asset_id = '" + rows[0].id.toUtf8() + "';"));
+        QThreadPool pool;
+        pool.setMaxThreadCount(1);
+        struct View {
+            double zoom, lat, lon;
+            bool loading;
+        };
+        // Opens the map with the reading held back, does `meanwhile`, and lists the views drawn from the
+        // first on. `onFirst` runs at the first of them.
+        const auto open = [&](chitra::MapController &map, const std::function<void()> &meanwhile,
+                              const std::function<void()> &onFirst = {}) {
+            QVector<View> views;
+            const auto drawn = QObject::connect(&map, &chitra::MapController::viewportChanged, [&] {
+                views.push_back({map.zoom(), map.centerLat(), map.centerLon(), map.loading()});
+                if (views.size() == 1 && onFirst)
+                    onFirst();
+            });
+            QSemaphore gate;
+            pool.start([&gate] { gate.acquire(); });
+            map.loadFromCatalog(true);
+            meanwhile();
+            gate.release();
+            if (!QTest::qWaitFor([&] { return !map.loading(); }))
+                views.clear();
+            pool.waitForDone();
+            QObject::disconnect(drawn);
+            return views;
+        };
+        const auto same = [](const View &a, const View &b) {
+            return qAbs(a.zoom - b.zoom) < 1e-6 && qAbs(a.lat - b.lat) < 1e-6 && qAbs(a.lon - b.lon) < 1e-6;
+        };
+        const auto rowCount = [](chitra::MapController &map) {
+            return qobject_cast<QAbstractItemModel *>(map.tileModel())->rowCount();
+        };
+
+        View fitted;
+        {
+            chitra::MapController map(dbPath, &pool);
+            const auto views = open(map, [&] {
+                map.setDisplayMetrics(1000, 700, 1); // the view gets its size
+                QCOMPARE(rowCount(map), 0);
+            });
+            QVERIFY(!views.isEmpty());
+            QVERIFY(views.first().loading); // before the photos are here
+            for (const View &view : views)
+                QVERIFY(same(view, views.first()));
+            QVERIFY(rowCount(map) > 0);
+            QCOMPARE(map.visiblePhotoCount(), 3);
+            fitted = views.last();
+            map.fitAllPhotos(); // the box in the catalog is the box around the photos
+            QVERIFY(same(fitted, {map.zoom(), map.centerLat(), map.centerLon(), false}));
+        }
+        {   // Sized only after that: fitted to the size.
+            chitra::MapController map(dbPath, &pool);
+            const auto views = open(map, [&] { map.setDisplayMetrics(400, 300, 1); }, [&] { map.setDisplayMetrics(1000, 700, 1); });
+            QVERIFY(!views.isEmpty());
+            QVERIFY(same(views.last(), fitted));
+        }
+        {   // Sized only after the photos are here, as with a small library: fitted to that size too.
+            // A window resized later keeps the zoom.
+            chitra::MapController map(dbPath, &pool);
+            QVERIFY(!open(map, [] {}).isEmpty());
+            map.setDisplayMetrics(1000, 700, 1);
+            QVERIFY(same(fitted, {map.zoom(), map.centerLat(), map.centerLon(), false}));
+            map.setDisplayMetrics(700, 500, 1);
+            QCOMPARE(map.zoom(), fitted.zoom);
+        }
+        {   // Moved while the photos are read: it stays there.
+            chitra::MapController map(dbPath, &pool);
+            const auto views = open(map, [&] { map.setDisplayMetrics(1000, 700, 1); }, [&] { map.zoomAt(2, 500, 350); });
+            QVERIFY(!views.isEmpty());
+            QCOMPARE(views.last().zoom, fitted.zoom + 2);
+        }
+        {   // Moved while nothing is shown yet: there is no view to move, so it opens as ever.
+            chitra::MapController map(dbPath, &pool);
+            const double zoom = map.zoom(), lon = map.centerLon();
+            const auto views = open(map, [&] {
+                map.setDisplayMetrics(1000, 700, 1);
+                map.zoomAt(2, 100, 100);
+                map.panByPixels(300, 0);
+                QCOMPARE(map.zoom(), zoom);
+                QCOMPARE(map.centerLon(), lon);
+            });
+            QVERIFY(!views.isEmpty());
+            for (const View &view : views)
+                QVERIFY(same(view, fitted));
+        }
+        {   // Sent to a place before anything is read: it stays there too.
+            chitra::MapController map(dbPath, &pool);
+            const auto views = open(map, [&] {
+                map.setDisplayMetrics(1000, 700, 1);
+                map.jumpToPlace(10, 20, 6);
+            });
+            QVERIFY(!views.isEmpty());
+            for (const View &view : views)
+                QVERIFY(same(view, {6, 10, 20, false}));
+        }
+        {   // A sync ends meanwhile and reads the photos anew.
+            chitra::MapController map(dbPath, &pool);
+            const auto views = open(map, [&] {
+                map.setDisplayMetrics(1000, 700, 1);
+                map.loadFromCatalog(false);
+            });
+            QVERIFY(!views.isEmpty());
+            for (const View &view : views)
+                QVERIFY(same(view, fitted));
+        }
+        {   // No photo has a place: the world.
+            QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = NULL, longitude = NULL;"));
+            chitra::MapController map(dbPath, &pool);
+            for (int visit = 0; visit < 2; ++visit) { // also after a visit that ended close up
+                const auto views = open(map, [&] { map.setDisplayMetrics(1000, 700, 1); });
+                QVERIFY(!views.isEmpty());
+                for (const View &view : views)
+                    QVERIFY(same(view, {2.5, 20, 0, false}));
+                QVERIFY(rowCount(map) > 0);
+                map.setCenterAndZoom(48.86, 2.35, 11);
+                map.clear();
+            }
+        }
+    }
+
     void mapPinsMoveInPlaceAndAskForThumbnailsOnce() {
         QTemporaryDir dir;
         chitra::MapController map(dir.filePath("catalog.db"), nullptr);

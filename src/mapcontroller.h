@@ -18,6 +18,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include "types.h"
 
@@ -310,6 +311,9 @@ private:
     };
 
     void applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit);
+    void openOn(const std::optional<GeoBounds> &bounds);
+    void wasSentElsewhere();
+    void fitView(GeoBounds bounds);
     void setLoading(bool loading);
     void recomputeViewport();
     void recomputeTiles();
@@ -349,6 +353,14 @@ private:
 
     bool m_loading = false;
     bool m_hasFittedOnce = false;
+    // Places was opened and is to show all photos, but where they are isn't read yet: nothing is drawn,
+    // as it would be of another place.
+    bool m_fitPending = false;
+    // What the map was fitted to as it opened. Kept until it is moved, or the photos are here and the
+    // view has said its size, whichever of these two is later. The view says it only if it differs from
+    // the last visit's, so without that the first resize still fits the map.
+    std::optional<GeoBounds> m_openedOn;
+    bool m_sized = false; // the view has said its size since Places was opened
     std::atomic<int> m_loadGen{0};
 
     QVector<GeoAsset> m_points; // newest first

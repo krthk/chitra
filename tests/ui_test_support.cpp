@@ -66,6 +66,7 @@ bool UiHarness::init(const QString &prefix,
 
     chitra::Backend::Options options;
     options.dataDir = dir.filePath("data");
+    options.onIoPool = [this](QThreadPool *pool) { ioPool = pool; };
     options.cacheDir = dir.filePath("cache");
     options.sessionDir = dir.filePath("session");
     // A stand-in speaks the protocol on stdin and stdout; one named chitra-sync knows `start` itself.

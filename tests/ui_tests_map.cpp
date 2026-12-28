@@ -89,6 +89,69 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Places opens on the photos and stays there: no tile of another view is drawn first.
+    void mapOpensOnThePhotosWithoutAJump() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-opening", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            return seedInfoCatalog(dataDir, rootDir) && db.open() && db.setAssetLocation("icloud", "info-0", 38.7, -9.1)
+                && db.setAssetLocation("icloud", "info-1", 60.2, 24.9); // apart, so the zoom depends on the size
+        }));
+        auto *map = ui.backend->mapController();
+        auto *tiles = qobject_cast<QAbstractItemModel *>(map->tileModel());
+        const auto view = [&] {
+            return QString("%1 %2 %3").arg(map->zoom(), 0, 'f', 3).arg(map->centerLat(), 0, 'f', 3).arg(map->centerLon(), 0, 'f', 3);
+        };
+        // A small library is read before the page has its size. The last visit follows a resize elsewhere.
+        for (int visit = 0; visit < 2; ++visit) {
+            click(ui.window, named(ui.root, "navMap"));
+            QTRY_COMPARE(map->visiblePhotoCount(), 2);
+            QVERIFY(!ui.window->grabWindow().isNull());
+            auto *page = named(ui.root, "mapViewport");
+            QVERIFY(page);
+            QTRY_COMPARE(QSizeF(map->viewportWidth(), map->viewportHeight()), QSizeF(page->width(), page->height()));
+            const QString opened = view();
+            map->fitAllPhotos();
+            QCOMPARE(opened, view());
+            click(ui.window, named(ui.root, "navAll"));
+            QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+            const int width = ui.window->width();
+            ui.window->resize(width - 250, ui.window->height());
+            QTRY_COMPARE(ui.window->contentItem()->width(), qreal(width - 250));
+        }
+        for (int visit = 0; visit < 2; ++visit) {
+            QStringList views;
+            const auto drawn = connect(map, &chitra::MapController::viewportChanged, this, [&] {
+                if (tiles->rowCount() > 0)
+                    views << view();
+            });
+            // A big library is still being read when the page is there.
+            QVERIFY(ui.ioPool->waitForDone(10000));
+            QSemaphore busy;
+            for (int i = 0; i < 2; ++i)
+                ui.ioPool->start([&busy] { busy.acquire(); });
+            auto free = qScopeGuard([&] { busy.release(2); ui.ioPool->waitForDone(); });
+            click(ui.window, named(ui.root, "navMap"));
+            QTRY_VERIFY(named(ui.root, "mapViewport") && named(ui.root, "mapViewport")->width() > 0);
+            QVERIFY(!ui.window->grabWindow().isNull()); // laid out and drawn
+            QCOMPARE(tiles->rowCount(), 0);
+            QVERIFY(map->loading());
+            free.dismiss();
+            busy.release(2);
+            QVERIFY(ui.ioPool->waitForDone(10000));
+            QTRY_VERIFY(!map->loading());
+            QTRY_VERIFY(map->visiblePhotoCount() > 0);
+            QVERIFY(tiles->rowCount() > 0);
+            disconnect(drawn);
+            views.removeDuplicates();
+            QVERIFY2(views.size() == 1, qPrintable(views.join(" | ")));
+            map->setCenterAndZoom(-40, 100, 5); // left somewhere else
+            click(ui.window, named(ui.root, "navAll"));
+            QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // The zoom column stays one clean stack: equal buttons on one axis, each icon's ink
     // centred on its button (font glyphs for + − ◎ sat off-centre and in mixed weights),
     // and the buttons zoom by one level and fit.
