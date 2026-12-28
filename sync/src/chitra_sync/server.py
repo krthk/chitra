@@ -111,7 +111,7 @@ SHARED_STREAM_RESOLVE_WINDOW = 50   # 100 items per targeted webgetassets window
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 30
+PROTOCOL_VERSION = 31
 # All that a guest (a command's connection, docs/sync-protocol.md) may do. No sign-in and no code: what needs the user
 # waits for the app. No write to iCloud either, and a sync only when _refuse_sync has nothing against it.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link",
@@ -404,6 +404,9 @@ class SyncServer(CloudKitReading):
         self._sync_cancel = threading.Event()
         self._sync_running = False
         self._sync_next_mode: str | None = None
+        self._sync_next_trigger: str = "manual"
+        self._sync_trigger: str = "manual"
+        self._shared_albums_synced_at: float | None = None
         # The running sync is done with the library and only backfills what older versions
         # didn't store: it gives way to a sync_start, queued the same way.
         self._sync_backfilling = False
@@ -1026,8 +1029,15 @@ class SyncServer(CloudKitReading):
             return
         if cmd == "sync_start":
             mode = str(msg.get("mode") or "incremental")
+            trigger = "focus" if msg.get("trigger") == "focus" else "manual"
+            if trigger != "focus":
+                with self._state_lock:
+                    self._shared_albums_synced_at = None
             self._user_paused = self._resting = False
-            self._start_sync(mode=mode, why="app")
+            if trigger == "focus":
+                self._start_sync(mode=mode, why="app", trigger="focus")
+            else:
+                self._start_sync(mode=mode, why="app")
             self._uploader.kick()  # window focus and R also move a queue that waited
             return
         if cmd == "sync_stop":
@@ -1444,6 +1454,7 @@ class SyncServer(CloudKitReading):
                 self._libraries.clear()
                 self._shared_stream_lib = None
                 self._shared_stream_albums.clear()
+                self._shared_albums_synced_at = None
                 self._shared_stream_service = None
                 self._shared_stream_urls.clear()
             if mine:
@@ -2029,12 +2040,15 @@ class SyncServer(CloudKitReading):
             self._sync_told = True
             self._emit({"event": "sync_outcome", "ok": ok})
 
-    def _start_sync(self, *, mode: str, unless_paused: bool = False, why: str = "app") -> None:
+    def _start_sync(self, *, mode: str, unless_paused: bool = False, why: str = "app", trigger: str = "manual") -> None:
         with self._state_lock:
             if not (unless_paused and (self._user_paused or self._resting)):
-                self._start_sync_locked(mode=mode, why=why)
+                if trigger == "focus":
+                    self._start_sync_locked(mode=mode, why=why, trigger="focus")
+                else:
+                    self._start_sync_locked(mode=mode, why=why)
 
-    def _start_sync_locked(self, *, mode: str, for_guest: bool = False, why: str = "app") -> bool:
+    def _start_sync_locked(self, *, mode: str, for_guest: bool = False, why: str = "app", trigger: str = "manual") -> bool:
         """False when none may run. A guest's reads the photos' changes from now on, also if the
         running one has done so. ``why``: who asked, for the recording."""
         if self._api is None:
@@ -2042,10 +2056,16 @@ class SyncServer(CloudKitReading):
         if self._sync_running:
             if self._sync_cancel.is_set() or self._sync_backfilling or (for_guest and not self._sync_reading):
                 full = "full" in (mode, self._sync_next_mode)
+                was_queued = self._sync_next_mode is not None
                 self._sync_next_mode = "full" if full else mode
+                self._sync_next_trigger = (
+                    "focus" if trigger == "focus" and (not was_queued or self._sync_next_trigger == "focus")
+                    else "manual"
+                )
             return True
         self._sync_running = self._sync_reading = True
         self._sync_why = why
+        self._sync_trigger = trigger
         with self._batch_lock:
             self._sync_changes = [0, 0]
         self._sync_cancel.clear()
@@ -2061,6 +2081,7 @@ class SyncServer(CloudKitReading):
                 return
             if self._sync_running and not self._sync_cancel.is_set():
                 self._sync_next_mode = self._sync_next_mode or "incremental"
+                self._sync_next_trigger = "manual"
                 return
         self._start_sync(mode="incremental", unless_paused=True, why="upload")
 
@@ -2070,6 +2091,7 @@ class SyncServer(CloudKitReading):
 
     def _stop_sync_locked(self) -> None:
         self._sync_next_mode = None
+        self._sync_next_trigger = "manual"
         self._sync_owed = False
         if self._sync_running:
             self._sync_cancel.set()
@@ -2127,6 +2149,7 @@ class SyncServer(CloudKitReading):
                     # Decide and clear _sync_running under one lock, or a sync_start in
                     # between would queue a run nobody picks up.
                     next_mode, self._sync_next_mode = self._sync_next_mode, None
+                    next_trigger, self._sync_next_trigger = self._sync_next_trigger, "manual"
                     self._sync_backfilling = False
                     # A sign-in since sent a sync_start that found this run going and was
                     # dropped: run again under its session, in full if a full run was cut short.
@@ -2137,6 +2160,7 @@ class SyncServer(CloudKitReading):
                             and not self._resting):
                         rerun = mode if self._sync_cancel.is_set() else "incremental"
                         next_mode = "full" if "full" in (rerun, next_mode) else rerun
+                        next_trigger = "manual"
                     # A run queued while the session is refused waits for the sign-in's sync.
                     if next_mode is None or self._stop_event.is_set() or not self._auth_ready.is_set():
                         # Not before: with a run to follow, that one's first phase ends it.
@@ -2146,6 +2170,7 @@ class SyncServer(CloudKitReading):
                     self._sync_cancel.clear()
                     self._sync_reading = True
                     self._sync_why = "queued"
+                    self._sync_trigger = next_trigger
                 mode = next_mode
         except BaseException:
             if self._auth_ready.is_set():  # else the session's end is what the app shows
@@ -2951,6 +2976,8 @@ class SyncServer(CloudKitReading):
                         self._emit({"event": "albums_updated"})
                     if posted:
                         self.db.read_shared_album_again(album_id)
+                        with self._state_lock:
+                            self._shared_albums_synced_at = None
                 except Exception as exc:  # the next listing says it again: still answer
                     self._log(f"Shared Album post: could not update the catalog: {type(exc).__name__}")
             if posted and refusal is None and usable():
@@ -3215,11 +3242,15 @@ class SyncServer(CloudKitReading):
                 try:
                     if not self._retired:
                         self.db.read_shared_album_again(album_id)
+                        with self._state_lock:
+                            self._shared_albums_synced_at = None
                 except Exception as exc:  # still answer
                     self._log(f"Shared Album remove: could not have the album read again: {type(exc).__name__}")
             with self._favorite_lock:
                 self._shared_album_remove_busy = False
             if gone:  # the next listing takes it out of the catalog
+                with self._state_lock:
+                    self._shared_albums_synced_at = None
                 self._emit({**reply, "ok": False, "code": "album_unavailable", "removed": [], "failed": []})
             else:
                 self._answer_removal(reply, ids, removed, failed, began, session, refusal)

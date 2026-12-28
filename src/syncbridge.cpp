@@ -589,7 +589,7 @@ void ICloudSource::setWorkAfterClose(bool on) {
         sendCommand(QStringLiteral("work_after_close"), {{QStringLiteral("on"), on}});
 }
 
-void ICloudSource::refresh() {
+void ICloudSource::refresh(bool fromFocus) {
     if (!isRunning()) {
         start(true);
         return;
@@ -604,7 +604,10 @@ void ICloudSource::refresh() {
             sendCommand(QStringLiteral("libraries_open"));
         return;
     }
-    sendCommand(QStringLiteral("sync_start"), {{QStringLiteral("mode"), QStringLiteral("incremental")}});
+    QJsonObject args{{QStringLiteral("mode"), QStringLiteral("incremental")}};
+    if (fromFocus)
+        args.insert(QStringLiteral("trigger"), QStringLiteral("focus"));
+    sendCommand(QStringLiteral("sync_start"), args);
 }
 
 void ICloudSource::requestAsset(const QString &assetId, CacheTier tier, bool highPriority) {

@@ -25,7 +25,7 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 30;
+inline constexpr int kSyncProtocolVersion = 31;
 // Photos one setFavorite(), deleteAssets(), removeFromAlbum() or removeFromSharedAlbum() takes (the sidecar
 // refuses more).
 inline constexpr int kMaxAssetWrite = 500;
@@ -105,7 +105,7 @@ public:
     // if it holds another set than `revision` by now.
     void applyDeletions(int revision);
 
-    void refresh();
+    void refresh(bool fromFocus = false);
     // Pause Sync: while paused, refresh() never starts a catalog sync, and pausing stops a
     // running one at its next checkpoint. Downloads (thumbnails, viewer) keep working.
     // Paused, refresh() only asks for the libraries while canAlbums waits for them (#269).

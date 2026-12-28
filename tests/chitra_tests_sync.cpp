@@ -484,7 +484,7 @@ exit 1
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
-            QCOMPARE(sent.first().value("protocol").toInt(), 30);
+            QCOMPARE(sent.first().value("protocol").toInt(), 31);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(true));
             QCOMPARE(sent.first().value("record"), QJsonValue(false)); // diagnostics.record is off
 
@@ -507,7 +507,7 @@ exit 1
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
             const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
             QVERIFY(!sent.isEmpty());
-            QCOMPARE(sent.first().value("protocol").toInt(), 30);
+            QCOMPARE(sent.first().value("protocol").toInt(), 31);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
             QCOMPARE(sent.first().value("record"), QJsonValue(true));
         }
@@ -891,7 +891,7 @@ exit 1
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.heldDeletions(), 5);
             QCOMPARE(backend.totalCount(), 30);
-            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 30);
+            QCOMPARE(commands("hello").constFirst().value("protocol").toInt(), 31);
             backend.setView("deletions");
             QTRY_COMPARE(backend.totalCount(), 5); // not the ones a sync is still counting
             QTRY_COMPARE(backend.allCount(), 30); // the sidebar still counts the library
@@ -4953,6 +4953,57 @@ exit 1
                 QVERIFY(!QFileInfo::exists(realCache));
             }
         }
+    }
+
+    void focusRefreshMarksSyncStartAsFocusWhileManualRefreshDoesNot() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        QVERIFY(QDir().mkpath(dir.filePath("cache")));
+        const QString fakeSync = dir.filePath("fake-sync");
+        const QString logPath = fakeSync + ".commands";
+        QVERIFY(write(fakeSync, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "auth = {'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''}\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
+            "        f.write(json.dumps(msg) + '\\n')\n"
+            "    if msg['cmd'] == 'hello':\n"
+            "        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)\n"
+            "    elif msg['cmd'] == 'auth_resume':\n"
+            "        print(json.dumps(auth), flush=True)\n"
+            "    elif msg['cmd'] == 'shutdown':\n"
+            "        break\n")));
+        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const auto syncStarts = [&logPath]() {
+            QVector<QJsonObject> out;
+            for (const QByteArray &line : readFile(logPath).split('\n')) {
+                const QJsonObject obj = QJsonDocument::fromJson(line).object();
+                if (obj.value("cmd").toString() == "sync_start")
+                    out << obj;
+            }
+            return out;
+        };
+
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = standIn(fakeSync);
+        FakeFilePicker picker;
+        chitra::Backend backend(opts, &picker);
+        // Initial authenticated sync is not focus-triggered.
+        QTRY_COMPARE(syncStarts().size(), 1);
+        QVERIFY(!syncStarts().at(0).contains("trigger"));
+
+        // Window activation sends trigger="focus".
+        backend.onWindowActivated();
+        QTRY_COMPARE(syncStarts().size(), 2);
+        QCOMPARE(syncStarts().at(1).value("trigger").toString(), QString("focus"));
+
+        // Manual refresh (R) omits trigger="focus".
+        backend.refreshNow();
+        QTRY_COMPARE(syncStarts().size(), 3);
+        QVERIFY(!syncStarts().at(2).contains("trigger"));
     }
 };
 

@@ -1021,7 +1021,9 @@ Steady incremental sync still lists user albums only when dirty or unfinished, o
 crawled catalog only after the photo-zone deltas (also when album members are still
 owed, #640), and processes photo-zone deltas before listing Shared Albums. That
 listing (`webgetalbumslist`) can take iCloud half a minute to answer even when
-nothing changed; it comes after the sync has reported the photos read. Shared Albums retain
+nothing changed; it comes after the sync has reported the photos read, and focus-triggered
+incremental syncs (`trigger: "focus"`) skip it for 15 minutes after a clean listing while
+no Shared Album write or pending post needs a refresh (manual `R` always lists them). Shared Albums retain
 their change-tag skip, but a reactivated album clears its stored tag atomically so
 its deleted memberships are fetched again even if the remote tag is unchanged.
 
