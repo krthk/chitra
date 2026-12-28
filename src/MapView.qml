@@ -52,15 +52,13 @@ Item {
     readonly property color landHaloColor: root.lightTheme ? "#C2F2F0EB" : "#C41B222A"
     readonly property color oceanHaloColor: root.lightTheme ? "#B8C8DBEC" : "#BA0D1622"
 
-    // Request tiles matched to the display's physical DPR and max 1.414x nearest-zoom scale,
-    // snapped to clean buckets (384 / 512 / 768 / 1024) so every screen/DPI stays crisp.
+    // Request tiles matched to the display's physical DPR, snapped to clean buckets
+    // (384 at 1x, 512 up to 2x, 768 above 2x) so tiles stay crisp without inflating GPU RAM.
     readonly property int tileRequestPx: {
         const dpr = Math.max(1.0, Screen.devicePixelRatio || 1.0)
-        const target = Math.ceil(256.0 * dpr * 1.42)
-        if (target <= 448) return 384
-        if (target <= 640) return 512
-        if (target <= 896) return 768
-        return 1024
+        if (dpr <= 1.25) return 384
+        if (dpr <= 2.25) return 512
+        return 768
     }
 
     function formatClusterCount(n) {
@@ -456,7 +454,6 @@ Item {
                         asynchronous: true
                         cache: false
                         retainWhileLoading: true
-                        mipmap: true
                         smooth: true
                         fillMode: Image.Stretch
                         sourceSize: Qt.size(root.tileRequestPx, root.tileRequestPx)

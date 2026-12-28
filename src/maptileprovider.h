@@ -48,15 +48,16 @@ private:
 class MapTileProvider : public QQuickAsyncImageProvider {
     Q_OBJECT
 public:
-    static constexpr qint64 kMinMemCacheBytes = 24LL * 1024LL * 1024LL;
-    static constexpr qint64 kDefaultMemCacheBytes = 48LL * 1024LL * 1024LL;
-    static constexpr qint64 kMaxMemCacheBytes = 96LL * 1024LL * 1024LL;
+    static constexpr qint64 kMinMemCacheBytes = 12LL * 1024LL * 1024LL;
+    static constexpr qint64 kDefaultMemCacheBytes = 24LL * 1024LL * 1024LL;
+    static constexpr qint64 kMaxMemCacheBytes = 48LL * 1024LL * 1024LL;
 
     explicit MapTileProvider(const QString &basemapPath = QString());
     ~MapTileProvider() override;
 
-    // Scales the decoded tile cache to ~3 full viewports at the display's physical resolution.
+    // Scales the decoded tile cache to ~1.5 full viewports at the display's physical resolution.
     void setViewportPixels(int widthPx, int heightPx);
+    qint64 memCacheBudget() const;
 
     // Where the map looks, in tiles of level z (halves of the view's width and height included).
     // Tiles asked for are drawn in the order the eye wants them: those in view first, from the

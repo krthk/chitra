@@ -77,14 +77,20 @@ void MapTileProvider::setViewportPixels(int widthPx, int heightPx) {
         return;
     const qint64 w = std::min(widthPx, 8192);
     const qint64 h = std::min(heightPx, 8192);
-    // Budget for ~3 full physical viewports of decoded tiles (4 bytes/px).
-    const qint64 wanted = w * h * 4LL * 3LL;
+    // Budget for ~1.5 full physical viewports of decoded tiles (4 bytes/px); active viewport
+    // textures are already resident in Qt's scene graph.
+    const qint64 wanted = (w * h * 4LL * 3LL) / 2LL;
     const qint64 budget = std::clamp(wanted, kMinMemCacheBytes, kMaxMemCacheBytes);
     QMutexLocker locker(&m_mutex);
     if (m_memCacheBudget != budget) {
         m_memCacheBudget = budget;
         m_memCache.setMaxCost(int(budget));
     }
+}
+
+qint64 MapTileProvider::memCacheBudget() const {
+    QMutexLocker locker(&m_mutex);
+    return m_memCacheBudget;
 }
 
 void MapTileProvider::setViewFocus(int z, double centerX, double centerY, double halfWidth, double halfHeight) {

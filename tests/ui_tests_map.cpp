@@ -303,6 +303,75 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Zooming in and immediately reversing while replacement tiles are still loading (e.g. 4.0 -> 5.0 -> 4.6)
+    // must keep the captured edge fallback delegates alive so viewport edges never flash the ocean backdrop.
+    void mapZoomReversalKeepsEdgeFallbackDelegatesAlive() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-zoom-reversal", "en", false, seedInfoCatalog));
+        ui.backend->detachMapTileProvider();
+        ui.engine.removeImageProvider("maptile");
+        auto *tiles = new HeldMapTiles;
+        ui.engine.addImageProvider("maptile", tiles);
+        click(ui.window, named(ui.root, "navMap"));
+        auto *map = ui.backend->mapController();
+        QTRY_VERIFY(!map->loading());
+        auto *layer = named(ui.root, "mapTileLayer");
+        auto *surface = named(ui.root, "mapPanArea");
+        QVERIFY(layer && surface);
+        QTRY_VERIFY(surface->width() > 0 && surface->height() > 0);
+        const auto settled = [&] {
+            int count = 0;
+            for (auto *child : layer->childItems()) {
+                if (!child->inherits("QQuickImage"))
+                    continue;
+                ++count;
+                if (child->property("tileRetained").toBool() || child->property("status").toInt() != 1)
+                    return false;
+            }
+            return count > 0;
+        };
+        map->setCenterAndZoom(0, 0, 4.0);
+        QTRY_VERIFY(settled());
+        const QPointF edgeLocal(12.0, surface->height() * 0.5);
+        const QPointF edgeScene = surface->mapToScene(edgeLocal);
+        const auto edgePixel = [&] {
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((edgeScene * frame.devicePixelRatio()).toPoint());
+        };
+        QCOMPARE(edgePixel(), QColor("#208050"));
+
+        QPointer<QQuickItem> edgeDelegate;
+        for (auto *child : layer->childItems()) {
+            if (!child->inherits("QQuickImage"))
+                continue;
+            const QRectF bounds(child->x(), child->y(), child->width(), child->height());
+            if (bounds.contains(edgeLocal)) {
+                edgeDelegate = child;
+                break;
+            }
+        }
+        QVERIFY(edgeDelegate);
+
+        tiles->hold = true;
+        map->setCenterAndZoom(0, 0, 5.0);
+        QVERIFY2(edgeDelegate, "edge fallback delegate was destroyed on zoom-in");
+        QVERIFY(edgeDelegate->property("tileRetained").toBool());
+        QCOMPARE(edgeDelegate->property("status").toInt(), 1);
+
+        // Reverse zoom while tileZ remains 5 and z=5 tiles are still held.
+        map->setCenterAndZoom(0, 0, 4.6);
+        QVERIFY2(edgeDelegate, "edge fallback delegate was destroyed during zoom reversal");
+        QVERIFY(edgeDelegate->property("tileRetained").toBool());
+        QCOMPARE(edgeDelegate->property("status").toInt(), 1);
+        QCOMPARE(edgePixel(), QColor("#208050"));
+
+        tiles->release();
+        QTRY_VERIFY(settled());
+        QCOMPARE(edgePixel(), QColor("#2050d0"));
+        QVERIFY(!edgeDelegate);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // An odd-sized map centred on (0, 0) puts shared tile edges exactly on half pixels. The two
     // tiles compute that edge separately, and must not round apart and show the map behind (#298).
     void mapTilesLeaveNoSeamOnHalfPixelEdges() {
