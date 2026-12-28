@@ -963,6 +963,11 @@ void MapController::recomputeTiles() {
         }
     }
 
+    const auto inViewport = [&](const MapTileEntry &tile) {
+        return tile.screenX < m_viewportWidth && tile.screenX + tile.tileSize > 0.0
+            && tile.screenY < m_viewportHeight && tile.screenY + tile.tileSize > 0.0;
+    };
+
     if (!m_activeTiles.isEmpty() && m_activeTiles.first().z != tileZ && m_retainedTiles.isEmpty()) {
         m_retainedTiles = m_activeTiles;
         m_retainedTileCenterX = m_activeTileCenterX;
@@ -974,6 +979,8 @@ void MapController::recomputeTiles() {
     m_activeTileCenterX = lonToWorldX(m_centerLon);
     // Shift the entire outgoing layer together across the date line. Wrapping
     // each tile separately would collapse the partial copies at viewport edges.
+    // Only keep retained tiles that intersect the viewport at the new zoom/pan so
+    // off-screen pan-ring delegates don't hold GPU textures during transitions.
     const int retainedCopy = int(std::round(m_activeTileCenterX - m_retainedTileCenterX));
     for (MapTileEntry &tile : m_retainedTiles) {
         const double size = kTileSizePx * std::pow(2.0, m_zoom - tile.z);
@@ -982,7 +989,8 @@ void MapController::recomputeTiles() {
         tile.screenY = tile.y * size - originPxY;
         tile.tileSize = size;
         tile.retained = true;
-        entries.push_back(tile);
+        if (inViewport(tile))
+            entries.push_back(tile);
     }
     m_tileModel.syncTiles(std::move(entries));
 }
