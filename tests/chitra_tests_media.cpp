@@ -3685,6 +3685,20 @@ private slots:
             QVERIFY(!views.isEmpty());
             QCOMPARE(views.last().zoom, fitted.zoom + 2);
         }
+        {   // Moved while nothing is shown yet: there is no view to move, so it opens as ever.
+            chitra::MapController map(dbPath, &pool);
+            const double zoom = map.zoom(), lon = map.centerLon();
+            const auto views = open(map, [&] {
+                map.setDisplayMetrics(1000, 700, 1);
+                map.zoomAt(2, 100, 100);
+                map.panByPixels(300, 0);
+                QCOMPARE(map.zoom(), zoom);
+                QCOMPARE(map.centerLon(), lon);
+            });
+            QVERIFY(!views.isEmpty());
+            for (const View &view : views)
+                QVERIFY(same(view, fitted));
+        }
         {   // Sent to a place before anything is read: it stays there too.
             chitra::MapController map(dbPath, &pool);
             const auto views = open(map, [&] {

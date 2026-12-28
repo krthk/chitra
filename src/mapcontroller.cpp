@@ -744,6 +744,8 @@ void MapController::clear() {
 }
 
 void MapController::panByPixels(double dx, double dy) {
+    if (m_fitPending)
+        return; // nothing is shown yet that could be moved
     const double worldPx = kTileSizePx * std::pow(2.0, m_zoom);
     if (worldPx <= 0.0)
         return;
@@ -756,6 +758,8 @@ void MapController::panByPixels(double dx, double dy) {
 }
 
 void MapController::zoomAt(double deltaZoom, double anchorX, double anchorY) {
+    if (m_fitPending)
+        return; // as in panByPixels()
     const double nextZoom = std::clamp(m_zoom + deltaZoom, minimumZoom(), kMaxZoom);
     if (std::abs(nextZoom - m_zoom) < 1e-6)
         return;
