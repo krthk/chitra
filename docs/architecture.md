@@ -1207,13 +1207,23 @@ otherwise contact Microsoft. The worker is the only one that writes
     1. Each face with a date is linked to the 10 faces most like it, 0.65 or more, among those of photos taken within
        half a year, never of its own photo. The step compares 512 faces with 8,192 of their window at a time and keeps
        10 links a face: one child's thousands of faces in a year, all alike, once made a version that kept every pair
-       above a bar run the machine out of memory.
+       above a bar run the machine out of memory. Those within the float32 product's error of a face's tenth, or of
+       0.65, are worked out again exactly (in float64, exact for float16 vectors in any order) and chosen by that, of
+       equals the face first in time: so the links are the same whatever the pieces they were worked out in.
+       Each naming keeps its links in `face_links`: one row with every dated face named, by photo and `n`, its
+       date, a fingerprint of its vector, and its 10 links. The next naming works out again only the links of faces
+       that are new, re-dated or read again (or of another model), and of those that had a link to one of them or to
+       a face that is gone (hidden, deleted, without a date); the others keep theirs and take any new face stronger
+       than their tenth. What is the same is decided by what the faces are, not by who wrote them, so no write to
+       `faces` needs to know of it; another face model, size of vector or way of linking (`made`) means all of them.
+       The links, and so the names and scores, are those of a naming from nothing, to the last bit.
     2. Names start at the confirmed faces (weight 1), each placed on the index's face of that photo whose centre is
        nearest, if within 0.08 of the picture, and at the 5 faces most like each reference picture (0.6 or more,
        weighted by likeness), leaving out faces confirmed as someone else or said not to be that person: the
        look-alikes somebody corrected are often the very faces most like a picture. They spread along the links (label propagation: 0.9 kept a round, 40 rounds), for as
        many people at a time as 16 M numbers hold (55 at 300,000 faces): one person's name doesn't change another's.
-       A face takes a name that holds half or more of what reaches it.
+       A name goes one link a round, so it spreads only over the faces within 40 links of where one starts: the others
+       hold none, and the step leaves them alone. A face takes a name that holds half or more of what reaches it.
     3. A face no name reaches goes by today's rule. A face somebody said is not someone ("Not Ana") is never theirs.
        A confirmed face is its person.
     4. A person is in a photo once: the surest face keeps the name (a confirmed one first, then one a name reached,
@@ -1243,7 +1253,10 @@ otherwise contact Microsoft. The worker is the only one that writes
     at a time: wrong names 24% → 2%, none 15% → 9%, a person twice in a photo 3.8% → 0. Windows of 3, 6 and 12
     months gave the same within a point or two; links of 0.6 named one of two siblings twice in 7% to 9% of their
     photos. For about 300,000 faces the step took 1 to 2.5 minutes of one core, a fast or a slow one of a busy desktop,
-    and a build under 1 GB; the time grows with the faces in a window, and with the people named whose names spread. It
+    and a build under 1 GB; the time grows with the faces in a window, and with the people named whose names spread.
+    That is a naming from nothing; one after a build that added photos keeps the other faces' links, and took 7 to
+    9 s of a fast core and 12 to 16 s of a slow one for 300,000 synthetic faces (`face_links` adds about a third to
+    `index.db`). It
     uses one core by choice: numpy's OpenBLAS would split each small product over all of them, where its threads mostly
     wait for each other (46 CPU-minutes on 24 threads, and slower, #821), so the worker sets `OPENBLAS_NUM_THREADS=1`
     before numpy loads. The models run in ONNX Runtime, which has threads of its own: one for each core to describe
