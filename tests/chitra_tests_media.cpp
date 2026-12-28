@@ -3350,14 +3350,12 @@ private slots:
         QVERIFY(retainedAt5 > 0);
         QVERIFY(retainedAt5 < previousCount); // off-screen pan-ring tiles are dropped
         QVERIFY(countAtZoom(5) > 0);
-        map.zoomAt(1, 450, 300); // rapid input retains just the original fallback covering the viewport
-        const int retainedAt6 = countAtZoom(4);
-        QVERIFY(retainedAt6 > 0);
-        QVERIFY(retainedAt6 <= retainedAt5);
+        map.zoomAt(1, 450, 300); // rapid input retains the same bounded fallback layer
+        QCOMPARE(countAtZoom(4), retainedAt5);
         QCOMPARE(countAtZoom(5), 0);
         QVERIFY(countAtZoom(6) > 0);
         QVERIFY(QMetaObject::invokeMethod(&map, "finishTileTransition", Q_ARG(int, 5)));
-        QCOMPARE(countAtZoom(4), retainedAt6); // stale completion cannot clear it
+        QCOMPARE(countAtZoom(4), retainedAt5); // stale completion cannot clear it
         QVERIFY(QMetaObject::invokeMethod(&map, "finishTileTransition", Q_ARG(int, 6)));
         QCOMPARE(countAtZoom(4), 0);
         map.clear();
@@ -4210,8 +4208,9 @@ private slots:
         provider.setViewportPixels(7680, 4320);
         QCOMPARE(provider.memCacheBudget(), chitra::MapTileProvider::kMaxMemCacheBytes);
 
-        // During a zoom-level transition, retained tiles include only tiles intersecting the
-        // viewport (not the off-screen 1-tile pan ring), and drop out as they pan off-screen.
+        // During a zoom-in transition, retained tiles capture only outgoing tiles visible before
+        // or after the step (dropping the off-screen pan ring) and stay alive across a rapid
+        // zoom reversal (5 -> 6 -> 5.6) until the replacement zoom finishes.
         chitra::MapController map(QString(), nullptr);
         map.setTileProvider(&provider);
         map.setDisplayMetrics(900.0, 600.0, 2.0);
@@ -4233,32 +4232,27 @@ private slots:
         QVERIFY(visibleBefore > 0);
         QVERIFY(visibleBefore < totalBefore); // pan ring exists on active layer
 
-        map.setCenterAndZoom(37.7749, -122.4194, 6.0);
-        int retainedCount = 0;
-        for (int r = 0; r < tileModel->rowCount(); ++r) {
-            const QModelIndex idx = tileModel->index(r, 0);
-            if (!tileModel->data(idx, chitra::MapTileModel::RetainedRole).toBool())
-                continue;
-            ++retainedCount;
-            const double sx = tileModel->data(idx, chitra::MapTileModel::ScreenXRole).toDouble();
-            const double sy = tileModel->data(idx, chitra::MapTileModel::ScreenYRole).toDouble();
-            const double sz = tileModel->data(idx, chitra::MapTileModel::TileSizeRole).toDouble();
-            QVERIFY2(sx < 900.0 && sx + sz > 0.0 && sy < 600.0 && sy + sz > 0.0,
-                     "retained tile outside viewport");
-        }
-        QVERIFY(retainedCount > 0);
-        QVERIFY(retainedCount <= visibleBefore);
-        QVERIFY(retainedCount < totalBefore);
+        const auto retainedCount = [&]() {
+            int count = 0;
+            for (int r = 0; r < tileModel->rowCount(); ++r) {
+                const QModelIndex idx = tileModel->index(r, 0);
+                if (tileModel->data(idx, chitra::MapTileModel::RetainedRole).toBool())
+                    ++count;
+            }
+            return count;
+        };
 
-        // Panning to the other side of the world during an unfinished transition hides off-screen retained tiles.
-        map.panByPixels(8000.0, 0.0);
-        int retainedAfterPan = 0;
-        for (int r = 0; r < tileModel->rowCount(); ++r) {
-            const QModelIndex idx = tileModel->index(r, 0);
-            if (tileModel->data(idx, chitra::MapTileModel::RetainedRole).toBool())
-                ++retainedAfterPan;
-        }
-        QCOMPARE(retainedAfterPan, 0);
+        map.setCenterAndZoom(37.7749, -122.4194, 6.0);
+        QCOMPARE(retainedCount(), visibleBefore);
+        QVERIFY(retainedCount() < totalBefore);
+
+        // Rapid zoom reversal (6.0 -> 5.6, still tileZ == 6) preserves every captured fallback tile.
+        map.setCenterAndZoom(37.7749, -122.4194, 5.6);
+        QCOMPARE(retainedCount(), visibleBefore);
+
+        // Completion of the replacement zoom level clears the fallback layer.
+        map.finishTileTransition(6);
+        QCOMPARE(retainedCount(), 0);
     }
 
     // Polygons are drawn in pieces and bands of rows because that is quicker. The picture has to be

@@ -968,19 +968,35 @@ void MapController::recomputeTiles() {
             && tile.screenY < m_viewportHeight && tile.screenY + tile.tileSize > 0.0;
     };
 
+    const double newCenterX = lonToWorldX(m_centerLon);
     if (!m_activeTiles.isEmpty() && m_activeTiles.first().z != tileZ && m_retainedTiles.isEmpty()) {
-        m_retainedTiles = m_activeTiles;
+        // Capture only outgoing tiles intersecting the previous or new viewport so off-screen
+        // pan-ring delegates don't hold GPU textures, while keeping the captured fallback
+        // delegates alive through rapid zoom reversals (e.g. 4 -> 5 -> 4.6) until the
+        // replacement zoom level finishes.
+        const int retainedCopy = int(std::round(newCenterX - m_activeTileCenterX));
+        const int oldZ = m_activeTiles.first().z;
+        const double newSize = kTileSizePx * std::pow(2.0, m_zoom - oldZ);
+        const int oldCount = 1 << oldZ;
+        m_retainedTiles.reserve(m_activeTiles.size());
+        for (const MapTileEntry &tile : m_activeTiles) {
+            const bool wasVisible = inViewport(tile);
+            const double newX = (tile.tx + retainedCopy * oldCount) * newSize - originPxX;
+            const double newY = tile.y * newSize - originPxY;
+            const bool nowVisible = newX < m_viewportWidth && newX + newSize > 0.0
+                && newY < m_viewportHeight && newY + newSize > 0.0;
+            if (wasVisible || nowVisible)
+                m_retainedTiles.push_back(tile);
+        }
         m_retainedTileCenterX = m_activeTileCenterX;
     }
     // Reversing back to the retained level reuses those delegates as active tiles.
     if (!m_retainedTiles.isEmpty() && m_retainedTiles.first().z == tileZ)
         m_retainedTiles.clear();
     m_activeTiles = entries;
-    m_activeTileCenterX = lonToWorldX(m_centerLon);
+    m_activeTileCenterX = newCenterX;
     // Shift the entire outgoing layer together across the date line. Wrapping
     // each tile separately would collapse the partial copies at viewport edges.
-    // Only keep retained tiles that intersect the viewport at the new zoom/pan so
-    // off-screen pan-ring delegates don't hold GPU textures during transitions.
     const int retainedCopy = int(std::round(m_activeTileCenterX - m_retainedTileCenterX));
     for (MapTileEntry &tile : m_retainedTiles) {
         const double size = kTileSizePx * std::pow(2.0, m_zoom - tile.z);
@@ -989,8 +1005,7 @@ void MapController::recomputeTiles() {
         tile.screenY = tile.y * size - originPxY;
         tile.tileSize = size;
         tile.retained = true;
-        if (inViewport(tile))
-            entries.push_back(tile);
+        entries.push_back(tile);
     }
     m_tileModel.syncTiles(std::move(entries));
 }
