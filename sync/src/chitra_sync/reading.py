@@ -477,6 +477,7 @@ class CloudKitReading:
         cache: bool = True,
         strict: bool = False,
         have: dict[str, Any] | None = None,
+        stopping: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """O(1) batched CloudKit records/lookup replacing slow lib.all._get_photo() scans.
 
@@ -549,9 +550,11 @@ class CloudKitReading:
 
         _store_processed(list(at_hand.values()))
 
+        is_stopping = stopping or self._stop_event.is_set
+
         # 1. Known (asset_id, master_id) pairs: 1 RPC per 25 assets (up to 50 recordNames).
         for start in range(0, len(known_pairs), LOOKUP_BATCH_ASSETS):
-            if self._stop_event.is_set():
+            if is_stopping():
                 break
             chunk = known_pairs[start : start + LOOKUP_BATCH_ASSETS]
             rec_names: list[str] = []
@@ -584,7 +587,7 @@ class CloudKitReading:
 
         # 2. Unknown master_id (e.g. incremental changes/zone): lookup assets, read masterRef, lookup masters.
         for start in range(0, len(unknown_ids), LOOKUP_BATCH_ASSETS):
-            if self._stop_event.is_set():
+            if is_stopping():
                 break
             chunk_ids = unknown_ids[start : start + LOOKUP_BATCH_ASSETS]
             try:
@@ -779,16 +782,40 @@ class CloudKitReading:
                 else:
                     crawl_zones.append((zone_name, lib, state))
 
+            multi_inc = len(incremental_zones) > 1
+            inc_progress_lock = threading.Lock()
+            inc_progress: dict[str, tuple[int, int]] = {
+                zn: (0, st.total_remote_count) for zn, _, st in incremental_zones
+            }
+            inc_report_zone = incremental_zones[0][0] if incremental_zones else ""
+
+            def _report_inc_progress(zn: str, applied: int, total: int, force: bool) -> None:
+                if not multi_inc:
+                    self._emit_sync_progress(zn, applied, total, "changes", force=force)
+                    return
+                with inc_progress_lock:
+                    inc_progress[zn] = (applied, total)
+                    sum_applied = sum(a for a, _ in inc_progress.values())
+                    sum_total = sum(t for _, t in inc_progress.values())
+                self._emit_sync_progress(inc_report_zone, sum_applied, sum_total, "changes", force=force)
+
             def _run_inc(zone_name: str, lib: Any, state: ZoneState) -> tuple[bool, bool, bool]:
                 if self._sync_stopping():
                     return (True, False, False)
                 ok, inc_albums_dirty = self._zone_step(
                     "changes", zone_name, self._sync_zone_incremental,
                     zone_name, lib, state.sync_token, state.total_remote_count,
+                    progress_cb=_report_inc_progress if multi_inc else None,
                 )
-                return ok, inc_albums_dirty, bool(getattr(self._step_local, "delta_read_to_end", False))
+                read_to_end = bool(getattr(self._step_local, "delta_read_to_end", False))
+                # Invalidate cached discovery immediately on a stale token or incomplete delta,
+                # before a concurrent cancellation/pause can return early and skip result processing.
+                if not ok or not read_to_end:
+                    with self._state_lock:
+                        self._libraries_discovered_at = None
+                return ok, inc_albums_dirty, read_to_end
 
-            if len(incremental_zones) > 1:
+            if multi_inc:
                 workers = min(len(incremental_zones), ZONE_SYNC_WORKERS)
                 with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="chitra-changes") as pool:
                     futs = [pool.submit(_run_inc, zn, lib, st) for zn, lib, st in incremental_zones]
@@ -799,12 +826,10 @@ class CloudKitReading:
             if self._sync_stopping():
                 return
 
+            stale_zones: list[tuple[str, Any, ZoneState | None]] = []
             for (zone_name, lib, state), (ok, inc_albums_dirty, read_to_end) in zip(incremental_zones, inc_results):
                 if ok:
                     every_zone_read = every_zone_read and read_to_end
-                    if not read_to_end:
-                        with self._state_lock:
-                            self._libraries_discovered_at = None
                     if inc_albums_dirty:
                         albums_need_sync = True
                         # Album records can change after early discovery. Do
@@ -818,9 +843,36 @@ class CloudKitReading:
                         crawled_zones.append((zone_name, lib, refreshed))
                 else:
                     self._log(f"Sync token stale for {zone_name}; falling back to newest-first crawl")
-                    with self._state_lock:
-                        self._libraries_discovered_at = None
-                    crawl_zones.append((zone_name, lib, state))
+                    stale_zones.append((zone_name, lib, state))
+
+            if stale_zones:
+                if reuse_libraries:
+                    # Cached libraries still hold the rejected syncToken (and may include a
+                    # removed zone). Refresh discovery before crawling so the fallback saves
+                    # a fresh pre-crawl token and skips zones iCloud no longer lists.
+                    try:
+                        fresh_libs, shared_lib, self._sync_session = self._session_libraries(force_refresh=True)
+                    except Exception as exc:
+                        self._sync_session = getattr(exc, "chitra_session", self._sync_session)
+                        if not self._sync_lost_session(exc):
+                            self._sync_failed("network", f"Sync discovery failed: {_sync_error_text(exc)}")
+                            self._tell_outcome(ok=False)
+                        return
+                    fresh_by_zone: dict[str, Any] = {}
+                    for lk, flib in fresh_libs.items():
+                        fzid = getattr(flib, "zone_id", None)
+                        fzn = str(fzid["zoneName"]) if isinstance(fzid, dict) and "zoneName" in fzid else str(lk)
+                        fresh_by_zone[fzn] = flib
+                    zones = [(zn, fresh_by_zone[zn], st) for zn, _, st in zones if zn in fresh_by_zone]
+                    crawled_zones = [(zn, fresh_by_zone[zn], st) for zn, _, st in crawled_zones if zn in fresh_by_zone]
+                    if primary_zone_lib is not None:
+                        pzn = primary_zone_lib[0]
+                        primary_zone_lib = (pzn, fresh_by_zone[pzn]) if pzn in fresh_by_zone else None
+                    for zn, _old_lib, st in stale_zones:
+                        if zn in fresh_by_zone:
+                            crawl_zones.append((zn, fresh_by_zone[zn], st))
+                else:
+                    crawl_zones.extend(stale_zones)
 
             for zone_name, lib, state in crawl_zones:
                 if self._sync_stopping():
@@ -979,7 +1031,13 @@ class CloudKitReading:
     # changes/zone
     # ------------------------------------------------------------------
     def _sync_zone_incremental(
-        self, zone_name: str, lib: Any, sync_token: str, known_total: int
+        self,
+        zone_name: str,
+        lib: Any,
+        sync_token: str,
+        known_total: int,
+        *,
+        progress_cb: Callable[[str, int, int, bool], None] | None = None,
     ) -> tuple[bool, bool]:
         """Apply one changes/zone delta in bounded steps.
 
@@ -1005,7 +1063,10 @@ class CloudKitReading:
         """
         self._delta_read_to_end = False
         self._step_local.delta_read_to_end = False
-        self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
+        if progress_cb is not None:
+            progress_cb(zone_name, 0, known_total, True)
+        else:
+            self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
 
         changed: dict[str, str] = {}  # the changed assets' ids, in order, with their type: "" for an error entry
         # Their records and masters, the last the delta held of each; None for a master that is yet to
@@ -1062,8 +1123,13 @@ class CloudKitReading:
                 ids = list(changed)
                 known = self.db.lookup_assets_zone_batch(ids)
                 items = [(rid, (known.get(rid) or {}).get("master_id") or None) for rid in ids]
-                resolved = self._batch_lookup_assets(lib, zone_name, items, cache=False, strict=True,
-                                                     have={n: rec for n, rec in brought.items() if rec})
+                resolved = self._batch_lookup_assets(
+                    lib, zone_name, items, cache=False, strict=True,
+                    have={n: rec for n, rec in brought.items() if rec},
+                    stopping=self._sync_stopping,
+                )
+                if self._sync_stopping():
+                    return
                 rows: list[AssetRow] = []
                 for rid in ids:
                     asset = resolved.pop(rid, None)
@@ -1108,11 +1174,14 @@ class CloudKitReading:
                 stats["applied"] += len(dead_assets) + len(dead_masters)
                 dead_assets.clear()
                 dead_masters.clear()
-            self._emit_sync_progress(zone_name, stats["applied"], known_total, "changes")
+            if progress_cb is not None:
+                progress_cb(zone_name, stats["applied"], known_total, False)
+            else:
+                self._emit_sync_progress(zone_name, stats["applied"], known_total, "changes")
 
         def _checkpoint(token: str | None) -> None:
-            # A shutdown cuts lookups short, so the last flush may not have applied everything.
-            if token and token != sync_token and not self._stop_event.is_set():
+            # A pause or shutdown cuts lookups short, so the last flush may not have applied everything.
+            if token and token != sync_token and not self._sync_stopping():
                 self.db.save_sync_token(zone_name, token)
 
         try:
@@ -1171,7 +1240,7 @@ class CloudKitReading:
                     _flush()
                     _checkpoint(safe_token)
             _flush()
-            if self._stop_event.is_set():
+            if self._sync_stopping():
                 return (True, albums_dirty)
         except Exception as exc:
             refused: Exception | None = exc if _is_refusal(exc) else None
@@ -1288,7 +1357,12 @@ class CloudKitReading:
             # is read by name, as a delta reads it, and that record decides. Usually none is.
             live = self.db.live_assets_without_recorded_deletion(rows)
             if live:
-                fresh = self._batch_lookup_assets(lib, zone_name, list(live.items()), cache=False, strict=True)
+                fresh = self._batch_lookup_assets(
+                    lib, zone_name, list(live.items()), cache=False, strict=True,
+                    stopping=self._sync_stopping,
+                )
+                if self._sync_stopping():
+                    return
                 for asset_id in live:
                     if asset_id not in fresh:
                         raise ValueError("a listed photo's record could not be read")

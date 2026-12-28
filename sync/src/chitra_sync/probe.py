@@ -295,9 +295,27 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None,
             return None, exc
 
     if len(scopes) > 1:
-        with ThreadPoolExecutor(max_workers=len(scopes), thread_name_prefix="chitra-zones") as pool:
+        pool = ThreadPoolExecutor(max_workers=len(scopes), thread_name_prefix="chitra-zones")
+        fast_abort = False
+        try:
             futs = [pool.submit(_list_scope, client) for _, client in scopes]
-            scope_results = [fut.result() for fut in futs]
+            scope_results: list[tuple[Any | None, Exception | None]] = []
+            # Wait for the private scope first so a definitive session refusal ends discovery
+            # immediately without waiting for a stalled shared-database zones/list request.
+            first_resp, first_exc = futs[0].result()
+            if first_exc is not None and isinstance(
+                first_exc, (PyiCloudPCSTimeoutException, PyiCloudAuthRequiredException, PhotosAuthError)
+            ):
+                if scopes[0][0] == "private" or not isinstance(first_exc, PhotosAuthError):
+                    fast_abort = True
+                    for fut in futs[1:]:
+                        fut.cancel()
+                    raise first_exc
+            scope_results.append((first_resp, first_exc))
+            for fut in futs[1:]:
+                scope_results.append(fut.result())
+        finally:
+            pool.shutdown(wait=not fast_abort, cancel_futures=True)
     else:
         scope_results = [_list_scope(client) for _, client in scopes]
 
