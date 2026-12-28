@@ -5,6 +5,7 @@ from __future__ import annotations
 import getpass
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, TextIO
@@ -281,19 +282,34 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None,
     private_client = getattr(photos, "_private_client", None)
     shared_client = getattr(photos, "_shared_client", None)
 
-    for scope_label, client in (("private", private_client), ("shared-library", shared_client)):
-        if client is None or not hasattr(client, "zones_list"):
-            continue
+    scopes = [
+        (scope_label, client)
+        for scope_label, client in (("private", private_client), ("shared-library", shared_client))
+        if client is not None and hasattr(client, "zones_list")
+    ]
+
+    def _list_scope(client: Any) -> tuple[Any | None, Exception | None]:
         try:
-            zones_resp = client.zones_list()
-        except (PyiCloudPCSTimeoutException, PyiCloudAuthRequiredException):
-            raise
-        except PhotosAuthError:
-            if scope_label == "private":  # the session is refused; the shared database may just be empty
-                raise
-            # no shared database to list: nothing is open there any more
-            continue
+            return client.zones_list(), None
         except Exception as exc:
+            return None, exc
+
+    if len(scopes) > 1:
+        with ThreadPoolExecutor(max_workers=len(scopes), thread_name_prefix="chitra-zones") as pool:
+            futs = [pool.submit(_list_scope, client) for _, client in scopes]
+            scope_results = [fut.result() for fut in futs]
+    else:
+        scope_results = [_list_scope(client) for _, client in scopes]
+
+    for (scope_label, client), (zones_resp, exc) in zip(scopes, scope_results):
+        if exc is not None:
+            if isinstance(exc, (PyiCloudPCSTimeoutException, PyiCloudAuthRequiredException)):
+                raise exc
+            if isinstance(exc, PhotosAuthError):
+                if scope_label == "private":  # the session is refused; the shared database may just be empty
+                    raise exc
+                # no shared database to list: nothing is open there any more
+                continue
             if unlisted is not None:
                 unlisted.append(exc)
             for key, lib in (previous or {}).items():

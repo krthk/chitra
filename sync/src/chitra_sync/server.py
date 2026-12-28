@@ -77,6 +77,7 @@ from .reading import (
     _AssetHttpError,
     _ExpiredAssetUrlError,
     _all_photos,
+    _boottime_sec,
     _is_auth_error,
     _is_refusal,
     _sync_error_text,
@@ -375,6 +376,9 @@ class SyncServer(CloudKitReading):
         self._held_announced = previous._held_announced if previous else (0, 0)  # what the UI knows of
         self._delta_read_to_end = False
         self._step_short = False  # the running zone step ended before its work was done (_ended_short)
+        self._step_local = threading.local()  # per-thread zone step counters when zones sync in parallel
+        self._skips_lock = threading.Lock()
+        self._libraries_discovered_at: float | None = None
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False  # an album_add, an album_remove or _add_waiting runs
         self._album_delete_busy = False
@@ -1453,6 +1457,7 @@ class SyncServer(CloudKitReading):
                 self._mismatched_api = None if mine else api
                 self._unverified_api = None
                 self._libraries.clear()
+                self._libraries_discovered_at = None
                 self._shared_stream_lib = None
                 self._shared_stream_albums.clear()
                 self._shared_albums_synced_at = None
@@ -2200,14 +2205,21 @@ class SyncServer(CloudKitReading):
     def _ensure_libraries(self, *, force_refresh: bool = False) -> dict[str, Any]:
         return self._session_libraries(force_refresh=force_refresh)[0]
 
-    def _session_libraries(self, *, force_refresh: bool = False) -> tuple[dict[str, Any], Any | None, Session]:
+    def _session_libraries(
+        self, *, force_refresh: bool = False, max_age: float | None = None
+    ) -> tuple[dict[str, Any], Any | None, Session]:
         """The CloudKit libraries, the shared stream's library, and the session they belong to,
         which may be newer than one captured before: requests through them are its requests."""
         with self._lib_lock:
             if not force_refresh:
                 with self._state_lock:
                     if self._libraries:
-                        return dict(self._libraries), self._shared_stream_lib, (self._api, self._api_guard)
+                        if max_age is None or (
+                            self._scope_unlisted is None
+                            and self._libraries_discovered_at is not None
+                            and (_boottime_sec() - self._libraries_discovered_at) < max_age
+                        ):
+                            return dict(self._libraries), self._shared_stream_lib, (self._api, self._api_guard)
             while True:
                 opened = self._discover_for_current_session()
                 if opened is not None:
@@ -2222,6 +2234,7 @@ class SyncServer(CloudKitReading):
         if api is None:
             return {}, None, (None, None)
         before = self.capabilities()
+        discovered_at = _boottime_sec()
         try:  # every request discovery makes
             photos = api.photos
             unlisted: list[Exception] = []
@@ -2248,6 +2261,7 @@ class SyncServer(CloudKitReading):
             self._libraries = cloudkit_libs
             self._shared_stream_lib = shared_stream
             self._scope_unlisted = unlisted[0] if unlisted else None
+            self._libraries_discovered_at = None if unlisted else discovered_at
         caps = self.capabilities()
         if caps != before:  # the libraries decide canAlbums and canSharedAlbums
             self._emit_capabilities()

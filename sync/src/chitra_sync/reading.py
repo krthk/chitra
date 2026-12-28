@@ -89,6 +89,12 @@ SHARED_STREAM_SYNC_SENTINEL = "SharedStream:v2"
 # listing them can take ~30 s on slow links. Skip re-listing them on automatic window-focus
 # syncs when a clean listing succeeded within this window (manual R and writes still refresh).
 SHARED_ALBUMS_FOCUS_COOLDOWN_SEC = 900.0
+# CloudKit zones (PrimarySync + SharedSync-*) rarely change within a session. Reuse a clean
+# zones/list result across incremental syncs for this window; full syncs, partial-discovery
+# recoveries, and stale-token / zone errors still refresh immediately.
+LIBRARIES_REFRESH_TTL_SEC = 900.0
+# Maximum zones synced concurrently for incremental changes/zone and Recently Deleted listings.
+ZONE_SYNC_WORKERS = 4
 GC_COLLECT_EVERY_PAGES = 20
 
 
@@ -637,6 +643,18 @@ class CloudKitReading:
         """The running zone step gives up before its work is done, with no stop or failure of the
         sync to say so (a failed lookup it leaves to the next sync, say): its time is no step's."""
         self._step_short = True
+        self._step_local.short = True
+
+    def _note_seen(self, count: int) -> None:
+        if count <= 0:
+            return
+        self._step_local.seen = getattr(self._step_local, "seen", 0) + count
+        with self._batch_lock:
+            self._run_seen += count
+
+    def _record_skip(self, record_type: str, reason: str, record_id: str, detail: str = "") -> None:
+        with self._skips_lock:
+            recording.skipped(self._run_skips, record_type, reason, record_id, detail)
 
     def _zone_step(self, how: str, zone_name: str, step: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
         """One step of a run for one zone, timed in the recording. One that raised, ended short
@@ -644,16 +662,23 @@ class CloudKitReading:
         or a pass that gave way to a queued sync, is marked ``complete: false``: its time isn't the
         step's."""
         began = recording.clock()
-        seen, failure, complete = self._run_seen, self._sync_failure, False
+        complete = False
         self._step_short = False
+        self._step_local.short = False
+        self._step_local.seen = 0
+        self._step_local.failed = False
+        self._step_local.delta_read_to_end = False
         try:
             result = step(*args, **kwargs)
-            short = self._step_short or (how == "changes" and not self._delta_read_to_end)
-            complete = (not short and not self._sync_stopping() and self._sync_failure == failure
-                        and not self._yielded())
+            short = bool(getattr(self._step_local, "short", False)) or (
+                how == "changes" and not bool(getattr(self._step_local, "delta_read_to_end", False))
+            )
+            failed = bool(getattr(self._step_local, "failed", False))
+            complete = not short and not self._sync_stopping() and not failed and not self._yielded()
             return result
         finally:
-            recording.timed("zone", began, zone=zone_name, how=how, seen=self._run_seen - seen,
+            recording.timed("zone", began, zone=zone_name, how=how,
+                            seen=getattr(self._step_local, "seen", 0),
                             complete=None if complete else False)
 
     def _shared_albums_skip_on_focus(self, mode: str, discover_shared_first: bool) -> bool:
@@ -679,9 +704,22 @@ class CloudKitReading:
         try:
             # Before the first request: a sign-in during this sync opens a newer session.
             self._sync_session = self._current_session()
+            with self._state_lock:
+                sync_trigger = self._sync_trigger
+            reuse_libraries = (
+                sync_trigger == "focus"
+                and mode != "full"
+                and not self.db.waiting_adds()
+                and not self.db.waiting_posts()
+            )
             try:
                 # The libraries may be a sign-in's since: this sync's requests are their session's.
-                libs, shared_lib, self._sync_session = self._session_libraries(force_refresh=True)
+                if reuse_libraries:
+                    libs, shared_lib, self._sync_session = self._session_libraries(
+                        force_refresh=False, max_age=LIBRARIES_REFRESH_TTL_SEC
+                    )
+                else:
+                    libs, shared_lib, self._sync_session = self._session_libraries(force_refresh=True)
             except Exception as exc:
                 # A failed discovery names its session too: the sync failed under that one.
                 self._sync_session = getattr(exc, "chitra_session", self._sync_session)
@@ -733,30 +771,60 @@ class CloudKitReading:
                 return
 
             every_zone_read = bool(zones)
+            incremental_zones: list[tuple[str, Any, ZoneState]] = []
+            crawl_zones: list[tuple[str, Any, ZoneState | None]] = []
             for zone_name, lib, state in zones:
+                if mode != "full" and state and state.initial_crawl_done and state.sync_token:
+                    incremental_zones.append((zone_name, lib, state))
+                else:
+                    crawl_zones.append((zone_name, lib, state))
+
+            def _run_inc(zone_name: str, lib: Any, state: ZoneState) -> tuple[bool, bool, bool]:
+                if self._sync_stopping():
+                    return (True, False, False)
+                ok, inc_albums_dirty = self._zone_step(
+                    "changes", zone_name, self._sync_zone_incremental,
+                    zone_name, lib, state.sync_token, state.total_remote_count,
+                )
+                return ok, inc_albums_dirty, bool(getattr(self._step_local, "delta_read_to_end", False))
+
+            if len(incremental_zones) > 1:
+                workers = min(len(incremental_zones), ZONE_SYNC_WORKERS)
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="chitra-changes") as pool:
+                    futs = [pool.submit(_run_inc, zn, lib, st) for zn, lib, st in incremental_zones]
+                    inc_results = [fut.result() for fut in futs]
+            else:
+                inc_results = [_run_inc(zn, lib, st) for zn, lib, st in incremental_zones]
+
+            if self._sync_stopping():
+                return
+
+            for (zone_name, lib, state), (ok, inc_albums_dirty, read_to_end) in zip(incremental_zones, inc_results):
+                if ok:
+                    every_zone_read = every_zone_read and read_to_end
+                    if not read_to_end:
+                        with self._state_lock:
+                            self._libraries_discovered_at = None
+                    if inc_albums_dirty:
+                        albums_need_sync = True
+                        # Album records can change after early discovery. Do
+                        # not complete membership using that older snapshot.
+                        # A listing that failed is not sent again before the next sync.
+                        if user_albums is not None:
+                            discover_user_first = False
+                            user_albums = None
+                    refreshed = self.db.get_zone_state(zone_name)
+                    if refreshed and refreshed.initial_crawl_done:
+                        crawled_zones.append((zone_name, lib, refreshed))
+                else:
+                    self._log(f"Sync token stale for {zone_name}; falling back to newest-first crawl")
+                    with self._state_lock:
+                        self._libraries_discovered_at = None
+                    crawl_zones.append((zone_name, lib, state))
+
+            for zone_name, lib, state in crawl_zones:
                 if self._sync_stopping():
                     return
-                if mode != "full" and state and state.initial_crawl_done and state.sync_token:
-                    ok, inc_albums_dirty = self._zone_step(
-                        "changes", zone_name, self._sync_zone_incremental,
-                        zone_name, lib, state.sync_token, state.total_remote_count
-                    )
-                    if ok:
-                        every_zone_read = every_zone_read and self._delta_read_to_end
-                        if inc_albums_dirty:
-                            albums_need_sync = True
-                            # Album records can change after early discovery. Do
-                            # not complete membership using that older snapshot.
-                            # A listing that failed is not sent again before the next sync.
-                            if user_albums is not None:
-                                discover_user_first = False
-                                user_albums = None
-                        refreshed = self.db.get_zone_state(zone_name)
-                        if refreshed and refreshed.initial_crawl_done:
-                            crawled_zones.append((zone_name, lib, refreshed))
-                        continue
-                    self._log(f"Sync token stale for {zone_name}; falling back to newest-first crawl")
-
                 self.db.upsert_zone_state(
                     USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                     initial_crawl_done=False,
@@ -776,10 +844,23 @@ class CloudKitReading:
             # Before the decision below, so the deletions a listing finds count with the
             # deltas' in one decision. A listing that fails records nothing and doesn't hold
             # the decision up: iCloud's index failing must not stop deletions for good.
-            for zone_name, lib, _state in zones:
-                if self._sync_stopping():
-                    return
-                self._zone_step("recently_deleted", zone_name, self._sync_recently_deleted, zone_name, lib)
+            due_rd = sum(1 for zn, _, _ in zones if self._recently_deleted_due(zn))
+            if due_rd > 1:
+                workers = min(len(zones), ZONE_SYNC_WORKERS)
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="chitra-rd") as pool:
+                    rd_futs = [
+                        pool.submit(
+                            self._zone_step, "recently_deleted", zn, self._sync_recently_deleted, zn, lib
+                        )
+                        for zn, lib, _state in zones
+                    ]
+                    for fut in rd_futs:
+                        fut.result()
+            else:
+                for zone_name, lib, _state in zones:
+                    if self._sync_stopping():
+                        return
+                    self._zone_step("recently_deleted", zone_name, self._sync_recently_deleted, zone_name, lib)
             if self._sync_stopping():
                 return
 
@@ -888,8 +969,11 @@ class CloudKitReading:
             self._emit_sync_progress("", 0, 0, "idle", force=True)
 
     def _sync_failed(self, code: str, message: str) -> None:
-        self._sync_failure = redact_text(message)
-        self._emit({"event": "error", "code": code, "reason": "sync_failed", "message": self._sync_failure})
+        self._step_local.failed = True
+        redacted = redact_text(message)
+        with self._state_lock:
+            self._sync_failure = redacted
+        self._emit({"event": "error", "code": code, "reason": "sync_failed", "message": redacted})
 
     # ------------------------------------------------------------------
     # changes/zone
@@ -920,6 +1004,7 @@ class CloudKitReading:
         Shared Library photos they are most of the delta (#793). Their tombstones are applied.
         """
         self._delta_read_to_end = False
+        self._step_local.delta_read_to_end = False
         self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
 
         changed: dict[str, str] = {}  # the changed assets' ids, in order, with their type: "" for an error entry
@@ -983,7 +1068,7 @@ class CloudKitReading:
                 for rid in ids:
                     asset = resolved.pop(rid, None)
                     if asset is None:
-                        recording.skipped(self._run_skips, "CPLAsset", "not_found", rid)
+                        self._record_skip("CPLAsset", "not_found", rid)
                         if not changed[rid]:
                             _albums_changed()  # an error entry, and no photo: it could be a new album's
                         continue
@@ -991,7 +1076,7 @@ class CloudKitReading:
                         rows.append(_asset_to_row(asset, zone_name))
                     except Exception as exc:
                         self._log(f"Skipping malformed changed record {rid}: {exc}")
-                        recording.skipped(self._run_skips, "CPLAsset", type(exc).__name__, rid, str(exc))
+                        self._record_skip("CPLAsset", type(exc).__name__, rid, str(exc))
                 resolved.clear()
                 # An album's listing leaves deleted and hidden photos out, so an album read
                 # meanwhile lost this one, and no album change comes with its return.
@@ -1043,7 +1128,7 @@ class CloudKitReading:
                         safe_token = page_token
                     page_token = tok
                 records_read += 1
-                self._run_seen += 1
+                self._note_seen(1)
                 if not rec_name:
                     continue
                 # A deletion or an error carries no record type: recognise album records by their name.
@@ -1122,6 +1207,7 @@ class CloudKitReading:
             initial_crawl_done=True,
         )
         self._delta_read_to_end = True
+        self._step_local.delta_read_to_end = True
         self._flush_catalog_batch()
 
         if eager:
@@ -1137,6 +1223,14 @@ class CloudKitReading:
     # ------------------------------------------------------------------
     # Recently Deleted (#24)
     # ------------------------------------------------------------------
+    def _recently_deleted_due(self, zone_name: str) -> bool:
+        key = zone_name + RECENTLY_DELETED_SENTINEL_SUFFIX
+        state = self.db.get_zone_state(key)
+        if state is not None and state.initial_crawl_done:
+            return False
+        crawl = self.db.get_zone_state(zone_name)
+        return crawl is not None and crawl.initial_crawl_done
+
     def _recently_deleted_stale(self, zone_name: str) -> None:
         """The zone changed: its Recently Deleted is listed again by this or a later sync."""
         key = zone_name + RECENTLY_DELETED_SENTINEL_SUFFIX
@@ -1456,14 +1550,14 @@ class CloudKitReading:
                     code = "rate_limited" if throttle else "network"
                     self._sync_failed(code, f"Crawl error: {_sync_error_text(exc)}")
                 return None
-            self._run_seen += len(raw)
+            self._note_seen(len(raw))
             page: list[tuple[AssetRow, Any]] = []
             for asset in raw:
                 try:
                     page.append((_asset_to_row(asset, zone_name), asset))
                 except Exception as exc:
                     self._log(f"Skipping malformed asset in {zone_name}: {exc}")
-                    recording.skipped(self._run_skips, "CPLAsset", type(exc).__name__,
+                    self._record_skip("CPLAsset", type(exc).__name__,
                                       str(getattr(asset, "id", "") or ""), str(exc))
             if ahead_page and last_id is not None and (not page or page[0][0].asset_id != last_id):
                 # Fetched before the page it follows was: an older snapshot. Ask for it now.
@@ -2179,7 +2273,7 @@ class CloudKitReading:
                         self._cache_live_asset(row.asset_id, zone_name, asset, pin=False)
                 except Exception as exc:
                     self._log(f"Skipping malformed album asset {aid}: {exc}")
-                    recording.skipped(self._run_skips, "CPLAsset", type(exc).__name__, aid, str(exc))
+                    self._record_skip("CPLAsset", type(exc).__name__, aid, str(exc))
                 members.append(
                     AlbumMemberRow(
                         asset_id=aid,
