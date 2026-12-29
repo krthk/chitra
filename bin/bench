@@ -348,12 +348,51 @@ def main() -> int:
     ap.add_argument("--mode", choices=["pr", "drift"], default="pr",
                     help="pr: gate regressions; drift: a master push compared with its anchor (report only)")
     ap.add_argument("--no-build", action="store_true", help="don't run bin/build first")
+    ap.add_argument("--recompare", type=Path,
+                    help="re-evaluate an existing bench.json against --context without rebuilding or re-measuring")
     ap.add_argument("--fixture-cache", type=Path,
                     default=Path(os.environ.get("CHITRA_BENCH_FIXTURE_DIR", ROOT / "build" / "bench-fixtures")))
     ap.add_argument("--keep", action="store_true", help="keep the temp run dirs for inspection")
     ap.add_argument("--require-watchdog", action="store_true",
                     help="fail unless the Debug GUI-thread watchdog (F0.2) was active")
     args = ap.parse_args()
+
+    if args.recompare:
+        try:
+            result = json.loads(args.recompare.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            log(f"cannot read --recompare file {args.recompare}: {exc}")
+            return 2
+        if (not isinstance(result, dict)
+                or not isinstance(result.get("samples"), dict)
+                or not isinstance(result.get("base"), dict)
+                or not isinstance(result.get("head"), dict)):
+            log(f"--recompare file {args.recompare} has no valid base/head comparison samples")
+            return 2
+        if result.get("bench_version") != benchlib.BENCH_VERSION:
+            log(f"--recompare file {args.recompare} bench_version {result.get('bench_version')!r} "
+                f"!= {benchlib.BENCH_VERSION!r}")
+            return 2
+        wanted_parts = ["runtime", "static"] if args.part == "all" else [args.part]
+        have_parts = result.get("parts") or []
+        if not all(part in have_parts for part in wanted_parts):
+            log(f"--recompare file {args.recompare} covers parts {have_parts!r}, need {wanted_parts!r}")
+            return 2
+        if args.out and args.out.resolve() != args.recompare.resolve():
+            args.out.write_text(json.dumps(result, indent=2) + "\n")
+        noise = json.loads(args.noise.read_text()) if args.noise and args.noise.is_file() else {}
+        context = json.loads(args.context.read_text()) if args.context and args.context.is_file() else {}
+        cmp = benchlib.compare(result, noise, context, args.mode, require_all=True)
+        cmp["notes"] = list(result.get("notes") or []) + cmp["notes"]
+        if not noise:
+            cmp["notes"].append(f"no measured noise ({args.noise}): thresholds are the policy floors")
+        base_label = args.base_label if args.base_label != "base" else result["base"].get("label", "base")
+        head_label = args.head_label if args.head_label != "head" else result["head"].get("label", "head")
+        print(benchlib.format_comparison(cmp, base_label, head_label), file=sys.stderr)
+        if args.out:
+            args.out.with_name(args.out.stem + "-compare.json").write_text(
+                json.dumps(cmp, indent=2, default=str) + "\n")
+        return 1 if cmp["failed"] else 0
 
     if not args.no_build:
         subprocess.run([str(ROOT / "bin" / "build")], check=True, stdout=sys.stderr)

@@ -167,7 +167,8 @@ def flake_hunt_steps(root: Path, build: Path, env: dict) -> list:
                             "--changed-against", base])]
 
 
-FORWARDED_TO_CONTAINER = ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS", "CHITRA_HUNT_BASE")
+FORWARDED_TO_CONTAINER = ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS",
+                          "CHITRA_BENCH_RECOMPARE", "CHITRA_HUNT_BASE")
 
 
 def ctest_parallelism(cpus: int) -> int:
@@ -223,12 +224,17 @@ def describe_environment(identity: dict) -> str:
     return "Environment: unpinned host; results may not reproduce in CI (use `bin/qa --container`)"
 
 
-def container_image_tag(ci_dir: Path) -> str:
-    """Tag the image by the contents of ci/, so any change there builds a new image."""
+def ci_image_digest(ci_dir: Path) -> str:
+    """Short content hash of ci/ files; shared by local --container builds and ghcr.io CI images."""
     digest = hashlib.sha256()
     for path in sorted(p for p in ci_dir.iterdir() if p.is_file()):
         digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
-    return f"localhost/chitra-ci:{digest.hexdigest()[:12]}"
+    return digest.hexdigest()[:12]
+
+
+def container_image_tag(ci_dir: Path) -> str:
+    """Tag the image by the contents of ci/, so any change there builds a new image."""
+    return f"localhost/chitra-ci:{ci_image_digest(ci_dir)}"
 
 
 def container_run_command(runtime: str, image: str, root: Path, git_common_dir: Path,
@@ -292,6 +298,8 @@ def run_in_container(root: Path, profile: str, args) -> int:
     (container_build / "fontconfig").mkdir(parents=True, exist_ok=True)
     qa_args = [profile, "--build-root", str(container_build), "--venv", str(container_build / "sync-venv/bin/python"),
                "--jobs", str(args.jobs)]
+    if args.shard:
+        qa_args += ["--shard", args.shard]
     if args.output:
         qa_args += ["--output", str(args.output.resolve())]
     inner = container_inner_command(qa_args)
@@ -354,8 +362,46 @@ def working_tree_state(root: Path) -> tuple[str, str]:
     return porcelain, digest.hexdigest()
 
 
+def expected_shard_reports(scheduled_tests: set[str],
+                           required_reports: frozenset[str] = REQUIRED_QT_REPORTS) -> tuple[frozenset[str], bool]:
+    """Map the CTest suite names scheduled in one shard to the Qt JUnit XML files that shard
+    must produce, plus whether chitra_ui_tests_hidpi belongs to this shard."""
+    reports: set[str] = set()
+    for name in scheduled_tests:
+        if name == "chitra_ui_tests_hidpi":
+            continue
+        if name.startswith("chitra_tests_"):
+            report_name = f"chitra_tests__{name.removeprefix('chitra_tests_')}.xml"
+        elif name.startswith("chitra_ui_tests_"):
+            report_name = f"chitra_ui_tests__{name.removeprefix('chitra_ui_tests_')}.xml"
+        else:
+            report_name = f"{name}.xml"
+        if report_name in required_reports:
+            reports.add(report_name)
+    return frozenset(reports), "chitra_ui_tests_hidpi" in scheduled_tests
+
+
+def shard_report_expectations(shard_tests: set[str], all_tests: set[str], profile: str,
+                              required_reports: frozenset[str] = REQUIRED_QT_REPORTS) -> tuple[frozenset[str], bool]:
+    """Narrow required reports to one shard while preserving the missing-registration safeguard:
+    any required report (or HiDPI outside sanitizer) absent from `all_tests` stays required so
+    an unregistered suite cannot silently pass across all shards."""
+    shard_reports, shard_hidpi = expected_shard_reports(shard_tests, required_reports)
+    all_reports, all_hidpi = expected_shard_reports(all_tests, required_reports)
+    unregistered = required_reports - all_reports
+    need_hidpi = shard_hidpi or (profile != "sanitizer" and not all_hidpi)
+    return shard_reports | unregistered, need_hidpi
+
+
+def scheduled_ctest_names(build: Path, extra_args: list[str]) -> set[str]:
+    """Return the CTest suite names selected by `extra_args` (e.g. --label-exclude and -I K,,N)."""
+    out = subprocess.check_output(["ctest", "--test-dir", str(build), "-N", *extra_args], text=True)
+    return set(re.findall(r"Test\s+#\d+:\s+(\S+)", out))
+
+
 def check_unexpected_skips(report: dict, artifacts: Path, test_reports: Path,
-                           expected_reports: frozenset[str] | None = None) -> None:
+                           expected_reports: frozenset[str] | None = None,
+                           expect_hidpi: bool | None = None) -> None:
     """Copy Qt JUnit reports into evidence and fail on missing/unreadable reports or unexpected
     QSKIPs in the pinned CI environment (so missing libs, D-Bus, or /dev/shm cannot silently pass)."""
     ran = {step["name"]: step["status"] for step in report["steps"]}
@@ -375,8 +421,8 @@ def check_unexpected_skips(report: dict, artifacts: Path, test_reports: Path,
         for missing in sorted(required - seen_names):
             problems.append(f"missing JUnit report {missing}")
         # The 2x run covers several classes, so it writes chitra_ui_tests_hidpi__<Class>.xml.
-        if expected_reports is None and report["profile"] != "sanitizer" \
-                and not any(name.startswith("chitra_ui_tests_hidpi__") for name in seen_names):
+        need_hidpi = (expected_reports is None and report["profile"] != "sanitizer") if expect_hidpi is None else expect_hidpi
+        if need_hidpi and not any(name.startswith("chitra_ui_tests_hidpi__") for name in seen_names):
             problems.append("missing JUnit report for chitra_ui_tests_hidpi")
     for xml_path in xml_paths:
         shutil.copyfile(xml_path, kept / xml_path.name)
@@ -412,9 +458,11 @@ def write_report(artifacts, report):
         **{p: f"Chitra performance bench, {part} part (300k synthetic library, this commit vs its base)"
            for p, part in BENCH_PARTS.items()},
     }.get(profile, "Chitra offline QA")
+    meta = f"Profile: {profile}; commit: `{report['commit']}`; dirty: {report['dirty']}"
+    if report.get("shard"):
+        meta += f"; shard: {report['shard']}"
     lines = [f"# {scope_label}", "", f"Result: **{'PASS' if report['passed'] else 'FAIL'}**",
-             f"Profile: {profile}; commit: `{report['commit']}`; dirty: {report['dirty']}",
-             describe_environment(report.get("environment", {})), "",
+             meta, describe_environment(report.get("environment", {})), "",
              "| Check | Status | Evidence |", "|---|---|---|"]
     for step in report["steps"]:
         evidence = f"[log]({step['log']})" if step["log"] else "—"
@@ -432,10 +480,16 @@ def write_report(artifacts, report):
         ]
     elif profile in BENCH_PARTS:
         base = report.get("bench_base") or {}
+        if report.get("recompared"):
+            detail = (f"Base: `{base.get('sha', '?')}` ({base.get('reason', '?')}), mode {base.get('mode', '?')}. "
+                      "Cached measurements were re-evaluated against updated Perf-Accepted/labels; the verdicts are "
+                      "in the bench log and [bench-compare.json](bench-compare.json), the samples in [bench.json](bench.json).")
+        else:
+            detail = (f"Base: `{base.get('sha', '?')}` ({base.get('reason', '?')}), mode {base.get('mode', '?')}. Both builds "
+                      "ran on this machine in alternating order; the verdicts are in the bench log and "
+                      "[bench-compare.json](bench-compare.json), the samples in [bench.json](bench.json).")
         lines += [
-            "", f"Base: `{base.get('sha', '?')}` ({base.get('reason', '?')}), mode {base.get('mode', '?')}. Both builds",
-            "ran on this machine in alternating order; the verdicts are in the bench log and",
-            "[bench-compare.json](bench-compare.json), the samples in [bench.json](bench.json).", "",
+            "", detail, "",
             "Additional evidence: **NOT_RUN** — correctness tests (`./bin/qa pr`), real Wayland/GPU frame pacing",
             "(`bin/bench --platform wayland`), performance on a real library, and visual review.", "",
         ]
@@ -458,6 +512,16 @@ def write_report(artifacts, report):
     (artifacts / "scorecard.md").write_text("\n".join(lines))
 
 
+def parse_shard(spec: str) -> tuple[int, int]:
+    match = re.fullmatch(r"(\d+)/(\d+)", spec)
+    if not match:
+        raise ValueError("expected K/N (for example 1/2)")
+    index, total = int(match.group(1)), int(match.group(2))
+    if total < 1 or index < 1 or index > total:
+        raise ValueError("require 1 <= K <= N")
+    return index, total
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -472,6 +536,7 @@ def main():
     parser.add_argument("--build-root", type=Path, help="Where profile build trees go (default: build/)")
     parser.add_argument("--venv", type=Path, help="Sidecar Python (default: sync/.venv/bin/python)")
     parser.add_argument("--build-only", action="store_true", help="Stop after configure and build")
+    parser.add_argument("--shard", help="Run ctest shard K/N (for example 1/2); shard 1 also runs non-ctest checks")
     parser.add_argument("--uploads", action="store_true",
                         help="live-probe: also upload synthetic files to iCloud, check them, and delete them (#235)")
     parser.add_argument("--recently-deleted", action="store_true",
@@ -483,6 +548,14 @@ def main():
         parser.error("--recently-deleted only goes with the live-probe profile, on this host")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    shard: tuple[int, int] | None = None
+    if args.shard:
+        if args.profile not in ("pr", "release", "sanitizer"):
+            parser.error("--shard only applies to pr, release, and sanitizer profiles")
+        try:
+            shard = parse_shard(args.shard)
+        except ValueError as exc:
+            parser.error(f"invalid --shard {args.shard!r}: {exc}")
     if args.profile == "desktop" and not os.environ.get("WAYLAND_DISPLAY"):
         parser.error("desktop profile requires an active Wayland session (WAYLAND_DISPLAY is unset)")
 
@@ -506,6 +579,8 @@ def main():
     report = {"profile": args.profile, "commit": git("rev-parse", "HEAD"),
               "dirty": bool(status), "started_utc": stamp, "steps": [],
               "environment": environment_identity()}
+    if shard is not None:
+        report["shard"] = f"{shard[0]}/{shard[1]}"
     if report["environment"]["pinned"]:
         shutil.copyfile("/etc/chitra-ci-packages.txt", artifacts / "packages.txt")
     (artifacts / "working-tree.txt").write_text(status + "\n")
@@ -590,26 +665,40 @@ def main():
             report["bench_base"] = base
             context = Path(bench_env["CHITRA_BENCH_CONTEXT"]) if bench_env.get("CHITRA_BENCH_CONTEXT") \
                 else artifacts / "bench-context.json"
-            base_cmake = [f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}"] if ccache else []
-            steps = [
-                ("configure", configure),
-                ("build", ["cmake", "--build", build, "--target", "chitra", "chitra_bench_fixture",
-                           "chitra_bench_hotpaths", f"-j{args.jobs}"]),
-                ("base-build", [sys.executable, root / "scripts/qa_bench_base.py", "build", "--base", base["sha"],
-                                "--build-root", build_root, "--head-build", build, "--jobs", str(args.jobs),
-                                "--", *base_cmake]),
-            ]
-            if not bench_env.get("CHITRA_BENCH_CONTEXT"):
-                steps.append(("bench-context", [sys.executable, root / "scripts/qa_bench_base.py", "context",
-                                                "--base", base["sha"], "--out", context]))
-            # bin/bench builds its own clean HOME/XDG sandboxes and never starts the sidecar.
-            steps.append(("bench", [sys.executable, root / "bin/bench", "--no-build", "--build-dir", build,
-                                    "--base-build-dir", qa_bench_base.binaries_dir(build_root, base["sha"]),
-                                    "--base-label", base["sha"], "--head-label", report["commit"],
-                                    "--part", BENCH_PARTS[args.profile], "--mode", base["mode"],
-                                    "--context", context, "--out", artifacts / "bench.json",
-                                    *(["--rounds", bench_env["CHITRA_BENCH_ROUNDS"]]
-                                      if bench_env.get("CHITRA_BENCH_ROUNDS") else [])]))
+            recompare = (Path(bench_env["CHITRA_BENCH_RECOMPARE"])
+                         if bench_env.get("CHITRA_BENCH_RECOMPARE") and not args.build_only else None)
+            if recompare is not None:
+                report["recompared"] = True
+                steps = []
+                if not bench_env.get("CHITRA_BENCH_CONTEXT"):
+                    steps.append(("bench-context", [sys.executable, root / "scripts/qa_bench_base.py", "context",
+                                                    "--base", base["sha"], "--out", context]))
+                steps.append(("bench", [sys.executable, root / "bin/bench", "--recompare", recompare,
+                                        "--part", BENCH_PARTS[args.profile],
+                                        "--base-label", base["sha"], "--head-label", report["commit"],
+                                        "--mode", base["mode"], "--context", context,
+                                        "--out", artifacts / "bench.json"]))
+            else:
+                base_cmake = [f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}"] if ccache else []
+                steps = [
+                    ("configure", configure),
+                    ("build", ["cmake", "--build", build, "--target", "chitra", "chitra_bench_fixture",
+                               "chitra_bench_hotpaths", f"-j{args.jobs}"]),
+                    ("base-build", [sys.executable, root / "scripts/qa_bench_base.py", "build", "--base", base["sha"],
+                                    "--build-root", build_root, "--head-build", build, "--jobs", str(args.jobs),
+                                    "--", *base_cmake]),
+                ]
+                if not bench_env.get("CHITRA_BENCH_CONTEXT"):
+                    steps.append(("bench-context", [sys.executable, root / "scripts/qa_bench_base.py", "context",
+                                                    "--base", base["sha"], "--out", context]))
+                # bin/bench builds its own clean HOME/XDG sandboxes and never starts the sidecar.
+                steps.append(("bench", [sys.executable, root / "bin/bench", "--no-build", "--build-dir", build,
+                                        "--base-build-dir", qa_bench_base.binaries_dir(build_root, base["sha"]),
+                                        "--base-label", base["sha"], "--head-label", report["commit"],
+                                        "--part", BENCH_PARTS[args.profile], "--mode", base["mode"],
+                                        "--context", context, "--out", artifacts / "bench.json",
+                                        *(["--rounds", bench_env["CHITRA_BENCH_ROUNDS"]]
+                                          if bench_env.get("CHITRA_BENCH_ROUNDS") else [])]))
         elif args.profile == "desktop":
             steps = [
                 ("configure", configure),
@@ -627,6 +716,8 @@ def main():
         elif args.profile == "sanitizer":
             # Exclude pure-Python suites and the HiDPI rerun by negative label: a forgotten
             # label costs time rather than dropping ASan/UBSan coverage.
+            ctest_shard = ["-I", f"{shard[0]},,{shard[1]}"] if shard and shard[1] > 1 else []
+            primary_shard = shard is None or shard[0] == 1
             steps = [
                 ("configure", configure),
                 ("build", ["cmake", "--build", build, f"-j{args.jobs}"]),
@@ -635,34 +726,45 @@ def main():
                                   "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
                 ("tests", ["dbus-run-session", "--", "ctest", "--test-dir", build, "--output-on-failure",
                            "--no-tests=error", "--timeout", str(suite_limit), "--output-junit", artifacts / "ctest.xml",
-                           "--label-exclude", "pure-python|hidpi",
+                           "--label-exclude", "pure-python|hidpi", *ctest_shard,
                            "--parallel", str(ctest_parallelism(os.cpu_count() or 1))]),
-                *flake_hunt_steps(root, build, os.environ),
-                ("install", ["cmake", "--install", build, "--prefix", stage]),
-                ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
             ]
+            if primary_shard:
+                steps += [
+                    *flake_hunt_steps(root, build, os.environ),
+                    ("install", ["cmake", "--install", build, "--prefix", stage]),
+                    ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
+                ]
         else:
+            ctest_shard = ["-I", f"{shard[0]},,{shard[1]}"] if shard and shard[1] > 1 else []
+            primary_shard = shard is None or shard[0] == 1
             steps = [
                 ("configure", configure),
                 ("build", ["cmake", "--build", build, f"-j{args.jobs}"]),
-                ("qml-lint", [sys.executable, root / "scripts/qa_lint.py", lint, *sorted((root / "src").glob("*.qml"))]),
-                ("tests", ["dbus-run-session", "--", "ctest", "--test-dir", build, "--output-on-failure",
-                           "--no-tests=error", "--timeout", str(suite_limit), "--output-junit", artifacts / "ctest.xml",
-                           "--parallel", str(ctest_parallelism(os.cpu_count() or 1))]),
-                ("install", ["cmake", "--install", build, "--prefix", stage]),
-                ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
-                ("sidecar-venv", [sys.executable, "-c",
-                                  f"import pathlib, sys; p = pathlib.Path({str(venv_python)!r}); "
-                                  "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
-                ("sidecar-version", [venv_python, "-P", "-m", "chitra_sync.cli", "--version"]),
-                ("installed-migrations", [sys.executable, root / "scripts/qa_migrations.py", stage, venv_python, artifacts]),
             ]
-            if args.profile in ("pr", "release") and (root / "fixtures/cc0/manifest.json").is_file():
-                steps.append((
-                    "showcase-shots",
-                    [sys.executable, root / "scripts/qa_showcase.py", "--qa-bundle",
-                     "--binary", stage / "bin/chitra", "--output", artifacts],
-                ))
+            if primary_shard:
+                steps.append(("qml-lint", [sys.executable, root / "scripts/qa_lint.py", lint,
+                                           *sorted((root / "src").glob("*.qml"))]))
+            steps.append(("tests", ["dbus-run-session", "--", "ctest", "--test-dir", build, "--output-on-failure",
+                                    "--no-tests=error", "--timeout", str(suite_limit), "--output-junit",
+                                    artifacts / "ctest.xml", *ctest_shard,
+                                    "--parallel", str(ctest_parallelism(os.cpu_count() or 1))]))
+            if primary_shard:
+                steps += [
+                    ("install", ["cmake", "--install", build, "--prefix", stage]),
+                    ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
+                    ("sidecar-venv", [sys.executable, "-c",
+                                      f"import pathlib, sys; p = pathlib.Path({str(venv_python)!r}); "
+                                      "sys.exit(0 if p.is_file() else 'Missing sync/.venv — run: cd sync && uv sync --frozen')"]),
+                    ("sidecar-version", [venv_python, "-P", "-m", "chitra_sync.cli", "--version"]),
+                    ("installed-migrations", [sys.executable, root / "scripts/qa_migrations.py", stage, venv_python, artifacts]),
+                ]
+                if args.profile in ("pr", "release") and (root / "fixtures/cc0/manifest.json").is_file():
+                    steps.append((
+                        "showcase-shots",
+                        [sys.executable, root / "scripts/qa_showcase.py", "--qa-bundle",
+                         "--binary", stage / "bin/chitra", "--output", artifacts],
+                    ))
 
         test_reports = build / "test-reports"
         for stale in test_reports.glob("*.xml"):
@@ -682,7 +784,15 @@ def main():
                         print(f"WARN: {warning}", flush=True)
                 report["steps"].append(result)
                 failed = result["status"] != "PASS"
-            check_unexpected_skips(report, artifacts, test_reports)
+            shard_expected: frozenset[str] | None = None
+            shard_hidpi: bool | None = None
+            tests_passed = any(s["name"] == "tests" and s["status"] == "PASS" for s in report["steps"])
+            if shard and shard[1] > 1 and tests_passed:
+                base_filter = ["--label-exclude", "pure-python|hidpi"] if args.profile == "sanitizer" else []
+                shard_tests = scheduled_ctest_names(build, [*base_filter, "-I", f"{shard[0]},,{shard[1]}"])
+                all_tests = scheduled_ctest_names(build, base_filter)
+                shard_expected, shard_hidpi = shard_report_expectations(shard_tests, all_tests, args.profile)
+            check_unexpected_skips(report, artifacts, test_reports, shard_expected, shard_hidpi)
         finally:
             end_status, end_tree_digest = working_tree_state(root)
             report["tree_changed_during_run"] = (

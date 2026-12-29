@@ -1,0 +1,72 @@
+name: CI Image
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'ci/**'
+      - '.github/workflows/ci-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ci-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish pinned Arch CI image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute CI image tag
+        id: tag
+        run: |
+          digest=$(python3 -c 'import pathlib, sys; sys.path.insert(0, "scripts"); import qa; print(qa.ci_image_digest(pathlib.Path("ci")))')
+          if [[ ! "$digest" =~ ^[0-9a-f]{12}$ ]]; then
+            echo "unexpected ci image digest: $digest" >&2
+            exit 1
+          fi
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          image="ghcr.io/${owner}/chitra-ci:snap-${digest}"
+          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+          printf 'Target image: %s\n' "$image"
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+      - name: Build and push image when absent
+        env:
+          TARGET_IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          if docker manifest inspect "$TARGET_IMAGE" >/dev/null 2>&1; then
+            printf 'Image %s already exists; nothing to rebuild.\n' "$TARGET_IMAGE"
+            exit 0
+          fi
+          docker build -f ci/Containerfile \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            -t "$TARGET_IMAGE" ci
+          docker push "$TARGET_IMAGE"
+
+      # A newly created GHCR package defaults to private even on a public repository.
+      # Check anonymous pullability so the owner knows if a one-time visibility toggle is needed.
+      - name: Verify anonymous pullability
+        env:
+          TARGET_IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          if timeout 15 docker manifest inspect "$TARGET_IMAGE" >/dev/null 2>&1; then
+            printf 'Verified: %s is publicly pullable.\n' "$TARGET_IMAGE"
+          else
+            echo "::warning::${TARGET_IMAGE} is not anonymously pullable yet. Set the ghcr.io chitra-ci package visibility to Public once in GitHub Packages settings so PR jobs use it instead of falling back to archlinux:base."
+          fi
