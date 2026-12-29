@@ -163,6 +163,10 @@ opens Chitra's sign-in.
 - Copy photos (`Ctrl+C`), drag them into other apps or onto an album, or export them. With
   several photos selected, all of them go: a copy puts them on the clipboard as files. The bar
   above selected photos has the same actions.
+- Other apps get the photo as you see it, in a format they accept. Copying one photo puts its
+  picture on the clipboard. Dragging, or copying several, gives files: a JPEG with your edits for
+  HEIC, RAW and edited photos, and the original for other JPEG, PNG, GIF and WebP photos. Use
+  Export for another format.
 - **Export…** (`Ctrl+S`, or right-click a photo, selection, or sidebar album) saves **JPEG**,
   **PNG**, **TIFF**, **PDF** (one multi-page PDF or one file per photo, fitted to the photo or
   Letter/A4) or **Original**, and lets you pick the size, the quality, and whether the files
@@ -998,7 +1002,6 @@ and uncomment only what you change: the rest keeps following Chitra's defaults.
 | `[diagnostics]` `record = true` | `CHITRA_RECORD=1` | [Keep a record](#recording-how-chitra-performs) of what you do in Chitra and how fast it responds, on this computer only. Off by default. Applies at the next start |
 | `[viewer]` `videos_start_muted = true` | `CHITRA_VIDEOS_START_MUTED=1` | Start videos and Live Photos muted. If you mute or unmute in the viewer (`M`), that choice lasts until you quit |
 | `[grid]` `default_view = "months"` | `CHITRA_GRID_VIEW=months` | The grid view Chitra opens in: `years`, `months`, `days` (default) or `all`. Keys `1`-`4` switch views afterwards without changing it. Applies at the next start |
-| `[drag]` `format = "jpeg"` | `CHITRA_DRAG_FORMAT=jpeg` | The file other apps get when you drag a photo out: `auto` (default: the original when browsers and chat apps accept it, that is JPEG, PNG, GIF or WebP, else a JPEG), `jpeg` (always iCloud's JPEG rendition, with edits; on rare occasions iCloud supplies a HEIC instead, which keeps its own name) or `original` (always the original file, without edits). Videos always go out as they are |
 | `[search]` `index = "manual"` | `CHITRA_SEARCH_INDEX=manual` | How [search gets ready](#getting-search-ready): `auto` (default: by itself while Chitra is open, downloading the photos it needs for it from iCloud), `local` (by itself, without downloading photos) or `manual` (only when you start it) |
 | | `CHITRA_MCP_MAX_READ_MB=7` | The largest file, in MiB, that `chitra mcp` sends an agent through its connection: 50 by default, from 1 to 50. `chitra mcp --max-read-mb 7` sets it for one server and wins. See [An agent on another computer](#an-agent-on-another-computer) |
 | | `CHITRA_OFFLINE=1` | Start offline without launching `chitra-sync` |

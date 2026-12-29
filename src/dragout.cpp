@@ -91,27 +91,25 @@ QString lookupOriginal(const LightAsset &asset, const CacheManager &cache, const
 
 } // namespace
 
-Format formatFromSetting(const QString &value) {
-    if (value == QLatin1String("jpeg"))
-        return Format::Jpeg;
-    if (value == QLatin1String("original"))
-        return Format::Original;
-    return Format::Auto;
-}
-
 bool isWebFriendlyImage(const QString &suffix) {
     const QString s = normalizedSuffix(suffix);
     return s == QLatin1String("jpg") || s == QLatin1String("png") || s == QLatin1String("gif")
         || s == QLatin1String("webp");
 }
 
-Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format format,
-                     const CatalogDb *reader) {
+CacheTier handoutTier(const LightAsset &asset) {
+    if (asset.isVideo())
+        return CacheTier::Video;
+    const QString name = sanitizeExportFilename(asset.filename, asset.assetId);
+    return !asset.isEdited() && isWebFriendlyImage(QFileInfo(name).suffix()) ? CacheTier::Original : CacheTier::Display;
+}
+
+Source resolveSource(const LightAsset &asset, const CacheManager &cache, const CatalogDb *reader) {
     Source s;
     const QString name = sanitizeExportFilename(asset.filename, asset.assetId);
-    if (asset.isVideo()) {
+    s.fetchTier = handoutTier(asset);
+    if (s.fetchTier == CacheTier::Video) {
         s.fileName = name;
-        s.fetchTier = CacheTier::Video;
         s.path = lookupOriginal(asset, cache, reader);
         if (s.path.isEmpty()) {
             s.path = cache.lookupPath(asset.compositeKey(), CacheTier::Video, true, reader);
@@ -121,17 +119,13 @@ Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format 
         return s;
     }
 
-    const bool original = format == Format::Original
-        || (format == Format::Auto && !asset.isEdited() && isWebFriendlyImage(QFileInfo(name).suffix()));
-    if (original) {
+    if (s.fetchTier == CacheTier::Original) {
         s.fileName = name;
-        s.fetchTier = CacheTier::Original;
         s.path = lookupOriginal(asset, cache, reader);
         return s;
     }
 
     s.fileName = stemOf(name) + QStringLiteral(".jpg");
-    s.fetchTier = CacheTier::Display;
     const QString displayKey = asset.editedChecksum.isEmpty() ? asset.compositeKey() : asset.editedChecksum;
     s.path = cache.lookupPath(displayKey, CacheTier::Display, true, reader);
     if (s.path.isEmpty() && displayKey != asset.compositeKey())

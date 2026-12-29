@@ -433,6 +433,93 @@ bool seedPhotos(const QTemporaryDir &dir, const QStringList &ids, const QMap<QSt
     return true;
 }
 
+// What a drag or a copy of one photo of seedHandoutLibrary() should hand over.
+struct Handout {
+    QString name;
+    QByteArray bytes;
+    QString format; // sniffed from the file itself
+};
+
+// A cached library with one photo of each kind, newest first in the order returned: edited,
+// unedited JPEG, PNG, GIF and WebP, HEIC, RAW, a video, and a HEIC whose display file is a HEIC.
+// Display files and originals differ, so the bytes tell which was handed over. Empty on failure.
+QVector<Handout> seedHandoutLibrary(const QTemporaryDir &dir) {
+    using chitra::CacheTier;
+    const auto jpegBytes = [](QRgb color, int size) {
+        QImage img(size, size, QImage::Format_RGB32);
+        img.fill(color);
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        img.save(&buffer, "JPG");
+        return bytes;
+    };
+    const QByteArray editedDisplay = jpegBytes(0xffd02040, 40); // what the photo shows, with the edit
+    const QByteArray editedOriginal = jpegBytes(0xff2040d0, 48); // what the camera made
+    const QByteArray plainDisplay = jpegBytes(0xff20d040, 32);
+    const QByteArray plainOriginal = jpegBytes(0xff20d040, 64);
+    const QByteArray heicDisplay = jpegBytes(0xffd0d020, 36);
+    const QByteArray rawDisplay = jpegBytes(0xff20d0d0, 36);
+    const QByteArray png = QByteArray::fromHex("89504e470d0a1a0a") + "pixels";
+    const QByteArray gif = "GIF89a-pixels";
+    const QByteArray webp = QByteArray("RIFF") + QByteArray(4, '\x10') + "WEBP-pixels";
+    const QByteArray heic = QByteArray::fromHex("0000001866747970686569630000000068656963") + "pixels";
+    const QByteArray video = QByteArray::fromHex("0000001466747970717420200000000071742020") + "frames";
+
+    if (!QDir(dir.path()).mkpath("data") || !QDir(dir.path()).mkpath("cache"))
+        return {};
+    chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+    if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+        return {};
+    struct Row {
+        const char *id;
+        const char *filename;
+        const char *originalSuffix;
+        QByteArray original, display;
+        Handout handout;
+    };
+    const QVector<Row> rows = {
+        {"edited", "IMG_E.JPG", "JPG", editedOriginal, {}, {"IMG_E.jpg", editedDisplay, "jpg"}},
+        {"plain", "IMG_P.JPG", "JPG", plainOriginal, plainDisplay, {"IMG_P.JPG", plainOriginal, "jpg"}},
+        {"png", "IMG_N.PNG", "PNG", png, plainDisplay, {"IMG_N.PNG", png, "png"}},
+        {"gif", "IMG_G.GIF", "GIF", gif, plainDisplay, {"IMG_G.GIF", gif, "gif"}},
+        {"webp", "IMG_W.WEBP", "WEBP", webp, plainDisplay, {"IMG_W.WEBP", webp, "webp"}},
+        {"heic", "IMG_H.HEIC", "HEIC", heic, heicDisplay, {"IMG_H.jpg", heicDisplay, "jpg"}},
+        {"raw", "IMG_R.DNG", "DNG", "raw-sensor-data", rawDisplay, {"IMG_R.jpg", rawDisplay, "jpg"}},
+        {"video", "CLIP.MOV", "MOV", video, {}, {"CLIP.MOV", video, {}}}, // no image format to sniff
+        // iCloud sometimes serves the HEIC itself as the display file: it is never relabeled a JPEG.
+        {"odd", "IMG_O.HEIC", "HEIC", {}, heic, {"IMG_O.heic", heic, "heic"}},
+    };
+    QVector<chitra::LightAsset> assets;
+    qint64 capture = 1760000040000LL;
+    for (const Row &row : rows) {
+        chitra::LightAsset a = lightAsset(row.id, 20251009, capture -= 1000);
+        a.filename = row.filename;
+        a.originalChecksum = QStringLiteral("orig_") + row.id;
+        if (a.assetId == "video")
+            a.flags = chitra::FlagVideo;
+        assets << a;
+    }
+    if (!fixtures::seedAssets(db, "icloud", assets)
+        || !execSql(dir.filePath("data/catalog.db"),
+                    "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_cs' WHERE asset_id = 'edited';"))
+        return {};
+    chitra::CacheManager cache(&db, dir.filePath("cache"));
+    if (cache.storeBytes("edit_cs", CacheTier::Display, "jpg", editedDisplay).isEmpty())
+        return {};
+    QVector<Handout> expected;
+    for (const Row &row : rows) {
+        if (!row.original.isEmpty()
+            && cache.storeBytes(QStringLiteral("orig_") + row.id, CacheTier::Original, row.originalSuffix, row.original).isEmpty())
+            return {};
+        if (!row.display.isEmpty()
+            && cache.storeBytes(QStringLiteral("icloud|") + row.id, CacheTier::Display, "jpg", row.display).isEmpty())
+            return {};
+        expected << row.handout;
+    }
+    return expected;
+}
+
 } // namespace
 
 class ExportTests : public ChitraTestBase {
@@ -854,181 +941,93 @@ private slots:
         QCOMPARE(resolveSource(cloud("evil", "../../etc/IMG.HEIC"), cache).fileName, QString("IMG.jpg"));
     }
 
-    // #283: drag.format decides which file a photo hands over; a video is the same in every
-    // format. Checked on the bytes and the real format of the staged file, for an edited
-    // photo (whose original differs from what it shows), an unedited JPEG, a HEIC and a video.
-    void dragOutFormatSettingHandsOverTheChosenFile() {
-        using chitra::CacheTier;
-        const auto jpegBytes = [](QRgb color, int size) {
-            QImage img(size, size, QImage::Format_RGB32);
-            img.fill(color);
-            QByteArray bytes;
-            QBuffer buffer(&bytes);
-            buffer.open(QIODevice::WriteOnly);
-            img.save(&buffer, "JPG");
-            return bytes;
-        };
-        const QByteArray editedDisplay = jpegBytes(0xffd02040, 40); // what the photo shows, with the edit
-        const QByteArray editedOriginal = jpegBytes(0xff2040d0, 48); // what the camera made
-        const QByteArray plainDisplay = jpegBytes(0xff20d040, 32);
-        const QByteArray plainOriginal = jpegBytes(0xff20d040, 64);
-        const QByteArray heicDisplay = jpegBytes(0xffd0d020, 36);
-        const QByteArray heicOriginal = QByteArray::fromHex("0000001866747970686569630000000068656963") + "pixels";
-        const QByteArray videoOriginal = QByteArray::fromHex("0000001466747970717420200000000071742020") + "frames";
-        QVERIFY(editedDisplay != editedOriginal && plainDisplay != plainOriginal);
-
+    // A drag hands over what other apps can read: an edited photo as iCloud's display JPEG, an
+    // unedited JPEG, PNG, GIF or WebP as its original, HEIC and RAW as the display JPEG and a
+    // video as it is. Checked on the bytes and the real format of the staged file.
+    void dragOutHandsOverTheFileOtherAppsCanRead() {
         QTemporaryDir dir;
-        QVERIFY(QDir().mkpath(dir.filePath("data")));
-        QVERIFY(QDir().mkpath(dir.filePath("cache")));
-        {
-            chitra::CatalogDb db(dir.filePath("data/catalog.db"));
-            QVERIFY(db.open());
-            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
-            QVector<chitra::LightAsset> assets;
-            const char *rows[][3] = {{"edited", "IMG_E.JPG", "orig_e"}, {"plain", "IMG_P.JPG", "orig_p"},
-                                     {"heic", "IMG_H.HEIC", "orig_h"}, {"video", "CLIP.MOV", "orig_v"},
-                                     {"odd", "IMG_O.HEIC", "orig_o"}};
-            qint64 capture = 1760000040000LL;
-            for (const auto &row : rows) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = row[0];
-                a.filename = row[1];
-                a.originalChecksum = row[2];
-                a.captureEpochMs = capture -= 1000;
-                a.localDay = 20251009;
-                if (a.assetId == "video")
-                    a.flags = chitra::FlagVideo;
-                assets.push_back(a);
-            }
-            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
-            QVERIFY(execSql(dir.filePath("data/catalog.db"),
-                            "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_cs' WHERE asset_id = 'edited';"));
-            chitra::CacheManager cache(&db, dir.filePath("cache"));
-            QVERIFY(!cache.storeBytes("edit_cs", CacheTier::Display, "jpg", editedDisplay).isEmpty());
-            QVERIFY(!cache.storeBytes("orig_e", CacheTier::Original, "JPG", editedOriginal).isEmpty());
-            QVERIFY(!cache.storeBytes("icloud|plain", CacheTier::Display, "jpg", plainDisplay).isEmpty());
-            QVERIFY(!cache.storeBytes("orig_p", CacheTier::Original, "JPG", plainOriginal).isEmpty());
-            QVERIFY(!cache.storeBytes("icloud|heic", CacheTier::Display, "jpg", heicDisplay).isEmpty());
-            QVERIFY(!cache.storeBytes("orig_h", CacheTier::Original, "HEIC", heicOriginal).isEmpty());
-            QVERIFY(!cache.storeBytes("orig_v", CacheTier::Original, "MOV", videoOriginal).isEmpty());
-            // iCloud sometimes serves the HEIC itself as the display rendition.
-            QVERIFY(!cache.storeBytes("icloud|odd", CacheTier::Display, "jpg", heicOriginal).isEmpty());
-        }
-
-        chitra::Backend::Options opts = backendOptions(dir);
+        const QVector<Handout> expected = seedHandoutLibrary(dir);
+        QCOMPARE(expected.size(), 9);
         FakeFilePicker picker;
-        chitra::Backend backend(opts, &picker);
-        QCOMPARE(backend.totalCount(), 5);
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QCOMPARE(backend.totalCount(), expected.size());
         QList<QList<QUrl>> launched;
         backend.setDragLauncher([&](const QList<QUrl> &urls, const QImage &) { launched.push_back(urls); });
 
-        struct Handed {
-            QString name;
-            QByteArray bytes;
-            QString format; // sniffed from the file itself
-        };
-        const auto drag = [&](int index) {
-            const int before = launched.size();
-            backend.beginDragOut(index);
-            if (!QTest::qWaitFor([&] { return launched.size() > before; }, 5000))
-                return Handed{};
+        for (int i = 0; i < expected.size(); ++i) {
+            const Handout &e = expected.at(i);
+            backend.beginDragOut(i);
+            QTRY_COMPARE(launched.size(), i + 1);
             const QString path = launched.last().value(0).toLocalFile();
             // Only a staged copy counts, never the cache's own file.
-            if (!path.startsWith(backend.dragStagingRoot() + "/"))
-                return Handed{};
-            return Handed{QFileInfo(path).fileName(), readFile(path), chitra::dragout::sniffImageSuffix(path)};
-        };
-        const auto check = [&](const QString &what, int index, const QString &name, const QByteArray &bytes,
-                               const QString &format) {
-            const Handed h = drag(index);
-            QVERIFY2(!h.name.isEmpty(), qPrintable(what + ": no staged drag"));
-            QCOMPARE(h.name, name);
-            QVERIFY2(h.bytes == bytes, qPrintable(what + ": handed over other bytes"));
-            QCOMPARE(h.format, format);
-        };
-        const auto formatInForce = [&] {
-            for (const QVariant &entry : backend.settings())
-                if (entry.toMap().value("id") == "drag.format")
-                    return entry.toMap().value("value");
-            return QVariant();
-        };
-        const auto setFormat = [&](const char *value) {
-            backend.setSetting("drag.format", value);
-            QTRY_COMPARE(formatInForce(), QVariant(value));
-        };
-        const auto expectAll = [&](const char *format, const QByteArray &edited, const QString &editedName,
-                                   const QByteArray &plain, const QString &plainName, const QByteArray &heic,
-                                   const QString &heicName, const QString &heicFormat) {
-            const QString f = QString::fromLatin1(format);
-            check(f + " edited", 0, editedName, edited, "jpg");
-            check(f + " unedited", 1, plainName, plain, "jpg");
-            check(f + " heic", 2, heicName, heic, heicFormat);
-            // A video never changes; its extension is not the oracle, its bytes are.
-            const Handed v = drag(3);
-            QCOMPARE(v.name, QString("CLIP.MOV"));
-            QVERIFY2(v.bytes == videoOriginal, qPrintable(f + " video"));
-            // The display rendition is handed over as it is, never relabeled as a JPEG: here
-            // iCloud supplied a HEIC, so the file keeps what it is.
-            if (QString(format) != "original")
-                check(f + " heic rendition", 4, "IMG_O.heic", heicOriginal, "heic");
-        };
-
-        // Default: today's behavior.
-        QCOMPARE(formatInForce(), QVariant("auto"));
-        expectAll("auto", editedDisplay, "IMG_E.jpg", plainOriginal, "IMG_P.JPG", heicDisplay, "IMG_H.jpg", "jpg");
-
-        setFormat("jpeg"); // every photo as iCloud's display JPEG
-        expectAll("jpeg", editedDisplay, "IMG_E.jpg", plainDisplay, "IMG_P.jpg", heicDisplay, "IMG_H.jpg", "jpg");
-
-        setFormat("original"); // the camera's files: the edit is not in them
-        expectAll("original", editedOriginal, "IMG_E.JPG", plainOriginal, "IMG_P.JPG", heicOriginal, "IMG_H.HEIC", "heic");
-
-        // A value the setting doesn't have is refused and changes nothing.
-        backend.setSetting("drag.format", "png");
-        QCOMPARE(formatInForce(), QVariant("original"));
-        backend.setSetting("drag.format", QVariant()); // reset: back to today's behavior
-        QTRY_COMPARE(formatInForce(), QVariant("auto"));
-        check("reset", 0, "IMG_E.jpg", editedDisplay, "jpg");
+            QVERIFY2(path.startsWith(backend.dragStagingRoot() + "/"), qPrintable(path));
+            QCOMPARE(QFileInfo(path).fileName(), e.name);
+            QVERIFY2(readFile(path) == e.bytes, qPrintable(e.name + ": handed over other bytes"));
+            QCOMPARE(chitra::dragout::sniffImageSuffix(path), e.format);
+        }
     }
 
-    // #283: an original that isn't cached is fetched as an original, never as the display JPEG.
-    void dragOutFormatPicksWhatToDownload() {
+    // A drag and a copy of the same selected photos hand over the same files.
+    void dragAndCopyOfASelectionHandOverTheSameFiles() {
+        QTemporaryDir dir;
+        const QVector<Handout> expected = seedHandoutLibrary(dir);
+        QCOMPARE(expected.size(), 9);
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), expected.size());
+        QList<QList<QUrl>> launched;
+        backend.setDragLauncher([&](const QList<QUrl> &urls, const QImage &) { launched.push_back(urls); });
+        QGuiApplication::clipboard()->clear();
+        backend.selectAll();
+
+        backend.beginDragOut(0);
+        QTRY_COMPARE(launched.size(), 1);
+        backend.copyAssetToClipboard(-1);
+        QTRY_VERIFY(QGuiApplication::clipboard()->mimeData()
+                    && QGuiApplication::clipboard()->mimeData()->urls().size() == expected.size());
+        const QList<QUrl> dragged = launched.first();
+        const QList<QUrl> copied = QGuiApplication::clipboard()->mimeData()->urls();
+        QCOMPARE(dragged.size(), expected.size());
+        for (int i = 0; i < expected.size(); ++i) {
+            const Handout &e = expected.at(i);
+            for (const QUrl &url : {dragged.at(i), copied.at(i)}) {
+                QCOMPARE(QFileInfo(url.toLocalFile()).fileName(), e.name);
+                QVERIFY2(readFile(url.toLocalFile()) == e.bytes, qPrintable(e.name + ": handed over other bytes"));
+            }
+        }
+    }
+
+    // #283: what isn't cached is fetched as the kind of file that is handed over: an original that
+    // other apps can read is never replaced by the display JPEG.
+    void dragOutPicksWhatToDownload() {
         using chitra::CacheTier;
-        using chitra::dragout::Format;
         using chitra::dragout::resolveSource;
         QTemporaryDir dir;
         chitra::CatalogDb db(dir.filePath("catalog.db"));
         QVERIFY(db.open());
         chitra::CacheManager cache(&db, dir.filePath("cache"));
-        chitra::LightAsset heic;
-        heic.sourceId = "icloud";
-        heic.assetId = "heic";
-        heic.filename = "IMG_1.HEIC";
-        heic.originalChecksum = "orig";
-
-        auto s = resolveSource(heic, cache, Format::Original);
-        QVERIFY(s.path.isEmpty());
-        QCOMPARE(s.fetchTier, CacheTier::Original);
-        QCOMPARE(s.fileName, QString("IMG_1.HEIC"));
-        s = resolveSource(heic, cache, Format::Jpeg);
-        QCOMPARE(s.fetchTier, CacheTier::Display);
-        QCOMPARE(s.fileName, QString("IMG_1.jpg"));
-        QCOMPARE(resolveSource(heic, cache).fetchTier, CacheTier::Display); // Auto
-
-        chitra::LightAsset video = heic;
-        video.assetId = "vid";
-        video.filename = "CLIP.MOV";
-        video.flags = chitra::FlagVideo;
-        for (const Format format : {Format::Auto, Format::Jpeg, Format::Original}) {
-            s = resolveSource(video, cache, format);
-            QCOMPARE(s.fetchTier, CacheTier::Video);
-            QCOMPARE(s.fileName, QString("CLIP.MOV"));
-        }
-        QCOMPARE(chitra::dragout::formatFromSetting("jpeg"), Format::Jpeg);
-        QCOMPARE(chitra::dragout::formatFromSetting("original"), Format::Original);
-        QCOMPARE(chitra::dragout::formatFromSetting("auto"), Format::Auto);
-        QCOMPARE(chitra::dragout::formatFromSetting(""), Format::Auto);
+        const auto check = [&](const char *name, int flags, CacheTier tier, const char *fileName) {
+            chitra::LightAsset a;
+            a.sourceId = "icloud";
+            a.assetId = name;
+            a.filename = name;
+            a.originalChecksum = "orig";
+            a.flags = flags;
+            const auto s = resolveSource(a, cache);
+            QVERIFY2(s.path.isEmpty(), name);
+            QVERIFY2(s.fetchTier == tier, name);
+            QVERIFY2(chitra::dragout::handoutTier(a) == tier, name);
+            QCOMPARE(s.fileName, QString(fileName));
+        };
+        check("IMG_1.JPG", 0, CacheTier::Original, "IMG_1.JPG");
+        check("IMG_2.JPEG", 0, CacheTier::Original, "IMG_2.JPEG");
+        check("IMG_3.PNG", 0, CacheTier::Original, "IMG_3.PNG");
+        check("IMG_4.GIF", 0, CacheTier::Original, "IMG_4.GIF");
+        check("IMG_5.WEBP", 0, CacheTier::Original, "IMG_5.WEBP");
+        check("IMG_6.HEIC", 0, CacheTier::Display, "IMG_6.jpg");
+        check("IMG_7.DNG", 0, CacheTier::Display, "IMG_7.jpg");
+        check("IMG_8.PNG", chitra::FlagEdited, CacheTier::Display, "IMG_8.jpg");
+        check("CLIP.MOV", chitra::FlagVideo, CacheTier::Video, "CLIP.MOV");
     }
 
     void dragOutStagingNamesFilesAndPreview() {

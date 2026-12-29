@@ -417,6 +417,8 @@ still reflect the old roadmap stage in the meantime; nobody relabels the backlog
 existing features, each its own issue: videos start muted (#281), default grid view (#282) and
 drag-out format (#283). Not chosen: a language override, confirm-before-destructive and Live
 Photo autoplay.
+✅ **Updated (2026-12-29):** The drag-out format setting is gone again: **Export…** (#885) is where
+a format is chosen (Q80).
 
 **Q34. Reset and open the config file (#279)?** ✅ **Decided (2026-12-16):** When `config.toml`
 doesn't exist, *Open config file* creates a commented file from the same output as `chitra
@@ -783,5 +785,19 @@ where nearly all photos are of one), a collage (too small on a tile), and states
 slower. Photos are named after real towns, not neighborhoods, and those inside a large city after the city. Only general
 rules decide it (people, distance, GeoNames' kinds of places), none for a certain city or country. Next, a search for a
 town also brings up the photos taken around it, after the town's own.
+
+**Q80. Which file does each way out of Chitra give (#885)?** ✅ **Decided (2026-12-29):** Three rules instead of settings:
+- *Copy and drag* give the photo as you see it, in a format other apps accept. A drag, or a copy of several, hands over
+  files as they are, so it is instant: the original of an unedited JPEG, PNG, GIF or WebP, else iCloud's JPEG with the
+  edits made in Photos. A copy of one photo is its picture, for pasting into a message or document. No setting:
+  `drag.format` (Q33) competed with the dialog's format and never applied to copying.
+- ***Export…*** (`Ctrl+S`) is the one place to choose format, size and privacy. It remembers the last choices as app state
+  in `settings.ini`, not in `config.toml` (Q31), so the export presets of Q6 wait until someone needs them.
+- *Original* always means without edits, and says so: `Ctrl+Shift+S` saves originals in one step, and **Open With…** gives
+  another app one.
+
+Not chosen: keeping the setting and applying it to copying too; a location setting for all three, which could only clean
+some of the formats a drag carries; and dragging with the dialog's last choices, which would convert photos while the
+button is held. If dragging a HEIC or RAW original is missed, a modifier key held during the drag comes before a setting.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

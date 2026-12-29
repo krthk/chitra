@@ -47,12 +47,6 @@ const QVector<Setting> &schema() {
         // wins for the rest of the session.
         {QStringLiteral("viewer.videos_start_muted"), Type::Bool, false, 0, "CHITRA_VIDEOS_START_MUTED", true,
          "Start videos and Live Photos muted. If you mute or unmute in the viewer, that choice lasts until you quit."},
-        // What a drag-out hands to other apps (#283); videos always go out as they are.
-        {QStringLiteral("drag.format"), Type::Choice, QStringLiteral("auto"), 0, "CHITRA_DRAG_FORMAT", true,
-         "The file other apps get when you drag a photo out: auto (the original when browsers and chat apps "
-         "accept it, else iCloud's JPEG version), jpeg (always iCloud's JPEG version, with edits) or original (always the original file, "
-         "without edits). Videos always go out as they are.",
-         {QStringLiteral("auto"), QStringLiteral("jpeg"), QStringLiteral("original")}},
         // The grid view Chitra opens in (#282); keys 1-4 still switch it for the session.
         {QStringLiteral("grid.default_view"), Type::Choice, QStringLiteral("days"), 0, "CHITRA_GRID_VIEW", false,
          "The grid view Chitra opens in: years, months, days or all (every photo in one dense grid). "

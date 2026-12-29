@@ -874,7 +874,7 @@ private slots:
         // Every setting in the schema is on the one page, under its heading, in this order.
         const QList<std::pair<QString, QStringList>> page = {
             {"library", {"cache.limit_gb", "cache.prepare_previews", "icloud.writes", "icloud.work_after_close"}},
-            {"viewing", {"grid.default_view", "viewer.videos_start_muted", "slideshow.interval_s", "drag.format"}},
+            {"viewing", {"grid.default_view", "viewer.videos_start_muted", "slideshow.interval_s"}},
             {"search", {"search.index"}},
             {"diagnostics", {"diagnostics.record"}},
         };
@@ -1116,10 +1116,11 @@ private slots:
         QTRY_COMPARE(offset(), maximum());
         QCOMPARE(marked(), 2);
         // Using a setting with the mouse neither moves the page nor the mark.
-        auto *jpeg = control("settingChoice_drag.format_jpeg");
-        QVERIFY(inViewport(jpeg, page));
-        click(ui.window, jpeg);
-        QTRY_VERIFY(jpeg->property("chosen").toBool());
+        // One of Viewing's, so the mark would have somewhere else to go.
+        auto *muted = control("settingToggle_viewer.videos_start_muted");
+        QVERIFY(inViewport(muted, page));
+        click(ui.window, muted);
+        QTRY_VERIFY(muted->property("on").toBool());
         settle(ui.window);
         QCOMPARE(offset(), maximum());
         QCOMPARE(marked(), 2);
@@ -1305,11 +1306,11 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         const bool rtl = language == "ar";
-        const QByteArray savedEnv = qgetenv("CHITRA_DRAG_FORMAT");
-        qunsetenv("CHITRA_DRAG_FORMAT");
+        const QByteArray savedEnv = qgetenv("CHITRA_SEARCH_INDEX");
+        qunsetenv("CHITRA_SEARCH_INDEX");
         const auto restoreEnv = qScopeGuard([&] {
             if (!savedEnv.isNull())
-                qputenv("CHITRA_DRAG_FORMAT", savedEnv);
+                qputenv("CHITRA_SEARCH_INDEX", savedEnv);
         });
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
@@ -1319,9 +1320,9 @@ private slots:
         QVERIFY(ui.init(QString::fromLatin1(QTest::currentDataTag()), language, light, seedMultiYearCatalog));
         const QString configPath = ui.dir.filePath("config/chitra/config.toml");
         const auto saved = [&] { QFile f(configPath); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); };
-        const auto format = [&] {
+        const auto mode = [&] {
             for (const QVariant &entry : ui.backend->settings())
-                if (entry.toMap().value("id") == "drag.format")
+                if (entry.toMap().value("id") == "search.index")
                     return entry.toMap().value("value").toString();
             return QString();
         };
@@ -1331,47 +1332,47 @@ private slots:
         QTRY_VERIFY(dialog && dialog->property("opened").toBool());
         auto *sheet = named(ui.root, "preferencesSheet");
         QVERIFY(sheet);
-        click(ui.window, named(ui.root, "preferencesSection_viewing"));
+        click(ui.window, named(ui.root, "preferencesSection_search"));
         settle(ui.window);
-        auto *autoOption = named(ui.root, "settingChoice_drag.format_auto");
-        auto *jpegOption = named(ui.root, "settingChoice_drag.format_jpeg");
-        auto *originalOption = named(ui.root, "settingChoice_drag.format_original");
-        auto *reset = named(ui.root, "settingReset_drag.format");
-        QVERIFY(autoOption && jpegOption && originalOption && reset);
+        auto *autoOption = named(ui.root, "settingChoice_search.index_auto");
+        auto *localOption = named(ui.root, "settingChoice_search.index_local");
+        auto *manualOption = named(ui.root, "settingChoice_search.index_manual");
+        auto *reset = named(ui.root, "settingReset_search.index");
+        QVERIFY(autoOption && localOption && manualOption && reset);
         auto *page = named(ui.root, "preferencesSettings");
-        QVERIFY(inViewport(autoOption, page) && inViewport(jpegOption, page) && inViewport(originalOption, page));
+        QVERIFY(inViewport(autoOption, page) && inViewport(localOption, page) && inViewport(manualOption, page));
         QVERIFY(autoOption->property("chosen").toBool());
         QVERIFY(!reset->isVisible());
-        QVERIFY(!named(ui.root, "settingRestartNote_drag.format")->isVisible()); // applies at once
+        QVERIFY(!named(ui.root, "settingRestartNote_search.index")->isVisible()); // applies at once
         // Reading order: Automatic first, mirrored in RTL.
-        QCOMPARE(autoOption->mapToScene(QPointF()).x() < jpegOption->mapToScene(QPointF()).x(), !rtl);
-        QCOMPARE(jpegOption->mapToScene(QPointF()).x() < originalOption->mapToScene(QPointF()).x(), !rtl);
-        auto *iface = QAccessible::queryAccessibleInterface(jpegOption);
+        QCOMPARE(autoOption->mapToScene(QPointF()).x() < localOption->mapToScene(QPointF()).x(), !rtl);
+        QCOMPARE(localOption->mapToScene(QPointF()).x() < manualOption->mapToScene(QPointF()).x(), !rtl);
+        auto *iface = QAccessible::queryAccessibleInterface(localOption);
         QVERIFY(iface);
         QCOMPARE(iface->role(), QAccessible::RadioButton);
-        QCOMPARE(iface->text(QAccessible::Name), QString("JPEG"));
+        QCOMPARE(iface->text(QAccessible::Name), QCoreApplication::translate("PreferencesSheet", "Downloaded photos only"));
         QVERIFY(ui.snapshot("preferences-choice"));
 
         // Keyboard: the arrow toward the end of the row chooses the next option and takes the focus.
         autoOption->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right);
-        QTRY_COMPARE(format(), QString("jpeg"));
-        QTRY_VERIFY(jpegOption->hasActiveFocus());
-        QTRY_COMPARE(saved(), QByteArray("[drag]\nformat = \"jpeg\"\n"));
-        QVERIFY(jpegOption->property("chosen").toBool() && !autoOption->property("chosen").toBool());
+        QTRY_COMPARE(mode(), QString("local"));
+        QTRY_VERIFY(localOption->hasActiveFocus());
+        QTRY_COMPARE(saved(), QByteArray("[search]\nindex = \"local\"\n"));
+        QVERIFY(localOption->property("chosen").toBool() && !autoOption->property("chosen").toBool());
         QTRY_VERIFY(reset->isVisible());
         pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right);
-        QTRY_COMPARE(format(), QString("original"));
+        QTRY_COMPARE(mode(), QString("manual"));
         pressKey(ui.window, rtl ? Qt::Key_Left : Qt::Key_Right); // the end: stays
-        QCOMPARE(format(), QString("original"));
-        QVERIFY(originalOption->hasActiveFocus());
+        QCOMPARE(mode(), QString("manual"));
+        QVERIFY(manualOption->hasActiveFocus());
 
         // Mouse on an option, then Reset puts the default back, removes the line and keeps the focus on the group.
-        click(ui.window, jpegOption);
-        QTRY_COMPARE(format(), QString("jpeg"));
+        click(ui.window, localOption);
+        QTRY_COMPARE(mode(), QString("local"));
         click(ui.window, reset);
-        QTRY_COMPARE(format(), QString("auto"));
-        QTRY_VERIFY(!saved().contains("format"));
+        QTRY_COMPARE(mode(), QString("auto"));
+        QTRY_VERIFY(!saved().contains("index"));
         QTRY_VERIFY(autoOption->hasActiveFocus());
         QVERIFY(!reset->isVisible());
 
@@ -1379,20 +1380,20 @@ private slots:
         {
             QFile config(configPath);
             QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            QVERIFY(config.write("[drag]\nformat = \"original\"\n") > 0);
+            QVERIFY(config.write("[search]\nindex = \"manual\"\n") > 0);
         }
-        QTRY_VERIFY(originalOption->property("chosen").toBool());
+        QTRY_VERIFY(manualOption->property("chosen").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
     void preferencesChoiceLockedByEnvironment() {
-        const QByteArray savedEnv = qgetenv("CHITRA_DRAG_FORMAT");
-        qputenv("CHITRA_DRAG_FORMAT", "jpeg");
+        const QByteArray savedEnv = qgetenv("CHITRA_SEARCH_INDEX");
+        qputenv("CHITRA_SEARCH_INDEX", "local");
         const auto restoreEnv = qScopeGuard([&] {
             if (savedEnv.isNull())
-                qunsetenv("CHITRA_DRAG_FORMAT");
+                qunsetenv("CHITRA_SEARCH_INDEX");
             else
-                qputenv("CHITRA_DRAG_FORMAT", savedEnv);
+                qputenv("CHITRA_SEARCH_INDEX", savedEnv);
         });
         UiHarness ui;
         QVERIFY(ui.init("preferences-choice-locked", "en", false, seedMultiYearCatalog));
@@ -1401,17 +1402,17 @@ private slots:
         QTRY_VERIFY(dialog && dialog->property("opened").toBool());
         auto *sheet = named(ui.root, "preferencesSheet");
         QVERIFY(sheet);
-        click(ui.window, named(ui.root, "preferencesSection_viewing"));
+        click(ui.window, named(ui.root, "preferencesSection_search"));
         settle(ui.window);
-        auto *jpegOption = named(ui.root, "settingChoice_drag.format_jpeg");
-        auto *originalOption = named(ui.root, "settingChoice_drag.format_original");
-        QVERIFY(jpegOption && originalOption);
-        QVERIFY(jpegOption->property("chosen").toBool()); // the environment's value
-        QVERIFY(!originalOption->isEnabled());
-        QVERIFY(named(ui.root, "settingLockedNote_drag.format")->isVisible());
-        QVERIFY(!named(ui.root, "settingReset_drag.format")->isVisible());
-        click(ui.window, originalOption);
-        QVERIFY(jpegOption->property("chosen").toBool()); // a click changes nothing
+        auto *localOption = named(ui.root, "settingChoice_search.index_local");
+        auto *manualOption = named(ui.root, "settingChoice_search.index_manual");
+        QVERIFY(localOption && manualOption);
+        QVERIFY(localOption->property("chosen").toBool()); // the environment's value
+        QVERIFY(!manualOption->isEnabled());
+        QVERIFY(named(ui.root, "settingLockedNote_search.index")->isVisible());
+        QVERIFY(!named(ui.root, "settingReset_search.index")->isVisible());
+        click(ui.window, manualOption);
+        QVERIFY(localOption->property("chosen").toBool()); // a click changes nothing
     }
 
     // #282: the grid view setting in Preferences: a choice that applies at the next start (the

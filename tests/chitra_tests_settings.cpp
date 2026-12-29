@@ -236,63 +236,74 @@ private slots:
     // environment, and a wrong one warns and keeps the default.
     void configChoiceSettingsValidateTheirWords() {
         namespace config = chitra::config;
-        const QByteArray saved = qgetenv("CHITRA_DRAG_FORMAT");
-        qunsetenv("CHITRA_DRAG_FORMAT");
+        const QByteArray saved = qgetenv("CHITRA_SEARCH_INDEX");
+        qunsetenv("CHITRA_SEARCH_INDEX");
 
-        const config::Setting *drag = config::find("drag.format");
-        QVERIFY(drag && drag->type == config::Type::Choice);
-        QCOMPARE(drag->choices, QStringList({"auto", "jpeg", "original"}));
-        QCOMPARE(config::resolve(QString()).value("drag.format"), QVariant("auto"));
-        QCOMPARE(config::resolve("[drag]\nformat = \"original\"\n").value("drag.format"), QVariant("original"));
+        const config::Setting *search = config::find("search.index");
+        QVERIFY(search && search->type == config::Type::Choice);
+        QCOMPARE(search->choices, QStringList({"auto", "local", "manual"}));
+        QCOMPARE(config::resolve(QString()).value("search.index"), QVariant("auto"));
+        QCOMPARE(config::resolve("[search]\nindex = \"manual\"\n").value("search.index"), QVariant("manual"));
 
-        for (const char *bad : {"[drag]\nformat = \"png\"\n", "[drag]\nformat = \"JPEG\"\n", "[drag]\nformat = 1\n",
-                                "[drag]\nformat = true\n"}) {
+        for (const char *bad : {"[search]\nindex = \"never\"\n", "[search]\nindex = \"LOCAL\"\n", "[search]\nindex = 1\n",
+                                "[search]\nindex = true\n"}) {
             const config::Values v = config::resolve(bad);
-            QCOMPARE(v.value("drag.format"), QVariant("auto"));
+            QCOMPARE(v.value("search.index"), QVariant("auto"));
             QCOMPARE(v.warnings.size(), 1);
-            QVERIFY2(v.warnings.first().contains("drag.format must be one of auto, jpeg, original; using the default"),
+            QVERIFY2(v.warnings.first().contains("search.index must be one of auto, local, manual; using the default"),
                      qPrintable(v.warnings.first()));
             QVERIFY(v.warnings.first().contains("line 2"));
         }
 
+        // A setting that is gone, left in the file, is named and ignored; the rest is read.
+        const config::Values left = config::resolve("[drag]\nformat = \"original\"\n[search]\nindex = \"local\"\n");
+        QCOMPARE(left.value("search.index"), QVariant("local"));
+        QCOMPARE(left.warnings.size(), 1);
+        QVERIFY2(left.warnings.first().contains("line 2: unknown setting drag.format, ignored"), qPrintable(left.warnings.first()));
+
         // The environment wins over the file, and a bad word is ignored with a warning.
-        qputenv("CHITRA_DRAG_FORMAT", "jpeg");
-        QCOMPARE(config::resolve("[drag]\nformat = \"original\"\n").value("drag.format"), QVariant("jpeg"));
-        qputenv("CHITRA_DRAG_FORMAT", "gif");
-        config::Values v = config::resolve("[drag]\nformat = \"original\"\n");
-        QCOMPARE(v.value("drag.format"), QVariant("original"));
-        QVERIFY(v.warnings.join('\n').contains("CHITRA_DRAG_FORMAT must be one of"));
-        QVERIFY(!config::setByEnvironment(*drag)); // nothing usable in it, so nothing is locked
+        qputenv("CHITRA_SEARCH_INDEX", "local");
+        QCOMPARE(config::resolve("[search]\nindex = \"manual\"\n").value("search.index"), QVariant("local"));
+        qputenv("CHITRA_SEARCH_INDEX", "never");
+        config::Values v = config::resolve("[search]\nindex = \"manual\"\n");
+        QCOMPARE(v.value("search.index"), QVariant("manual"));
+        QVERIFY(v.warnings.join('\n').contains("CHITRA_SEARCH_INDEX must be one of"));
+        QVERIFY(!config::setByEnvironment(*search)); // nothing usable in it, so nothing is locked
         {
             QTemporaryDir dir;
             chitra::Backend backend(backendOptions(dir), new FakeFilePicker);
             const auto lockedBy = [&] {
                 for (const QVariant &entry : backend.settings())
-                    if (entry.toMap().value("id") == "drag.format")
+                    if (entry.toMap().value("id") == "search.index")
                         return entry.toMap().value("lockedBy").toString();
                 return QStringLiteral("missing");
             };
             QCOMPARE(lockedBy(), QString());
-            backend.setSetting("drag.format", "jpeg"); // not refused as locked
-            QTRY_VERIFY(readFile(dir.filePath("config/chitra/config.toml")).contains("format = \"jpeg\""));
-            qputenv("CHITRA_DRAG_FORMAT", "ORIGINAL ");
-            QVERIFY(config::setByEnvironment(*drag));
-            QCOMPARE(lockedBy(), QString("CHITRA_DRAG_FORMAT"));
-            QCOMPARE(config::resolve(QString()).value("drag.format"), QVariant("original"));
+            backend.setSetting("search.index", "local"); // not refused as locked
+            QTRY_VERIFY(readFile(dir.filePath("config/chitra/config.toml")).contains("index = \"local\""));
+            // A word the setting doesn't have changes nothing, by the time a later change is saved.
+            backend.setSetting("search.index", "never");
+            backend.setSetting("viewer.videos_start_muted", true);
+            QTRY_VERIFY(readFile(dir.filePath("config/chitra/config.toml")).contains("videos_start_muted = true"));
+            QVERIFY(readFile(dir.filePath("config/chitra/config.toml")).contains("index = \"local\""));
+            qputenv("CHITRA_SEARCH_INDEX", "MANUAL ");
+            QVERIFY(config::setByEnvironment(*search));
+            QCOMPARE(lockedBy(), QString("CHITRA_SEARCH_INDEX"));
+            QCOMPARE(config::resolve(QString()).value("search.index"), QVariant("manual"));
         }
         if (saved.isNull())
-            qunsetenv("CHITRA_DRAG_FORMAT");
+            qunsetenv("CHITRA_SEARCH_INDEX");
         else
-            qputenv("CHITRA_DRAG_FORMAT", saved);
+            qputenv("CHITRA_SEARCH_INDEX", saved);
 
         // Saving writes a quoted word; the default removes the line again.
-        QString text = config::withValue(QString(), "drag.format", QVariant("jpeg"));
-        QCOMPARE(text, QString("[drag]\nformat = \"jpeg\"\n"));
-        QCOMPARE(config::resolve(text).value("drag.format"), QVariant("jpeg"));
-        text = config::withValue(text, "drag.format", QVariant("original"));
-        QCOMPARE(text, QString("[drag]\nformat = \"original\"\n"));
-        QVERIFY(!config::withValue(text, "drag.format", QVariant("auto")).contains("format"));
-        QVERIFY(config::defaultsText().contains("\n#format = \"auto\"\n"));
+        QString text = config::withValue(QString(), "search.index", QVariant("local"));
+        QCOMPARE(text, QString("[search]\nindex = \"local\"\n"));
+        QCOMPARE(config::resolve(text).value("search.index"), QVariant("local"));
+        text = config::withValue(text, "search.index", QVariant("manual"));
+        QCOMPARE(text, QString("[search]\nindex = \"manual\"\n"));
+        QVERIFY(!config::withValue(text, "search.index", QVariant("auto")).contains("index"));
+        QVERIFY(config::defaultsText().contains("\n#index = \"auto\"\n"));
     }
 
     // #270: `chitra config --print-defaults`. The text may be left in place as config.toml
