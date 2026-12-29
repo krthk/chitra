@@ -223,6 +223,16 @@ class QaGateTests(unittest.TestCase):
         qa.check_unexpected_skips(rep2, art2, reports_dir, shard_reports, expect_hidpi)
         self.assertEqual(rep2["steps"][-1]["status"], "PASS")
 
+        # Missing-registration safeguard: a required suite absent from all_tests still fails the shard.
+        missing_reg_reports, missing_hidpi = qa.shard_report_expectations(
+            {"chitra_tests_catalog"},
+            {"chitra_tests_catalog", "chitra_ui_tests_grid_1"},
+            "pr",
+            req,
+        )
+        self.assertIn("chitra_migration_tests.xml", missing_reg_reports)
+        self.assertTrue(missing_hidpi)
+
     def test_container_runs_as_the_caller_and_sees_a_worktree_git_dir(self):
         root, common = Path("/w/chitra-wt"), Path("/w/chitra/.git")
         cmd = qa.container_run_command("/usr/bin/podman", "img", root, common, ["true"], 1000, 1000)

@@ -381,6 +381,18 @@ def expected_shard_reports(scheduled_tests: set[str],
     return frozenset(reports), "chitra_ui_tests_hidpi" in scheduled_tests
 
 
+def shard_report_expectations(shard_tests: set[str], all_tests: set[str], profile: str,
+                              required_reports: frozenset[str] = REQUIRED_QT_REPORTS) -> tuple[frozenset[str], bool]:
+    """Narrow required reports to one shard while preserving the missing-registration safeguard:
+    any required report (or HiDPI outside sanitizer) absent from `all_tests` stays required so
+    an unregistered suite cannot silently pass across all shards."""
+    shard_reports, shard_hidpi = expected_shard_reports(shard_tests, required_reports)
+    all_reports, all_hidpi = expected_shard_reports(all_tests, required_reports)
+    unregistered = required_reports - all_reports
+    need_hidpi = shard_hidpi or (profile != "sanitizer" and not all_hidpi)
+    return shard_reports | unregistered, need_hidpi
+
+
 def scheduled_ctest_names(build: Path, extra_args: list[str]) -> set[str]:
     """Return the CTest suite names selected by `extra_args` (e.g. --label-exclude and -I K,,N)."""
     out = subprocess.check_output(["ctest", "--test-dir", str(build), "-N", *extra_args], text=True)
@@ -655,7 +667,7 @@ def main():
                 else artifacts / "bench-context.json"
             recompare = (Path(bench_env["CHITRA_BENCH_RECOMPARE"])
                          if bench_env.get("CHITRA_BENCH_RECOMPARE") and not args.build_only else None)
-            if recompare and recompare.is_file():
+            if recompare is not None:
                 report["recompared"] = True
                 steps = []
                 if not bench_env.get("CHITRA_BENCH_CONTEXT"):
@@ -774,11 +786,12 @@ def main():
                 failed = result["status"] != "PASS"
             shard_expected: frozenset[str] | None = None
             shard_hidpi: bool | None = None
-            if shard and shard[1] > 1 and not failed and any(s["name"] == "tests" for s in report["steps"]):
-                ctest_filter = ["-I", f"{shard[0]},,{shard[1]}"]
-                if args.profile == "sanitizer":
-                    ctest_filter = ["--label-exclude", "pure-python|hidpi", *ctest_filter]
-                shard_expected, shard_hidpi = expected_shard_reports(scheduled_ctest_names(build, ctest_filter))
+            tests_passed = any(s["name"] == "tests" and s["status"] == "PASS" for s in report["steps"])
+            if shard and shard[1] > 1 and tests_passed:
+                base_filter = ["--label-exclude", "pure-python|hidpi"] if args.profile == "sanitizer" else []
+                shard_tests = scheduled_ctest_names(build, [*base_filter, "-I", f"{shard[0]},,{shard[1]}"])
+                all_tests = scheduled_ctest_names(build, base_filter)
+                shard_expected, shard_hidpi = shard_report_expectations(shard_tests, all_tests, args.profile)
             check_unexpected_skips(report, artifacts, test_reports, shard_expected, shard_hidpi)
         finally:
             end_status, end_tree_digest = working_tree_state(root)

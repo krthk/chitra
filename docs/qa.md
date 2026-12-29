@@ -218,8 +218,10 @@ On PRs, `pr` runs across 2 parallel shards and `sanitizer` across 3 parallel sha
 (`bin/qa <profile> --shard K/N`, using `ctest -I K,,N`; shard 1 also runs non-ctest checks),
 aggregated into the same four required status checks (`QA (pr, Arch Linux)`, etc.).
 When a pre-baked `ghcr.io/<owner>/chitra-ci:snap-<digest>` image built by
-`.github/workflows/ci-image.yml` exists for `ci/`, CI uses it directly and skips
-`ci/setup-arch.sh`; otherwise it falls back to `archlinux:base` + `ci/setup-arch.sh`.
+`.github/workflows/ci-image.yml` exists and is publicly pullable for `ci/` (after the
+first publish, set the `chitra-ci` GHCR package visibility to Public once in GitHub
+Packages settings), CI uses it directly and skips `ci/setup-arch.sh`; otherwise it falls
+back to `archlinux:base` + `ci/setup-arch.sh`.
 For bench profiles, raw `bench.json` measurements are cached separately from
 `Perf-Accepted` / `perf-approved` context so editing the PR body or labels re-evaluates
 the cached measurements (`bin/bench --recompare`) in seconds instead of re-running the

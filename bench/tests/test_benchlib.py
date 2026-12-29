@@ -255,6 +255,11 @@ class GateTests(unittest.TestCase):
         over = benchlib.compare(doc({"viewer_qobjects": ([524] * 3, [533] * 3)}), context=ctx)
         self.assertTrue(over["failed"])
         self.assertEqual(status(over, "viewer_qobjects"), "fail")
+        # Raw increase +1.4567% (10000 -> 10145.67, displayed +1.5%) must still be covered by +1.46%.
+        raw_ctx = accepted("Perf-Accepted: rss_steady_mb +1.46%, exact bound")
+        raw_ok = benchlib.compare(doc({"rss_steady_mb": ([10000.0] * 3, [10145.67] * 3)}), context=raw_ctx)
+        self.assertFalse(raw_ok["failed"])
+        self.assertEqual(status(raw_ok, "rss_steady_mb"), "accepted")
 
     def test_bench_recompare_cli_reevaluates_cached_samples_without_running(self):
         import json, subprocess, tempfile

@@ -496,9 +496,11 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
         # double-rounding mismatches like 1.5456% -> 1.55 -> 1.6% when the report prints +1.5%.
         basis = row["change_pct"] if raw_change is None else raw_change
         displayed_pct = float(f"{basis:.1f}") if (basis is not None and math.isfinite(basis)) else basis
-        covered = entry is not None and (row["metric"] in MODULE_METRICS
-                                         or (displayed_pct is not None and math.isfinite(displayed_pct)
-                                             and displayed_pct <= entry["pct"]))
+        covered = entry is not None and (
+            row["metric"] in MODULE_METRICS
+            or (basis is not None and math.isfinite(basis)
+                and (basis <= entry["pct"] or displayed_pct <= entry["pct"]))
+        )
         if mode == "drift":
             row["status"] = "drift" if row["change_pct"] > DRIFT_THRESHOLD_PCT else "ok"
             return
