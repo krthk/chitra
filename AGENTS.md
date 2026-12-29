@@ -334,11 +334,13 @@ Exercise judgment rather than following a fixed number of review rounds.
 Investigate credible material concerns; defer improvements that do not justify
 delaying this PR. Give a brief, concrete reason when deferring a plausible
 concern. Record substantial actionable follow-ups as issues; minor suggestions
-can stay in the handoff. Once required CI is green and PR comments are
-adequately addressed with no material concern left unresolved, land the PR
-(`bin/land <pr>`) without waiting for further input—unless the owner asked to
-hold off on merging, in which case hand off as ready to merge. Do not keep
-searching for more work.
+can stay in the handoff. Once required CI is green, PR comments are adequately addressed, and no
+material concern or owner-only blocker (such as `perf-approved` or an open
+decision) remains unresolved, land the PR (`bin/land <pr>`) without waiting for
+further input—unless the owner asked to hold off on merging or a
+workflow-specific policy restricts auto-merging (such as the usage-recording
+agent in `docs/product.md` Q64), in which case hand off as ready to merge. Do
+not keep searching for more work.
 
 ## Plan → implement → verify → ship → hand off
 
@@ -379,8 +381,9 @@ handed to you by another agent):
    asked.
    **Babysit the PR after publishing it.** Do not stop once the PR is open and
    wait to be reminded. Watch CI (`gh pr checks <pr> --watch`) and actively
-   check PR reviews and comments both while CI runs and after it finishes (e.g.
-   `gh pr view <pr> --json reviews,comments` and
+   check PR reviews and comments both while CI runs and after it finishes
+   (including waiting for any in-progress automated review such as Copilot to
+   post: `gh pr view <pr> --json reviews,comments` and
    `gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`, every page).
    Diagnose and fix any CI failures, and apply
    [Finish and converge](#finish-and-converge) to PR comments: evaluate findings
@@ -391,9 +394,11 @@ handed to you by another agent):
    **Land by default.** Once required CI is green and PR comments are adequately
    addressed (and no owner-only blocker such as `perf-approved` or an open
    decision remains), land the PR with `bin/land <pr>` without waiting for
-   further input from the owner. If the owner explicitly asked to hold off on
-   merging, still babysit CI and monitor and address PR comments—just stop
-   before running `bin/land <pr>` and hand off as ready to merge.
+   further input from the owner—unless the owner explicitly asked to hold off on
+   merging or a workflow-specific policy restricts auto-merging (such as the
+   usage-recording agent in `docs/product.md` Q64). When holding off on merging,
+   still babysit CI and monitor and address PR comments—just stop before running
+   `bin/land <pr>` and hand off as ready to merge.
    For any visible UI change, generate PR screenshots with `./bin/qa shot --view ... --theme both`
    (using the curated CC0 pack in `fixtures/cc0/`, or use the `showcase-*.png` captured
    automatically by `./bin/qa pr` / `release`) rather than solid-color `chitra_ui_tests` squares;
@@ -517,17 +522,20 @@ the same time, and hands unfinished work from one to another.
   still follows the why-not-what rule.
 - **Finished work ends landed (unless told to hold off).** Commit, push and open
   the PR yourself once the full suite passes; don't wait to be asked. Once the PR
-  is published, babysit it for CI failures and PR comments
-  (`gh pr view <pr> --json reviews,comments` and
+  is published, babysit it for CI failures and PR comments (including waiting
+  for any in-progress automated review such as Copilot:
+  `gh pr view <pr> --json reviews,comments` and
   `gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`), fixing failures
   and addressing review comments until CI is green and comments are adequately
-  addressed. Then land it (`bin/land <pr>`) without waiting for further input
+  addressed. Then, if no owner-only blocker (such as `perf-approved` or an open
+  decision) remains, land it (`bin/land <pr>`) without waiting for further input
   from the owner—this is the default unless the owner asks to hold off on
-  merging. If asked to hold off on merging, still monitor CI and PR comments and
-  address them, just don't land it yet. Never force-push `master`, rewrite
-  published history, or tag a release without being asked. Releases are cut by
-  pushing a `v*` tag after `./bin/qa release` and the
-  [release checklist](.agents/skills/chitra-qa/checklists/release.md).
+  merging or a workflow-specific policy restricts auto-merging (such as the
+  usage-recording agent in `docs/product.md` Q64). If holding off on merging,
+  still monitor CI and PR comments and address them, just don't land it yet.
+  Never force-push `master`, rewrite published history, or tag a release without
+  being asked. Releases are cut by pushing a `v*` tag after `./bin/qa release`
+  and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
 - Deferred phases, substantial actionable follow-ups and feature requests become
   GitHub issues using the [issue rubric](docs/issues.md) and [work-item template](.github/ISSUE_TEMPLATE/work-item.md).
   Set exactly one native Type (`Bug`, `Feature`, `Task`) and apply actual intent,

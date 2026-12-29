@@ -62,11 +62,13 @@ Required checks must still pass on the final head. Each QA job uploads a scoreca
 and checks for unexpected `QSKIP`s in the pinned container. To debug a CI-only failure,
 reproduce it with `./bin/qa --container <profile>` (podman or docker; the first run builds
 the image from `ci/`). Don't run it as a routine second gate:
-several agents share the development machine. Once CI is green and PR comments
-are adequately addressed, land the PR with `bin/land <pr>` by default without
-waiting for further input (never by pushing to `master`), unless the owner asked
-to hold off on merging—in which case still monitor and address PR comments, just
-don't land it yet.
+several agents share the development machine. Once CI is green, PR comments are
+adequately addressed, and no owner-only blocker (such as `perf-approved` or an
+open `needs-decision` issue) remains, land the PR with `bin/land <pr>` by
+default without waiting for further input (never by pushing to `master`), unless
+the owner asked to hold off on merging or a workflow-specific policy restricts
+auto-merging (such as the usage-recording agent in `docs/product.md` Q64)—in
+which case still monitor and address PR comments, just don't land it yet.
 
 Read `build/qa/<run>/scorecard.md` first. If everything passes, stop there; open
 `results.json`, logs or `ctest.xml` only for a failure, and search or tail them

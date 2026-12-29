@@ -202,9 +202,11 @@ to the same sync-write contract or migration sequence. Branch age, being behind
 Follow [Finish and converge](../AGENTS.md#finish-and-converge): babysit the PR for
 CI failures and PR comments, batch necessary changes, reuse verification evidence
 that remains valid, and land it with `bin/land <pr>` once required checks pass on
-the final head and review comments are adequately addressed—unless the owner asked
-to hold off on merging (in which case still monitor and address PR comments, just
-don't land it yet).
+the final head, review comments are adequately addressed, and no owner-only
+blocker (such as `perf-approved` or an open decision) remains—unless the owner
+asked to hold off on merging or a workflow-specific policy restricts
+auto-merging (such as the usage-recording agent in `docs/product.md` Q64), in
+which case still monitor and address PR comments, just don't land it yet.
 
 **Skipped gates.** On a PR, a lightweight `plan` job checks `scripts/qa_scope.py`
 and existing `qa-green` caches before booting any Arch container, so skipped gates finish
