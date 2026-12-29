@@ -83,6 +83,7 @@ class CloudKitHosts:
         self.private_zones = [_zone("PrimarySync", OWNER, "tok-primary"),
                               _zone("SharedSync-A", OWNER, "tok-shared-a")]
         self.shared_zones = [_zone("SharedSync-B", OTHER_OWNER, "tok-shared-b")]
+        self._lock = threading.RLock()
         self.requests: list[tuple[str, str, dict[str, Any]]] = []  # (database, endpoint, body)
         self.albums: dict[str, dict[str, Any]] = {}  # CPLAlbum records, by name
         # Fields iCloud leaves out of album records, in replies and listings alike.
@@ -135,6 +136,10 @@ class CloudKitHosts:
         return answer
 
     def answer(self, request: Any) -> tuple[int, bytes]:
+        with self._lock:
+            return self._answer_locked(request)
+
+    def _answer_locked(self, request: Any) -> tuple[int, bytes]:
         _, database, endpoint = urlsplit(str(request.url)).path.split("/", 2)
         body = json.loads(request.body or b"{}")
         self.requests.append((database, "/" + endpoint, body))

@@ -77,6 +77,7 @@ from .reading import (
     _AssetHttpError,
     _ExpiredAssetUrlError,
     _all_photos,
+    _boottime_sec,
     _is_auth_error,
     _is_refusal,
     _sync_error_text,
@@ -375,6 +376,10 @@ class SyncServer(CloudKitReading):
         self._held_announced = previous._held_announced if previous else (0, 0)  # what the UI knows of
         self._delta_read_to_end = False
         self._step_short = False  # the running zone step ended before its work was done (_ended_short)
+        self._step_local = threading.local()  # per-thread zone step counters when zones sync in parallel
+        self._skips_lock = threading.Lock()
+        self._bulk_write_lock = threading.Lock()  # keeps parallel delta bulk writes + pacing gaps serialized
+        self._libraries_discovered_at: float | None = None
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False  # an album_add, an album_remove or _add_waiting runs
         self._album_delete_busy = False
@@ -424,6 +429,8 @@ class SyncServer(CloudKitReading):
         self._resting = previous._resting if previous else False
         # The guests that wait for a sync, each with its request's id. Under _state_lock.
         self._sync_askers: list[tuple[Hashable, Any]] = []
+        # Guests waiting for the queued discovery-backed sync (e.g. arrived during a cached focus run).
+        self._sync_next_askers: list[tuple[Hashable, Any]] = []
         # A sync that a guest or a read asked for is still to read the albums, or waits for the session to be
         # resumed: it is finished whoever leaves. Set by _sync_for_guest. Under _state_lock.
         self._sync_owed = False
@@ -797,6 +804,7 @@ class SyncServer(CloudKitReading):
             self._link_requests = collections.deque(r for r in self._link_requests if r[0] is not client)
         with self._state_lock:
             self._sync_askers = [asker for asker in self._sync_askers if asker[0] is not client]
+            self._sync_next_askers = [asker for asker in self._sync_next_askers if asker[0] is not client]
         if client is None:
             self._close_video()
             # The writes it asked for finish, so the writes switch stays as it left it; a guest
@@ -1385,7 +1393,7 @@ class SyncServer(CloudKitReading):
         self._fail_links()
         with self._state_lock:
             self._sync_owed = False
-            askers = self._take_askers_locked()
+            askers = self._take_askers_locked(include_next=True)
         self._answer_askers(askers, "removing" if self._removal_marker.exists() else "sign_in")
         with self._out_lock:
             self._retired = True
@@ -1453,6 +1461,7 @@ class SyncServer(CloudKitReading):
                 self._mismatched_api = None if mine else api
                 self._unverified_api = None
                 self._libraries.clear()
+                self._libraries_discovered_at = None
                 self._shared_stream_lib = None
                 self._shared_stream_albums.clear()
                 self._shared_albums_synced_at = None
@@ -1927,6 +1936,7 @@ class SyncServer(CloudKitReading):
             reason = self._refuse_sync(unless_within)
             resume = (asker is None and reason == "offline" and not self._sign_in_marker.exists()
                       and not self.db.synced_within(unless_within))
+            defer_to_next = self._sync_running and self._sync_reading and self._sync_trigger == "focus"
             if not reason and not self._start_sync_locked(mode="incremental", for_guest=True,
                                                           why="guest" if asker else "read"):
                 reason = "sign_in"  # the session ended just now
@@ -1935,7 +1945,7 @@ class SyncServer(CloudKitReading):
                 if not self._app_here:  # whose hello says. Not one that was turned away: it has no say in this sync
                     self._work_after_close = work_after_close
             if not reason and asker is not None:
-                self._sync_askers.append(asker)
+                (self._sync_next_askers if defer_to_next else self._sync_askers).append(asker)
             if resume and self._sign_in is None:  # else the outcome of the one under way counts
                 self._start_sign_in(self._do_auth_resume, "")
         if reason and asker is not None:
@@ -1997,7 +2007,7 @@ class SyncServer(CloudKitReading):
             if self._sync_running or self._sync_owed:
                 self._note_attempt("stopped")
             self._stop_sync_locked()
-            askers = self._take_askers_locked()
+            askers = self._take_askers_locked(include_next=True)
         self._answer_askers(askers, "stopped")
 
     def _answer_askers(self, askers: list[tuple[Hashable, Any]], reason: str = "") -> None:
@@ -2010,8 +2020,11 @@ class SyncServer(CloudKitReading):
                         **({"message": self._sync_failure} if reason == "failed" else {}),
                         **({} if reason else {"changed": changed, "deleted": deleted})}, (client,))
 
-    def _take_askers_locked(self) -> list[tuple[Hashable, Any]]:
+    def _take_askers_locked(self, *, include_next: bool = False) -> list[tuple[Hashable, Any]]:
         askers, self._sync_askers = self._sync_askers, []
+        if include_next and self._sync_next_askers:
+            askers.extend(self._sync_next_askers)
+            self._sync_next_askers = []
         return askers
 
     def _photos_read(self) -> None:
@@ -2061,7 +2074,9 @@ class SyncServer(CloudKitReading):
         if self._api is None:
             return False
         if self._sync_running:
-            manual_override = trigger != "focus" and self._sync_trigger == "focus" and not self._sync_reading
+            # A focus sync may skip zones/list and Shared Albums, so a manual R or guest sync
+            # arriving during one always queues a discovery-backed follow-up run.
+            manual_override = trigger != "focus" and self._sync_trigger == "focus"
             if self._sync_cancel.is_set() or self._sync_backfilling or (for_guest and not self._sync_reading) or manual_override:
                 full = "full" in (mode, self._sync_next_mode)
                 was_queued = self._sync_next_mode is not None
@@ -2147,7 +2162,7 @@ class SyncServer(CloudKitReading):
         if self._sync_reading:
             self._note_unread_locked()
         self._sync_running = self._sync_reading = self._sync_owed = self._guest_passes_go_on = False
-        return self._take_askers_locked()
+        return self._take_askers_locked(include_next=True)
 
     def _sync_until_done(self, mode: str) -> None:
         try:
@@ -2177,6 +2192,9 @@ class SyncServer(CloudKitReading):
                         break
                     self._sync_cancel.clear()
                     self._sync_reading = True
+                    if self._sync_next_askers:
+                        self._sync_askers.extend(self._sync_next_askers)
+                        self._sync_next_askers.clear()
                     self._sync_why = "queued"
                     self._sync_trigger = next_trigger
                 mode = next_mode
@@ -2200,14 +2218,21 @@ class SyncServer(CloudKitReading):
     def _ensure_libraries(self, *, force_refresh: bool = False) -> dict[str, Any]:
         return self._session_libraries(force_refresh=force_refresh)[0]
 
-    def _session_libraries(self, *, force_refresh: bool = False) -> tuple[dict[str, Any], Any | None, Session]:
+    def _session_libraries(
+        self, *, force_refresh: bool = False, max_age: float | None = None
+    ) -> tuple[dict[str, Any], Any | None, Session]:
         """The CloudKit libraries, the shared stream's library, and the session they belong to,
         which may be newer than one captured before: requests through them are its requests."""
         with self._lib_lock:
             if not force_refresh:
                 with self._state_lock:
                     if self._libraries:
-                        return dict(self._libraries), self._shared_stream_lib, (self._api, self._api_guard)
+                        if max_age is None or (
+                            self._scope_unlisted is None
+                            and self._libraries_discovered_at is not None
+                            and (_boottime_sec() - self._libraries_discovered_at) < max_age
+                        ):
+                            return dict(self._libraries), self._shared_stream_lib, (self._api, self._api_guard)
             while True:
                 opened = self._discover_for_current_session()
                 if opened is not None:
@@ -2222,6 +2247,7 @@ class SyncServer(CloudKitReading):
         if api is None:
             return {}, None, (None, None)
         before = self.capabilities()
+        discovered_at = _boottime_sec()
         try:  # every request discovery makes
             photos = api.photos
             unlisted: list[Exception] = []
@@ -2248,6 +2274,7 @@ class SyncServer(CloudKitReading):
             self._libraries = cloudkit_libs
             self._shared_stream_lib = shared_stream
             self._scope_unlisted = unlisted[0] if unlisted else None
+            self._libraries_discovered_at = None if unlisted else discovered_at
         caps = self.capabilities()
         if caps != before:  # the libraries decide canAlbums and canSharedAlbums
             self._emit_capabilities()
