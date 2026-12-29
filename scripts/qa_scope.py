@@ -38,10 +38,16 @@ def is_doc(path: str) -> bool:
 
 
 DEV_ONLY_SCRIPTS = frozenset({"bin/build", "bin/land", "bin/test"})
+# Workflows that test.yml's QA profiles never read (release.yml is read by test_qa_publication.py in pr).
+UNRELATED_WORKFLOWS = frozenset({
+    ".github/workflows/ci-image.yml",
+    ".github/workflows/nightly.yml",
+    ".github/workflows/security.yml",
+})
 
 
 def affects(path: str, profile: str) -> bool:
-    if is_doc(path):
+    if is_doc(path) or path in UNRELATED_WORKFLOWS:
         return False
     if profile == "sanitizer":
         # Pure-Python test suites, dev helper scripts, and packaging never run under ASan/UBSan.
@@ -49,6 +55,7 @@ def affects(path: str, profile: str) -> bool:
         # feed instrumented C++ tests, so exclude only pure-Python test files here.
         return not (
             path in DEV_ONLY_SCRIPTS
+            or path == ".github/workflows/release.yml"
             or path.startswith(("sync/tests/", "packaging/"))
             or (path.startswith("bench/tests/") and path.endswith(".py"))
             or re.fullmatch(r"tests/test_(?:qa[^/]*|land|install)\.py", path)
@@ -57,6 +64,7 @@ def affects(path: str, profile: str) -> bool:
         # The bench runs the app without the sidecar, and builds no test or dev wrapper.
         return not (
             path in DEV_ONLY_SCRIPTS
+            or path == ".github/workflows/release.yml"
             or path.startswith(("sync/", "packaging/"))
             or re.fullmatch(r"tests/[^/]+\.(cpp|h|py)", path)
         )
