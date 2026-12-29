@@ -2523,6 +2523,10 @@ private slots:
         QTemporaryDir dir;
         ExifSpec spec = cameraSpec();
         spec.exif << bytesField(0x927C, "CHITRA-MAKERNOTE-SECRET");
+        // Free text and tags of an app's own, where some camera apps repeat the coordinates.
+        const QByteArray texts[] = {"caption 48.6135,2.3522", "comment 48.6135,2.3522", "app 48.6135,2.3522"};
+        spec.ifd0 << asciiField(0x010E, texts[0]);
+        spec.exif << bytesField(0x9286, texts[1]) << bytesField(0x9999, texts[2]) << asciiField(0xA434, "main lens");
         spec.thumbnail = "\xFF\xD8" "CHITRA-THUMBNAIL-SECRET" "\xFF\xD9";
         const QByteArray source = makeJpegWithExif(solid(Qt::darkCyan, {60, 40}), buildTiff(spec));
         QVERIFY(source.contains(latitudeBytes(true)) && source.contains("CHITRA-THUMBNAIL-SECRET")
@@ -2546,8 +2550,11 @@ private slots:
                     for (quint32 part : {kLatitude[0], kLatitude[2], kLatitude[4]})
                         QVERIFY2(!bytes.contains(num32(part, true)) && !bytes.contains(num32(part, false)), what);
                 }
+                for (const QByteArray &text : texts)
+                    QVERIFY2(bytes.contains(text) == keeps, what + ": " + text);
                 if (format != Format::Pdf) {
                     const ParsedTiff tiff = parseTiff(exifOf(bytes));
+                    QVERIFY2(tiff.exif.value(0xA434).startsWith("main lens"), what);
                     QCOMPARE(tiff.next, 0u); // no IFD1
                     QVERIFY2(tiff.exif.contains(0x9003) && !tiff.exif.contains(0x927C), what);
                     QCOMPARE(tiff.ifd0.contains(0x8825), location);

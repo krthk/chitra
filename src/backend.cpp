@@ -235,8 +235,8 @@ void Backend::initialize(bool autoStartICloud) {
     // copies for Open with (#17) may be.
     m_ioPool.start([root = dragStagingRoot(), handouts = m_opts.handoutDir,
                     pdfStaging = exportStagingRoot()] {
+        dragout::pruneStaging(pdfStaging, 0); // first, so it is over long before an export can start
         dragout::pruneStaging(root, 0);
-        dragout::pruneStaging(pdfStaging, 0);
         if (!handouts.isEmpty())
             handout::prune(handouts);
     });

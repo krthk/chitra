@@ -154,6 +154,7 @@ bool parseTiffHeader(const ByteReader &reader, bool *leOut, quint32 *firstIfdOut
     return *firstIfdOut >= 8;
 }
 
+constexpr quint16 kTagImageDescription = 0x010E;
 constexpr quint16 kTagMake = 0x010F;
 constexpr quint16 kTagDateTimeOriginal = 0x9003;
 constexpr quint16 kTagImageWidth = 0x0100;
@@ -255,11 +256,36 @@ bool keepExifTag(quint16 tag) {
     return tag != kTagInteropIfd && tag != kTagMakerNote;
 }
 
+// The Exif tags with a fixed meaning that has nothing to do with place. Without location only these
+// stay: camera apps also write coordinates in UserComment and in tags of their own.
+bool isPlacelessExifTag(quint16 tag) {
+    switch (tag) {
+    case 0x829A: case 0x829D: // ExposureTime, FNumber
+    case 0x8822: case 0x8824: case 0x8827: case 0x8828: // ExposureProgram, spectral and ISO ratings, OECF
+    case 0x9000: case 0x9003: case 0x9004: // ExifVersion, DateTimeOriginal, DateTimeDigitized
+    case 0x9010: case 0x9011: case 0x9012: // the dates' UTC offsets
+    case 0x9101: case 0x9102: // components, bits per pixel
+    case 0x9290: case 0x9291: case 0x9292: // the dates' fractions of a second
+    case 0xA000: case 0xA001: case kTagPixelXDimension: case kTagPixelYDimension: // Flashpix, colour space, size
+    case 0xA20B: case 0xA20C: case 0xA20E: case 0xA20F: case 0xA210: case 0xA214: case 0xA215: case 0xA217: // sensor
+    case 0xA300: case 0xA301: case 0xA302: // file source, scene type, CFA pattern
+    case 0xA420: // ImageUniqueID
+    case 0xA500: // Gamma
+        return true;
+    default:
+        return (tag >= 0x8830 && tag <= 0x8835)  // sensitivity
+            || (tag >= 0x9201 && tag <= 0x920A)  // shutter speed to focal length
+            || tag == 0x9214                     // SubjectArea
+            || (tag >= 0xA401 && tag <= 0xA40C)  // rendering, exposure mode, zoom, scene, contrast…
+            || (tag >= 0xA430 && tag <= 0xA435); // owner, serial numbers, lens
+    }
+}
+
 bool isSafeMetadataIfd0Tag(quint16 tag) {
     switch (tag) {
     case kTagImageWidth:
     case kTagImageLength:
-    case 0x010E: // ImageDescription
+    case kTagImageDescription:
     case 0x010F: // Make
     case 0x0110: // Model
     case kTagOrientation:
@@ -308,11 +334,13 @@ QByteArray rebuildCleanMetadataTiff(const ByteReader &reader, bool stripLocation
         updateDimension(sub, kTagPixelYDimension, newHeight, le);
         ifd0[pointerTag] = longEntry(appendIfd(out, sub, le), le);
     };
-    copySubIfd(kTagExifIfd, keepExifTag);
-    if (stripLocation)
+    copySubIfd(kTagExifIfd, stripLocation ? isPlacelessExifTag : keepExifTag);
+    if (stripLocation) {
         ifd0.erase(kTagGpsIfd);
-    else
+        ifd0.erase(kTagImageDescription); // free text
+    } else {
         copySubIfd(kTagGpsIfd, [](quint16) { return true; });
+    }
     if (ifd0.empty())
         return {};
 

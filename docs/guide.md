@@ -166,7 +166,8 @@ opens Chitra's sign-in.
 - **Export…** (`Ctrl+S`, or right-click a photo, selection, or sidebar album) saves **JPEG**,
   **PNG**, **TIFF**, **PDF** (one multi-page PDF or one file per photo, fitted to the photo or
   Letter/A4) or **Original**, and lets you pick the size, the quality, and whether the files
-  keep the photo’s metadata and location (they do unless you turn it off).
+  keep the photo’s metadata and location (they do unless you turn it off). Without location, the
+  caption and comments inside the file are left out too, as they can hold coordinates.
 - `Ctrl+Shift+S` exports unmodified originals, without edits made in Photos.
 - **Open With…** (`Ctrl+O`) opens a photo or video in another app, downloading it first
   if needed. The app gets its own temporary copy of the original (as Export saves it,
