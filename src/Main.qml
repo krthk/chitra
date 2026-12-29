@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 ApplicationWindow {
     id: win
@@ -1850,6 +1851,7 @@ ApplicationWindow {
         }
 
         RowLayout {
+            id: mainSplit
             anchors.fill: parent
             anchors.topMargin: demoBanner.visible ? demoBanner.height : 0
             spacing: 0
@@ -1887,126 +1889,14 @@ ApplicationWindow {
                 onFocusReleased: win.focusVisibleContent()
             }
 
-            // Divider line with draggable resize handle (double-click resets to automatic width).
+            // Divider line; the draggable/accessible handle sits on the enclosing root Item
+            // so its full 9px hit rect stays inside its parent bounds (Qt 6.12 containment caching).
             Rectangle {
                 id: sidebarDivider
                 visible: win.sidebarOpen
-                onVisibleChanged: if (!visible && sidebarResizeHandle.activeFocus) win.focusVisibleContent()
                 Layout.preferredWidth: 1
                 Layout.fillHeight: true
-                z: 50
-                color: (sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed || sidebarResizeHandle.activeFocus)
-                       ? theme.accent : (theme.colors.selection || theme.background)
-
-                Item {
-                    id: sidebarResizeHandle
-                    objectName: "sidebarResizeHandle"
-                    x: -4
-                    width: 9
-                    height: parent.height
-                    activeFocusOnTab: true
-                    function stepSidebarWidth(delta) {
-                        const next = Math.max(win.sidebarMinWidth, Math.min(win.sidebarMaxWidth, win.effectiveSidebarWidth + delta))
-                        backend.sidebarWidth = next
-                    }
-                    Accessible.role: Accessible.Slider
-                    Accessible.name: qsTr("Resize sidebar")
-                    Accessible.onIncreaseAction: stepSidebarWidth(16)
-                    Accessible.onDecreaseAction: stepSidebarWidth(-16)
-                    Accessible.onPressAction: backend.resetSidebarWidth()
-                    Keys.onShortcutOverride: event => {
-                        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
-                            || event.key === Qt.Key_Home || event.key === Qt.Key_End
-                            || event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                            event.accepted = true
-                    }
-                    Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
-                            const step = (event.modifiers & Qt.ShiftModifier) ? 32 : 12
-                            const widen = (event.key === Qt.Key_Right) !== win.rightToLeft
-                            stepSidebarWidth(widen ? step : -step)
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_Home) {
-                            backend.sidebarWidth = win.sidebarMinWidth
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_End) {
-                            backend.sidebarWidth = win.sidebarMaxWidth
-                            event.accepted = true
-                        } else if (event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            backend.resetSidebarWidth()
-                            event.accepted = true
-                        }
-                    }
-                    ToolTip.visible: (sidebarResizeMouse.containsMouse || activeFocus) && !sidebarResizeMouse.pressed
-                    ToolTip.delay: 500
-                    ToolTip.text: qsTr("Resize sidebar")
-
-                    Rectangle {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: 2
-                        height: parent.height
-                        color: theme.accent
-                        opacity: sidebarResizeGrip.active ? 0.85 : 0
-                        Behavior on opacity { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                    }
-
-                    Rectangle {
-                        id: sidebarResizeGrip
-                        objectName: "sidebarResizeGrip"
-                        readonly property bool active: sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed || sidebarResizeHandle.activeFocus
-                        anchors.centerIn: parent
-                        width: active ? 4 : 3
-                        height: active ? 44 : 36
-                        radius: width / 2
-                        color: active ? theme.accent : (theme.colors.muted || theme.foreground)
-                        opacity: active ? 1.0 : 0.55
-                        Behavior on height { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                        Behavior on opacity { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                    }
-
-                    MouseArea {
-                        id: sidebarResizeMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.SplitHCursor
-                        preventStealing: true
-                        property real startSceneX: 0
-                        property int startWidth: 0
-                        property bool dragged: false
-
-                        onPressed: mouse => {
-                            startSceneX = mapToItem(null, mouse.x, 0).x
-                            startWidth = win.effectiveSidebarWidth
-                            dragged = false
-                        }
-                        onPositionChanged: mouse => {
-                            if (!pressed)
-                                return
-                            const dx = mapToItem(null, mouse.x, 0).x - startSceneX
-                            const delta = win.rightToLeft ? -dx : dx
-                            if (Math.abs(delta) >= 2)
-                                dragged = true
-                            if (dragged)
-                                win.sidebarDragWidth = Math.max(win.sidebarMinWidth,
-                                                                Math.min(win.sidebarMaxWidth, Math.round(startWidth + delta)))
-                        }
-                        onReleased: {
-                            if (dragged && win.sidebarDragWidth > 0)
-                                backend.sidebarWidth = win.sidebarDragWidth
-                            win.sidebarDragWidth = 0
-                            dragged = false
-                        }
-                        onCanceled: {
-                            win.sidebarDragWidth = 0
-                            dragged = false
-                        }
-                        onDoubleClicked: {
-                            win.sidebarDragWidth = 0
-                            dragged = false
-                            backend.resetSidebarWidth()
-                        }
-                    }
-                }
+                color: sidebarResizeHandle.gripActive ? theme.accent : (theme.colors.selection || theme.background)
             }
 
             // Right side: StackLayout switching between Grid (0), Full-Window Viewer (1), and Places Map (2).
@@ -6387,6 +6277,138 @@ ApplicationWindow {
                     surfaceScale: win.surfaceScale
                     onCopyCoordinates: backend.copyInfoCoordinates()
                     onShowOnMap: (latitude, longitude) => backend.showOnMap(latitude, longitude)
+                }
+            }
+        }
+
+        // Draggable/accessible sidebar resize slider parented to the full window Item so its
+        // 9px hit rect stays strictly inside parent bounds (Qt 6.12 containment caching).
+        T.Slider {
+            id: sidebarResizeHandle
+            objectName: "sidebarResizeHandle"
+            visible: win.sidebarOpen
+            onVisibleChanged: if (!visible && activeFocus) win.focusVisibleContent()
+            x: win.rightToLeft ? (mainSplit.width - win.effectiveSidebarWidth - 5) : (win.effectiveSidebarWidth - 4)
+            y: demoBanner.visible ? demoBanner.height : 0
+            width: 9
+            height: parent.height - y
+            z: 50
+            from: win.sidebarMinWidth
+            to: win.sidebarMaxWidth
+            stepSize: 16
+            padding: 0
+            focusPolicy: Qt.TabFocus
+            background: null
+            handle: Item {}
+            readonly property bool gripActive: sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed || activeFocus
+            function stepSidebarWidth(delta) {
+                const next = Math.max(win.sidebarMinWidth, Math.min(win.sidebarMaxWidth, win.effectiveSidebarWidth + delta))
+                backend.sidebarWidth = next
+            }
+            Binding on value { value: win.effectiveSidebarWidth }
+            onValueChanged: {
+                const rounded = Math.round(value)
+                const current = Math.max(win.sidebarMinWidth, Math.min(win.sidebarMaxWidth,
+                    win.sidebarDragWidth > 0 ? win.sidebarDragWidth
+                    : (backend.sidebarWidth > 0 ? backend.sidebarWidth : win.autoSidebarWidth)))
+                if (win.sidebarDragWidth === 0 && rounded !== current)
+                    backend.sidebarWidth = rounded
+            }
+            Accessible.role: Accessible.Slider
+            Accessible.name: qsTr("Resize sidebar")
+            Accessible.onIncreaseAction: stepSidebarWidth(16)
+            Accessible.onDecreaseAction: stepSidebarWidth(-16)
+            Accessible.onPressAction: backend.resetSidebarWidth()
+            Keys.onShortcutOverride: event => {
+                if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
+                    || event.key === Qt.Key_Home || event.key === Qt.Key_End
+                    || event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                    event.accepted = true
+            }
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+                    const step = (event.modifiers & Qt.ShiftModifier) ? 32 : 12
+                    const widen = (event.key === Qt.Key_Right) !== win.rightToLeft
+                    stepSidebarWidth(widen ? step : -step)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Home) {
+                    backend.sidebarWidth = win.sidebarMinWidth
+                    event.accepted = true
+                } else if (event.key === Qt.Key_End) {
+                    backend.sidebarWidth = win.sidebarMaxWidth
+                    event.accepted = true
+                } else if (event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    backend.resetSidebarWidth()
+                    event.accepted = true
+                }
+            }
+            ToolTip.visible: (sidebarResizeMouse.containsMouse || activeFocus) && !sidebarResizeMouse.pressed
+            ToolTip.delay: 500
+            ToolTip.text: qsTr("Resize sidebar")
+
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 2
+                height: parent.height
+                color: theme.accent
+                opacity: sidebarResizeGrip.active ? 0.85 : 0
+                Behavior on opacity { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            }
+
+            Rectangle {
+                id: sidebarResizeGrip
+                objectName: "sidebarResizeGrip"
+                readonly property bool active: sidebarResizeHandle.gripActive
+                anchors.centerIn: parent
+                width: active ? 4 : 3
+                height: active ? 44 : 36
+                radius: width / 2
+                color: active ? theme.accent : (theme.colors.muted || theme.foreground)
+                opacity: active ? 1.0 : 0.55
+                Behavior on height { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                Behavior on opacity { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            }
+
+            MouseArea {
+                id: sidebarResizeMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.SplitHCursor
+                preventStealing: true
+                property real startSceneX: 0
+                property int startWidth: 0
+                property bool dragged: false
+
+                onPressed: mouse => {
+                    startSceneX = mapToItem(null, mouse.x, 0).x
+                    startWidth = win.effectiveSidebarWidth
+                    dragged = false
+                }
+                onPositionChanged: mouse => {
+                    if (!pressed)
+                        return
+                    const dx = mapToItem(null, mouse.x, 0).x - startSceneX
+                    const delta = win.rightToLeft ? -dx : dx
+                    if (Math.abs(delta) >= 2)
+                        dragged = true
+                    if (dragged)
+                        win.sidebarDragWidth = Math.max(win.sidebarMinWidth,
+                                                        Math.min(win.sidebarMaxWidth, Math.round(startWidth + delta)))
+                }
+                onReleased: {
+                    if (dragged && win.sidebarDragWidth > 0)
+                        backend.sidebarWidth = win.sidebarDragWidth
+                    win.sidebarDragWidth = 0
+                    dragged = false
+                }
+                onCanceled: {
+                    win.sidebarDragWidth = 0
+                    dragged = false
+                }
+                onDoubleClicked: {
+                    win.sidebarDragWidth = 0
+                    dragged = false
+                    backend.resetSidebarWidth()
                 }
             }
         }

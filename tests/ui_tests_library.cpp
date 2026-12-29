@@ -5686,16 +5686,25 @@ private slots:
         QVERIFY2(sidebar->width() > 260, qPrintable(QString::number(sidebar->width())));
         QCOMPARE(ui.backend->sidebarWidth(), 0);
 
-        // Dragging widens the sidebar and persists the user's choice.
+        // Dragging near BOTH edges of the 9px handle delivers pointer events cleanly.
         const qreal beforeDrag = sidebar->width();
-        const QPoint start = handle->mapToScene(QPointF(handle->width() / 2.0, handle->height() / 2.0)).toPoint();
-        const int delta = rtl ? -60 : 60;
-        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, start);
-        QTest::mouseMove(ui.window, start + QPoint(delta, 0));
-        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, start + QPoint(delta, 0));
+        const int widenDelta = rtl ? -60 : 60;
+        const QPoint leftEdge = handle->mapToScene(QPointF(1.0, handle->height() / 2.0)).toPoint();
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, leftEdge);
+        QTest::mouseMove(ui.window, leftEdge + QPoint(widenDelta, 0));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, leftEdge + QPoint(widenDelta, 0));
         settle(ui.window);
         QVERIFY2(ui.backend->sidebarWidth() >= int(beforeDrag) + 50,
-                 qPrintable(QStringLiteral("before=%1 after=%2").arg(beforeDrag).arg(ui.backend->sidebarWidth())));
+                 qPrintable(QStringLiteral("left-edge before=%1 after=%2").arg(beforeDrag).arg(ui.backend->sidebarWidth())));
+        const int afterWiden = ui.backend->sidebarWidth();
+        const QPoint rightEdge = handle->mapToScene(QPointF(handle->width() - 1.0, handle->height() / 2.0)).toPoint();
+        const int narrowDelta = rtl ? 40 : -40;
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, rightEdge);
+        QTest::mouseMove(ui.window, rightEdge + QPoint(narrowDelta, 0));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, rightEdge + QPoint(narrowDelta, 0));
+        settle(ui.window);
+        QVERIFY2(ui.backend->sidebarWidth() <= afterWiden - 30,
+                 qPrintable(QStringLiteral("right-edge before=%1 after=%2").arg(afterWiden).arg(ui.backend->sidebarWidth())));
         const int saved = ui.backend->sidebarWidth();
 
         // Shrinking the window clamps the rendered width without clobbering the saved preference.
@@ -5710,6 +5719,7 @@ private slots:
         QTest::mouseDClick(ui.window, Qt::LeftButton, Qt::NoModifier, dbl);
         settle(ui.window);
         QCOMPARE(ui.backend->sidebarWidth(), 0);
+        QTRY_COMPARE(int(sidebar->width()), 220);
 
         // Keyboard resizing (RTL-aware) and focus safety without moving grid selection.
         const int focusedBefore = ui.backend->focusedIndex();
@@ -5730,19 +5740,29 @@ private slots:
         QTRY_COMPARE(ui.backend->sidebarWidth(), qMin(400, qRound(720 * 0.4)));
         pressKey(ui.window, Qt::Key_0);
         QTRY_COMPARE(ui.backend->sidebarWidth(), 0);
+        QTRY_COMPARE(int(sidebar->width()), 220);
         QCOMPARE(ui.backend->focusedIndex(), focusedBefore);
 
-        // Screen-reader actions increase, decrease, and reset sidebar width.
+        // Screen-reader actions and accessible value/range interface stay in sync.
         auto *iface = QAccessible::queryAccessibleInterface(handle);
-        QVERIFY(iface && iface->actionInterface());
+        QVERIFY(iface && iface->actionInterface() && iface->valueInterface());
         auto *actions = iface->actionInterface();
-        const int widthBeforeA11y = int(sidebar->width());
+        auto *val = iface->valueInterface();
+        QCOMPARE(val->minimumValue().toInt(), 180);
+        QCOMPARE(val->maximumValue().toInt(), qMin(400, qRound(720 * 0.4)));
+        QTRY_COMPARE(val->currentValue().toInt(), 220);
         actions->doAction(QAccessibleActionInterface::increaseAction());
-        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeA11y + 16);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 236);
+        QTRY_COMPARE(val->currentValue().toInt(), 236);
         actions->doAction(QAccessibleActionInterface::decreaseAction());
-        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeA11y);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 220);
+        QTRY_COMPARE(val->currentValue().toInt(), 220);
+        val->setCurrentValue(250);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 250);
+        QTRY_COMPARE(val->currentValue().toInt(), 250);
         actions->doAction(QAccessibleActionInterface::pressAction());
         QTRY_COMPARE(ui.backend->sidebarWidth(), 0);
+        QTRY_COMPARE(val->currentValue().toInt(), 220);
 
         // Hiding the sidebar while the handle is focused hands focus back to visible content.
         handle->forceActiveFocus(Qt::TabFocusReason);
