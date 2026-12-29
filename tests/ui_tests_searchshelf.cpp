@@ -2469,6 +2469,6 @@ private slots:
     }
 };
 
-CHITRA_TEST_CLASS(SearchShelfUiTests)
+CHITRA_TEST_CLASS_IN_PARTS(SearchShelfUiTests, 2)
 
 #include "ui_tests_searchshelf.moc"

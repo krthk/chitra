@@ -269,7 +269,9 @@ target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_SYNC_PYTH
 # that run real servers take the longest, and are in three of them: test_after_close.py in the first,
 # test_shared_server.py in the second, test_sync_for_guests.py in the third. A part that grows past
 # about a minute on a quiet machine is to be divided again: CI takes two to three times as long.
-foreach(part IN ITEMS "1:test_a*.py" "2:test_s[!y]*.py" "3:test_sy*.py" "4:test_[b-m]*.py" "5:test_[!a-ms]*.py")
+foreach(part IN ITEMS
+    "1:test_a[a-f]*.py" "2:test_s[!y]*.py" "3:test_sy*.py"
+    "4:test_[b-e]*.py" "5:test_[!a-ms]*.py" "6:test_a[!a-f]*.py" "7:test_[f-m]*.py")
   string(REGEX REPLACE "^([0-9]):(.*)$" "\\1;\\2" part "${part}")
   list(GET part 0 number)
   list(GET part 1 files)
@@ -278,7 +280,9 @@ foreach(part IN ITEMS "1:test_a*.py" "2:test_s[!y]*.py" "3:test_sy*.py" "4:test_
     COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/sync/tests" -p "${files}" -v
   )
 endforeach()
-set_tests_properties(chitra_sync_tests_1 chitra_sync_tests_2 chitra_sync_tests_3 chitra_sync_tests_4 chitra_sync_tests_5 PROPERTIES
+set_tests_properties(
+  chitra_sync_tests_1 chitra_sync_tests_2 chitra_sync_tests_3 chitra_sync_tests_4
+  chitra_sync_tests_5 chitra_sync_tests_6 chitra_sync_tests_7 PROPERTIES
   ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/sync/src"
   LABELS "pure-python")
 add_test(
