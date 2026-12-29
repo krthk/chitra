@@ -84,16 +84,6 @@ Item {
                 help: qsTr("How long each photo stays on screen."),
                 unit: qsTr("seconds")
             },
-            "drag.format": {
-                section: "viewing",
-                title: qsTr("Format when dragging photos out"),
-                help: qsTr("Automatic picks what the other app accepts."),
-                choiceLabels: {
-                    "auto": qsTr("Automatic"),
-                    "jpeg": qsTr("JPEG"),
-                    "original": qsTr("Original")
-                }
-            },
             "search.index": {
                 section: "search",
                 title: qsTr("Index photos"),

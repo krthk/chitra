@@ -5468,7 +5468,7 @@ void Backend::copySelectionToClipboard(int id, SnapshotPtr snap, bool selectAll,
             const LightAsset base = photo.toLightAsset();
             const auto stored = readDb.getAsset(base.sourceId, base.assetId);
             const LightAsset &full = stored ? *stored : base;
-            sources.push_back(dragout::resolveSource(full, *cache, dragout::Format::Auto, reader));
+            sources.push_back(dragout::resolveSource(full, *cache, reader));
             if (sources.last().path.isEmpty()) {
                 pending.insert(full.compositeKey(), int(sources.size()) - 1);
                 missing.push_back(full);
@@ -6602,23 +6602,13 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
         m_dragAlbum->ids = {singleAsset->assetId};
     }
 
-    const dragout::Format format = dragout::formatFromSetting(m_config.value(QStringLiteral("drag.format")).toString());
     const int sessionGen = m_transferSessionGen;
     m_dragOut.active = true;
     m_dragOut.id = ++m_dragOutSeq;
     m_dragOut.count = count;
     m_dragOut.lookupKey = singleAsset ? singleAsset->compositeKey() : QString();
-    if (singleAsset) {
-        if (singleAsset->isVideo()) {
-            m_dragOut.lookupTier = CacheTier::Video;
-        } else {
-            const QString name = sanitizeExportFilename(singleAsset->filename, singleAsset->assetId);
-            const bool orig = format == dragout::Format::Original
-                || (format == dragout::Format::Auto && !singleAsset->isEdited()
-                    && dragout::isWebFriendlyImage(QFileInfo(name).suffix()));
-            m_dragOut.lookupTier = orig ? CacheTier::Original : CacheTier::Display;
-        }
-    }
+    if (singleAsset)
+        m_dragOut.lookupTier = dragout::handoutTier(*singleAsset);
     m_dragOut.released = std::make_shared<std::atomic<bool>>(false);
     m_dragOut.sources.clear();
     m_dragOut.pending.clear();
@@ -6644,7 +6634,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
     const std::atomic<bool> *stopping = &m_stopping;
 
     // Selection scanning, checksum/cache lookups and staging all run on m_ioPool (#528, #537).
-    m_ioPool.start([self, db, dbPath, cache, stopping, id, sessionGen, released, format, thumbKey, root, batchDir,
+    m_ioPool.start([self, db, dbPath, cache, stopping, id, sessionGen, released, thumbKey, root, batchDir,
                     accent, accentText, dpr, singleAsset, selectionSnap, selectAll, selectedKeys, locker] {
         const auto cancelled = [&] { return released->load() || stopping->load(); };
         if (!self || cancelled())
@@ -6708,7 +6698,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
                 return;
             const auto stored = readDb.getAsset(a.sourceId, a.assetId);
             const LightAsset &full = stored ? *stored : a;
-            sources.push_back(dragout::resolveSource(full, *cache, format, reader));
+            sources.push_back(dragout::resolveSource(full, *cache, reader));
             if (sources.last().path.isEmpty()) {
                 pending.insert(full.compositeKey(), int(sources.size()) - 1);
                 pendingFetches.push_back({full.sourceId, full.assetId, sources.last().fetchTier});
