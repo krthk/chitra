@@ -196,7 +196,7 @@ owner's machine with a warm build; a profile's first run builds from scratch.
 | **1. Compile & lint** | After every meaningful edit | Build only what you touched: `cmake --build build --target chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `python scripts/qa_lint.py /usr/lib/qt6/bin/qmllint src/<File>.qml` (the gate's check; bare `qmllint` exits 0 on warnings the gate fails). For Python: `python -m py_compile` on the file | seconds |
 | **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>`, or a whole domain with `build/chitra_tests <ClassName>` (list functions with `-functions`, classes with `-help`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
 | **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~1.5 min |
-| **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. A job whose inputs the PR doesn't change passes without running its gate ([which](docs/qa.md#landing-changes)). Push once tier 3 and the extras below pass, then watch them (`gh pr checks --watch`) and act on failures. Avoid redundant runs: CI resources are finite, and local gates compete with other agents on the owner's machine | ~12–18 min, on CI |
+| **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. A job whose inputs the PR doesn't change passes without running its gate ([which](docs/qa.md#landing-changes)). Push once tier 3 and the extras below pass, then babysit CI (`gh pr checks --watch`) and PR comments, fixing failures and addressing feedback before landing. Avoid redundant runs: CI resources are finite, and local gates compete with other agents on the owner's machine | ~12–18 min, on CI |
 | **Nightly** | Automatic, when `master` changed | CI runs `release` and `bin/sync-scale` (`.github/workflows/nightly.yml`). A failure is a bug on `master`: open an issue or fix it | on CI |
 | **5. Release / on request** | Before tagging a release, or when the owner asks | `./bin/qa release` + the [release checklist](.agents/skills/chitra-qa/checklists/release.md); `./bin/qa desktop` (opens real windows on the owner's Wayland session); `./bin/qa live-probe` (real cached iCloud session) | minutes, plus manual checks |
 
@@ -334,9 +334,11 @@ Exercise judgment rather than following a fixed number of review rounds.
 Investigate credible material concerns; defer improvements that do not justify
 delaying this PR. Give a brief, concrete reason when deferring a plausible
 concern. Record substantial actionable follow-ups as issues; minor suggestions
-can stay in the handoff. Once requirements are satisfied and no material concern
-remains unresolved, merge promptly when authorized, or hand off as ready to
-merge. Do not keep searching for more work.
+can stay in the handoff. Once required CI is green and PR comments are
+adequately addressed with no material concern left unresolved, land the PR
+(`bin/land <pr>`) without waiting for further input—unless the owner asked to
+hold off on merging, in which case hand off as ready to merge. Do not keep
+searching for more work.
 
 ## Plan → implement → verify → ship → hand off
 
@@ -363,7 +365,7 @@ handed to you by another agent):
    every failure. Don't retry until green, skip checks
    or weaken assertions. "It builds" is not verification: if a feature draws
    something (map, video, thumbnails), confirm it actually renders.
-4. **Ship.** When the work is complete and the full suite passes, run a fast
+4. **Ship and land.** When the work is complete and the full suite passes, run a fast
    **pre-PR local adversarial review** over `git diff origin/master` (covering
    committed, staged and unstaged edits; use a fresh review subagent or dedicated
    review pass) before the first push—and again before pushing any substantial
@@ -374,22 +376,31 @@ handed to you by another agent):
    broken. Catching those locally takes ~1–2 minutes and avoids 30–50 minute
    CI + Copilot round-trips. Then check the diff for private details, commit,
    push your branch and open a PR (following the template) without waiting to be
-   asked, then see its CI through to green.
-   Inspect PR review comments while CI runs and before handing off (e.g.
+   asked.
+   **Babysit the PR after publishing it.** Do not stop once the PR is open and
+   wait to be reminded. Watch CI (`gh pr checks <pr> --watch`) and actively
+   check PR reviews and comments both while CI runs and after it finishes (e.g.
    `gh pr view <pr> --json reviews,comments` and
-   `gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`, every page). Apply
-   [Finish and converge](#finish-and-converge): evaluate findings on their
-   substance, batch necessary fixes with regression coverage, and verify the
-   resulting head. Explain substantive deferrals or disagreements in the thread
-   or handoff; do not wait for more optional feedback once the PR is ready.
+   `gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`, every page).
+   Diagnose and fix any CI failures, and apply
+   [Finish and converge](#finish-and-converge) to PR comments: evaluate findings
+   on their substance, batch necessary fixes with regression coverage, reply in
+   the thread with what changed or a brief concrete reason for substantive
+   deferrals or disagreements, push, and keep babysitting the updated head until
+   CI is green and comments are adequately addressed.
+   **Land by default.** Once required CI is green and PR comments are adequately
+   addressed (and no owner-only blocker such as `perf-approved` or an open
+   decision remains), land the PR with `bin/land <pr>` without waiting for
+   further input from the owner. If the owner explicitly asked to hold off on
+   merging, still babysit CI and monitor and address PR comments—just stop
+   before running `bin/land <pr>` and hand off as ready to merge.
    For any visible UI change, generate PR screenshots with `./bin/qa shot --view ... --theme both`
    (using the curated CC0 pack in `fixtures/cc0/`, or use the `showcase-*.png` captured
    automatically by `./bin/qa pr` / `release`) rather than solid-color `chitra_ui_tests` squares;
    never use a real photo library.
    Finished work isn't done while it sits uncommitted in a worktree. If the suite
    fails or you are blocked on an owner decision, don't open the PR; hand off
-   with what's failing or open instead. Merging is still the owner's call (see
-   [Commits, branches, PRs and issues](#commits-branches-prs-and-issues)).
+   with what's failing or open instead.
 5. **Hand off** with: the PR link, commit and dirty state, change summary,
    acceptance criteria covered, commands and results, scorecard path, and
    remaining FAIL / NOT_RUN / desktop or live-account gaps. List the cleanups you
@@ -415,9 +426,9 @@ give reasonable confidence, and offer its launcher before finishing the whole fe
 requested, using a fixture suited to the change. Include the build identity,
 synthetic fixture, relaunch command and a few things to try in the handoff/PR.
 Continue independent work while feedback is pending. This adds no approval gate:
-waiting for a trial must not block feature completion, PR creation or an otherwise
-authorized merge unless the owner explicitly asks to wait. Existing automated
-checks and merge authorization still apply. See the
+waiting for a trial must not block feature completion, PR creation or landing
+the PR unless the owner explicitly asks to hold off on merging. Required CI
+checks and review-comment resolution still apply. See the
 [interactive preview workflow](docs/qa.md#optional-interactive-preview).
 
 Documentation-only edits need content and link review instead of the app gate.
@@ -504,11 +515,19 @@ the same time, and hands unfinished work from one to another.
   and the feature gate in `docs/product.md` (bench numbers, QA scorecard, screenshots reviewed).
   The template's sections hold verification evidence; the description above them
   still follows the why-not-what rule.
-- **Finished work ends as an open PR.** Commit, push and open the PR yourself
-  once the full suite passes; don't wait to be asked. Merging is different: land a PR
-  (`bin/land <pr>`) only when the owner asks, which they often do. Never force-push `master`, rewrite published history, or tag a
-  release without being asked. Releases are cut by pushing a `v*` tag after
-  `./bin/qa release` and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
+- **Finished work ends landed (unless told to hold off).** Commit, push and open
+  the PR yourself once the full suite passes; don't wait to be asked. Once the PR
+  is published, babysit it for CI failures and PR comments
+  (`gh pr view <pr> --json reviews,comments` and
+  `gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`), fixing failures
+  and addressing review comments until CI is green and comments are adequately
+  addressed. Then land it (`bin/land <pr>`) without waiting for further input
+  from the owner—this is the default unless the owner asks to hold off on
+  merging. If asked to hold off on merging, still monitor CI and PR comments and
+  address them, just don't land it yet. Never force-push `master`, rewrite
+  published history, or tag a release without being asked. Releases are cut by
+  pushing a `v*` tag after `./bin/qa release` and the
+  [release checklist](.agents/skills/chitra-qa/checklists/release.md).
 - Deferred phases, substantial actionable follow-ups and feature requests become
   GitHub issues using the [issue rubric](docs/issues.md) and [work-item template](.github/ISSUE_TEMPLATE/work-item.md).
   Set exactly one native Type (`Bug`, `Feature`, `Task`) and apply actual intent,

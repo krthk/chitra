@@ -43,15 +43,18 @@ screenshots in dark and light themes, use `./bin/qa shot --view ... --theme both
 Give the owner the launcher, branch/commit and dirty state, fixture summary and a
 few concrete things to try. Keep working independently while feedback is pending.
 The trial is optional: record tried/pending/N/A, and do not hold completion, a PR
-or an authorized merge for a reply unless the owner explicitly requests a pause.
+or landing it for a reply unless the owner explicitly asks to hold off on merging.
 It does not replace automated tests or authorize installing the checkout over the
 personal app. See [the workflow](../../../docs/qa.md#optional-interactive-preview).
 
 ## Before handoff
 
 For application changes, run `./bin/test`, push, and let CI run `pr`, `sanitizer`,
-`bench-runtime` and `bench-static` on the PR. Watch them (`gh pr checks --watch`)
-and act on failures; all four must pass before a merge. Follow
+`bench-runtime` and `bench-static` on the PR. Babysit the PR once published:
+watch CI (`gh pr checks <pr> --watch`), monitor PR comments
+(`gh pr view <pr> --json reviews,comments` and
+`gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`), fix CI failures,
+and address review comments; all four required gates must pass before a merge. Follow
 [Finish and converge](../../../AGENTS.md#finish-and-converge) for review feedback,
 branch updates, and the stopping rule. Batch necessary fixes and reuse verification
 evidence that remains valid; do not repeat checks solely because handoff is next.
@@ -59,8 +62,11 @@ Required checks must still pass on the final head. Each QA job uploads a scoreca
 and checks for unexpected `QSKIP`s in the pinned container. To debug a CI-only failure,
 reproduce it with `./bin/qa --container <profile>` (podman or docker; the first run builds
 the image from `ci/`). Don't run it as a routine second gate:
-several agents share the development machine. Land PRs with `bin/land <pr>`,
-never by pushing to `master`.
+several agents share the development machine. Once CI is green and PR comments
+are adequately addressed, land the PR with `bin/land <pr>` by default without
+waiting for further input (never by pushing to `master`), unless the owner asked
+to hold off on merging—in which case still monitor and address PR comments, just
+don't land it yet.
 
 Read `build/qa/<run>/scorecard.md` first. If everything passes, stop there; open
 `results.json`, logs or `ctest.xml` only for a failure, and search or tail them
