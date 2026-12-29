@@ -67,12 +67,18 @@ if [[ "$touches_migrations" == "true" ]]; then
     # and break every catalog on master (#792). Refuse to land if the base moved
     # under share/migrations/ since this PR diverged.
     encoded_base=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$base_ref")
-    base_migrations=$(
+    compare_meta=$(
         gh api "repos/{owner}/{repo}/compare/${head}...${encoded_base}" \
-            --jq '[(.files // [])[] | .filename | select(startswith("share/migrations/"))] | join(", ")'
+            --jq '[((.files // []) | length | tostring),
+                   ([(.files // [])[] | .filename | select(startswith("share/migrations/"))] | join(", "))] | @tsv'
     )
+    IFS=$'\t' read -r compare_count base_migrations <<< "$compare_meta"
     if [[ -n "$base_migrations" ]]; then
         echo "land: refusing to merge #$pr: $base_ref changed share/migrations/ since this PR diverged ($base_migrations); rebase and renumber first" >&2
+        exit 1
+    fi
+    if [[ "$compare_count" -ge 300 ]]; then
+        echo "land: refusing to merge #$pr: $base_ref has 300+ changed files since this PR diverged (GitHub compare truncated); rebase before landing a migration" >&2
         exit 1
     fi
 fi

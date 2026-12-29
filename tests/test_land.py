@@ -72,11 +72,15 @@ elif args[:2] == ["pr", "merge"]:
         sys.exit(1)
     print("merged the usual way")
 elif args[0] == "api" and any(a.startswith("repos/{owner}/{repo}/pulls/") and a.endswith("/files") for a in args):
-    hits = sum(1 for p in config["paginated_files"] if p.startswith("share/migrations/"))
-    emit([{"filename": p} for p in config["paginated_files"]], str(hits))
+    files = config["paginated_files"] if "--paginate" in args else config["pr_files"]
+    hits = sum(1 for p in files if p.startswith("share/migrations/"))
+    emit([{"filename": p} for p in files], str(hits))
 elif args[0] == "api" and any(a.startswith("repos/{owner}/{repo}/compare/") for a in args):
-    migr = [p for p in config["base_migrations"] if p.startswith("share/migrations/")]
-    emit({"files": [{"filename": p} for p in config["base_migrations"]]}, ", ".join(migr))
+    files = list(config["base_migrations"])
+    extra = config["base_compare_extra_files"]
+    payload_files = [{"filename": p} for p in files] + [{"filename": f"src/f{i}.cpp"} for i in range(extra)]
+    migr = [p for p in files if p.startswith("share/migrations/")]
+    emit({"files": payload_files}, "\t".join([str(len(payload_files)), ", ".join(migr)]))
 elif args[0] == "api":
     polls = state / "polls"
     seen = int(polls.read_text()) if polls.exists() else 0
@@ -97,7 +101,7 @@ else:
 class LandTests(unittest.TestCase):
     def land(self, merge_error="", answers=(), args=("42",), base="master", post_base=None,
              post_head=None, pr_files=(), changed_files=None, paginated_files=(),
-             base_migrations=()):
+             base_migrations=(), base_compare_extra_files=0):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             (state / "config.json").write_text(json.dumps({
@@ -111,6 +115,7 @@ class LandTests(unittest.TestCase):
                 "changed_files": len(pr_files) if changed_files is None else changed_files,
                 "paginated_files": list(paginated_files),
                 "base_migrations": list(base_migrations),
+                "base_compare_extra_files": base_compare_extra_files,
             }))
             (state / "fake_gh.py").write_text(FAKE_GH)
             gh = state / "bin" / "gh"
@@ -198,9 +203,21 @@ class LandTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("changed share/migrations/", result.stderr)
-        api_paths = [c[2] if c[1] == "--paginate" else c[1] for c in calls if c[0] == "api"]
-        self.assertIn("repos/{owner}/{repo}/pulls/42/files", api_paths)
-        self.assertIn(f"repos/{{owner}}/{{repo}}/compare/{HEAD}...feat/a%23b", api_paths)
+        files_calls = [c for c in calls if c[0] == "api" and "repos/{owner}/{repo}/pulls/42/files" in c]
+        self.assertEqual(len(files_calls), 1)
+        self.assertIn("--paginate", files_calls[0])
+        compare_calls = [c for c in calls if c[0] == "api" and f"repos/{{owner}}/{{repo}}/compare/{HEAD}...feat/a%23b" in c]
+        self.assertEqual(len(compare_calls), 1)
+
+    def test_a_migration_pr_is_refused_when_compare_truncates_at_300_files(self):
+        result, calls = self.land(
+            pr_files=("share/migrations/027_mine.sql",),
+            base_migrations=(),
+            base_compare_extra_files=300,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("300+ changed files", result.stderr)
+        self.assertFalse([c for c in calls if c[:2] == ["pr", "merge"]])
 
     def test_base_retargeting_while_waiting_is_refused(self):
         result, calls = self.land(base="feat/base", post_base="master")
