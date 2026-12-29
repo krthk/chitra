@@ -432,11 +432,10 @@ bool SearchController::pickTown(const QString &name, const QVariant &typed) {
     return pick(*town, typed);
 }
 
-bool SearchController::pickNearTown(double lat, double lon, const QVariant &typed) {
-    std::optional<SearchChip> town = m_names ? m_names->near().at(lat, lon) : std::nullopt;
+bool SearchController::pickNearTown(const QString &name, double lat, double lon, const QVariant &typed) {
+    std::optional<SearchChip> town = m_names ? m_names->near().at(name, lat, lon) : std::nullopt;
     if (!town || std::any_of(picked().chips.cbegin(), picked().chips.cend(), [&](const SearchChip &chip) { return chip.sameAs(*town); }))
         return false;
-    town->typed = town->names.first(); // what Backspace turns it back into: its name, not the label's "Near"
     return pick(*town, typed);
 }
 

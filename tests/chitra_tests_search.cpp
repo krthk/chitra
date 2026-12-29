@@ -50,6 +50,7 @@ public:
     ~SqlWork() { sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(watch)); }
     // Since the last call, by the statements with this in them.
     static qint64 steps(const char *part = "") {
+        const QMutexLocker locker(&s_mutex);
         qint64 sum = 0;
         for (const auto &[sql, count] : std::exchange(s_done, {})) {
             if (sql.contains(part))
@@ -57,15 +58,23 @@ public:
         }
         return sum;
     }
+    // And how many of them ran.
+    static qsizetype runs(const char *part) {
+        const QMutexLocker locker(&s_mutex);
+        const auto done = std::exchange(s_done, {});
+        return std::count_if(done.cbegin(), done.cend(), [&](const auto &one) { return one.first.contains(part); });
+    }
 
 private:
     static int watch(sqlite3 *db, char **, const sqlite3_api_routines *) {
         return sqlite3_trace_v2(db, SQLITE_TRACE_PROFILE, [](unsigned, void *, void *statement, void *) {
             auto *done = static_cast<sqlite3_stmt *>(statement);
+            const QMutexLocker locker(&s_mutex); // the shelf counts on a thread of its own
             s_done.append({sqlite3_sql(done), sqlite3_stmt_status(done, SQLITE_STMTSTATUS_VM_STEP, 1)});
             return 0;
         }, nullptr);
     }
+    static inline QMutex s_mutex;
     static inline QVector<std::pair<QByteArray, qint64>> s_done;
 };
 
@@ -369,6 +378,33 @@ private slots:
         search->read("picnic");
         QTRY_COMPARE(search->reading().value(0).toMap().value("kind").toString(), QString("album"));
         QCOMPARE(find("picnic"), QString("5"));
+    }
+
+    // The towns of the whole library are only counted for their order: how all of its photos look isn't read for that.
+    void theOrderOfTownsReadsNoLooks() {
+        QTemporaryDir dir;
+        const auto rows = syncRows("s", QDate(2025, 1, 3), 4, 1);
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 36.974, longitude = -122.030;"
+                                "INSERT INTO asset_towns SELECT rowid, latitude, longitude, 'Santa Cruz' FROM assets;"
+                                "UPDATE asset_towns SET town = 'Santiago' WHERE asset_row = 1;"));
+        SearchWorker worker(dir.path());
+        worker.look(rows[0].id, 10);
+        chitra::SearchNames names;
+        for (const char *town : {"Santa Cruz", "Santiago"})
+            names.add({town}, {chitra::SearchChip::Place, town, {}, {town}, 0, 0, chitra::SearchChip::kTown});
+        SqlWork work;
+        chitra::SearchSuggestions shelf({dir.path(), dir.path(), false});
+        shelf.setNames(std::make_shared<chitra::SearchNames>(names));
+        shelf.setChips({chitra::dateChip(20250101, 20250103, QLocale("en"))});
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.isCounting(), kWorkerMs);
+        constexpr const char *kLooks = "look, place, focus_x, focus_y FROM face_photos";
+        QVERIFY(work.runs(kLooks) > 0);
+        shelf.setTyped("san");
+        QTRY_VERIFY_WITH_TIMEOUT(!shelf.towns().isEmpty() && !shelf.isCounting(), kWorkerMs);
+        QCOMPARE(work.runs(kLooks), 1); // for the pictures of those of the chips
     }
 
     // #819: a town or an album costs what it holds, and the cameras one pass, not a look at every photo: SQLite has no

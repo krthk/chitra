@@ -446,6 +446,7 @@ opens, and about 110 ms for the first word typed, off the GUI thread.
 is a town, in the same read, the others within `kNearbyKm` (25 km) of a town's edge (`Filters::around`, by
 `idx_assets_geo`; `Filters::notTowns` leaves out those named after the searched towns). A town chip is a name, which many
 towns have: the ones meant are those the photos found are named after, or if none is found, any photo of the library.
+For a description that is all photos of the other chips, not only the 200 best.
 They are ordered by how far the town each is named after is from the closest searched one, then as the grid is; with
 a description by its scores, with the same floor and at most 200 of their own. `matchByDate` for the photos of Solvang
 takes 1 ms and `find` 4 ms in a library of 300k; for a city with 37,000 photos and 73,000 more around it, 35 and 210 ms.
@@ -455,7 +456,8 @@ takes 1 ms and `find` 4 ms in a library of 300k; for a city with 37,000 photos a
 several towns) in every layout, also the dense one, which has no others. Its photos are in the search's order, not by
 date, so months, the timeline, Go to Date and selecting a day leave the group out, and `findAsset` looks for one of them
 in `nearbyByDate`. A search that finds only such photos is `ranked`: it has no days to show. The Years and Months
-layouts show the town's own.
+layouts show the town's own. The shelf's years and dates are of the town's own too, but its people are counted in both
+parts, as both are on screen: a count for a city takes about 360 ms in place of 170, for Solvang 113 in place of 110.
 
 A town that no photo is named after but some are near is a chip of its own (`SearchChip::kNearTown`), with the place and
 reach of the town, also in the recent searches. `Catalog::names` finds them all, about 6,700 for 3,800 towns with photos,
@@ -463,7 +465,9 @@ in one pass over the map against the squares of 0.1° with photos in them; only 
 compared. That adds about 150 ms to the names. `NearTowns` keeps them in two blocks of text. As many are also common words
 (Sunset, Beach), such a town is never the first meaning of a word nor changes how the others are read: `readSearch` looks
 for them last, among the words left. On the shelf they follow the towns with photos of their own, up to `kMaxTowns` in all, the
-farthest reaching first, and only those are counted (`ShelfPlaces::Near`, about 50 ms). One with the name of another town
+farthest reaching first. They are counted `kMaxNear` (8) at a time (`ShelfPlaces::Near`, about 40 ms, or 140 with a
+person chosen) until those places are full, and at most the first `kMaxNearCounts` (64) that the word begins; tiles come
+with each batch, behind those there. One with the name of another town
 or place of the library says its state or country. The command line knows neither: its `--place` keeps its meaning.
 
 A search is one step of the history however often it changes. The grid it began from is parked

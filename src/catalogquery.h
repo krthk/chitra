@@ -254,6 +254,7 @@ public:
     // The shelf of the photos that the filters, and wanted.people and wanted.words, allow, in one read of each: their
     // places and people only when asked for. The people and those of `wanted` need the index, whose failure() says
     // why when it is the one that can't answer. Given one for neither, it only says which photos look best.
+    // For towns, people are counted in the photos around them too, as find() shows those (#894); nothing else is.
     // Whoever no longer wants it gets nothing.
     Shelf shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places, bool people,
                 const std::function<bool()> &stopped, QString *error);
@@ -297,9 +298,12 @@ private:
     bool resolvePlace(const QString &name, ResolvedPlace *place, QJsonObject *area);
     // The towns of the library's photos of that name, as asset_towns has them (#744); none when it names none.
     bool townsCalled(const QString &name, QStringList *towns, QString *error);
+    // The filters of the photos around these towns, with nothing in `around` when there are none. `own`, all the photos
+    // of these filters, is asked for only when the library has photos of several towns of one name.
+    Filters nearbyOf(const Filters &filters, const std::function<Matches()> &own, QString *error);
     // The towns of the map that these photos are named after, of those of that name; when none of them is, those that
     // any photo of the library is named after.
-    bool townsOf(const QString &name, const Matches &photos, Library library, QVector<MapTown> *towns, QString *error);
+    bool townsOf(const QString &name, const std::function<Matches()> &own, Library library, QVector<MapTown> *towns, QString *error);
     // Those named after the town closest to any of these first; the order within a town stays.
     bool orderByTown(const QVector<MapTown> &around, QVector<Matches::Match> *photos, const std::function<bool()> &stopped, QString *error);
     struct Occupied;

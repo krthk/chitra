@@ -292,7 +292,7 @@ SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale) {
 
 SearchChip nearTownChip(const MapTown &town, const QString &where) {
     const QString name = where.isEmpty() ? town.name : town.name + QStringLiteral(", ") + where;
-    return {SearchChip::Place, Text::tr("Near %1", "a town: photos taken around it").arg(name), {}, {name}, 0, 0, SearchChip::kNearTown,
+    return {SearchChip::Place, Text::tr("Near %1", "a town: photos taken around it").arg(name), town.name, {name}, 0, 0, SearchChip::kNearTown,
             {{}, town.lat, town.lon, town.reachKm}};
 }
 
@@ -371,9 +371,14 @@ QVector<SearchChip> NearTowns::starting(const QString &word, qsizetype most) con
     return chips;
 }
 
-std::optional<SearchChip> NearTowns::at(double lat, double lon) const {
-    const auto entry = std::find_if(m_entries.cbegin(), m_entries.cend(), [&](const Entry &one) { return one.lat == lat && one.lon == lon; });
-    return entry == m_entries.cend() ? std::nullopt : std::optional(chip(*entry));
+std::optional<SearchChip> NearTowns::at(const QString &name, double lat, double lon) const {
+    for (const Entry &one : m_entries) {
+        if (one.lat != lat || one.lon != lon)
+            continue;
+        if (const SearchChip found = chip(one); found.typed == name) // two towns can be in one spot
+            return found;
+    }
+    return std::nullopt;
 }
 
 std::optional<SearchChip> SearchNames::place(int region) const {

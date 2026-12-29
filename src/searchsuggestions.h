@@ -241,9 +241,10 @@ private:
     std::vector<Town> m_towns;
     std::shared_ptr<const Answer> m_townsOf;       // the answer m_towns were counted for
     std::shared_ptr<const Answer> m_townsCounting; // and the one they are being counted for
-    static constexpr int kMaxNearCounts = 64;
+    static constexpr int kMaxNearCounts = 8 * query::kMaxNear; // eight batches
     QVector<NearCount> m_near; // the last ones counted
     bool m_nearCounting = false;
+    std::shared_ptr<const Answer> m_nearFailed; // the last count of them failed for this one
     QVariantList m_foundTowns;
     QString m_chosenFace;
     int m_firstDay = 0, m_lastDay = -1; // of `days`

@@ -96,7 +96,7 @@ public:
     qsizetype longest() const { return m_longest; }
     // Those with a word that this one starts, both folded: at most so many, the farthest reaching first, then by name.
     QVector<SearchChip> starting(const QString &word, qsizetype most) const;
-    std::optional<SearchChip> at(double lat, double lon) const;
+    std::optional<SearchChip> at(const QString &name, double lat, double lon) const;
 
 private:
     struct Entry {

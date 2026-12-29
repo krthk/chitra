@@ -113,16 +113,18 @@ bool isNear(const MapTown &town, double lat, double lon) {
 
 // Which of the towns of one name a place that is named so is named after: the one whose edge is nearest
 // (Basemap::nearestTownName), and never one farther away than kMaxNamedKm, which most are by their latitude alone.
+// -1: none of them, as when it was named by another map.
 qsizetype closestOf(const QVector<MapTown> &towns, double lat, double lon) {
     constexpr double kMostDegrees = 1.0;
     static_assert(Basemap::kMaxNamedKm < 111.0 * kMostDegrees);
-    qsizetype closest = 0;
+    qsizetype closest = -1;
     double least = std::numeric_limits<double>::max();
     for (qsizetype i = 0; i < towns.size(); ++i) {
         if (std::abs(towns[i].lat - lat) > kMostDegrees)
             continue;
-        if (const double km = towns[i].kmTo(lat, lon); km < least) {
-            least = km;
+        const double km = haversineKm(lat, lon, towns[i].lat, towns[i].lon); // the limit is for its point, not its edge
+        if (km <= Basemap::kMaxNamedKm && km - towns[i].reachKm < least) {
+            least = km - towns[i].reachKm;
             closest = i;
         }
     }
@@ -895,30 +897,38 @@ Matches Catalog::matchByDate(const Filters &filters, const std::function<bool()>
     return out;
 }
 
+// Whether a search has a part with the photos around its towns: a country or state is large enough, and what has no
+// location is near nothing.
+static bool isAroundTowns(const Filters &filters) {
+    return filters.regions.isEmpty() && !filters.noLocation && !(filters.towns.isEmpty() && filters.around.isEmpty());
+}
+
 Found Catalog::find(const Filters &filters, IndexReader *index, const IndexSearch &wanted, int most,
                     const std::function<bool()> &stopped, QString *error) {
     const ReadTransaction transaction(*m_db); // one for both parts: no photo is in each
     const auto matching = [&](const Filters &some) {
         return index ? matchInRead(some, *index, wanted, {most, 0, false}, error) : matchByDate(some, stopped, error);
     };
-    // A country or state is large enough, and what has no location is near nothing.
-    if (!filters.regions.isEmpty() || filters.noLocation || (filters.towns.isEmpty() && filters.around.isEmpty()))
+    if (!isAroundTowns(filters))
         return {matching(filters), {}};
     Found out;
+    Filters own = filters;
+    own.around.clear();
     if (!filters.towns.isEmpty()) {
-        Filters own = filters;
-        own.around.clear();
         out.photos = matching(own);
         if (!error->isEmpty())
             return {};
     }
-    Filters near = filters;
-    near.towns.clear();
-    near.notTowns = filters.towns;
-    for (const QString &name : filters.towns) {
-        if (!townsOf(name, out.photos, filters.library, &near.around, error))
-            return {};
-    }
+    const Filters near = nearbyOf(filters, [&] {
+        if (!index || out.photos.total <= out.photos.photos.size())
+            return out.photos;
+        IndexSearch all = wanted; // the best of a description say nothing of the towns of the others
+        all.vector.clear();
+        all.description.clear();
+        return matchInRead(own, *index, all, {std::numeric_limits<int>::max(), 0, false}, error);
+    }, error);
+    if (!error->isEmpty())
+        return {};
     if (near.around.isEmpty() || stopped()) // no photo of the library is named so, or by a map that has gone
         return out;
     out.nearby = matching(near);
@@ -927,7 +937,18 @@ Found Catalog::find(const Filters &filters, IndexReader *index, const IndexSearc
     return out;
 }
 
-bool Catalog::townsOf(const QString &name, const Matches &photos, Library library, QVector<MapTown> *towns, QString *error) {
+Filters Catalog::nearbyOf(const Filters &filters, const std::function<Matches()> &own, QString *error) {
+    Filters near = filters;
+    near.towns.clear();
+    near.notTowns = filters.towns;
+    for (const QString &name : filters.towns) {
+        if (!townsOf(name, own, filters.library, &near.around, error))
+            break;
+    }
+    return near;
+}
+
+bool Catalog::townsOf(const QString &name, const std::function<Matches()> &own, Library library, QVector<MapTown> *towns, QString *error) {
     const QVector<MapTown> called = basemap().townsNamed(name);
     if (called.size() < 2) {
         *towns << called;
@@ -936,7 +957,7 @@ bool Catalog::townsOf(const QString &name, const Matches &photos, Library librar
     QVector<bool> used(called.size(), false);
     qsizetype unused = called.size();
     const auto isAt = [&](double lat, double lon) {
-        if (!std::exchange(used[closestOf(called, lat, lon)], true))
+        if (const qsizetype town = closestOf(called, lat, lon); town >= 0 && !std::exchange(used[town], true))
             --unused;
     };
     const auto add = [&] {
@@ -954,6 +975,9 @@ bool Catalog::townsOf(const QString &name, const Matches &photos, Library librar
         return anywhere.check(error) && add();
     used.fill(false);
     unused = called.size();
+    const Matches photos = own();
+    if (!error->isEmpty())
+        return false;
     const QByteArray wanted = name.toUtf8();
     Statement spot(m_db->handle(), QStringLiteral("SELECT latitude, longitude, town FROM asset_towns WHERE asset_row = ?"));
     std::vector<qint64> rows;
@@ -1027,8 +1051,9 @@ bool Catalog::orderByTown(const QVector<MapTown> &around, QVector<Matches::Match
         int place = nameless;
         if (town.next()) {
             const auto named = byName.constFind(town.text(0));
-            if (named != byName.cend())
-                place = rank[size_t(named->places[named->towns.size() == 1 ? 0 : closestOf(named->towns, town.real(1), town.real(2))])];
+            const qsizetype at = named == byName.cend() ? -1 : named->towns.size() == 1 ? 0 : closestOf(named->towns, town.real(1), town.real(2));
+            if (at >= 0)
+                place = rank[size_t(named->places[at])];
         } else if (!town.check(error)) {
             return false;
         }
@@ -1172,7 +1197,8 @@ bool Catalog::nameNearTowns(const Occupied &occupied, Names *names, QString *err
         spots.again({it.key()});
         bool more = false;
         while (!unnamed.isEmpty() && (more = spots.next())) {
-            const auto named = std::find_if(unnamed.cbegin(), unnamed.cend(), isNamed(towns[closestOf(towns, spots.real(0), spots.real(1))]));
+            const qsizetype town = closestOf(towns, spots.real(0), spots.real(1));
+            const auto named = town < 0 ? unnamed.cend() : std::find_if(unnamed.cbegin(), unnamed.cend(), isNamed(towns[town]));
             if (named == unnamed.cend())
                 continue;
             photo.again({spots.integer(2), spots.real(0), spots.real(1)});
@@ -1769,6 +1795,10 @@ void Shelf::Group::add(const Group &later) {
 Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places,
                      bool byPerson, const std::function<bool()> &stopped, QString *error) {
     const ReadTransaction transaction(*m_db);
+    const bool aroundTowns = isAroundTowns(filters) && !filters.towns.isEmpty();
+    Filters own = filters; // as find() has them
+    if (aroundTowns)
+        own.around.clear();
     QString columns = QStringLiteral("a.source_id, a.asset_id, a.local_day, a.capture_epoch_ms, a.latitude, a.longitude, "
                                      "a.is_favorite, a.has_adjustments, a.media_kinds, a.zone_name");
     // The photos named after a town, while still where they were named (#744).
@@ -1779,12 +1809,18 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         columns += QStringLiteral(", t.town");
     QString sql;
     QVariantList values;
-    if (!wanted.people.isEmpty() || !wanted.words.isEmpty()) {
-        // Those the index finds, then each by its row.
+    const bool inIndex = !wanted.people.isEmpty() || !wanted.words.isEmpty();
+    const auto matching = [&](const Filters &some) {
+        if (!inIndex)
+            return matchByDate(some, stopped, error);
         IndexSearch found;
         found.people = wanted.people;
         found.words = wanted.words;
-        const Matches matches = matchInRead(filters, *index, found, {std::numeric_limits<int>::max(), 0}, error);
+        return matchInRead(some, *index, found, {std::numeric_limits<int>::max(), 0}, error);
+    };
+    if (inIndex) {
+        // Those the index finds, then each by its row.
+        const Matches matches = matching(own);
         if (!error->isEmpty())
             return {};
         QJsonArray rows;
@@ -1796,7 +1832,7 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         values << QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
     } else {
         Scope scope;
-        if (!resolve(filters, &scope, error))
+        if (!resolve(own, &scope, error))
             return {};
         if (towns && scope.from == QLatin1String("assets a")) {
             // Each town's photo, then its row: SQLite would read the library's located photos by an index, and then
@@ -1923,6 +1959,15 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
             nameOf.push_back(places.value(person.plainName));
             names[nameOf.back()].known |= person.known;
         }
+        // The photos around the towns are on screen too (#894): only people are counted in them. They have no `known`.
+        if (aroundTowns) {
+            const Filters near = nearbyOf(filters, [&] { return matching(own); }, error);
+            const Matches nearby = !error->isEmpty() || near.around.isEmpty() ? Matches() : matching(near);
+            if (stopped() || !error->isEmpty())
+                return {};
+            for (const Matches::Match &photo : nearby.photos)
+                photos.add(photo.source.toStdString(), photo.id.toStdString());
+        }
         IndexReader::PeopleCounts counts;
         if (!index->countPeople(everyone, photos, {}, &counts, [&](qsizetype at, int person) {
                 Named &named = names[nameOf[size_t(person)]];
@@ -1960,7 +2005,7 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
     const auto better = [&](qsizetype at, int score, const Tally &tally) {
         return tally.cover < 0 || score > tally.score || (score == tally.score && newer(at, tally.cover));
     };
-    for (qsizetype at = 0; at < photos.size(); ++at) {
+    for (qsizetype at = 0; at < qsizetype(known.size()); ++at) {
         const Photo &photo = known[size_t(at)];
         const int score = scoreOf(at, false), asPlace = scoreOf(at, true);
         const auto consider = [&](int group) {
@@ -2005,7 +2050,7 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
             anyRepeats = true;
         }
     }
-    for (qsizetype at = 0; anyRepeats && at < photos.size(); ++at) {
+    for (qsizetype at = 0; anyRepeats && at < qsizetype(known.size()); ++at) {
         const Photo &photo = known[size_t(at)];
         Others *others = photo.places[0] < 0 ? nullptr : repeating[size_t(photo.places[0])];
         if (!others)
@@ -2040,7 +2085,7 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
                             tally.score, look.focusX, look.focusY};
     };
     Shelf out;
-    out.total = photos.size();
+    out.total = qint64(known.size());
     for (const auto &[day, tally] : days) {
         const Shelf::Group &added = out.days.emplace(day, group(tally)).first->second;
         out.best.add(added);

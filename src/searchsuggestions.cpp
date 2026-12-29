@@ -604,9 +604,12 @@ std::vector<SearchSuggestions::Town> SearchSuggestions::countTowns(const QVector
                                                                    const std::function<bool()> &stop, QString *error) {
     const query::Shelf mine = countPlaces(chips, SearchController::filtersFor(chips, library), query::ShelfPlaces::Towns, guessed, paths, stop, error);
     // In the order of the whole library, whatever the chips (Q63).
-    const query::Shelf whole = !error->isEmpty() || chips.isEmpty()
-        ? mine
-        : countPlaces({}, SearchController::filtersFor({}, library), query::ShelfPlaces::Towns, guessed, paths, stop, error);
+    query::Shelf whole = mine;
+    if (error->isEmpty() && !chips.isEmpty()) { // only the numbers: it doesn't read how the photos look
+        query::Catalog catalog(paths.dataDir, paths.cacheDir);
+        if (catalog.open(error))
+            whole = catalog.shelf(SearchController::filtersFor({}, library), nullptr, {}, query::ShelfPlaces::Towns, false, stop, error);
+    }
     if (!error->isEmpty() || stop())
         return {};
     std::vector<Town> towns;
@@ -658,32 +661,36 @@ void SearchSuggestions::findTowns() {
     }
 }
 
-// Towns that no photo is named after, but some were taken near (#894). As there can be tens of thousands, only those
-// to show are counted, once for the chips.
+// Towns that no photo is named after, but some were taken near (#894). As there can be tens of thousands, they are
+// counted a few at a time, once for the chips, until enough can be shown. Each batch only adds tiles behind those there.
+// Of a word that very many have, only the first kMaxNearCounts are tried.
 void SearchSuggestions::findNearTowns(const QString &word, QVariantList *found) {
     QVector<SearchChip> uncounted;
-    for (const SearchChip &chip : m_names->near().starting(word, kMaxTowns - found->size())) {
+    for (const SearchChip &chip : m_names->near().starting(word, kMaxNearCounts)) {
+        if (found->size() == kMaxTowns)
+            break;
         const NearCount *count = nullptr;
         for (const NearCount &one : m_near) {
             if (one.town.sameAs(chip))
                 count = &one;
         }
-        if (!count || count->answer != m_answer)
+        if ((!count || count->answer != m_answer) && uncounted.size() < query::kMaxNear)
             uncounted << chip;
         // One of other chips or another catalog until the next is here, as for the towns. None: near no photo of the
         // chips. All of them: it narrows nothing.
         if (!count || count->group.photos == 0 || count->group.photos >= count->answer->all.total)
             continue;
-        *found << withCover({{QStringLiteral("id"), SearchChip::kNearTown}, {QStringLiteral("lat"), chip.near.lat}, {QStringLiteral("lon"), chip.near.lon},
-                             {QStringLiteral("label"), chip.label},
+        *found << withCover({{QStringLiteral("id"), SearchChip::kNearTown}, {QStringLiteral("name"), chip.typed},
+                             {QStringLiteral("lat"), chip.near.lat}, {QStringLiteral("lon"), chip.near.lon}, {QStringLiteral("label"), chip.label},
                              {QStringLiteral("photos"), count->answer->guessed ? -1 : count->group.photos}}, count->group);
     }
-    if (!uncounted.isEmpty() && !m_nearCounting && m_active && !m_outdated)
+    if (uncounted.isEmpty())
+        m_near.removeIf([this](const NearCount &one) { return one.answer != m_answer; });
+    else if (!m_nearCounting && m_nearFailed != m_answer && m_active && !m_outdated)
         startNearCount(uncounted);
 }
 
 void SearchSuggestions::startNearCount(const QVector<SearchChip> &towns) {
-    static_assert(kMaxTowns <= query::kMaxNear);
     m_nearCounting = true;
     m_pool.start([this, generation = m_generation.load(), towns, answer = m_answer, chips = m_chips, library = m_library, paths = m_paths] {
         const auto stop = [this, generation] { return generation != m_generation; };
@@ -693,18 +700,21 @@ void SearchSuggestions::startNearCount(const QVector<SearchChip> &towns) {
         query::Filters filters = SearchController::filtersFor(chips, library);
         for (const SearchChip &town : towns)
             filters.around << town.near;
-        QVector<query::Shelf::Group> groups = countPlaces(chips, filters, query::ShelfPlaces::Near, answer->guessed, paths, stop, &error).near;
-        groups.resize(towns.size()); // empty after an error: none, and not again for every key
+        const QVector<query::Shelf::Group> groups = countPlaces(chips, filters, query::ShelfPlaces::Near, answer->guessed, paths, stop, &error).near;
         if (stop())
             return;
         QMetaObject::invokeMethod(this, [this, generation, towns, groups, answer, error] {
             if (generation != m_generation)
                 return;
             m_nearCounting = false;
-            if (!error.isEmpty())
+            if (!error.isEmpty()) { // and not again for every key
                 emit logged(QStringLiteral("Counting the photos near towns to offer under the search field failed: %1").arg(error));
-            if (answer == m_answer) {
-                m_near.removeIf([&](const NearCount &one) { return one.answer != answer; });
+                m_nearFailed = answer;
+            } else if (answer == m_answer) {
+                // Those of other chips stay until it is their turn.
+                m_near.removeIf([&](const NearCount &one) {
+                    return std::any_of(towns.cbegin(), towns.cend(), [&](const SearchChip &town) { return town.sameAs(one.town); });
+                });
                 for (qsizetype i = 0; i < towns.size(); ++i)
                     m_near.append({towns[i], groups[i], answer});
             }

@@ -153,6 +153,30 @@ QString rowText(const chitra::PhotoRowModel &model, int row) {
         : at.data(Model::HeaderLabelRole).toString() + photos.join(' ');
 }
 
+// Every role of a row but its heading's place in the layout, as text: what a delegate shows.
+using Cells = QHash<int, QString>;
+QString cellText(const chitra::PhotoRowModel &model, int row, int role) {
+    const QVariant value = model.index(row).data(role);
+    if (role != chitra::PhotoRowModel::RowTilesRole)
+        return value.toString();
+    QStringList photos;
+    for (const QVariant &tile : value.toList())
+        photos << tile.value<chitra::GridTile>().compositeKey + '@' + QString::number(tile.value<chitra::GridTile>().flatIndex);
+    return photos.join(' ');
+}
+Cells cellsOf(const chitra::PhotoRowModel &model, int row) {
+    Cells cells;
+    for (const int role : model.roleNames().keys())
+        cells.insert(role, cellText(model, row, role));
+    return cells;
+}
+QVector<Cells> allCells(const chitra::PhotoRowModel &model) {
+    QVector<Cells> out;
+    for (int row = 0; row < model.rowCount(); ++row)
+        out << cellsOf(model, row);
+    return out;
+}
+
 QStringList rowTexts(const chitra::PhotoRowModel &model) {
     QStringList out;
     for (int row = 0; row < model.rowCount(); ++row)
@@ -305,6 +329,74 @@ private slots:
         QCOMPARE(library.found(springfield), QString(" | 2 1"));
     }
 
+    // The town a photo is named after is at most 90 km away, however far another one of the name reaches.
+    void aTownTooFarAwayIsNotTheOneOfAPhoto() {
+        TownLibrary library;
+        library.spots = {
+            {-5.8000, 106.4400, nullptr},   // 87 km from a small Bogor, and 92 km from the large one, whose edge is closer
+            {-6.3314, 105.8900, nullptr},   // next to the small one
+            {-6.5680, 106.7700, nullptr},   // in the large one
+            {5.0000, -30.0000, nullptr},    // far from every town
+        };
+        QVERIFY(library.make());
+        const auto call = [&](int row, const char *town) {
+            return execSql(library.dbPath(), QByteArray("INSERT OR REPLACE INTO asset_towns SELECT rowid, latitude, longitude, '") + town
+                                                 + "' FROM assets WHERE asset_id = '" + library.rows[row].id.toUtf8() + "';");
+        };
+        const chitra::MapTown small = townNear("Bogor", -6.33, 105.87), large = townNear("Bogor", -6.57, 106.75);
+        QVERIFY(chitra::haversineKm(-5.8, 106.44, small.lat, small.lon) < 90 && chitra::haversineKm(-5.8, 106.44, large.lat, large.lon) > 90
+                && large.kmTo(-5.8, 106.44) < small.kmTo(-5.8, 106.44));
+        QVERIFY(call(0, "Bogor"));
+        chitra::query::Filters bogor;
+        bogor.towns << "Bogor";
+        QCOMPARE(library.found(bogor), QString("0 | 1"));
+        // Named by a map that had another one there: it is of none of those this map has.
+        QVERIFY(execSql(library.dbPath(), "DELETE FROM asset_towns;") && call(3, "Bogor"));
+        QCOMPARE(library.found(bogor), QString("3 | "));
+        // Nor do such photos say that a town has photos of its own.
+        chitra::query::Catalog catalog(library.opts.dataDir, library.opts.cacheDir);
+        QString error;
+        QVERIFY(catalog.open(&error));
+        int offered = 0;
+        for (const auto &near : catalog.names(&error).near)
+            offered += near.town.name == "Bogor";
+        QCOMPARE(offered, 2);
+    }
+
+    // The best matches of a description can all be of one town, and others of the name have photos too.
+    void theBestMatchesDoNotSayWhichTownIsMeant() {
+        TownLibrary library;
+        library.spots = {
+            {39.8010, -89.6440, "Springfield"}, // Illinois
+            {39.6760, -89.7040, "Chatham"},     // near it
+            {37.2090, -93.2920, "Springfield"}, // Missouri
+            {37.1200, -93.4800, "Republic"},    // near that
+        };
+        QVERIFY(library.make());
+        SearchWorker worker(library.opts.dataDir);
+        worker.find({library.rows[0].id, library.rows[2].id, library.rows[1].id, library.rows[3].id}, {0.9, 0.8, 0.7, 0.6});
+        chitra::query::Catalog catalog(library.opts.dataDir, library.opts.cacheDir);
+        chitra::IndexReader index(library.opts.dataDir);
+        QString error;
+        QVERIFY(catalog.open(&error) && index.open(false));
+        chitra::query::IndexSearch wanted;
+        const float one[4] = {1, 0, 0, 0};
+        wanted.vector = QByteArray(reinterpret_cast<const char *>(one), sizeof(one));
+        chitra::query::Filters springfield;
+        springfield.towns << "Springfield";
+        const auto found = catalog.find(springfield, &index, wanted, 1, [] { return false; }, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(found.photos.photos.size(), 1);
+        QCOMPARE(found.photos.total, 2);
+        QCOMPARE(found.nearby.total, 2);
+        // The other chips still say which: only photos of Missouri are left.
+        springfield.to = QDate(2025, 1, 1);
+        const auto fewer = catalog.find(springfield, &index, wanted, 1, [] { return false; }, &error);
+        QCOMPARE(fewer.photos.total, 1);
+        QCOMPARE(fewer.nearby.photos.value(0).id, library.rows[3].id);
+        QCOMPARE(fewer.nearby.total, 1);
+    }
+
     // The towns offered for the photos around them: exactly those near a photo of the library that none is named after.
     void townsNearPhotosAreAllFound() {
         TownLibrary library;
@@ -393,20 +485,17 @@ private slots:
             change();
             model.resetSnapshot(snapshotOf(own, nearby, ranked));
             // What a view that only follows the signals has.
-            QStringList view = rowTexts(model);
-            connect(&model, &QAbstractItemModel::modelReset, this, [&] { view = rowTexts(model); });
+            QVector<Cells> view = allCells(model);
+            connect(&model, &QAbstractItemModel::modelReset, this, [&] { view = allCells(model); });
             connect(&model, &QAbstractItemModel::rowsInserted, this, [&](const QModelIndex &, int first, int last) {
                 for (int row = first; row <= last; ++row)
-                    view.insert(row, rowText(model, row));
+                    view.insert(row, cellsOf(model, row));
             });
             connect(&model, &QAbstractItemModel::rowsRemoved, this, [&](const QModelIndex &, int first, int last) { view.remove(first, last - first + 1); });
             connect(&model, &QAbstractItemModel::dataChanged, this, [&](const QModelIndex &first, const QModelIndex &last, const QList<int> &roles) {
-                // The roles left out are as they were.
-                const bool all = roles.isEmpty();
-                for (int row = first.row(); row <= last.row(); ++row) {
-                    const bool heading = model.index(row).data(chitra::PhotoRowModel::IsHeaderRole).toBool();
-                    if (all || heading == view[row].startsWith('['))
-                        view[row] = rowText(model, row);
+                for (int row = first.row(); row <= last.row(); ++row) { // only what it names: a delegate keeps the rest
+                    for (const int role : roles.isEmpty() ? model.roleNames().keys() : roles)
+                        view[row].insert(role, cellText(model, row, role));
                 }
             });
             for (int step = 0; step < 400; ++step) {
@@ -455,7 +544,7 @@ private slots:
                     tiles(count, total);
                 }
                 QCOMPARE(rowTexts(model), expected);
-                QCOMPARE(view, expected);
+                QCOMPARE(view, allCells(model));
                 for (int i = 0; i < total; ++i) {
                     const chitra::PhotoRowModel::GridRow row = model.rowAt(model.rowForAssetIndex(i));
                     QVERIFY(!row.isHeader && i >= row.startIndex && i < row.startIndex + row.count);
@@ -671,7 +760,14 @@ private slots:
         QCOMPARE(listed(names.near().starting("vie", 8)), QStringList{"Near Mountain View"});
         QCOMPARE(listed(names.near().starting("iew", 8)), QStringList());
         QCOMPARE(listed(names.near().starting("", 8)), QStringList());
-        QVERIFY(!Near().at(0, 0) && Near().starting("s", 8).isEmpty() && Near().called("s").isEmpty());
+        // Two in one spot are told apart by their names.
+        const Near spot({{{"Napanee", 44.25012, -76.94944, 1}, {}}, {{"Greater Napanee", 44.25012, -76.94944, 1.5}, "Ontario"}});
+        for (const char *name : {"Napanee", "Greater Napanee"}) {
+            QVERIFY(spot.at(name, 44.25012, -76.94944));
+            QCOMPARE(spot.at(name, 44.25012, -76.94944)->typed, QString(name));
+        }
+        QVERIFY(!spot.at("Kingston", 44.25012, -76.94944) && !spot.at("Napanee", 44.25, -76.95));
+        QVERIFY(!Near().at("", 0, 0) && Near().starting("s", 8).isEmpty() && Near().called("s").isEmpty());
     }
 
     void aTownOnlyNearPhotosIsOnTheShelf() {
@@ -708,14 +804,14 @@ private slots:
             QCOMPARE(library.shown(backend), QString("4 7 9 | "));
             QTRY_COMPARE_WITH_TIMEOUT(listed(shelf), QString("Near Buellton 2"), kWorkerMs);
 
-            QVERIFY(search->pickNearTown(tile.value("lat").toDouble(), tile.value("lon").toDouble(), QString()));
+            QVERIFY(search->pickNearTown(tile.value("name").toString(), tile.value("lat").toDouble(), tile.value("lon").toDouble(), QString()));
             QVERIFY(searchEnds(search));
             QCOMPARE(library.shown(backend), QString(" | 4 7"));
             QCOMPARE(backend.rowModel()->index(0).data(chitra::PhotoRowModel::HeaderLabelRole).toString(), QString("Near Buellton"));
             QVERIFY(search->isRanked()); // no days: laid out dense
             QCOMPARE(shelf->towns().size(), 0);
-            QVERIFY(!search->pickNearTown(tile.value("lat").toDouble(), tile.value("lon").toDouble())); // there already
-            QVERIFY(!search->pickNearTown(1, 2));
+            QVERIFY(!search->pickNearTown("Buellton", tile.value("lat").toDouble(), tile.value("lon").toDouble())); // there already
+            QVERIFY(!search->pickNearTown("Buellton", 1, 2));
             QTRY_COMPARE_WITH_TIMEOUT(shelf->recents().value(0).toMap().value("label").toString(), QString("Anna and Near Buellton"), kWorkerMs);
             QVERIFY(!shelf->recents().value(0).toMap().value("cover").toString().isEmpty());
             // Backspace gives its name back as words.
@@ -731,6 +827,158 @@ private slots:
         QVERIFY(searchEnds(search));
         QCOMPARE(library.shown(backend), QString(" | 4 7"));
         QCOMPARE(backend.rowModel()->index(0).data(chitra::PhotoRowModel::HeaderLabelRole).toString(), QString("Near Buellton"));
+    }
+
+    // With a town chosen the shelf offers everyone who is on screen, also around it; its years are the town's own.
+    void theShelfOffersThePeopleAroundATown() {
+        TownLibrary library;
+        library.spots << TownLibrary::Spot{39.8010, -89.6440, "Springfield"} << TownLibrary::Spot{39.6760, -89.7040, "Chatham"}
+                      << TownLibrary::Spot{37.2090, -93.2920, "Springfield"} << TownLibrary::Spot{37.1200, -93.4800, "Republic"};
+        QVERIFY(library.make());
+        QVERIFY(execSql(library.dbPath(), "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'p1', 'Anna', 1), "
+                                          "('icloud', 'p2', 'Ben', 1), ('icloud', 'p3', 'Cleo', 1), ('icloud', 'p4', 'Dan', 1);"));
+        SearchWorker worker(library.opts.dataDir);
+        worker.faces("p1", {library.rows[4].id, library.rows[7].id});  // around Solvang, and just too far
+        worker.faces("p2", {library.rows[0].id, library.rows[2].id}); // in it and around it
+        worker.faces("p3", {library.rows[9].id, library.rows[12].id}); // San Jose, and around the Springfield of Illinois
+        worker.faces("p4", {library.rows[14].id}); // around that of Missouri
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), int(library.rows.size()), kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        const auto offered = [&] {
+            QStringList out;
+            for (const QVariant &person : shelf->people())
+                out << person.toMap().value("name").toString() + ' ' + person.toMap().value("photos").toString();
+            out.sort();
+            return shelf->isReady() ? out.join(", ") : QString();
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(offered(), QString("Anna 2, Ben 2, Cleo 2, Dan 1"), kWorkerMs);
+        QVERIFY(search->pickTown("Solvang", QString()));
+        QTRY_COMPARE_WITH_TIMEOUT(offered(), QString("Anna 1, Ben 2"), kWorkerMs);
+        int inMonths = 0;
+        for (const QVariant &month : shelf->months())
+            inMonths += month.toMap().value("photos").toInt();
+        QCOMPARE(inMonths, 2); // its own
+        // What the tile says is what is found.
+        QVERIFY(search->pickPerson("Anna", QString()));
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString(" | 4"));
+
+        // The towns of that name that the photos found are of, as in the search.
+        const auto count = [&](const QDate &to) {
+            chitra::query::Catalog catalog(library.opts.dataDir, library.opts.cacheDir);
+            chitra::IndexReader index(library.opts.dataDir);
+            QString error;
+            if (!catalog.open(&error) || !index.open(false))
+                return QString("not open");
+            chitra::query::Filters springfield;
+            springfield.towns << "Springfield";
+            springfield.to = to;
+            const auto shown = catalog.shelf(springfield, &index, {}, chitra::query::ShelfPlaces::None, true, [] { return false; }, &error);
+            return error + QStringLiteral("%1: Cleo %2, Dan %3").arg(shown.total).arg(shown.people.value("Cleo").photos).arg(shown.people.value("Dan").photos);
+        };
+        QCOMPARE(count({}), QString("2: Cleo 1, Dan 1"));
+        QCOMPARE(count(QDate(2024, 12, 22)), QString("1: Cleo 0, Dan 1")); // of Missouri only, though the photo near Illinois is that old too
+    }
+
+    // Backspace gives back the name that finds the town again, not where it is; and of two towns in one spot, the one picked.
+    void aTownFromTheShelfIsTheOneOfItsTile() {
+        TownLibrary library;
+        library.spots << TownLibrary::Spot{39.8010, -89.6440, "Springfield"} << TownLibrary::Spot{39.9290, -75.3280, "Springfield"}
+                      << TownLibrary::Spot{44.3000, -77.0500, nullptr};
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), int(library.rows.size()), kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        const auto tile = [&](const QString &label) {
+            for (const QVariant &one : shelf->towns()) {
+                if (one.toMap().value("label") == label)
+                    return one.toMap();
+            }
+            return QVariantMap();
+        };
+        const auto pick = [&](const QVariantMap &one) {
+            return search->pickNearTown(one.value("name").toString(), one.value("lat").toDouble(), one.value("lon").toDouble(), QString()) && searchEnds(search);
+        };
+        for (const auto &[typed, label, name] : {std::tuple{"springf", "Near Springfield, Pennsylvania", "Springfield"},
+                                                 std::tuple{"napan", "Near Napanee", "Napanee"}, std::tuple{"napan", "Near Greater Napanee", "Greater Napanee"}}) {
+            shelf->setTyped(typed);
+            QTRY_VERIFY2_WITH_TIMEOUT(!tile(label).isEmpty(), label, kWorkerMs);
+            QVERIFY(pick(tile(label)));
+            QCOMPARE(search->chips().value(0).toMap().value("label").toString(), QString(label));
+            QCOMPARE(search->takeLastChipAsText(), QString(name));
+        }
+    }
+
+    // The first towns that a word begins can all be near none of the chips' photos: those after them are tried too.
+    // The tiles that are there stay where they are.
+    void theShelfLooksPastTownsWithoutPhotosOfTheChips() {
+        TownLibrary library;
+        library.spots << TownLibrary::Spot{34.0500, -118.2500, nullptr} << TownLibrary::Spot{40.7100, -74.0000, nullptr}
+                      << TownLibrary::Spot{51.5000, -0.1200, nullptr};
+        QVERIFY(library.make());
+        QVERIFY(execSql(library.dbPath(), "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'p1', 'Anna', 1);"));
+        SearchWorker worker(library.opts.dataDir);
+        worker.faces("p1", {library.rows[4].id, library.rows[9].id}); // Santa Ynez, San Jose
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), int(library.rows.size()), kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        QVERIFY(search->pickPerson("Anna", QString()));
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        // The names in the order they are tried, and those near one of her two photos, not both.
+        chitra::query::Catalog catalog(library.opts.dataDir, library.opts.cacheDir);
+        QString error;
+        QVERIFY(catalog.open(&error));
+        QVector<chitra::NearTowns::Town> towns;
+        for (const auto &near : catalog.names(&error).near)
+            towns.append({near.town, near.where});
+        const chitra::NearTowns all(towns);
+        const auto expected = [&](const QString &word) {
+            QStringList out;
+            for (const chitra::SearchChip &chip : all.starting(word, 64)) {
+                const int photos = int(chip.near.kmTo(library.spots[4].lat, library.spots[4].lon) <= chitra::query::kNearbyKm)
+                    + int(chip.near.kmTo(library.spots[9].lat, library.spots[9].lon) <= chitra::query::kNearbyKm);
+                if (photos == 1 && out.size() < 8)
+                    out << chip.label;
+            }
+            return out;
+        };
+        const auto listed = [&] {
+            QStringList out;
+            for (const QVariant &tile : shelf->towns())
+                out << tile.toMap().value("label").toString();
+            return out;
+        };
+        bool late = false; // the first of them came after eight others
+        for (const char *word : {"b", "c", "h", "bue"}) {
+            const QStringList wanted = expected(word);
+            QVERIFY2(!wanted.isEmpty(), word);
+            const auto first = all.starting(word, 8);
+            late |= std::none_of(first.cbegin(), first.cend(), [&](const chitra::SearchChip &chip) { return wanted.contains(chip.label); });
+            QVector<QStringList> steps;
+            const auto follow = connect(shelf, &chitra::SearchSuggestions::townsChanged, this, [&] { steps << listed(); });
+            shelf->setTyped(word);
+            QTRY_COMPARE_WITH_TIMEOUT(listed(), wanted, kWorkerMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!shelf->isCounting(), kWorkerMs);
+            QCoreApplication::processEvents();
+            QCOMPARE(listed(), wanted);
+            disconnect(follow);
+            for (qsizetype i = 1; i < steps.size(); ++i)
+                QVERIFY2(steps[i].mid(0, steps[i - 1].size()) == steps[i - 1], qPrintable(steps[i - 1].join(", ") + " -> " + steps[i].join(", ")));
+        }
+        QVERIFY(late);
+        // None at all: it stops, and doesn't try again for the same word.
+        const int counts = shelf->countsBegun();
+        shelf->setTyped("zzz");
+        QCoreApplication::processEvents();
+        QVERIFY(!shelf->isCounting() && shelf->towns().isEmpty());
+        QCOMPARE(shelf->countsBegun(), counts);
     }
 };
 

@@ -352,7 +352,7 @@ FocusScope {
             picked = search.pickPerson(tile.data.name, rest)
         else if (tile.kind === "place")
             picked = tile.data.town ? search.pickTown(tile.data.town, rest)
-                : tile.data.lat !== undefined ? search.pickNearTown(tile.data.lat, tile.data.lon, rest)
+                : tile.data.lat !== undefined ? search.pickNearTown(tile.data.name, tile.data.lat, tile.data.lon, rest)
                 : search.pickPlace(tile.data.id, rest)
         else if (tile.kind === "year")
             picked = search.pickDates(tile.data.firstDay, tile.data.lastDay, rest)
