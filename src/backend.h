@@ -1175,7 +1175,12 @@ private:
     PendingUploadViewer m_pendingUploadViewer;
     QList<PendingUploadSelection> m_pendingUploadSelections;
     QSet<QString> m_explicitSelectionEdits;
+    // Placeholders that ended without a replacement (discarded, or done without asset_id):
+    // skipped when a reload drops them so they never arm stale pending follow state.
+    QSet<QString> m_terminalUploadKeys;
+    qint64 m_lastReplacedUploadId = 0;
     void noteExplicitSelectionEdit(const QString &key);
+    void clearPendingUploadSelections();
     int findPendingUploadTarget(const QString &targetKey, const AssetLocator &hint) const;
     int m_selectionRevision = 0;
     int m_infoSelectionRevision = -1; // selection the Info drawer last summarised, or -1

@@ -1595,7 +1595,7 @@ exit 1
         backend.closeViewer();
 
         // 5. Two successive automatic reloads before either upload_state done arrives keep the
-        // original focused upload (g.jpg) instead of letting the second fallback (h.jpg) hijack it.
+        // original focused upload (h.jpg at index 0) instead of letting the fallback (g.jpg) hijack it.
         QVERIFY(write(modePath, "fail"));
         uploads->addPaths({files + "/Chain1"});
         QTRY_VERIFY(!uploads->confirmText().isEmpty());
@@ -1606,20 +1606,32 @@ exit 1
         uploads->confirm(true);
         QTRY_COMPARE(uploads->failedCount(), 2);
         QTRY_COMPARE(backend.totalCount(), 8);
-        int gPlaceholderIdx = -1;
-        for (int i = 0; i < backend.totalCount(); ++i) {
-            if (backend.rowModel()->assetAt(i).value("filename").toString() == "g.jpg")
-                gPlaceholderIdx = i;
+        // The two placeholders sit at indices 0 and 1; pick index 0 and retry it first so reload #1
+        // falls back to the other placeholder at index 0, then retry the second while both stay held.
+        const QString firstName = backend.rowModel()->assetAt(0).value("filename").toString();
+        const QString secondName = backend.rowModel()->assetAt(1).value("filename").toString();
+        QVERIFY((firstName == "g.jpg" && secondName == "h.jpg")
+                || (firstName == "h.jpg" && secondName == "g.jpg"));
+        const QString firstAssetId = QStringLiteral("A_") + firstName.left(1);
+        const QString secondAssetId = QStringLiteral("A_") + secondName.left(1);
+        QVariant firstUploadId;
+        for (const QVariant &item : uploads->failed()) {
+            const QVariantMap m = item.toMap();
+            if (m.value("name").toString() == firstName)
+                firstUploadId = m.value("uploadId");
         }
-        QVERIFY(gPlaceholderIdx >= 0);
-        backend.pickIndex(gPlaceholderIdx);
+        QVERIFY(firstUploadId.isValid());
+        backend.pickIndex(0);
         QVERIFY(write(modePath, "hold_done"));
+        uploads->retry({firstUploadId});
+        QTRY_VERIFY(indexOf(firstAssetId) >= 0);
+        QCOMPARE(backend.rowModel()->assetAt(backend.focusedIndex()).value("filename").toString(), secondName);
         uploads->retry({});
-        QTRY_VERIFY(indexOf("A_g") >= 0 && indexOf("A_h") >= 0);
+        QTRY_VERIFY(indexOf(secondAssetId) >= 0);
         QVERIFY(QFile::remove(modePath));
         backend.refreshNow();
         QTRY_COMPARE(uploads->failedCount(), 0);
-        QTRY_COMPARE(backend.focusedIndex(), indexOf("A_g"));
+        QTRY_COMPARE(backend.focusedIndex(), indexOf(firstAssetId));
         backend.toggleSelectedWithCurrent(indexOf("A_a"));
         QCOMPARE(backend.selectedCount(), 2);
         backend.clearSelection();
