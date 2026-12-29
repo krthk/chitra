@@ -1145,6 +1145,18 @@ private:
         emit accessibilityChanged();
     }
     AssetLocator m_lastSelectedAnchor;
+    // Upload placeholders dropped by a catalog reload before their upload_state (done/duplicate)
+    // arrived over the socket (#795), so followUploadedPhoto can still move focus/viewer/selection.
+    struct DisplacedUpload {
+        bool focused = false;
+        bool focusPicked = false;
+        QString fallbackFocusKey;
+        bool viewer = false;
+        QString fallbackViewerKey;
+        bool selected = false;
+        bool anchor = false;
+    };
+    QHash<QString, DisplacedUpload> m_displacedUploads;
     int m_selectionRevision = 0;
     int m_infoSelectionRevision = -1; // selection the Info drawer last summarised, or -1
     AssetLocator m_infoSole;          // the one photo left selected after Select All

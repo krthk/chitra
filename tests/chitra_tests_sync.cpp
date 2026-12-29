@@ -1470,6 +1470,125 @@ exit 1
         QTRY_COMPARE(backend.viewerMediaUrl(), QUrl::fromLocalFile(files + "/clip.mov").toString());
     }
 
+    // Regression for #795: if a catalog reload finishes after the sidecar swaps the placeholder
+    // row for the uploaded asset in SQLite, but before upload_state "done" arrives over the
+    // socket, focus (including pick state), selection and an open viewer must still follow the
+    // uploaded photo once "done" lands — without overriding a focus move the user made meanwhile.
+    void uploadFollowSurvivesReloadBeforeUploadDone() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString script = dir.filePath("upload.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        opts.autoStartICloud = true;
+        opts.syncExecutable = standIn(script);
+        QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
+        const QString files = dir.filePath("files");
+        QVERIFY(QDir().mkpath(files + "/Seed") && QDir().mkpath(files + "/Pick")
+                && QDir().mkpath(files + "/Select") && QDir().mkpath(files + "/Move")
+                && QDir().mkpath(files + "/Viewer"));
+        for (const char *name : {"Seed/a.jpg", "Seed/b.jpg", "Pick/c.jpg", "Select/d.jpg", "Move/e.jpg", "Viewer/f.jpg"})
+            QVERIFY(write(files + "/" + name, tinyJpeg()));
+        const QString modePath = script.left(script.size() - 3) + ".mode";
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        chitra::UploadController *uploads = backend.uploads();
+        QTRY_VERIFY(backend.canUpload());
+
+        const auto indexOf = [&](const QString &assetId) {
+            for (int i = 0; i < backend.totalCount(); ++i) {
+                if (backend.rowModel()->assetAt(i).value("assetId").toString() == assetId)
+                    return i;
+            }
+            return -1;
+        };
+
+        // Seed A_a and A_b via a folder (no 5s Undo window) so placeholders land at index 0
+        // while A_c..A_f land at later indices.
+        uploads->addPaths({files + "/Seed"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_VERIFY(indexOf("A_a") == 0 && indexOf("A_b") == 1);
+
+        // 1. Picked focus (and its pick state for Ctrl+click) follows A_c across reload-before-done.
+        QVERIFY(write(modePath, "fail"));
+        uploads->addPaths({files + "/Pick"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        QTRY_COMPARE(backend.totalCount(), 3);
+        backend.pickIndex(0);
+        QVERIFY(write(modePath, "hold_done"));
+        uploads->retry({});
+        QTRY_COMPARE(indexOf("A_c"), 2);
+        QVERIFY(QFile::remove(modePath));
+        backend.refreshNow(); // flushes held upload_state done
+        QTRY_COMPARE(uploads->failedCount(), 0);
+        QTRY_COMPARE(backend.focusedIndex(), indexOf("A_c"));
+        backend.toggleSelectedWithCurrent(indexOf("A_a"));
+        QCOMPARE(backend.selectedCount(), 2);
+        backend.clearSelection();
+
+        // 2. Focus and selection both follow A_d across reload-before-done.
+        QVERIFY(write(modePath, "fail"));
+        uploads->addPaths({files + "/Select"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        QTRY_COMPARE(backend.totalCount(), 4);
+        backend.setFocusedIndex(0);
+        backend.toggleSelected(0);
+        QVERIFY(write(modePath, "hold_done"));
+        uploads->retry({});
+        QTRY_COMPARE(indexOf("A_d"), 3);
+        QVERIFY(QFile::remove(modePath));
+        backend.refreshNow();
+        QTRY_COMPARE(uploads->failedCount(), 0);
+        QTRY_COMPARE(backend.focusedIndex(), indexOf("A_d"));
+        QCOMPARE(backend.selectedCount(), 1);
+        QVERIFY(backend.isSelected(indexOf("A_d")));
+        backend.clearSelection();
+
+        // 3. If the user explicitly moves focus before upload_state done lands, their choice wins.
+        QVERIFY(write(modePath, "fail"));
+        uploads->addPaths({files + "/Move"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        QTRY_COMPARE(backend.totalCount(), 5);
+        backend.pickIndex(0);
+        QVERIFY(write(modePath, "hold_done"));
+        uploads->retry({});
+        QTRY_COMPARE(indexOf("A_e"), 4);
+        backend.pickIndex(indexOf("A_b"));
+        QVERIFY(QFile::remove(modePath));
+        backend.refreshNow();
+        QTRY_COMPARE(uploads->failedCount(), 0);
+        QTRY_COMPARE(uploads->pendingCount(), 0);
+        QCOMPARE(backend.focusedIndex(), indexOf("A_b"));
+
+        // 4. An open viewer on the placeholder also follows A_f across reload-before-done.
+        QVERIFY(write(modePath, "fail"));
+        uploads->addPaths({files + "/Viewer"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        QTRY_COMPARE(backend.totalCount(), 6);
+        backend.openViewer(0);
+        QVERIFY(backend.viewerOpen());
+        QVERIFY(write(modePath, "hold_done"));
+        uploads->retry({});
+        QTRY_COMPARE(indexOf("A_f"), 5);
+        QVERIFY(QFile::remove(modePath));
+        backend.refreshNow();
+        QTRY_COMPARE(uploads->failedCount(), 0);
+        QTRY_COMPARE(backend.viewerAsset().value("assetId").toString(), QString("A_f"));
+        QCOMPARE(backend.focusedIndex(), indexOf("A_f"));
+        backend.closeViewer();
+    }
+
     // Q29 album targets (#237): files added to a user album show in it at once and join it in
     // A drop on New Album always asks first, with the album's name (Q29, #237): Cancel makes
     // nothing; Add creates the album in iCloud, then the files go into it, with no Undo window.

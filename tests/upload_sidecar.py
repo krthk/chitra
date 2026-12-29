@@ -25,6 +25,7 @@ held_removal = None  # "remove_holds"
 waiting = {}  # "add_waits": photos waiting to be added, by album (v27)
 held_upload_post = None  # "post_holds": the posts of uploaded photos, waiting for a sync_start (v30)
 posts_later = None  # "post_waits", "post_again": photos a pass left waiting, which a sync_start posts
+held_done = []  # "hold_done": upload_state done held until sync_start so reload finishes first (#795)
 
 
 def emit(event):
@@ -158,8 +159,12 @@ def run_queue():
         if row["post_album_id"]:
             posts.setdefault(row["post_album_id"], []).append(asset_id)
             names[asset_id] = Path(row["path"]).name
-        emit({"event": "catalog_batch", "inserted": 1, "updated": 0, "deleted": 1})
-        state(row, "done", asset_id=asset_id)
+        if mode == "hold_done":
+            emit({"event": "catalog_batch", "inserted": 1, "updated": 0, "deleted": 1})
+            held_done.append((row, asset_id))
+        else:
+            state(row, "done", asset_id=asset_id)
+            emit({"event": "catalog_batch", "inserted": 1, "updated": 0, "deleted": 1})
     post_uploads(posts, names, mode)
 
 
@@ -372,6 +377,10 @@ for line in sys.stdin:
         # the library (another account), "exit" crashes.
         mode_file = script.with_suffix(".mode")
         mode = mode_file.read_text().strip() if mode_file.exists() else ""
+        if held_done and mode != "hold_done":
+            for done_row, done_asset_id in held_done:
+                state(done_row, "done", asset_id=done_asset_id)
+            held_done.clear()
         if held_removal and mode != "remove_holds":
             remove_from_album(held_removal, mode)
             held_removal = None

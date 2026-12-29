@@ -167,6 +167,17 @@ class UploadQueueTests(unittest.TestCase):
         self.assertEqual(self.catalog_ids(), {"A_DSC04812", "A_IMG_2231", "A_MVI_0098"})
         self.assertEqual(self.server.db.pending_uploads(), [])
         self.assertTrue(self.events("catalog_batch"))
+        # Each completion's upload_state must precede its placeholder-removing catalog_batch (#795)
+        # so the UI updates focus/viewer/selection keys before starting the reload.
+        all_events = self.events()
+        done_indices = [i for i, e in enumerate(all_events)
+                        if e.get("event") == "upload_state" and e.get("state") == "done"]
+        delete_batch_indices = [i for i, e in enumerate(all_events)
+                                if e.get("event") == "catalog_batch" and e.get("deleted", 0) > 0]
+        self.assertEqual(len(done_indices), 3)
+        self.assertEqual(len(delete_batch_indices), 3)
+        for d_idx, b_idx in zip(done_indices, delete_batch_indices):
+            self.assertLess(d_idx, b_idx)
         # The bytes just uploaded become the cached original (for a video too: playback and
         # export both find it there), so nothing downloads again.
         with self.server.db._lock:

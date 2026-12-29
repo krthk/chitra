@@ -249,10 +249,11 @@ class Uploader:
             self._fail(row, album_code)
         else:
             # With the post it waits for, if it was dropped on a Shared Album (#670). The photo is in
-            # the catalog now, or a sync brings it.
+            # the catalog now, or a sync brings it. Announce upload_state before catalog_batch so the
+            # UI rewrites focus/viewer/selection keys before starting the reload (#795).
             self._s.db.finish_upload(row["upload_id"], asset_id)
-            self._catalog_changed(inserted=int(asset is not None), deleted=1)
             self._state(row, "duplicate" if duplicate else "done", album_code, asset_id=asset_id)
+            self._catalog_changed(inserted=int(asset is not None), deleted=1)
             if not self._s._app_here:
                 self._remove_pasted(path)
         if seeded is not None:
