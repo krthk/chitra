@@ -14,8 +14,8 @@ libraries.
 
 ## Committed artifact provenance
 
-- **Output file:** `share/basemap/world.cbm` (14,859,259 bytes)
-- **SHA-256:** `3727144a2ae0a64de06e35bb20798812dd893b7b64271b5ebbf3eb940a92bc12`
+- **Output file:** `share/basemap/world.cbm` (14,861,364 bytes)
+- **SHA-256:** `b7a0c4e232541643777118a0cf019d41cfacc0acffb4268e7f273602cfcc0697`
 - **Sources:** Natural Earth 1:10m vectors + 1:50m `GRAY_50M_SR` raster (Public Domain) and GeoNames `cities500` (CC BY 4.0), downloaded 2026-12-29
   (`cities500.txt` SHA-256 `f275796daf43bfa7…`), built with `tools/basemap/build_basemap.py`. The labels were last built alone,
   with `--tiles-from`.
@@ -37,8 +37,8 @@ libraries.
 - **GeoNames `cities500` (CC BY 4.0):** ~220k cities and towns with population
   >= 500 or a seat of local government, without those that are in Natural Earth's
   populated places, for `z7+` labels, offline place search, and reverse geocoding.
-  Neighborhoods and abandoned or historical places are left out, by GeoNames' feature
-  codes. The ~199k *small towns* (under 15,000, or right next to a Natural Earth city)
+  Of the ~199k *small towns*, neighborhoods and abandoned or historical places are left out,
+  by GeoNames' feature codes. The small towns (under 15,000, or right next to a Natural Earth city)
   are drawn from `z9` on, where they leave the other labels their room. Attribution
   (`Natural Earth · GeoNames`) is shown in the map view.
 

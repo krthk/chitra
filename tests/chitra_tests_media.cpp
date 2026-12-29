@@ -4657,6 +4657,20 @@ private slots:
                                  Spot{37.753, -122.495, "San Francisco"}, Spot{37.76, -122.415, "San Francisco"},
                                  Spot{48.887, 2.343, "Paris"}})
             QCOMPARE(bm.nearestTownName(spot.lat, spot.lon), QString(spot.name));
+        // A letter that is two in lower case.
+        QCOMPARE(bm.searchPlaces(QString::fromUtf8("\u0130zmir")).value(0).toMap().value("name").toString(),
+                 QString::fromUtf8("\u0130zmir"));
+        // A town that is picked in the map's search field is shown where its name is drawn.
+        for (const char *name : {"Solvang", "Sausalito", "Hansnes"}) {
+            const QVariantMap town = bm.searchPlaces(name).value(0).toMap();
+            QCOMPARE(town.value("name").toString(), QString(name));
+            QStringList drawn;
+            for (const auto &label : bm.visibleLabels((town.value("lon").toDouble() + 180) / 360,
+                                                      0.5 - std::atanh(std::sin(qDegreesToRadians(town.value("lat").toDouble()))) / (2 * M_PI),
+                                                      town.value("zoom").toDouble(), 800, 600))
+                drawn << label.name;
+            QVERIFY2(drawn.contains(name), name);
+        }
         const QVariantList hits = bm.searchPlaces("SOLVANG");
         QCOMPARE(hits.value(0).toMap().value("name").toString(), QString("Solvang"));
         QCOMPARE(bm.searchPlaces(QString::fromUtf8("S\u00c3O PAU")).value(0).toMap().value("name").toString(),

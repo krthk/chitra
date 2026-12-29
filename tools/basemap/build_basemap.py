@@ -35,6 +35,7 @@ File format (CBM2, little-endian unless noted):
 from __future__ import annotations
 
 import argparse
+import difflib
 import io
 import math
 import struct
@@ -445,7 +446,8 @@ def label_box(kind, size_class, text):
     return (-w / 2, -h / 2, w / 2, h / 2)
 
 
-# Neighborhoods, and places nobody lives in any more.
+# Neighborhoods, and places nobody lives in any more. Only small towns are held to it: of the larger places,
+# GeoNames also has cities in their own right as neighborhoods (Navi Mumbai, Ichikawa).
 NOT_TOWNS = {"PPLX", "PPLQ", "PPLW", "PPLH", "PPLCH"}
 
 
@@ -456,6 +458,12 @@ def reach_km(population: int) -> float:
 def fold(name: str) -> str:
     plain = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
     return plain.lower().replace("-", " ").strip()
+
+
+def alike(a: str, b: str) -> bool:
+    """Two spellings of a name: Obluchye and Obluch'ye, not Lisburn and Coalisland."""
+    a, b = ("".join(c for c in fold(name) if c.isalnum()) for name in (a, b))
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.7
 
 
 def load_geonames(src: Path):
@@ -489,7 +497,8 @@ def match_natural_earth(labels, geonames):
             for j in range(-across, across + 1):
                 for town in grid.get((round(lat * 4) + i, round(lon * 4) + j), ()):
                     near.append((111.2 * math.hypot(town["lat"] - lat, (town["lon"] - lon) * math.cos(math.radians(lat))), town))
-        same = [t for km, t in near if km < 25 and fold(label["name"]) in t["names"]] or [t for km, t in near if km < 5]
+        same = [t for km, t in near if km < 25 and fold(label["name"]) in t["names"]] or [
+            t for km, t in near if km < 5 and alike(label["name"], t["name"])]
         town = max(same, key=lambda t: t["pop"], default=None)
         if town:
             town["used"] = True

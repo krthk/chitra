@@ -1155,9 +1155,16 @@ QVariantList Basemap::searchPlaces(const QString &query, int limit) {
             return asciiScore(name, bytes);
         if (isAscii(name))
             return -1;
-        QChar *end = decode.appendToBuffer(lower, name);
-        std::transform(lower, end, lower, [](QChar c) { return c.toLower(); });
-        const QStringView folded(lower, end);
+        QString whole;
+        QStringView folded;
+        if (name.contains("\xC4\xB0")) { // İ, the one letter that is two in lower case
+            whole = QString::fromUtf8(name).toLower();
+            folded = whole;
+        } else {
+            QChar *end = decode.appendToBuffer(lower, name);
+            std::transform(lower, end, lower, [](QChar c) { return c.toLower(); });
+            folded = QStringView(lower, end);
+        }
         if (folded == q)
             return 0;
         if (folded.startsWith(q))
@@ -1254,6 +1261,8 @@ QVariantList Basemap::rankedPlaces(Labels among, int limit,
             kindTag = QStringLiteral("state");
         } else {
             suggestedZoom = lbl.sizeClass() == 0 ? 8.5 : (lbl.sizeClass() == 1 ? 9.5 : 10.5);
+            if (lbl.sizeClass() == 4 && !(lbl.zoomMask() & (1U << 11)))
+                suggestedZoom = 11.5; // its name isn't drawn before
         }
         results.push_back(QVariantMap{
             {QStringLiteral("name"), lbl.text()},
