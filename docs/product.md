@@ -778,4 +778,10 @@ any good. The country gives way, as it has more photos to choose from, and takes
 cover is from. Not chosen: simply its next best photo (often the same scene seconds later), one of another state (poor
 where nearly all photos are of one), a collage (too small on a tile), and states only after picking a country.
 
+**Q79. How small a town does Chitra know, and may the program grow for it (#893)?** ✅ **Decided (2026-12-29):** Down to
+500 people, in Info, search and on the Places map when zoomed in, for 5 MB (up to 10 MB was fine), as long as nothing gets
+slower. Photos are named after real towns, not neighborhoods, and those inside a large city after the city. Only general
+rules decide it (people, distance, GeoNames' kinds of places), none for a certain city or country. Next, a search for a
+town also brings up the photos taken around it, after the town's own.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

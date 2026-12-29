@@ -9,17 +9,21 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QStandardPaths>
+#include <QStringDecoder>
 #include <QTransform>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <tuple>
 
 namespace chitra {
 
 namespace {
 
-constexpr quint16 kSupportedVersion = 2;
+constexpr quint16 kSupportedVersion = 3;
+constexpr int kTownLabelZoom = 9;  // small towns are drawn from this label zoom up
+constexpr int kMaxReach = 120;     // of a city from its point, in 0.1 km
 constexpr int kMaxLabelZoom = 15;
 constexpr double kWorldScale = 4294967296.0; // 2^32
 constexpr double kPi = 3.14159265358979323846;
@@ -168,6 +172,81 @@ QImage reliefToShadingOverlay(const QImage &grayImg) {
     return out;
 }
 
+// A record of the label blob: kind, size class, zoom mask, world x and y, reach, name.
+struct LabelRecord {
+    static constexpr int kHeaderBytes = 14;
+    const uchar *p;
+
+    quint8 kind() const { return p[0]; }
+    quint8 sizeClass() const { return p[1]; }
+    quint16 zoomMask() const { return readU16LE(p + 2); }
+    quint32 worldX() const { return readU32LE(p + 4); } // [0, 2^32)
+    quint32 worldY() const { return readU32LE(p + 8); }
+    quint8 reach() const { return p[12]; } // 0.1 km, cities only
+    QByteArrayView name() const { return QByteArrayView(p + kHeaderBytes, qsizetype(p[13])); }
+    QString text() const { return QString::fromUtf8(name()); }
+};
+
+quint32 worldUnits(double w) {
+    return quint32(std::clamp(w, 0.0, kWorldScale - 1.0));
+}
+
+// Calls fn for the labels of one group (offsets sorted by worldX) between two world x.
+template <typename Fn>
+void scanStrip(const uchar *data, const quint32 *first, const quint32 *last, double lo, double hi, Fn &&fn) {
+    const quint32 uLo = worldUnits(std::floor(lo * kWorldScale));
+    const quint32 uHi = worldUnits(std::ceil(hi * kWorldScale));
+    first = std::lower_bound(first, last, uLo, [data](quint32 offset, quint32 wx) {
+        return LabelRecord{data + offset}.worldX() < wx;
+    });
+    for (; first != last; ++first) {
+        const LabelRecord label{data + *first};
+        if (label.worldX() > uHi)
+            break;
+        fn(label);
+    }
+}
+
+// Calls fn(lo, hi) for the one or two parts of a strip that may cross the antimeridian.
+template <typename Fn>
+void wrapStrip(double wxMin, double wxMax, Fn &&fn) {
+    if (wxMin < 0.0) {
+        fn(0.0, std::min(1.0, wxMax));
+        fn(std::max(0.0, wxMin + 1.0), 1.0);
+    } else if (wxMax > 1.0) {
+        fn(std::max(0.0, wxMin), 1.0);
+        fn(0.0, std::min(1.0, wxMax - 1.0));
+    } else {
+        fn(wxMin, wxMax);
+    }
+}
+
+bool isAscii(QByteArrayView text) {
+    return std::all_of(text.begin(), text.end(), [](char c) { return uchar(c) < 0x80; });
+}
+
+// 0 the name is wanted, 1 it starts with it, 2 it has it inside, -1 none of these. Case counts
+// for nothing in ASCII letters; wanted is in lower case.
+int asciiScore(QByteArrayView name, QByteArrayView wanted) {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? char(c + ('a' - 'A')) : c; };
+    for (qsizetype at = 0; at + wanted.size() <= name.size(); ++at) {
+        qsizetype i = 0;
+        while (i < wanted.size() && lower(name[at + i]) == wanted[i])
+            ++i;
+        if (i == wanted.size())
+            return at > 0 ? 2 : (name.size() == wanted.size() ? 0 : 1);
+    }
+    return -1;
+}
+
+// How long the name is as a QString.
+int utf16Length(QByteArrayView name) {
+    int length = 0;
+    for (const char c : name)
+        length += ((uchar(c) & 0xC0) != 0x80) + (uchar(c) >= 0xF0);
+    return length;
+}
+
 } // namespace
 
 Basemap::Basemap(QString filePath)
@@ -242,7 +321,8 @@ bool Basemap::ensureLoaded() {
     if (!m_valid) {
         m_levels.clear();
         m_reliefLevels.clear();
-        m_labels.clear();
+        m_labelData.clear();
+        m_labelOffsets.clear();
     }
     return m_valid;
 }
@@ -261,8 +341,11 @@ void Basemap::unload() {
     m_levels.squeeze();
     m_reliefLevels.clear();
     m_reliefLevels.squeeze();
-    m_labels.clear();
-    m_labels.squeeze();
+    m_labelData.clear();
+    m_labelOffsets.clear();
+    m_labelOffsets.squeeze();
+    m_labelsDigest.clear();
+    m_mainLabels = 0;
     m_loadAttempted = false;
     m_valid = false;
 }
@@ -373,42 +456,42 @@ bool Basemap::loadLocked() {
     if (!readIndexList(m_levels) || !readIndexList(m_reliefLevels))
         return false;
 
-    m_labels.clear();
+    m_labelData.clear();
+    m_labelOffsets.clear();
+    m_mainLabels = 0;
     m_labelsDigest.clear();
     if (labelLength > 0) {
         if (!f.seek(labelOffset))
             return false;
-        const QByteArray compressed = f.read(labelLength);
-        if (compressed.size() != qint64(labelLength))
-            return false;
-        m_labelsDigest = QCryptographicHash::hash(compressed, QCryptographicHash::Sha256).toHex();
-        const QByteArray raw = qUncompress(compressed);
-        if (raw.isEmpty())
+        m_labelData = f.read(labelLength);
+        if (m_labelData.size() != qint64(labelLength) || m_labelData.size() < 8)
             return false;
 
-        const auto *p = reinterpret_cast<const uchar *>(raw.constData());
-        const auto *end = p + raw.size();
-        while (p < end) {
-            if (end - p < 13)
+        const auto *data = reinterpret_cast<const uchar *>(m_labelData.constData());
+        const quint64 size = quint64(m_labelData.size());
+        const quint32 mainCount = readU32LE(data);
+        const quint64 count = quint64(mainCount) + readU32LE(data + 4);
+        if (count > (size - 8) / LabelRecord::kHeaderBytes)
+            return false;
+        m_labelOffsets.reserve(qsizetype(count));
+        quint64 at = 8;
+        quint32 previousX = 0;
+        for (quint64 i = 0; i < count; ++i) {
+            if (size - at < LabelRecord::kHeaderBytes)
                 return false;
-            Label lbl;
-            lbl.kind = p[0];
-            lbl.sizeClass = p[1];
-            lbl.zoomMask = readU16LE(p + 2);
-            lbl.worldX = readU32LE(p + 4);
-            lbl.worldY = readU32LE(p + 8);
-            const quint8 nameLen = p[12];
-            p += 13;
-            if (end - p < nameLen)
+            const LabelRecord label{data + at};
+            const quint64 length = LabelRecord::kHeaderBytes + quint64(label.name().size());
+            const bool town = i >= mainCount;
+            if (size - at < length || label.reach() > kMaxReach || (town && label.kind() != LabelCity)
+                || (i != 0 && i != mainCount && label.worldX() < previousX))
                 return false;
-            lbl.name = QString::fromUtf8(reinterpret_cast<const char *>(p), nameLen);
-            p += nameLen;
-            m_labels.push_back(std::move(lbl));
+            previousX = label.worldX();
+            m_labelOffsets.push_back(quint32(at));
+            at += length;
         }
-
-        std::sort(m_labels.begin(), m_labels.end(), [](const Label &a, const Label &b) {
-            return a.worldX < b.worldX;
-        });
+        if (at != size)
+            return false;
+        m_mainLabels = int(mainCount);
     }
 
     return true;
@@ -927,42 +1010,37 @@ QVector<Basemap::LabelItem> Basemap::visibleLabels(double centerWorldX, double c
     const quint32 yHi = quint32(std::clamp(std::ceil(wyMax * kWorldScale), 0.0, kWorldScale - 1.0));
 
     QMutexLocker locker(&m_mutex);
-    if (!m_valid || m_labels.isEmpty())
+    if (!m_valid || m_labelOffsets.isEmpty())
         return out;
 
+    const auto *data = reinterpret_cast<const uchar *>(m_labelData.constData());
+    const quint32 *first = m_labelOffsets.constData();
+    const quint32 *towns = first + m_mainLabels;
+    const quint32 *last = first + m_labelOffsets.size();
     auto collect = [&](double lo, double hi) {
-        const quint32 uLo = quint32(std::clamp(std::floor(lo * kWorldScale), 0.0, kWorldScale - 1.0));
-        const quint32 uHi = quint32(std::clamp(std::ceil(hi * kWorldScale), 0.0, kWorldScale - 1.0));
-        auto it = std::lower_bound(m_labels.begin(), m_labels.end(), uLo,
-                                   [](const Label &l, quint32 wx) { return l.worldX < wx; });
-        for (; it != m_labels.end() && it->worldX <= uHi; ++it) {
-            if ((it->zoomMask & zoomBit) && it->worldY >= yLo && it->worldY <= yHi) {
-                out.push_back(LabelItem{
-                    it->kind,
-                    it->sizeClass,
-                    double(it->worldX) / kWorldScale,
-                    double(it->worldY) / kWorldScale,
-                    it->name,
-                });
-            }
-        }
+        const auto add = [&](const LabelRecord &label) {
+            if (!(label.zoomMask() & zoomBit))
+                return;
+            const quint32 y = label.worldY();
+            if (y < yLo || y > yHi)
+                return;
+            out.push_back(LabelItem{
+                label.kind(),
+                label.sizeClass(),
+                double(label.worldX()) / kWorldScale,
+                double(y) / kWorldScale,
+                label.text(),
+            });
+        };
+        scanStrip(data, first, towns, lo, hi, add);
+        if (labelZ >= kTownLabelZoom)
+            scanStrip(data, towns, last, lo, hi, add);
     };
 
-    if (halfW >= 0.5) {
+    if (halfW >= 0.5)
         collect(0.0, 1.0);
-    } else {
-        const double wxMin = centerWorldX - halfW;
-        const double wxMax = centerWorldX + halfW;
-        if (wxMin < 0.0) {
-            collect(0.0, std::min(1.0, wxMax));
-            collect(std::max(0.0, wxMin + 1.0), 1.0);
-        } else if (wxMax > 1.0) {
-            collect(std::max(0.0, wxMin), 1.0);
-            collect(0.0, std::min(1.0, wxMax - 1.0));
-        } else {
-            collect(wxMin, wxMax);
-        }
-    }
+    else
+        wrapStrip(centerWorldX - halfW, centerWorldX + halfW, collect);
 
     return out;
 }
@@ -979,6 +1057,9 @@ QByteArray Basemap::labelsDigest() {
     if (!ensureLoaded())
         return {};
     QMutexLocker locker(&m_mutex);
+    // Made when asked for: the window, which may wait for the load, has no use for it.
+    if (m_labelsDigest.isEmpty() && !m_labelData.isEmpty())
+        m_labelsDigest = QCryptographicHash::hash(m_labelData, QCryptographicHash::Sha256).toHex();
     return m_labelsDigest;
 }
 
@@ -988,93 +1069,125 @@ QString Basemap::nearestName(double lat, double lon, double maxKm, bool regions)
 
     const double qx = lonToWorldX(lon);
     const double qy = latToWorldY(lat);
-    const double cosLat = std::max(0.15, std::cos(lat * kPi / 180.0));
-    const double degLonSearch = (maxKm / (111.32 * cosLat)) * 1.4;
-    const double halfWX = std::min(0.5, degLonSearch / 360.0);
-    // How far apart on the map two points can be that are within km, with room for the scale to
-    // change on the way: most labels in the strip are farther, and need no exact distance.
-    const auto halfWY = [lat](double km) {
-        return std::min(0.06, 1.4 * km / (360.0 * 111.32 * std::max(0.01, std::cos(lat * kPi / 180.0))));
-    };
-    const double cityWY = halfWY(maxKm), regionWY = halfWY(maxKm * 3.0);
+    const double cosLat = std::cos(lat * kPi / 180.0);
 
     QMutexLocker locker(&m_mutex);
-    if (!m_valid || m_labels.isEmpty())
+    if (!m_valid || m_labelOffsets.isEmpty())
         return QString();
 
-    QString bestCity;
-    double bestCityScore = 1e18;
-    QString bestRegion;
-    double bestRegionKm = maxKm * 3.0;
-
-    auto scanRange = [&](double lo, double hi) {
-        const quint32 uLo = quint32(std::clamp(std::floor(lo * kWorldScale), 0.0, kWorldScale - 1.0));
-        const quint32 uHi = quint32(std::clamp(std::ceil(hi * kWorldScale), 0.0, kWorldScale - 1.0));
-        auto it = std::lower_bound(m_labels.begin(), m_labels.end(), uLo,
-                                   [](const Label &l, quint32 wx) { return l.worldX < wx; });
-        for (; it != m_labels.end() && it->worldX <= uHi; ++it) {
-            if (it->kind != LabelCity && (!regions || (it->kind != LabelState && it->kind != LabelCountry)))
-                continue;
-            const double ly = double(it->worldY) / kWorldScale;
-            if (std::abs(ly - qy) > (it->kind == LabelCity ? cityWY : regionWY))
-                continue;
-            const double lLat = worldYToLat(ly);
-            const double lLon = worldXToLon(double(it->worldX) / kWorldScale);
-            const double km = haversineKm(lat, lon, lLat, lLon);
-            if (it->kind == LabelCity) {
-                if (km <= maxKm) {
-                    // Gently prefer major cities when equidistant within metro areas.
-                    const double rankBias = 1.0 + double(it->sizeClass) * 0.12;
-                    const double score = km * rankBias;
-                    if (score < bestCityScore) {
-                        bestCityScore = score;
-                        bestCity = it->name;
-                    }
-                }
-            } else if (km < bestRegionKm) {
-                bestRegionKm = km;
-                bestRegion = it->name;
-            }
-        }
+    const auto *data = reinterpret_cast<const uchar *>(m_labelData.constData());
+    const quint32 *first = m_labelOffsets.constData();
+    const quint32 *towns = first + m_mainLabels;
+    const quint32 *last = first + m_labelOffsets.size();
+    const auto kmTo = [&](const LabelRecord &label) {
+        return haversineKm(lat, lon, worldYToLat(double(label.worldY()) / kWorldScale),
+                           worldXToLon(double(label.worldX()) / kWorldScale));
     };
 
-    const double wxMin = qx - halfWX;
-    const double wxMax = qx + halfWX;
-    if (wxMin < 0.0) {
-        scanRange(0.0, std::min(1.0, wxMax));
-        scanRange(std::max(0.0, wxMin + 1.0), 1.0);
-    } else if (wxMax > 1.0) {
-        scanRange(std::max(0.0, wxMin), 1.0);
-        scanRange(0.0, std::min(1.0, wxMax - 1.0));
-    } else {
-        scanRange(wxMin, wxMax);
+    // Widening circles: most places have a town close by, and a city beyond a circle scores more
+    // than its radius less the widest reach.
+    const uchar *bestCity = nullptr;
+    double bestScore = 1e18;
+    for (const double step : {20.0, 45.0, maxKm}) {
+        const double radius = std::min(step, maxKm);
+        // The box of the map that holds the circle.
+        const double angle = radius / kEarthRadiusKm;
+        const double latSpan = angle * 180.0 / kPi;
+        const double halfWX = angle < kPi / 2 && std::sin(angle) < cosLat
+            ? std::asin(std::sin(angle) / cosLat) / (2.0 * kPi) : 0.5;
+        const quint32 yLo = worldUnits(std::floor(latToWorldY(lat + latSpan) * kWorldScale));
+        const quint32 yHi = worldUnits(std::ceil(latToWorldY(lat - latSpan) * kWorldScale));
+        wrapStrip(qx - halfWX, qx + halfWX, [&](double lo, double hi) {
+            const auto consider = [&](const LabelRecord &label) {
+                const quint32 y = label.worldY();
+                if (y < yLo || y > yHi || label.kind() != LabelCity)
+                    return;
+                const double km = kmTo(label);
+                const double score = km - label.reach() / 10.0;
+                if (km <= maxKm && score < bestScore) {
+                    bestScore = score;
+                    bestCity = label.p;
+                }
+            };
+            scanStrip(data, first, towns, lo, hi, consider);
+            scanStrip(data, towns, last, lo, hi, consider);
+        });
+        if (radius >= maxKm || bestScore <= radius - kMaxReach / 10.0)
+            break;
     }
+    if (bestCity)
+        return LabelRecord{bestCity}.text();
+    if (!regions)
+        return QString();
 
-    return !bestCity.isEmpty() || !regions ? bestCity : bestRegion;
+    const double degLonSearch = (maxKm / (111.32 * std::max(0.15, cosLat))) * 1.4;
+    const double halfWX = std::min(0.5, degLonSearch / 360.0);
+    const double halfWY = std::min(0.06, 1.4 * maxKm * 3.0 / (360.0 * 111.32 * std::max(0.01, cosLat)));
+    const uchar *bestRegion = nullptr;
+    double bestRegionKm = maxKm * 3.0;
+    wrapStrip(qx - halfWX, qx + halfWX, [&](double lo, double hi) {
+        scanStrip(data, first, towns, lo, hi, [&](const LabelRecord &label) {
+            if ((label.kind() != LabelState && label.kind() != LabelCountry)
+                || std::abs(double(label.worldY()) / kWorldScale - qy) > halfWY)
+                return;
+            const double km = kmTo(label);
+            if (km < bestRegionKm) {
+                bestRegionKm = km;
+                bestRegion = label.p;
+            }
+        });
+    });
+    return bestRegion ? LabelRecord{bestRegion}.text() : QString();
 }
 
 QVariantList Basemap::searchPlaces(const QString &query, int limit) {
     const QString q = query.trimmed().toLower();
     if (q.size() < 2)
         return {};
-    return rankedPlaces(limit, [&q](const QString &name) {
-        const QString lower = name.toLower();
-        if (lower == q)
+    // This runs at each key press: names are compared without making a QString of each.
+    const QByteArray bytes = q.toUtf8();
+    const bool asciiQuery = isAscii(bytes);
+    QStringDecoder decode(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
+    QChar lower[256]; // a name has at most 255 bytes
+    return rankedPlaces(Labels::All, limit, [&](QByteArrayView name) {
+        // The other bytes of a name can't match ASCII ones.
+        if (asciiQuery)
+            return asciiScore(name, bytes);
+        if (isAscii(name))
+            return -1;
+        QChar *end = decode.appendToBuffer(lower, name);
+        std::transform(lower, end, lower, [](QChar c) { return c.toLower(); });
+        const QStringView folded(lower, end);
+        if (folded == q)
             return 0;
-        if (lower.startsWith(q))
+        if (folded.startsWith(q))
             return 1;
-        return lower.contains(q) ? 2 : -1;
+        return folded.contains(q) ? 2 : -1;
     });
 }
 
 QVariantMap Basemap::findPlace(const QString &name, PlaceMatch match) {
     const QString wanted = placeKey(name);
-    return rankedPlaces(1, [&](const QString &label) {
-        return matchesPlace(placeKey(label), wanted, match) ? 0 : -1;
+    return rankedPlaces(Labels::Main, 1, [&](QByteArrayView label) {
+        return matchesPlace(placeKey(QString::fromUtf8(label)), wanted, match) ? 0 : -1;
     }).value(0).toMap();
 }
 
-QVariantList Basemap::rankedPlaces(int limit, const std::function<int(const QString &)> &scoreOf) {
+QVariantMap Basemap::findTown(const QString &name) {
+    const QString wanted = placeKey(name);
+    if (wanted.isEmpty())
+        return {};
+    const QByteArray bytes = wanted.toUtf8();
+    return rankedPlaces(Labels::Towns, 1, [&](QByteArrayView label) {
+        // The key of an ASCII name is its lower case, so only the others need one made.
+        if (isAscii(label))
+            return asciiScore(label, bytes) == 0 ? 0 : -1;
+        return placeKey(QString::fromUtf8(label)) == wanted ? 0 : -1;
+    }).value(0).toMap();
+}
+
+QVariantList Basemap::rankedPlaces(Labels among, int limit,
+                                   const std::function<int(QByteArrayView)> &scoreOf) {
     QVariantList results;
     if (limit <= 0 || !ensureLoaded())
         return results;
@@ -1083,63 +1196,67 @@ QVariantList Basemap::rankedPlaces(int limit, const std::function<int(const QStr
         int score = 0;
         int kindRank = 0;
         int sizeClass = 0;
-        const Label *lbl = nullptr;
+        int reach = 0;
+        int length = 0;
+        quint32 offset = 0;
     };
 
     QMutexLocker locker(&m_mutex);
-    if (!m_valid || m_labels.isEmpty())
+    if (!m_valid || m_labelOffsets.isEmpty())
         return results;
 
+    const auto *data = reinterpret_cast<const uchar *>(m_labelData.constData());
     QVector<Match> matches;
     matches.reserve(64);
-    for (const Label &lbl : m_labels) {
-        if (lbl.kind == LabelMarine || lbl.kind == LabelLandform)
+    const int from = among == Labels::Towns ? m_mainLabels : 0;
+    const int to = among == Labels::Main ? m_mainLabels : int(m_labelOffsets.size());
+    for (int i = from; i < to; ++i) {
+        const quint32 offset = m_labelOffsets.at(i);
+        const LabelRecord lbl{data + offset};
+        if (lbl.kind() == LabelMarine || lbl.kind() == LabelLandform)
             continue;
-        const int score = scoreOf(lbl.name);
+        const int score = scoreOf(lbl.name());
         if (score < 0)
             continue;
         // Prefer countries & major cities over tiny towns
         int kindRank = 0;
-        if (lbl.kind == LabelCountry)
+        if (lbl.kind() == LabelCountry)
             kindRank = 0;
-        else if (lbl.kind == LabelCity && lbl.sizeClass <= 1)
+        else if (lbl.kind() == LabelCity && lbl.sizeClass() <= 1)
             kindRank = 1;
-        else if (lbl.kind == LabelState)
+        else if (lbl.kind() == LabelState)
             kindRank = 2;
         else
-            kindRank = 3 + lbl.sizeClass;
-        matches.push_back(Match{score, kindRank, lbl.sizeClass, &lbl});
+            kindRank = 3 + lbl.sizeClass();
+        // Reach orders only the small towns, which are otherwise alike.
+        const int reach = i >= m_mainLabels ? lbl.reach() : 0;
+        matches.push_back(Match{score, kindRank, lbl.sizeClass(), reach, utf16Length(lbl.name()), offset});
     }
 
-    std::sort(matches.begin(), matches.end(), [](const Match &a, const Match &b) {
-        if (a.score != b.score)
-            return a.score < b.score;
-        if (a.kindRank != b.kindRank)
-            return a.kindRank < b.kindRank;
-        if (a.sizeClass != b.sizeClass)
-            return a.sizeClass < b.sizeClass;
-        return a.lbl->name.size() < b.lbl->name.size();
+    const int n = std::min(limit, int(matches.size()));
+    std::partial_sort(matches.begin(), matches.begin() + n, matches.end(), [](const Match &a, const Match &b) {
+        return std::tie(a.score, a.kindRank, a.sizeClass, b.reach, a.length, a.offset)
+            < std::tie(b.score, b.kindRank, b.sizeClass, a.reach, b.length, b.offset);
     });
 
-    const int n = std::min(limit, int(matches.size()));
     results.reserve(n);
     for (int i = 0; i < n; ++i) {
-        const Label &lbl = *matches.at(i).lbl;
-        const double lat = worldYToLat(double(lbl.worldY) / kWorldScale);
-        const double lon = worldXToLon(double(lbl.worldX) / kWorldScale);
+        const LabelRecord lbl{data + matches.at(i).offset};
+        const double lat = worldYToLat(double(lbl.worldY()) / kWorldScale);
+        const double lon = worldXToLon(double(lbl.worldX()) / kWorldScale);
         double suggestedZoom = 8.0;
         QString kindTag = QStringLiteral("city");
-        if (lbl.kind == LabelCountry) {
-            suggestedZoom = lbl.sizeClass == 0 ? 4.2 : 5.5;
+        if (lbl.kind() == LabelCountry) {
+            suggestedZoom = lbl.sizeClass() == 0 ? 4.2 : 5.5;
             kindTag = QStringLiteral("country");
-        } else if (lbl.kind == LabelState) {
+        } else if (lbl.kind() == LabelState) {
             suggestedZoom = 6.2;
             kindTag = QStringLiteral("state");
         } else {
-            suggestedZoom = lbl.sizeClass == 0 ? 8.5 : (lbl.sizeClass == 1 ? 9.5 : 10.5);
+            suggestedZoom = lbl.sizeClass() == 0 ? 8.5 : (lbl.sizeClass() == 1 ? 9.5 : 10.5);
         }
         results.push_back(QVariantMap{
-            {QStringLiteral("name"), lbl.name},
+            {QStringLiteral("name"), lbl.text()},
             {QStringLiteral("kind"), kindTag},
             {QStringLiteral("lat"), lat},
             {QStringLiteral("lon"), lon},

@@ -345,8 +345,8 @@ bool Catalog::listAlbums(QVector<AlbumInfo> *albums, QString *error) {
 }
 
 // What a name means, best first: a country, a major city, a state, another city on the offline
-// map, a park, island or other feature, another name of a city. Names match whole; when none
-// does, the beginning of one will do. False: no such place.
+// map, a park, island or other feature, another name of a city, a small town. Names match whole;
+// when none does, the beginning of one will do, but not of a small town's. False: no such place.
 bool Catalog::resolvePlace(const QString &name, ResolvedPlace *place, QJsonObject *area) {
     QVector<int> found = m_regions->find(name);
     // The states of that name that weren't chosen, as --place takes them.
@@ -380,8 +380,11 @@ bool Catalog::resolvePlace(const QString &name, ResolvedPlace *place, QJsonObjec
         QVariantMap hit = basemap().findPlace(name, PlaceMatch::Whole);
         if (hit.isEmpty() && found.isEmpty()) {
             for (const PlaceMatch match : {PlaceMatch::Whole, PlaceMatch::Beginning}) {
-                if (match == PlaceMatch::Beginning)
-                    hit = basemap().findPlace(name, match);
+                if (match == PlaceMatch::Beginning) {
+                    hit = basemap().findTown(name);
+                    if (hit.isEmpty())
+                        hit = basemap().findPlace(name, match);
+                }
                 if (!hit.isEmpty())
                     break;
                 if (const int id = m_places->findFeature(name, match); id >= 0)

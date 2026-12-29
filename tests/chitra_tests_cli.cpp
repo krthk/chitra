@@ -343,6 +343,12 @@ private slots:
         // The map's search field lists places while the name is being typed.
         QVERIFY(!basemap.searchPlaces("argen").isEmpty());
         QVERIFY(!basemap.searchPlaces("kyo").isEmpty());
+        // Small towns are asked apart, so that one can't stand for a city that goes by its name.
+        for (const char *name : {"Bombay", "Catalina", "Solvang"}) {
+            QCOMPARE(found(name, PlaceMatch::Whole), QString());
+            QCOMPARE(basemap.findTown(name).value("name").toString(), QString(name));
+        }
+        QCOMPARE(basemap.findTown("Solv"), QVariantMap());
     }
 
     void placesFileAndNames() {
@@ -431,6 +437,7 @@ private slots:
             {"waikiki", 21.2766, -157.8278}, {"maui", 20.7984, -156.3319},
             {"phuket south", 7.7603, 98.3050}, {"krabi", 8.0863, 98.9063},
             {"vientiane", 17.9757, 102.6331}, {"sfax", 34.7406, 10.7603},
+            {"solvang", 34.5958, -120.1376},
         };
         QString sql;
         int minute = 60;
@@ -459,6 +466,12 @@ private slots:
         QCOMPARE(bombay.value("area")[0].toObject(), (QJsonObject{{"kind", "place"}, {"name", "Mumbai"}, {"radius_km", 25.0}}));
         QCOMPARE(cliIds(find("Mumbai")), cliIds(bombay));
         QCOMPARE(cliIds(find("Bangalore")), QStringList{"cubbon park"});
+        // A small town that no photo is named after yet, and that nothing else knows.
+        const QJsonObject solvang = find("Solvang");
+        QCOMPARE(cliIds(solvang), QStringList{"solvang"});
+        QCOMPARE(solvang.value("area")[0].toObject(), (QJsonObject{{"kind", "place"}, {"name", "Solvang"}, {"radius_km", 25.0}}));
+        find("Solvan"); // not by the beginning of its name
+        QCOMPARE(error, QStringLiteral("no place called \"Solvan\" in the offline map"));
 
         const QJsonObject yosemite = find("Yosemite");
         QCOMPARE(cliIds(yosemite), QStringList{"yosemite valley"});
@@ -492,8 +505,8 @@ private slots:
         };
         // Synthetic spots, newest first.
         const Photo photos[] = {
-            {"monterey", 36.62, -121.84},   // 5 km from Monterey's point on the map
-            {"big sur", 36.30, -121.85},    // 34 km from it, still named after it
+            {"monterey", 36.600, -121.890}, // by Monterey's point on the map
+            {"outskirts", 36.548, -121.860}, // 6.5 km from it, still named after it
             {"salinas", 36.65, -121.70},    // 18 km from Monterey, named after Salinas
             {"santa cruz", 36.97, -122.02}, // a town with the name of an island, and of states elsewhere
             {"yosemite", 37.7459, -119.5936},
@@ -510,7 +523,7 @@ private slots:
         const QString dbPath = dir.filePath("catalog.db");
         QVERIFY(execSql(dbPath, sql.toUtf8().constData()));
         chitra::Basemap basemap;
-        QCOMPARE(basemap.nearestTownName(36.30, -121.85), QString("Monterey"));
+        QCOMPARE(basemap.nearestTownName(36.548, -121.860), QString("Monterey"));
         QCOMPARE(basemap.nearestTownName(36.65, -121.70), QString("Salinas"));
         cliq::Catalog catalog(dir.path(), dir.path());
         QString error;
@@ -528,14 +541,15 @@ private slots:
         };
 
         // Before the towns are named, Monterey is a circle around the city.
-        QCOMPARE(cliIds(find({"Monterey"})), (QStringList{"monterey", "salinas"}));
+        QCOMPARE(cliIds(find({"Monterey"})), (QStringList{"monterey", "outskirts", "salinas"}));
+        QCOMPARE(cliIds(find({"Monterey"}, [](auto &f) { f.radiusKm = 5; })), QStringList{"monterey"});
         QCOMPARE(find({"Cordoba"}).value("area")[0].toObject().value("country").toString(), QString("Argentina"));
         QVERIFY(chitra::townnames::fill(dbPath, basemap, [] { return false; }).error.isEmpty());
 
         const QJsonObject monterey = find({"monterey"}); // any case
-        QCOMPARE(cliIds(monterey), (QStringList{"monterey", "big sur"}));
+        QCOMPARE(cliIds(monterey), (QStringList{"monterey", "outskirts"}));
         QCOMPARE(monterey.value("area").toArray(), (QJsonArray{QJsonObject{{"kind", "town"}, {"name", "Monterey"}}}));
-        QCOMPARE(cliIds(find({"Monterey"}, [](auto &f) { f.radiusKm = 5; })), (QStringList{"monterey", "big sur"}));
+        QCOMPARE(cliIds(find({"Monterey"}, [](auto &f) { f.radiusKm = 5; })), (QStringList{"monterey", "outskirts"}));
         // Not an island of that name, nor a state where the library has no photo; but a state with one, as the
         // search field reads them.
         QCOMPARE(cliIds(find({"Santa Cruz"})), QStringList{"santa cruz"});
@@ -560,9 +574,9 @@ private slots:
                  (QJsonArray{QJsonObject{{"kind", "state"}, {"name", QString::fromUtf8("San José")}, {"country", "Costa Rica"},
                                                  {"also", QJsonArray{QString::fromUtf8("San José, Uruguay")}}}}));
         // Several places: a photo in any of them, a town, a park, a state or a city.
-        QCOMPARE(cliIds(find({"Monterey", "Salinas"})), (QStringList{"monterey", "big sur", "salinas"}));
+        QCOMPARE(cliIds(find({"Monterey", "Salinas"})), (QStringList{"monterey", "outskirts", "salinas"}));
         const QJsonObject either = find({"Monterey", "Yosemite"});
-        QCOMPARE(cliIds(either), (QStringList{"monterey", "big sur", "yosemite"}));
+        QCOMPARE(cliIds(either), (QStringList{"monterey", "outskirts", "yosemite"}));
         QCOMPARE(either.value("area").toArray().size(), 2);
         QCOMPARE(either.value("area")[1].toObject().value("kind").toString(), QString("park"));
         QCOMPARE(cliIds(find({"Salinas", "Paris"})), (QStringList{"salinas", "a1"}));
@@ -571,7 +585,7 @@ private slots:
         QCOMPARE(cliIds(watsonville), (QStringList{"monterey", "salinas", "santa cruz"}));
         QCOMPARE(watsonville.value("area")[0].toObject().value("radius_km").toDouble(), 40.0);
         QCOMPARE(cliIds(find({"Watsonville", "Monterey"}, [](auto &f) { f.radiusKm = 40; })),
-                 (QStringList{"monterey", "big sur", "salinas", "santa cruz"}));
+                 (QStringList{"monterey", "outskirts", "salinas", "santa cruz"}));
         // And the other filters still narrow them.
         QCOMPARE(cliIds(find({"Monterey", "Salinas"}, [](auto &f) { f.from = QDate(2025, 1, 2); })), QStringList());
         cliq::Filters inYear;
@@ -710,9 +724,9 @@ private slots:
         const QJsonObject places = catalog.stats(cliq::StatsBy::Place, {}, &error);
         QCOMPARE(places.value("by").toString(), QString("place"));
         QCOMPARE(places.value("total").toInt(), 22);
-        const QStringList expectedPlaces{"?:4:0", "Kansas City:2:0", "Strasbourg:2:0", "Agra:1:0", "Amritsar:1:0", "Atlanta:1:0",
-                                         "Geneva:1:0", "Honolulu:1:0", "Labasa:1:0", "Lahore:1:0", "London:1:0", "Monaco:1:0",
-                                         "Nice:1:0", "Paris:1:1", "San Jose:1:0", "Tbilisi:1:0", "Versailles:1:1"};
+        const QStringList expectedPlaces{"?:3:0", "Kansas City:2:0", "Savusavu:2:0", "Agra:1:0", "Amritsar:1:0", "Atlanta:1:0",
+                                         "Beausoleil:1:0", "Geneva:1:0", "Honolulu:1:0", "Kehl:1:0", "Lahore:1:0", "London:1:0",
+                                         "Nice:1:0", "Paris:1:1", "San Jose:1:0", "Strasbourg:1:0", "Tbilisi:1:0", "Versailles:1:1"};
         QCOMPARE(cliGroups(places), expectedPlaces);
         // With asset_towns populated, stats --by place uses the cached towns and returns the exact same groups,
         // still falling back when a cached row's coordinates are stale.

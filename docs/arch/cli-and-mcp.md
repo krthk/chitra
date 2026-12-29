@@ -40,7 +40,8 @@ alone) once. A name that is no country, state or city label is looked up in
 `Places` (`src/places.*`), which reads the embedded `share/places/world.cpl` on first use
 (about 10 ms and 2.6 MB; the GUI never does): parks, islands, lakes and other features by
 outline, tested in SQL as `chitra_in_feature()`, and other names of cities, at the position
-of the map's label. Features can overlap and have no 15 km margin; the build tool widens them.
+of the map's label. The map's small towns (`sizeClass` 4: under 15,000 people, or next to a larger city) are asked last,
+and only by their whole name: many share the name of a park, an island or a city elsewhere. Features can overlap and have no 15 km margin; the build tool widens them.
 
 `chitra index` and `chitra search --text` (`src/cliindex.cpp`) run the
 [image index worker](image-index.md#image-index-435-445) with the app's data and cache folders: `uv` from

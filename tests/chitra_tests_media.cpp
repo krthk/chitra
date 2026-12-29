@@ -10,6 +10,7 @@
 #include "thumbnailcap.h"
 
 #include <random>
+#include <QtEndian>
 
 // What each pin on the map shows, by the names its QML item reads.
 static QVector<QVariantMap> mapPins(chitra::MapController &map) {
@@ -23,6 +24,27 @@ static QVector<QVariantMap> mapPins(chitra::MapController &map) {
         pins.push_back(pin);
     }
     return pins;
+}
+
+// The bundled map, its labels, and the map with other labels in their place.
+static QByteArray bundledBasemap() {
+    QFile file(QStringLiteral(":/basemap/world.cbm"));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// Where the header has the offset and length of the label blob.
+static qsizetype basemapLabelEntry(const QByteArray &file) { return 9 + uchar(file.at(8)); }
+
+static QByteArray basemapLabels(const QByteArray &file) {
+    const char *entry = file.constData() + basemapLabelEntry(file);
+    return file.mid(qFromLittleEndian<quint32>(entry), qFromLittleEndian<quint32>(entry + 4));
+}
+
+static QByteArray withLabels(QByteArray file, const QByteArray &labels) {
+    char *entry = file.data() + basemapLabelEntry(file);
+    qToLittleEndian<quint32>(quint32(file.size()), entry);
+    qToLittleEndian<quint32>(quint32(labels.size()), entry + 4);
+    return file + labels;
 }
 
 class MediaTests : public ChitraTestBase {
@@ -3686,14 +3708,14 @@ private slots:
             }
             return out;
         };
-        QCOMPARE(listed("Las Vegas", "city"), QStringList({"", "", ""}));
+        QCOMPARE(listed("Las Vegas", "city"), QStringList({"", "", "", ""}));
         // Two cities in two states: neither may be taken for the other meanwhile.
-        QCOMPARE(listed("Kansas City", "city").size(), 2);
+        QCOMPARE(listed("Kansas City", "city").size(), 3);
         QSignalSpy detailsReady(&map, &chitra::MapController::placeDetailsReady);
         map.preparePlaceSearch();
         QTRY_COMPARE(detailsReady.count(), 1);
         QCOMPARE(listed("Las Vegas", "city"),
-                 QStringList({"Nevada, United States", "New Mexico, United States", "Cojedes, Venezuela"}));
+                 QStringList({"Nevada, United States", "New Mexico, United States", "Cojedes, Venezuela"}) << "Yoro, Honduras");
         QCOMPARE(listed("Monaco", "city"), QStringList("Monaco")); // not "Monaco, Monaco"
         QCOMPARE(listed("Nevada", "state"), QStringList("United States"));
         QCOMPARE(listed("Japan", "country"), QStringList(""));
@@ -3702,7 +3724,7 @@ private slots:
         QCOMPARE(listed("Springfield", "city").count("Pennsylvania, United States"), 1);
         QCOMPARE(listed("Kansas City", "city"), QStringList({"Missouri, United States", "Kansas, United States"}));
         map.clear(); // leaving Places drops the outlines
-        QCOMPARE(listed("Las Vegas", "city"), QStringList({"", "", ""}));
+        QCOMPARE(listed("Las Vegas", "city"), QStringList({"", "", "", ""}));
         map.setTileProvider(nullptr);
 
         std::unique_ptr<QQuickImageResponse> cancelResp(tileProv.requestImageResponse("light/2/0/0", QSize(256, 256)));
@@ -4531,11 +4553,9 @@ private slots:
         QVERIFY(sawCountry);
         QVERIFY(sawMarine);
         QCOMPARE(bm.nearestPlaceName(37.7749, -122.4194), QString("San Francisco"));
-        // Labels too far north or south are passed over before any distance is measured. Where the map is
-        // stretched most, that must still reach a city 88 km away and not one 95 km away, and a region
-        // label up to three times as far; and it must reach across the date line.
-        QCOMPARE(bm.nearestPlaceName(70.44, 18.9553), QString::fromUtf8("Troms\u00f8"));
-        QCOMPARE(bm.nearestPlaceName(70.50, 18.9553), QString("Troms"));
+        // Far north, where the map is stretched most, and across the date line.
+        QCOMPARE(bm.nearestPlaceName(70.44, 18.9553), QString("Hansnes"));
+        QCOMPARE(bm.nearestPlaceName(70.50, 18.9553), QString("Hansnes"));
         QCOMPARE(bm.nearestPlaceName(78.97, 15.6267), QString("Longyearbyen"));
         QCOMPARE(bm.nearestPlaceName(82.5, -62.3), QString("Alert"));
         QCOMPARE(bm.nearestPlaceName(-77.85, 166.67), QString("Scott Base"));
@@ -4621,6 +4641,201 @@ private slots:
         std::unique_ptr<QQuickTextureFactory> fallbackTex(fallbackResp->textureFactory());
         QVERIFY(fallbackTex != nullptr);
         QCOMPARE(fallbackTex->image().pixelColor(0, 0).alpha(), 0);
+    }
+
+    // Photos in a small town are named after it, not after the larger town down the road; the
+    // outer districts of a city stay the city's.
+    void smallTownsNameTheirPhotos() {
+        chitra::Basemap bm;
+        struct Spot {
+            double lat, lon;
+            const char *name;
+        };
+        for (const Spot &spot : {Spot{34.5958, -120.1376, "Solvang"}, Spot{34.6678, -120.1149, "Los Olivos"},
+                                 Spot{37.4636, -122.4286, "Half Moon Bay"}, Spot{37.859, -122.485, "Sausalito"},
+                                 Spot{36.555, -121.923, "Carmel-by-the-Sea"}, Spot{37.189, -112.998, "Springdale"},
+                                 Spot{37.753, -122.495, "San Francisco"}, Spot{37.76, -122.415, "San Francisco"},
+                                 Spot{48.887, 2.343, "Paris"}})
+            QCOMPARE(bm.nearestTownName(spot.lat, spot.lon), QString(spot.name));
+        const QVariantList hits = bm.searchPlaces("SOLVANG");
+        QCOMPARE(hits.value(0).toMap().value("name").toString(), QString("Solvang"));
+        QCOMPARE(bm.searchPlaces(QString::fromUtf8("S\u00c3O PAU")).value(0).toMap().value("name").toString(),
+                 QString::fromUtf8("S\u00e3o Paulo"));
+    }
+
+    // Naming looks in widening circles and stops early. The answer is the one a look at every
+    // label of the file gives.
+    void nearestTownIsTheBestOfAll() {
+        struct City {
+            double lat, lon, reachKm;
+            QString name;
+        };
+        const QByteArray raw = basemapLabels(bundledBasemap());
+        QVector<City> cities;
+        for (qsizetype at = 8; at < raw.size(); at += 14 + uchar(raw.at(at + 13))) {
+            if (raw.at(at) != chitra::Basemap::LabelCity)
+                continue;
+            const double x = qFromLittleEndian<quint32>(raw.cbegin() + at + 4) / 4294967296.0;
+            const double y = qFromLittleEndian<quint32>(raw.cbegin() + at + 8) / 4294967296.0;
+            cities.append({qRadiansToDegrees(std::atan(std::sinh(M_PI * (1 - 2 * y)))), x * 360 - 180,
+                           uchar(raw.at(at + 12)) / 10.0, QString::fromUtf8(raw.mid(at + 14, uchar(raw.at(at + 13))))});
+        }
+        QVERIFY(cities.size() > 200000);
+
+        // Spots around towns, so on land, with more of them far north and by the antimeridian.
+        std::mt19937 random(7);
+        const auto pick = [&](const std::function<bool(const City &)> &wanted, int count, QVector<std::pair<double, double>> *spots) {
+            QVector<const City *> among;
+            for (const City &city : std::as_const(cities)) {
+                if (wanted(city))
+                    among.append(&city);
+            }
+            QVERIFY(!among.isEmpty());
+            std::uniform_int_distribution<int> which(0, int(among.size()) - 1);
+            std::uniform_real_distribution<double> off(-0.8, 0.8);
+            for (int i = 0; i < count; ++i) {
+                const City &city = *among.at(which(random));
+                double lon = city.lon + off(random) * (i % 3 ? 0.3 : 1.5);
+                lon -= 360 * std::floor((lon + 180) / 360);
+                spots->append({city.lat + off(random) * (i % 3 ? 0.3 : 1.0), lon});
+            }
+        };
+        QVector<std::pair<double, double>> spots{{-16.5, -179.9}, {-16.5, 179.9}, {82.5, -62.3}, {85.0, 20.0},
+                                                 {89.0, 0.0}, {-77.85, 166.67}, {64.5, -114.4}};
+        pick([](const City &) { return true; }, 250, &spots);
+        pick([](const City &c) { return c.lat > 60; }, 80, &spots);
+        pick([](const City &c) { return std::abs(c.lon) > 177; }, 40, &spots);
+        QVERIFY(!QTest::currentTestFailed());
+
+        chitra::Basemap bm;
+        for (const double maxKm : {90.0, 12.0, 300.0}) {
+            for (const auto &[lat, lon] : std::as_const(spots)) {
+                QString best;
+                double bestScore = std::numeric_limits<double>::max();
+                for (const City &city : std::as_const(cities)) {
+                    if (std::abs(city.lat - lat) > maxKm / 110) // farther than maxKm, whatever the longitude
+                        continue;
+                    const double km = chitra::haversineKm(lat, lon, city.lat, city.lon);
+                    if (km <= maxKm && km - city.reachKm < bestScore) {
+                        bestScore = km - city.reachKm;
+                        best = city.name;
+                    }
+                }
+                QVERIFY2(bm.nearestTownName(lat, lon, maxKm) == best,
+                         qPrintable(QStringLiteral("at %1, %2 within %3 km: %4, not %5")
+                                        .arg(lat).arg(lon).arg(maxKm)
+                                        .arg(bm.nearestTownName(lat, lon, maxKm), best)));
+            }
+        }
+    }
+
+    // A map of a few labels, where distances are exact.
+    void namesAndDrawsMadeLabels() {
+        using chitra::Basemap;
+        const auto record = [](quint8 kind, quint8 sizeClass, quint16 zoomMask, double lat, double lon,
+                               quint8 reach, const QByteArray &name) {
+            const double y = 0.5 - std::atanh(std::sin(qDegreesToRadians(lat))) / (2 * M_PI);
+            QByteArray out(14, 0);
+            out[0] = char(kind);
+            out[1] = char(sizeClass);
+            qToLittleEndian<quint16>(zoomMask, out.data() + 2);
+            qToLittleEndian<quint32>(quint32((lon + 180) / 360 * 4294967296.0), out.data() + 4);
+            qToLittleEndian<quint32>(quint32(y * 4294967296.0), out.data() + 8);
+            out[12] = char(reach);
+            out[13] = char(name.size());
+            return out + name;
+        };
+        // Sorted by longitude within each group. A degree of latitude is 111.19 km.
+        const QByteArrayList main{record(Basemap::LabelState, 0, 0xffff, 10 + 200 / 111.19, -100, 0, "Region"),
+                                  record(Basemap::LabelCity, 1, 0xffff, 70, 10, 100, "Wide"),
+                                  record(Basemap::LabelCity, 3, 0xffff, 40, 50, 0, "Lone")};
+        const QByteArrayList towns{record(Basemap::LabelCity, 4, 0xfe00, 70 + 15 / 111.19, 10, 0, "Hamlet"),
+                                   record(Basemap::LabelCity, 4, 0, 40.5, 50, 5, "Twin"),
+                                   record(Basemap::LabelCity, 4, 0, 30, 60, 30, "Twin")};
+        QByteArray labels(8, 0);
+        qToLittleEndian<quint32>(quint32(main.size()), labels.data());
+        qToLittleEndian<quint32>(quint32(towns.size()), labels.data() + 4);
+        labels += main.join() + towns.join();
+
+        QTemporaryDir dir;
+        const QString path = dir.filePath("made.cbm");
+        QVERIFY(write(path, withLabels(bundledBasemap(), labels)));
+        Basemap bm(path);
+        QVERIFY(bm.ensureLoaded());
+
+        // 6 km from the hamlet and 9 from the city, which reaches 10 km from its point.
+        QCOMPARE(bm.nearestTownName(70 + 9 / 111.19, 10), QString("Wide"));
+        QCOMPARE(bm.nearestTownName(70 + 14 / 111.19, 10), QString("Hamlet"));
+        // Where the map is stretched or not: within 90 km, and a region three times as far.
+        QCOMPARE(bm.nearestPlaceName(40 - 88 / 111.19, 50), QString("Lone"));
+        QCOMPARE(bm.nearestPlaceName(40 - 95 / 111.19, 50), QString());
+        QCOMPARE(bm.nearestPlaceName(70 - 88 / 111.19, 10), QString("Wide"));
+        QCOMPARE(bm.nearestPlaceName(70 - 95 / 111.19, 10), QString());
+        QCOMPARE(bm.nearestPlaceName(10, -100), QString("Region"));
+        QCOMPARE(bm.nearestTownName(10, -100), QString());
+
+        const auto drawn = [&](double zoom, double lat, double lon) {
+            QStringList names;
+            const double y = 0.5 - std::atanh(std::sin(qDegreesToRadians(lat))) / (2 * M_PI);
+            for (const auto &label : bm.visibleLabels((lon + 180) / 360, y, zoom, 800, 600))
+                names << label.name;
+            return names;
+        };
+        QCOMPARE(drawn(8.4, 70, 10), QStringList{"Wide"});
+        QCOMPARE(drawn(9, 70, 10), (QStringList{"Wide", "Hamlet"}));
+        QCOMPARE(drawn(12, 30, 60), QStringList()); // known by name, never drawn
+
+        QCOMPARE(bm.findPlace("Hamlet", chitra::PlaceMatch::Whole), QVariantMap());
+        QCOMPARE(bm.findTown("hamlet").value("name").toString(), QString("Hamlet"));
+        QCOMPARE(bm.findTown("Ham"), QVariantMap());
+        QCOMPARE(bm.findTown("Lone"), QVariantMap());
+        QVERIFY(std::abs(bm.findTown("Twin").value("lat").toDouble() - 30) < 0.001); // the wider one
+        const QVariantList twins = bm.searchPlaces("twin");
+        QCOMPARE(twins.size(), 2);
+        QVERIFY(std::abs(twins.at(0).toMap().value("lat").toDouble() - 30) < 0.001);
+    }
+
+    void damagedBasemapLabels() {
+        const QByteArray file = bundledBasemap();
+        const QByteArray raw = basemapLabels(file);
+        QTemporaryDir dir;
+        const auto loads = [&](const QByteArray &labels) {
+            const QString path = dir.filePath("damaged.cbm");
+            if (!write(path, withLabels(file, labels)))
+                return true;
+            chitra::Basemap damaged(path);
+            const bool loaded = damaged.ensureLoaded();
+            const bool named = !damaged.nearestPlaceName(48.8584, 2.2945).isEmpty()
+                || !damaged.searchPlaces("Paris").isEmpty() || !damaged.visibleLabels(0.5, 0.4, 10, 800, 600).isEmpty();
+            return loaded || named;
+        };
+        QVERIFY(loads(raw));
+        QVERIFY(!loads("not a table of labels"));
+        for (const qsizetype size : {qsizetype(1), qsizetype(7), qsizetype(8), qsizetype(20), raw.size() / 2, raw.size() - 1})
+            QVERIFY2(!loads(raw.left(size)), qPrintable(QString::number(size)));
+        QVERIFY(!loads(raw + '\0'));
+
+        const quint32 mainCount = qFromLittleEndian<quint32>(raw.cbegin());
+        const quint32 townCount = qFromLittleEndian<quint32>(raw.cbegin() + 4);
+        const auto patched = [&](qsizetype at, quint32 value) {
+            QByteArray out = raw;
+            qToLittleEndian<quint32>(value, out.data() + at);
+            return out;
+        };
+        QVERIFY(!loads(patched(0, mainCount + 1)));
+        QVERIFY(!loads(patched(4, townCount - 1)));
+        QVERIFY(!loads(patched(4, 0xffffffffU)));
+        qsizetype firstTown = 8;
+        for (quint32 i = 0; i < mainCount; ++i)
+            firstTown += 14 + uchar(raw.at(firstTown + 13));
+        QVERIFY(!loads(patched(8 + 4, 0xffffffffU)));         // main out of order
+        QVERIFY(!loads(patched(firstTown + 4, 0xffffffffU))); // towns out of order
+        QByteArray wrong = raw;
+        wrong[firstTown] = char(chitra::Basemap::LabelState); // a town that is no city
+        QVERIFY(!loads(wrong));
+        wrong = raw;
+        wrong[firstTown + 12] = char(121); // reaches farther than naming looks
+        QVERIFY(!loads(wrong));
     }
 
     void thumbWatchersTellOnlyTheTileShowingThePhoto() {

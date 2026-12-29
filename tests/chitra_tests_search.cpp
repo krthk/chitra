@@ -635,7 +635,7 @@ private slots:
         };
         // Synthetic spots near two towns of the offline map, one far from any town, one without a location.
         const QVector<QPair<double, double>> spots{{36.974, -122.030}, {36.97, -122.02}, {36.600, -121.894}, {36.61, -121.90},
-                                                    {40.0, -117.0}, {}, {48.857, 2.352}};
+                                                    {38.0, -116.0}, {}, {48.857, 2.352}};
         QByteArray sql;
         for (int row = 0; row < spots.size(); ++row) {
             if (row != 5)
@@ -662,7 +662,7 @@ private slots:
         QCOMPARE(towns.value(id(0)), QString("Santa Cruz"));
         QCOMPARE(towns.value(id(2)), QString("Monterey"));
         QCOMPARE(towns.value(id(4)), QString()); // named after the state
-        QCOMPARE(basemap.nearestPlaceName(40.0, -117.0), QString("Nevada"));
+        QCOMPARE(basemap.nearestPlaceName(38.0, -116.0), QString("Nevada"));
         QVERIFY(!towns.contains(id(5)));
         QCOMPARE(towns.value(id(6)), QString("Paris")); // hidden, and named for when it is shown again
 
