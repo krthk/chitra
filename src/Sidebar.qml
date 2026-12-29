@@ -800,9 +800,11 @@ Rectangle {
                                                + (userAlbumDelegate.thumbRetryRev > 0
                                                   ? "?v=" + userAlbumDelegate.thumbRetryRev : ""))
                                             : ""
+                                    // Decode once at the max scaled cover size so resizing across 1440x900
+                                    // never re-decodes or re-queries SQLite for every sidebar album.
                                     sourceSize: Qt.size(
-                                        Math.ceil(root.coverSize * Screen.devicePixelRatio),
-                                        Math.ceil(root.coverSize * Screen.devicePixelRatio)
+                                        Math.ceil(28 * Screen.devicePixelRatio),
+                                        Math.ceil(28 * Screen.devicePixelRatio)
                                     )
                                 }
                             }
@@ -976,9 +978,11 @@ Rectangle {
                                                + (sharedAlbumDelegate.thumbRetryRev > 0
                                                   ? "?v=" + sharedAlbumDelegate.thumbRetryRev : ""))
                                             : ""
+                                    // Decode once at the max scaled cover size so resizing across 1440x900
+                                    // never re-decodes or re-queries SQLite for every sidebar album.
                                     sourceSize: Qt.size(
-                                        Math.ceil(root.coverSize * Screen.devicePixelRatio),
-                                        Math.ceil(root.coverSize * Screen.devicePixelRatio)
+                                        Math.ceil(28 * Screen.devicePixelRatio),
+                                        Math.ceil(28 * Screen.devicePixelRatio)
                                     )
                                 }
                             }

@@ -4111,6 +4111,14 @@ private slots:
                 QCOMPARE(covers[expected[i]]->count(), 0);
             }
         }
+        // Resizing across the surfaceScale threshold (1440x900) must not reload any album cover.
+        for (const QSize size : {QSize(2080, 1386), QSize(1120, 740)}) {
+            ui.window->resize(size);
+            QTRY_COMPARE(ui.root->size().toSize(), size);
+            settle(ui.window);
+            for (const QString &id : ids)
+                QCOMPARE(covers[id]->count(), 0);
+        }
         // The rows still open what they name.
         click(ui.window, named(ui.root, "userAlbum_1"));
         QTRY_COMPARE(ui.backend->activeAlbumId(), ids[1]);
