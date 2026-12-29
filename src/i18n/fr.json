@@ -452,6 +452,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "Impossible d’effacer l’ancienne photothèque. Voir Diagnostics pour en savoir plus.",
   "Couldn’t connect Chitra to %1 or %2.": "Impossible de connecter Chitra à %1 ou %2.",
   "Couldn’t connect Chitra to %1.": "Impossible de connecter Chitra à %1.",
+  "Couldn’t convert this photo.": "Impossible de convertir cette photo.",
   "Couldn’t copy %Ln photos": {
     "one": "Impossible de copier %Ln photo",
     "many": "Impossible de copier %Ln de photos",
@@ -488,7 +489,9 @@
   "Couldn’t prepare the photos for dragging.": "Impossible de préparer les photos pour le glisser-déposer.",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Impossible de joindre les serveurs iCloud d’Apple. Vérifiez votre connexion Internet et réessayez.",
   "Couldn’t read this album’s photos.": "Impossible de lire les photos de cet album.",
+  "Couldn’t read this photo.": "Impossible de lire cette photo.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Impossible de supprimer toute la photothèque de cet ordinateur. Chitra réessaiera au prochain démarrage.",
+  "Couldn’t save the file.": "Impossible d’enregistrer le fichier.",
   "Couldn’t save the pasted image.": "Impossible d’enregistrer l’image collée.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Impossible d’enregistrer le réglage dans config.toml. Diagnostics (D) fournit plus de détails.",
   "Couldn’t search your photos": "Impossible de chercher dans vos photos",
@@ -649,11 +652,6 @@
   "Explore Sample Library": "Explorer la photothèque d’exemple",
   "Export": "Exporter",
   "Export %1": "Exporter %1",
-  "Export %Ln Originals…": {
-    "one": "Exporter %Ln original…",
-    "many": "Exporter %Ln d’originaux…",
-    "other": "Exporter %Ln originaux…"
-  },
   "Export %Ln Photos": {
     "one": "Exporter %Ln photo",
     "many": "Exporter %Ln de photos",
@@ -666,9 +664,8 @@
   },
   "Export Album…": "Exporter l’album…",
   "Export Original": "Exporter l’original",
-  "Export Original…": "Exporter l’original…",
-  "Export originals": "Exporter la ou les photos originales",
   "Export photos": "Exporter les photos",
+  "Export unmodified originals": "Exporter les originaux non modifiés",
   "Export “%1”": "Exporter « %1 »",
   "Exported %1": "%1 exporté",
   "Exported %1 of %Ln photos. %2": {
@@ -1130,6 +1127,7 @@
   "This album has no photos to export.": "Cet album ne contient aucune photo à exporter.",
   "This can take a while in a large library.": "Cela peut prendre un moment avec une grande photothèque.",
   "This can’t be undone. The photos in your library stay.": "Cette action est irréversible. Les photos de votre photothèque restent.",
+  "This export format isn’t supported on this computer.": "Ce format d’exportation n’est pas pris en charge sur cet ordinateur.",
   "This file is still uploading to iCloud.": "Ce fichier est encore en cours d’envoi vers iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Cela libère %1. Vos photos restent dans iCloud et la photothèque est téléchargée à la prochaine connexion.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Cette photo n’est pas téléchargée et iCloud est injoignable.",

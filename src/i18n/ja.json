@@ -322,6 +322,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "古いライブラリを消去できませんでした。詳細は「診断」をご覧ください。",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra を %1 にも %2 にも接続できませんでした。",
   "Couldn’t connect Chitra to %1.": "Chitra を %1 に接続できませんでした。",
+  "Couldn’t convert this photo.": "この写真を変換できませんでした。",
   "Couldn’t copy %Ln photos": {
     "other": "写真 %Ln 枚をコピーできませんでした"
   },
@@ -352,7 +353,9 @@
   "Couldn’t prepare the photos for dragging.": "ドラッグ用に写真を準備できませんでした。",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "AppleのiCloudサーバに接続できませんでした。インターネット接続を確認して再試行してください。",
   "Couldn’t read this album’s photos.": "このアルバムの写真を読み込めませんでした。",
+  "Couldn’t read this photo.": "この写真を読み込めませんでした。",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "このコンピュータからライブラリ全体を削除できませんでした。次回Chitraの起動時にもう一度試します。",
+  "Couldn’t save the file.": "ファイルを保存できませんでした。",
   "Couldn’t save the pasted image.": "ペーストした画像を保存できませんでした。",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "設定を config.toml に保存できませんでした。詳細は診断 (D) をご覧ください。",
   "Couldn’t search your photos": "写真を検索できませんでした",
@@ -477,9 +480,6 @@
   "Explore Sample Library": "サンプルライブラリを見る",
   "Export": "書き出す",
   "Export %1": "%1 を書き出す",
-  "Export %Ln Originals…": {
-    "other": "%Ln 件のオリジナルを書き出す…"
-  },
   "Export %Ln Photos": {
     "other": "%Ln 枚の写真を書き出す"
   },
@@ -488,9 +488,8 @@
   },
   "Export Album…": "アルバムを書き出す…",
   "Export Original": "オリジナルを書き出す",
-  "Export Original…": "オリジナルを書き出す…",
-  "Export originals": "オリジナルの写真を書き出す",
   "Export photos": "写真を書き出す",
+  "Export unmodified originals": "未編集のオリジナルを書き出す",
   "Export “%1”": "「%1」を書き出す",
   "Exported %1": "%1 を書き出しました",
   "Exported %1 of %Ln photos. %2": {
@@ -918,6 +917,7 @@
   "This album has no photos to export.": "このアルバムには書き出せる写真がありません。",
   "This can take a while in a large library.": "ライブラリが大きいと、時間がかかることがあります。",
   "This can’t be undone. The photos in your library stay.": "この操作は取り消せません。ライブラリの写真は残ります。",
+  "This export format isn’t supported on this computer.": "この書き出し形式はこのコンピュータでは対応していません。",
   "This file is still uploading to iCloud.": "このファイルはiCloudへ送信中です。",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "%1を解放します。写真はiCloudに残り、もう一度サインインするとライブラリがダウンロードされます。",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "この写真は未ダウンロードで、iCloudに接続できません。",

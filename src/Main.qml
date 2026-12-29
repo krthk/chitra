@@ -1127,12 +1127,12 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Save]
         enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
-        onActivated: backend.exportCurrentOrSelected()
+        onActivated: backend.exporter?.openForCurrentOrSelected()
     }
     Shortcut {
         sequence: "Ctrl+Shift+S"
         enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
-        onActivated: backend.exporter?.openForCurrentOrSelected()
+        onActivated: backend.exportCurrentOrSelected()
     }
     // One photo at a time: each would need a chooser of its own.
     Shortcut {
@@ -1348,8 +1348,7 @@ ApplicationWindow {
                     win.removalMenuItem(false, true),
                     { separator: true },
                     { id: "copy", text: qsTr("Copy %Ln Photos", "", photoContextMenu.multiCount), shortcut: "Ctrl+C" },
-                    { id: "exportAs", text: qsTr("Export %Ln Photos…", "", photoContextMenu.multiCount), shortcut: "Ctrl+Shift+S" },
-                    { id: "export", text: qsTr("Export %Ln Originals…", "", photoContextMenu.multiCount), shortcut: "Ctrl+S" },
+                    { id: "export", text: qsTr("Export %Ln Photos…", "", photoContextMenu.multiCount), shortcut: "Ctrl+S" },
                     { separator: true },
                     { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" },
                     { separator: true },
@@ -1407,8 +1406,7 @@ ApplicationWindow {
                 { separator: true },
                 { id: "openWith", text: qsTr("Open With…"), shortcut: "Ctrl+O" },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
-                { id: "exportAs", text: qsTr("Export…"), shortcut: "Ctrl+Shift+S" },
-                { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
+                { id: "export", text: qsTr("Export…"), shortcut: "Ctrl+S" },
                 { separator: true },
                 { id: "select", text: selected ? qsTr("Deselect") : qsTr("Select"), shortcut: "X" },
                 { separator: true },
@@ -1478,8 +1476,7 @@ ApplicationWindow {
                 { separator: true },
                 { id: "openWith", text: qsTr("Open With…"), shortcut: "Ctrl+O" },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
-                { id: "exportAs", text: qsTr("Export…"), shortcut: "Ctrl+Shift+S" },
-                { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
+                { id: "export", text: qsTr("Export…"), shortcut: "Ctrl+S" },
                 { separator: true },
                 {
                     id: "delete",
@@ -1566,7 +1563,7 @@ ApplicationWindow {
             } else {
                 backend.copyAssetToClipboard(-1)
             }
-        } else if (actionId === "exportAs") {
+        } else if (actionId === "export") {
             if (photoContextMenu.contextKind === "viewer") {
                 backend.exporter?.openForViewer()
             } else if (gridSingle) {
@@ -1576,17 +1573,6 @@ ApplicationWindow {
                 backend.exporter?.openForCurrentOrSelected()
             } else {
                 backend.exporter?.openForCurrentOrSelected()
-            }
-        } else if (actionId === "export") {
-            if (photoContextMenu.contextKind === "viewer") {
-                backend.exportViewerAsset()
-            } else if (gridSingle) {
-                if (resolvedIdx < 0)
-                    return
-                backend.setFocusedIndex(resolvedIdx)
-                backend.exportCurrentOrSelected()
-            } else {
-                backend.exportCurrentOrSelected()
             }
         } else if (actionId === "select") {
             if (resolvedIdx >= 0)
@@ -2439,7 +2425,7 @@ ApplicationWindow {
                                         const _lang = translator.language
                                         return qsTr("Export %Ln Photos…", "", backend.selectedCount)
                                     }
-                                    ToolTip.text: tip + " (Ctrl+Shift+S)"
+                                    ToolTip.text: tip + " (Ctrl+S)"
                                     onClicked: backend.exporter?.openForCurrentOrSelected()
                                 }
 
@@ -5232,7 +5218,7 @@ ApplicationWindow {
                                         objectName: "viewerExportButton"
                                         glyph: win.glyphExport
                                         tip: qsTr("Export…")
-                                        ToolTip.text: tip + " (Ctrl+Shift+S)"
+                                        ToolTip.text: tip + " (Ctrl+S)"
                                         onClicked: backend.exporter?.openForViewer()
                                     }
 

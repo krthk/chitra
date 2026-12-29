@@ -4372,7 +4372,7 @@ private slots:
         QTRY_VERIFY(!ui.window->findChild<QObject *>("removePostsDialog")->property("visible").toBool());
 
         // Export dialog: hostile filename and hostile album title stay plain text.
-        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier);
         QTRY_VERIFY(ui.window->findChild<QObject *>("exportDialog")->property("opened").toBool());
         QTRY_VERIFY(scan().contains("/file.png"));
         pressKey(ui.window, Qt::Key_Escape);
@@ -4893,7 +4893,14 @@ private slots:
         QTRY_VERIFY(menuOpen());
         click(ui.window, named(ui.root, "contextMenuItem_export"));
         QTRY_VERIFY(!menuOpen());
-        QTRY_VERIFY(QFile::exists(singleExport));
+        QTRY_VERIFY(ui.window->findChild<QObject *>("exportDialog")->property("opened").toBool());
+        settle(ui.window);
+        QCOMPARE(ui.backend->exporter()->photoCount(), 1);
+        click(ui.window, named(ui.root, "exportConfirmButton"));
+        QTRY_VERIFY(!ui.window->findChild<QObject *>("exportDialog")->property("visible").toBool());
+        QTRY_VERIFY(QImage(singleExport).size() == QSize(1600, 1200));
+        const QColor singlePixel = QImage(singleExport).pixelColor(10, 10);
+        QVERIFY2(singlePixel.red() > 150 && singlePixel.green() < 100, "Exported wrong photo pixels");
 
         // 4. Multi-select right-click preserves selection when clicking inside, clears when clicking outside.
         tile0 = waitTile("icloud|info-0");
@@ -5261,7 +5268,7 @@ private slots:
             return p && p->property("opened").toBool();
         };
 
-        // 1. Viewer Export Original… exports the displayed photo even when a grid multi-selection exists.
+        // 1. Viewer exports take the displayed photo even when a grid multi-selection exists.
         ui.backend->toggleSelected(0);
         ui.backend->toggleSelected(1);
         QCOMPARE(ui.backend->selectedCount(), 2);
@@ -5278,13 +5285,37 @@ private slots:
         QTRY_VERIFY(menuOpen());
         click(ui.window, named(ui.root, "contextMenuItem_export"));
         QTRY_VERIFY(!menuOpen());
-        QTRY_VERIFY(QFile::exists(viewerExport));
+        auto *exportDialog = ui.window->findChild<QObject *>("exportDialog");
+        QTRY_VERIFY(exportDialog->property("opened").toBool());
+        settle(ui.window);
+        QCOMPARE(ui.backend->exporter()->photoCount(), 1);
+        QVERIFY(named(ui.root, "exportConfirmButton")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!exportDialog->property("visible").toBool());
+        QTRY_VERIFY(QImage(viewerExport).size() == QSize(1600, 1200));
         QCOMPARE(ui.picker.directoryRequests, dirBefore);
-        QImage exported(viewerExport);
-        QVERIFY(!exported.isNull());
-        const QColor exportedPixel = exported.pixelColor(10, 10);
+        const QColor exportedPixel = QImage(viewerExport).pixelColor(10, 10);
         QVERIFY2(exportedPixel.blue() > 150 && exportedPixel.red() < 100,
-                 "Viewer Export Original exported the retained grid selection instead of info-2");
+                 "Viewer Export exported the retained grid selection instead of info-2");
+
+        // Ctrl+Shift+S skips the dialog and hands out the displayed photo's original, byte for byte.
+        QByteArray originalBytes;
+        {
+            chitra::CatalogDb db(ui.dir.filePath("data/catalog.db"));
+            QVERIFY(db.openExisting());
+            const chitra::CacheManager cache(&db, ui.dir.filePath("cache"));
+            originalBytes = fixtures::readFile(cache.lookupPath("icloud|info-2", chitra::CacheTier::Original, false));
+        }
+        QVERIFY(!originalBytes.isEmpty());
+        const QString viewerOriginal = ui.dir.filePath("viewer-original.jpg");
+        ui.picker.enqueueSaveFile(viewerOriginal);
+        QTRY_VERIFY(ui.window->activeFocusItem() != nullptr);
+        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(!ui.backend->exporter()->asking());
+        QTRY_COMPARE(fixtures::readFile(viewerOriginal), originalBytes);
+        QVERIFY(!ui.backend->exporter()->asking());
+        QVERIFY(!exportDialog->property("visible").toBool());
+        QCOMPARE(ui.picker.directoryRequests, dirBefore);
 
         // 2. Async menu rebuild while open preserves keyboard focus by action ID.
         pressKey(ui.window, Qt::Key_Menu);
@@ -5883,9 +5914,9 @@ private slots:
         QVERIFY(dialog != nullptr);
         QVERIFY(ui.window->property("exportSheet").value<QObject *>() == nullptr); // lazy: zero cost until opened
 
-        // 1. Open via Ctrl+Shift+S; verify defaults (JPEG, metadata ON, location ON) and fits inside window.
+        // 1. Open via Ctrl+S; verify defaults (JPEG, metadata ON, location ON) and fits inside window.
         click(ui.window, ui.visibleTile("icloud|sel-000"));
-        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier);
         QTRY_VERIFY(dialog->property("opened").toBool());
         settle(ui.window);
         auto *sheet = named(ui.root, "exportSheet");
@@ -5905,6 +5936,42 @@ private slots:
         QCOMPARE(ui.backend->exporter()->includeMetadata(), true);
         QCOMPARE(ui.backend->exporter()->includeLocation(), true);
         QVERIFY(ui.snapshot("jpeg"));
+
+        // Keyboard round the dialog, both ways: an option that takes focus is scrolled into view.
+        if (size.height() == 480) {
+            auto *options = named(ui.root, "exportOptionsFlick");
+            QVERIFY(options);
+            QVERIFY(options->property("contentHeight").toReal() > options->height());
+            for (const bool back : {false, true}) {
+                int visited = 0;
+                int scrolls = 0;
+                do {
+                    const qreal before = options->property("contentY").toReal();
+                    if (back)
+                        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+                    else
+                        pressKey(ui.window, Qt::Key_Tab);
+                    settle(ui.window);
+                    QQuickItem *focused = ui.window->activeFocusItem();
+                    QVERIFY(focused);
+                    QQuickItem *ancestor = focused;
+                    while (ancestor && ancestor != options)
+                        ancestor = ancestor->parentItem();
+                    if (ancestor) {
+                        const QRectF place = focused->mapRectToItem(options, focused->boundingRect());
+                        QVERIFY2(QRectF(0, 0, options->width(), options->height()).adjusted(-0.5, -0.5, 0.5, 0.5).contains(place),
+                                 qPrintable(QString("%1 at %2..%3 of %4").arg(focused->objectName())
+                                                .arg(place.top()).arg(place.bottom()).arg(options->height())));
+                        ++visited;
+                    }
+                    if (!qFuzzyCompare(1 + before, 1 + options->property("contentY").toReal()))
+                        ++scrolls;
+                    QVERIFY2(visited < 40, "focus never came back to Export");
+                } while (!confirmBtn->hasActiveFocus());
+                QVERIFY(visited >= 10); // formats, quality, sizes and the privacy toggles
+                QVERIFY(scrolls > 0);
+            }
+        }
 
         // 2. Switch format -> TIFF (hides quality, keeps size & privacy), then PDF (shows page size, hides location).
         click(ui.window, named(ui.root, "exportFormat_tiff"));
@@ -5976,6 +6043,23 @@ private slots:
         const QByteArray pdfBytes = fixtures::readFile(albumPdf);
         QVERIFY(pdfBytes.startsWith("%PDF-1.4\n"));
         QVERIFY(pdfBytes.contains("/Count 2"));
+        // Each page holds its photo's pixels, in the album's order.
+        qsizetype at = 0;
+        for (int page = 0; page < 2; ++page) {
+            at = pdfBytes.indexOf("/DCTDecode /Length ", at);
+            QVERIFY(at >= 0);
+            at += qstrlen("/DCTDecode /Length ");
+            const qsizetype length = pdfBytes.mid(at, pdfBytes.indexOf(' ', at) - at).toLongLong();
+            const qsizetype start = pdfBytes.indexOf("stream\n", at) + qstrlen("stream\n");
+            const QImage image = QImage::fromData(pdfBytes.mid(start, length), "JPEG");
+            QCOMPARE(image.size(), QSize(96, 72));
+            const QColor got = image.pixelColor(48, 36);
+            const QColor want = QColor::fromHsv(page * 9, 200, 200); // sel-000, then sel-001
+            QVERIFY2(qAbs(got.red() - want.red()) < 8 && qAbs(got.green() - want.green()) < 8
+                         && qAbs(got.blue() - want.blue()) < 8,
+                     qPrintable(QString("page %1 is %2, not %3").arg(page).arg(got.name(), want.name())));
+            at = start + length;
+        }
 
         // 5. Right-click Shared Album in sidebar -> Export Album… (only exportAlbum, no delete/add!).
         revealInSidebar(sharedRow(ui, "SH1"));

@@ -387,6 +387,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "पुरानी लाइब्रेरी साफ़ नहीं हो सकी। विवरण के लिए डायग्नोस्टिक्स देखें।",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra को %1 या %2 से कनेक्ट नहीं किया जा सका।",
   "Couldn’t connect Chitra to %1.": "Chitra को %1 से कनेक्ट नहीं किया जा सका।",
+  "Couldn’t convert this photo.": "यह तस्वीर कन्वर्ट नहीं हो सकी।",
   "Couldn’t copy %Ln photos": {
     "one": "%Ln फ़ोटो कॉपी नहीं हो सका",
     "other": "%Ln फ़ोटो कॉपी नहीं हो सके"
@@ -420,7 +421,9 @@
   "Couldn’t prepare the photos for dragging.": "ड्रैग करने के लिए फ़ोटो तैयार नहीं हो सके।",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Apple के iCloud सर्वर तक पहुँच नहीं हो सकी। अपना इंटरनेट कनेक्शन जाँचें और पुनः प्रयास करें।",
   "Couldn’t read this album’s photos.": "इस एल्बम की तस्वीरें नहीं पढ़ी जा सकीं।",
+  "Couldn’t read this photo.": "यह तस्वीर नहीं पढ़ी जा सकी।",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "इस कंप्यूटर से पूरी लाइब्रेरी नहीं हटाई जा सकी। Chitra अगली बार शुरू होने पर फिर कोशिश करेगा।",
+  "Couldn’t save the file.": "फ़ाइल सहेजी नहीं जा सकी।",
   "Couldn’t save the pasted image.": "पेस्ट की गई छवि सहेजी नहीं जा सकी।",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "सेटिंग config.toml में सहेजी नहीं जा सकी। विवरण डायग्नोस्टिक्स (D) में हैं।",
   "Couldn’t search your photos": "आपकी फ़ोटो में खोज नहीं हो सकी",
@@ -563,10 +566,6 @@
   "Explore Sample Library": "नमूना लाइब्रेरी देखें",
   "Export": "एक्सपोर्ट करें",
   "Export %1": "%1 एक्सपोर्ट करें",
-  "Export %Ln Originals…": {
-    "one": "%Ln मूल फ़ाइल एक्सपोर्ट करें…",
-    "other": "%Ln मूल फ़ाइलें एक्सपोर्ट करें…"
-  },
   "Export %Ln Photos": {
     "one": "%Ln तस्वीर एक्सपोर्ट करें",
     "other": "%Ln तस्वीरें एक्सपोर्ट करें"
@@ -577,9 +576,8 @@
   },
   "Export Album…": "एल्बम एक्सपोर्ट करें…",
   "Export Original": "मूल एक्सपोर्ट करें",
-  "Export Original…": "मूल एक्सपोर्ट करें…",
-  "Export originals": "मूल फ़ोटो एक्सपोर्ट करें",
   "Export photos": "तस्वीरें एक्सपोर्ट करें",
+  "Export unmodified originals": "बिना बदलाव के मूल एक्सपोर्ट करें",
   "Export “%1”": "“%1” एक्सपोर्ट करें",
   "Exported %1": "%1 एक्सपोर्ट किया गया",
   "Exported %1 of %Ln photos. %2": {
@@ -1024,6 +1022,7 @@
   "This album has no photos to export.": "इस एल्बम में एक्सपोर्ट करने के लिए कोई तस्वीर नहीं है।",
   "This can take a while in a large library.": "बड़ी लाइब्रेरी में इसमें कुछ समय लग सकता है।",
   "This can’t be undone. The photos in your library stay.": "इसे पूर्ववत नहीं किया जा सकता। आपकी लाइब्रेरी के फ़ोटो बने रहेंगे।",
+  "This export format isn’t supported on this computer.": "यह एक्सपोर्ट फ़ॉर्मैट इस कंप्यूटर पर समर्थित नहीं है।",
   "This file is still uploading to iCloud.": "यह फ़ाइल अभी iCloud पर भेजी जा रही है।",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "इससे %1 जगह ख़ाली होगी। आपके फ़ोटो iCloud में बने रहेंगे और फिर से साइन इन करने पर लाइब्रेरी डाउनलोड होगी।",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "यह फ़ोटो डाउनलोड नहीं है, और iCloud तक पहुँच नहीं हो पा रही।",

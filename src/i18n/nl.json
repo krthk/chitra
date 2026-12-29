@@ -387,6 +387,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "Kan de oude bibliotheek niet wissen. Zie Diagnostiek voor details.",
   "Couldn’t connect Chitra to %1 or %2.": "Kan Chitra niet verbinden met %1 of %2.",
   "Couldn’t connect Chitra to %1.": "Kan Chitra niet verbinden met %1.",
+  "Couldn’t convert this photo.": "Kan deze foto niet converteren.",
   "Couldn’t copy %Ln photos": {
     "one": "Kan %Ln foto niet kopiëren",
     "other": "Kan %Ln foto's niet kopiëren"
@@ -420,7 +421,9 @@
   "Couldn’t prepare the photos for dragging.": "Kan de foto's niet voorbereiden om te slepen.",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Kan de iCloud-servers van Apple niet bereiken. Controleer je internetverbinding en probeer het opnieuw.",
   "Couldn’t read this album’s photos.": "Kan de foto’s van dit album niet lezen.",
+  "Couldn’t read this photo.": "Kan deze foto niet lezen.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "De bibliotheek kon niet volledig van deze computer worden verwijderd. Chitra probeert het opnieuw bij de volgende start.",
+  "Couldn’t save the file.": "Kan het bestand niet bewaren.",
   "Couldn’t save the pasted image.": "Kan de geplakte afbeelding niet bewaren.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Kan instelling niet opslaan in config.toml. Diagnostiek (D) heeft details.",
   "Couldn’t search your photos": "Kan niet in je foto’s zoeken",
@@ -563,10 +566,6 @@
   "Explore Sample Library": "Verken voorbeeldbibliotheek",
   "Export": "Exporteren",
   "Export %1": "%1 exporteren",
-  "Export %Ln Originals…": {
-    "one": "Exporteer %Ln origineel…",
-    "other": "Exporteer %Ln originelen…"
-  },
   "Export %Ln Photos": {
     "one": "%Ln foto exporteren",
     "other": "%Ln foto’s exporteren"
@@ -577,9 +576,8 @@
   },
   "Export Album…": "Album exporteren…",
   "Export Original": "Exporteer origineel",
-  "Export Original…": "Exporteer origineel…",
-  "Export originals": "Originele foto('s) exporteren",
   "Export photos": "Foto’s exporteren",
+  "Export unmodified originals": "Onbewerkte originelen exporteren",
   "Export “%1”": "“%1” exporteren",
   "Exported %1": "%1 geëxporteerd",
   "Exported %1 of %Ln photos. %2": {
@@ -1024,6 +1022,7 @@
   "This album has no photos to export.": "Dit album bevat geen foto’s om te exporteren.",
   "This can take a while in a large library.": "Bij een grote bibliotheek kan dit even duren.",
   "This can’t be undone. The photos in your library stay.": "Dit kan niet ongedaan worden gemaakt. De foto’s in je bibliotheek blijven.",
+  "This export format isn’t supported on this computer.": "Deze exportindeling wordt niet ondersteund op deze computer.",
   "This file is still uploading to iCloud.": "Dit bestand is nog onderweg naar iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Dit maakt %1 vrij. Je foto's blijven in iCloud en de bibliotheek wordt gedownload als je weer inlogt.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Deze foto is niet gedownload en iCloud is niet bereikbaar.",

@@ -322,6 +322,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "無法清除舊圖庫。詳情請查看「診斷」。",
   "Couldn’t connect Chitra to %1 or %2.": "無法將 Chitra 連接到 %1 或 %2。",
   "Couldn’t connect Chitra to %1.": "無法將 Chitra 連接到 %1。",
+  "Couldn’t convert this photo.": "無法轉換這張照片。",
   "Couldn’t copy %Ln photos": {
     "other": "無法拷貝 %Ln 張照片"
   },
@@ -352,7 +353,9 @@
   "Couldn’t prepare the photos for dragging.": "無法準備要拖移的照片。",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "無法連線至 Apple 的 iCloud 伺服器。請檢查網際網路連線並重試。",
   "Couldn’t read this album’s photos.": "無法讀取此相簿的照片。",
+  "Couldn’t read this photo.": "無法讀取這張照片。",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "無法從這部電腦上移除整個圖庫。Chitra 會在下次啟動時重試。",
+  "Couldn’t save the file.": "無法儲存檔案。",
   "Couldn’t save the pasted image.": "無法儲存貼上的影像。",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "無法將設定儲存至 config.toml。開啟「診斷」（D）以檢視詳細資訊。",
   "Couldn’t search your photos": "無法搜尋您的照片",
@@ -477,9 +480,6 @@
   "Explore Sample Library": "探索範例圖庫",
   "Export": "輸出",
   "Export %1": "輸出 %1",
-  "Export %Ln Originals…": {
-    "other": "輸出 %Ln 個原始檔…"
-  },
   "Export %Ln Photos": {
     "other": "輸出 %Ln 張照片"
   },
@@ -488,9 +488,8 @@
   },
   "Export Album…": "輸出相簿…",
   "Export Original": "輸出原始檔",
-  "Export Original…": "輸出原始檔…",
-  "Export originals": "輸出原始照片",
   "Export photos": "輸出照片",
+  "Export unmodified originals": "輸出未修改的原始檔",
   "Export “%1”": "輸出「%1」",
   "Exported %1": "已輸出 %1",
   "Exported %1 of %Ln photos. %2": {
@@ -918,6 +917,7 @@
   "This album has no photos to export.": "此相簿沒有可輸出的照片。",
   "This can take a while in a large library.": "圖庫較大時，可能需要一段時間。",
   "This can’t be undone. The photos in your library stay.": "此操作無法還原。您圖庫中的照片會保留。",
+  "This export format isn’t supported on this computer.": "這部電腦不支援此輸出格式。",
   "This file is still uploading to iCloud.": "此檔案仍在傳送至 iCloud。",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "這會釋放 %1。您的照片仍保留在 iCloud 中，再次登入時會下載圖庫。",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "這張照片尚未下載，而且無法連線至 iCloud。",

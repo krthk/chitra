@@ -322,6 +322,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "无法清除旧图库。详情请查看“诊断”。",
   "Couldn’t connect Chitra to %1 or %2.": "无法将 Chitra 连接到 %1 或 %2。",
   "Couldn’t connect Chitra to %1.": "无法将 Chitra 连接到 %1。",
+  "Couldn’t convert this photo.": "无法转换此照片。",
   "Couldn’t copy %Ln photos": {
     "other": "无法复制 %Ln 张照片"
   },
@@ -352,7 +353,9 @@
   "Couldn’t prepare the photos for dragging.": "无法准备要拖移的照片。",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "无法连接到 Apple 的 iCloud 服务器。请检查互联网连接后重试。",
   "Couldn’t read this album’s photos.": "无法读取此相簿中的照片。",
+  "Couldn’t read this photo.": "无法读取此照片。",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "无法从此电脑上移除整个图库。Chitra 会在下次启动时重试。",
+  "Couldn’t save the file.": "无法保存文件。",
   "Couldn’t save the pasted image.": "无法保存粘贴的图像。",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "无法将设置保存到 config.toml。打开“诊断”（D）查看详情。",
   "Couldn’t search your photos": "无法搜索你的照片",
@@ -477,9 +480,6 @@
   "Explore Sample Library": "浏览示例图库",
   "Export": "导出",
   "Export %1": "导出 %1",
-  "Export %Ln Originals…": {
-    "other": "导出 %Ln 个原片…"
-  },
   "Export %Ln Photos": {
     "other": "导出 %Ln 张照片"
   },
@@ -488,9 +488,8 @@
   },
   "Export Album…": "导出相簿…",
   "Export Original": "导出原片",
-  "Export Original…": "导出原片…",
-  "Export originals": "导出原片",
   "Export photos": "导出照片",
+  "Export unmodified originals": "导出未修改的原片",
   "Export “%1”": "导出“%1”",
   "Exported %1": "已导出 %1",
   "Exported %1 of %Ln photos. %2": {
@@ -918,6 +917,7 @@
   "This album has no photos to export.": "此相簿没有可导出的照片。",
   "This can take a while in a large library.": "图库较大时，可能需要一段时间。",
   "This can’t be undone. The photos in your library stay.": "此操作无法撤销。你图库中的照片会保留。",
+  "This export format isn’t supported on this computer.": "此电脑不支持该导出格式。",
   "This file is still uploading to iCloud.": "此文件仍在上传至 iCloud。",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "这会释放 %1。你的照片仍保留在 iCloud 中，再次登录时会下载图库。",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "此照片尚未下载，而且无法连接 iCloud。",

@@ -322,6 +322,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "이전 보관함을 지울 수 없습니다. 자세한 내용은 진단을 확인하세요.",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra를 %1 또는 %2에 연결할 수 없습니다.",
   "Couldn’t connect Chitra to %1.": "Chitra를 %1에 연결할 수 없습니다.",
+  "Couldn’t convert this photo.": "이 사진을 변환할 수 없습니다.",
   "Couldn’t copy %Ln photos": {
     "other": "사진 %Ln장을 복사할 수 없습니다"
   },
@@ -352,7 +353,9 @@
   "Couldn’t prepare the photos for dragging.": "드래그할 사진을 준비할 수 없습니다.",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Apple의 iCloud 서버에 연결할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요.",
   "Couldn’t read this album’s photos.": "이 앨범의 사진을 읽을 수 없습니다.",
+  "Couldn’t read this photo.": "이 사진을 읽을 수 없습니다.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "이 컴퓨터에서 보관함 전체를 제거하지 못했습니다. 다음에 Chitra를 시작할 때 다시 시도합니다.",
+  "Couldn’t save the file.": "파일을 저장할 수 없습니다.",
   "Couldn’t save the pasted image.": "붙여넣은 이미지를 저장할 수 없습니다.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "설정을 config.toml에 저장할 수 없습니다. 자세한 내용은 진단 (D)을 확인하세요.",
   "Couldn’t search your photos": "사진을 검색할 수 없습니다",
@@ -477,9 +480,6 @@
   "Explore Sample Library": "샘플 보관함 둘러보기",
   "Export": "내보내기",
   "Export %1": "%1 내보내기",
-  "Export %Ln Originals…": {
-    "other": "원본 %Ln개 내보내기…"
-  },
   "Export %Ln Photos": {
     "other": "사진 %Ln장 내보내기"
   },
@@ -488,9 +488,8 @@
   },
   "Export Album…": "앨범 내보내기…",
   "Export Original": "원본 내보내기",
-  "Export Original…": "원본 내보내기…",
-  "Export originals": "원본 사진 내보내기",
   "Export photos": "사진 내보내기",
+  "Export unmodified originals": "수정 전 원본 내보내기",
   "Export “%1”": "“%1” 내보내기",
   "Exported %1": "%1 내보내기 완료",
   "Exported %1 of %Ln photos. %2": {
@@ -918,6 +917,7 @@
   "This album has no photos to export.": "이 앨범에는 내보낼 사진이 없습니다.",
   "This can take a while in a large library.": "보관함이 크면 시간이 걸릴 수 있습니다.",
   "This can’t be undone. The photos in your library stay.": "이 동작은 취소할 수 없습니다. 보관함의 사진은 그대로 남습니다.",
+  "This export format isn’t supported on this computer.": "이 컴퓨터에서는 지원되지 않는 내보내기 형식입니다.",
   "This file is still uploading to iCloud.": "이 파일은 아직 iCloud로 전송 중입니다.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "%1를 확보합니다. 사진은 iCloud에 그대로 있으며 다시 로그인하면 보관함을 다운로드합니다.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "이 사진은 다운로드되지 않았고 iCloud에 연결할 수 없습니다.",

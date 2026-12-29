@@ -647,6 +647,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "تعذّر مسح المكتبة القديمة. راجع «التشخيص» للتفاصيل.",
   "Couldn’t connect Chitra to %1 or %2.": "تعذّر ربط Chitra بـ %1 أو %2.",
   "Couldn’t connect Chitra to %1.": "تعذّر ربط Chitra بـ %1.",
+  "Couldn’t convert this photo.": "تعذر تحويل هذه الصورة.",
   "Couldn’t copy %Ln photos": {
     "zero": "تعذر نسخ %Ln صورة",
     "one": "تعذر نسخ صورة واحدة",
@@ -692,7 +693,9 @@
   "Couldn’t prepare the photos for dragging.": "تعذر تجهيز الصور للسحب.",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "تعذر الوصول إلى خوادم iCloud من Apple. تحقق من اتصالك بالإنترنت وأعد المحاولة.",
   "Couldn’t read this album’s photos.": "تعذّرت قراءة صور هذا الألبوم.",
+  "Couldn’t read this photo.": "تعذّرت قراءة هذه الصورة.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "تعذّرت إزالة المكتبة بالكامل من هذا الكمبيوتر. سيحاول Chitra مجددًا عند تشغيله في المرة القادمة.",
+  "Couldn’t save the file.": "تعذر حفظ الملف.",
   "Couldn’t save the pasted image.": "تعذر حفظ الصورة الملصقة.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "تعذر حفظ الإعداد في config.toml. راجع التشخيص (D) للتفاصيل.",
   "Couldn’t search your photos": "تعذّر البحث في صورك",
@@ -907,14 +910,6 @@
   "Explore Sample Library": "استكشاف المكتبة التجريبية",
   "Export": "تصدير",
   "Export %1": "تصدير %1",
-  "Export %Ln Originals…": {
-    "zero": "تصدير %Ln أصل…",
-    "one": "تصدير أصل واحد…",
-    "two": "تصدير أصلين…",
-    "few": "تصدير %Ln أصول…",
-    "many": "تصدير %Ln أصلًا…",
-    "other": "تصدير %Ln أصل…"
-  },
   "Export %Ln Photos": {
     "zero": "تصدير %Ln صورة",
     "one": "تصدير صورة واحدة",
@@ -933,9 +928,8 @@
   },
   "Export Album…": "تصدير الألبوم…",
   "Export Original": "تصدير الأصل",
-  "Export Original…": "تصدير الأصل…",
-  "Export originals": "تصدير الصور الأصلية",
   "Export photos": "تصدير الصور",
+  "Export unmodified originals": "تصدير الأصول غير المعدّلة",
   "Export “%1”": "تصدير «%1»",
   "Exported %1": "تم تصدير %1",
   "Exported %1 of %Ln photos. %2": {
@@ -1448,6 +1442,7 @@
   "This album has no photos to export.": "لا يحتوي هذا الألبوم على صور لتصديرها.",
   "This can take a while in a large library.": "قد يستغرق هذا بعض الوقت في مكتبة كبيرة.",
   "This can’t be undone. The photos in your library stay.": "لا يمكن التراجع عن ذلك. تبقى الصور الموجودة في مكتبتك.",
+  "This export format isn’t supported on this computer.": "تنسيق التصدير هذا غير مدعوم على هذا الكمبيوتر.",
   "This file is still uploading to iCloud.": "هذا الملف لا يزال في طريقه إلى iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "يوفّر هذا %1. تبقى صورك في iCloud، وتُنزَّل المكتبة عند تسجيل الدخول مجددًا.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "هذه الصورة غير منزّلة، ولا يمكن الوصول إلى iCloud.",

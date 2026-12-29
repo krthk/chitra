@@ -3958,7 +3958,7 @@ private slots:
             for (const auto &[name, tip] : QList<QPair<const char *, QString>>{
                      {"selectionFavoriteButton", "Add 3 Photos to Favorites (F)"},
                      {"selectionAlbumButton", "Add 3 Photos to an Album… (A)"}, {"selectionCopyButton", "Copy 3 Photos (Ctrl+C)"},
-                     {"exportButton", "Export 3 Photos… (Ctrl+Shift+S)"}, {"selectionDeleteButton", "Delete 3 Photos (Del)"}}) {
+                     {"exportButton", "Export 3 Photos… (Ctrl+S)"}, {"selectionDeleteButton", "Delete 3 Photos (Del)"}}) {
                 auto *button = named(ui.root, name);
                 QCOMPARE(QQmlProperty(button, "ToolTip.text", qmlContext(button)).read().toString(), tip);
                 QVERIFY(tip.startsWith(QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name)));
@@ -4017,7 +4017,7 @@ private slots:
         const QString out = ui.dir.filePath("exported");
         QVERIFY(QDir().mkpath(out));
         ui.picker.enqueueDirectory(out);
-        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier);
+        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE(QDir(out).entryList(QDir::Files, QDir::Name), QStringList({"sel-000.PNG", "sel-001.PNG", "sel-002.PNG"}));
 
         // A few ask too, while there is no Undo: Return keeps them, and nothing is sent.

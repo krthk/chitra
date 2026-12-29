@@ -181,7 +181,7 @@ sequenceDiagram
     end
     Prov-->>QML: Render full-window image (P3 -> sRGB)
 
-    Note over User,QML: User hits Ctrl+S (Export Original)
+    Note over User,QML: User hits Ctrl+Shift+S (export unmodified original)
     User->>QML: Export
     QML->>Cache: requestOriginal(assetId) (Tier 2b)
     opt Original not cached
@@ -206,6 +206,9 @@ One export ends in one message that counts every photo, however its files finish
 download, write error). A failed export stays on screen until it is dismissed or the next
 action; another export's success is added below it. When the iCloud session ends or the
 sidecar stops, photos still downloading count as failed, so an export never waits forever.
+A combined PDF is written once, when every page has arrived or failed; while it waits, it keeps
+its own copies of the pages under `<cache>/export/` (reflinks where the disk can), because making
+room for the downloads may evict the cached ones. The folder is emptied at startup.
 
 Every download the UI asks for goes through `Backend::requestAssetFromSource`, which decides
 whether it can arrive (#161). Without a sidecar nothing can. Without a usable session
@@ -267,7 +270,8 @@ Following `omarchy-make-app` conventions:
   - `Alt+←` / `Alt+→` and the mouse's side buttons: back and forward through a session-only history (`NavHistory`, owned by `Backend`, capped at 50 steps). A step stores the view and filter, the grid position by photo identity and how far its row was scrolled past the top (and its place in its day, which stands in for a photo that has not loaded yet), the open photo, and the Places viewport. Opening a view, album, photo or Places, a timeline or search jump, and Show on map add steps; scrolling, focus moves, viewer `←`/`→` and map panning update the current one. `Esc` out of the viewer is a step back. A grid behind Back reloads in chunks, so the photo shows at once from the saved step and rejoins its grid once that chunk loads
   - `Shift+Click` / `X`: multi-select photos for batch export
   - `Ctrl+C`: copy current photo (edited JPEG) to clipboard; a video is copied as a file URL, staged under `<cache>/clipboard/` (latest copy only)
-  - `Ctrl+S`: export original(s) via `xdg-desktop-portal`
+  - `Ctrl+S`: open the Export dialog (`ExportSheet.qml`, state in `ExportController`) for the current or selected photos
+  - `Ctrl+Shift+S`: export unmodified original(s) via `xdg-desktop-portal`, without the dialog
   - `Ctrl+O`: open the current photo or video with an app picked in the desktop's chooser
   - `F`: toggle the current photo/video’s iCloud favorite (write switch and capability required)
   - `R`: manual refresh (`changes/zone` sync)
