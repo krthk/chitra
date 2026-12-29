@@ -72,7 +72,13 @@ def migrations_clash(root: Path, sha: str) -> bool:
     if numbers and numbers != list(range(numbers[0], numbers[0] + len(numbers))):
         return True
     if "share/migrations/LATEST" in names:
-        latest = (_try_git(root, "show", f"{sha}:share/migrations/LATEST") or "").strip()
+        out = subprocess.run(["git", "show", f"{sha}:share/migrations/LATEST"], cwd=root, capture_output=True)
+        if out.returncode != 0:
+            return True
+        try:
+            latest = out.stdout.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            return True
         if not sql or latest != sql[-1]:
             return True
     return False
