@@ -1324,6 +1324,63 @@ private slots:
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
     }
+
+    void timelineScalesOnLargeMonitor() {
+        UiHarness ui;
+        QVERIFY(ui.init("timeline-large-monitor", "en", false, seedMultiYearCatalog));
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(rail && rail->isVisible());
+
+        // Baseline stays exact 76px at 1440x900 even with the sidebar hidden.
+        ui.window->resize(1440, 900);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(1440, 900));
+        pressChar(ui.window, 'S');
+        settle(ui.window);
+        QCOMPARE(int(rail->width()), 76);
+        pressChar(ui.window, 'S');
+        settle(ui.window);
+
+        // Short wide window (2080x700) respects the height cap and stays exact 76px.
+        ui.window->resize(2080, 700);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2080, 700));
+        settle(ui.window);
+        QCOMPARE(int(rail->width()), 76);
+
+        // Large monitor (2080x1386) scales both Ribbon and Pinned Heatmap.
+        ui.window->resize(2080, 1386);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2080, 1386));
+        settle(ui.window);
+        QVERIFY2(rail->width() > 82, qPrintable(QString::number(rail->width())));
+
+        click(ui.window, named(rail, "timelineStyleToggle"));
+        QTRY_COMPARE(ui.backend->timelineStyle(), QString("heatmap"));
+        settle(ui.window);
+        QVERIFY2(rail->width() > 200, qPrintable(QString::number(rail->width())));
+
+        // Verify unpinned heatmap expands on hover and callout clears the expanded peek panel.
+        click(ui.window, named(rail, "heatmapPinToggle"));
+        QTRY_VERIFY(!ui.backend->heatmapPinned());
+        settle(ui.window);
+        QVERIFY2(rail->width() > 60 && rail->width() < 80, qPrintable(QString::number(rail->width())));
+        auto *heatmap = named(rail, "heatmapTimeline");
+        QVERIFY(heatmap);
+        const QPoint hoverRail = heatmap->mapToScene(QPointF(heatmap->width() / 2.0, heatmap->height() / 2.0)).toPoint();
+        QTest::mouseMove(ui.window, hoverRail);
+        QTRY_VERIFY(heatmap->width() > 200);
+        auto *monthCell = named(rail, "heatmapMonth_2019_3");
+        QVERIFY(monthCell);
+        const QPoint hoverMonth = monthCell->mapToScene(QPointF(monthCell->width() / 2.0, monthCell->height() / 2.0)).toPoint();
+        QTest::mouseMove(ui.window, hoverMonth);
+        auto *callout = named(rail, "timelineCallout");
+        QTRY_VERIFY(callout && callout->isVisible());
+        settle(ui.window);
+        const QRectF calloutRect = sceneRect(callout);
+        const QRectF panelRect = sceneRect(heatmap);
+        QVERIFY2(calloutRect.right() <= panelRect.left() + 0.5,
+                 qPrintable(QStringLiteral("callout right=%1 overlaps panel left=%2")
+                                .arg(calloutRect.right()).arg(panelRect.left())));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(TimelineUiTests, 2)

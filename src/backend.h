@@ -227,6 +227,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QString gridGranularity READ gridGranularity WRITE setGridGranularity NOTIFY gridGranularityChanged)
     Q_PROPERTY(double daysTileZoom READ daysTileZoom WRITE setDaysTileZoom NOTIFY tileZoomChanged)
     Q_PROPERTY(double allTileZoom READ allTileZoom WRITE setAllTileZoom NOTIFY tileZoomChanged)
+    Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY sidebarWidthChanged)
     Q_PROPERTY(QString timelineStyle READ timelineStyle WRITE setTimelineStyle NOTIFY timelineStyleChanged)
     Q_PROPERTY(bool heatmapPinned READ heatmapPinned WRITE setHeatmapPinned NOTIFY heatmapPinnedChanged)
     Q_PROPERTY(bool mediaTypesOpen READ mediaTypesOpen WRITE setMediaTypesOpen NOTIFY sidebarSectionsChanged)
@@ -506,6 +507,9 @@ public:
     double allTileZoom() const { return m_allTileZoom; }
     void setAllTileZoom(double zoom);
     Q_INVOKABLE void resetTileZoom(const QString &mode);
+    int sidebarWidth() const { return m_sidebarWidth; }
+    void setSidebarWidth(int width);
+    Q_INVOKABLE void resetSidebarWidth();
     Q_INVOKABLE QVariantMap computeGridLayout(bool dense, double usableWidth, double screenWidth, double dpr, double zoom) const;
     Q_INVOKABLE int steppedGridColumns(int currentColumns, int dir, int minColumns, int maxColumns,
                                        int autoColumns) const;
@@ -753,6 +757,7 @@ signals:
     void activeMonthChanged();
     void gridGranularityChanged();
     void tileZoomChanged();
+    void sidebarWidthChanged();
     void timelineStyleChanged();
     void heatmapPinnedChanged();
     void sidebarSectionsChanged();
@@ -1277,6 +1282,7 @@ private:
     QString m_gridGranularity = QStringLiteral("days");
     double m_daysTileZoom = 1.0;
     double m_allTileZoom = 1.0;
+    int m_sidebarWidth = 0; // 0 = automatic fluid width
     std::unique_ptr<SettingsStore> m_settings; // settings.ini
     QString m_timelineStyle = QStringLiteral("fisheye");
     bool m_heatmapPinned = true;

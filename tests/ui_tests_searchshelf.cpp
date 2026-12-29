@@ -2467,6 +2467,76 @@ private slots:
         QVERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void shelfScalesOnLargeMonitor() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-large-monitor", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        ui.window->resize(2080, 1386);
+        QTRY_COMPARE(ui.window->contentItem()->size(), QSizeF(2080, 1386));
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        settle(ui.window);
+        const qreal scaledHeight = sceneRect(shelf).height();
+        QVERIFY2(scaledHeight > 155.0, qPrintable(QString::number(scaledHeight)));
+        QVERIFY(shelf->property("frameSize").toInt() > 76);
+        // Second-pass packing on a wide crowded shelf chooses fewer, wider cards than minTileWidth.
+        const QStringList packed = tilesShown(ui);
+        QCOMPARE(packed, (QStringList{"person", "person", "person", "person",
+                                      "place", "place",
+                                      "year", "year", "year", "year",
+                                      "dates"}));
+        QVERIFY2(shelf->property("tileWidth").toInt() >= 135,
+                 qPrintable(QStringLiteral("packed=%1 tileWidth=%2")
+                                .arg(packed.join(", ")).arg(shelf->property("tileWidth").toInt())));
+        // Face portrait sourceSize stays constant across resizes (no repeated face re-decodes).
+        const auto personPicture = [&]() -> QQuickItem * {
+            auto *tile = named(ui.root, "searchShelfTile_person_0");
+            return tile ? named(tile, "picture") : nullptr;
+        };
+        QQuickItem *personPic = nullptr;
+        QTRY_VERIFY((personPic = personPicture()) != nullptr);
+        const QSize faceDecodeSize = personPic->property("sourceSize").toSize();
+        QVERIFY(faceDecodeSize.width() > 0 && faceDecodeSize.height() > 0);
+        ui.window->resize(1440, 900);
+        QTRY_COMPARE(ui.window->contentItem()->size(), QSizeF(1440, 900));
+        settle(ui.window);
+        QTRY_VERIFY((personPic = personPicture()) != nullptr);
+        QCOMPARE(personPic->property("sourceSize").toSize(), faceDecodeSize);
+        ui.window->resize(2080, 1386);
+        QTRY_COMPARE(ui.window->contentItem()->size(), QSizeF(2080, 1386));
+        settle(ui.window);
+        QTRY_VERIFY((personPic = personPicture()) != nullptr);
+        QCOMPARE(personPic->property("sourceSize").toSize(), faceDecodeSize);
+        // Filter to one suggestion so tiles grow to the scaled max width (> 140).
+        typeText(ui.window, "geo");
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"person", "dates"}));
+        settle(ui.window);
+        QVERIFY(shelf->property("tileWidth").toInt() > 140);
+        // Date picker shares the exact same height, keeps cover sourceSize constant, and caps wheel notch.
+        click(ui.window, named(ui.root, "searchShelfTile_dates_0"));
+        QTRY_VERIFY(named(ui.root, "searchDates")->isVisible());
+        settle(ui.window);
+        QCOMPARE(sceneRect(shelf).height(), scaledHeight);
+        auto *datePictures = named(ui.root, "searchDatesPictures");
+        QVERIFY(datePictures);
+        QQuickItem *dateCover = nullptr;
+        QTRY_VERIFY((dateCover = named(datePictures, "cover")) != nullptr);
+        const QSize dateDecodeSize = dateCover->property("sourceSize").toSize();
+        QVERIFY(dateDecodeSize.width() > 0 && dateDecodeSize.height() > 0);
+        ui.window->resize(2560, 1440);
+        QTRY_COMPARE(ui.window->contentItem()->size(), QSizeF(2560, 1440));
+        settle(ui.window);
+        QTRY_VERIFY((dateCover = named(datePictures, "cover")) != nullptr);
+        QCOMPARE(dateCover->property("sourceSize").toSize(), dateDecodeSize);
+        auto *wheel = ui.window->findChild<QObject *>("searchDatesWheelScroller");
+        QVERIFY(wheel);
+        QVERIFY2(wheel->property("pixelsPerNotch").toReal() <= 480.5,
+                 qPrintable(QString::number(wheel->property("pixelsPerNotch").toReal())));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(SearchShelfUiTests, 2)

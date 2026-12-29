@@ -13,6 +13,7 @@ Item {
     signal applicationMenuRequested(bool fromKeyboard)
     property bool applicationMenuOpen: false
     readonly property Item applicationMenuButton: appMenuButton
+    readonly property real windowHeight: Window.height > 0 ? Window.height : 480
     implicitHeight: body.implicitHeight
 
     readonly property bool needsAttention: ["needs_login", "session_expired", "needs_2fa", "adp_blocked", "account_mismatch", "sidecar_missing", "library_not_lockable", "already_open"].includes(backend.authState)
@@ -445,11 +446,17 @@ Item {
         id: details
         parent: statusButton
         objectName: "syncDetailsPopup"
-        // As wide as the header, so it drops over the sidebar and never over photos.
+        readonly property real winHeight: status.windowHeight
+        // As wide as the sidebar header, so it drops over the sidebar and never over photos;
+        // scales up automatically as the fluid/resizable sidebar widens on large monitors.
         x: status.LayoutMirroring.enabled ? 0 : statusButton.width - width
         y: statusButton.height + 6
         width: status.width
-        padding: 12
+        height: Math.min(detailsFlick.implicitHeight + topPadding + bottomPadding, Math.max(180, winHeight - 64))
+        topPadding: 12
+        bottomPadding: 12
+        leftPadding: 4
+        rightPadding: 4
         focus: true
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
@@ -478,8 +485,18 @@ Item {
         }
         function focusAction(index) {
             const items = actions()
-            if (items.length > 0)
-                items[(index + items.length) % items.length].forceActiveFocus(Qt.TabFocusReason)
+            if (items.length > 0) {
+                detailsWheelScroller.stop()
+                detailsFlick.cancelFlick()
+                const target = items[(index + items.length) % items.length]
+                target.forceActiveFocus(Qt.TabFocusReason)
+                const y = target.mapToItem(detailsColumn, 0, 0).y
+                if (y < detailsFlick.contentY)
+                    detailsFlick.contentY = Math.max(0, y)
+                else if (y + target.height > detailsFlick.contentY + detailsFlick.height)
+                    detailsFlick.contentY = Math.min(Math.max(0, detailsFlick.contentHeight - detailsFlick.height),
+                                                     y + target.height - detailsFlick.height)
+            }
         }
         function moveFocus(step, wrap) {
             const items = actions()
@@ -495,6 +512,9 @@ Item {
         }
         onAboutToShow: {
             fromKeyboard = statusButton.activeFocus
+            detailsWheelScroller.stop()
+            detailsFlick.cancelFlick()
+            detailsFlick.contentY = 0
             if (theme.animations)
                 detailsGrow.restart()
         }
@@ -517,11 +537,18 @@ Item {
             border.color: theme.colors.selection
             radius: Math.min(8, theme.radius)
         }
-        contentItem: ColumnLayout {
+        contentItem: Flickable {
+            id: detailsFlick
+            objectName: "syncDetailsFlick"
+            readonly property int gutterX: 8
             focus: true
-            // Popups live in the window overlay, outside the mirrored sidebar.
-            LayoutMirroring.enabled: status.LayoutMirroring.enabled
-            LayoutMirroring.childrenInherit: true
+            activeFocusOnTab: false
+            clip: true
+            contentWidth: width
+            contentHeight: detailsColumn.implicitHeight
+            implicitWidth: detailsColumn.implicitWidth + gutterX * 2
+            implicitHeight: detailsColumn.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
             Keys.onTabPressed: details.moveFocus(1, false)
             Keys.onBacktabPressed: details.moveFocus(-1, false)
             Keys.onDownPressed: details.moveFocus(1, true)
@@ -544,7 +571,21 @@ Item {
                     event.accepted = true
                 }
             }
-            spacing: 4
+
+            WheelScroller {
+                id: detailsWheelScroller
+                objectName: "syncDetailsWheelScroller"
+                flickable: detailsFlick
+            }
+
+            ColumnLayout {
+                id: detailsColumn
+                x: detailsFlick.gutterX
+                width: Math.max(0, detailsFlick.width - detailsFlick.gutterX * 2)
+                // Popups live in the window overlay, outside the mirrored sidebar.
+                LayoutMirroring.enabled: status.LayoutMirroring.enabled
+                LayoutMirroring.childrenInherit: true
+                spacing: 4
             Label {
                 objectName: "syncStatusLabel"
                 textFormat: Text.PlainText
@@ -851,6 +892,7 @@ Item {
                 visible: backend.authState === "needs_login" && backend.wholeLibraryCount > 0
                 text: qsTr("Remove Library from This Computer…")
                 onClicked: details.closeThen(status.libraryRemovalRequested)
+            }
             }
         }
     }

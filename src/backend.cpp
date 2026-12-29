@@ -284,6 +284,8 @@ void Backend::initialize(bool autoStartICloud) {
     m_utilitiesOpen = m_settings->value(QStringLiteral("ui/utilities_open"), false).toBool();
     m_daysTileZoom = grid::clampZoom(m_settings->value(QStringLiteral("ui/days_tile_zoom"), 1.0).toDouble());
     m_allTileZoom = grid::clampZoom(m_settings->value(QStringLiteral("ui/all_tile_zoom"), 1.0).toDouble());
+    const int savedSidebarWidth = m_settings->value(QStringLiteral("ui/sidebar_width"), 0).toInt();
+    m_sidebarWidth = savedSidebarWidth > 0 ? qBound(180, savedSidebarWidth, 400) : 0;
     m_syncPaused = m_settings->value(QStringLiteral("icloud/sync_paused"), false).toBool();
     m_library = libraryFromKey(m_settings->value(QStringLiteral("ui/library")).toString());
     m_albumSortOrder = normalizeAlbumSortOrder(
@@ -4359,6 +4361,19 @@ void Backend::resetTileZoom(const QString &mode) {
         setAllTileZoom(1.0);
     else
         setDaysTileZoom(1.0);
+}
+
+void Backend::setSidebarWidth(int width) {
+    const int clamped = width > 0 ? qBound(180, width, 400) : 0;
+    if (m_sidebarWidth == clamped)
+        return;
+    m_sidebarWidth = clamped;
+    m_settings->setValue(QStringLiteral("ui/sidebar_width"), clamped);
+    emit sidebarWidthChanged();
+}
+
+void Backend::resetSidebarWidth() {
+    setSidebarWidth(0);
 }
 
 QVariantMap Backend::computeGridLayout(bool dense, double usableWidth, double screenWidth, double dpr, double zoom) const {

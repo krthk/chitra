@@ -2011,6 +2011,51 @@ private slots:
         atRest();
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void searchBoxBoundsOnWideMonitor_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<int>("width");
+        QTest::addColumn<int>("height");
+        for (const char *lang : {"en", "ar"}) {
+            QTest::addRow("%s-2080", lang) << QString(lang) << 2080 << 1386;
+            QTest::addRow("%s-2560", lang) << QString(lang) << 2560 << 1440;
+        }
+    }
+    void searchBoxBoundsOnWideMonitor() {
+        QFETCH(QString, language);
+        QFETCH(int, width);
+        QFETCH(int, height);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("search-wide-%1-%2").arg(language).arg(width), language, false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.window->resize(width, height);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(width, height));
+        settle(ui.window);
+        const qreal resting = sceneRect(named(ui.root, "searchBox")).width();
+        QVERIFY2(resting > 240.0 && resting <= 380.0, qPrintable(QString::number(resting)));
+        pressChar(ui.window, '/');
+        typeText(ui.window, "rose");
+        QTRY_VERIFY_WITH_TIMEOUT(!readingPieces(ui).isEmpty(), kWorkerMs);
+        settle(ui.window);
+        const qreal active = sceneRect(named(ui.root, "searchBox")).width();
+        QVERIFY2(active >= resting && active <= 620.5, qPrintable(QString::number(active)));
+        const QRectF bar = sceneRect(named(ui.root, "gridBar"));
+        const QRectF line = sceneRect(named(ui.root, "searchReading"));
+        const QRectF box = sceneRect(named(ui.root, "searchBox"));
+        QVERIFY(bar.contains(line) && !line.intersects(box));
+        const QRectF lead = sceneRect(named(ui.root, "searchReadingLead"));
+        const QRectF last = sceneRect(readingPieces(ui).last());
+        const bool rtl = language == "ar";
+        QVERIFY(named(ui.root, "searchReadingLead")->isVisible());
+        // Reading sits beside the search box rather than stranded across the wide bar.
+        if (rtl)
+            QVERIFY2(lead.left() > last.right() && last.left() >= box.right() - 0.5 && last.left() - box.right() < 40.0,
+                     qPrintable(QStringLiteral("RTL reading gap=%1").arg(last.left() - box.right())));
+        else
+            QVERIFY2(lead.right() < last.left() && box.left() >= last.right() - 0.5 && box.left() - last.right() < 40.0,
+                     qPrintable(QStringLiteral("LTR reading gap=%1").arg(box.left() - last.right())));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(SearchUiTests, 2)

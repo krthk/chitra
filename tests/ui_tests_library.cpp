@@ -4111,6 +4111,14 @@ private slots:
                 QCOMPARE(covers[expected[i]]->count(), 0);
             }
         }
+        // Resizing across the surfaceScale threshold (1440x900) must not reload any album cover.
+        for (const QSize size : {QSize(2080, 1386), QSize(1120, 740)}) {
+            ui.window->resize(size);
+            QTRY_COMPARE(ui.root->size().toSize(), size);
+            settle(ui.window);
+            for (const QString &id : ids)
+                QCOMPARE(covers[id]->count(), 0);
+        }
         // The rows still open what they name.
         click(ui.window, named(ui.root, "userAlbum_1"));
         QTRY_COMPARE(ui.backend->activeAlbumId(), ids[1]);
@@ -5653,6 +5661,149 @@ private slots:
             QVERIFY(!isDeletedInDb(ui.dir.filePath("data/catalog.db"), "geo-0"));
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
+    }
+
+    void sidebarFluidAndDraggableWidth_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addRow("en") << QString("en");
+        QTest::addRow("ar") << QString("ar");
+    }
+    void sidebarFluidAndDraggableWidth() {
+        QFETCH(QString, language);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("sidebar-resize-%1").arg(language), language, false, seedMultiYearCatalog));
+        const bool rtl = language == "ar";
+        auto *sidebar = named(ui.root, "sidebar");
+        auto *handle = named(ui.root, "sidebarResizeHandle");
+        auto *grip = named(ui.root, "sidebarResizeGrip");
+        QVERIFY(sidebar && handle && grip && grip->isVisible());
+        QVERIFY(sceneRect(handle).adjusted(-1, -1, 1, 1).contains(sceneRect(grip)));
+
+        // Automatic fluid width expands on large monitors.
+        ui.window->resize(2080, 1386);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2080, 1386));
+        settle(ui.window);
+        QVERIFY2(sidebar->width() > 260, qPrintable(QString::number(sidebar->width())));
+        QCOMPARE(ui.backend->sidebarWidth(), 0);
+
+        // Dragging near BOTH edges of the 9px handle delivers pointer events cleanly.
+        const qreal beforeDrag = sidebar->width();
+        const int widenDelta = rtl ? -60 : 60;
+        const QPoint leftEdge = handle->mapToScene(QPointF(1.0, handle->height() / 2.0)).toPoint();
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, leftEdge);
+        QTest::mouseMove(ui.window, leftEdge + QPoint(widenDelta, 0));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, leftEdge + QPoint(widenDelta, 0));
+        settle(ui.window);
+        QVERIFY2(ui.backend->sidebarWidth() >= int(beforeDrag) + 50,
+                 qPrintable(QStringLiteral("left-edge before=%1 after=%2").arg(beforeDrag).arg(ui.backend->sidebarWidth())));
+        const int afterWiden = ui.backend->sidebarWidth();
+        const QPoint rightEdge = handle->mapToScene(QPointF(handle->width() - 1.0, handle->height() / 2.0)).toPoint();
+        const int narrowDelta = rtl ? 40 : -40;
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, rightEdge);
+        QTest::mouseMove(ui.window, rightEdge + QPoint(narrowDelta, 0));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, rightEdge + QPoint(narrowDelta, 0));
+        settle(ui.window);
+        QVERIFY2(ui.backend->sidebarWidth() <= afterWiden - 30,
+                 qPrintable(QStringLiteral("right-edge before=%1 after=%2").arg(afterWiden).arg(ui.backend->sidebarWidth())));
+        const int saved = ui.backend->sidebarWidth();
+
+        // Shrinking the window clamps the rendered width without clobbering the saved preference.
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        settle(ui.window);
+        QVERIFY(sidebar->width() <= qRound(720 * 0.4) + 1);
+        QCOMPARE(ui.backend->sidebarWidth(), saved);
+
+        // Double-clicking the handle resets back to automatic fluid width.
+        const QPoint dbl = handle->mapToScene(QPointF(handle->width() / 2.0, handle->height() / 2.0)).toPoint();
+        QTest::mouseDClick(ui.window, Qt::LeftButton, Qt::NoModifier, dbl);
+        settle(ui.window);
+        QCOMPARE(ui.backend->sidebarWidth(), 0);
+        QTRY_COMPARE(int(sidebar->width()), 220);
+
+        // Keyboard resizing (RTL-aware) and focus safety without moving grid selection.
+        const int focusedBefore = ui.backend->focusedIndex();
+        handle->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(handle->hasActiveFocus());
+        const int widthBeforeKeys = int(sidebar->width());
+        const Qt::Key widenKey = rtl ? Qt::Key_Left : Qt::Key_Right;
+        const Qt::Key narrowKey = rtl ? Qt::Key_Right : Qt::Key_Left;
+        pressKey(ui.window, widenKey);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeKeys + 12);
+        pressKey(ui.window, widenKey, Qt::ShiftModifier);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeKeys + 44);
+        pressKey(ui.window, narrowKey);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeKeys + 32);
+        pressKey(ui.window, Qt::Key_Home);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 180);
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), qMin(400, qRound(720 * 0.4)));
+        // Modified shortcuts (Ctrl+0 zoom reset, Alt+Left/Right history) still work while focused.
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(gridArea);
+        const int widthBeforeShortcuts = ui.backend->sidebarWidth();
+        pressChar(ui.window, '-');
+        QTRY_VERIFY(gridArea->property("currentTileZoom").toReal() < 1.0);
+        handle->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(handle->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_0, Qt::ControlModifier);
+        QTRY_COMPARE(gridArea->property("currentTileZoom").toReal(), 1.0);
+        QCOMPARE(ui.backend->sidebarWidth(), widthBeforeShortcuts);
+        ui.backend->setView("favorites");
+        QTRY_COMPARE(ui.backend->activeView(), QString("favorites"));
+        handle->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(handle->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Left, Qt::AltModifier);
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(ui.backend->sidebarWidth(), widthBeforeShortcuts);
+        pressKey(ui.window, Qt::Key_Right, Qt::AltModifier);
+        QTRY_COMPARE(ui.backend->activeView(), QString("favorites"));
+        QCOMPARE(ui.backend->sidebarWidth(), widthBeforeShortcuts);
+        // Space while the handle has focus is consumed without opening a photo or resetting width.
+        pressKey(ui.window, Qt::Key_Space);
+        settle(ui.window);
+        QVERIFY(!ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->sidebarWidth(), widthBeforeShortcuts);
+        ui.backend->setView("all");
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        handle->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(handle->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_0);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 0);
+        QTRY_COMPARE(int(sidebar->width()), 220);
+        QCOMPARE(ui.backend->focusedIndex(), focusedBefore);
+
+        // Screen-reader actions and accessible value/range interface stay in sync.
+        auto *iface = QAccessible::queryAccessibleInterface(handle);
+        QVERIFY(iface && iface->actionInterface() && iface->valueInterface());
+        auto *actions = iface->actionInterface();
+        auto *val = iface->valueInterface();
+        QCOMPARE(val->minimumValue().toInt(), 180);
+        QCOMPARE(val->maximumValue().toInt(), qMin(400, qRound(720 * 0.4)));
+        QTRY_COMPARE(val->currentValue().toInt(), 220);
+        actions->doAction(QAccessibleActionInterface::increaseAction());
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 236);
+        QTRY_COMPARE(val->currentValue().toInt(), 236);
+        actions->doAction(QAccessibleActionInterface::decreaseAction());
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 220);
+        QTRY_COMPARE(val->currentValue().toInt(), 220);
+        val->setCurrentValue(250);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 250);
+        QTRY_COMPARE(val->currentValue().toInt(), 250);
+        actions->doAction(QAccessibleActionInterface::pressAction());
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 0);
+        QTRY_COMPARE(val->currentValue().toInt(), 220);
+
+        // Hiding the sidebar while the handle is focused hands focus back to visible content.
+        handle->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(handle->hasActiveFocus());
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(!sidebar->isVisible());
+        QTRY_VERIFY(!handle->hasActiveFocus());
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(sidebar->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
 

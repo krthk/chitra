@@ -3000,6 +3000,127 @@ private slots:
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
     }
+
+    void infoPanelScalesAndExposureFits() {
+        UiHarness ui;
+        QVERIFY(ui.init("info-panel-scale", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            if (!seedInfoCatalog(dataDir, rootDir))
+                return false;
+            // Overwrite info-0's thumb with all 5 EXIF exposure tags (long values) so infoExposure renders.
+            auto be16 = [](quint16 v) { return QByteArray(1, char(v >> 8)) + QByteArray(1, char(v & 0xff)); };
+            auto be32 = [&](quint32 v) { return be16(quint16(v >> 16)) + be16(quint16(v & 0xffff)); };
+            auto entry = [&](quint16 tag, quint16 type, quint32 count, quint32 valOrOff) {
+                return be16(tag) + be16(type) + be32(count) + be32(valOrOff);
+            };
+            const QByteArray make("Sony\0\0", 6);
+            const QByteArray model("ILCE-7CM2\0", 10);
+            const quint32 ifd0Size = 2 + 3 * 12 + 4;
+            const quint32 makeOff = 8 + ifd0Size;
+            const quint32 modelOff = makeOff + quint32(make.size());
+            const quint32 exifIfdOff = modelOff + quint32(model.size());
+            const quint32 exifIfdSize = 2 + 5 * 12 + 4;
+            const quint32 ratOff = exifIfdOff + exifIfdSize;
+            QByteArray tiff("MM\x00\x2a\x00\x00\x00\x08", 8);
+            tiff += be16(3);
+            tiff += entry(0x010F, 2, quint32(make.size()), makeOff);
+            tiff += entry(0x0110, 2, quint32(model.size()), modelOff);
+            tiff += entry(0x8769, 4, 1, exifIfdOff);
+            tiff += be32(0) + make + model;
+            tiff += be16(5);
+            tiff += entry(0x829A, 5, 1, ratOff);          // ExposureTime 1/1250
+            tiff += entry(0x829D, 5, 1, ratOff + 8);      // FNumber f/1.8 (178/100)
+            tiff += entry(0x8827, 3, 1, 12800u << 16);    // ISO 12800 (SHORT left-aligned in 4B value field)
+            tiff += entry(0x9204, 10, 1, ratOff + 16);    // ExposureBias -1.3 EV (-13/10)
+            tiff += entry(0xA405, 3, 1, 120u << 16);      // FocalLength35mm 120 mm
+            tiff += be32(0);
+            tiff += be32(1) + be32(1250);
+            tiff += be32(178) + be32(100);
+            tiff += be32(quint32(-13)) + be32(10);
+
+            QImage img(96, 72, QImage::Format_RGB32);
+            img.fill(QColor("#d04040"));
+            QByteArray jpeg;
+            QBuffer buf(&jpeg);
+            buf.open(QIODevice::WriteOnly);
+            if (!img.save(&buf, "JPEG"))
+                return false;
+            const QByteArray payload = QByteArray("Exif\0\0", 6) + tiff;
+            jpeg = jpeg.left(2) + QByteArray("\xff\xe1", 2) + be16(quint16(payload.size() + 2)) + payload + jpeg.mid(2);
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open())
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            return !cache.storeBytes("t-info-0", chitra::CacheTier::Thumb, "jpg", jpeg).isEmpty();
+        }));
+        auto *first = ui.visibleTile("icloud|info-0");
+        QVERIFY(first);
+        click(ui.window, first);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 0);
+        ui.backend->info()->setOpen(true);
+        QTRY_VERIFY(named(ui.root, "infoPanel") && named(ui.root, "infoPanel")->isVisible());
+        auto *drawer = named(ui.root, "infoPanel");
+        QTRY_VERIFY(named(drawer, "infoMap") && named(drawer, "infoMap")->isVisible());
+        auto *map = named(drawer, "infoMap");
+
+        // Baseline windows (1250x900 and 1440x900) keep exact 300px drawer and 104px map height.
+        for (const QSize base : {QSize(1250, 900), QSize(1440, 900)}) {
+            ui.window->resize(base);
+            QTRY_COMPARE(ui.root->size().toSize(), base);
+            settle(ui.window);
+            QCOMPARE(int(drawer->width()), 300);
+            QCOMPARE(int(map->height()), 104);
+        }
+
+        // Large monitor widens drawer (<= 360) and grows offline map preview height.
+        ui.window->resize(2080, 1386);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2080, 1386));
+        settle(ui.window);
+        QVERIFY2(drawer->width() > 330 && drawer->width() <= 360, qPrintable(QString::number(drawer->width())));
+        QVERIFY2(map->height() > 125, qPrintable(QString::number(map->height())));
+
+        // Narrow minimum window requires all 5 exposure labels visible, inside strip, and non-overlapping.
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        settle(ui.window);
+        auto *exposure = named(drawer, "infoExposure");
+        QTRY_VERIFY(exposure && exposure->isVisible());
+        const QRectF stripRect = sceneRect(exposure).adjusted(-0.5, -0.5, 0.5, 0.5);
+        QList<QQuickItem *> labels;
+        std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+            for (auto *child : item->childItems()) {
+                if (child->isVisible() && child->property("text").isValid() && !child->property("text").toString().isEmpty())
+                    labels.append(child);
+                collect(child);
+            }
+        };
+        collect(exposure);
+        QCOMPARE(labels.size(), 5);
+        std::sort(labels.begin(), labels.end(), [](QQuickItem *a, QQuickItem *b) {
+            return sceneRect(a).left() < sceneRect(b).left();
+        });
+        QQuickItem *truncated = nullptr;
+        for (int i = 0; i < labels.size(); ++i) {
+            const QRectF r = sceneRect(labels[i]);
+            QVERIFY2(stripRect.contains(r), qPrintable(QStringLiteral("label %1 outside strip").arg(labels[i]->property("text").toString())));
+            const qreal painted = labels[i]->property("paintedWidth").toReal();
+            QVERIFY2(painted <= labels[i]->width() + 0.5,
+                     qPrintable(QStringLiteral("label %1 painted=%2 > width=%3")
+                                    .arg(labels[i]->property("text").toString())
+                                    .arg(painted).arg(labels[i]->width())));
+            if (i > 0)
+                QVERIFY2(r.left() >= sceneRect(labels[i - 1]).right() - 0.5, "exposureStrip labels overlap");
+            if (!truncated && labels[i]->property("truncated").toBool())
+                truncated = labels[i];
+        }
+        // Any truncated exposure value exposes its full text in a plain-text tooltip on hover.
+        QVERIFY2(truncated, "expected at least one truncated exposure label at 720x480");
+        QTest::mouseMove(ui.window, sceneRect(truncated).center().toPoint());
+        auto *tip = truncated->findChild<QObject *>("infoExposureTip");
+        QVERIFY(tip);
+        QTRY_VERIFY(tip->property("visible").toBool());
+        QCOMPARE(tip->property("text").toString(), truncated->property("text").toString());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS(ViewerUiTests)

@@ -22,6 +22,7 @@ FocusScope {
     required property var themeObj
     required property string languageKey
     property bool photosOnly: false
+    property real surfaceScale: 1.0
 
     signal jumpToYearMonthRequested(int year, int month, string label)
     signal jumpToYearRequested(int year)
@@ -29,7 +30,13 @@ FocusScope {
     signal toggleHeatmapPinnedRequested()
 
     readonly property bool isHeatmap: timelineStyle === "heatmap"
-    readonly property int restingWidth: isHeatmap ? (heatmapPinned ? 178 : 58) : 76
+    readonly property int ribbonWidth: Math.round(76 * (1 + (surfaceScale - 1) * 0.65))
+    readonly property int heatmapCompactWidth: Math.round(58 * (1 + (surfaceScale - 1) * 0.5))
+    readonly property int heatmapExpandedWidth: Math.round(178 * (1 + (surfaceScale - 1) * 0.75))
+    readonly property int hmYearColW: Math.round(32 * (1 + (surfaceScale - 1) * 0.35))
+    readonly property int yearLabelPx: Math.round(10 * (1 + (surfaceScale - 1) * 0.35))
+    readonly property int monthLabelPx: Math.round(9 * (1 + (surfaceScale - 1) * 0.35))
+    readonly property int restingWidth: isHeatmap ? (heatmapPinned ? heatmapExpandedWidth : heatmapCompactWidth) : ribbonWidth
     width: restingWidth
 
     property int expandedYear: -1
@@ -355,7 +362,7 @@ FocusScope {
 
                     Label {
                         text: String(yearBand.yearData.yearLabel || "")
-                        font.pixelSize: 10
+                        font.pixelSize: root.yearLabelPx
                         font.bold: yearBand.isActiveYear || yearBand.isExpanded
                         color: (yearBand.isActiveYear || yearBand.isExpanded)
                                ? root.themeObj.accent
@@ -501,7 +508,7 @@ FocusScope {
                 objectName: "heatmapYear_" + hmYearRow.yearValue
                 activeFocusOnTab: true
                 onActiveFocusChanged: if (activeFocus) root.revealKeyboardFocus(this)
-                Layout.preferredWidth: 30
+                Layout.preferredWidth: root.hmYearColW
                 Layout.fillHeight: true
 
                 function activateYear() {
@@ -520,8 +527,12 @@ FocusScope {
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
+                    width: parent.width
+                    elide: Text.ElideRight
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 8
                     text: String(hmYearRow.yearData.yearLabel || "")
-                    font.pixelSize: 10
+                    font.pixelSize: root.yearLabelPx
                     font.bold: hmYearRow.isActiveYear || hmYearBtn.activeFocus
                     color: (hmYearMouse.containsMouse || hmYearRow.isActiveYear || hmYearBtn.activeFocus)
                            ? root.themeObj.accent
@@ -667,11 +678,16 @@ FocusScope {
 
                 Label {
                     anchors.centerIn: parent
+                    width: parent.width - 6
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 8
                     text: {
                         const _lang = root.languageKey
                         return qsTr("Grid")
                     }
-                    font.pixelSize: 10
+                    font.pixelSize: root.yearLabelPx
                     font.bold: true
                     color: fisheyeToggleMouse.containsMouse
                            ? root.themeObj.accent
@@ -1084,7 +1100,8 @@ FocusScope {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: parent.right
-        width: expanded ? (root.heatmapPinned ? 177 : 184) : 57
+        width: expanded ? (root.heatmapPinned ? root.heatmapExpandedWidth - 1 : root.heatmapExpandedWidth + 6)
+                        : root.heatmapCompactWidth - 1
         z: expanded && !root.heatmapPinned ? 15 : 1
         color: root.themeObj.background
         border.width: (!root.heatmapPinned && expanded) ? 1 : 0
@@ -1134,11 +1151,16 @@ FocusScope {
 
                     Label {
                         anchors.centerIn: parent
+                        width: parent.width - 6
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: 8
                         text: {
                             const _lang = root.languageKey
                             return heatmapPanel.expanded ? qsTr("Ribbon") : "≡"
                         }
-                        font.pixelSize: 10
+                        font.pixelSize: root.yearLabelPx
                         font.bold: true
                         color: hmStyleMouse.containsMouse
                                ? root.themeObj.accent
@@ -1181,11 +1203,16 @@ FocusScope {
 
                     Label {
                         anchors.centerIn: parent
+                        width: parent.width - 6
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: 8
                         text: {
                             const _lang = root.languageKey
                             return root.heatmapPinned ? qsTr("Pinned") : qsTr("Peek")
                         }
-                        font.pixelSize: 10
+                        font.pixelSize: root.yearLabelPx
                         font.bold: root.heatmapPinned
                         color: root.heatmapPinned
                                ? root.themeObj.accent
@@ -1214,7 +1241,7 @@ FocusScope {
                 Layout.maximumHeight: 14
                 spacing: 4
 
-                Item { Layout.preferredWidth: 32 }
+                Item { Layout.preferredWidth: root.hmYearColW }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -1227,7 +1254,7 @@ FocusScope {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
                             text: String(modelData.letter || "")
-                            font.pixelSize: 9
+                            font.pixelSize: root.monthLabelPx
                             font.bold: true
                             color: root.themeObj.colors.muted || root.themeObj.foreground
                         }
@@ -1480,9 +1507,9 @@ FocusScope {
                                     Label {
                                         id: heatmapDecadeLabel
                                         Layout.minimumWidth: Math.ceil(heatmapDecadeMinimumText.width)
-                                        Layout.preferredWidth: heatmapPanel.expanded ? 34 : 32
+                                        Layout.preferredWidth: root.hmYearColW
                                         text: root.formatDecade(hmDecadeSlot.decadeValue)
-                                        font.pixelSize: 10
+                                        font.pixelSize: root.yearLabelPx
                                         font.bold: true
                                         fontSizeMode: Text.HorizontalFit
                                         minimumPixelSize: 7
@@ -1567,7 +1594,8 @@ FocusScope {
         visible: root.calloutVisible
         z: 30
         anchors.right: parent.left
-        anchors.rightMargin: root.isHeatmap && !root.heatmapPinned && root.heatmapPeekHovered ? 136 : 10
+        anchors.rightMargin: root.isHeatmap && !root.heatmapPinned && root.heatmapPeekHovered
+                             ? (heatmapPanel.width - root.restingWidth + 10) : 10
         y: Math.round(root.calloutY - height / 2)
         width: calloutCol.implicitWidth + 22
         height: calloutCol.implicitHeight + 12
