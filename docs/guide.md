@@ -560,7 +560,7 @@ much, once; the details are in **Preferences → Search**. It needs
   graphics card at full speed, and it pauses below 20%: the next sync or start with the computer plugged in
   goes on. If something goes wrong, the iCloud menu, Search and People say what, and it
   isn't tried again before the next start unless you choose **Retry Indexing**.
-- **It keeps to the [cache limit](#settings).** Larger images downloaded for this are the first to go when the cache is
+- **It keeps to the [cache limit](#configuration).** Larger images downloaded for this are the first to go when the cache is
   full, before any photo you opened, and nothing is downloaded that would take the place of those. The iCloud menu and
   Search then say so, and the menu offers **Raise Cache Limit…**.
 - **Decide how much it may do** in **Preferences → Search**: *Automatic*, *Downloaded photos only* (the models and
@@ -644,7 +644,7 @@ takes about 1.7 kB per photo.
 With `--json`, `search` adds `"order": "content"` and each photo's `score`;
 `chitra index --json` prints one JSON object per line as it goes. `chitra index` exits with
 0 when done (also when `--fetch` could download nothing), 1 when it can't start, 130 when stopped, and otherwise with
-[the worker's code](architecture.md#image-index-435-445).
+[the worker's code](arch/image-index.md#image-index-435-445).
 
 ### Search by the text in photos
 

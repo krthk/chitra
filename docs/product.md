@@ -106,7 +106,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 
 - [ ] CI's `bench-runtime` and `bench-static` jobs show no unaccepted regression. For changes that target performance, also paste base/head `bin/bench --base-build-dir <base>` numbers from a quiet machine into the PR.
 - [ ] No new work on the GUI thread (I/O, decoding, SQL writes); verified by the GUI-thread watchdog (F0.2).
-- [ ] The [usage recording](architecture.md#usage-recording-q64) shows the feature's speed and failures. Clicks, keys, frames, waits, image loads, notices and Qt warnings are recorded for every feature; a feature whose slow or failing case shows in none of them records an event of its own (Q63).
+- [ ] The [usage recording](arch/recording.md#usage-recording-q64) shows the feature's speed and failures. Clicks, keys, frames, waits, image loads, notices and Qt warnings are recorded for every feature; a feature whose slow or failing case shows in none of them records an event of its own (Q63).
 - [ ] Optional subsystems are not loaded at startup (`bin/bench --startup-modules` shows an unchanged module list).
 - [ ] Acceptance-criteria table written per the chitra-qa change-risk checklist, with evidence for each row.
 - [ ] CI's `pr`, `sanitizer`, `bench-runtime` and `bench-static` jobs pass on the PR. Report any FAIL or NOT_RUN checks. UI changes also run `./bin/qa release` with the PNGs inspected.
@@ -116,7 +116,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - [ ] Works offline; cloud-dependent UI degrades gracefully.
 - [ ] Dark, light and RTL screenshots checked (`./bin/qa release`).
 - [ ] Any schema change ships as a numbered migration in `share/migrations/` with its `sync/src/chitra_sync/migrations/` symlink and an updated `share/migrations/LATEST`.
-- [ ] Docs updated: the [user guide](guide.md) for user-facing changes (README only for headline features), `architecture.md` if a contract changed, this file if a budget or rule changed. The PR closes its issue.
+- [ ] Docs updated: the [user guide](guide.md) for user-facing changes (README only for headline features), the relevant `docs/arch/*.md` (or `architecture.md`) if a contract changed, this file if a budget or rule changed. The PR closes its issue.
 
 ---
 
@@ -470,7 +470,7 @@ tiles get no badge for Shared Library photos for now, and no setting for one.
 
 The Recently Deleted view (Utilities) lists photos in capture-date order, like the other
 filtered views, and is read-only until restore ships. It shows days remaining only when
-iCloud gives a date that makes sense (see [architecture.md](architecture.md#recently-deleted)).
+iCloud gives a date that makes sense (see [arch/sync.md](arch/sync.md#recently-deleted)).
 
 **Q42. Where is Sign Out, and what happens to the library?** ✅ **Decided (2026-12-18):**
 Sign Out… is in the sidebar's iCloud menu, below the account's name, and no longer in
