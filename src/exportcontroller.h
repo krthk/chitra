@@ -55,6 +55,7 @@ public:
                            const QString &albumTitle)> startWithPicker;
         std::function<void(const QString &)> notice;
         std::function<void(const QString &)> error;
+        std::function<QString(int)> skippedUploads; // the notice for this many files left out
     };
 
     ExportController(QThreadPool *pool, CatalogDb *db, SettingsStore *settings, Hooks hooks,

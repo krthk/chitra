@@ -15,6 +15,7 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -22,13 +23,16 @@
 #include "backend.h"
 #include "dragout.h"
 
-#ifdef CHITRA_HAVE_LIBHEIF
+#ifdef CHITRA_HAVE_LIBHEIF_META
 #include <libheif/heif.h>
 #endif
 
 namespace chitra::exporting {
 
 namespace {
+
+constexpr qsizetype kMaxExifPayloadBytes = 4 * 1024 * 1024;
+constexpr qsizetype kMaxJpegApp1TiffBytes = 0xFFFF - 8; // 65527 bytes (2-byte len + 6-byte "Exif\0\0")
 
 // --- Byte-order helpers for TIFF/EXIF ---
 
@@ -69,29 +73,10 @@ quint32 tiffTypeSize(quint16 type) {
     switch (type) {
     case 1: case 2: case 6: case 7: return 1; // BYTE, ASCII, SBYTE, UNDEFINED
     case 3: case 8: return 2;                 // SHORT, SSHORT
-    case 4: case 9: case 11: return 4;        // LONG, SLONG, FLOAT
+    case 4: case 9: case 11: case 13: return 4; // LONG, SLONG, FLOAT, IFD
     case 5: case 10: case 12: return 8;       // RATIONAL, SRATIONAL, DOUBLE
     default: return 0;
     }
-}
-
-bool parseTiffHeader(const QByteArray &data, bool *leOut, quint32 *firstIfdOut) {
-    if (data.size() < 8)
-        return false;
-    const auto *p = reinterpret_cast<const uchar *>(data.constData());
-    bool le = false;
-    if (std::memcmp(p, "II*\0", 4) == 0)
-        le = true;
-    else if (std::memcmp(p, "MM\0*", 4) == 0)
-        le = false;
-    else
-        return false;
-    const quint32 ifd0 = readU32(p + 4, le);
-    if (ifd0 < 8 || quint64(ifd0) + 2 > quint64(data.size()))
-        return false;
-    *leOut = le;
-    *firstIfdOut = ifd0;
-    return true;
 }
 
 // IEEE 802.3 CRC32 for PNG chunks.
@@ -111,7 +96,234 @@ quint32 pngCrc32(const uchar *data, qsizetype len, quint32 crc = 0xFFFFFFFFu) {
     return crc;
 }
 
-QByteArray extractJpegExif(const QByteArray &data) {
+QByteArray convertTiffValues(quint16 type, quint32 n, const uchar *srcBytes, bool srcLe, bool dstLe) {
+    const quint32 elemSz = tiffTypeSize(type);
+    const quint64 totalBytes = quint64(n) * elemSz;
+    QByteArray out(qsizetype(totalBytes), Qt::Uninitialized);
+    auto *dp = reinterpret_cast<uchar *>(out.data());
+    if (srcLe == dstLe || elemSz <= 1) {
+        std::memcpy(dp, srcBytes, size_t(totalBytes));
+        return out;
+    }
+    if (elemSz == 2) {
+        for (quint32 k = 0; k < n; ++k)
+            writeU16(dp + k * 2, readU16(srcBytes + k * 2, srcLe), dstLe);
+    } else if (elemSz == 4) {
+        for (quint32 k = 0; k < n; ++k)
+            writeU32(dp + k * 4, readU32(srcBytes + k * 4, srcLe), dstLe);
+    } else if (elemSz == 8) {
+        for (quint32 k = 0; k < n * 2; ++k)
+            writeU32(dp + k * 4, readU32(srcBytes + k * 4, srcLe), dstLe);
+    }
+    return out;
+}
+
+// Random-access byte source so TIFF metadata parsing works identically on in-memory EXIF blobs
+// AND large on-disk TIFF files without reading pixel strips.
+struct ByteReader {
+    const QByteArray *mem = nullptr;
+    QFile *file = nullptr;
+    qint64 totalSize = 0;
+
+    QByteArray readAt(quint64 off, quint64 len) const {
+        if (off > quint64(totalSize) || len > quint64(totalSize) - off || len > quint64(kMaxExifPayloadBytes))
+            return {};
+        if (mem)
+            return mem->mid(qsizetype(off), qsizetype(len));
+        if (!file || !file->seek(qint64(off)))
+            return {};
+        QByteArray out = file->read(qint64(len));
+        return quint64(out.size()) == len ? out : QByteArray();
+    }
+};
+
+bool parseTiffHeader(const ByteReader &reader, bool *leOut, quint32 *firstIfdOut) {
+    const QByteArray hdr = reader.readAt(0, 8);
+    if (hdr.size() != 8)
+        return false;
+    if (std::memcmp(hdr.constData(), "II*\0", 4) == 0)
+        *leOut = true;
+    else if (std::memcmp(hdr.constData(), "MM\0*", 4) == 0)
+        *leOut = false;
+    else
+        return false;
+    *firstIfdOut = readU32(reinterpret_cast<const uchar *>(hdr.constData()) + 4, *leOut);
+    return *firstIfdOut >= 8;
+}
+
+constexpr quint16 kTagImageWidth = 0x0100;
+constexpr quint16 kTagImageLength = 0x0101;
+constexpr quint16 kTagOrientation = 0x0112;
+constexpr quint16 kTagExifIfd = 0x8769;
+constexpr quint16 kTagGpsIfd = 0x8825;
+constexpr quint16 kTagMakerNote = 0x927C;
+constexpr quint16 kTagPixelXDimension = 0xA002;
+constexpr quint16 kTagPixelYDimension = 0xA003;
+constexpr quint16 kTagInteropIfd = 0xA005;
+constexpr quint32 kMaxTagBytes = 65536;
+
+struct IfdEntry {
+    quint16 type = 0;
+    quint32 count = 0;
+    QByteArray value; // in the byte order of the TIFF being written
+};
+using Ifd = std::map<quint16, IfdEntry>; // TIFF wants entries sorted by tag
+
+IfdEntry longEntry(quint32 v, bool le) {
+    QByteArray value(4, '\0');
+    writeU32(reinterpret_cast<uchar *>(value.data()), v, le);
+    return {4 /* LONG */, 1, value};
+}
+
+// Reads the entries of the IFD at `off` whose tag `keep` accepts, converted to `dstLe` byte order.
+// Skips malformed entries and those over `maxTagBytes`; empty if the IFD can't be read.
+template <typename Keep>
+Ifd readIfd(const ByteReader &reader, quint32 off, bool srcLe, bool dstLe, quint32 maxTagBytes, Keep keep) {
+    Ifd ifd;
+    const QByteArray countBytes = off < 8 ? QByteArray() : reader.readAt(off, 2);
+    if (countBytes.size() != 2)
+        return ifd;
+    const quint16 count = readU16(reinterpret_cast<const uchar *>(countBytes.constData()), srcLe);
+    if (count == 0 || count > 512)
+        return ifd;
+    const QByteArray table = reader.readAt(quint64(off) + 2, quint64(count) * 12);
+    if (table.size() != qsizetype(count) * 12)
+        return ifd;
+    for (quint16 i = 0; i < count; ++i) {
+        const uchar *e = reinterpret_cast<const uchar *>(table.constData()) + i * 12;
+        const quint16 tag = readU16(e, srcLe);
+        const quint16 type = readU16(e + 2, srcLe);
+        const quint32 n = readU32(e + 4, srcLe);
+        const quint64 bytes = quint64(n) * tiffTypeSize(type);
+        if (!keep(tag) || bytes == 0 || bytes > maxTagBytes)
+            continue;
+        const uchar *src = e + 8;
+        QByteArray outOfLine;
+        if (bytes > 4) {
+            outOfLine = reader.readAt(readU32(e + 8, srcLe), bytes);
+            if (quint64(outOfLine.size()) != bytes)
+                continue;
+            src = reinterpret_cast<const uchar *>(outOfLine.constData());
+        }
+        ifd[tag] = {type, n, convertTiffValues(type, n, src, srcLe, dstLe)};
+    }
+    return ifd;
+}
+
+// Appends `ifd` and its out-of-line values to `out`; returns the IFD's offset. No IFD follows it.
+quint32 appendIfd(QByteArray &out, const Ifd &ifd, bool le) {
+    if (out.size() & 1)
+        out.append('\0');
+    const quint32 off = quint32(out.size());
+    QByteArray table(qsizetype(2 + ifd.size() * 12 + 4), '\0');
+    auto *p = reinterpret_cast<uchar *>(table.data());
+    writeU16(p, quint16(ifd.size()), le);
+    p += 2;
+    QByteArray values;
+    for (const auto &[tag, entry] : ifd) {
+        writeU16(p, tag, le);
+        writeU16(p + 2, entry.type, le);
+        writeU32(p + 4, entry.count, le);
+        if (entry.value.size() <= 4) {
+            std::memcpy(p + 8, entry.value.constData(), size_t(entry.value.size()));
+        } else {
+            if (values.size() & 1)
+                values.append('\0');
+            writeU32(p + 8, off + quint32(table.size() + values.size()), le);
+            values.append(entry.value);
+        }
+        p += 12;
+    }
+    out.append(table);
+    out.append(values);
+    return off;
+}
+
+void updateDimension(Ifd &ifd, quint16 tag, int px, bool le) {
+    if (auto it = ifd.find(tag); it != ifd.end() && px > 0)
+        it->second = longEntry(quint32(px), le);
+}
+
+// Everything the Exif IFD holds, except what only makes sense at its old place in the file: the
+// Interop IFD pointer, and the MakerNote with its own offsets (and, at times, location).
+bool keepExifTag(quint16 tag) {
+    return tag != kTagInteropIfd && tag != kTagMakerNote;
+}
+
+bool isSafeMetadataIfd0Tag(quint16 tag) {
+    switch (tag) {
+    case kTagImageWidth:
+    case kTagImageLength:
+    case 0x010E: // ImageDescription
+    case 0x010F: // Make
+    case 0x0110: // Model
+    case kTagOrientation:
+    case 0x011A: // XResolution
+    case 0x011B: // YResolution
+    case 0x0128: // ResolutionUnit
+    case 0x0131: // Software
+    case 0x0132: // DateTime
+    case 0x013B: // Artist
+    case 0x013E: // WhitePoint
+    case 0x013F: // PrimaryChromaticities
+    case 0x0213: // YCbCrPositioning
+    case 0x8298: // Copyright
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Writes a new little-endian TIFF block with the metadata of `reader`'s first image and nothing
+// else, so what isn't copied here (thumbnails, pixel strips, location) can't be left behind.
+QByteArray rebuildCleanMetadataTiff(const ByteReader &reader, bool stripLocation, int newWidth, int newHeight,
+                                    quint32 maxTagBytes = kMaxTagBytes) {
+    constexpr bool le = true;
+    bool srcLe = false;
+    quint32 srcIfd0 = 0;
+    if (!parseTiffHeader(reader, &srcLe, &srcIfd0))
+        return {};
+    Ifd ifd0 = readIfd(reader, srcIfd0, srcLe, le, maxTagBytes, [](quint16 tag) {
+        return isSafeMetadataIfd0Tag(tag) || tag == kTagExifIfd || tag == kTagGpsIfd;
+    });
+
+    QByteArray out("II*\0\0\0\0\0", 8); // the first IFD's offset is filled in below
+    const auto copySubIfd = [&](quint16 pointerTag, auto keep) {
+        const auto it = ifd0.find(pointerTag);
+        if (it == ifd0.end())
+            return;
+        const bool isPointer = it->second.value.size() == 4;
+        const quint32 srcOff = isPointer
+            ? readU32(reinterpret_cast<const uchar *>(it->second.value.constData()), le) : 0;
+        ifd0.erase(it);
+        Ifd sub = readIfd(reader, srcOff, srcLe, le, maxTagBytes, keep);
+        if (sub.empty())
+            return;
+        updateDimension(sub, kTagPixelXDimension, newWidth, le);
+        updateDimension(sub, kTagPixelYDimension, newHeight, le);
+        ifd0[pointerTag] = longEntry(appendIfd(out, sub, le), le);
+    };
+    copySubIfd(kTagExifIfd, keepExifTag);
+    if (stripLocation)
+        ifd0.erase(kTagGpsIfd);
+    else
+        copySubIfd(kTagGpsIfd, [](quint16) { return true; });
+    if (ifd0.empty())
+        return {};
+
+    updateDimension(ifd0, kTagImageWidth, newWidth, le);
+    updateDimension(ifd0, kTagImageLength, newHeight, le);
+    if (auto it = ifd0.find(kTagOrientation); it != ifd0.end()) // the exported pixels are upright
+        it->second = {3 /* SHORT */, 1, QByteArray("\1\0", 2)};
+    const quint32 ifd0Off = appendIfd(out, ifd0, le);
+    writeU32(reinterpret_cast<uchar *>(out.data()) + 4, ifd0Off, le);
+    return out;
+}
+
+QByteArray extractJpegExif(QFile &f) {
+    if (!f.seek(0))
+        return {};
+    const QByteArray data = f.read(512 * 1024);
     const auto *p = reinterpret_cast<const uchar *>(data.constData());
     const qsizetype size = data.size();
     if (size < 4 || p[0] != 0xFF || p[1] != 0xD8)
@@ -137,26 +349,46 @@ QByteArray extractJpegExif(const QByteArray &data) {
     return {};
 }
 
-QByteArray extractPngExif(const QByteArray &data) {
+// Walks PNG chunk headers directly on disk, seeking over IDAT and other chunks so PNGs of any
+// size (> 8 MiB) still yield their eXIf chunk cleanly.
+QByteArray extractPngExif(QFile &f) {
     static const char kPngSig[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1A', '\n'};
-    if (data.size() < 20 || std::memcmp(data.constData(), kPngSig, 8) != 0)
+    if (!f.seek(0))
         return {};
-    qsizetype i = 8;
-    while (i + 12 <= data.size()) {
-        const quint32 len = qFromBigEndian<quint32>(data.constData() + i);
-        const qsizetype chunkTotal = 12 + qsizetype(len);
-        if (len > 16 * 1024 * 1024 || i + chunkTotal > data.size())
+    const QByteArray sig = f.read(8);
+    if (sig.size() != 8 || std::memcmp(sig.constData(), kPngSig, 8) != 0)
+        return {};
+    const qint64 fileSize = f.size();
+    while (f.pos() + 12 <= fileSize) {
+        const QByteArray hdr = f.read(8);
+        if (hdr.size() != 8)
             return {};
-        if (std::memcmp(data.constData() + i + 4, "eXIf", 4) == 0)
-            return data.mid(i + 8, qsizetype(len));
-        if (std::memcmp(data.constData() + i + 4, "IEND", 4) == 0)
+        const quint32 len = qFromBigEndian<quint32>(hdr.constData());
+        const QByteArray type = hdr.mid(4, 4);
+        const qint64 nextChunk = f.pos() + qint64(len) + 4; // payload + CRC
+        if (nextChunk > fileSize)
             return {};
-        i += chunkTotal;
+        if (type == "eXIf") {
+            if (qsizetype(len) > kMaxExifPayloadBytes)
+                return {};
+            const QByteArray payload = f.read(qint64(len));
+            return qsizetype(payload.size()) == qsizetype(len) ? payload : QByteArray();
+        }
+        if (type == "IEND")
+            return {};
+        if (!f.seek(nextChunk))
+            return {};
     }
     return {};
 }
 
-#ifdef CHITRA_HAVE_LIBHEIF
+// Extracts only the metadata IFDs (IFD0 safe tags, ExifIFD, GPSIFD) from an on-disk TIFF file
+// of any size, never reading pixel strips.
+QByteArray extractTiffMetadataOnly(QFile &f) {
+    return rebuildCleanMetadataTiff({nullptr, &f, f.size()}, false, 0, 0);
+}
+
+#ifdef CHITRA_HAVE_LIBHEIF_META
 bool looksLikeHeifHead(const QByteArray &head) {
     if (head.size() < 12 || head.mid(4, 4) != "ftyp")
         return false;
@@ -239,10 +471,9 @@ QByteArray extractHeifExif(const QString &filePath) {
             heif_item_id blockId = 0;
             if (api.get_metadata_ids(handle, "Exif", &blockId, 1) >= 1) {
                 const size_t sz = api.get_metadata_size(handle, blockId);
-                if (sz > 12 && sz <= 4 * 1024 * 1024) {
+                if (sz > 12 && qsizetype(sz) <= kMaxExifPayloadBytes) {
                     QByteArray raw(qsizetype(sz), Qt::Uninitialized);
                     if (api.get_metadata(handle, blockId, raw.data()).code == heif_error_Ok) {
-                        // ISO/IEC 23008-12: 4-byte big-endian offset after those 4 bytes to the TIFF header.
                         const quint32 tiffOffset = qFromBigEndian<quint32>(raw.constData());
                         const qsizetype start = 4 + qsizetype(tiffOffset);
                         if (start + 8 <= raw.size())
@@ -258,72 +489,13 @@ QByteArray extractHeifExif(const QString &filePath) {
 }
 #endif
 
-// Zeroes out a sub-IFD (e.g., GPS IFD) and all out-of-line values it points to so no
-// location bytes remain anywhere inside the sanitized TIFF blob.
-void wipeIfd(QByteArray &tiff, quint32 ifdOff, bool le) {
-    auto *p = reinterpret_cast<uchar *>(tiff.data());
-    const quint64 total = quint64(tiff.size());
-    if (ifdOff < 8 || quint64(ifdOff) + 2 > total)
-        return;
-    const quint16 count = readU16(p + ifdOff, le);
-    if (count > 512)
-        return;
-    const quint64 tableEnd = quint64(ifdOff) + 2 + quint64(count) * 12;
-    if (tableEnd > total)
-        return;
-    for (quint16 i = 0; i < count; ++i) {
-        const quint32 entry = ifdOff + 2 + quint32(i) * 12;
-        const quint16 type = readU16(p + entry + 2, le);
-        const quint32 n = readU32(p + entry + 4, le);
-        const quint64 bytes = quint64(n) * tiffTypeSize(type);
-        if (bytes > 4) {
-            const quint32 valOff = readU32(p + entry + 8, le);
-            if (valOff >= 8 && quint64(valOff) + bytes <= total)
-                std::memset(p + valOff, 0, size_t(bytes));
-        }
-    }
-    const quint64 wipeLen = qMin(total - ifdOff, quint64(2) + quint64(count) * 12 + 4);
-    std::memset(p + ifdOff, 0, size_t(wipeLen));
-}
-
-void updateExifDimensions(QByteArray &tiff, quint32 exifIfdOff, bool le, int newWidth, int newHeight) {
-    if (newWidth <= 0 || newHeight <= 0)
-        return;
-    auto *p = reinterpret_cast<uchar *>(tiff.data());
-    const quint64 total = quint64(tiff.size());
-    if (exifIfdOff < 8 || quint64(exifIfdOff) + 2 > total)
-        return;
-    const quint16 count = readU16(p + exifIfdOff, le);
-    if (count > 512 || quint64(exifIfdOff) + 2 + quint64(count) * 12 > total)
-        return;
-    for (quint16 i = 0; i < count; ++i) {
-        const quint32 entry = exifIfdOff + 2 + quint32(i) * 12;
-        const quint16 tag = readU16(p + entry, le);
-        if (tag != 0xA002 && tag != 0xA003)
-            continue;
-        const quint16 type = readU16(p + entry + 2, le);
-        const quint32 n = readU32(p + entry + 4, le);
-        if (n != 1)
-            continue;
-        const quint32 val = quint32(tag == 0xA002 ? newWidth : newHeight);
-        if (type == 3 && val <= 0xFFFFu) {
-            writeU16(p + entry + 8, quint16(val), le);
-            writeU16(p + entry + 10, 0, le);
-        } else if (type == 4) {
-            writeU32(p + entry + 8, val, le);
-        }
-    }
-}
-
 // Splices an APP1 EXIF segment right after SOI (or JFIF APP0) in a freshly encoded JPEG.
+// The caller keeps `exifTiff` within kMaxJpegApp1TiffBytes.
 QByteArray spliceJpegExif(const QByteArray &jpeg, const QByteArray &exifTiff) {
     if (exifTiff.isEmpty() || jpeg.size() < 4
         || uchar(jpeg[0]) != 0xFF || uchar(jpeg[1]) != 0xD8)
         return jpeg;
-    if (exifTiff.size() + 8 > 0xFFFF)
-        return jpeg; // APP1 max payload is 65533 bytes
 
-    // Place after JFIF APP0 if present right after SOI, else immediately after SOI.
     qsizetype insertAt = 2;
     if (jpeg.size() >= 6 && uchar(jpeg[2]) == 0xFF && uchar(jpeg[3]) == 0xE0) {
         const qsizetype app0Len = (qsizetype(uchar(jpeg[4])) << 8) | uchar(jpeg[5]);
@@ -382,116 +554,14 @@ QByteArray splicePngExif(const QByteArray &png, const QByteArray &exifTiff) {
     return out;
 }
 
-// Re-serializes a TIFF sub-IFD from `srcTiff` (with endianness `srcLe`) appended to `dstTiff`
-// (with endianness `dstLe`), rebasing all out-of-line value offsets. Returns the new IFD offset
-// inside `dstTiff`, or 0 on invalid/empty input.
-quint32 copySubIfdIntoTiff(const QByteArray &srcTiff, quint32 srcIfdOff, bool srcLe,
-                           QByteArray &dstTiff, bool dstLe) {
-    const auto *sp = reinterpret_cast<const uchar *>(srcTiff.constData());
-    const quint64 srcTotal = quint64(srcTiff.size());
-    if (srcIfdOff < 8 || quint64(srcIfdOff) + 2 > srcTotal)
-        return 0;
-    const quint16 count = readU16(sp + srcIfdOff, srcLe);
-    if (count == 0 || count > 512 || quint64(srcIfdOff) + 2 + quint64(count) * 12 > srcTotal)
-        return 0;
-
-    struct Entry {
-        quint16 tag;
-        quint16 type;
-        quint32 count;
-        QByteArray rawValue; // in dstLe byte order
-    };
-    std::map<quint16, Entry> entries;
-
-    auto convertValues = [&](quint16 type, quint32 n, const uchar *srcBytes) -> QByteArray {
-        const quint32 elemSz = tiffTypeSize(type);
-        const quint64 totalBytes = quint64(n) * elemSz;
-        QByteArray out(qsizetype(totalBytes), Qt::Uninitialized);
-        auto *dp = reinterpret_cast<uchar *>(out.data());
-        if (srcLe == dstLe || elemSz <= 1) {
-            std::memcpy(dp, srcBytes, size_t(totalBytes));
-            return out;
-        }
-        if (elemSz == 2) {
-            for (quint32 k = 0; k < n; ++k)
-                writeU16(dp + k * 2, readU16(srcBytes + k * 2, srcLe), dstLe);
-        } else if (elemSz == 4) {
-            for (quint32 k = 0; k < n; ++k)
-                writeU32(dp + k * 4, readU32(srcBytes + k * 4, srcLe), dstLe);
-        } else if (elemSz == 8) {
-            // RATIONAL / SRATIONAL: two 32-bit integers per element.
-            for (quint32 k = 0; k < n * 2; ++k)
-                writeU32(dp + k * 4, readU32(srcBytes + k * 4, srcLe), dstLe);
-        }
-        return out;
-    };
-
-    for (quint16 i = 0; i < count; ++i) {
-        const quint32 e = srcIfdOff + 2 + quint32(i) * 12;
-        const quint16 tag = readU16(sp + e, srcLe);
-        const quint16 type = readU16(sp + e + 2, srcLe);
-        const quint32 n = readU32(sp + e + 4, srcLe);
-        // Skip nested InteropIFD pointer (0xA005) and MakerNote (0x927C: contains internal raw
-        // offsets relative to the original TIFF base that can't be safely rebased).
-        if (tag == 0xA005 || tag == 0x927C)
-            continue;
-        const quint32 elemSz = tiffTypeSize(type);
-        if (elemSz == 0 || n == 0 || quint64(n) * elemSz > 65536)
-            continue;
-        const quint64 totalBytes = quint64(n) * elemSz;
-        const uchar *valPtr = nullptr;
-        if (totalBytes <= 4) {
-            valPtr = sp + e + 8;
-        } else {
-            const quint32 valOff = readU32(sp + e + 8, srcLe);
-            if (valOff < 8 || quint64(valOff) + totalBytes > srcTotal)
-                continue;
-            valPtr = sp + valOff;
-        }
-        entries[tag] = {tag, type, n, convertValues(type, n, valPtr)};
-    }
-    if (entries.empty())
-        return 0;
-
-    if (dstTiff.size() & 1)
-        dstTiff.append('\0');
-    const quint32 newIfdOff = quint32(dstTiff.size());
-    const quint32 ifdBytes = 2 + quint32(entries.size()) * 12 + 4;
-    QByteArray ifdBuf(int(ifdBytes), '\0');
-    auto *ip = reinterpret_cast<uchar *>(ifdBuf.data());
-    writeU16(ip, quint16(entries.size()), dstLe);
-
-    QByteArray extraData;
-    quint32 extraBase = newIfdOff + ifdBytes;
-    int idx = 0;
-    for (const auto &[tag, entry] : entries) {
-        uchar *ep = ip + 2 + idx * 12;
-        writeU16(ep, entry.tag, dstLe);
-        writeU16(ep + 2, entry.type, dstLe);
-        writeU32(ep + 4, entry.count, dstLe);
-        if (entry.rawValue.size() <= 4) {
-            std::memcpy(ep + 8, entry.rawValue.constData(), size_t(entry.rawValue.size()));
-        } else {
-            if (extraData.size() & 1)
-                extraData.append('\0');
-            const quint32 off = extraBase + quint32(extraData.size());
-            writeU32(ep + 8, off, dstLe);
-            extraData.append(entry.rawValue);
-        }
-        ++idx;
-    }
-    // next IFD = 0 (already zero-filled)
-    dstTiff.append(ifdBuf);
-    dstTiff.append(extraData);
-    return newIfdOff;
-}
-
-// Merges selected IFD0 metadata tags (Make, Model, Software, DateTime, Artist, Copyright) and
-// rebased ExifIFD + GPSIFD from `exifTiff` into a freshly written TIFF produced by QImageWriter.
+// Merges selected IFD0 metadata tags and rebased ExifIFD + GPSIFD from `exifTiff` into a freshly
+// written TIFF produced by QImageWriter.
 QByteArray spliceTiffExif(QByteArray tiff, const QByteArray &exifTiff) {
     bool dstLe = false, srcLe = false;
     quint32 dstIfd0 = 0, srcIfd0 = 0;
-    if (!parseTiffHeader(tiff, &dstLe, &dstIfd0) || !parseTiffHeader(exifTiff, &srcLe, &srcIfd0))
+    const ByteReader srcReader{&exifTiff, nullptr, exifTiff.size()};
+    if (!parseTiffHeader({&tiff, nullptr, tiff.size()}, &dstLe, &dstIfd0) || !parseTiffHeader(srcReader, &srcLe, &srcIfd0)
+        || quint64(dstIfd0) + 2 > quint64(tiff.size()))
         return tiff;
 
     const auto *dp = reinterpret_cast<const uchar *>(tiff.constData());
@@ -499,7 +569,6 @@ QByteArray spliceTiffExif(QByteArray tiff, const QByteArray &exifTiff) {
     if (dstCount == 0 || dstCount > 512 || quint64(dstIfd0) + 2 + quint64(dstCount) * 12 + 4 > quint64(tiff.size()))
         return tiff;
 
-    // Collect existing IFD0 entries verbatim (keeping their existing inline/out-of-line data untouched).
     std::map<quint16, QByteArray> merged;
     for (quint16 i = 0; i < dstCount; ++i) {
         const quint32 e = dstIfd0 + 2 + quint32(i) * 12;
@@ -508,72 +577,41 @@ QByteArray spliceTiffExif(QByteArray tiff, const QByteArray &exifTiff) {
     }
     const quint32 dstNextIfd = readU32(dp + dstIfd0 + 2 + quint32(dstCount) * 12, dstLe);
 
-    // Inspect source EXIF IFD0 for safe descriptive tags + ExifIFD / GPSIFD pointers.
-    const auto *sp = reinterpret_cast<const uchar *>(exifTiff.constData());
-    const quint16 srcCount = readU16(sp + srcIfd0, srcLe);
-    if (srcCount > 512 || quint64(srcIfd0) + 2 + quint64(srcCount) * 12 > quint64(exifTiff.size()))
+    const Ifd src = readIfd(srcReader, srcIfd0, srcLe, dstLe, kMaxTagBytes, [&](quint16 tag) {
+        switch (tag) {
+        case 0x010E: case 0x010F: case 0x0110: case 0x0131: case 0x0132: case 0x013B: case 0x8298:
+            return merged.count(tag) == 0; // the writer's own tags describe the new pixels
+        default:
+            return tag == kTagExifIfd || tag == kTagGpsIfd;
+        }
+    });
+    if (src.empty())
         return tiff;
-
-    bool changed = false;
-    for (quint16 i = 0; i < srcCount; ++i) {
-        const quint32 e = srcIfd0 + 2 + quint32(i) * 12;
-        const quint16 tag = readU16(sp + e, srcLe);
-        const quint16 type = readU16(sp + e + 2, srcLe);
-        const quint32 n = readU32(sp + e + 4, srcLe);
-
-        if (tag == 0x8769 || tag == 0x8825) { // ExifIFDPointer / GPSInfoIFDPointer
-            const quint32 subOff = readU32(sp + e + 8, srcLe);
-            const quint32 newSubOff = copySubIfdIntoTiff(exifTiff, subOff, srcLe, tiff, dstLe);
-            if (newSubOff != 0) {
-                QByteArray entry(12, '\0');
-                auto *ep = reinterpret_cast<uchar *>(entry.data());
-                writeU16(ep, tag, dstLe);
-                writeU16(ep + 2, 4 /* LONG */, dstLe);
-                writeU32(ep + 4, 1, dstLe);
-                writeU32(ep + 8, newSubOff, dstLe);
-                merged[tag] = entry;
-                changed = true;
-            }
-            continue;
-        }
-
-        // Descriptive ASCII tags safe to carry into TIFF IFD0 without clobbering pixel layout tags.
-        const bool safeAscii = (tag == 0x010E /* ImageDescription */ || tag == 0x010F /* Make */
-                                || tag == 0x0110 /* Model */ || tag == 0x0131 /* Software */
-                                || tag == 0x0132 /* DateTime */ || tag == 0x013B /* Artist */
-                                || tag == 0x8298 /* Copyright */);
-        if (!safeAscii || type != 2 /* ASCII */ || n == 0 || n > 4096 || merged.count(tag))
-            continue;
-
-        QByteArray strBytes;
-        if (n <= 4) {
-            strBytes = exifTiff.mid(int(e + 8), int(n));
-        } else {
-            const quint32 valOff = readU32(sp + e + 8, srcLe);
-            if (valOff < 8 || quint64(valOff) + n > quint64(exifTiff.size()))
+    for (const auto &[tag, value] : src) {
+        IfdEntry entry = value;
+        if (tag == kTagExifIfd || tag == kTagGpsIfd) {
+            const quint32 off = entry.value.size() == 4
+                ? readU32(reinterpret_cast<const uchar *>(entry.value.constData()), dstLe) : 0;
+            const Ifd sub = readIfd(srcReader, off, srcLe, dstLe, kMaxTagBytes, [](quint16) { return true; });
+            if (sub.empty())
                 continue;
-            strBytes = exifTiff.mid(int(valOff), int(n));
+            entry = longEntry(appendIfd(tiff, sub, dstLe), dstLe);
         }
-        QByteArray entry(12, '\0');
-        auto *ep = reinterpret_cast<uchar *>(entry.data());
+        QByteArray raw(12, '\0');
+        auto *ep = reinterpret_cast<uchar *>(raw.data());
         writeU16(ep, tag, dstLe);
-        writeU16(ep + 2, 2 /* ASCII */, dstLe);
-        writeU32(ep + 4, n, dstLe);
-        if (n <= 4) {
-            std::memcpy(ep + 8, strBytes.constData(), size_t(n));
+        writeU16(ep + 2, entry.type, dstLe);
+        writeU32(ep + 4, entry.count, dstLe);
+        if (entry.value.size() <= 4) {
+            std::memcpy(ep + 8, entry.value.constData(), size_t(entry.value.size()));
         } else {
             if (tiff.size() & 1)
                 tiff.append('\0');
-            const quint32 off = quint32(tiff.size());
-            tiff.append(strBytes);
-            writeU32(ep + 8, off, dstLe);
+            writeU32(ep + 8, quint32(tiff.size()), dstLe);
+            tiff.append(entry.value);
         }
-        merged[tag] = entry;
-        changed = true;
+        merged[tag] = raw;
     }
-
-    if (!changed)
-        return tiff;
 
     if (tiff.size() & 1)
         tiff.append('\0');
@@ -590,22 +628,45 @@ QByteArray spliceTiffExif(QByteArray tiff, const QByteArray &exifTiff) {
     newIfd.append(reinterpret_cast<const char *>(nextBuf), 4);
     tiff.append(newIfd);
 
-    // Update IFD0 pointer in the 8-byte TIFF header.
     writeU32(reinterpret_cast<uchar *>(tiff.data()) + 4, newIfd0Off, dstLe);
     return tiff;
 }
 
-// Decodes an image for export: auto-orients, converts Display P3 / wide gamut to sRGB,
-// and optionally downscales to fit within maxEdgePx (never upscaling).
-QImage decodeForExport(const QString &srcPath, int maxEdgePx, QString *errorOut) {
+// The same pixels without the text a reader attached (PNG tEXt/iTXt, XMP, comments): Qt's writers
+// would put it in the exported file, location included. QImage can blank a text key but not remove it.
+QImage withoutText(const QImage &img) {
+    if (img.textKeys().isEmpty())
+        return img;
+    auto *pixels = new QImage(img); // shares the pixels; freed with the last copy of the result
+    QImage out(pixels->constBits(), img.width(), img.height(), img.bytesPerLine(), img.format(),
+               [](void *p) { delete static_cast<QImage *>(p); }, pixels);
+    out.setColorTable(img.colorTable());
+    out.setColorSpace(img.colorSpace());
+    out.setDotsPerMeterX(img.dotsPerMeterX());
+    out.setDotsPerMeterY(img.dotsPerMeterY());
+    return out;
+}
+
+// Decodes an image for export: auto-orients, drops the text it carries, converts Display P3
+// to sRGB, and optionally downscales to fit within maxEdgePx (never upscaling).
+QImage decodeForExport(const QString &srcPath, int maxEdgePx, Result *errorOut) {
     QImageReader reader(srcPath);
     reader.setAutoTransform(true);
+    const QByteArray format = reader.format(); // unknown once it is read
     QImage img = reader.read();
     if (img.isNull()) {
         if (errorOut)
-            *errorOut = reader.errorString().isEmpty() ? QStringLiteral("Couldn’t decode image.") : reader.errorString();
+            *errorOut = Result::failure(ErrorCode::DecodeFailed, reader.errorString());
         return {};
     }
+    // Without a plugin for a RAW photo, Qt reads it as the TIFF it is built on: a small preview.
+    const QString suffix = QFileInfo(srcPath).suffix().toLower();
+    if (format == "tiff" && !suffix.startsWith(QLatin1String("tif")) && !dragout::isWebFriendlyImage(suffix)) {
+        if (errorOut)
+            *errorOut = Result::failure(ErrorCode::DecodeFailed, QStringLiteral("no reader for .%1 files").arg(suffix));
+        return {};
+    }
+    img = withoutText(img);
     if (img.colorSpace().isValid() && img.colorSpace() != QColorSpace::SRgb)
         img.convertToColorSpace(QColorSpace::SRgb);
     if (maxEdgePx > 0 && (img.width() > maxEdgePx || img.height() > maxEdgePx))
@@ -624,20 +685,14 @@ QImage flattenAlphaForOpaque(const QImage &img) {
     return flat.convertToFormat(QImage::Format_RGB888);
 }
 
-bool writeAtomically(const QString &destPath, const QByteArray &bytes, QString *errorOut) {
+Result writeAtomically(const QString &destPath, const QByteArray &bytes) {
     QSaveFile out(destPath);
     out.setDirectWriteFallback(false);
-    if (!out.open(QIODevice::WriteOnly)) {
-        if (errorOut)
-            *errorOut = out.errorString();
-        return false;
-    }
-    if (out.write(bytes) != bytes.size() || !out.commit()) {
-        if (errorOut)
-            *errorOut = out.errorString();
-        return false;
-    }
-    return true;
+    if (!out.open(QIODevice::WriteOnly))
+        return Result::failure(ErrorCode::WriteFailed, out.errorString());
+    if (out.write(bytes) != bytes.size() || !out.commit())
+        return Result::failure(ErrorCode::WriteFailed, out.errorString());
+    return Result::success();
 }
 
 void applyCaptureTimestamp(const QString &destPath, qint64 captureEpochMs) {
@@ -749,8 +804,11 @@ QString suggestedFilename(const QString &rawFilename, const QString &fallbackAss
 }
 
 QString suggestedCombinedPdfFilename(const QString &albumTitle) {
-    if (!albumTitle.trimmed().isEmpty()) {
-        const QString base = sanitizeExportFilename(albumTitle.trimmed(), QStringLiteral("Photos"));
+    // A title isn't a path: "Christmas 12/25" keeps its month.
+    QString title = albumTitle.trimmed();
+    title.replace(QLatin1Char('/'), QLatin1Char('-')).replace(QLatin1Char('\\'), QLatin1Char('-'));
+    if (!title.isEmpty()) {
+        const QString base = sanitizeExportFilename(title, QStringLiteral("Photos"));
         if (base.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive))
             return base;
         return sanitizeExportFilename(base + QStringLiteral(".pdf"), QStringLiteral("Photos"));
@@ -768,26 +826,20 @@ QByteArray extractExifTiffBlock(const QString &filePath) {
     if (head.size() < 8)
         return {};
 
-    // JPEG: APP1 sits at the start of the file; 512 KB covers any large APP1/ICC preamble.
-    if (uchar(head[0]) == 0xFF && uchar(head[1]) == 0xD8) {
-        f.seek(0);
-        return extractJpegExif(f.read(512 * 1024));
-    }
+    // JPEG: APP1 sits at the start of the file.
+    if (uchar(head[0]) == 0xFF && uchar(head[1]) == 0xD8)
+        return extractJpegExif(f);
 
-    // PNG: eXIf chunk may appear anywhere before IEND (cap read at 8 MB for safety).
+    // PNG: chunk-streamed eXIf extraction (works on any PNG size without reading IDAT).
     static const char kPngSig[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1A', '\n'};
-    if (std::memcmp(head.constData(), kPngSig, 8) == 0) {
-        if (f.size() <= 8 * 1024 * 1024) {
-            f.seek(0);
-            return extractPngExif(f.readAll());
-        }
-        return {};
-    }
+    if (std::memcmp(head.constData(), kPngSig, 8) == 0)
+        return extractPngExif(f);
 
-    // TIFF source images hold pixel strips in the file body; skip raw TIFF images here so
-    // pixel bytes are never embedded as EXIF. (Fall back to meta.exifFallbackPath if cached.)
+    // TIFF: seek directly to IFD0/ExifIFD/GPSIFD without reading pixel strips.
+    if (std::memcmp(head.constData(), "II*\0", 4) == 0 || std::memcmp(head.constData(), "MM\0*", 4) == 0)
+        return extractTiffMetadataOnly(f);
 
-#ifdef CHITRA_HAVE_LIBHEIF
+#ifdef CHITRA_HAVE_LIBHEIF_META
     if (looksLikeHeifHead(head)) {
         f.close();
         return extractHeifExif(filePath);
@@ -796,124 +848,69 @@ QByteArray extractExifTiffBlock(const QString &filePath) {
     return {};
 }
 
-QByteArray sanitizeExifTiff(QByteArray tiff, bool stripLocation, int newWidth, int newHeight) {
-    bool le = false;
-    quint32 ifd0 = 0;
-    if (!parseTiffHeader(tiff, &le, &ifd0))
-        return {};
-
-    auto *p = reinterpret_cast<uchar *>(tiff.data());
-    const quint64 total = quint64(tiff.size());
-    quint16 count = readU16(p + ifd0, le);
-    if (count == 0 || count > 512 || quint64(ifd0) + 2 + quint64(count) * 12 + 4 > total)
-        return {};
-
-    // Clear IFD1 pointer (any embedded EXIF thumbnail would be stale after auto-orient/resize).
-    writeU32(p + ifd0 + 2 + quint32(count) * 12, 0, le);
-
-    quint16 writeIdx = 0;
-    for (quint16 i = 0; i < count; ++i) {
-        const quint32 srcOff = ifd0 + 2 + quint32(i) * 12;
-        const quint16 tag = readU16(p + srcOff, le);
-
-        if (tag == 0x8825 && stripLocation) { // GPSInfoIFDPointer
-            const quint32 gpsOff = readU32(p + srcOff + 8, le);
-            wipeIfd(tiff, gpsOff, le);
-            p = reinterpret_cast<uchar *>(tiff.data());
-            continue; // drop entry from IFD0
-        }
-
-        if (tag == 0x0112) { // Orientation -> 1 (Normal)
-            const quint16 type = readU16(p + srcOff + 2, le);
-            if (type == 3) {
-                writeU16(p + srcOff + 8, 1, le);
-                writeU16(p + srcOff + 10, 0, le);
-            }
-        } else if (tag == 0x8769) { // ExifIFDPointer
-            const quint32 exifOff = readU32(p + srcOff + 8, le);
-            updateExifDimensions(tiff, exifOff, le, newWidth, newHeight);
-            p = reinterpret_cast<uchar *>(tiff.data());
-        }
-
-        const quint32 dstOff = ifd0 + 2 + quint32(writeIdx) * 12;
-        if (dstOff != srcOff)
-            std::memmove(p + dstOff, p + srcOff, 12);
-        ++writeIdx;
-    }
-
-    if (writeIdx != count) {
-        writeU16(p + ifd0, writeIdx, le);
-        // Zero vacated entry slots and the new next-IFD pointer.
-        const quint32 newEnd = ifd0 + 2 + quint32(writeIdx) * 12;
-        const quint32 oldEnd = ifd0 + 2 + quint32(count) * 12 + 4;
-        std::memset(p + newEnd, 0, size_t(oldEnd - newEnd));
-    }
-
-    return tiff;
+QByteArray sanitizeExifTiff(const QByteArray &tiff, bool stripLocation, int newWidth, int newHeight) {
+    return rebuildCleanMetadataTiff({&tiff, nullptr, tiff.size()}, stripLocation, newWidth, newHeight);
 }
 
-bool exportSingleImage(const QString &srcPath, const QString &destPath, const Options &options,
-                       const PhotoMeta &meta, QString *errorOut) {
+Result exportSingleImage(const QString &srcPath, const QString &destPath, const Options &options,
+                         const PhotoMeta &meta) {
     if (options.format == Format::Original) {
         QString err;
         Backend::copyBytesAtomically(srcPath, destPath, &err);
-        if (!err.isEmpty()) {
-            if (errorOut)
-                *errorOut = err;
-            return false;
-        }
-        return true;
+        return err.isEmpty() ? Result::success() : Result::failure(ErrorCode::CopyFailed, err);
     }
 
     if (options.format == Format::Pdf) {
         PdfDocumentExporter pdf;
         const QString title = meta.title.isEmpty() ? QFileInfo(destPath).completeBaseName() : meta.title;
-        if (!pdf.begin(destPath, options, title, meta.captureEpochMs, meta.tzOffsetSec, errorOut))
-            return false;
-        if (!pdf.addImagePage(srcPath, errorOut)) {
+        if (const Result r = pdf.begin(destPath, options, title, meta.captureEpochMs, meta.tzOffsetSec); !r.ok)
+            return r;
+        if (const Result r = pdf.addImagePage(srcPath); !r.ok) {
             pdf.cancel();
-            return false;
+            return r;
         }
-        if (!pdf.finish(errorOut))
-            return false;
-        if (options.includeMetadata)
-            applyCaptureTimestamp(destPath, meta.captureEpochMs);
-        return true;
+        return pdf.finish();
     }
 
-    QImage img = decodeForExport(srcPath, options.maxEdgePx, errorOut);
+    Result decodeErr;
+    QImage img = decodeForExport(srcPath, options.maxEdgePx, &decodeErr);
     if (img.isNull())
-        return false;
+        return decodeErr;
 
-    // Extract & sanitize EXIF if requested.
+    // From the exported file itself, or else from the first other cached copy that has any.
     QByteArray sanitizedExif;
     if (options.includeMetadata) {
-        QByteArray rawExif = extractExifTiffBlock(srcPath);
-        if (rawExif.isEmpty() && !meta.exifFallbackPath.isEmpty())
-            rawExif = extractExifTiffBlock(meta.exifFallbackPath);
-        if (!rawExif.isEmpty()) {
-            const bool stripGps = !options.includeLocation;
-            sanitizedExif = sanitizeExifTiff(std::move(rawExif), stripGps, img.width(), img.height());
+        QStringList candidates{srcPath};
+        candidates += meta.exifFallbackPaths;
+        for (const QString &path : std::as_const(candidates)) {
+            const QByteArray raw = extractExifTiffBlock(path);
+            sanitizedExif = sanitizeExifTiff(raw, !options.includeLocation, img.width(), img.height());
+            // JPEG has room for 64 KB: leave out the largest values first.
+            for (const quint32 maxTagBytes : {8192u, 1024u, 64u}) {
+                if (options.format != Format::Jpeg || sanitizedExif.size() <= kMaxJpegApp1TiffBytes)
+                    break;
+                sanitizedExif = rebuildCleanMetadataTiff({&raw, nullptr, raw.size()}, !options.includeLocation,
+                                                         img.width(), img.height(), maxTagBytes);
+            }
+            if (!sanitizedExif.isEmpty())
+                break;
         }
+        if (options.format == Format::Jpeg && sanitizedExif.size() > kMaxJpegApp1TiffBytes)
+            return Result::failure(ErrorCode::EncodeFailed, QStringLiteral("%1 bytes of EXIF don't fit in a JPEG")
+                                                                .arg(sanitizedExif.size()));
     }
 
     QByteArray encoded;
     QBuffer buf(&encoded);
-    if (!buf.open(QIODevice::WriteOnly)) {
-        if (errorOut)
-            *errorOut = buf.errorString();
-        return false;
-    }
+    if (!buf.open(QIODevice::WriteOnly))
+        return Result::failure(ErrorCode::EncodeFailed, buf.errorString());
 
     const QByteArray qtFormat = options.format == Format::Jpeg ? QByteArray("jpeg")
                               : options.format == Format::Png  ? QByteArray("png")
                                                                : QByteArray("tiff");
     QImageWriter writer(&buf, qtFormat);
-    if (!writer.canWrite()) {
-        if (errorOut)
-            *errorOut = QStringLiteral("Format %1 isn’t supported on this computer.").arg(formatId(options.format).toUpper());
-        return false;
-    }
+    if (!writer.canWrite())
+        return Result::failure(ErrorCode::UnsupportedFormat, formatId(options.format));
 
     if (options.format == Format::Jpeg) {
         img = flattenAlphaForOpaque(img);
@@ -930,27 +927,24 @@ bool exportSingleImage(const QString &srcPath, const QString &destPath, const Op
         writer.setCompression(1); // LZW lossless compression
     }
 
-    if (!writer.write(img)) {
-        if (errorOut)
-            *errorOut = writer.errorString().isEmpty() ? QStringLiteral("Couldn’t encode image.") : writer.errorString();
-        return false;
-    }
+    if (!writer.write(img))
+        return Result::failure(ErrorCode::EncodeFailed, writer.errorString());
     buf.close();
 
     if (!sanitizedExif.isEmpty()) {
-        if (options.format == Format::Jpeg)
+        if (options.format == Format::Jpeg) {
             encoded = spliceJpegExif(encoded, sanitizedExif);
-        else if (options.format == Format::Png)
+        } else if (options.format == Format::Png) {
             encoded = splicePngExif(encoded, sanitizedExif);
-        else if (options.format == Format::Tiff)
+        } else if (options.format == Format::Tiff) {
             encoded = spliceTiffExif(std::move(encoded), sanitizedExif);
+        }
     }
 
-    if (!writeAtomically(destPath, encoded, errorOut))
-        return false;
-    if (options.includeMetadata)
+    const Result writeRes = writeAtomically(destPath, encoded);
+    if (writeRes.ok && options.includeMetadata)
         applyCaptureTimestamp(destPath, meta.captureEpochMs);
-    return true;
+    return writeRes;
 }
 
 // --- Streaming multi-page PDF exporter ---
@@ -959,8 +953,8 @@ PdfDocumentExporter::~PdfDocumentExporter() {
     cancel();
 }
 
-bool PdfDocumentExporter::begin(const QString &destPath, const Options &options, const QString &title,
-                                qint64 creationEpochMs, int tzOffsetSec, QString *errorOut) {
+Result PdfDocumentExporter::begin(const QString &destPath, const Options &options, const QString &title,
+                                  qint64 creationEpochMs, int tzOffsetSec) {
     cancel();
     m_options = options;
     m_destPath = destPath;
@@ -974,51 +968,45 @@ bool PdfDocumentExporter::begin(const QString &destPath, const Options &options,
 
     m_file.setFileName(destPath);
     m_file.setDirectWriteFallback(false);
-    if (!m_file.open(QIODevice::WriteOnly)) {
-        if (errorOut)
-            *errorOut = m_file.errorString();
-        return false;
-    }
+    if (!m_file.open(QIODevice::WriteOnly))
+        return Result::failure(ErrorCode::WriteFailed, m_file.errorString());
     m_active = true;
 
-    // PDF 1.4 header + binary comment bytes (per PDF spec §7.5.2).
-    if (!writeRaw(QByteArray("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n", 15), errorOut)) {
+    if (const Result r = writeRaw(QByteArray("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n", 15)); !r.ok) {
         cancel();
-        return false;
+        return r;
     }
     m_catalogId = allocObjId();
     m_pagesId = allocObjId();
-    return true;
+    return Result::success();
 }
 
-bool PdfDocumentExporter::writeRaw(const QByteArray &data, QString *errorOut) {
-    if (m_file.write(data) != data.size()) {
-        if (errorOut)
-            *errorOut = m_file.errorString();
-        return false;
-    }
+Result PdfDocumentExporter::writeRaw(const QByteArray &data) {
+    if (m_file.write(data) != data.size())
+        return Result::failure(ErrorCode::WriteFailed, m_file.errorString());
     m_pos += data.size();
-    return true;
+    return Result::success();
 }
 
-bool PdfDocumentExporter::beginObject(int objId, QString *errorOut) {
+Result PdfDocumentExporter::beginObject(int objId) {
     if (m_offsets.size() < objId)
-        m_offsets.resize(objId, 0);
+        m_offsets.resize(objId); // new ones are 0
     m_offsets[objId - 1] = m_pos;
-    return writeRaw(QByteArray::number(objId) + " 0 obj\n", errorOut);
+    return writeRaw(QByteArray::number(objId) + " 0 obj\n");
 }
 
-bool PdfDocumentExporter::endObject(QString *errorOut) {
-    return writeRaw("\nendobj\n", errorOut);
+Result PdfDocumentExporter::endObject() {
+    return writeRaw("\nendobj\n");
 }
 
-bool PdfDocumentExporter::addImagePage(const QString &srcPath, QString *errorOut) {
+Result PdfDocumentExporter::addImagePage(const QString &srcPath) {
     if (!m_active)
-        return false;
+        return Result::failure(ErrorCode::WriteFailed, QStringLiteral("PDF writer not open"));
 
-    QImage img = decodeForExport(srcPath, m_options.maxEdgePx, errorOut);
+    Result decodeErr;
+    QImage img = decodeForExport(srcPath, m_options.maxEdgePx, &decodeErr);
     if (img.isNull())
-        return false;
+        return decodeErr;
     img = flattenAlphaForOpaque(img);
 
     const int imgW = img.width();
@@ -1028,29 +1016,20 @@ bool PdfDocumentExporter::addImagePage(const QString &srcPath, QString *errorOut
     QByteArray jpegBytes;
     {
         QBuffer buf(&jpegBytes);
-        if (!buf.open(QIODevice::WriteOnly)) {
-            if (errorOut)
-                *errorOut = buf.errorString();
-            return false;
-        }
+        if (!buf.open(QIODevice::WriteOnly))
+            return Result::failure(ErrorCode::EncodeFailed, buf.errorString());
         QImageWriter writer(&buf, "jpeg");
         writer.setQuality(qBound(1, m_options.jpegQuality, 100));
         writer.setOptimizedWrite(true);
         writer.setProgressiveScanWrite(false);
-        if (!writer.write(img)) {
-            if (errorOut)
-                *errorOut = writer.errorString().isEmpty() ? QStringLiteral("Couldn’t encode image.") : writer.errorString();
-            return false;
-        }
+        if (!writer.write(img))
+            return Result::failure(ErrorCode::EncodeFailed, writer.errorString());
     }
     img = QImage(); // free decoded pixel buffer immediately
 
-    // Compute page geometry in PDF points (1/72 in).
     double pageW = 0.0, pageH = 0.0;
     double drawX = 0.0, drawY = 0.0, drawW = 0.0, drawH = 0.0;
     if (m_options.pdfPageSize == PdfPageSize::Fit) {
-        // Normalize long edge to 11 in (792 pt) while keeping exact photo aspect ratio so
-        // mixed-resolution pages zoom consistently without losing any source pixels.
         const double maxDim = double(qMax(imgW, imgH));
         const double scale = 792.0 / maxDim;
         pageW = imgW * scale;
@@ -1081,76 +1060,73 @@ bool PdfDocumentExporter::addImagePage(const QString &srcPath, QString *errorOut
     const int contentObjId = allocObjId();
     const int pageObjId = allocObjId();
 
-    // 1. Image XObject
-    if (!beginObject(imgObjId, errorOut))
-        return false;
+    if (const Result r = beginObject(imgObjId); !r.ok)
+        return r;
     const QByteArray imgDict = QStringLiteral(
         "<< /Type /XObject /Subtype /Image /Width %1 /Height %2 "
         "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %3 >>\nstream\n")
         .arg(imgW).arg(imgH).arg(jpegBytes.size()).toLatin1();
-    if (!writeRaw(imgDict, errorOut) || !writeRaw(jpegBytes, errorOut)
-        || !writeRaw("\nendstream", errorOut) || !endObject(errorOut))
-        return false;
+    if (const Result r = writeRaw(imgDict); !r.ok)
+        return r;
+    if (const Result r = writeRaw(jpegBytes); !r.ok)
+        return r;
+    if (const Result r = writeRaw("\nendstream"); !r.ok)
+        return r;
+    if (const Result r = endObject(); !r.ok)
+        return r;
     jpegBytes.clear();
 
-    // 2. Page content stream
     const QByteArray content = QStringLiteral("q %1 0 0 %2 %3 %4 cm /Im0 Do Q")
         .arg(drawW, 0, 'f', 2).arg(drawH, 0, 'f', 2)
         .arg(drawX, 0, 'f', 2).arg(drawY, 0, 'f', 2).toLatin1();
-    if (!beginObject(contentObjId, errorOut))
-        return false;
+    if (const Result r = beginObject(contentObjId); !r.ok)
+        return r;
     const QByteArray contentObj = QStringLiteral("<< /Length %1 >>\nstream\n")
         .arg(content.size()).toLatin1() + content + "\nendstream";
-    if (!writeRaw(contentObj, errorOut) || !endObject(errorOut))
-        return false;
+    if (const Result r = writeRaw(contentObj); !r.ok)
+        return r;
+    if (const Result r = endObject(); !r.ok)
+        return r;
 
-    // 3. Page object
-    if (!beginObject(pageObjId, errorOut))
-        return false;
+    if (const Result r = beginObject(pageObjId); !r.ok)
+        return r;
     const QByteArray pageDict = QStringLiteral(
         "<< /Type /Page /Parent %1 0 R /MediaBox [0 0 %2 %3] "
         "/Resources << /XObject << /Im0 %4 0 R >> >> /Contents %5 0 R >>")
         .arg(m_pagesId)
         .arg(pageW, 0, 'f', 2).arg(pageH, 0, 'f', 2)
         .arg(imgObjId).arg(contentObjId).toLatin1();
-    if (!writeRaw(pageDict, errorOut) || !endObject(errorOut))
-        return false;
+    if (const Result r = writeRaw(pageDict); !r.ok)
+        return r;
+    if (const Result r = endObject(); !r.ok)
+        return r;
 
     m_pageObjIds.push_back(pageObjId);
-    return true;
+    return Result::success();
 }
 
-bool PdfDocumentExporter::finish(QString *errorOut) {
+Result PdfDocumentExporter::finish() {
     if (!m_active)
-        return false;
+        return Result::failure(ErrorCode::WriteFailed, QStringLiteral("PDF writer not open"));
     if (m_pageObjIds.isEmpty()) {
-        if (errorOut)
-            *errorOut = QStringLiteral("No photos could be added to the PDF.");
         cancel();
-        return false;
+        return Result::failure(ErrorCode::EncodeFailed, QStringLiteral("PDF without pages"));
     }
 
-    // Pages tree object
     QByteArray kids;
     for (int id : m_pageObjIds)
         kids += QByteArray::number(id) + " 0 R ";
-    if (!beginObject(m_pagesId, errorOut)
-        || !writeRaw("<< /Type /Pages /Count " + QByteArray::number(m_pageObjIds.size())
-                     + " /Kids [ " + kids + "] >>", errorOut)
-        || !endObject(errorOut)) {
-        cancel();
-        return false;
-    }
+    if (const Result r = beginObject(m_pagesId); !r.ok) { cancel(); return r; }
+    if (const Result r = writeRaw("<< /Type /Pages /Count " + QByteArray::number(m_pageObjIds.size())
+                                  + " /Kids [ " + kids + "] >>"); !r.ok) { cancel(); return r; }
+    if (const Result r = endObject(); !r.ok) { cancel(); return r; }
 
-    // Catalog object
-    if (!beginObject(m_catalogId, errorOut)
-        || !writeRaw("<< /Type /Catalog /Pages " + QByteArray::number(m_pagesId) + " 0 R >>", errorOut)
-        || !endObject(errorOut)) {
-        cancel();
-        return false;
+    if (const Result r = beginObject(m_catalogId); !r.ok) { cancel(); return r; }
+    if (const Result r = writeRaw("<< /Type /Catalog /Pages " + QByteArray::number(m_pagesId) + " 0 R >>"); !r.ok) {
+        cancel(); return r;
     }
+    if (const Result r = endObject(); !r.ok) { cancel(); return r; }
 
-    // Optional /Info metadata dictionary (omitted when includeMetadata is false for privacy).
     int infoId = 0;
     if (m_options.includeMetadata) {
         infoId = allocObjId();
@@ -1160,15 +1136,13 @@ bool PdfDocumentExporter::finish(QString *errorOut) {
         if (m_creationEpochMs > 0)
             info += " /CreationDate " + pdfDateString(m_creationEpochMs, m_tzOffsetSec);
         info += " >>";
-        if (!beginObject(infoId, errorOut) || !writeRaw(info, errorOut) || !endObject(errorOut)) {
-            cancel();
-            return false;
-        }
+        if (const Result r = beginObject(infoId); !r.ok) { cancel(); return r; }
+        if (const Result r = writeRaw(info); !r.ok) { cancel(); return r; }
+        if (const Result r = endObject(); !r.ok) { cancel(); return r; }
     }
 
-    // Cross-reference table
     const qint64 xrefPos = m_pos;
-    const int objCount = m_offsets.size() + 1; // object 0 + 1..N
+    const int objCount = m_offsets.size() + 1;
     QByteArray xref = "xref\n0 " + QByteArray::number(objCount) + "\n0000000000 65535 f \n";
     for (qint64 off : m_offsets)
         xref += QStringLiteral("%1 00000 n \n").arg(off, 10, 10, QLatin1Char('0')).toLatin1();
@@ -1178,21 +1152,15 @@ bool PdfDocumentExporter::finish(QString *errorOut) {
         xref += " /Info " + QByteArray::number(infoId) + " 0 R";
     xref += " >>\nstartxref\n" + QByteArray::number(xrefPos) + "\n%%EOF\n";
 
-    if (!writeRaw(xref, errorOut)) {
-        cancel();
-        return false;
-    }
+    if (const Result r = writeRaw(xref); !r.ok) { cancel(); return r; }
 
     const bool ok = m_file.commit();
     m_active = false;
-    if (!ok) {
-        if (errorOut)
-            *errorOut = m_file.errorString();
-        return false;
-    }
+    if (!ok)
+        return Result::failure(ErrorCode::WriteFailed, m_file.errorString());
     if (m_options.includeMetadata && m_creationEpochMs > 0)
         applyCaptureTimestamp(m_destPath, m_creationEpochMs);
-    return true;
+    return Result::success();
 }
 
 void PdfDocumentExporter::cancel() {

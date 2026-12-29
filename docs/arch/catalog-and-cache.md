@@ -387,6 +387,7 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 │   └── 8c/11/8c11...jpg        # Shares Tier 2 LRU budget (the cache limit minus thumbnails)
 ├── videos/                     # Tier 2b: Playable video & Live Photo clips (lazy QtMultimedia)
 │   └── 5f/2a/5f2a...mp4        # Shares Tier 2 LRU budget; atomic write via temp + rename
+├── export/                     # Pages of a combined PDF that waits for downloads; deleted once it is written
 ├── posting/                    # The file being posted to a Shared Album; deleted once it is
 ├── faces/                      # Reference face crops (019); outside the cache limit, never evicted
 └── originals/                  # Tier 2c: Untouched HEIC/JPEG/MOV originals for Export Original

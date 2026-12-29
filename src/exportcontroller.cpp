@@ -5,6 +5,7 @@
 #include <QThreadPool>
 
 #include <memory>
+#include <utility>
 
 #include "catalogdb.h"
 #include "settingsstore.h"
@@ -124,9 +125,9 @@ void ExportController::persistOptions() {
 
 void ExportController::openWithBundle(TargetBundle bundle) {
     ++m_albumLoadGen;
-    m_loading = false;
+    const bool wasLoading = std::exchange(m_loading, false);
     if (bundle.assets.isEmpty()) {
-        if (m_asking) {
+        if (m_asking || wasLoading) { // shortcuts stay off while an album loads
             m_asking = false;
             m_targets.clear();
             m_photoCount = 0;
@@ -193,6 +194,7 @@ void ExportController::openForAlbum(const QString &sourceId, const QString &albu
     m_pool->start([self, gen, dbPath, sourceId, albumId, albumTitle, lib] {
         CatalogDb reader(dbPath);
         QVector<LightAsset> assets;
+        int uploads = 0; // files with nothing in iCloud to export yet
         bool ok = reader.openReadOnly();
         if (ok) {
             CatalogFilter filter;
@@ -200,8 +202,10 @@ void ExportController::openForAlbum(const QString &sourceId, const QString &albu
             filter.albumId = albumId;
             filter.library = lib;
             ok = reader.streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
-                if (row.sourceId == "upload")
-                    return true; // skip queued upload placeholders
+                if (row.sourceId == "upload") {
+                    ++uploads;
+                    return true;
+                }
                 const auto toQ = [](std::string_view sv) {
                     return QString::fromUtf8(sv.data(), qsizetype(sv.size()));
                 };
@@ -227,7 +231,7 @@ void ExportController::openForAlbum(const QString &sourceId, const QString &albu
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, gen, ok, assets = std::move(assets), albumTitle]() mutable {
+            [self, gen, ok, assets = std::move(assets), uploads, albumTitle]() mutable {
                 if (!self || gen != self->m_albumLoadGen)
                     return;
                 self->m_loading = false;
@@ -237,9 +241,11 @@ void ExportController::openForAlbum(const QString &sourceId, const QString &albu
                         self->m_hooks.error(tr("Couldn’t read this album’s photos."));
                     return;
                 }
+                if (uploads > 0 && self->m_hooks.notice && self->m_hooks.skippedUploads)
+                    self->m_hooks.notice(self->m_hooks.skippedUploads(uploads));
                 if (assets.isEmpty()) {
                     emit self->changed();
-                    if (self->m_hooks.notice)
+                    if (uploads == 0 && self->m_hooks.notice)
                         self->m_hooks.notice(tr("This album has no photos to export."));
                     return;
                 }

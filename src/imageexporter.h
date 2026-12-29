@@ -1,6 +1,7 @@
 // Headless image & PDF conversion engine for Export (JPEG, PNG, TIFF, PDF, Original).
-// Runs entirely off the GUI thread, writes atomically via QSaveFile, preserves/strips EXIF
-// and GPS metadata without external dependencies, and streams multi-page PDFs one photo at a time.
+// Runs entirely off the GUI thread, writes atomically via QSaveFile, rebuilds clean EXIF/GPS
+// metadata (stripping embedded IFD1 thumbnails, MakerNotes, and carried QImage XMP/text),
+// and streams multi-page PDFs one photo at a time.
 
 #pragma once
 
@@ -9,6 +10,7 @@
 #include <QImage>
 #include <QSaveFile>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <cstdint>
@@ -27,6 +29,26 @@ enum class PdfPageSize {
     Fit,
     Letter,
     A4,
+};
+
+// Structured failure codes so Backend translates user-facing messages while keeping raw Qt
+// details for Diagnostics logs only.
+enum class ErrorCode {
+    None,
+    CopyFailed,
+    DecodeFailed,
+    UnsupportedFormat,
+    EncodeFailed,
+    WriteFailed,
+};
+
+struct Result {
+    bool ok = false;
+    ErrorCode code = ErrorCode::None;
+    QString detail; // raw English diagnostic detail (for Diagnostics log, never raw UI toasts)
+
+    static Result success() { return {true, ErrorCode::None, {}}; }
+    static Result failure(ErrorCode c, QString d = {}) { return {false, c, std::move(d)}; }
 };
 
 struct Options {
@@ -55,34 +77,37 @@ QString suggestedFilename(const QString &rawFilename, const QString &fallbackAss
 // Suggested filename for a combined multi-page PDF ("<Album>.pdf" or "Photos.pdf").
 QString suggestedCombinedPdfFilename(const QString &albumTitle);
 
-// Extracts the raw TIFF EXIF block ("II*\0..." or "MM\0*...") from a JPEG, PNG (eXIf),
-// HEIC/AVIF (via dynamic libheif when available), or TIFF file. Returns empty if none found.
+// Extracts a metadata-only raw TIFF EXIF block ("II*\0..." or "MM\0*...") from a JPEG (APP1),
+// PNG (chunk-streamed eXIf, any file size), TIFF (IFD0/ExifIFD/GPSIFD without pixel strips),
+// or HEIC/AVIF (via dynamic libheif when available). Returns empty if none found.
 QByteArray extractExifTiffBlock(const QString &filePath);
 
-// Sanitizes a raw TIFF EXIF block:
-//  - resets Orientation (0x0112) to 1 (pixels are already auto-rotated upright);
-//  - updates ExifIFD PixelXDimension/PixelYDimension when newWidth/newHeight > 0;
-//  - clears IFD1 (stale thumbnail) pointer;
-//  - when stripLocation is true, zeros the GPS IFD and removes GPSInfoIFDPointer (0x8825).
-// Returns empty if `tiff` is not a valid TIFF header.
-QByteArray sanitizeExifTiff(QByteArray tiff, bool stripLocation, int newWidth = 0, int newHeight = 0);
+// Rebuilds a clean, compact, metadata-only TIFF EXIF block from `tiff`:
+//  - keeps only safe IFD0 metadata tags + ExifIFD + (when !stripLocation) GPSIFD;
+//  - drops IFD1 embedded thumbnails and their payloads completely (no pre-edit leaks);
+//  - drops un-rebasable MakerNotes/InteropIFD (keeping APP1 compact);
+//  - sets Orientation (0x0112) to 1 (pixels are already auto-rotated upright);
+//  - updates IFD0 ImageWidth/ImageLength (when present) and ExifIFD PixelXDimension/PixelYDimension;
+//  - when stripLocation is true, omits the GPS IFD and all its bytes entirely.
+// Returns empty if `tiff` is not a valid TIFF header or has no metadata to preserve.
+QByteArray sanitizeExifTiff(const QByteArray &tiff, bool stripLocation, int newWidth = 0, int newHeight = 0);
 
 // Metadata context for a single photo being exported.
 struct PhotoMeta {
     QString title;
-    QString exifFallbackPath; // optional cached JPEG (display or thumb) to read EXIF from if src lacks it
+    QStringList exifFallbackPaths; // cached renditions tried in order if srcPath yields no EXIF
     qint64 captureEpochMs = 0;
     int tzOffsetSec = 0;
 };
 
 // Converts and writes a single image file (JPEG, PNG, TIFF, or single-page PDF) atomically.
 // For Format::Original, copies raw bytes atomically without re-encoding.
-bool exportSingleImage(const QString &srcPath, const QString &destPath, const Options &options,
-                       const PhotoMeta &meta, QString *errorOut);
+Result exportSingleImage(const QString &srcPath, const QString &destPath, const Options &options,
+                         const PhotoMeta &meta);
 
 // Streams a multi-page (or single-page) PDF with one image per page directly into a QSaveFile.
-// Each photo is decoded, JPEG-encoded (/Filter /DCTDecode), written, and freed before the next
-// so peak RAM stays flat regardless of page count.
+// Each photo is decoded, stripped of carried text, JPEG-encoded (/Filter /DCTDecode), written,
+// and freed before the next so peak RAM stays flat regardless of page count.
 class PdfDocumentExporter {
 public:
     PdfDocumentExporter() = default;
@@ -91,19 +116,19 @@ public:
     PdfDocumentExporter(const PdfDocumentExporter &) = delete;
     PdfDocumentExporter &operator=(const PdfDocumentExporter &) = delete;
 
-    bool begin(const QString &destPath, const Options &options, const QString &title,
-               qint64 creationEpochMs, int tzOffsetSec, QString *errorOut);
-    bool addImagePage(const QString &srcPath, QString *errorOut);
-    bool finish(QString *errorOut);
+    Result begin(const QString &destPath, const Options &options, const QString &title,
+                 qint64 creationEpochMs, int tzOffsetSec);
+    Result addImagePage(const QString &srcPath);
+    Result finish();
     void cancel();
 
     int pageCount() const { return m_pageObjIds.size(); }
 
 private:
-    bool writeRaw(const QByteArray &data, QString *errorOut);
+    Result writeRaw(const QByteArray &data);
     int allocObjId() { return m_nextObjId++; }
-    bool beginObject(int objId, QString *errorOut);
-    bool endObject(QString *errorOut);
+    Result beginObject(int objId);
+    Result endObject();
 
     QSaveFile m_file;
     Options m_options;

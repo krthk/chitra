@@ -545,6 +545,7 @@ class RemoveLibraryTests(AccountTestCase):
         # What else holds parts of the library: upgrade backups, pasted images, staged copies, the image index.
         backup = schema.backup_dir_for(self.root / "catalog.db") / "catalog-20260101-000000-000-v7.db"
         self.leftovers = [backup, self.root / "pasted/Pasted image.png", self.root / "cache/drag/1/copy.jpg",
+                          self.root / "cache/export/pdf-1/0.jpg",
                           *(self.root / f"index.db{suffix}" for suffix in ("", "-wal", "-shm"))]
         for path in self.leftovers:
             path.parent.mkdir(parents=True, exist_ok=True)

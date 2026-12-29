@@ -2,6 +2,439 @@
 #include "chitra_test_support.h"
 #include "infopanel.h"
 
+#include <QRegularExpression>
+
+#define VERIFY_EXPORTED(expr)                                                                                          \
+    do {                                                                                                               \
+        const chitra::exporting::Result result_ = (expr);                                                              \
+        QVERIFY2(result_.ok, qPrintable(result_.detail));                                                              \
+    } while (false)
+
+namespace {
+
+// --- An oracle for written PDFs: only startxref -> xref -> objects, no exporter code ---
+
+struct PdfPage {
+    QSizeF box;
+    double a = 0, b = 0, c = 0, d = 0, e = 0, f = 0; // the content stream's cm matrix
+    QImage image;
+};
+
+struct PdfFile {
+    QVector<PdfPage> pages;
+    bool hasInfo = false;
+};
+
+// Returns what is wrong with `bytes`, or nothing.
+QString parsePdf(const QByteArray &bytes, PdfFile &out) {
+    const auto match = [](const QByteArray &text, const char *pattern) {
+        return QRegularExpression(QString::fromLatin1(pattern)).match(QString::fromLatin1(text));
+    };
+    const auto startXref = match(bytes.right(64), "startxref\\s+(\\d+)\\s+%%EOF");
+    if (!bytes.startsWith("%PDF-1.") || !startXref.hasMatch())
+        return "no header or startxref";
+    const QByteArray table = bytes.mid(startXref.captured(1).toLongLong());
+    const auto head = match(table.left(40), "^xref\\n0 (\\d+)\\n");
+    if (!head.hasMatch())
+        return "startxref doesn't point at the xref table";
+    const int size = head.captured(1).toInt();
+    const qsizetype first = head.capturedLength(0);
+    const qsizetype trailerAt = first + qsizetype(size) * 20;
+    const QByteArray trailer = table.mid(trailerAt);
+    const auto root = match(trailer, "/Root (\\d+) 0 R");
+    if (!trailer.startsWith("trailer") || match(trailer, "/Size (\\d+)").captured(1).toInt() != size || !root.hasMatch())
+        return "bad trailer";
+    out.hasInfo = trailer.contains("/Info ");
+
+    QVector<QByteArray> dicts(size), streams(size);
+    for (int n = 1; n < size; ++n) {
+        const QByteArray entry = table.mid(first + n * 20, 20);
+        const qsizetype at = entry.left(10).toLongLong();
+        const QByteArray opening = QByteArray::number(n) + " 0 obj\n";
+        if (!entry.endsWith(" n \n") || bytes.mid(at, opening.size()) != opening)
+            return QStringLiteral("xref entry %1 doesn't point at its object").arg(n);
+        const qsizetype body = at + opening.size();
+        const qsizetype stream = bytes.indexOf(">>\nstream\n", body);
+        const qsizetype end = bytes.indexOf("endobj", body);
+        if (end < 0)
+            return "unterminated object";
+        if (stream < 0 || stream > end) {
+            dicts[n] = bytes.mid(body, end - body);
+            continue;
+        }
+        dicts[n] = bytes.mid(body, stream + 2 - body);
+        const auto length = match(dicts[n], "/Length (\\d+)");
+        const qsizetype data = stream + 10, count = length.captured(1).toLongLong();
+        if (!length.hasMatch() || !bytes.mid(data + count, 11).trimmed().startsWith("endstream"))
+            return QStringLiteral("object %1: /Length doesn't end at endstream").arg(n);
+        streams[n] = bytes.mid(data, count);
+    }
+    const auto ref = [&](const QByteArray &dict, const char *pattern) {
+        const int n = match(dict, pattern).captured(1).toInt();
+        return n > 0 && n < size ? n : 0;
+    };
+    const int catalog = ref(trailer, "/Root (\\d+) 0 R");
+    if (!dicts.value(catalog).contains("/Type /Catalog"))
+        return "/Root isn't the catalog";
+    const QByteArray tree = dicts.value(ref(dicts.value(catalog), "/Pages (\\d+) 0 R"));
+    const QString kids = match(tree, "/Kids \\[([^\\]]*)\\]").captured(1);
+    auto kid = QRegularExpression(QStringLiteral("(\\d+) 0 R")).globalMatch(kids);
+    while (kid.hasNext()) {
+        const QByteArray dict = dicts.value(kid.next().captured(1).toInt());
+        const auto box = match(dict, "/MediaBox \\[0 0 ([\\d.]+) ([\\d.]+)\\]");
+        const int content = ref(dict, "/Contents (\\d+) 0 R");
+        const int image = ref(dict, "/XObject << /Im0 (\\d+) 0 R");
+        if (!dict.contains("/Type /Page ") || !box.hasMatch() || !content || !image)
+            return "incomplete page";
+        const auto cm = match(streams[content],
+                              "^q (\\S+) (\\S+) (\\S+) (\\S+) (\\S+) (\\S+) cm /Im0 Do Q$");
+        if (!cm.hasMatch() || !dicts[image].contains("/Filter /DCTDecode"))
+            return "page doesn't draw one JPEG";
+        PdfPage page;
+        page.box = QSizeF(box.captured(1).toDouble(), box.captured(2).toDouble());
+        double *matrix[] = {&page.a, &page.b, &page.c, &page.d, &page.e, &page.f};
+        for (int i = 0; i < 6; ++i)
+            *matrix[i] = cm.captured(i + 1).toDouble();
+        if (!page.image.loadFromData(streams[image], "JPEG")
+            || page.image.width() != match(dicts[image], "/Width (\\d+)").captured(1).toInt()
+            || page.image.height() != match(dicts[image], "/Height (\\d+)").captured(1).toInt())
+            return "image doesn't decode to its declared size";
+        out.pages.push_back(page);
+    }
+    if (out.pages.isEmpty() || match(tree, "/Count (\\d+)").captured(1).toInt() != out.pages.size())
+        return "/Count doesn't match /Kids";
+    return {};
+}
+
+bool nearColor(const QColor &got, const QColor &want) {
+    return qAbs(got.red() - want.red()) < 16 && qAbs(got.green() - want.green()) < 16
+        && qAbs(got.blue() - want.blue()) < 16;
+}
+
+// The page shows `pixels` of `color`, undistorted and centred, filling the page less `margin`.
+QString checkPage(const PdfPage &page, const QSizeF &box, const QSize &pixels, const QColor &color, double margin) {
+    const auto near = [](double x, double y) { return qAbs(x - y) < 0.02; };
+    if (!near(page.box.width(), box.width()) || !near(page.box.height(), box.height()))
+        return QStringLiteral("page is %1x%2").arg(page.box.width()).arg(page.box.height());
+    if (page.image.size() != pixels)
+        return QStringLiteral("image is %1x%2").arg(page.image.width()).arg(page.image.height());
+    const QColor got = page.image.pixelColor(pixels.width() / 2, pixels.height() / 2);
+    if (!nearColor(got, color))
+        return "image is " + got.name();
+    if (page.b != 0 || page.c != 0 || !near(page.e, (box.width() - page.a) / 2)
+        || !near(page.f, (box.height() - page.d) / 2))
+        return "image isn't centred";
+    if (qAbs(page.a / page.d - double(pixels.width()) / pixels.height()) > 0.01)
+        return "image is distorted";
+    if (page.e < margin - 0.02 || page.f < margin - 0.02 || (!near(page.e, margin) && !near(page.f, margin)))
+        return "image doesn't fit the page";
+    return {};
+}
+
+// --- TIFF/EXIF written and read by the test itself, in either byte order ---
+
+QByteArray num16(quint16 v, bool le) {
+    QByteArray b(2, '\0');
+    le ? qToLittleEndian(v, b.data()) : qToBigEndian(v, b.data());
+    return b;
+}
+
+QByteArray num32(quint32 v, bool le) {
+    QByteArray b(4, '\0');
+    le ? qToLittleEndian(v, b.data()) : qToBigEndian(v, b.data());
+    return b;
+}
+
+struct Field {
+    quint16 tag;
+    quint16 type;
+    quint32 count;
+    QByteArray value; // already in the block's byte order
+};
+
+Field asciiField(quint16 tag, const QByteArray &text) {
+    return {tag, 2, quint32(text.size() + 1), text + '\0'};
+}
+Field bytesField(quint16 tag, const QByteArray &bytes) { return {tag, 7, quint32(bytes.size()), bytes}; }
+Field shortField(quint16 tag, quint16 v, bool le = true) { return {tag, 3, 1, num16(v, le)}; }
+Field longField(quint16 tag, quint32 v, bool le = true) { return {tag, 4, 1, num32(v, le)}; }
+
+// Latitude rationals that nothing else in a file would contain.
+const quint32 kLatitude[] = {0x2E5C9A71, 1, 0x0571D3B9, 7, 0x6A3F1E4D, 10007};
+
+QByteArray latitudeBytes(bool le) {
+    QByteArray out;
+    for (quint32 v : kLatitude)
+        out += num32(v, le);
+    return out;
+}
+
+struct ExifSpec {
+    bool le = true;
+    QVector<Field> ifd0, exif, gps;
+    QByteArray thumbnail; // IFD1's JPEG
+};
+
+ExifSpec cameraSpec(bool le = true) {
+    ExifSpec spec;
+    spec.le = le;
+    spec.ifd0 = {asciiField(0x010F, "Apple"), asciiField(0x0110, "iPhone 16 Pro"), shortField(0x0112, 1, le)};
+    spec.exif = {asciiField(0x9003, "2025:09:12 14:30:05")};
+    spec.gps = {asciiField(0x0001, "N"), {0x0002, 5, 3, latitudeBytes(le)}};
+    return spec;
+}
+
+QByteArray buildTiff(const ExifSpec &spec) {
+    const bool le = spec.le;
+    QByteArray out = (le ? QByteArray("II*\0", 4) : QByteArray("MM\0*", 4)) + num32(0, le);
+    const auto appendIfd = [&](QVector<Field> fields, quint32 next) {
+        std::sort(fields.begin(), fields.end(), [](const Field &x, const Field &y) { return x.tag < y.tag; });
+        const quint32 at = quint32(out.size());
+        quint32 valueAt = at + 2 + quint32(fields.size()) * 12 + 4;
+        QByteArray table = num16(quint16(fields.size()), le), values;
+        for (const Field &f : std::as_const(fields)) {
+            table += num16(f.tag, le) + num16(f.type, le) + num32(f.count, le);
+            if (f.value.size() <= 4) {
+                table += f.value + QByteArray(4 - f.value.size(), '\0');
+            } else {
+                table += num32(valueAt + quint32(values.size()), le);
+                values += f.value;
+                if (values.size() & 1)
+                    values += '\0';
+            }
+        }
+        out += table + num32(next, le) + values;
+        return at;
+    };
+    QVector<Field> ifd0 = spec.ifd0;
+    if (!spec.exif.isEmpty())
+        ifd0 << longField(0x8769, appendIfd(spec.exif, 0), le);
+    if (!spec.gps.isEmpty())
+        ifd0 << longField(0x8825, appendIfd(spec.gps, 0), le);
+    quint32 ifd1 = 0;
+    if (!spec.thumbnail.isEmpty()) {
+        const quint32 at = quint32(out.size());
+        out += spec.thumbnail;
+        if (out.size() & 1)
+            out += '\0';
+        ifd1 = appendIfd({longField(0x0201, at, le), longField(0x0202, quint32(spec.thumbnail.size()), le)}, 0);
+    }
+    const quint32 first = appendIfd(ifd0, ifd1);
+    out.replace(4, 4, num32(first, le));
+    return out;
+}
+
+struct ParsedTiff {
+    bool le = true;
+    quint32 next = 0;
+    QMap<quint16, QByteArray> ifd0, exif, gps; // raw values
+
+    quint32 number(const QByteArray &value) const {
+        if (value.size() == 2)
+            return le ? qFromLittleEndian<quint16>(value.constData()) : qFromBigEndian<quint16>(value.constData());
+        if (value.size() == 4)
+            return le ? qFromLittleEndian<quint32>(value.constData()) : qFromBigEndian<quint32>(value.constData());
+        return 0;
+    }
+};
+
+ParsedTiff parseTiff(const QByteArray &tiff) {
+    ParsedTiff out;
+    out.le = tiff.startsWith("II");
+    const auto at = [&](qsizetype off, int bytes) { return out.number(tiff.mid(off, bytes)); };
+    const auto read = [&](quint32 off, quint32 *next) {
+        QMap<quint16, QByteArray> ifd;
+        const quint32 count = off >= 8 ? at(off, 2) : 0;
+        for (quint32 i = 0; i < count; ++i) {
+            const qsizetype e = qsizetype(off) + 2 + i * 12;
+            static const int kSizes[] = {0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8};
+            const quint32 type = at(e + 2, 2);
+            const qsizetype bytes = qsizetype(at(e + 4, 4)) * (type < 13 ? kSizes[type] : 0);
+            ifd.insert(quint16(at(e, 2)), bytes <= 4 ? tiff.mid(e + 8, bytes) : tiff.mid(at(e + 8, 4), bytes));
+        }
+        if (next)
+            *next = at(qsizetype(off) + 2 + count * 12, 4);
+        return ifd;
+    };
+    if (tiff.size() < 8)
+        return out;
+    out.ifd0 = read(at(4, 4), &out.next);
+    out.exif = read(out.number(out.ifd0.value(0x8769)), nullptr);
+    out.gps = read(out.number(out.ifd0.value(0x8825)), nullptr);
+    return out;
+}
+
+// The EXIF block of a JPEG, PNG or TIFF file.
+QByteArray exifOf(const QByteArray &file) {
+    if (file.startsWith("\xFF\xD8")) {
+        const qsizetype at = file.indexOf(QByteArray("Exif\0\0", 6));
+        return at < 4 ? QByteArray() : file.mid(at + 6, qFromBigEndian<quint16>(file.constData() + at - 2) - 8);
+    }
+    if (file.startsWith("\x89PNG")) {
+        const qsizetype at = file.indexOf("eXIf");
+        return at < 4 ? QByteArray() : file.mid(at + 4, qFromBigEndian<quint32>(file.constData() + at - 4));
+    }
+    return file;
+}
+
+QByteArray pngChunk(const QByteArray &type, const QByteArray &data) {
+    quint32 crc = 0xFFFFFFFFu;
+    quint32 table[256];
+    for (quint32 i = 0; i < 256; ++i) {
+        quint32 c = i;
+        for (int k = 0; k < 8; ++k)
+            c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        table[i] = c;
+    }
+    const QByteArray body = type + data;
+    for (char ch : body)
+        crc = table[(crc ^ uchar(ch)) & 0xFF] ^ (crc >> 8);
+    return num32(quint32(data.size()), false) + body + num32(~crc, false);
+}
+
+QImage solid(const QColor &color, const QSize &size) {
+    QImage img(size, QImage::Format_RGB32);
+    img.fill(color);
+    return img;
+}
+
+// A PNG of `img` with `chunks` right after IHDR.
+QByteArray pngWith(const QImage &img, const QByteArray &chunks) {
+    QByteArray png;
+    QBuffer buf(&png);
+    buf.open(QIODevice::WriteOnly);
+    img.save(&buf, "PNG");
+    return png.left(33) + chunks + png.mid(33);
+}
+
+// A sidecar that answers fetch_assets only when told to: the test puts each download in
+// remote/<tier>-<asset>.<ext> and says "ready" or "fail".
+struct ConvertHarness {
+    QTemporaryDir dir;
+    FakeFilePicker picker;
+    std::unique_ptr<chitra::Backend> backend;
+
+    bool start(int assets) {
+        const QString script = dir.filePath("fake-sync");
+        if (!write(dir.filePath("control"), "") || !QDir(dir.path()).mkpath("remote") || !write(script, QByteArray(
+            "#!/usr/bin/env python3\n"
+            "import json, os, shutil, sys, threading, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
+            "here = Path(__file__).parent\n"
+            "def emit(obj):\n"
+            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "def act(cmd, arg, tier='original'):\n"
+            "    if cmd == 'ready':\n"
+            "        src = next((here / 'remote').glob(tier + '-' + arg + '.*'))\n"
+            "        rel = tier + '/dd/ee/' + arg + src.suffix\n"
+            "        (cache_dir / rel).parent.mkdir(parents=True, exist_ok=True)\n"
+            "        shutil.copyfile(src, cache_dir / rel)\n"
+            "        emit({'event': 'asset_ready', 'asset_id': arg, 'tier': tier, 'cache_key': 'icloud|' + arg, 'rel_path': rel})\n"
+            "    elif cmd == 'fail':\n"
+            "        emit({'event': 'asset_failed', 'asset_id': arg, 'tier': tier, 'reason': 'CDN said no'})\n"
+            "    elif cmd == 'auth':\n"
+            "        emit({'event': 'auth_state', 'state': arg, 'apple_id': 'test@example.com', 'hint': ''})\n"
+            "    elif cmd == 'crash':\n"
+            "        os._exit(3)\n"
+            "def follow():\n"
+            "    with (here / 'control').open() as f:\n"
+            "        while True:\n"
+            "            line = f.readline()\n"
+            "            if line:\n"
+            "                act(*line.split())\n"
+            "            else:\n"
+            "                time.sleep(0.01)\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    cmd = msg.get('cmd')\n"
+            "    if cmd == 'hello':\n"
+            "        threading.Thread(target=follow, daemon=True).start()\n"
+            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
+            "    elif cmd == 'auth_resume':\n"
+            "        act('auth', 'authenticated')\n"
+            "    elif cmd == 'fetch_assets':\n"
+            "        with (here / 'fetches').open('a') as f:\n"
+            "            for aid in msg.get('asset_ids', []):\n"
+            "                f.write(f\"{msg.get('tier')} {aid}\\n\")\n"
+            "    elif cmd == 'shutdown':\n"
+            "        break\n")))
+            return false;
+        if (!QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+            return false;
+        chitra::Backend::Options opts = backendOptions(dir);
+        opts.autoStartICloud = true;
+        opts.syncExecutable = standIn(script);
+        backend = std::make_unique<chitra::Backend>(opts, &picker);
+        return QTest::qWaitFor([&] {
+            return backend->totalCount() == assets && backend->rowModel()->loadedCount() == assets
+                && backend->authState() == QLatin1String("authenticated");
+        }, 10000);
+    }
+
+    bool fetched(const QString &entry) const {
+        return QTest::qWaitFor([&] {
+            return QString::fromUtf8(readFile(dir.filePath("fetches"))).split('\n').contains(entry);
+        }, 10000);
+    }
+
+    bool sidecar(const QByteArray &line) {
+        QFile f(dir.filePath("control"));
+        return f.open(QIODevice::WriteOnly | QIODevice::Append) && f.write(line + '\n') == line.size() + 1;
+    }
+
+    // Exports the selected grid positions through the dialog's controller.
+    void exportSelection(std::initializer_list<int> indices, const QString &format, const QString &target) {
+        backend->clearSelection();
+        for (int i : indices)
+            backend->toggleSelected(i);
+        picker.nextSavePath = target;
+        picker.nextDirectory = target;
+        backend->exporter()->openForCurrentOrSelected();
+        backend->exporter()->setFormat(format);
+        backend->exporter()->confirm();
+    }
+
+    // Folders still holding copies of pages for a combined PDF.
+    QStringList stagedPdfs() const {
+        return QDir(dir.filePath("cache/export")).entryList({"pdf-*"}, QDir::Dirs | QDir::NoDotAndDotDot);
+    }
+};
+
+// Seeds iCloud photos (newest first in the order given) and caches the originals that have a colour.
+bool seedPhotos(const QTemporaryDir &dir, const QStringList &ids, const QMap<QString, QColor> &cached,
+                const QString &filename = QString()) {
+    if (!QDir(dir.path()).mkpath("data") || !QDir(dir.path()).mkpath("cache"))
+        return false;
+    chitra::CatalogDb db(dir.filePath("data/catalog.db"));
+    if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+        return false;
+    QVector<chitra::LightAsset> assets;
+    qint64 capture = 1760000010000LL;
+    for (const QString &id : ids) {
+        chitra::LightAsset a = lightAsset(id, 20251009, capture--);
+        a.filename = filename.isEmpty() ? id + ".HEIC" : filename;
+        a.originalChecksum = "orig_" + id;
+        assets << a;
+    }
+    if (!fixtures::seedAssets(db, "icloud", assets))
+        return false;
+    chitra::CacheManager cache(&db, dir.filePath("cache"));
+    for (auto it = cached.cbegin(); it != cached.cend(); ++it) {
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        solid(it.value(), {64, 48}).save(&buffer, "JPG", 95);
+        if (cache.storeBytes("orig_" + it.key(), chitra::CacheTier::Original, "jpg", bytes).isEmpty())
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
 class ExportTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -1778,7 +2211,6 @@ private slots:
         const QString srcPng = dir.filePath("alpha.png");
         QVERIFY(alphaImg.save(srcPng, "PNG"));
 
-        QString err;
         PhotoMeta meta;
         meta.title = "Sunset";
         meta.captureEpochMs = 1757687405000LL;
@@ -1789,13 +2221,13 @@ private slots:
         opt.format = Format::Jpeg;
         opt.jpegQuality = 92;
         const QString outJpg = dir.filePath("out.jpg");
-        QVERIFY2(exportSingleImage(srcJpg, outJpg, opt, meta, &err), qPrintable(err));
+        VERIFY_EXPORTED(exportSingleImage(srcJpg, outJpg, opt, meta));
         QImage decodedJpg(outJpg);
         QCOMPARE(decodedJpg.size(), QSize(80, 120));
         QVERIFY(decodedJpg.pixelColor(40, 60).red() > 190);
 
         const QString outFlatJpg = dir.filePath("flat.jpg");
-        QVERIFY2(exportSingleImage(srcPng, outFlatJpg, opt, meta, &err), qPrintable(err));
+        VERIFY_EXPORTED(exportSingleImage(srcPng, outFlatJpg, opt, meta));
         QImage flatImg(outFlatJpg);
         QCOMPARE(flatImg.size(), QSize(64, 48));
         QVERIFY(flatImg.pixelColor(0, 0).red() > 240 && flatImg.pixelColor(0, 0).green() > 240 && flatImg.pixelColor(0, 0).blue() > 240);
@@ -1803,19 +2235,19 @@ private slots:
         // Downscale to maxEdge 60 -> 40x60; never upscale when maxEdge 2048 > 120.
         opt.maxEdgePx = 60;
         const QString outSmall = dir.filePath("small.jpg");
-        QVERIFY2(exportSingleImage(srcJpg, outSmall, opt, meta, &err), qPrintable(err));
+        VERIFY_EXPORTED(exportSingleImage(srcJpg, outSmall, opt, meta));
         QCOMPARE(QImage(outSmall).size(), QSize(40, 60));
 
         opt.maxEdgePx = 2048;
         const QString outNoUpscale = dir.filePath("noupscale.jpg");
-        QVERIFY2(exportSingleImage(srcJpg, outNoUpscale, opt, meta, &err), qPrintable(err));
+        VERIFY_EXPORTED(exportSingleImage(srcJpg, outNoUpscale, opt, meta));
         QCOMPARE(QImage(outNoUpscale).size(), QSize(80, 120));
 
         // 2. PNG: preserves transparency from RGBA source, outputs upright dimensions.
         opt.format = Format::Png;
         opt.maxEdgePx = 0;
         const QString outPng = dir.filePath("out.png");
-        QVERIFY2(exportSingleImage(srcPng, outPng, opt, meta, &err), qPrintable(err));
+        VERIFY_EXPORTED(exportSingleImage(srcPng, outPng, opt, meta));
         QImage decodedPng(outPng);
         QVERIFY(decodedPng.hasAlphaChannel());
         QCOMPARE(decodedPng.pixelColor(0, 0).alpha(), 0);
@@ -1824,7 +2256,7 @@ private slots:
         // 3. TIFF: LZW lossless, round-trips pixels via QImageReader.
         opt.format = Format::Tiff;
         const QString outTiff = dir.filePath("out.tiff");
-        QVERIFY2(exportSingleImage(srcJpg, outTiff, opt, meta, &err), qPrintable(err));
+        VERIFY_EXPORTED(exportSingleImage(srcJpg, outTiff, opt, meta));
         QImage decodedTiff(outTiff);
         QCOMPARE(decodedTiff.size(), QSize(80, 120));
         QVERIFY(decodedTiff.pixelColor(40, 60).red() > 190);
@@ -1835,37 +2267,44 @@ private slots:
         opt.format = Format::Pdf;
         opt.pdfPageSize = PdfPageSize::Fit;
         const QString outPdfFit = dir.filePath("fit.pdf");
-        QVERIFY2(exportSingleImage(srcJpg, outPdfFit, opt, meta, &err), qPrintable(err));
-        const QByteArray fitBytes = readFile(outPdfFit);
-        QVERIFY(fitBytes.startsWith("%PDF-1.4\n"));
-        QVERIFY(fitBytes.contains("/Filter /DCTDecode"));
-        QVERIFY(fitBytes.contains("/Count 1"));
-        QVERIFY(fitBytes.contains("/MediaBox [0 0 528.00 792.00]")); // 80:120 portrait scaled to 792pt long edge
-        QVERIFY(fitBytes.contains("/Info "));
-        QVERIFY(fitBytes.contains("%%EOF"));
+        VERIFY_EXPORTED(exportSingleImage(srcJpg, outPdfFit, opt, meta));
+        const QColor red(220, 40, 60), green(40, 200, 80);
+        PdfFile fit;
+        QCOMPARE(parsePdf(readFile(outPdfFit), fit), QString());
+        QCOMPARE(fit.pages.size(), 1);
+        QCOMPARE(checkPage(fit.pages[0], {528, 792}, {80, 120}, red, 0), QString()); // 792pt long edge
+        QVERIFY(fit.hasInfo);
 
         opt.pdfPageSize = PdfPageSize::A4;
         opt.includeMetadata = false;
         const QString outPdfA4 = dir.filePath("a4.pdf");
-        QVERIFY2(exportSingleImage(srcPng, outPdfA4, opt, meta, &err), qPrintable(err));
-        const QByteArray a4Bytes = readFile(outPdfA4);
-        QVERIFY(a4Bytes.contains("/MediaBox [0 0 841.89 595.28]")); // landscape 64x48 auto-orients A4 landscape
-        QVERIFY(!a4Bytes.contains("/Info ")); // metadata stripped
+        VERIFY_EXPORTED(exportSingleImage(srcPng, outPdfA4, opt, meta));
+        PdfFile a4;
+        QCOMPARE(parsePdf(readFile(outPdfA4), a4), QString());
+        QCOMPARE(a4.pages.size(), 1);
+        // Landscape 64x48 turns the paper; the transparent corner is flattened onto white.
+        QCOMPARE(checkPage(a4.pages[0], {841.89, 595.28}, {64, 48}, Qt::white, 36), QString());
+        QVERIFY(!a4.hasInfo); // metadata stripped
 
-        // Multi-page combined PDF
+        // Multi-page combined PDF: pages in the order added, each with its own picture.
+        const QString srcGreen = dir.filePath("green.png");
+        QVERIFY(solid(green, {90, 90}).save(srcGreen, "PNG"));
         opt.pdfPageSize = PdfPageSize::Letter;
         opt.includeMetadata = true;
         const QString outMulti = dir.filePath("combined.pdf");
         PdfDocumentExporter pdf;
-        QVERIFY2(pdf.begin(outMulti, opt, "Trip", meta.captureEpochMs, 0, &err), qPrintable(err));
-        QVERIFY2(pdf.addImagePage(srcJpg, &err), qPrintable(err));
-        QVERIFY2(pdf.addImagePage(srcPng, &err), qPrintable(err));
-        QCOMPARE(pdf.pageCount(), 2);
-        QVERIFY2(pdf.finish(&err), qPrintable(err));
-        const QByteArray multiBytes = readFile(outMulti);
-        QVERIFY(multiBytes.contains("/Count 2"));
-        QVERIFY(multiBytes.contains("/MediaBox [0 0 612.00 792.00]")); // page 1 portrait Letter
-        QVERIFY(multiBytes.contains("/MediaBox [0 0 792.00 612.00]")); // page 2 landscape Letter
+        VERIFY_EXPORTED(pdf.begin(outMulti, opt, "Trip", meta.captureEpochMs, 0));
+        VERIFY_EXPORTED(pdf.addImagePage(srcJpg));
+        VERIFY_EXPORTED(pdf.addImagePage(srcPng));
+        VERIFY_EXPORTED(pdf.addImagePage(srcGreen));
+        QCOMPARE(pdf.pageCount(), 3);
+        VERIFY_EXPORTED(pdf.finish());
+        PdfFile multi;
+        QCOMPARE(parsePdf(readFile(outMulti), multi), QString());
+        QCOMPARE(multi.pages.size(), 3);
+        QCOMPARE(checkPage(multi.pages[0], {612, 792}, {80, 120}, red, 36), QString());
+        QCOMPARE(checkPage(multi.pages[1], {792, 612}, {64, 48}, Qt::white, 36), QString());
+        QCOMPARE(checkPage(multi.pages[2], {612, 792}, {90, 90}, green, 36), QString());
     }
 
     void exportPreservesAndStripsExifAndLocationAcrossFormats() {
@@ -1880,7 +2319,6 @@ private slots:
 
         PhotoMeta meta;
         meta.captureEpochMs = 1757687405000LL;
-        QString err;
 
         // 1. Default (includeMetadata=true, includeLocation=true): preserves EXIF + GPS, resets Orientation to 1.
         for (Format fmt : {Format::Jpeg, Format::Png, Format::Tiff}) {
@@ -1889,7 +2327,7 @@ private slots:
             opt.includeMetadata = true;
             opt.includeLocation = true;
             const QString out = dir.filePath("keep." + formatExtension(fmt));
-            QVERIFY2(exportSingleImage(srcJpg, out, opt, meta, &err), qPrintable(err));
+            VERIFY_EXPORTED(exportSingleImage(srcJpg, out, opt, meta));
             QCOMPARE(QImage(out).size(), QSize(60, 100)); // rotated upright
 
             if (fmt == Format::Jpeg) {
@@ -1921,7 +2359,7 @@ private slots:
             opt.includeMetadata = true;
             opt.includeLocation = false;
             const QString out = dir.filePath("nogps." + formatExtension(fmt));
-            QVERIFY2(exportSingleImage(srcJpg, out, opt, meta, &err), qPrintable(err));
+            VERIFY_EXPORTED(exportSingleImage(srcJpg, out, opt, meta));
             QCOMPARE(QImage(out).size(), QSize(60, 100));
 
             if (fmt == Format::Jpeg || fmt == Format::Png) {
@@ -1944,7 +2382,7 @@ private slots:
             opt.includeMetadata = false;
             opt.includeLocation = true; // ignored when includeMetadata is false
             const QString out = dir.filePath("stripped." + formatExtension(fmt));
-            QVERIFY2(exportSingleImage(srcJpg, out, opt, meta, &err), qPrintable(err));
+            VERIFY_EXPORTED(exportSingleImage(srcJpg, out, opt, meta));
             if (fmt == Format::Jpeg || fmt == Format::Png) {
                 QVERIFY(extractExifTiffBlock(out).isEmpty());
             } else {
@@ -2057,9 +2495,11 @@ private slots:
             exp->confirm();
             QTRY_VERIFY(QFileInfo::exists(outPdf));
             QCOMPARE(picker.lastSuggestedName, QString("Vacation.pdf"));
-            const QByteArray pdfBytes = readFile(outPdf);
-            QVERIFY(pdfBytes.startsWith("%PDF-1.4\n"));
-            QVERIFY(pdfBytes.contains("/Count 2")); // video skipped, both photos included!
+            PdfFile vacation; // video skipped; the edited photo's page shows the edit
+            QCOMPARE(parsePdf(readFile(outPdf), vacation), QString());
+            QCOMPARE(vacation.pages.size(), 2);
+            QCOMPARE(checkPage(vacation.pages[0], {792, 594}, {80, 60}, QColor(220, 40, 60), 0), QString());
+            QCOMPARE(checkPage(vacation.pages[1], {792, 792}, {90, 90}, QColor(40, 200, 80), 0), QString());
 
             // 4. Empty album reports notice and doesn't open the dialog.
             backend.clearNotice();
@@ -2075,6 +2515,457 @@ private slots:
             QCOMPARE(backend.exporter()->includeLocation(), false);
             QCOMPARE(backend.exporter()->includeMetadata(), true);
         }
+    }
+    // Location, the camera's embedded thumbnail (the photo before edits) and the MakerNote must
+    // be gone from the file's bytes, not just unlinked.
+    void exportLeavesNoHiddenMetadataBytes() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        ExifSpec spec = cameraSpec();
+        spec.exif << bytesField(0x927C, "CHITRA-MAKERNOTE-SECRET");
+        spec.thumbnail = "\xFF\xD8" "CHITRA-THUMBNAIL-SECRET" "\xFF\xD9";
+        const QByteArray source = makeJpegWithExif(solid(Qt::darkCyan, {60, 40}), buildTiff(spec));
+        QVERIFY(source.contains(latitudeBytes(true)) && source.contains("CHITRA-THUMBNAIL-SECRET")
+                && source.contains("CHITRA-MAKERNOTE-SECRET"));
+        QVERIFY(write(dir.filePath("in.jpg"), source));
+
+        for (Format format : {Format::Jpeg, Format::Png, Format::Tiff, Format::Pdf}) {
+            for (const bool location : {true, false}) {
+                Options opt;
+                opt.format = format;
+                opt.includeLocation = location;
+                const QString out = dir.filePath("out." + formatExtension(format));
+                VERIFY_EXPORTED(exportSingleImage(dir.filePath("in.jpg"), out, opt, {}));
+                const QByteArray bytes = readFile(out);
+                const QByteArray what = (formatId(format) + (location ? " with location" : " without")).toUtf8();
+                QVERIFY2(!bytes.contains("CHITRA-THUMBNAIL-SECRET"), what);
+                QVERIFY2(!bytes.contains("CHITRA-MAKERNOTE-SECRET"), what);
+                const bool keeps = location && format != Format::Pdf;
+                QVERIFY2((bytes.contains(latitudeBytes(true)) || bytes.contains(latitudeBytes(false))) == keeps, what);
+                if (!keeps) {
+                    for (quint32 part : {kLatitude[0], kLatitude[2], kLatitude[4]})
+                        QVERIFY2(!bytes.contains(num32(part, true)) && !bytes.contains(num32(part, false)), what);
+                }
+                if (format != Format::Pdf) {
+                    const ParsedTiff tiff = parseTiff(exifOf(bytes));
+                    QCOMPARE(tiff.next, 0u); // no IFD1
+                    QVERIFY2(tiff.exif.contains(0x9003) && !tiff.exif.contains(0x927C), what);
+                    QCOMPARE(tiff.ifd0.contains(0x8825), location);
+                }
+            }
+        }
+    }
+
+    // Text a PNG carries (XMP, comments) can name a place: no format or setting passes it on.
+    void exportDropsTextCarriedByTheImage() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        const QByteArray secrets[] = {"XML:com.adobe.xmp", "Comment", "ChitraSecretKey",
+                                      "gps 48.6135,2.3522 xmp", "gps 48.6135,2.3522 note", "gps 48.6135 own"};
+        QImage img = solid(Qt::darkGreen, {60, 40});
+        for (int i = 0; i < 3; ++i)
+            img.setText(QString::fromLatin1(secrets[i]), QString::fromLatin1(secrets[i + 3]));
+        const QString src = dir.filePath("text.png");
+        QVERIFY(img.save(src, "PNG"));
+        for (const QByteArray &secret : secrets)
+            QVERIFY2(readFile(src).contains(secret), secret);
+
+        for (Format format : {Format::Jpeg, Format::Png, Format::Tiff, Format::Pdf}) {
+            for (int toggles = 0; toggles < 4; ++toggles) {
+                Options opt;
+                opt.format = format;
+                opt.includeMetadata = toggles & 1;
+                opt.includeLocation = toggles & 2;
+                const QString out = dir.filePath("out." + formatExtension(format));
+                VERIFY_EXPORTED(exportSingleImage(src, out, opt, {}));
+                const QByteArray bytes = readFile(out);
+                for (const QByteArray &secret : secrets)
+                    QVERIFY2(!bytes.contains(secret), formatId(format).toUtf8() + " kept " + secret);
+                if (format != Format::Pdf) {
+                    const QImage decoded(out);
+                    QVERIFY(!decoded.isNull());
+                    for (int i = 0; i < 3; ++i)
+                        QCOMPARE(decoded.text(QString::fromLatin1(secrets[i])), QString());
+                }
+            }
+        }
+    }
+
+    void exportedExifSizesMatchTheExportedPixels() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        ExifSpec spec = cameraSpec();
+        spec.ifd0 = {asciiField(0x010F, "Apple"), shortField(0x0112, 6), longField(0x0100, 4000), longField(0x0101, 3000)};
+        spec.exif << longField(0xA002, 4000) << longField(0xA003, 3000);
+        const QString src = dir.filePath("in.jpg");
+        QVERIFY(write(src, makeJpegWithExif(solid(Qt::gray, {120, 80}), buildTiff(spec))));
+
+        for (Format format : {Format::Jpeg, Format::Png, Format::Tiff}) {
+            for (const int maxEdge : {0, 60}) {
+                Options opt;
+                opt.format = format;
+                opt.maxEdgePx = maxEdge;
+                const QString out = dir.filePath("out." + formatExtension(format));
+                VERIFY_EXPORTED(exportSingleImage(src, out, opt, {}));
+                const QSize size = maxEdge ? QSize(40, 60) : QSize(80, 120);
+                QCOMPARE(QImage(out).size(), size);
+                const ParsedTiff tiff = parseTiff(exifOf(readFile(out)));
+                QCOMPARE(int(tiff.number(tiff.ifd0.value(0x0100))), size.width());
+                QCOMPARE(int(tiff.number(tiff.ifd0.value(0x0101))), size.height());
+                QCOMPARE(int(tiff.number(tiff.exif.value(0xA002))), size.width());
+                QCOMPARE(int(tiff.number(tiff.exif.value(0xA003))), size.height());
+            }
+        }
+    }
+
+    void exportKeepsBigEndianExifValues() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        const QString src = dir.filePath("in.jpg");
+        QVERIFY(write(src, makeJpegWithExif(solid(Qt::gray, {60, 40}), buildTiff(cameraSpec(false)))));
+        for (Format format : {Format::Jpeg, Format::Png, Format::Tiff}) {
+            Options opt;
+            opt.format = format;
+            const QString out = dir.filePath("out." + formatExtension(format));
+            VERIFY_EXPORTED(exportSingleImage(src, out, opt, {}));
+            const ParsedTiff tiff = parseTiff(exifOf(readFile(out)));
+            QCOMPARE(tiff.ifd0.value(0x010F), QByteArray("Apple\0", 6));
+            QCOMPARE(tiff.ifd0.value(0x0110), QByteArray("iPhone 16 Pro\0", 14));
+            QCOMPARE(tiff.exif.value(0x9003), QByteArray("2025:09:12 14:30:05\0", 20));
+            QCOMPARE(tiff.gps.value(0x0002), latitudeBytes(tiff.le)); // same numbers, the block's order
+        }
+    }
+
+    void exportFindsExifBeyondEightMebibytesOfPng() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        const QByteArray png = pngWith(solid(Qt::gray, {60, 40}),
+                                       pngChunk("fiLl", QByteArray(9 * 1024 * 1024, '\0'))
+                                           + pngChunk("eXIf", buildTiff(cameraSpec())));
+        QVERIFY(png.indexOf("eXIf") > 8 * 1024 * 1024);
+        const QString src = dir.filePath("big.png");
+        QVERIFY(write(src, png));
+        const QString out = dir.filePath("out.jpg");
+        VERIFY_EXPORTED(exportSingleImage(src, out, {}, {}));
+        const ParsedTiff tiff = parseTiff(exifOf(readFile(out)));
+        QCOMPARE(tiff.ifd0.value(0x0110), QByteArray("iPhone 16 Pro\0", 14));
+        QCOMPARE(tiff.gps.value(0x0002), latitudeBytes(tiff.le));
+    }
+
+    // A TIFF's metadata sits in the same directory as its pixel strips: only the former moves on.
+    void exportTakesOnlyMetadataFromATiffSource() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        QImage noise(100, 100, QImage::Format_RGB32);
+        for (int y = 0; y < noise.height(); ++y)
+            for (int x = 0; x < noise.width(); ++x)
+                noise.setPixel(x, y, qRgb((x * 97 + y * 57) % 251, (x * 31 + y * y) % 241, (x * y + 13 * x) % 239));
+        const QString jpg = dir.filePath("in.jpg"), src = dir.filePath("in.tiff");
+        QVERIFY(write(jpg, makeJpegWithExif(noise, buildTiff(cameraSpec()))));
+        Options toTiff;
+        toTiff.format = Format::Tiff;
+        VERIFY_EXPORTED(exportSingleImage(jpg, src, toTiff, {}));
+        QVERIFY(readFile(src).size() > 4096);
+        QCOMPARE(parseTiff(readFile(src)).ifd0.value(0x0110), QByteArray("iPhone 16 Pro\0", 14));
+
+        for (Format format : {Format::Jpeg, Format::Png}) {
+            Options opt;
+            opt.format = format;
+            const QString out = dir.filePath("out." + formatExtension(format));
+            VERIFY_EXPORTED(exportSingleImage(src, out, opt, {}));
+            const QByteArray exif = exifOf(readFile(out));
+            QVERIFY2(!exif.isEmpty() && exif.size() < 2048, qPrintable(QString::number(exif.size())));
+            const ParsedTiff tiff = parseTiff(exif);
+            QCOMPARE(tiff.ifd0.value(0x010F), QByteArray("Apple\0", 6));
+            QCOMPARE(tiff.ifd0.value(0x0110), QByteArray("iPhone 16 Pro\0", 14));
+            QCOMPARE(tiff.exif.value(0x9003), QByteArray("2025:09:12 14:30:05\0", 20));
+            QCOMPARE(tiff.gps.value(0x0002), latitudeBytes(tiff.le));
+            QVERIFY(!tiff.ifd0.contains(0x0111) && !tiff.ifd0.contains(0x0117)); // strip offsets and sizes
+        }
+    }
+
+    // JPEG holds 64 KB of EXIF: the large values go, the ones people look at stay.
+    void exportFitsOversizedExifIntoAJpeg() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        ExifSpec spec = cameraSpec();
+        spec.exif << bytesField(0x9286, QByteArray(40000, 'a')) << bytesField(0x9999, QByteArray(40000, 'b'))
+                  << bytesField(0x999A, QByteArray(40000, 'c'));
+        const QString src = dir.filePath("in.png");
+        QVERIFY(write(src, pngWith(solid(Qt::gray, {60, 40}), pngChunk("eXIf", buildTiff(spec)))));
+        const QString out = dir.filePath("out.jpg");
+        VERIFY_EXPORTED(exportSingleImage(src, out, {}, {}));
+        QCOMPARE(QImage(out).size(), QSize(60, 40));
+        const ParsedTiff tiff = parseTiff(exifOf(readFile(out)));
+        QCOMPARE(tiff.ifd0.value(0x010F), QByteArray("Apple\0", 6));
+        QCOMPARE(tiff.ifd0.value(0x0110), QByteArray("iPhone 16 Pro\0", 14));
+        QCOMPARE(tiff.exif.value(0x9003), QByteArray("2025:09:12 14:30:05\0", 20));
+    }
+
+    void exportSurvivesMalformedExif_data() {
+        QTest::addColumn<QByteArray>("exif");
+        const QByteArray header("II*\0", 4);
+        QTest::newRow("first directory past the end") << header + num32(0xFFFFFF00u, true);
+        QTest::newRow("huge entry count") << header + num32(8, true) + num16(0xFFFF, true);
+        QTest::newRow("huge value count")
+            << header + num32(8, true) + num16(1, true) + num16(0x010F, true) + num16(5, true)
+                   + num32(0xFFFFFFFFu, true) + num32(8, true) + num32(0, true);
+        QTest::newRow("sub-directory past the end")
+            << header + num32(8, true) + num16(2, true) + num16(0x8769, true) + num16(4, true) + num32(1, true)
+                   + num32(0xFFFFFFF0u, true) + num16(0x8825, true) + num16(4, true) + num32(1, true)
+                   + num32(100000, true) + num32(0, true);
+        QTest::newRow("truncated table") << header + num32(8, true) + num16(5, true) + num16(0x010F, true);
+        QTest::newRow("truncated value") << buildTiff(cameraSpec()).chopped(9);
+    }
+
+    void exportSurvivesMalformedExif() {
+        using namespace chitra::exporting;
+        QFETCH(QByteArray, exif);
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("in.jpg"), makeJpegWithExif(solid(Qt::gray, {60, 40}), exif)));
+        QVERIFY(write(dir.filePath("in.png"), pngWith(solid(Qt::gray, {60, 40}), pngChunk("eXIf", exif))));
+        for (const char *name : {"in.jpg", "in.png"}) {
+            for (Format format : {Format::Jpeg, Format::Png, Format::Tiff}) {
+                Options opt;
+                opt.format = format;
+                const QString out = dir.filePath("out." + formatExtension(format));
+                VERIFY_EXPORTED(exportSingleImage(dir.filePath(name), out, opt, {}));
+                QCOMPARE(QImage(out).size(), QSize(60, 40));
+            }
+        }
+    }
+
+    void exportTakesExifFromTheFirstFallbackThatHasIt() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        const QString src = dir.filePath("edit.png"), bare = dir.filePath("bare.jpg"), full = dir.filePath("full.jpg");
+        QVERIFY(solid(Qt::red, {60, 40}).save(src, "PNG"));
+        QVERIFY(solid(Qt::green, {30, 30}).save(bare, "JPEG"));
+        QVERIFY(write(full, makeJpegWithExif(solid(Qt::blue, {90, 70}), buildTiff(cameraSpec()))));
+        PhotoMeta meta;
+        meta.exifFallbackPaths = {bare, full};
+        const QString out = dir.filePath("out.jpg");
+        VERIFY_EXPORTED(exportSingleImage(src, out, {}, meta));
+        QCOMPARE(parseTiff(exifOf(readFile(out))).ifd0.value(0x0110), QByteArray("iPhone 16 Pro\0", 14));
+        const QImage result(out);
+        QCOMPARE(result.size(), QSize(60, 40));
+        QVERIFY(nearColor(result.pixelColor(30, 20), Qt::red));
+    }
+
+    void combinedPdfNamesKeepTheWholeAlbumTitle() {
+        using chitra::exporting::suggestedCombinedPdfFilename;
+        QCOMPARE(suggestedCombinedPdfFilename("Christmas 12/25"), QString("Christmas 12-25.pdf"));
+        QCOMPARE(suggestedCombinedPdfFilename("Paris / London"), QString("Paris - London.pdf"));
+        QCOMPARE(suggestedCombinedPdfFilename(""), QString("Photos.pdf"));
+        QCOMPARE(suggestedCombinedPdfFilename("a\\b"), QString("a-b.pdf"));
+    }
+
+    void batchExportNumbersEqualNamesWithoutOverwriting_data() {
+        QTest::addColumn<QString>("format");
+        QTest::addColumn<QString>("ending");
+        QTest::newRow("converted") << "png" << ".png";
+        QTest::newRow("original") << "original" << ".HEIC";
+    }
+
+    void batchExportNumbersEqualNamesWithoutOverwriting() {
+        QFETCH(QString, format);
+        QFETCH(QString, ending);
+        ConvertHarness h;
+        QVERIFY(seedPhotos(h.dir, {"r", "g", "b"}, {{"r", Qt::red}, {"g", Qt::green}, {"b", Qt::blue}}, "IMG_1.HEIC"));
+        QVERIFY(h.start(3));
+        const QString out = h.dir.filePath("out");
+        QVERIFY(QDir().mkpath(out) && write(out + "/IMG_1" + ending, "keep me"));
+        h.exportSelection({0, 1, 2}, format, out);
+        QTRY_COMPARE(h.backend->noticeMessage(), QString("Exported 3 photos"));
+        QCOMPARE(QDir(out).entryList(QDir::Files),
+                 QStringList({"IMG_1" + ending, "IMG_1_1" + ending, "IMG_1_2" + ending, "IMG_1_3" + ending}));
+        QCOMPARE(readFile(out + "/IMG_1" + ending), QByteArray("keep me"));
+        const QColor colors[] = {Qt::red, Qt::green, Qt::blue};
+        for (int i = 0; i < 3; ++i) {
+            QImage img;
+            QVERIFY(img.loadFromData(readFile(out + QStringLiteral("/IMG_1_%1").arg(i + 1) + ending)));
+            QVERIFY(nearColor(img.pixelColor(32, 24), colors[i]));
+        }
+    }
+
+    // The edit lives in the Display copy: a cached Original must not stand in for it.
+    // A RAW photo is a TIFF inside, whose first image is a small preview.
+    void exportRefusesTheTiffPreviewOfARawPhoto() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        QVERIFY(solid(Qt::red, {16, 12}).save(dir.filePath("a.tiff"), "TIFF"));
+        QVERIFY(QFile::copy(dir.filePath("a.tiff"), dir.filePath("a.dng")));
+        VERIFY_EXPORTED(exportSingleImage(dir.filePath("a.tiff"), dir.filePath("tiff.jpg"), {}, {}));
+        const Result res = exportSingleImage(dir.filePath("a.dng"), dir.filePath("dng.jpg"), {}, {});
+        QVERIFY(!res.ok && res.code == ErrorCode::DecodeFailed);
+        QVERIFY(!QFileInfo::exists(dir.filePath("dng.jpg")));
+    }
+
+    // The desktop's file dialog may leave Chitra's window usable: what it was opened for stays.
+    void aSecondExportWaitsForTheOpenFileDialog() {
+        struct OpenPicker : FakeFilePicker {
+            void saveFile(const QString &, const QString &) override { ++saveRequests; } // no answer yet
+        } picker;
+        QTemporaryDir dir;
+        QVERIFY(seedPhotos(dir, {"a", "b"}, {{"a", Qt::red}, {"b", Qt::blue}}));
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 2);
+        backend.setFocusedIndex(0);
+        backend.exporter()->openForCurrentOrSelected();
+        backend.exporter()->confirm();
+        QCOMPARE(picker.saveRequests, 1);
+        backend.setFocusedIndex(1);
+        backend.exporter()->openForCurrentOrSelected();
+        backend.exporter()->confirm();
+        backend.exportCurrentOrSelected();
+        QCOMPARE(picker.saveRequests, 1);
+        emit picker.savePathPicked(dir.filePath("a.jpg"));
+        QTRY_COMPARE(backend.noticeMessage(), QString("Exported a.jpg"));
+        QVERIFY(nearColor(QImage(dir.filePath("a.jpg")).pixelColor(5, 5), Qt::red));
+    }
+
+    void convertedExportOfAnEditWaitsForItsDisplayDownload() {
+        ConvertHarness h;
+        QVERIFY(seedPhotos(h.dir, {"p"}, {{"p", Qt::blue}}));
+        QVERIFY(execSql(h.dir.filePath("data/catalog.db"),
+                        "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_p'"));
+        QVERIFY(h.start(1));
+        QVERIFY(solid(Qt::red, {50, 30}).save(h.dir.filePath("remote/display-p.png")));
+        const QString out = h.dir.filePath("p.png");
+        h.exportSelection({0}, "png", out);
+        QVERIFY(h.fetched("display p"));
+        QVERIFY(!QFileInfo::exists(out));
+        QVERIFY(h.sidecar("ready p display"));
+        QTRY_COMPARE(h.backend->noticeMessage(), QString("Exported p.png"));
+        const QImage result(out);
+        QCOMPARE(result.size(), QSize(50, 30));
+        QCOMPARE(result.pixelColor(25, 15), QColor(Qt::red));
+    }
+
+    // Pages keep the selection's order whenever they arrive, and a page already on hand survives
+    // the cache dropping its file while the others download.
+    void combinedPdfKeepsItsPagesThroughDownloadsFailuresAndEviction() {
+        ConvertHarness h;
+        QVERIFY(seedPhotos(h.dir, {"late", "bad", "cached"}, {{"cached", Qt::red}}));
+        QVERIFY(h.start(3));
+        QVERIFY(solid(Qt::green, {64, 48}).save(h.dir.filePath("remote/original-late.png")));
+        chitra::Backend &backend = *h.backend;
+        QString cachedFile;
+        {
+            chitra::CatalogDb db(h.dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, h.dir.filePath("cache"));
+            cachedFile = cache.lookupPath("orig_cached", chitra::CacheTier::Original, false);
+        }
+        QStringList errors; // each result message as it appears
+        connect(&backend, &chitra::Backend::noticeChanged, this, [&] {
+            const QString message = backend.errorMessage();
+            if (!message.isEmpty() && (errors.isEmpty() || errors.last() != message))
+                errors << message;
+        });
+        const QString out = h.dir.filePath("all.pdf");
+        h.exportSelection({0, 1, 2}, "pdf", out);
+        QVERIFY(h.fetched("original late") && h.fetched("original bad"));
+        QCOMPARE(h.stagedPdfs().size(), 1);
+        QVERIFY(QFile::remove(cachedFile));
+        QVERIFY(h.sidecar("fail bad"));
+        QVERIFY(h.sidecar("ready late"));
+        QTRY_COMPARE(backend.errorMessage(), QString("Exported 2 of 3 photos. CDN said no"));
+        QCOMPARE(errors, QStringList{"Exported 2 of 3 photos. CDN said no"});
+        PdfFile pdf;
+        QCOMPARE(parsePdf(readFile(out), pdf), QString());
+        QCOMPARE(pdf.pages.size(), 2);
+        QCOMPARE(checkPage(pdf.pages[0], {792, 594}, {64, 48}, Qt::green, 0), QString());
+        QCOMPARE(checkPage(pdf.pages[1], {792, 594}, {64, 48}, Qt::red, 0), QString());
+        QTRY_COMPARE(h.stagedPdfs(), QStringList());
+    }
+
+    void combinedPdfEndsWhenTheSessionDoes_data() {
+        QTest::addColumn<QByteArray>("end");
+        QTest::addColumn<bool>("hasPage");
+        QTest::addColumn<QString>("message");
+        const QString signIn = "Sign in to iCloud to download this.";
+        QTest::newRow("expired, one page") << QByteArray("auth session_expired") << true
+                                           << "Exported 1 of 2 photos. " + signIn;
+        QTest::newRow("expired, no page") << QByteArray("auth session_expired") << false
+                                          << "Couldn’t export all.pdf. " + signIn;
+        QTest::newRow("sidecar gone") << QByteArray("crash now") << true
+                                      << QString("Exported 1 of 2 photos. Can’t reach iCloud right now.");
+    }
+
+    void combinedPdfEndsWhenTheSessionDoes() {
+        QFETCH(QByteArray, end);
+        QFETCH(bool, hasPage);
+        QFETCH(QString, message);
+        ConvertHarness h;
+        QMap<QString, QColor> cached;
+        if (hasPage)
+            cached.insert("a", Qt::red);
+        QVERIFY(seedPhotos(h.dir, {"a", "b"}, cached));
+        QVERIFY(h.start(2));
+        const QString out = h.dir.filePath("all.pdf");
+        h.exportSelection({0, 1}, "pdf", out);
+        QVERIFY(h.fetched("original b"));
+        QVERIFY(h.sidecar(end));
+        QTRY_VERIFY2(h.backend->errorMessage().contains(message), qPrintable(h.backend->errorMessage()));
+        QCOMPARE(h.backend->errorMessage().count("xport"), 1);
+        QCOMPARE(QFileInfo::exists(out), hasPage);
+        if (hasPage) {
+            PdfFile pdf;
+            QCOMPARE(parsePdf(readFile(out), pdf), QString());
+            QCOMPARE(pdf.pages.size(), 1);
+        }
+        QTRY_COMPARE(h.stagedPdfs(), QStringList());
+    }
+
+    void exportControllerDropsAPendingAlbumWhenNothingElseIsTargeted() {
+        QTemporaryDir dir;
+        QVERIFY(seedPhotos(dir, {"a"}, {}));
+        QVERIFY(execSql(dir.filePath("data/catalog.db"),
+                        "INSERT INTO albums (source_id, album_id, zone_name, kind, title) "
+                        "VALUES ('icloud', 'A1', 'PrimarySync', 'album', 'Trip'), ('icloud', 'E', 'PrimarySync', 'album', 'Empty');"
+                        "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'A1', 'a')"));
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 1);
+        backend.openAlbum("icloud", "E"); // nothing on screen to export
+        QTRY_COMPARE(backend.rowModel()->totalAssets(), 0);
+        auto *exporter = backend.exporter();
+        exporter->openForAlbum("icloud", "A1", "Trip");
+        QVERIFY(exporter->loading()); // the answer is queued to this thread
+        QSignalSpy changed(exporter, &chitra::ExportController::changed);
+        exporter->openForCurrentOrSelected();
+        QVERIFY(!exporter->loading());
+        QVERIFY(!exporter->asking());
+        QCOMPARE(changed.size(), 1);
+    }
+
+    void albumExportLeavesOutFilesStillUploading() {
+        QTemporaryDir dir;
+        QVERIFY(seedPhotos(dir, {"a", "b"}, {}));
+        const QString dbPath = dir.filePath("data/catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            QVERIFY(db.upsertSource({"upload", "upload", "Uploads", "{}", 0, 0}));
+            chitra::LightAsset queued = lightAsset("u1", 20251009, 1760000000000LL);
+            queued.sourceId = "upload";
+            QVERIFY(fixtures::seedAssets(db, "upload", {queued}));
+        }
+        QVERIFY(execSql(dbPath,
+                        "INSERT INTO albums (source_id, album_id, zone_name, kind, title) "
+                        "VALUES ('icloud', 'A1', 'PrimarySync', 'album', 'Trip');"
+                        "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES "
+                        "('icloud', 'A1', 'a'), ('icloud', 'A1', 'b'), ('upload', 'A1', 'u1')"));
+        FakeFilePicker picker;
+        chitra::Backend backend(backendOptions(dir), &picker);
+        backend.openAlbum("icloud", "A1");
+        QTRY_COMPARE(backend.rowModel()->loadedCount(), 3); // the placeholder is in the album
+        auto *exporter = backend.exporter();
+        exporter->openForAlbum("icloud", "A1", "Trip");
+        QTRY_VERIFY(exporter->asking());
+        QCOMPARE(exporter->photoCount(), 2);
+        QCOMPARE(backend.noticeMessage(), QString("Skipped 1 files still uploading to iCloud."));
     }
 };
 

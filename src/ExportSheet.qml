@@ -40,6 +40,30 @@ Item {
         exportConfirmButton.forceActiveFocus(Qt.TabFocusReason)
     }
 
+    // Focus moved by the keyboard scrolls its option into view, as in PreferencesSheet.qml. Not for
+    // a click: the options must not move under a pressed mouse button.
+    readonly property var focusedItem: Window.activeFocusItem
+    onFocusedItemChanged: {
+        let parentItem = focusedItem
+        while (parentItem && parentItem !== optionsCol)
+            parentItem = parentItem.parent
+        if (!parentItem || focusedItem.focusReason === Qt.MouseFocusReason)
+            return
+        const maxY = Math.max(0, optionsFlick.contentHeight - optionsFlick.height)
+        const top = focusedItem.mapToItem(optionsCol, 0, 0).y
+        const bottom = focusedItem.mapToItem(optionsCol, 0, focusedItem.height).y
+        const pad = 8
+        if (top - pad < optionsFlick.contentY) {
+            optionsWheel.stop()
+            optionsFlick.cancelFlick()
+            optionsFlick.contentY = Math.max(0, top - pad)
+        } else if (bottom + pad > optionsFlick.contentY + optionsFlick.height) {
+            optionsWheel.stop()
+            optionsFlick.cancelFlick()
+            optionsFlick.contentY = Math.min(maxY, bottom + pad - optionsFlick.height)
+        }
+    }
+
     implicitHeight: column.implicitHeight
     LayoutMirroring.enabled: root.rightToLeft
     LayoutMirroring.childrenInherit: true
@@ -188,7 +212,7 @@ Item {
             contentHeight: optionsCol.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            WheelScroller { flickable: optionsFlick }
+            WheelScroller { id: optionsWheel; flickable: optionsFlick }
             ScrollBar.vertical: ScrollBar {
                 policy: optionsFlick.contentHeight > optionsFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
             }
