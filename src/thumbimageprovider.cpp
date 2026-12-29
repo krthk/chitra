@@ -68,6 +68,29 @@ QImage makePlaceholder(const QSize &size, bool isVideo) {
     return img;
 }
 
+// Preview URLs carry either a raw thumb checksum (?r=<checksum>) or the tile's
+// thumbUrl (?r=image://chitra/thumb/<key>?r=<checksum>). Extract the inner checksum
+// so previews resolve straight from the disk-path cache without a catalog row lookup.
+QString extractPreviewChecksum(const QString &queryPart) {
+    if (queryPart.isEmpty())
+        return {};
+    const QString raw = QUrlQuery(queryPart).queryItemValue(QStringLiteral("r"), QUrl::FullyDecoded);
+    if (raw.isEmpty())
+        return {};
+    QString checksum;
+    if (raw.startsWith(QLatin1String("image://"))) {
+        const qsizetype qmark = raw.indexOf(QLatin1Char('?'));
+        if (qmark < 0)
+            return {};
+        checksum = QUrlQuery(raw.mid(qmark + 1)).queryItemValue(QStringLiteral("r"), QUrl::FullyDecoded);
+    } else if (!raw.contains(QLatin1String("://"))) {
+        checksum = raw;
+    }
+    if (checksum.isEmpty() || checksum == QLatin1String("0"))
+        return {};
+    return checksum;
+}
+
 class AsyncPhotoResponse : public QQuickImageResponse {
     Q_OBJECT
 public:
@@ -379,7 +402,8 @@ ThumbImageProvider::ThumbImageProvider(CatalogDb *db, CacheManager *cache,
       m_cancelCb(std::move(cancelCb)),
       m_memCache(kDefaultThumbBudgetBytes),
       m_displayCache(kDisplayBudgetBytes),
-      m_thumbPaths(512) {
+      m_thumbPaths(512),
+      m_previewPaths(512) {
     m_pool.setMaxThreadCount(qBound(2, QThread::idealThreadCount() / 2, 6));
 }
 
@@ -424,6 +448,7 @@ void ThumbImageProvider::clearMemoryCache() {
     m_memCache.clear();
     m_displayCache.clear();
     m_thumbPaths.clear();
+    m_previewPaths.clear();
     ++m_displayReleases;
 }
 
@@ -674,20 +699,50 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
                 }
             }
             if (!path.isEmpty()) {
-                m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, m_cache, reader(), checksum));
+                m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, m_cache, reader(), checksum),
+                             decodePriority(CacheTier::Thumb));
                 return response;
             }
         }
     }
 
-    const auto assetOpt = m_db ? reader()->getAsset(sourceId, assetId) : std::nullopt;
     if (tier == CacheTier::Preview) {
-        const QString path = assetOpt ? resolveDiskPath(*assetOpt, tier) : QString();
-        const QString previewKey = assetOpt
-            ? CacheManager::lookupKeys(*assetOpt, CacheTier::Preview).constFirst() : QString();
+        QString path;
+        QString previewKey;
+        const QString checksum = m_cache ? extractPreviewChecksum(parsed.queryPart) : QString();
+        if (!checksum.isEmpty()) {
+            // CacheManager::lookupKeys() uses thumbChecksum exclusively for Preview when present,
+            // so a checksum from the URL avoids reading the full asset row from SQLite.
+            previewKey = checksum;
+            {
+                QMutexLocker lock(&m_memMutex);
+                if (const QString *cached = m_previewPaths.object(checksum))
+                    path = *cached;
+            }
+            if (!path.isEmpty() && !QFileInfo::exists(path)) {
+                QMutexLocker lock(&m_memMutex);
+                m_previewPaths.remove(checksum);
+                path.clear();
+            }
+            if (path.isEmpty()) {
+                path = m_cache->lookupPath(checksum, CacheTier::Preview, false, reader());
+                if (!path.isEmpty()) {
+                    QMutexLocker lock(&m_memMutex);
+                    m_previewPaths.insert(checksum, new QString(path), 1);
+                }
+            }
+        } else {
+            const auto assetOpt = m_db ? reader()->getAsset(sourceId, assetId) : std::nullopt;
+            if (assetOpt) {
+                path = resolveDiskPath(*assetOpt, tier);
+                previewKey = CacheManager::lookupKeys(*assetOpt, CacheTier::Preview).constFirst();
+            }
+        }
         // This local-only layer has no remote waiter. A missing/corrupt preview
         // is a transparent 1px sentinel, never a gray successful photo or error
         // warning. QML uses its implicit dimensions to keep the existing cue.
+        // Run above cached full thumbnails (0) and below viewer display (2) so
+        // fast 160px previews are not stalled behind heavier thumbnail batches.
         m_pool.start([this, state, path, memKey, previewKey] {
             if (state->cancelled.loadAcquire())
                 return;
@@ -701,6 +756,10 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
             if (path.isEmpty())
                 state->recAsked = 0; // read where the response delivers, after this post
             if (pixels.isNull()) {
+                if (!previewKey.isEmpty()) {
+                    QMutexLocker lock(&m_memMutex);
+                    m_previewPaths.remove(previewKey);
+                }
                 // A stale row must not exclude this photo from later preparation.
                 // Only invalidate metadata here; never remove another worker's file.
                 if (m_db && !previewKey.isEmpty()) {
@@ -723,9 +782,11 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
             postToResponse(state, [pixels = std::move(pixels), broken](AsyncPhotoResponse *resp) mutable {
                 resp->deliver(std::move(pixels), broken);
             });
-        });
+        }, decodePriority(CacheTier::Preview));
         return response;
     }
+
+    const auto assetOpt = m_db ? reader()->getAsset(sourceId, assetId) : std::nullopt;
     // A viewer or slideshow image is the photo or nothing: a stand-in would pass for a photo
     // (the viewer then keeps its thumbnail, a slideshow skips it). Tiles get the placeholder.
     const bool photoOrNothing = tier == CacheTier::Display;
@@ -755,7 +816,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
         } else {
             m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, nullptr, nullptr, QString(),
                                             photoOrNothing),
-                         tier == CacheTier::Display ? 2 : 0);
+                         decodePriority(tier));
         }
         return response;
     }

@@ -252,6 +252,101 @@ private slots:
         QVERIFY(repaired.pixelColor(80, 60).red() > 240);
     }
 
+    void previewDecodePriorityAndChecksumPathCache() {
+        // Previews run ahead of cached full thumbnails and behind viewer display images.
+        QVERIFY(chitra::ThumbImageProvider::decodePriority(chitra::CacheTier::Display)
+                > chitra::ThumbImageProvider::decodePriority(chitra::CacheTier::Preview));
+        QVERIFY(chitra::ThumbImageProvider::decodePriority(chitra::CacheTier::Preview)
+                > chitra::ThumbImageProvider::decodePriority(chitra::CacheTier::Thumb));
+
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db"), root = dir.filePath("cache");
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        chitra::SourceInfo info;
+        info.sourceId = "icloud";
+        info.kind = "icloud";
+        QVERIFY(db.upsertSource(info));
+
+        const QString checksum = QStringLiteral("chk+a1/==");
+        chitra::CacheManager cache(&db, root);
+        const QString redPng = dir.filePath("red.png");
+        QVERIFY(writeTestImage(redPng, Qt::red, 320, 240));
+        const QString thumbPath = cache.storeBytes(checksum, chitra::CacheTier::Thumb, "jpg", readFile(redPng));
+        const QString previewPath = cache.ensurePreview(checksum, thumbPath);
+        QVERIFY(!previewPath.isEmpty());
+
+        // Seed a second asset without a checksum to verify fallback to composite-key previews.
+        chitra::LightAsset noChk;
+        noChk.sourceId = "icloud";
+        noChk.assetId = "nochk";
+        QVERIFY(fixtures::seedAssets(db, "icloud", {noChk}));
+        const QString bluePng = dir.filePath("blue.png");
+        QVERIFY(writeTestImage(bluePng, Qt::blue, 320, 240));
+        const QString blueThumb = cache.storeBytes("icloud|nochk", chitra::CacheTier::Thumb, "jpg", readFile(bluePng));
+        QVERIFY(!cache.ensurePreview("icloud|nochk", blueThumb).isEmpty());
+
+        chitra::ThumbImageProvider provider(&db, &cache, {}, {});
+
+        // 1. Nested thumbUrl in ?r= resolves straight from the preview cache without an assets row.
+        const QString nestedThumbUrl = QStringLiteral("image://chitra/thumb/icloud%7Ca1?r=%1")
+                                           .arg(QString::fromUtf8(QUrl::toPercentEncoding(checksum)));
+        const QString qmlPreviewId = QStringLiteral("preview/icloud%7Ca1?r=%1&v=0")
+                                         .arg(QString::fromUtf8(QUrl::toPercentEncoding(nestedThumbUrl)));
+        {
+            const auto resp = requestImage(&provider, qmlPreviewId, QSize(160, 160));
+            QVERIFY(resp->errorString().isEmpty());
+            std::unique_ptr<QQuickTextureFactory> tex(resp->textureFactory());
+            QVERIFY(tex != nullptr);
+            const QImage img = tex->image();
+            QVERIFY(img.width() > 1 && img.height() > 1);
+            QVERIFY(img.pixelColor(img.width() / 2, img.height() / 2).red() > 240);
+        }
+
+        // 2. Removing the cache_entries row proves both the nested URL and direct ?r=<checksum>
+        // forms hit m_previewPaths without re-querying SQLite.
+        const QString rel = db.lookupCacheRelPath(checksum, chitra::CacheTier::Preview);
+        QVERIFY(!rel.isEmpty());
+        QVERIFY(db.removeCacheEntry(checksum, chitra::CacheTier::Preview, rel));
+        const QString directPreviewId = QStringLiteral("preview/icloud%7Ca1?r=%1")
+                                            .arg(QString::fromUtf8(QUrl::toPercentEncoding(checksum)));
+        for (const QString &urlId : {qmlPreviewId, directPreviewId}) {
+            const auto resp = requestImage(&provider, urlId, QSize(96, 96));
+            QVERIFY(resp->errorString().isEmpty());
+            std::unique_ptr<QQuickTextureFactory> tex(resp->textureFactory());
+            QVERIFY(tex != nullptr);
+            const QImage img = tex->image();
+            QVERIFY(img.width() > 1 && img.height() > 1);
+            QVERIFY(img.pixelColor(img.width() / 2, img.height() / 2).red() > 240);
+        }
+
+        // 3. Corrupting the preview file on disk evicts m_previewPaths and returns the 1x1 sentinel.
+        QVERIFY(write(previewPath, readFile(previewPath).left(12)));
+        {
+            const auto resp = requestImage(&provider, qmlPreviewId, QSize(128, 128));
+            QVERIFY(resp->errorString().isEmpty());
+            std::unique_ptr<QQuickTextureFactory> tex(resp->textureFactory());
+            QVERIFY(tex != nullptr);
+            const QImage img = tex->image();
+            QCOMPARE(img.size(), QSize(1, 1));
+            QCOMPARE(img.pixelColor(0, 0).alpha(), 0);
+        }
+
+        // 4. Assets with ?r=0 (empty thumbChecksum) still fall back to getAsset() + composite key.
+        const QString noChkId = QStringLiteral("preview/icloud%7Cnochk?r=%1&v=0")
+                                    .arg(QString::fromUtf8(QUrl::toPercentEncoding(
+                                        QStringLiteral("image://chitra/thumb/icloud%7Cnochk?r=0"))));
+        {
+            const auto resp = requestImage(&provider, noChkId, QSize(160, 160));
+            QVERIFY(resp->errorString().isEmpty());
+            std::unique_ptr<QQuickTextureFactory> tex(resp->textureFactory());
+            QVERIFY(tex != nullptr);
+            const QImage img = tex->image();
+            QVERIFY(img.width() > 1 && img.height() > 1);
+            QVERIFY(img.pixelColor(img.width() / 2, img.height() / 2).blue() > 240);
+        }
+    }
+
     void cacheManagerConvertsDisplayP3ToSrgb() {
         QTemporaryDir dir;
         const QString p3File = dir.filePath("p3.png");

@@ -51,6 +51,10 @@ public:
     static constexpr qint64 kMinThumbBudgetBytes = 8 * 1024 * 1024;
     static constexpr qint64 kMaxThumbBudgetBytes = 128 * 1024 * 1024;
     static constexpr qint64 kDisplayBudgetBytes = 96 * 1024 * 1024;
+    // Decode thread-pool priority: viewer display (2) > lightweight grid previews (1) > cached thumbnails (0).
+    static constexpr int decodePriority(CacheTier tier) {
+        return tier == CacheTier::Display ? 2 : (tier == CacheTier::Preview ? 1 : 0);
+    }
     void setThumbnailBudget(qint64 bytes);
     qint64 thumbnailBudget() const;
     // Drops thumbnails decoded for a square tile of this many device pixels.
@@ -121,11 +125,12 @@ private:
     CancelCallback m_cancelCb;
     QThreadPool m_pool;
 
-    // Byte-bounded decoded image caches; m_memMutex guards all three.
+    // Byte-bounded decoded image caches; m_memMutex guards all four.
     mutable QMutex m_memMutex;
-    QCache<QString, QImage> m_memCache;     // grid thumbnails
-    QCache<QString, QImage> m_displayCache; // viewer images
-    QCache<QString, QString> m_thumbPaths;  // checksum -> disk path (bounded; avoids SQL re-lookups on resize/zoom)
+    QCache<QString, QImage> m_memCache;      // grid thumbnails and previews
+    QCache<QString, QImage> m_displayCache;  // viewer images
+    QCache<QString, QString> m_thumbPaths;   // checksum -> disk path (bounded; avoids SQL re-lookups on resize/zoom)
+    QCache<QString, QString> m_previewPaths; // checksum -> preview disk path (bounded; avoids getAsset SQL lookups)
     int m_displayReleases = 0;              // times m_displayCache was emptied: what was asked for before isn't kept
 
     mutable QMutex m_waitMutex;
