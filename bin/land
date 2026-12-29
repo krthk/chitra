@@ -35,6 +35,25 @@ if [[ "$is_draft" == "true" ]]; then
 fi
 
 echo "land: waiting for required checks on #$pr '$title' (${head:0:10}) ..."
+# Downstream required gate jobs (QA (pr/sanitizer/bench-*, Arch Linux)) only register
+# after their upstream shards/runs finish. Wait while any CI & Validation job is still
+# pending so --required neither fails with "no required checks reported" nor exits early
+# when one gate finishes before its siblings register.
+while true; do
+    ci_state=$(
+        gh pr checks "$pr" --json workflow,bucket \
+            --jq '([.[] | select(.workflow == "CI & Validation")] |
+                   if any(.[]; .bucket == "fail" or .bucket == "cancel") then "failed"
+                   elif any(.[]; .bucket == "pending") then "pending"
+                   else "done" end)' 2>/dev/null || echo "done"
+    )
+    if [[ "$ci_state" == "failed" ]]; then
+        echo "land: refusing to merge #$pr: a CI & Validation check failed or was cancelled" >&2
+        exit 1
+    fi
+    [[ "$ci_state" == "pending" ]] || break
+    sleep "${CHITRA_LAND_POLL_SECONDS:-30}"
+done
 gh pr checks "$pr" --required --watch --fail-fast --interval 30
 
 post_meta=$(

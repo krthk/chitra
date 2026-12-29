@@ -65,7 +65,23 @@ if args[:2] == ["pr", "view"]:
             ]),
         )
 elif args[:2] == ["pr", "checks"]:
-    pass
+    if "--json" in args:
+        polls = state / "check_polls"
+        seen = int(polls.read_text()) if polls.exists() else 0
+        polls.write_text(str(seen + 1))
+        seq = config["ci_check_polls"]
+        items = seq[min(seen, len(seq) - 1)] if seq else []
+        ci_items = [x for x in items if x.get("workflow") == "CI & Validation"]
+        if any(x.get("bucket") in ("fail", "cancel") for x in ci_items):
+            fb = "failed"
+        elif any(x.get("bucket") == "pending" for x in ci_items):
+            fb = "pending"
+        else:
+            fb = "done"
+        emit(items, fb)
+    elif config["checks_error"]:
+        print(config["checks_error"], file=sys.stderr)
+        sys.exit(1)
 elif args[:2] == ["pr", "merge"]:
     if config["merge_error"]:
         print(config["merge_error"], file=sys.stderr)
@@ -101,7 +117,7 @@ else:
 class LandTests(unittest.TestCase):
     def land(self, merge_error="", answers=(), args=("42",), base="master", post_base=None,
              post_head=None, pr_files=(), changed_files=None, paginated_files=(),
-             base_migrations=(), base_compare_extra_files=0):
+             base_migrations=(), base_compare_extra_files=0, ci_check_polls=(), checks_error=""):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             (state / "config.json").write_text(json.dumps({
@@ -116,6 +132,8 @@ class LandTests(unittest.TestCase):
                 "paginated_files": list(paginated_files),
                 "base_migrations": list(base_migrations),
                 "base_compare_extra_files": base_compare_extra_files,
+                "ci_check_polls": list(ci_check_polls),
+                "checks_error": checks_error,
             }))
             (state / "fake_gh.py").write_text(FAKE_GH)
             gh = state / "bin" / "gh"
@@ -223,6 +241,29 @@ class LandTests(unittest.TestCase):
         result, calls = self.land(base="feat/base", post_base="master")
         self.assertEqual(result.returncode, 1)
         self.assertIn("base changed", result.stderr)
+        self.assertFalse([c for c in calls if c[:2] == ["pr", "merge"]])
+
+    def test_waits_for_pending_sharded_ci_checks_before_required_watch(self):
+        pending = [{"workflow": "CI & Validation", "bucket": "pending"},
+                   {"workflow": "CI & Validation", "bucket": "pass"}]
+        done = [{"workflow": "CI & Validation", "bucket": "pass"},
+                {"workflow": "Security", "bucket": "pending"}]
+        result, calls = self.land(ci_check_polls=[pending, pending, done])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        poll_calls = [c for c in calls if c[:2] == ["pr", "checks"] and "--json" in c]
+        self.assertEqual(len(poll_calls), 3)
+        self.assertIn(["pr", "checks", "42", "--required", "--watch", "--fail-fast", "--interval", "30"], calls)
+
+    def test_refuses_immediately_when_a_ci_shard_fails_even_if_another_gate_passed(self):
+        # Even if --required would otherwise report pass (e.g. bench-static passed before pr-gate registered),
+        # a failed CI & Validation shard must abort bin/land immediately without merging.
+        failing = [{"workflow": "CI & Validation", "bucket": "fail"},
+                   {"workflow": "CI & Validation", "bucket": "pending"}]
+        result, calls = self.land(ci_check_polls=[failing])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("failed or was cancelled", result.stderr)
+        poll_calls = [c for c in calls if c[:2] == ["pr", "checks"] and "--json" in c]
+        self.assertEqual(len(poll_calls), 1)
         self.assertFalse([c for c in calls if c[:2] == ["pr", "merge"]])
 
 
