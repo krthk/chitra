@@ -644,7 +644,7 @@ takes about 1.7 kB per photo.
 With `--json`, `search` adds `"order": "content"` and each photo's `score`;
 `chitra index --json` prints one JSON object per line as it goes. `chitra index` exits with
 0 when done (also when `--fetch` could download nothing), 1 when it can't start, 130 when stopped, and otherwise with
-[the worker's code](architecture.md#image-index-435-445).
+[the worker's code](arch/image-index.md#image-index-435-445).
 
 ### Search by the text in photos
 

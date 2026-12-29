@@ -17,7 +17,7 @@ still need the owner's agreement on an issue first ([CONTRIBUTING.md](CONTRIBUTI
 
 | When | Read |
 |---|---|
-| Any code change | [docs/architecture.md](docs/architecture.md): process boundary, schema, sidecar protocol |
+| Any code change | [docs/architecture.md](docs/architecture.md) and the matching subsystem file under `docs/arch/` |
 | Feature work, or picking what to do next | [docs/product.md](docs/product.md): how to pick work, library model, performance constitution, feature gate, parked items, non-goals, owner decisions. Read the section you need, not the whole file |
 | Planning *any* app change (feature, fix, refactor, release) | [chitra-qa skill](.agents/skills/chitra-qa/SKILL.md) and its [change-risk table](.agents/skills/chitra-qa/checklists/change-risk.md). Read it **while planning**, not just before handoff |
 | QA commands and profiles | [docs/qa.md](docs/qa.md) |
@@ -159,8 +159,8 @@ PR pass. Invariants:
 | `share/places/world.cpl` | Other city names (Bombay, NYC) and outlines of parks, islands, lakes and coasts, built by `tools/places/build_places.py` |
 | `share/omarchy/icons/`, `tools/icon/build_icon.py` | App icon: Omarchy's themed templates (papercraft is the drawing; the arcade pixel map lives in the script), which the script turns into `share/chitra.svg`, the icon other desktops show. Edit the template or map, then run the script |
 | `tools/demo/build_demo.py` | Builds `build/demo/`, the sample library `chitra --demo` opens (51 CC0 items with synthetic EXIF and a ready catalog), installed to `share/chitra/demo` |
-| `share/index/chitra_index.py` | The image index worker (search by description, likeness, the text in photos and the people in them): a standalone `uv run --script` program that the app starts for what needs a model (`src/indexreader.*` reads the index itself), and through `chitra index` to get search ready. Contract in [architecture.md](docs/architecture.md#image-index-435-445); tests in `tests/test_index*.py` |
-| `src/recorder.*`, `src/recordprobe.*`, `scripts/recording_report.py` | The opt-in [usage recording](docs/architecture.md#usage-recording-q64) (Q64): a crash-safe ring of events written to `~/.local/state/chitra/recording`, and the report an agent reads. New features keep their slow and failing cases visible in it |
+| `share/index/chitra_index.py` | The image index worker (search by description, likeness, the text in photos and the people in them): a standalone `uv run --script` program that the app starts for what needs a model (`src/indexreader.*` reads the index itself), and through `chitra index` to get search ready. Contract in [docs/arch/image-index.md](docs/arch/image-index.md#image-index-435-445); tests in `tests/test_index*.py` |
+| `src/recorder.*`, `src/recordprobe.*`, `scripts/recording_report.py` | The opt-in [usage recording](docs/arch/recording.md#usage-recording-q64) (Q64): a crash-safe ring of events written to `~/.local/state/chitra/recording`, and the report an agent reads. New features keep their slow and failing cases visible in it |
 | `sync/` | `chitra-sync` sidecar (uv project): `starter.py` (`start` and `sync`: start the library's server when none listens), `hub.py` (the library's server and its clients, which connect to its socket), `server.py` (protocol, sign-in, sync runs, writes), `reading.py` (what a sync reads from iCloud: crawl, changes, albums, passes), `records.py` (stateless CloudKit record parsing), `downloader.py` (download queue and workers), `db.py`, `schema.py`, `probe.py`; tests in `sync/tests` with a fake CloudKit |
 | `tests/` | `chitra_tests_<domain>.cpp` (backend/model) and `ui_tests_<domain>.cpp` (real window input against `Main.qml`), one test class each, with shared helpers in `*_test_support.h` ([which is which](docs/qa.md#qt-test-suites)); `migration_tests.cpp`, `test_qa.py` |
 | `fixtures/cc0/` | Curated 100-item CC0 1.0 media pack (92 photos, 4 Live Photos, 4 videos + `manifest.json`) used by `./bin/qa shot`, `./bin/qa try`, `./bin/qa pr`/`release` showcase PNGs, docs, and the build's demo sample library |
@@ -283,7 +283,7 @@ Rules that keep this cheap and honest:
   table in `docs/guide.md`. `settings.ini` in the data directory holds the app's own
   state only. Offer new behaviour toggles in `config.toml` rather than inventing a new mechanism.
 - Sidecar protocol (JSON lines over the library's socket) changes must update `docs/sync-protocol.md`
-  (and `architecture.md` §6 if the summary changes) and both ends' contract tests.
+  (and [docs/arch/sync.md](docs/arch/sync.md) if the summary changes) and both ends' contract tests.
   New iCloud write actions bind to the sidecar's capability flags
   (`backend.canFavorite` …), never a hard-coded `true`.
 - Match the surrounding style. Don't introduce new `-Wall -Wextra` warnings;
@@ -291,7 +291,7 @@ Rules that keep this cheap and honest:
 - User-facing docs: update `docs/guide.md` (features, shortcuts, settings),
   `docs/install.md` (install, update, removal), the README only when a headline
   feature or the install command changes (it is the landing page; keep it short),
-  and `architecture.md` when a contract changes; close the issue (`Closes #N`) when you
+  and the matching `docs/arch/*.md` file (or `docs/architecture.md` for process-boundary changes) when a contract changes; close the issue (`Closes #N`) when you
   finish it.
 
 ### Text in the app
