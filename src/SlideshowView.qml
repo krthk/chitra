@@ -24,6 +24,7 @@ Popup {
     property var backendRef: null
     property var hostWindow: null
     property var themeObj: null
+    property real surfaceScale: 1.0
     property int fadeMs: 500
 
     property var state: Logic.initial()
@@ -33,7 +34,15 @@ Popup {
     readonly property bool fading: state.fading
 
     property bool frontIsA: true
-    property size decodeSize: Qt.size(1, 1)
+    readonly property size decodeSize: {
+        if (!hostWindow)
+            return Qt.size(1, 1)
+        const screen = hostWindow.screen
+        const dpr = Math.max(1.0, (screen ? screen.devicePixelRatio : 0) || hostWindow.devicePixelRatio || 1.0)
+        const w = Math.max(screen ? screen.width : 0, hostWindow.width)
+        const h = Math.max(screen ? screen.height : 0, hostWindow.height)
+        return Qt.size(Math.max(1, Math.ceil(w * dpr)), Math.max(1, Math.ceil(h * dpr)))
+    }
     property int savedVisibility: Window.Windowed
     property Item savedFocus: null
 
@@ -60,11 +69,6 @@ Popup {
     function start() {
         savedFocus = hostWindow.activeFocusItem
         savedVisibility = hostWindow.visibility
-        // Decoded once at the size of the window's screen, so going fullscreen doesn't load
-        // them again.
-        const screen = hostWindow.screen
-        decodeSize = Qt.size(Math.ceil(Math.max(screen.width, hostWindow.width) * screen.devicePixelRatio),
-                             Math.ceil(Math.max(screen.height, hostWindow.height) * screen.devicePixelRatio))
         if (savedVisibility !== Window.FullScreen)
             hostWindow.showFullScreen()
         open()
@@ -192,6 +196,8 @@ Popup {
             fillMode: Image.PreserveAspectFit
             sourceSize: root.decodeSize
             onStatusChanged: {
+                if (status === Image.Ready && "retainWhileLoading" in photo && !photo["retainWhileLoading"])
+                    photo["retainWhileLoading"] = true
                 if (photoLayer !== root.back || (status !== Image.Ready && status !== Image.Error))
                     return
                 root.dispatch({ type: status === Image.Ready ? "ready" : "failed",
@@ -223,8 +229,8 @@ Popup {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 32
-            width: pausedLabel.implicitWidth + 28
-            height: pausedLabel.implicitHeight + 14
+            width: pausedLabel.implicitWidth + Math.round(28 * root.surfaceScale)
+            height: pausedLabel.implicitHeight + Math.round(14 * root.surfaceScale)
             radius: height / 2
             color: root.themeObj ? root.themeObj.background : "black"
             opacity: 0.85
@@ -237,6 +243,7 @@ Popup {
                 id: pausedLabel
                 anchors.centerIn: parent
                 text: qsTr("Paused")
+                font.pixelSize: Math.round(13 + (root.surfaceScale - 1.0) * 4)
                 color: root.themeObj ? root.themeObj.foreground : "white"
                 textFormat: Text.PlainText
             }

@@ -19,6 +19,7 @@ Item {
     property color mutedColor: "#B0B0B0"
     property color borderColor: "#44FFFFFF"
     property int cornerRadius: 8
+    property real surfaceScale: 1.0
 
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
     readonly property bool paused: player.playbackState === MediaPlayer.PausedState
@@ -191,8 +192,9 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 16
-        width: Math.min(parent.width - 32, 620)
-        height: 46
+        width: Math.min(parent.width - 32, Math.round(620 + (root.surfaceScale - 1.0) * 630))
+        height: Math.round(46 + (root.surfaceScale - 1.0) * 18)
+        readonly property bool compactMute: width < 360
         radius: Math.min(14, root.cornerRadius)
         color: root.surfaceColor
         opacity: 0.94
@@ -215,6 +217,8 @@ Item {
                 rightPadding: 0
                 topPadding: 0
                 bottomPadding: 0
+                topInset: 0
+                bottomInset: 0
                 focusPolicy: Qt.NoFocus
                 Accessible.role: Accessible.Button
                 Accessible.name: root.playing ? qsTr("Pause") : qsTr("Play")
@@ -269,15 +273,20 @@ Item {
             Button {
                 id: muteBtn
                 objectName: "videoMuteButton"
-                implicitWidth: Math.max(52, muteLbl.implicitWidth + 20)
+                implicitWidth: controlsBar.compactMute ? 32 : Math.max(52, muteLbl.implicitWidth + 20)
                 implicitHeight: 30
-                leftPadding: 10
-                rightPadding: 10
+                leftPadding: controlsBar.compactMute ? 0 : 10
+                rightPadding: controlsBar.compactMute ? 0 : 10
                 topPadding: 0
                 bottomPadding: 0
+                topInset: 0
+                bottomInset: 0
                 focusPolicy: Qt.NoFocus
                 Accessible.role: Accessible.Button
                 Accessible.name: root.muted ? qsTr("Unmute") : qsTr("Mute")
+                ToolTip.visible: hovered && controlsBar.compactMute
+                ToolTip.delay: 400
+                ToolTip.text: Accessible.name + " (M)"
                 onClicked: root.toggleMute()
                 background: Rectangle {
                     radius: Math.min(6, root.cornerRadius)
@@ -285,14 +294,65 @@ Item {
                     border.color: muteBtn.hovered || root.muted ? root.borderColor : "transparent"
                     border.width: 1
                 }
-                contentItem: Label {
-                    id: muteLbl
-                    text: root.muted ? qsTr("Muted") : qsTr("Mute")
-                    font.pixelSize: 12
-                    font.bold: root.muted
-                    color: root.muted ? root.accentForegroundColor : root.foregroundColor
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                contentItem: Item {
+                    id: muteContent
+                    readonly property color iconColor: root.muted ? root.accentForegroundColor : root.foregroundColor
+                    Label {
+                        id: muteLbl
+                        visible: !controlsBar.compactMute
+                        anchors.centerIn: parent
+                        text: root.muted ? qsTr("Muted") : qsTr("Mute")
+                        font.pixelSize: 12
+                        font.bold: root.muted
+                        color: muteContent.iconColor
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    Item {
+                        objectName: "videoMuteIcon"
+                        visible: controlsBar.compactMute
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 14
+                        // Speaker body
+                        Rectangle {
+                            x: 1; y: 4
+                            width: 4; height: 6; radius: 0.5
+                            color: muteContent.iconColor
+                        }
+                        Rectangle {
+                            x: 4; y: 2
+                            width: 3; height: 10; radius: 1
+                            color: muteContent.iconColor
+                        }
+                        // Sound waves (unmuted) or diagonal slash (muted)
+                        Rectangle {
+                            visible: !root.muted
+                            x: 9; y: 4
+                            width: 1.5; height: 6; radius: 0.75
+                            color: muteContent.iconColor
+                        }
+                        Rectangle {
+                            visible: !root.muted
+                            x: 12; y: 2
+                            width: 1.5; height: 10; radius: 0.75
+                            color: muteContent.iconColor
+                        }
+                        Rectangle {
+                            visible: root.muted
+                            x: 8; y: 6.25
+                            width: 7; height: 1.5; radius: 0.75
+                            rotation: 45
+                            color: muteContent.iconColor
+                        }
+                        Rectangle {
+                            visible: root.muted
+                            x: 8; y: 6.25
+                            width: 7; height: 1.5; radius: 0.75
+                            rotation: -45
+                            color: muteContent.iconColor
+                        }
+                    }
                 }
             }
         }

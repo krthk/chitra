@@ -1316,6 +1316,8 @@ QVariantMap MapController::pointToDrawerVariant(int pointIndex) const {
         {QStringLiteral("isVideo"), a.isVideo()},
         {QStringLiteral("isLivePhoto"), a.isLivePhoto()},
         {QStringLiteral("isFavorite"), a.isFavorite()},
+        {QStringLiteral("focusX"), focusPoint(a.look.focusX)},
+        {QStringLiteral("focusY"), focusPoint(a.look.focusY)},
         {QStringLiteral("lat"), a.latitude},
         {QStringLiteral("lon"), a.longitude},
     };

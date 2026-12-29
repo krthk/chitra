@@ -1755,16 +1755,35 @@ private slots:
 
         // Compressed Months & Years card sizing adapts to viewport width and resolution.
         {
+            const MonthCardMetrics mSingle = computeMonthCards(320, 1920, 1.0);
+            QCOMPARE(mSingle.columns, 1);
             const MonthCardMetrics mNarrow = computeMonthCards(520, 1920, 1.0);
+            QCOMPARE(mNarrow.columns, 2);
             const MonthCardMetrics mWide = computeMonthCards(1800, 2560, 1.5);
             QVERIFY(mWide.columns > mNarrow.columns);
             QVERIFY(mWide.cardHeight > 152);
+            const MonthCardMetrics mUltra = computeMonthCards(3400, 3440, 1.0);
+            QVERIFY(mUltra.columns >= 7 && mUltra.columns <= 8);
+            QVERIFY(mUltra.cardHeight <= 300);
 
             const YearCardMetrics yNarrow = computeYearCards(700);
+            const YearCardMetrics yJustBelow = computeYearCards(1039);
+            const YearCardMetrics yJustAbove = computeYearCards(1040);
             const YearCardMetrics yWide = computeYearCards(1400);
+            const YearCardMetrics yWider = computeYearCards(1800);
+            const YearCardMetrics yThree = computeYearCards(2000);
+            const YearCardMetrics yFour = computeYearCards(2900);
             QCOMPARE(yNarrow.columns, 1);
+            QCOMPARE(yJustBelow.columns, 1);
+            QCOMPARE(yJustAbove.columns, 2);
+            QVERIFY2(std::abs(yJustBelow.cardHeight - yJustAbove.cardHeight) <= 40,
+                     qPrintable(QStringLiteral("%1 vs %2").arg(yJustBelow.cardHeight).arg(yJustAbove.cardHeight)));
             QCOMPARE(yWide.columns, 2);
             QVERIFY(yWide.cardHeight >= 210 && yWide.cardHeight <= 310);
+            QCOMPARE(yWider.columns, 2);
+            QVERIFY(yWider.cardHeight > 310 && yWider.cardHeight <= 380);
+            QCOMPARE(yThree.columns, 3);
+            QCOMPARE(yFour.columns, 4);
         }
 
         // Independent Days / All Photos zoom memory persists across restarts in settings.ini.

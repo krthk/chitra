@@ -3121,6 +3121,147 @@ private slots:
         QCOMPARE(tip->property("text").toString(), truncated->property("text").toString());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void viewerVideoAndSlideshowScaleAcrossMonitors() {
+        const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
+
+        UiHarness ui;
+        const QString vidMp4Path = ui.dir.filePath("sample_scale.mp4");
+        QProcess p;
+        p.start(ffmpegBin, {
+            QStringLiteral("-y"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+            QStringLiteral("-f"), QStringLiteral("lavfi"),
+            QStringLiteral("-i"), QStringLiteral("color=c=0x1e88e5:s=160x120:r=15:d=3.0"),
+            QStringLiteral("-c:v"), QStringLiteral("mpeg4"),
+            QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+            QStringLiteral("-movflags"), QStringLiteral("+faststart"),
+            vidMp4Path,
+        });
+        QVERIFY(p.waitForFinished(15000) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0);
+        QFile vidFile(vidMp4Path);
+        QVERIFY(vidFile.open(QIODevice::ReadOnly));
+        const QByteArray vidBytes = vidFile.readAll();
+
+        QVERIFY(ui.init("viewer-tier2-scale", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            auto solidPng = [](const QColor &color) {
+                QImage img(160, 120, QImage::Format_RGB32);
+                img.fill(color);
+                QByteArray out;
+                QBuffer buf(&out);
+                buf.open(QIODevice::WriteOnly);
+                img.save(&buf, "PNG");
+                return out;
+            };
+            const QByteArray posterBlue = solidPng(QColor("#2060c8"));
+            const QByteArray posterGreen = solidPng(QColor("#20a050"));
+            chitra::LightAsset v;
+            v.sourceId = "icloud"; v.assetId = "vid-0"; v.filename = "clip.mp4";
+            v.localDay = 20261210; v.captureEpochMs = 1796904000000LL;
+            v.width = 160; v.height = 120; v.flags = chitra::FlagVideo;
+            chitra::LightAsset ph;
+            ph.sourceId = "icloud"; ph.assetId = "ph-1"; ph.filename = "two.png";
+            ph.localDay = 20261210; ph.captureEpochMs = 1796903000000LL;
+            ph.width = 160; ph.height = 120;
+            if (!fixtures::seedAssets(db, "icloud", {v, ph}))
+                return false;
+            return !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Thumb, "png", posterBlue).isEmpty()
+                && !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Display, "png", posterBlue).isEmpty()
+                && !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Video, "mp4", vidBytes).isEmpty()
+                && !cache.storeBytes("icloud|ph-1", chitra::CacheTier::Thumb, "png", posterGreen).isEmpty()
+                && !cache.storeBytes("icloud|ph-1", chitra::CacheTier::Display, "png", posterGreen).isEmpty();
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QQuickItem *controls = nullptr;
+        QQuickItem *nextBtn = nullptr;
+        QTRY_VERIFY((controls = named(ui.root, "videoControlsBar")) != nullptr);
+        QTRY_VERIFY((nextBtn = named(ui.root, "viewerNextButton")) != nullptr);
+
+        // Baseline 1440x900 keeps exact 40px nav buttons and 620x46 controls bar.
+        ui.window->resize(1440, 900);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(1440, 900));
+        settle(ui.window);
+        QCOMPARE(int(nextBtn->width()), 40);
+        QCOMPARE(int(controls->width()), 620);
+        QCOMPARE(int(controls->height()), 46);
+
+        // Large monitor 2560x1440 scales nav buttons (48px) and video controls bar.
+        ui.window->resize(2560, 1440);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2560, 1440));
+        settle(ui.window);
+        QCOMPARE(int(nextBtn->width()), 48);
+        QVERIFY(controls->width() > 740.0);
+        QVERIFY(controls->height() > 48.0);
+
+        // Wayland-valid narrow state (780x480 with sidebar + Info drawer open -> canvas ~320px)
+        // collapses Mute to icon-only with tooltip while keeping seek slider usable.
+        ui.window->setProperty("sidebarOpen", true);
+        ui.backend->info()->setOpen(true);
+        ui.window->resize(780, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(780, 480));
+        settle(ui.window);
+        auto *muteBtn = named(controls, "videoMuteButton");
+        auto *muteIcon = named(muteBtn, "videoMuteIcon");
+        auto *slider = named(controls, "videoSeekSlider");
+        QVERIFY(muteBtn && muteIcon && slider);
+        QTRY_VERIFY(muteIcon->isVisible());
+        QVERIFY2(slider->width() >= 50.0, qPrintable(QString::number(slider->width())));
+        QTest::mouseMove(ui.window, sceneRect(muteBtn).center().toPoint());
+        auto *muteTip = QQmlProperty(muteBtn, "ToolTip.toolTip", qmlContext(muteBtn)).read().value<QObject *>();
+        QTRY_VERIFY(muteTip && muteTip->property("visible").toBool());
+        QCOMPARE(QQmlProperty(muteBtn, "ToolTip.text", qmlContext(muteBtn)).read().toString(), QString("Mute (M)"));
+        const bool wasMuted = ui.window->property("videoMuted").toBool();
+        click(ui.window, muteBtn);
+        QTRY_COMPARE(ui.window->property("videoMuted").toBool(), !wasMuted);
+        ui.backend->info()->setOpen(false);
+        settle(ui.window);
+
+        // Slideshow decodeSize updates reactively when the window grows (leave offscreen FullScreen first),
+        // retains the visible blue slide (no black flash), and advances to the distinguishable green slide.
+        ui.window->resize(1120, 740);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(1120, 740));
+        ui.backend->startSlideshow();
+        QObject *show = nullptr;
+        QTRY_VERIFY((show = slideshowPopup(ui.root)) != nullptr);
+        QTRY_VERIFY(show->property("shownKey").toString() == "icloud|vid-0" && !show->property("fading").toBool());
+        const auto centerPixel = [&] {
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor(frame.width() / 2, frame.height() / 2);
+        };
+        QTRY_VERIFY([&] { const QColor c = centerPixel(); return c.blue() > c.red() * 2 && c.blue() > 150; }());
+        if (QLibraryInfo::version() >= QVersionNumber(6, 8)) {
+            auto *frontLayer = qvariant_cast<QQuickItem *>(show->property("front"));
+            QVERIFY(frontLayer);
+            auto *frontImg = findItem(frontLayer, [](QQuickItem *i) { return i->inherits("QQuickImage"); });
+            QVERIFY(frontImg);
+            QTRY_VERIFY(frontImg->property("retainWhileLoading").toBool());
+        }
+        const QSize smallDecode = show->property("decodeSize").toSize();
+        QVERIFY(smallDecode.width() > 0 && smallDecode.height() > 0);
+        ui.window->showNormal();
+        ui.window->resize(2560, 1440);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2560, 1440));
+        QTRY_VERIFY(show->property("decodeSize").toSize().width() >= qMax(smallDecode.width(), 2560));
+        // Visible slide stays blue (never drops to black) and keeps its identity across decodeSize upgrade.
+        {
+            const QColor c = centerPixel();
+            QVERIFY2(c.blue() > c.red() * 2 && c.blue() > 150, qPrintable(c.name()));
+        }
+        QCOMPARE(show->property("shownKey").toString(), QString("icloud|vid-0"));
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|vid-0"));
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_VERIFY(show->property("shownKey").toString() == "icloud|ph-1" && !show->property("fading").toBool());
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|ph-1"));
+        QTRY_VERIFY([&] { const QColor c = centerPixel(); return c.green() > c.red() * 2 && c.green() > c.blue() + 50 && c.green() > 120; }());
+        ui.backend->stopSlideshow("");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS(ViewerUiTests)

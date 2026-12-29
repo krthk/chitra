@@ -745,6 +745,7 @@ ApplicationWindow {
             show.backendRef = backend
             show.hostWindow = win
             show.themeObj = Qt.binding(() => theme)
+            show.surfaceScale = Qt.binding(() => win.surfaceScale)
             show.start()
         }
     }
@@ -871,7 +872,7 @@ ApplicationWindow {
                 uploadDrop.release(true)
             else if (help.opened)
                 help.close()
-            else if (win.inMap && win.activeMapView && win.activeMapView.searchInputFocused)
+            else if (win.inMap && win.activeMapView && win.activeMapView.searchOpen)
                 win.activeMapView.dismissSearch()
             else if (win.searchFocused)
                 win.escapeSearch()
@@ -4658,6 +4659,7 @@ ApplicationWindow {
                                     v.languageKey = Qt.binding(() => translator.language)
                                     v.photosOnly = Qt.binding(() => win.photosOnly)
                                     v.backendRef = Qt.binding(() => backend)
+                                    v.surfaceScale = Qt.binding(() => win.surfaceScale)
                                     v.openYearRequested.connect(function(year) {
                                         backend.recordNavigation()
                                         backend.gridGranularity = "months"
@@ -4977,6 +4979,7 @@ ApplicationWindow {
                                     view.themeObj = Qt.binding(() => theme)
                                     view.languageKey = Qt.binding(() => translator.language)
                                     view.backendRef = backend
+                                    view.surfaceScale = Qt.binding(() => win.surfaceScale)
                                     view.people = backend.people
                                     view.indexRequested.connect(() => indexDialog.ask("faces"))
                                     view.personOpened.connect((id, name) => backend.openPerson(id, name))
@@ -5797,6 +5800,7 @@ ApplicationWindow {
                                     p.mutedColor = Qt.binding(() => theme.colors.muted || theme.foreground)
                                     p.borderColor = Qt.binding(() => theme.colors.selection || theme.foreground)
                                     p.cornerRadius = Qt.binding(() => theme.radius)
+                                    p.surfaceScale = Qt.binding(() => win.surfaceScale)
                                     p.livePlaybackFinished.connect(() => backend.stopLivePhotoPlayback())
                                     p.livePlaybackFailed.connect(err => backend.reportPlaybackError(err))
                                     p.playbackFailed.connect(() => backend.fallbackViewerStream())
@@ -6040,7 +6044,7 @@ ApplicationWindow {
                                 anchors.rightMargin: 16
                                 anchors.bottom: parent.bottom
                                 anchors.bottomMargin: win.viewerIsVideo
-                                                      ? 90
+                                                      ? Math.round(90 + (win.surfaceScale - 1.0) * 18)
                                                       : (viewerZoom.userZoomed && width > Math.max(0, (viewerCanvas.width - 96) / 2)
                                                          ? 58 : 16)
                                 z: 6
@@ -6178,18 +6182,25 @@ ApplicationWindow {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.leftMargin: 16
                                 visible: backend.viewerIndex > 0
-                                width: 40
-                                height: 40
+                                width: Math.round(40 + (win.surfaceScale - 1.0) * 23)
+                                height: width
+                                padding: 0
+                                leftPadding: 0
+                                rightPadding: 0
+                                topPadding: 0
+                                bottomPadding: 0
+                                topInset: 0
+                                bottomInset: 0
                                 text: "‹"
                                 focusPolicy: Qt.NoFocus
                                 onClicked: backend.stepViewer(-1)
                                 background: Rectangle {
-                                    radius: 20
+                                    radius: width / 2
                                     color: "#88000000"
                                 }
                                 contentItem: Label {
                                     text: prevBtn.text
-                                    font.pixelSize: 22
+                                    font.pixelSize: Math.round(22 + (win.surfaceScale - 1.0) * 10)
                                     color: "#FFFFFF"
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
@@ -6203,18 +6214,25 @@ ApplicationWindow {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.rightMargin: 16
                                 visible: backend.viewerIndex >= 0 && backend.viewerIndex < backend.viewerTotalCount - 1
-                                width: 40
-                                height: 40
+                                width: Math.round(40 + (win.surfaceScale - 1.0) * 23)
+                                height: width
+                                padding: 0
+                                leftPadding: 0
+                                rightPadding: 0
+                                topPadding: 0
+                                bottomPadding: 0
+                                topInset: 0
+                                bottomInset: 0
                                 text: "›"
                                 focusPolicy: Qt.NoFocus
                                 onClicked: backend.stepViewer(1)
                                 background: Rectangle {
-                                    radius: 20
+                                    radius: width / 2
                                     color: "#88000000"
                                 }
                                 contentItem: Label {
                                     text: nextBtn.text
-                                    font.pixelSize: 22
+                                    font.pixelSize: Math.round(22 + (win.surfaceScale - 1.0) * 10)
                                     color: "#FFFFFF"
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
@@ -6251,6 +6269,7 @@ ApplicationWindow {
                             m.lightTheme = Qt.binding(() => theme.light)
                             m.cornerRadius = Qt.binding(() => theme.radius)
                             m.languageKey = Qt.binding(() => translator.language)
+                            m.surfaceScale = Qt.binding(() => win.surfaceScale)
                             m.backText = Qt.binding(() => win.backText(backend.backTarget))
                             m.headerInset = Qt.binding(() => win.sidebarButtonInset)
                         }

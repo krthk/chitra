@@ -2056,6 +2056,70 @@ private slots:
                      qPrintable(QStringLiteral("LTR reading gap=%1").arg(box.left() - last.right())));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void peopleScalesAcrossMonitors() {
+        UiHarness ui;
+        QVERIFY(ui.init("people-scale", "en", false, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.fail("faces_missing", 18);
+        ui.backend->setView("people");
+        QQuickItem *view = nullptr;
+        QQuickItem *grid = nullptr;
+        QTRY_VERIFY((view = named(ui.root, "peopleView")) && (grid = named(view, "peopleGrid")) && grid->property("count").toInt() == 20);
+
+        // Baseline 1440x900 keeps exact 104px face and 176px cell height.
+        ui.window->resize(1440, 900);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(1440, 900));
+        settle(ui.window);
+        QCOMPARE(view->property("faceSize").toInt(), 104);
+        QCOMPARE(grid->property("cellHeight").toInt(), 176);
+
+        const auto facePic = [&]() -> QQuickItem * {
+            auto *cell = named(grid, "person_p-washington");
+            return cell ? named(cell, "picture") : nullptr;
+        };
+        QQuickItem *pic = nullptr;
+        QTRY_VERIFY((pic = facePic()) != nullptr);
+        const QSize decodeSize = pic->property("sourceSize").toSize();
+        QVERIFY(decodeSize.width() > 0 && decodeSize.height() > 0);
+
+        // Large monitors scale faces and cells smoothly while keeping face sourceSize constant.
+        for (const QSize sz : {QSize(2080, 1386), QSize(2560, 1440)}) {
+            ui.window->resize(sz);
+            QTRY_COMPARE(ui.root->size().toSize(), sz);
+            settle(ui.window);
+            const int facePx = view->property("faceSize").toInt();
+            QVERIFY2(facePx > 135 && facePx <= 152, qPrintable(QString::number(facePx)));
+            QVERIFY2(grid->property("cellHeight").toInt() > 210, qPrintable(QString::number(grid->property("cellHeight").toInt())));
+            QTRY_VERIFY((pic = facePic()) != nullptr);
+            QCOMPARE(pic->property("sourceSize").toSize(), decodeSize);
+        }
+
+        // Narrow minimum window keeps peopleNote and command/action controls inside peopleView and above peopleGrid.
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        settle(ui.window);
+        auto *note = named(view, "peopleNote");
+        auto *copy = named(view, "peopleCopy");
+        QVERIFY(note && copy);
+        QTRY_VERIFY(note->isVisible() && copy->isVisible());
+        const QRectF viewRect = sceneRect(view).adjusted(-0.5, -0.5, 0.5, 0.5);
+        const QRectF gridRect = sceneRect(grid);
+        for (QQuickItem *item : {note, copy, named(view, "peopleIndexButton")}) {
+            if (!item || !item->isVisible())
+                continue;
+            const QRectF r = sceneRect(item);
+            QVERIFY2(viewRect.contains(r),
+                     qPrintable(QStringLiteral("%1 %2,%3 %4x%5 outside view %6,%7 %8x%9")
+                                    .arg(item->objectName())
+                                    .arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height())
+                                    .arg(viewRect.x()).arg(viewRect.y()).arg(viewRect.width()).arg(viewRect.height())));
+            QVERIFY2(r.bottom() <= gridRect.top() + 0.5,
+                     qPrintable(QStringLiteral("%1 overlaps peopleGrid").arg(item->objectName())));
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(SearchUiTests, 2)
