@@ -16,7 +16,7 @@ compatibility, performance, and test-oracle gaps**:
 - **Linux/platform correctness:** monotonic vs. suspend-aware clocks
   (`CLOCK_BOOTTIME` when durations should advance across suspend); timezone
   handling (`local_day` vs. UTC or machine TZ); Wayland/offscreen fallbacks;
-  Qt 6.4+ minimum version (`CMakeLists.txt` supports Qt 6.4+, so flag Qt 6.8+
+  Qt 6.4+ minimum version (`CMakeLists.txt` supports Qt 6.4+, so flag Qt 6.5+
   APIs or QML properties that lack a version guard).
 - **Data & catalog safety:** schema migrations must never lose photos,
   sign-ins, or pending work; `share/migrations/LATEST` and symlinks in

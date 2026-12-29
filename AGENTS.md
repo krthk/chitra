@@ -364,9 +364,10 @@ handed to you by another agent):
    or weaken assertions. "It builds" is not verification: if a feature draws
    something (map, video, thumbnails), confirm it actually renders.
 4. **Ship.** When the work is complete and the full suite passes, run a fast
-   **pre-PR local adversarial review** over `git diff origin/master...HEAD` (use a
-   fresh review subagent or dedicated review pass) before the first push—and
-   again before pushing any substantial review-fix batch. Check specifically for
+   **pre-PR local adversarial review** over `git diff origin/master` (covering
+   committed, staged and unstaged edits; use a fresh review subagent or dedicated
+   review pass) before the first push—and again before pushing any substantial
+   review-fix batch. Check specifically for
    concurrency/cancellation races, session replacement, suspend-safe clocks
    (`CLOCK_BOOTTIME`), Qt 6.4+ compatibility, invalidation/rollback paths,
    migration/i18n invariants, and tests that would pass even if the change were
@@ -451,7 +452,7 @@ the same time, and hands unfinished work from one to another.
   Before editing, run `git status` and `git worktree list`. Never edit, build
   or commit directly in the shared `master` checkout when other agents may be
   running; create a dedicated worktree branched from `origin/master` (e.g.
-  `git worktree add .worktrees/<id> -b feat/<id>-<slug>`).
+  `git worktree add .worktrees/<id> -b feat/<id>-<slug> origin/master`).
   Never create nested worktrees inside `build/`. Uncommitted changes you didn't
   make belong to someone else: leave them alone, never revert, stash or reformat
   them, and never sweep them into your commit. Stage files explicitly
