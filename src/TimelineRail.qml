@@ -23,7 +23,6 @@ FocusScope {
     required property string languageKey
     property bool photosOnly: false
     property real surfaceScale: 1.0
-    property real railScale: surfaceScale
 
     signal jumpToYearMonthRequested(int year, int month, string label)
     signal jumpToYearRequested(int year)
@@ -31,9 +30,9 @@ FocusScope {
     signal toggleHeatmapPinnedRequested()
 
     readonly property bool isHeatmap: timelineStyle === "heatmap"
-    readonly property int ribbonWidth: Math.round(76 * (1 + (railScale - 1) * 0.65))
-    readonly property int heatmapCompactWidth: Math.round(58 * (1 + (railScale - 1) * 0.5))
-    readonly property int heatmapExpandedWidth: Math.round(178 * (1 + (railScale - 1) * 0.75))
+    readonly property int ribbonWidth: Math.round(76 * (1 + (surfaceScale - 1) * 0.65))
+    readonly property int heatmapCompactWidth: Math.round(58 * (1 + (surfaceScale - 1) * 0.5))
+    readonly property int heatmapExpandedWidth: Math.round(178 * (1 + (surfaceScale - 1) * 0.75))
     readonly property int hmYearColW: Math.round(32 * (1 + (surfaceScale - 1) * 0.35))
     readonly property int yearLabelPx: Math.round(10 * (1 + (surfaceScale - 1) * 0.35))
     readonly property int monthLabelPx: Math.round(9 * (1 + (surfaceScale - 1) * 0.35))

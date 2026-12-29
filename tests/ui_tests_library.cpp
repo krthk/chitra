@@ -5710,6 +5710,49 @@ private slots:
         QTest::mouseDClick(ui.window, Qt::LeftButton, Qt::NoModifier, dbl);
         settle(ui.window);
         QCOMPARE(ui.backend->sidebarWidth(), 0);
+
+        // Keyboard resizing (RTL-aware) and focus safety without moving grid selection.
+        const int focusedBefore = ui.backend->focusedIndex();
+        handle->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(handle->hasActiveFocus());
+        const int widthBeforeKeys = int(sidebar->width());
+        const Qt::Key widenKey = rtl ? Qt::Key_Left : Qt::Key_Right;
+        const Qt::Key narrowKey = rtl ? Qt::Key_Right : Qt::Key_Left;
+        pressKey(ui.window, widenKey);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeKeys + 12);
+        pressKey(ui.window, widenKey, Qt::ShiftModifier);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeKeys + 44);
+        pressKey(ui.window, narrowKey);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeKeys + 32);
+        pressKey(ui.window, Qt::Key_Home);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 180);
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), qMin(400, qRound(720 * 0.4)));
+        pressKey(ui.window, Qt::Key_0);
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 0);
+        QCOMPARE(ui.backend->focusedIndex(), focusedBefore);
+
+        // Screen-reader actions increase, decrease, and reset sidebar width.
+        auto *iface = QAccessible::queryAccessibleInterface(handle);
+        QVERIFY(iface && iface->actionInterface());
+        auto *actions = iface->actionInterface();
+        const int widthBeforeA11y = int(sidebar->width());
+        actions->doAction(QAccessibleActionInterface::increaseAction());
+        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeA11y + 16);
+        actions->doAction(QAccessibleActionInterface::decreaseAction());
+        QTRY_COMPARE(ui.backend->sidebarWidth(), widthBeforeA11y);
+        actions->doAction(QAccessibleActionInterface::pressAction());
+        QTRY_COMPARE(ui.backend->sidebarWidth(), 0);
+
+        // Hiding the sidebar while the handle is focused hands focus back to visible content.
+        handle->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(handle->hasActiveFocus());
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(!sidebar->isVisible());
+        QTRY_VERIFY(!handle->hasActiveFocus());
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(sidebar->isVisible());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

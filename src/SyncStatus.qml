@@ -483,6 +483,8 @@ Item {
         function focusAction(index) {
             const items = actions()
             if (items.length > 0) {
+                detailsWheelScroller.stop()
+                detailsFlick.cancelFlick()
                 const target = items[(index + items.length) % items.length]
                 target.forceActiveFocus(Qt.TabFocusReason)
                 const y = target.mapToItem(detailsColumn, 0, 0).y

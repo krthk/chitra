@@ -19,6 +19,7 @@ Rectangle {
     property var themeObj: null
     property bool lightTheme: false
     property string languageKey: "en"
+    property real surfaceScale: 1.0
 
     signal copyCoordinates()
     signal showOnMap(real latitude, real longitude)
@@ -257,7 +258,9 @@ Rectangle {
                     visible: root.hasLocation
                     Layout.fillWidth: true
                     Layout.topMargin: 6
-                    Layout.preferredHeight: Math.round(Math.max(104, Math.min(180, flick.width * 0.45)))
+                    Layout.preferredHeight: root.surfaceScale > 1.0
+                        ? Math.round(104 + (Math.max(104, Math.min(180, flick.width * 0.45)) - 104) * Math.min(1, (root.surfaceScale - 1.0) / 0.25))
+                        : 104
                     implicitHeight: Layout.preferredHeight
                     clip: true
 

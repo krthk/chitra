@@ -1891,10 +1891,11 @@ ApplicationWindow {
             Rectangle {
                 id: sidebarDivider
                 visible: win.sidebarOpen
+                onVisibleChanged: if (!visible && sidebarResizeHandle.activeFocus) win.focusVisibleContent()
                 Layout.preferredWidth: 1
                 Layout.fillHeight: true
                 z: 50
-                color: (sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed)
+                color: (sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed || sidebarResizeHandle.activeFocus)
                        ? theme.accent : (theme.colors.selection || theme.background)
 
                 Item {
@@ -1903,9 +1904,40 @@ ApplicationWindow {
                     x: -4
                     width: 9
                     height: parent.height
+                    activeFocusOnTab: true
+                    function stepSidebarWidth(delta) {
+                        const next = Math.max(win.sidebarMinWidth, Math.min(win.sidebarMaxWidth, win.effectiveSidebarWidth + delta))
+                        backend.sidebarWidth = next
+                    }
                     Accessible.role: Accessible.Slider
                     Accessible.name: qsTr("Resize sidebar")
-                    ToolTip.visible: sidebarResizeMouse.containsMouse && !sidebarResizeMouse.pressed
+                    Accessible.onIncreaseAction: stepSidebarWidth(16)
+                    Accessible.onDecreaseAction: stepSidebarWidth(-16)
+                    Accessible.onPressAction: backend.resetSidebarWidth()
+                    Keys.onShortcutOverride: event => {
+                        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
+                            || event.key === Qt.Key_Home || event.key === Qt.Key_End
+                            || event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                            event.accepted = true
+                    }
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+                            const step = (event.modifiers & Qt.ShiftModifier) ? 32 : 12
+                            const widen = (event.key === Qt.Key_Right) !== win.rightToLeft
+                            stepSidebarWidth(widen ? step : -step)
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_Home) {
+                            backend.sidebarWidth = win.sidebarMinWidth
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_End) {
+                            backend.sidebarWidth = win.sidebarMaxWidth
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            backend.resetSidebarWidth()
+                            event.accepted = true
+                        }
+                    }
+                    ToolTip.visible: (sidebarResizeMouse.containsMouse || activeFocus) && !sidebarResizeMouse.pressed
                     ToolTip.delay: 500
                     ToolTip.text: qsTr("Resize sidebar")
 
@@ -1921,7 +1953,7 @@ ApplicationWindow {
                     Rectangle {
                         id: sidebarResizeGrip
                         objectName: "sidebarResizeGrip"
-                        readonly property bool active: sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed
+                        readonly property bool active: sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed || sidebarResizeHandle.activeFocus
                         anchors.centerIn: parent
                         width: active ? 4 : 3
                         height: active ? 44 : 36
@@ -2866,24 +2898,9 @@ ApplicationWindow {
                                 }
                             }
                             readonly property bool showTimeline: backend.rowModel.monthBucketCount > 1 && backend.rowModel.yearBucketCount > 0
-                            // Pure functions of gridArea.width so usableWidth updates once per resize
-                            // instead of double-evaluating when win.surfaceScale updates out-of-phase.
-                            function railScaleFor(areaWidth) {
-                                return Math.max(1.0, Math.min(1.35, 1.0 + Math.max(0, (areaWidth - 1280) / 800) * 0.35))
-                            }
-                            function scrubberWidthFor(areaWidth) {
-                                if (!showTimeline)
-                                    return 0
-                                const s = railScaleFor(areaWidth)
-                                if (backend.timelineStyle === "heatmap")
-                                    return backend.heatmapPinned
-                                        ? Math.round(178 * (1 + (s - 1) * 0.75))
-                                        : Math.round(58 * (1 + (s - 1) * 0.5))
-                                return Math.round(76 * (1 + (s - 1) * 0.65))
-                            }
-                            readonly property int scrubberWidth: scrubberWidthFor(width)
+                            readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
                             readonly property int dayHeaderHeight: Math.round(42 * (1 + (win.surfaceScale - 1) * 0.5))
-                            readonly property int usableWidth: Math.max(200, width - scrubberWidthFor(width) - 24)
+                            readonly property int usableWidth: Math.max(200, width - scrubberWidth - 24)
                             readonly property real currentTileZoom: isDenseMode ? backend.allTileZoom : backend.daysTileZoom
                             readonly property var gridMetrics: backend.computeGridLayout(
                                 isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, currentTileZoom)
@@ -4943,7 +4960,6 @@ ApplicationWindow {
                                 languageKey: translator.language
                                 photosOnly: win.photosOnly
                                 surfaceScale: win.surfaceScale
-                                railScale: gridArea.railScaleFor(gridArea.width)
 
                                 onJumpToYearMonthRequested: function(year, month, label) {
                                     // One history step per press or click, not per month dragged across.
@@ -6360,14 +6376,15 @@ ApplicationWindow {
                 active: Boolean(backend.info?.open) && !win.inMap && !win.inPeople
                 visible: active
                 Layout.fillHeight: true
-                Layout.preferredWidth: Math.round(win.width <= 1250
+                Layout.preferredWidth: Math.round(win.surfaceScale <= 1.0
                     ? Math.max(240, Math.min(300, win.width * 0.24))
-                    : Math.min(360, 300 + (win.width - 1250) * 0.065))
+                    : Math.min(360, 300 + (win.surfaceScale - 1.0) * 180))
                 sourceComponent: InfoPanel {
                     details: backend.info?.details
                     themeObj: theme
                     lightTheme: theme.light
                     languageKey: translator.language
+                    surfaceScale: win.surfaceScale
                     onCopyCoordinates: backend.copyInfoCoordinates()
                     onShowOnMap: (latitude, longitude) => backend.showOnMap(latitude, longitude)
                 }
