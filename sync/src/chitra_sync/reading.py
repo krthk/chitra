@@ -90,8 +90,9 @@ SHARED_STREAM_SYNC_SENTINEL = "SharedStream:v2"
 # syncs when a clean listing succeeded within this window (manual R and writes still refresh).
 SHARED_ALBUMS_FOCUS_COOLDOWN_SEC = 900.0
 # CloudKit zones (PrimarySync + SharedSync-*) rarely change within a session. Reuse a clean
-# zones/list result across incremental syncs for this window; full syncs, partial-discovery
-# recoveries, and stale-token / zone errors still refresh immediately.
+# zones/list result on automatic window-focus incremental syncs for this window; manual/full/
+# startup/guest syncs, partial-discovery recoveries, waiting writes, and failed/stale deltas
+# still refresh immediately.
 LIBRARIES_REFRESH_TTL_SEC = 900.0
 # Maximum zones synced concurrently for incremental changes/zone and Recently Deleted listings.
 ZONE_SYNC_WORKERS = 4
@@ -797,7 +798,7 @@ class CloudKitReading:
                     inc_progress[zn] = (applied, total)
                     sum_applied = sum(a for a, _ in inc_progress.values())
                     sum_total = sum(t for _, t in inc_progress.values())
-                self._emit_sync_progress(inc_report_zone, sum_applied, sum_total, "changes", force=force)
+                    self._emit_sync_progress(inc_report_zone, sum_applied, sum_total, "changes", force=force)
 
             def _run_inc(zone_name: str, lib: Any, state: ZoneState) -> tuple[bool, bool, bool]:
                 if self._sync_stopping():
@@ -847,32 +848,15 @@ class CloudKitReading:
 
             if stale_zones:
                 if reuse_libraries:
-                    # Cached libraries still hold the rejected syncToken (and may include a
-                    # removed zone). Refresh discovery before crawling so the fallback saves
-                    # a fresh pre-crawl token and skips zones iCloud no longer lists.
-                    try:
-                        fresh_libs, shared_lib, self._sync_session = self._session_libraries(force_refresh=True)
-                    except Exception as exc:
-                        self._sync_session = getattr(exc, "chitra_session", self._sync_session)
-                        if not self._sync_lost_session(exc):
-                            self._sync_failed("network", f"Sync discovery failed: {_sync_error_text(exc)}")
-                            self._tell_outcome(ok=False)
-                        return
-                    fresh_by_zone: dict[str, Any] = {}
-                    for lk, flib in fresh_libs.items():
-                        fzid = getattr(flib, "zone_id", None)
-                        fzn = str(fzid["zoneName"]) if isinstance(fzid, dict) and "zoneName" in fzid else str(lk)
-                        fresh_by_zone[fzn] = flib
-                    zones = [(zn, fresh_by_zone[zn], st) for zn, _, st in zones if zn in fresh_by_zone]
-                    crawled_zones = [(zn, fresh_by_zone[zn], st) for zn, _, st in crawled_zones if zn in fresh_by_zone]
-                    if primary_zone_lib is not None:
-                        pzn = primary_zone_lib[0]
-                        primary_zone_lib = (pzn, fresh_by_zone[pzn]) if pzn in fresh_by_zone else None
-                    for zn, _old_lib, st in stale_zones:
-                        if zn in fresh_by_zone:
-                            crawl_zones.append((zn, fresh_by_zone[zn], st))
-                else:
-                    crawl_zones.extend(stale_zones)
+                    # Cached libraries may hold the rejected syncToken or a removed zone.
+                    # Rather than patching the zone plan mid-run, queue a clean discovery-backed
+                    # incremental sync and return before settling deletions or reporting read.
+                    with self._state_lock:
+                        self._libraries_discovered_at = None
+                        self._sync_next_mode = self._sync_next_mode or "incremental"
+                        self._sync_next_trigger = "manual"
+                    return
+                crawl_zones.extend(stale_zones)
 
             for zone_name, lib, state in crawl_zones:
                 if self._sync_stopping():
@@ -927,6 +911,11 @@ class CloudKitReading:
                     self._photos_read()
                 else:
                     self._photos_not_read()
+                # If a guest is waiting on the queued discovery-backed follow-up run (arrived during
+                # a cached focus sync), yield before the album phase so the follow-up starts at once.
+                with self._state_lock:
+                    if self._sync_next_askers and self._sync_next_mode is not None:
+                        return
 
             # Sync user iCloud Albums & folders (PrimarySync) when initial crawl ran,
             # album/container records changed, full sync was requested, no albums exist yet,
@@ -966,15 +955,30 @@ class CloudKitReading:
             self._albums_read()
             # Shared Library photos whose add waits for iCloud (#686): the photos and albums are current,
             # and the discovery listed every library (one it left out may be where a photo went).
+            # A focus run that reused cached discovery defers newly queued waiting writes to a
+            # discovery-backed follow-up run rather than settling them against a cached zone map.
             if (every_zone_read and not self._sync_failure and self._albums_listed and self._scope_unlisted is None
                     and not self._sync_stopping()):
-                self._add_waiting()
+                if reuse_libraries:
+                    if self.db.waiting_adds():
+                        with self._state_lock:
+                            self._sync_next_mode = self._sync_next_mode or "incremental"
+                            self._sync_next_trigger = "manual"
+                else:
+                    self._add_waiting()
             # Photos uploaded to be posted to a Shared Album (#670): those the read-back missed are in the
             # catalog now, if this run read every library.
             if not self._sync_stopping():
-                self._start_post_waiting(
-                    read_since_ms=self._run_began_ms if (every_zone_read and not self._sync_failure
-                                                         and self._scope_unlisted is None) else 0)
+                if reuse_libraries:
+                    if self.db.waiting_posts():
+                        with self._state_lock:
+                            self._sync_next_mode = self._sync_next_mode or "incremental"
+                            self._sync_next_trigger = "manual"
+                    self._start_post_waiting(read_since_ms=0)
+                else:
+                    self._start_post_waiting(
+                        read_since_ms=self._run_began_ms if (every_zone_read and not self._sync_failure
+                                                             and self._scope_unlisted is None) else 0)
 
             # Media types, then details, for zones crawled before they were stored
             # (migrations 008 and 017). Media types first: the sidebar counts them.
@@ -1149,8 +1153,9 @@ class CloudKitReading:
                 if self.db.any_photo_not_live(r.asset_id for r in rows if not r.is_deleted and not r.is_hidden):
                     self.db.mark_album_members_pending()
                 for start in range(0, len(rows), DB_COMMIT_BATCH_SIZE):
-                    u, d = self._upsert_asset_batch(rows[start : start + DB_COMMIT_BATCH_SIZE])
-                    self.db.pace_bulk_write()
+                    with self._bulk_write_lock:
+                        u, d = self._upsert_asset_batch(rows[start : start + DB_COMMIT_BATCH_SIZE])
+                        self.db.pace_bulk_write()
                     stats["upserted"] += u
                     stats["deleted"] += d
                     self._note_catalog_change(u, 0, d)

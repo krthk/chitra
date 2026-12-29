@@ -378,6 +378,7 @@ class SyncServer(CloudKitReading):
         self._step_short = False  # the running zone step ended before its work was done (_ended_short)
         self._step_local = threading.local()  # per-thread zone step counters when zones sync in parallel
         self._skips_lock = threading.Lock()
+        self._bulk_write_lock = threading.Lock()  # keeps parallel delta bulk writes + pacing gaps serialized
         self._libraries_discovered_at: float | None = None
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False  # an album_add, an album_remove or _add_waiting runs

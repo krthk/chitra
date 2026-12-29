@@ -5,7 +5,7 @@ from __future__ import annotations
 import getpass
 import os
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, TextIO
@@ -295,27 +295,31 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None,
             return None, exc
 
     if len(scopes) > 1:
-        pool = ThreadPoolExecutor(max_workers=len(scopes), thread_name_prefix="chitra-zones")
-        fast_abort = False
-        try:
-            futs = [pool.submit(_list_scope, client) for _, client in scopes]
-            scope_results: list[tuple[Any | None, Exception | None]] = []
-            # Wait for the private scope first so a definitive session refusal ends discovery
-            # immediately without waiting for a stalled shared-database zones/list request.
-            first_resp, first_exc = futs[0].result()
-            if first_exc is not None and isinstance(
-                first_exc, (PyiCloudPCSTimeoutException, PyiCloudAuthRequiredException, PhotosAuthError)
-            ):
-                if scopes[0][0] == "private" or not isinstance(first_exc, PhotosAuthError):
-                    fast_abort = True
-                    for fut in futs[1:]:
-                        fut.cancel()
-                    raise first_exc
-            scope_results.append((first_resp, first_exc))
-            for fut in futs[1:]:
-                scope_results.append(fut.result())
-        finally:
-            pool.shutdown(wait=not fast_abort, cancel_futures=True)
+        # Use daemon threads rather than ThreadPoolExecutor so a stalled shared zones/list
+        # cannot hold up process exit (e.g. `chitra-sync probe`) after a private refusal.
+        results: list[tuple[Any | None, Exception | None] | None] = [None] * len(scopes)
+
+        def _worker(idx: int, client: Any) -> None:
+            results[idx] = _list_scope(client)
+
+        threads = [
+            threading.Thread(target=_worker, args=(idx, client), name=f"chitra-zones-{label}", daemon=True)
+            for idx, (label, client) in enumerate(scopes)
+        ]
+        for t in threads:
+            t.start()
+        # Wait for the private scope first so a definitive session refusal ends discovery
+        # immediately without waiting for a stalled shared-database zones/list request.
+        threads[0].join()
+        first_resp, first_exc = results[0] or (None, None)
+        if first_exc is not None and isinstance(
+            first_exc, (PyiCloudPCSTimeoutException, PyiCloudAuthRequiredException, PhotosAuthError)
+        ):
+            if scopes[0][0] == "private" or not isinstance(first_exc, PhotosAuthError):
+                raise first_exc
+        for t in threads[1:]:
+            t.join()
+        scope_results = [r or (None, None) for r in results]
     else:
         scope_results = [_list_scope(client) for _, client in scopes]
 

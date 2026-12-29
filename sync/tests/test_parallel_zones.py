@@ -53,19 +53,30 @@ class ParallelZonesTests(unittest.TestCase):
 
     def test_discover_libraries_private_refusal_does_not_wait_for_stalled_shared_scope(self) -> None:
         hosts = CloudKitHosts(str(self.root / "cookies"))
+        shared_started = threading.Event()
+        shared_done = threading.Event()
         release_shared = threading.Event()
         self.addCleanup(release_shared.set)
 
+        def refuse_private() -> object:
+            self.assertTrue(shared_started.wait(timeout=5.0))
+            raise PhotosAuthError("401")
+
         def stalled_shared() -> object:
+            shared_started.set()
             release_shared.wait(timeout=10.0)
+            shared_done.set()
             return SimpleNamespace(zones=[])
 
         with (
-            patch.object(hosts.photos._private_client, "zones_list", side_effect=PhotosAuthError("401")),
+            patch.object(hosts.photos._private_client, "zones_list", side_effect=refuse_private),
             patch.object(hosts.photos._shared_client, "zones_list", side_effect=stalled_shared),
         ):
             with self.assertRaises(PhotosAuthError):
                 _discover_libraries(hosts.photos)
+            self.assertFalse(shared_done.is_set())
+        release_shared.set()
+        self.assertTrue(shared_done.wait(timeout=5.0))
 
     def test_focus_sync_reuses_zones_list_within_ttl_and_refreshes_when_required(self) -> None:
         hosts = CloudKitHosts(str(self.root / "cookies"))
@@ -195,14 +206,17 @@ class ParallelZonesTests(unittest.TestCase):
             srv._run_sync("incremental")
 
             # Simulate PrimarySync token expiring and SharedSync-A being removed from iCloud.
+            # On the cached focus sync, stale tokens queue a clean discovery-backed rerun which
+            # refreshes zones/list, saves the fresh token on crawl, and skips the removed zone.
             hosts.private_zones = [_zone("PrimarySync", OWNER, "tok-fresh-after-stale")]
             hosts.failures["changes/zone"] = [
                 (400, {"serverErrorCode": "BAD_REQUEST", "reason": "stale token"}),
                 (400, {"serverErrorCode": "BAD_REQUEST", "reason": "zone deleted"}),
+                (400, {"serverErrorCode": "BAD_REQUEST", "reason": "stale token"}),
             ]
             hosts.requests.clear()
-            srv._sync_trigger = "focus"
-            srv._run_sync("incremental")
+            srv.handle_command({"cmd": "sync_start", "mode": "incremental", "trigger": "focus"})
+            srv._sync_thread.join(timeout=5.0)
 
         # Discovery ran before fallback crawl, saved the fresh token, and skipped removed SharedSync-A.
         self.assertEqual(len(hosts.sent("/zones/list")), 2)
@@ -213,6 +227,40 @@ class ParallelZonesTests(unittest.TestCase):
             if body["query"]["recordType"] == "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted"
         }
         self.assertEqual(queried_zones, {"PrimarySync"})
+
+    def test_parallel_delta_refusal_ends_session_once_without_settling_deletions(self) -> None:
+        primary = FakeZone(count=20, name="PrimarySync", prefix="P")
+        shared = FakeZone(count=15, name="SharedSync-1", prefix="S")
+        srv, sink, _ = make_server(self.root, [primary, shared])
+        self.addCleanup(srv.shutdown)
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
+            srv._run_sync("incremental")
+            primary.remove_permanently([1])
+            shared.add_new(1)
+            srv._libraries_discovered_at = reading_mod._boottime_sec()
+
+            barrier = threading.Barrier(2, timeout=5.0)
+            orig_zone_changes = reading_mod._zone_changes
+
+            def refusing_changes(lib: object, since: str):
+                barrier.wait()
+                zone_name = getattr(lib, "zone_id", {}).get("zoneName", "")
+                if zone_name == "SharedSync-1":
+                    raise PhotosAuthError("401 Unauthorized")
+                yield from orig_zone_changes(lib, since)
+
+            with patch.object(reading_mod, "_zone_changes", side_effect=refusing_changes):
+                srv.handle_command({"cmd": "sync_start", "mode": "incremental"})
+                srv._sync_thread.join(timeout=5.0)
+
+        expired = [e for kind, e in sink.order if kind == "auth_state" and e.get("state") == "session_expired"]
+        self.assertEqual(len(expired), 1)
+        self.assertIsNone(srv._libraries_discovered_at)
+        with contextlib.closing(sqlite3.connect(str(self.root / "catalog.db"))) as conn:
+            deleted = conn.execute(
+                "SELECT is_deleted FROM assets WHERE asset_id = ?", (primary.asset_name(1),)
+            ).fetchone()[0]
+        self.assertEqual(deleted, 0)
 
     def test_overlapping_manual_and_guest_sync_during_cached_focus_queues_fresh_discovery(self) -> None:
         hosts = CloudKitHosts(str(self.root / "cookies"))
