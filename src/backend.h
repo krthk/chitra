@@ -789,6 +789,7 @@ private:
         bool focusChanged = false;
         bool viewerChanged = false;
         bool selectionChanged = false;
+        int reopenViewerIndex = -1;
     };
 
     // How much a catalog reload has to read (F0.8). Delta: rows inserted since the current
@@ -1145,6 +1146,42 @@ private:
         emit accessibilityChanged();
     }
     AssetLocator m_lastSelectedAnchor;
+    // Pending upload-placeholder replacement intent (#795): preserves focus, open viewer and
+    // selection/exclusion across reloads that overtake upload_state (done/duplicate) or finish
+    // before the replacement asset lands in the loaded snapshot.
+    struct PendingUploadFocus {
+        QString uploadKey;
+        QString targetKey;
+        AssetLocator hint;
+        bool picked = false;
+        bool active() const { return !uploadKey.isEmpty(); }
+    };
+    struct PendingUploadViewer {
+        QString uploadKey;
+        QString targetKey;
+        AssetLocator hint;
+        bool reopen = false;
+        bool active() const { return !uploadKey.isEmpty(); }
+    };
+    struct PendingUploadSelection {
+        QString uploadKey;
+        QString targetKey;
+        AssetLocator hint;
+        bool hasKey = false;
+        bool excluded = false; // true when remembered from m_selectedKeys while m_selectAll was true
+        bool anchor = false;
+    };
+    PendingUploadFocus m_pendingUploadFocus;
+    PendingUploadViewer m_pendingUploadViewer;
+    QList<PendingUploadSelection> m_pendingUploadSelections;
+    QSet<QString> m_explicitSelectionEdits;
+    // Placeholders that ended without a replacement (discarded, or done without asset_id):
+    // skipped when a reload drops them so they never arm stale pending follow state.
+    QSet<QString> m_terminalUploadKeys;
+    qint64 m_lastReplacedUploadId = 0;
+    void noteExplicitSelectionEdit(const QString &key);
+    void clearPendingUploadSelections();
+    int findPendingUploadTarget(const QString &targetKey, const AssetLocator &hint) const;
     int m_selectionRevision = 0;
     int m_infoSelectionRevision = -1; // selection the Info drawer last summarised, or -1
     AssetLocator m_infoSole;          // the one photo left selected after Select All

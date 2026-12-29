@@ -710,7 +710,9 @@ pending work survives restarts, crashes and lost sessions.
   `upload_state` per row still waiting, so a reconnected UI can show it.
 - **After upload**: the sidecar reads the new records back (bounded wait), writes them to
   the catalog in place of the placeholder (keeping any favorite or delete confirmed
-  meanwhile), and keeps the uploaded bytes as the cached `original`, videos included,
+  meanwhile), emits `upload_state` (`done` or `duplicate`) before the `catalog_batch`
+  that removes the placeholder (so the UI can remap focus, viewer and selection before
+  reloading), and keeps the uploaded bytes as the cached `original`, videos included,
   with an `asset_ready` like any download, so nothing downloads again. A file changed
   since it was sent isn't kept. If the read-back fails, `done` comes without the records
   and the sidecar starts an incremental sync to bring the photo in, unless syncing
