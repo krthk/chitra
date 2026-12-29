@@ -1384,8 +1384,13 @@ private slots:
     void mapResponsiveAcrossMonitors() {
         QFETCH(QString, language);
         UiHarness ui;
-        QVERIFY(ui.init(QStringLiteral("map-responsive-%1").arg(language), language, false, seedInfoCatalog));
+        QVERIFY(ui.init(QStringLiteral("map-responsive-%1").arg(language), language, false,
+                        [](const QString &dataDir, const QString &rootDir) {
+                            return seedInfoCatalog(dataDir, rootDir) && giveWideThumbnail(dataDir, rootDir, "info-0");
+                        }));
         QTRY_COMPARE(ui.backend->totalCount(), 3);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.look("info-0", 0, 0, 95, 95);
         ui.backend->openMap();
         QQuickItem *mapView = nullptr;
         QTRY_VERIFY((mapView = named(ui.root, "mapView")) && mapView->isVisible());
@@ -1413,12 +1418,23 @@ private slots:
         auto *drawer = named(mapView, "mapClusterDrawer");
         QTRY_VERIFY(drawer && drawer->isVisible());
         QQuickItem *drawerPic = nullptr;
-        QTRY_VERIFY((drawerPic = named(drawer, "mapDrawerPicture")) != nullptr);
+        auto *map = qobject_cast<chitra::MapController *>(ui.backend->mapController());
+        QVERIFY(map);
+        const auto infoDrawerPic = [&]() -> QQuickItem * {
+            const QVariantList photos = map->drawerPhotos();
+            for (int i = 0; i < photos.size(); ++i) {
+                if (photos.at(i).toMap().value("compositeKey").toString() == "icloud|info-0") {
+                    auto *tile = named(drawer, "mapDrawerTile_" + QString::number(i));
+                    return tile ? named(tile, "mapDrawerPicture") : nullptr;
+                }
+            }
+            return nullptr;
+        };
+        QTRY_VERIFY((drawerPic = infoDrawerPic()) != nullptr);
         const QSize drawerDecodeSize = drawerPic->property("sourceSize").toSize();
         QVERIFY(drawerDecodeSize.width() > 0);
-        const qreal shownX = drawerPic->property("shownX").toReal();
-        const qreal shownY = drawerPic->property("shownY").toReal();
-        QVERIFY(shownX >= 0.0 && shownX <= 1.0 && shownY >= 0.0 && shownY <= 1.0);
+        // Drawer CoverImage crops around the off-center focus point (blue right edge, not red center).
+        QTRY_COMPARE_WITH_TIMEOUT(rightEdgeOf(ui.window, drawerPic), QString("#2040d0"), kWorkerMs);
 
         // Large monitors widen search box, grow zoom buttons & pins, cap drawer width, keep decode sizes constant.
         for (const QSize sz : {QSize(2080, 1386), QSize(2560, 1440)}) {
@@ -1431,10 +1447,11 @@ private slots:
             QVERIFY(drawer->height() > 220.0);
             QVERIFY(named(mapView, "mapPin_0")->property("framePx").toInt() > basePinFrame);
             auto *curPin = named(named(mapView, "mapPin_0"), "mapPinPicture");
-            auto *curDrawer = named(drawer, "mapDrawerPicture");
+            auto *curDrawer = infoDrawerPic();
             QVERIFY(curPin && curDrawer);
             QCOMPARE(curPin->property("sourceSize").toSize(), pinDecodeSize);
             QCOMPARE(curDrawer->property("sourceSize").toSize(), drawerDecodeSize);
+            QTRY_COMPARE_WITH_TIMEOUT(rightEdgeOf(ui.window, curDrawer), QString("#2040d0"), kWorkerMs);
         }
 
         // Compact 720x480 with sidebar open: long drawer title elides cleanly without pushing close button out.
@@ -1473,7 +1490,10 @@ private slots:
             QVERIFY2(toggleRect.adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(child)),
                      "mapSearchToggleButton icon overflows button border");
 
-        // Ctrl+F expands search, typing shows clamped results, clicking jumps and collapses.
+        // Ctrl+F expands search, typing shows clamped results, clicking actually navigates (not pan-dismiss).
+        const QVariantList hits = map->searchPlaces("Tokyo");
+        QVERIFY(!hits.isEmpty());
+        const QVariantMap tokyo = hits.first().toMap();
         QTest::keyClick(ui.window, Qt::Key_F, Qt::ControlModifier);
         QTRY_VERIFY(searchBox->isVisible() && input->hasActiveFocus());
         typeText(ui.window, "Tokyo");
@@ -1485,6 +1505,11 @@ private slots:
         click(ui.window, firstHit);
         QTRY_VERIFY(!results->isVisible());
         QTRY_VERIFY(toggle->isVisible());
+        QCOMPARE(input->property("text").toString(), tokyo.value("name").toString());
+        QVERIFY2(qAbs(map->centerLat() - tokyo.value("lat").toDouble()) < 0.05,
+                 qPrintable(QStringLiteral("lat=%1 want=%2").arg(map->centerLat()).arg(tokyo.value("lat").toDouble())));
+        QVERIFY2(qAbs(map->centerLon() - tokyo.value("lon").toDouble()) < 0.05,
+                 qPrintable(QStringLiteral("lon=%1 want=%2").arg(map->centerLon()).arg(tokyo.value("lon").toDouble())));
 
         // Keyboard Return activates toggle; Escape collapses compact search even after focus leaves the field.
         toggle->forceActiveFocus(Qt::TabFocusReason);

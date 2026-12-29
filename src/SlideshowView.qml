@@ -193,10 +193,11 @@ Popup {
             anchors.fill: parent
             asynchronous: true
             cache: false
-            retainWhileLoading: true
             fillMode: Image.PreserveAspectFit
             sourceSize: root.decodeSize
             onStatusChanged: {
+                if (status === Image.Ready && "retainWhileLoading" in photo && !photo["retainWhileLoading"])
+                    photo["retainWhileLoading"] = true
                 if (photoLayer !== root.back || (status !== Image.Ready && status !== Image.Error))
                     return
                 root.dispatch({ type: status === Image.Ready ? "ready" : "failed",

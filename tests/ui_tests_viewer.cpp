@@ -3148,12 +3148,17 @@ private slots:
             if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
                 return false;
             chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
-            QImage img(160, 120, QImage::Format_RGB32);
-            img.fill(QColor("#2060c8"));
-            QByteArray poster;
-            QBuffer buf(&poster);
-            buf.open(QIODevice::WriteOnly);
-            img.save(&buf, "PNG");
+            auto solidPng = [](const QColor &color) {
+                QImage img(160, 120, QImage::Format_RGB32);
+                img.fill(color);
+                QByteArray out;
+                QBuffer buf(&out);
+                buf.open(QIODevice::WriteOnly);
+                img.save(&buf, "PNG");
+                return out;
+            };
+            const QByteArray posterBlue = solidPng(QColor("#2060c8"));
+            const QByteArray posterGreen = solidPng(QColor("#20a050"));
             chitra::LightAsset v;
             v.sourceId = "icloud"; v.assetId = "vid-0"; v.filename = "clip.mp4";
             v.localDay = 20261210; v.captureEpochMs = 1796904000000LL;
@@ -3164,11 +3169,11 @@ private slots:
             ph.width = 160; ph.height = 120;
             if (!fixtures::seedAssets(db, "icloud", {v, ph}))
                 return false;
-            return !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Thumb, "png", poster).isEmpty()
-                && !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Display, "png", poster).isEmpty()
+            return !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Thumb, "png", posterBlue).isEmpty()
+                && !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Display, "png", posterBlue).isEmpty()
                 && !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Video, "mp4", vidBytes).isEmpty()
-                && !cache.storeBytes("icloud|ph-1", chitra::CacheTier::Thumb, "png", poster).isEmpty()
-                && !cache.storeBytes("icloud|ph-1", chitra::CacheTier::Display, "png", poster).isEmpty();
+                && !cache.storeBytes("icloud|ph-1", chitra::CacheTier::Thumb, "png", posterGreen).isEmpty()
+                && !cache.storeBytes("icloud|ph-1", chitra::CacheTier::Display, "png", posterGreen).isEmpty();
         }));
         QTRY_COMPARE(ui.backend->totalCount(), 2);
         ui.backend->openViewer(0);
@@ -3217,18 +3222,43 @@ private slots:
         ui.backend->info()->setOpen(false);
         settle(ui.window);
 
-        // Slideshow decodeSize updates reactively when the window grows (leave offscreen FullScreen first).
+        // Slideshow decodeSize updates reactively when the window grows (leave offscreen FullScreen first),
+        // retains the visible blue slide (no black flash), and advances to the distinguishable green slide.
         ui.window->resize(1120, 740);
         QTRY_COMPARE(ui.root->size().toSize(), QSize(1120, 740));
         ui.backend->startSlideshow();
         QObject *show = nullptr;
         QTRY_VERIFY((show = slideshowPopup(ui.root)) != nullptr);
+        QTRY_VERIFY(show->property("shownKey").toString() == "icloud|vid-0" && !show->property("fading").toBool());
+        const auto centerPixel = [&] {
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor(frame.width() / 2, frame.height() / 2);
+        };
+        QTRY_VERIFY([&] { const QColor c = centerPixel(); return c.blue() > c.red() * 2 && c.blue() > 150; }());
+        if (QLibraryInfo::version() >= QVersionNumber(6, 8)) {
+            auto *frontLayer = qvariant_cast<QQuickItem *>(show->property("front"));
+            QVERIFY(frontLayer);
+            auto *frontImg = findItem(frontLayer, [](QQuickItem *i) { return i->inherits("QQuickImage"); });
+            QVERIFY(frontImg);
+            QTRY_VERIFY(frontImg->property("retainWhileLoading").toBool());
+        }
         const QSize smallDecode = show->property("decodeSize").toSize();
         QVERIFY(smallDecode.width() > 0 && smallDecode.height() > 0);
         ui.window->showNormal();
         ui.window->resize(2560, 1440);
         QTRY_COMPARE(ui.root->size().toSize(), QSize(2560, 1440));
         QTRY_VERIFY(show->property("decodeSize").toSize().width() >= qMax(smallDecode.width(), 2560));
+        // Visible slide stays blue (never drops to black) and keeps its identity across decodeSize upgrade.
+        {
+            const QColor c = centerPixel();
+            QVERIFY2(c.blue() > c.red() * 2 && c.blue() > 150, qPrintable(c.name()));
+        }
+        QCOMPARE(show->property("shownKey").toString(), QString("icloud|vid-0"));
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|vid-0"));
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_VERIFY(show->property("shownKey").toString() == "icloud|ph-1" && !show->property("fading").toBool());
+        QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), QString("icloud|ph-1"));
+        QTRY_VERIFY([&] { const QColor c = centerPixel(); return c.green() > c.red() * 2 && c.green() > c.blue() + 50 && c.green() > 120; }());
         ui.backend->stopSlideshow("");
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }

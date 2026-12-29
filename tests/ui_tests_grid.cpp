@@ -4852,46 +4852,59 @@ private slots:
 
     void compressedViewsScaleAcrossMonitors() {
         UiHarness ui;
-        QVERIFY(ui.init("compressed-scale", "en", false, seedMultiYearCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(ui.init("compressed-scale", "en", false, seedManyYearsCatalog));
+        QTRY_VERIFY(ui.backend->totalCount() > 50);
         ui.backend->setGridGranularity("years");
         QQuickItem *cards = nullptr;
         QTRY_VERIFY((cards = named(ui.root, "yearsList")) && cards->isVisible());
         auto *compressed = cards->parentItem();
-        QVERIFY(compressed);
+        auto *gridArea = named(ui.root, "gridArea");
+        QVERIFY(compressed && gridArea);
 
         // 1500x900 keeps 2 year columns.
         ui.window->resize(1500, 900);
         QTRY_COMPARE(ui.root->size().toSize(), QSize(1500, 900));
         settle(ui.window);
         QTRY_COMPARE(compressed->property("yearColumns").toInt(), 2);
-        auto *count1500 = named(named(cards, "yearCard_2026"), "yearCardCount");
+        auto *count1500 = named(cards, "yearCardCount");
         QVERIFY(count1500);
         const int baseYearCountPx = count1500->property("font").value<QFont>().pixelSize();
 
-        // Pin a middle year, widen to 2560x1440 (3 year columns, taller cards) and verify repack keeps it visible.
-        QMetaObject::invokeMethod(compressed, "scrollToYear", Q_ARG(QVariant, 2022));
+        // Scroll to a middle year on an overflowing 67-year list, widen to 2560x1440 (3 columns,
+        // still overflowing by >400 px), and verify repacking preserves the visible top year.
+        QMetaObject::invokeMethod(compressed, "scrollToYear", Q_ARG(QVariant, 1995));
         settle(ui.window);
+        QTRY_VERIFY(cards->property("contentY").toReal() > 0.0);
+        QTRY_COMPARE(gridArea->property("activeYear").toInt(), 1995);
+        QTRY_VERIFY(named(cards, "yearCard_1995") && inViewport(named(cards, "yearCard_1995"), cards));
         ui.window->resize(2560, 1440);
         QTRY_COMPARE(ui.root->size().toSize(), QSize(2560, 1440));
         settle(ui.window);
         QTRY_COMPARE(compressed->property("yearColumns").toInt(), 3);
         QVERIFY2(compressed->property("yearCardHeight").toInt() > 280,
                  qPrintable(QString::number(compressed->property("yearCardHeight").toInt())));
-        QTRY_VERIFY(named(cards, "yearCard_2022") != nullptr);
-        auto *count2560 = named(named(cards, "yearCard_2022"), "yearCardCount");
+        QVERIFY2(cards->property("contentHeight").toReal() > cards->height() + 400.0,
+                 qPrintable(QStringLiteral("contentHeight=%1 height=%2")
+                                .arg(cards->property("contentHeight").toReal()).arg(cards->height())));
+        QTRY_VERIFY(cards->property("contentY").toReal() > 0.0);
+        QTRY_COMPARE(gridArea->property("activeYear").toInt(), 1995);
+        auto *card1995 = named(cards, "yearCard_1995");
+        QTRY_VERIFY(card1995 && inViewport(card1995, cards));
+        auto *count2560 = named(card1995, "yearCardCount");
         QVERIFY(count2560);
         QVERIFY(count2560->property("font").value<QFont>().pixelSize() > baseYearCountPx);
 
         // Narrow 720x480 window with Info drawer open forces narrow year card (< 320 px):
         // hides sparkline and elides both footer labels cleanly without overlap or overflow.
+        QMetaObject::invokeMethod(compressed, "scrollToYear", Q_ARG(QVariant, 2026));
+        settle(ui.window);
         ui.backend->info()->setOpen(true);
         ui.window->resize(720, 480);
         QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
         settle(ui.window);
         QTRY_COMPARE(compressed->property("yearColumns").toInt(), 1);
         auto *card = named(cards, "yearCard_2026");
-        QVERIFY(card);
+        QTRY_VERIFY(card && inViewport(card, cards));
         QVERIFY2(card->width() < 320.0, qPrintable(QString::number(card->width())));
         const QRectF cardRect = sceneRect(card);
         QList<QQuickItem *> footerLabels;
