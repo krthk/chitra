@@ -100,6 +100,9 @@ struct PhotoMeta {
     int tzOffsetSec = 0;
 };
 
+// Whether this computer can read photos named like this one; HEIC and RAW take optional plugins.
+bool canDecode(const QString &filename);
+
 // Converts and writes a single image file (JPEG, PNG, TIFF, or single-page PDF) atomically.
 // For Format::Original, copies raw bytes atomically without re-encoding.
 Result exportSingleImage(const QString &srcPath, const QString &destPath, const Options &options,

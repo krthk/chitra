@@ -3988,16 +3988,17 @@ QString resolveVideoFileOnWorker(const CatalogDb &db, const CacheManager &cache,
     return {};
 }
 
+// Notes the file as used, so that making room for the export's downloads doesn't evict it first.
 QString resolveExportableFileOnWorker(const CatalogDb &db, const CacheManager &cache,
                                       const LightAsset &asset, const CatalogDb *reader = nullptr) {
     const CatalogDb &readDb = reader ? *reader : db;
     const auto stored = readDb.getAsset(asset.sourceId, asset.assetId);
     const QString &origChecksum = stored ? stored->originalChecksum : asset.originalChecksum;
     if (!origChecksum.isEmpty()) {
-        if (const QString p = cache.lookupPath(origChecksum, CacheTier::Original, false, reader); !p.isEmpty())
+        if (const QString p = cache.lookupPath(origChecksum, CacheTier::Original, true, reader); !p.isEmpty())
             return p;
     }
-    return cache.lookupPath(asset.compositeKey(), CacheTier::Original, false, reader);
+    return cache.lookupPath(asset.compositeKey(), CacheTier::Original, true, reader);
 }
 
 struct ResolvedConvertSource {
@@ -4016,7 +4017,8 @@ QString stagePdfPage(const QTemporaryDir &dir, int index, const QString &srcPath
 }
 
 // Picks the best source for a converted export (JPEG, PNG, TIFF, PDF):
-//  - edited photos use Display (which carries Apple Photos' edits);
+//  - edited photos use Display (which carries Apple Photos' edits),
+//    and so do those this computer can't read (RAW or HEIC without their plugin);
 //  - unedited photos use Original (full resolution), falling back to a cached Display if a
 //    Shared Album item has no original checksum;
 //  - collects all other cached renditions (Original, Display, Thumb) in priority order as
@@ -4031,17 +4033,18 @@ ResolvedConvertSource resolveConvertedSourceOnWorker(const CatalogDb &db, const 
     const QString &origCs = stored ? stored->originalChecksum : asset.originalChecksum;
     const QString &editCs = stored ? stored->editedChecksum : asset.editedChecksum;
     const QString &thumbCs = stored ? stored->thumbChecksum : asset.thumbChecksum;
-    const bool edited = stored ? stored->isEdited() : asset.isEdited();
+    const bool useDisplay = (stored ? stored->isEdited() : asset.isEdited())
+        || !exporting::canDecode(stored ? stored->filename : asset.filename);
 
     const auto lookupTier = [&](const QString &cs, CacheTier tier) -> QString {
         if (!cs.isEmpty()) {
-            if (const QString p = cache.lookupPath(cs, tier, false, reader); !p.isEmpty())
+            if (const QString p = cache.lookupPath(cs, tier, true, reader); !p.isEmpty())
                 return p;
         }
-        return cache.lookupPath(key, tier, false, reader);
+        return cache.lookupPath(key, tier, true, reader);
     };
 
-    if (edited) {
+    if (useDisplay) {
         out.tier = CacheTier::Display;
         out.path = lookupTier(editCs, CacheTier::Display);
     } else {
@@ -4060,7 +4063,7 @@ ResolvedConvertSource resolveConvertedSourceOnWorker(const CatalogDb &db, const 
             if (!p.isEmpty() && p != out.path && !out.exifFallbackPaths.contains(p))
                 out.exifFallbackPaths.push_back(p);
         };
-        if (edited) {
+        if (useDisplay) {
             addFallback(lookupTier(origCs, CacheTier::Original));
             addFallback(lookupTier(thumbCs, CacheTier::Thumb));
         } else {

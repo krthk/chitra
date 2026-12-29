@@ -2739,7 +2739,10 @@ private slots:
         using namespace chitra::exporting;
         QTemporaryDir dir;
         const QString src = dir.filePath("edit.png"), bare = dir.filePath("bare.jpg"), full = dir.filePath("full.jpg");
-        QVERIFY(solid(Qt::red, {60, 40}).save(src, "PNG"));
+        ExifSpec rendered; // all that is left in a file iCloud rendered
+        rendered.ifd0 = {shortField(0x0112, 1)};
+        rendered.exif = {longField(0xA002, 60), longField(0xA003, 40)};
+        QVERIFY(write(src, pngWith(solid(Qt::red, {60, 40}), pngChunk("eXIf", buildTiff(rendered)))));
         QVERIFY(solid(Qt::green, {30, 30}).save(bare, "JPEG"));
         QVERIFY(write(full, makeJpegWithExif(solid(Qt::blue, {90, 70}), buildTiff(cameraSpec()))));
         PhotoMeta meta;
@@ -2789,6 +2792,113 @@ private slots:
     }
 
     // The edit lives in the Display copy: a cached Original must not stand in for it.
+    void exportKeepsBigEndianDoubles() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        const auto bytesOf = [](double v, bool le) {
+            quint64 bits;
+            memcpy(&bits, &v, 8);
+            QByteArray b(8, '\0');
+            le ? qToLittleEndian(bits, b.data()) : qToBigEndian(bits, b.data());
+            return b;
+        };
+        ExifSpec spec = cameraSpec(false);
+        spec.exif << Field{0x9999, 12, 2, bytesOf(1.0, false) + bytesOf(-273.15, false)};
+        const QString src = dir.filePath("in.jpg"), out = dir.filePath("out.jpg");
+        QVERIFY(write(src, makeJpegWithExif(solid(Qt::gray, {60, 40}), buildTiff(spec))));
+        VERIFY_EXPORTED(exportSingleImage(src, out, {}, {}));
+        const ParsedTiff tiff = parseTiff(exifOf(readFile(out)));
+        QCOMPARE(tiff.exif.value(0x9999), bytesOf(1.0, tiff.le) + bytesOf(-273.15, tiff.le));
+    }
+
+    void exportFindsExifBehindALargeColourProfile() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        QByteArray jpeg = makeJpegWithExif(solid(Qt::gray, {60, 40}), buildTiff(cameraSpec()));
+        const QByteArray segment = QByteArray("\xFF\xED\xFF\xFF", 4) + QByteArray(0xFFFF - 2, 'x');
+        jpeg.insert(2, segment.repeated(9)); // 590 KB
+        const QString src = dir.filePath("in.jpg"), out = dir.filePath("out.jpg");
+        QVERIFY(write(src, jpeg));
+        VERIFY_EXPORTED(exportSingleImage(src, out, {}, {}));
+        QCOMPARE(parseTiff(exifOf(readFile(out))).ifd0.value(0x0110), QByteArray("iPhone 16 Pro\0", 14));
+    }
+
+    // The full size of the photo is never in memory, and the smaller one is as smooth as from it.
+    void exportShrinksWhileDecoding() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        QImage lines(4000, 3000, QImage::Format_RGB32);
+        for (int y = 0; y < lines.height(); ++y) {
+            auto *row = reinterpret_cast<QRgb *>(lines.scanLine(y));
+            for (int x = 0; x < lines.width(); ++x)
+                row[x] = x % 6 < 3 ? 0xff000000 : 0xffffffff;
+        }
+        const QString src = dir.filePath("in.jpg"), out = dir.filePath("out.png");
+        QVERIFY(lines.save(src, "JPG", 95));
+        Options opt;
+        opt.format = Format::Png;
+        opt.maxEdgePx = 460;
+        const int limit = QImageReader::allocationLimit();
+        QImageReader::setAllocationLimit(8); // MB; in full it takes 48
+        const Result res = exportSingleImage(src, out, opt, {});
+        QImageReader::setAllocationLimit(limit);
+        QVERIFY2(res.ok, qPrintable(res.detail));
+        const QImage result(out);
+        QCOMPARE(result.size(), QSize(460, 345));
+        for (int x = 20; x < 440; ++x) {
+            const int gray = qGray(result.pixel(x, 170));
+            QVERIFY2(gray > 90 && gray < 165, qPrintable(QStringLiteral("%1 at %2").arg(gray).arg(x)));
+        }
+    }
+
+    void exportedPngIsCompressed() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        const QString src = dir.filePath("in.jpg"), out = dir.filePath("out.png");
+        QVERIFY(solid(Qt::gray, {400, 300}).save(src, "JPG"));
+        Options opt;
+        opt.format = Format::Png;
+        VERIFY_EXPORTED(exportSingleImage(src, out, opt, {}));
+        QVERIFY2(QFileInfo(out).size() < 400 * 300 * 3 / 20, qPrintable(QString::number(QFileInfo(out).size())));
+    }
+
+    // A photo that this computer has no reader for (RAW or HEIC without their plugin).
+    void convertedExportOfAnUnreadablePhotoUsesItsDisplayFile() {
+        ConvertHarness h;
+        QVERIFY(seedPhotos(h.dir, {"r"}, {{"r", Qt::blue}}, "SHOT.UNREADABLE"));
+        QVERIFY(h.start(1));
+        QVERIFY(solid(Qt::red, {50, 30}).save(h.dir.filePath("remote/display-r.png")));
+        const QString out = h.dir.filePath("r.png");
+        h.exportSelection({0}, "png", out);
+        QVERIFY(h.fetched("display r"));
+        QVERIFY(h.sidecar("ready r display"));
+        QTRY_COMPARE(h.backend->noticeMessage(), QString("Exported r.png"));
+        QVERIFY(nearColor(QImage(out).pixelColor(25, 15), Qt::red));
+    }
+
+    void exportMarksItsFilesAsUsed_data() {
+        QTest::addColumn<QString>("format");
+        QTest::newRow("converted") << "png";
+        QTest::newRow("combined pdf") << "pdf";
+        QTest::newRow("original") << "original";
+    }
+
+    // Else making room for the export's downloads evicts the files that still wait their turn.
+    void exportMarksItsFilesAsUsed() {
+        QFETCH(QString, format);
+        ConvertHarness h;
+        QVERIFY(seedPhotos(h.dir, {"a", "b", "c"}, {{"a", Qt::red}, {"b", Qt::green}, {"c", Qt::blue}}, "P.JPG"));
+        const QString dbPath = h.dir.filePath("data/catalog.db");
+        QVERIFY(execSql(dbPath, "UPDATE cache_entries SET last_access_epoch_ms = CASE cache_key WHEN 'orig_c' THEN 2 ELSE 1 END"));
+        QVERIFY(h.start(3));
+        const QString out = h.dir.filePath("out");
+        QVERIFY(QDir().mkpath(out));
+        h.exportSelection({0, 1}, format, format == "pdf" ? out + "/all.pdf" : out);
+        QTRY_VERIFY(h.backend->noticeMessage().startsWith("Exported"));
+        QTRY_COMPARE(scalarInt(dbPath, "SELECT COUNT(*) FROM cache_entries WHERE last_access_epoch_ms > 2"), 2);
+        QCOMPARE(scalarInt(dbPath, "SELECT last_access_epoch_ms FROM cache_entries WHERE cache_key = 'orig_c'"), 2);
+    }
+
     // A RAW photo is a TIFF inside, whose first image is a small preview.
     void exportRefusesTheTiffPreviewOfARawPhoto() {
         using namespace chitra::exporting;

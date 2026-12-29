@@ -83,10 +83,10 @@ QString normalizedSuffix(const QString &suffix) {
 
 QString lookupOriginal(const LightAsset &asset, const CacheManager &cache, const CatalogDb *reader) {
     if (!asset.originalChecksum.isEmpty()) {
-        if (QString p = cache.lookupPath(asset.originalChecksum, CacheTier::Original, false, reader); !p.isEmpty())
+        if (QString p = cache.lookupPath(asset.originalChecksum, CacheTier::Original, true, reader); !p.isEmpty())
             return p;
     }
-    return cache.lookupPath(asset.compositeKey(), CacheTier::Original, false, reader);
+    return cache.lookupPath(asset.compositeKey(), CacheTier::Original, true, reader);
 }
 
 } // namespace
@@ -114,7 +114,7 @@ Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format 
         s.fetchTier = CacheTier::Video;
         s.path = lookupOriginal(asset, cache, reader);
         if (s.path.isEmpty()) {
-            s.path = cache.lookupPath(asset.compositeKey(), CacheTier::Video, false, reader);
+            s.path = cache.lookupPath(asset.compositeKey(), CacheTier::Video, true, reader);
             if (!s.path.isEmpty())
                 s.fileName = stemOf(name) + QLatin1Char('.') + QFileInfo(s.path).suffix();
         }
@@ -133,9 +133,9 @@ Source resolveSource(const LightAsset &asset, const CacheManager &cache, Format 
     s.fileName = stemOf(name) + QStringLiteral(".jpg");
     s.fetchTier = CacheTier::Display;
     const QString displayKey = asset.editedChecksum.isEmpty() ? asset.compositeKey() : asset.editedChecksum;
-    s.path = cache.lookupPath(displayKey, CacheTier::Display, false, reader);
+    s.path = cache.lookupPath(displayKey, CacheTier::Display, true, reader);
     if (s.path.isEmpty() && displayKey != asset.compositeKey())
-        s.path = cache.lookupPath(asset.compositeKey(), CacheTier::Display, false, reader);
+        s.path = cache.lookupPath(asset.compositeKey(), CacheTier::Display, true, reader);
     return s;
 }
 

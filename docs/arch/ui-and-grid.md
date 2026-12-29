@@ -206,6 +206,8 @@ One export ends in one message that counts every photo, however its files finish
 download, write error). A failed export stays on screen until it is dismissed or the next
 action; another export's success is added below it. When the iCloud session ends or the
 sidecar stops, photos still downloading count as failed, so an export never waits forever.
+A converted export reads the original, or iCloud's display file for an edited photo and for one
+this computer has no reader for (RAW or HEIC without their plugin).
 A combined PDF is written once, when every page has arrived or failed; while it waits, it keeps
 its own copies of the pages under `<cache>/export/` (reflinks where the disk can), because making
 room for the downloads may evict the cached ones. The folder is emptied at startup.
