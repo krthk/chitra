@@ -27,7 +27,7 @@ Rectangle {
     readonly property int coverSize: Math.round(22 * (1 + (surfaceScale - 1) * 0.6))
 
     signal applicationMenuRequested(bool fromKeyboard)
-    signal albumMenuRequested(string albumId, string title, real sceneX, real sceneY)
+    signal albumMenuRequested(string sourceId, string albumId, string title, int itemCount, bool shared, real sceneX, real sceneY)
     signal authenticationRequested()
     signal signOutRequested()
     signal libraryRemovalRequested()
@@ -835,10 +835,13 @@ Rectangle {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             onClicked: mouse => {
                                 if (mouse.button === Qt.RightButton) {
-                                    if (!userAlbumDelegate.isFolder && backend.canAlbums) {
+                                    const count = Number(userAlbumDelegate.modelData.itemCount || 0)
+                                    if (!userAlbumDelegate.isFolder && (backend.canAlbums || count > 0)) {
                                         const p = mapToItem(null, mouse.x, mouse.y)
-                                        root.albumMenuRequested(userAlbumDelegate.modelData.albumId,
-                                                                userAlbumDelegate.modelData.title, p.x, p.y)
+                                        root.albumMenuRequested(userAlbumDelegate.modelData.sourceId,
+                                                                userAlbumDelegate.modelData.albumId,
+                                                                userAlbumDelegate.modelData.title,
+                                                                count, false, p.x, p.y)
                                     }
                                 } else if (userAlbumDelegate.isFolder) {
                                     backend.toggleAlbumFolder(userAlbumDelegate.modelData.albumId)
@@ -1008,7 +1011,21 @@ Rectangle {
                             id: sharedAlbumMouse
                             hoverEnabled: true
                             anchors.fill: parent
-                            onClicked: backend.openAlbum(sharedAlbumDelegate.modelData.sourceId, sharedAlbumDelegate.modelData.albumId)
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: mouse => {
+                                if (mouse.button === Qt.RightButton) {
+                                    const count = Number(sharedAlbumDelegate.modelData.itemCount || 0)
+                                    if (count > 0) {
+                                        const p = mapToItem(null, mouse.x, mouse.y)
+                                        root.albumMenuRequested(sharedAlbumDelegate.modelData.sourceId,
+                                                                sharedAlbumDelegate.modelData.albumId,
+                                                                sharedAlbumDelegate.modelData.title,
+                                                                count, true, p.x, p.y)
+                                    }
+                                } else {
+                                    backend.openAlbum(sharedAlbumDelegate.modelData.sourceId, sharedAlbumDelegate.modelData.albumId)
+                                }
+                            }
                         }
                     }
                 }

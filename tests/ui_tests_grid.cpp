@@ -3784,6 +3784,9 @@ private slots:
         QVERIFY(QDir().mkpath(out));
         ui.picker.enqueueDirectory(out);
         click(ui.window, named(ui.root, "exportButton"));
+        QTRY_VERIFY(ui.window->findChild<QObject *>("exportDialog")->property("opened").toBool());
+        click(ui.window, named(ui.root, "exportFormat_original"));
+        click(ui.window, named(ui.root, "exportConfirmButton"));
         QTRY_COMPARE(QDir(out).entryList(QDir::Files, QDir::Name),
                      QStringList({"2026-12-0.png", "2026-12-1.png", "2026-12-2.png"}));
 
@@ -3955,7 +3958,7 @@ private slots:
             for (const auto &[name, tip] : QList<QPair<const char *, QString>>{
                      {"selectionFavoriteButton", "Add 3 Photos to Favorites (F)"},
                      {"selectionAlbumButton", "Add 3 Photos to an Album… (A)"}, {"selectionCopyButton", "Copy 3 Photos (Ctrl+C)"},
-                     {"exportButton", "Export 3 Originals… (Ctrl+S)"}, {"selectionDeleteButton", "Delete 3 Photos (Del)"}}) {
+                     {"exportButton", "Export 3 Photos… (Ctrl+Shift+S)"}, {"selectionDeleteButton", "Delete 3 Photos (Del)"}}) {
                 auto *button = named(ui.root, name);
                 QCOMPARE(QQmlProperty(button, "ToolTip.text", qmlContext(button)).read().toString(), tip);
                 QVERIFY(tip.startsWith(QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name)));

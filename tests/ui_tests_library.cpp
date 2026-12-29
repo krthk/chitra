@@ -4,6 +4,7 @@
 #include "albumremoval.h"
 #include "albumpicker.h"
 #include "albumproposal.h"
+#include "exportcontroller.h"
 #include "infopanel.h"
 #include "mapcontroller.h"
 #include "uploadcontroller.h"
@@ -511,13 +512,16 @@ private slots:
         auto *exportBtn = named(ui.root, "exportButton");
         QVERIFY(selLabel && selLabel->isVisible());
         QVERIFY(exportBtn && exportBtn->isVisible());
-        QCOMPARE(exportBtn->property("tip").toString(), QString("Export 2 Originals…"));
+        QCOMPARE(exportBtn->property("tip").toString(), QString("Export 2 Photos…"));
 
-        // Click it -> verify 2 actual PNG files written to disk with red pixels!
+        // Click it -> opens Export dialog, choose PNG and confirm -> verify 2 actual PNG files written to disk!
         const QString batchDir = ui.dir.filePath("exported-batch");
         QVERIFY(QDir().mkpath(batchDir));
         ui.picker.enqueueDirectory(batchDir);
         click(ui.window, exportBtn);
+        QTRY_VERIFY(ui.window->findChild<QObject *>("exportDialog")->property("opened").toBool());
+        click(ui.window, named(ui.root, "exportFormat_png"));
+        click(ui.window, named(ui.root, "exportConfirmButton"));
         QTRY_VERIFY(QFileInfo::exists(QDir(batchDir).filePath("2019-03-0.png")));
         QTRY_VERIFY(QFileInfo::exists(QDir(batchDir).filePath("2019-03-2.png")));
         QImage batchImg(QDir(batchDir).filePath("2019-03-0.png"));
@@ -564,10 +568,13 @@ private slots:
         click(ui.window, named(ui.root, "toastDismissButton"));
         QTRY_VERIFY(!toast->isVisible());
 
-        // Click viewer Export Original -> verify real single PNG file written to disk!
+        // Click viewer Export -> opens Export dialog, choose PNG and confirm -> real PNG written to disk!
         const QString singleExport = ui.dir.filePath("exported-single.png");
         ui.picker.enqueueSaveFile(singleExport);
         click(ui.window, named(ui.root, "viewerExportButton"));
+        QTRY_VERIFY(ui.window->findChild<QObject *>("exportDialog")->property("opened").toBool());
+        click(ui.window, named(ui.root, "exportFormat_png"));
+        click(ui.window, named(ui.root, "exportConfirmButton"));
         QTRY_VERIFY(QFileInfo::exists(singleExport));
         QImage singleImg(singleExport);
         QVERIFY(!singleImg.isNull());
@@ -625,6 +632,9 @@ private slots:
         const QString exported = ui.dir.filePath("from-icon.png");
         ui.picker.enqueueSaveFile(exported);
         click(ui.window, exportButton);
+        QTRY_VERIFY(ui.window->findChild<QObject *>("exportDialog")->property("opened").toBool());
+        click(ui.window, named(ui.root, "exportFormat_png"));
+        click(ui.window, named(ui.root, "exportConfirmButton"));
         QTRY_VERIFY(QFileInfo::exists(exported));
         QTRY_COMPARE(QImage(exported).pixelColor(48, 36), photo);
 
@@ -891,6 +901,9 @@ private slots:
         QVERIFY(QDir().mkpath(out));
         ui.picker.enqueueDirectory(out);
         click(ui.window, named(ui.root, "exportButton"));
+        QTRY_VERIFY(ui.window->findChild<QObject *>("exportDialog")->property("opened").toBool());
+        click(ui.window, named(ui.root, "exportFormat_original"));
+        click(ui.window, named(ui.root, "exportConfirmButton"));
 
         QTRY_COMPARE(ui.backend->errorMessage(), QString("Exported 2 of 3 photos. Download returned no data"));
         QCOMPARE(QDir(out).entryList(QDir::Files, QDir::Name), QStringList({"cloud-1.HEIC", "cloud-2.HEIC"}));
@@ -4358,6 +4371,13 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!ui.window->findChild<QObject *>("removePostsDialog")->property("visible").toBool());
 
+        // Export dialog: hostile filename and hostile album title stay plain text.
+        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(ui.window->findChild<QObject *>("exportDialog")->property("opened").toBool());
+        QTRY_VERIFY(scan().contains("/file.png"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.window->findChild<QObject *>("exportDialog")->property("visible").toBool());
+
         QTest::keyClick(ui.window, Qt::Key_I);
         QTRY_VERIFY(scan().contains("/file.png"));
         QTRY_VERIFY(scan().count("/theirs.png") >= 3); // and the photo's albums
@@ -5805,6 +5825,156 @@ private slots:
         QTRY_VERIFY(ui.hasVisibleLibraryFocus());
         pressChar(ui.window, 'S');
         QTRY_VERIFY(sidebar->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void exportDialogAndAlbumRightClick_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("dark-en") << "en" << false << QSize(1280, 800);
+        QTest::newRow("light-ar-minimum") << "ar" << true << QSize(720, 480);
+    }
+
+    // Export dialog (JPEG/PNG/TIFF/PDF/Original + EXIF/location privacy toggles) and sidebar
+    // album right-click Export Album… (for both My Albums and Shared Albums).
+    void exportDialogAndAlbumRightClick() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, size);
+
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
+        const QByteArray extraSql =
+            "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES"
+            " ('icloud', 'TRIP', 'sel-000'),"
+            " ('icloud', 'TRIP', 'sel-001');"
+            "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, original_checksum, thumb_checksum) VALUES"
+            " ('icloud_shared', 'sh-m0', 'SH_001.jpg', 'image', 96, 72, 'sh-orig-0', 'sh-thumb-0');"
+            "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms)"
+            " VALUES ('icloud_shared', 'sh-0', 'SharedStream:SH1', 'sh-m0', 1765000000000, 0, 20261209, 1765000000000);"
+            "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud_shared', 'SH1', 'sh-0');";
+        openWithAlbums(ui, "export-dialog-" + QString::fromLatin1(QTest::currentDataTag()), language, true, {1280, 800}, light, 6, extraSql);
+        if (QTest::currentTestFailed())
+            return;
+        // Seed cached original for the shared album item too.
+        {
+            chitra::CatalogDb db(ui.dir.filePath("data/catalog.db"));
+            QVERIFY(db.openExisting());
+            chitra::CacheManager cache(&db, ui.dir.filePath("cache"));
+            QImage img(96, 72, QImage::Format_RGB32);
+            img.fill(QColor(30, 160, 90));
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "JPEG", 90);
+            QVERIFY(!cache.storeBytes("sh-orig-0", chitra::CacheTier::Original, "jpg", bytes).isEmpty());
+        }
+        // Refresh albums so itemCounts reflect the seeded memberships.
+        ui.backend->refreshNow();
+        QTRY_VERIFY(albumRow(ui, "TRIP") && mapProperty(albumRow(ui, "TRIP"), "modelData").value("itemCount").toInt() == 2);
+        QTRY_VERIFY(sharedRow(ui, "SH1") && mapProperty(sharedRow(ui, "SH1"), "modelData").value("itemCount").toInt() == 1);
+
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        settle(ui.window);
+
+        auto *dialog = ui.window->findChild<QObject *>("exportDialog");
+        QVERIFY(dialog != nullptr);
+        QVERIFY(ui.window->property("exportSheet").value<QObject *>() == nullptr); // lazy: zero cost until opened
+
+        // 1. Open via Ctrl+Shift+S; verify defaults (JPEG, metadata ON, location ON) and fits inside window.
+        click(ui.window, ui.visibleTile("icloud|sel-000"));
+        pressKey(ui.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        settle(ui.window);
+        auto *sheet = named(ui.root, "exportSheet");
+        auto *confirmBtn = named(ui.root, "exportConfirmButton");
+        auto *cancelBtn = named(ui.root, "exportCancelButton");
+        QVERIFY(sheet && confirmBtn && cancelBtn);
+        QVERIFY(confirmBtn->hasActiveFocus());
+        // Dialog and footer buttons must fit completely inside the window even at 720x480 Arabic RTL.
+        const QRectF winRect(0, 0, ui.root->width(), ui.root->height());
+        QVERIFY2(winRect.contains(sceneRect(confirmBtn)), "Confirm button clipped outside window");
+        QVERIFY2(winRect.contains(sceneRect(cancelBtn)), "Cancel button clipped outside window");
+        QVERIFY(named(ui.root, "exportQualitySection")->isVisible());
+        QVERIFY(named(ui.root, "exportSizeSection")->isVisible());
+        QVERIFY(named(ui.root, "exportPrivacySection")->isVisible());
+        QVERIFY(named(ui.root, "exportIncludeLocationRow")->isVisible());
+        QVERIFY(!named(ui.root, "exportPdfSection")->isVisible());
+        QCOMPARE(ui.backend->exporter()->includeMetadata(), true);
+        QCOMPARE(ui.backend->exporter()->includeLocation(), true);
+        QVERIFY(ui.snapshot("jpeg"));
+
+        // 2. Switch format -> TIFF (hides quality, keeps size & privacy), then PDF (shows page size, hides location).
+        click(ui.window, named(ui.root, "exportFormat_tiff"));
+        QTRY_VERIFY(!named(ui.root, "exportQualitySection")->isVisible());
+        QVERIFY(named(ui.root, "exportPrivacySection")->isVisible());
+        click(ui.window, named(ui.root, "exportFormat_pdf"));
+        QTRY_VERIFY(named(ui.root, "exportPdfSection")->isVisible());
+        QVERIFY(!named(ui.root, "exportIncludeLocationRow")->isVisible());
+        QVERIFY(ui.snapshot("pdf"));
+
+        // 3. Toggle privacy options & verify disabling metadata disables location toggle.
+        click(ui.window, named(ui.root, "exportFormat_jpeg"));
+        // At minimum 720x480 height, scroll the options flickable so the privacy toggles are in view.
+        auto *optionsFlick = named(ui.root, "exportOptionsFlick");
+        QVERIFY(optionsFlick);
+        if (optionsFlick->property("contentHeight").toReal() > optionsFlick->height()) {
+            optionsFlick->setProperty("contentY",
+                                      optionsFlick->property("contentHeight").toReal() - optionsFlick->height());
+            settle(ui.window);
+        }
+        QTRY_VERIFY(named(ui.root, "exportIncludeLocationToggle")->isEnabled());
+        click(ui.window, named(ui.root, "exportIncludeMetadataToggle"));
+        QTRY_VERIFY(!ui.backend->exporter()->includeMetadata());
+        QVERIFY(!named(ui.root, "exportIncludeLocationToggle")->isEnabled());
+        click(ui.window, named(ui.root, "exportIncludeMetadataToggle"));
+        QTRY_VERIFY(ui.backend->exporter()->includeMetadata());
+        QVERIFY(named(ui.root, "exportIncludeLocationToggle")->isEnabled());
+
+        // Escape cancels and returns focus to visible library content.
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+
+        // 4. Right-click user album in sidebar -> Export Album… -> combined 2-page PDF!
+        rightClick(ui.window, albumRow(ui, "TRIP"));
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(named(ui.root, "contextMenuItem_exportAlbum"));
+        click(ui.window, named(ui.root, "contextMenuItem_exportAlbum"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        settle(ui.window);
+        QCOMPARE(ui.backend->exporter()->photoCount(), 2);
+        click(ui.window, named(ui.root, "exportFormat_pdf"));
+        QTRY_VERIFY(named(ui.root, "exportPdfCombineRow")->isVisible());
+        const QString albumPdf = ui.dir.filePath("Trip.pdf");
+        ui.picker.enqueueSaveFile(albumPdf);
+        click(ui.window, named(ui.root, "exportConfirmButton"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_VERIFY(QFileInfo::exists(albumPdf));
+        const QByteArray pdfBytes = fixtures::readFile(albumPdf);
+        QVERIFY(pdfBytes.startsWith("%PDF-1.4\n"));
+        QVERIFY(pdfBytes.contains("/Count 2"));
+
+        // 5. Right-click Shared Album in sidebar -> Export Album… (only exportAlbum, no delete/add!).
+        rightClick(ui.window, sharedRow(ui, "SH1"));
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(named(ui.root, "contextMenuItem_exportAlbum"));
+        QVERIFY(!named(ui.root, "contextMenuItem_deleteAlbum"));
+        QVERIFY(!named(ui.root, "contextMenuItem_addPhotos"));
+        click(ui.window, named(ui.root, "contextMenuItem_exportAlbum"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        settle(ui.window);
+        click(ui.window, named(ui.root, "exportFormat_tiff"));
+        const QString sharedTiff = ui.dir.filePath("shared.tiff");
+        ui.picker.enqueueSaveFile(sharedTiff);
+        click(ui.window, named(ui.root, "exportConfirmButton"));
+        QTRY_VERIFY(QFileInfo::exists(sharedTiff));
+        QCOMPARE(QImage(sharedTiff).size(), QSize(96, 72));
+
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

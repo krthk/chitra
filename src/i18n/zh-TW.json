@@ -124,6 +124,9 @@
   "%Ln videos": {
     "other": "%Ln 部影片"
   },
+  "%Ln videos will be skipped. Choose Original to include them.": {
+    "other": "將略過 %Ln 部影片。選擇「原始檔」以包含影片。"
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "other": "其中 %Ln 張是貼到 Chitra 的，可能沒有其他副本。"
   },
@@ -131,6 +134,7 @@
   "A backup is at %1.": "備份位於 %1。",
   "A page up or down": "向上或向下翻一頁",
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "年、月或日，例如 2019、2019-07 或 2019-07-14",
+  "A4": "A4",
   "About %Ln hours left in this step": {
     "other": "此步驟大約還需 %Ln 小時"
   },
@@ -296,6 +300,7 @@
   "Clear the selection": "清除選取範圍",
   "Close": "關閉",
   "Closes the sample library and opens Chitra to sign in": "關閉範例圖庫並開啟 Chitra 登入畫面",
+  "Combine into one PDF": "合併為單一 PDF",
   "Connect AI Agents": "連接 AI 代理程式",
   "Connecting to iCloud…": "正在連線到 iCloud…",
   "Context menu": "內容選單",
@@ -346,6 +351,7 @@
   "Couldn’t play this video. %1": "無法播放這部影片。%1",
   "Couldn’t prepare the photos for dragging.": "無法準備要拖移的照片。",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "無法連線至 Apple 的 iCloud 伺服器。請檢查網際網路連線並重試。",
+  "Couldn’t read this album’s photos.": "無法讀取此相簿的照片。",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "無法從這部電腦上移除整個圖庫。Chitra 會在下次啟動時重試。",
   "Couldn’t save the pasted image.": "無法儲存貼上的影像。",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "無法將設定儲存至 config.toml。開啟「診斷」（D）以檢視詳細資訊。",
@@ -372,6 +378,7 @@
   "Created “%1”; %Ln items will be added later.": {
     "other": "已建立「%1」；%Ln 個項目將稍後加入。"
   },
+  "Creates one multi-page PDF instead of a separate file for each photo.": "建立一個多頁 PDF，而非為每張照片建立個別檔案。",
   "Creating “%1” in iCloud…": "正在 iCloud 中建立「%1」…",
   "Date": "日期",
   "Date: %1": "日期：%1",
@@ -419,6 +426,9 @@
   "Downloading %Ln originals for export…": {
     "other": "正在下載 %Ln 個原始檔以供輸出…"
   },
+  "Downloading %Ln photos for export…": {
+    "other": "正在下載 %Ln 張照片以輸出…"
+  },
   "Downloading %Ln photos…": {
     "other": "正在下載 %Ln 張照片…"
   },
@@ -426,6 +436,7 @@
   "Downloading original for export…": "正在下載原始檔以供輸出…",
   "Downloading original to open it…": "正在下載原始檔以便開啟…",
   "Downloading photo for clipboard…": "正在下載照片以拷貝到剪貼簿…",
+  "Downloading photo for export…": "正在下載照片以輸出…",
   "Downloading photos to index: %1 of %2": "正在下載要索引的照片：%1 / %2",
   "Downloading search files: %1 of %2": "正在下載搜尋檔案：%1 / %2",
   "Downloading search files…": "正在下載搜尋檔案…",
@@ -464,12 +475,23 @@
   "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc 結束幻燈片秀，左右方向鍵切換，空白鍵暫停。",
   "Everyone in this album will see them.": "這本相簿中的所有人都會看到。",
   "Explore Sample Library": "探索範例圖庫",
+  "Export": "輸出",
+  "Export %1": "輸出 %1",
   "Export %Ln Originals…": {
     "other": "輸出 %Ln 個原始檔…"
   },
+  "Export %Ln Photos": {
+    "other": "輸出 %Ln 張照片"
+  },
+  "Export %Ln Photos…": {
+    "other": "輸出 %Ln 張照片…"
+  },
+  "Export Album…": "輸出相簿…",
   "Export Original": "輸出原始檔",
   "Export Original…": "輸出原始檔…",
+  "Export as JPEG, PNG, TIFF, or PDF": "輸出為 JPEG、PNG、TIFF 或 PDF",
   "Export originals": "輸出原始照片",
+  "Export “%1”": "輸出「%1」",
   "Exported %1": "已輸出 %1",
   "Exported %1 of %Ln photos. %2": {
     "other": "已輸出 %1 / %Ln 張照片。%2"
@@ -477,6 +499,7 @@
   "Exported %Ln photos": {
     "other": "已輸出 %Ln 張照片"
   },
+  "Export…": "輸出…",
   "Favorite": "喜好項目",
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "將照片加入喜好項目、刪除和上傳照片，以及編輯相簿。關閉時，Chitra 為唯讀。",
   "Favorites": "喜好項目",
@@ -488,10 +511,12 @@
   "Finished indexing": "索引已完成",
   "First or last photo": "第一張或最後一張照片",
   "Fit all photos": "顯示所有照片",
+  "Fit to photo": "符合照片尺寸",
   "Folders hold albums, not photos. Drop on an album inside it.": "資料夾用來整理相簿，不能直接放置照片。請拖放到其中的相簿上。",
   "Format": "格式",
   "Format when dragging photos out": "拖出照片時的格式",
   "Frees %1. Signing in again downloads the library from iCloud.": "可釋放 %1。再次登入時會從 iCloud 下載圖庫。",
+  "Full Size": "原始大小",
   "GB": "GB",
   "Get Info": "取得資訊",
   "Go": "前往",
@@ -505,10 +530,12 @@
   "Grid": "格狀檢視",
   "Hide Info": "隱藏資訊",
   "Hide timeline when not in use": "不使用時隱藏時間軸",
+  "High": "高",
   "How long each photo stays on screen.": "每張照片在螢幕上停留的時間。",
   "Import Folder…": "匯入資料夾…",
   "Import…": "匯入…",
   "In a photo or video": "檢視照片或影片時",
+  "Include location": "包含位置資訊",
   "Incorrect Apple Account email or password.": "Apple 帳號電子郵件或密碼不正確。",
   "Index More Photos…": "索引更多照片…",
   "Index Photos…": "索引照片…",
@@ -533,14 +560,17 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "其中的照片會保留在您的圖庫中。相簿將從您的所有裝置上消失，且此操作無法還原。",
   "JPEG": "JPEG",
   "Keep it": "保留",
+  "Keep photo metadata": "保留照片中繼資料",
   "Keep timeline open": "讓時間軸保持展開",
   "Keeps this item in your library": "將此項目保留在您的圖庫中",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "將你的點擊、輸入和搜尋保存在這部電腦上，用來找出卡頓和錯誤。",
   "Keyboard Shortcuts": "鍵盤快速鍵",
   "Kind: %1": "類型：%1",
   "LIVE": "原況",
+  "Large (2048 px)": "大 (2048 px)",
   "Larger, smaller or automatic thumbnails": "放大、縮小縮圖或設為自動",
   "Last Updated": "上次更新",
+  "Letter": "美式信紙",
   "Library": "圖庫",
   "Library on this computer": "這部電腦上的圖庫",
   "Library removed from this computer.": "已從這部電腦上移除圖庫。",
@@ -557,7 +587,11 @@
   "Mark something that felt slow or wrong": "標記感覺緩慢或不對的地方",
   "Marked. What just happened is kept for review.": "已標記。剛才發生的情況會保留以供檢查。",
   "Matched by face, so a few may be someone else.": "依臉孔比對，因此少數照片裡可能是別人。",
+  "Maximum": "最高",
   "Media Types": "媒體類型",
+  "Medium": "中",
+  "Medium (1280 px)": "中 (1280 px)",
+  "Metadata & privacy": "中繼資料與隱私",
   "Months": "月",
   "Months run from 1 to 12": "月份範圍為 1 到 12",
   "More": "更多",
@@ -625,6 +659,9 @@
   "Opens config.toml in your text editor": "在文字編輯器中開啟 config.toml",
   "Or run this in a terminal:": "或者在終端機中執行：",
   "Original": "原始檔",
+  "PDF": "PDF",
+  "PNG": "PNG",
+  "Page size": "頁面大小",
   "Pan a zoomed photo": "平移已縮放的照片",
   "Panoramas": "全景",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Chitra 缺少部分元件，因此無法同步。請重新安裝 Chitra。",
@@ -675,10 +712,12 @@
   "Posting to “%1”…": "正在發佈到「%1」…",
   "Preferences": "偏好設定",
   "Preferences…": "偏好設定…",
+  "Preserves camera details, EXIF, and capture date where supported.": "在支援的格式中保留相機資訊、EXIF 與拍攝日期。",
   "Press Esc to close": "按 Esc 鍵關閉",
   "Press Esc to go back to People.": "按 Esc 返回「人物」。",
   "Press Esc to go back to your photos.": "按 Esc 返回照片。",
   "Previous or next": "上一張或下一張",
+  "Quality": "品質",
   "Quit": "結束",
   "Raise Cache Limit…": "提高快取上限…",
   "Reading text in photos: %1 of %2": "正在讀取照片中的文字：%1 / %2",
@@ -732,6 +771,7 @@
   "Review": "檢視",
   "Ribbon": "時間帶",
   "Sample library": "範例圖庫",
+  "Saves the untouched original file with all its metadata, without iPhone edits.": "儲存未經修改的原始檔案與所有中繼資料，不包含 iPhone 編輯。",
   "Screenshots": "截圖",
   "Search": "搜尋",
   "Search albums": "搜尋相簿",
@@ -804,6 +844,7 @@
   "Slideshow speed": "幻燈片秀速度",
   "Slideshow: Esc ends, ← → step, Space pauses": "幻燈片秀：Esc 結束，← → 切換，空白鍵暫停",
   "Slo-mo": "慢動作",
+  "Small": "低",
   "Some photos aren’t indexed yet": "部分照片尚未索引",
   "Some photos aren’t indexed. Automatic downloads are off.": "部分照片未索引。自動下載已關閉。",
   "Some search files are missing and need to be downloaded again.": "部分搜尋檔案遺失，需要重新下載。",
@@ -846,6 +887,7 @@
   "Syncing with iCloud": "正在與 iCloud 同步",
   "Syncing your library…": "正在同步您的圖庫…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "同步、上傳和索引會在背景完成，之後 Chitra 才會結束。",
+  "TIFF": "TIFF",
   "Text in photos: %1": "照片中的文字：%1",
   "That code isn’t right. Try again.": "驗證碼不正確。請再試一次。",
   "The app chooser couldn’t be opened.": "無法打開 App 選擇器。",
@@ -873,6 +915,7 @@
   "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "這張原況照片尚未下載，而且無法連線至 iCloud。",
   "This Shared Album doesn’t take photos from Chitra.": "此共享相簿不接受來自 Chitra 的照片。",
   "This album can’t take photos. Choose an album of your own.": "這本相簿無法加入照片。請選擇您自己的相簿。",
+  "This album has no photos to export.": "此相簿沒有可輸出的照片。",
   "This can take a while in a large library.": "圖庫較大時，可能需要一段時間。",
   "This can’t be undone. The photos in your library stay.": "此操作無法還原。您圖庫中的照片會保留。",
   "This file is still uploading to iCloud.": "此檔案仍在傳送至 iCloud。",
@@ -890,6 +933,7 @@
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "可以試試日期、地點、相簿或影片等類型。在您自己的圖庫中，還可以依照片內容搜尋。",
   "Try again. If it keeps happening, see Diagnostics for details.": "請再試一次。如果問題一再發生，請查看「診斷」瞭解詳情。",
   "Try other words, or remove a part of the search.": "請嘗試其他字詞，或移除部分搜尋條件。",
+  "Turn off to remove GPS coordinates before sharing.": "關閉以在分享前移除 GPS 座標。",
   "Two-Factor Verification": "雙重認證",
   "Undo": "還原",
   "Undo adding files": "還原加入檔案",
@@ -915,6 +959,7 @@
   "Video, %1": "影片，%1",
   "Videos": "影片",
   "Videos and Live Photos open without sound.": "影片和原況照片開啟時沒有聲音。",
+  "Videos can only be exported as Original.": "影片僅能以原始檔輸出。",
   "View %Ln in area": {
     "other": "檢視區域內的 %Ln 張照片"
   },

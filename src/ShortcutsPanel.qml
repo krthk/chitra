@@ -85,6 +85,7 @@ Item {
                 { combos: [["F"]], action: qsTr("Add to or remove from favorites"), hidden: !(b && b.canFavorite) },
                 { combos: [["A"]], action: qsTr("Add photos to an album"), hidden: !(b && b.canAlbums) },
                 { combos: [["Ctrl", "C"]], action: qsTr("Copy photo or video to clipboard") },
+                { combos: [["Ctrl", "Shift", "S"]], action: qsTr("Export as JPEG, PNG, TIFF, or PDF") },
                 { combos: [["Ctrl", "S"]], action: qsTr("Export originals") },
                 { combos: [["Ctrl", "O"]], action: qsTr("Open photo or video with another app") },
                 { combos: [["Del"], ["Backspace"]], action: qsTr("Delete photo or video, or remove it from an album"),

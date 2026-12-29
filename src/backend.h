@@ -35,6 +35,7 @@
 #include "catalogdb.h"
 #include "config.h"
 #include "dragout.h"
+#include "imageexporter.h"
 #include "navhistory.h"
 #include "photorowmodel.h"
 #include "searchquery.h"
@@ -47,6 +48,7 @@ class AlbumPicker;
 class AlbumRemoval;
 class AlbumProposal;
 class AutoIndex;
+class ExportController;
 class FaceImageProvider;
 class FilePicker;
 class ICloudSource;
@@ -88,6 +90,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QObject *albumProposal READ albumProposalObject CONSTANT)
     Q_PROPERTY(QObject *albumPicker READ albumPickerObject CONSTANT)
     Q_PROPERTY(QObject *albumRemoval READ albumRemovalObject CONSTANT)
+    Q_PROPERTY(QObject *exporter READ exporterObject CONSTANT)
     // Demo mode (#178): a sample library in its own process, read-only and never signed in.
     Q_PROPERTY(bool demoMode READ demoMode CONSTANT)
     // A recording runs (diagnostics.record, recorder.h): ! marks the moment. Set before the QML loads.
@@ -340,6 +343,8 @@ public:
     QObject *albumPickerObject();
     AlbumRemoval *albumRemoval() { return m_albumRemoval.get(); }
     QObject *albumRemovalObject();
+    ExportController *exporter() { return m_exporter.get(); }
+    QObject *exporterObject();
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
     ICloudSource *icloudSource() { return m_icloudSource.get(); }
@@ -781,6 +786,8 @@ private:
         None,
         ExportSingleFile,
         ExportBatchDirectory,
+        ExportDialogSingle,
+        ExportDialogDirectory,
         ImportFolder,
         ImportFiles,
     };
@@ -890,23 +897,50 @@ private:
     void cancelAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier);
     // Whether a copy to the clipboard, a drag-out, an export or Open with waits for this download.
     bool transferWaitsFor(const QString &key, CacheTier tier) const;
-    // One export command: cached files, downloads and copy errors end in a single message.
+    // One export command: cached files, downloads and copy/conversion errors end in a single message.
     struct ExportRun {
+        exporting::Options options;
         int total = 0;
         int finished = 0; // includes failed
         int failed = 0;
         QString firstError;
+        bool combinedPdf = false;
+        QString pdfDestPath;
+        QString pdfTitle;
+        qint64 pdfCreationEpochMs = 0;
+        int pdfTzOffsetSec = 0;
+        QVector<QString> pdfSources; // indexed by page order; empty while downloading/failed
+        QVector<bool> pdfFailed;
+        int pdfWaiting = 0;
+        bool pdfWriteStarted = false;
+    };
+    struct ExportWorkItem {
+        QString srcPath;
+        QString destPath;
+        exporting::PhotoMeta meta;
     };
     struct WaitingExport {
+        CacheTier tier = CacheTier::Original;
         QString destPath;
+        int pdfIndex = -1; // >= 0 for combined multi-page PDF
+        exporting::PhotoMeta meta;
         std::shared_ptr<ExportRun> run;
     };
+    void startDialogExport(const QVector<LightAsset> &assets, const exporting::Options &options,
+                           const QString &albumTitle);
     void performBatchExport(const QVector<LightAsset> &assets, const QString &destDir);
-    void startExport(const QVector<QPair<LightAsset, QString>> &items); // asset -> destPath
+    void performConvertedBatchExport(const QVector<LightAsset> &assets, const QString &destDir,
+                                     const exporting::Options &options);
+    void startExport(const QVector<QPair<LightAsset, QString>> &items); // asset -> destPath (Original)
+    void startConvertedExport(const QVector<QPair<LightAsset, QString>> &items, const exporting::Options &options);
+    void startCombinedPdfExport(const QVector<LightAsset> &assets, const QString &destPath,
+                                const exporting::Options &options, const QString &albumTitle);
     void copyExportFiles(const std::shared_ptr<ExportRun> &run, const QVector<QPair<QString, QString>> &copies);
+    void convertExportItems(const std::shared_ptr<ExportRun> &run, const QVector<ExportWorkItem> &work);
+    void writeCombinedPdfIfReady(const std::shared_ptr<ExportRun> &run);
     void finishExportFiles(const std::shared_ptr<ExportRun> &run, const QStringList &destPaths, int failed,
                            const QString &error);
-    QVector<WaitingExport> takeWaitingExports(const QString &key);
+    QVector<WaitingExport> takeWaitingExports(const QString &key, CacheTier tier);
     void failWaitingExports();
     void failUnavailableDownloads();
     QString unavailableDownloadReason(CacheTier tier) const;
@@ -995,6 +1029,7 @@ private:
     std::unique_ptr<AlbumProposal> m_albumProposal;
     std::unique_ptr<AlbumPicker> m_albumPicker;
     std::unique_ptr<AlbumRemoval> m_albumRemoval;
+    std::unique_ptr<ExportController> m_exporter;
     void onRemovalFinished(const QString &albumId, bool shared, const QStringList &ids, bool all);
     bool removingFromAlbum() const;
     bool sharedAlbumOpen() const;
@@ -1219,7 +1254,10 @@ private:
     PickerPurpose m_pickerPurpose = PickerPurpose::None;
     int m_transferSessionGen = 0; // bumped when sync/auth retires in-flight downloads
     QVector<LightAsset> m_pendingExportAssets;
-    QMultiHash<QString, WaitingExport> m_waitingExportFiles; // compositeKey -> originals being downloaded
+    QVector<LightAsset> m_pendingDialogExportAssets;
+    exporting::Options m_pendingDialogExportOptions;
+    QString m_pendingDialogExportAlbum;
+    QMultiHash<QString, WaitingExport> m_waitingExportFiles; // compositeKey -> files being downloaded
     QHash<QString, int> m_exportLookupKeys;                  // compositeKey -> active off-thread export lookups
     QSet<QString> m_exportDests;                             // destinations of unfinished exports
     QStringList m_exportFailures;                            // results still shown as an error
@@ -1278,6 +1316,7 @@ private:
     int m_viewerStepDirection = 1; // +1 or -1: the way the user last stepped
     QThreadPool m_ioPool;
     QThreadPool m_viewportPool; // one thread for viewport thumbnail lookups (#338)
+    QThreadPool m_exportPool;   // bounded image/PDF conversion workers (max 2) so RSS stays flat
     std::unique_ptr<CatalogLoader> m_loader;
     int m_loadGeneration = 0;
     bool m_loadInFlight = false;    // a full load (until LoadDone) or an update is running

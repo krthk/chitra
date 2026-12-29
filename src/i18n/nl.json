@@ -161,6 +161,10 @@
     "one": "%Ln video",
     "other": "%Ln video's"
   },
+  "%Ln videos will be skipped. Choose Original to include them.": {
+    "one": "%Ln video wordt overgeslagen. Kies Origineel om deze op te nemen.",
+    "other": "%Ln video’s worden overgeslagen. Kies Origineel om ze op te nemen."
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "one": "%Ln is in Chitra geplakt en heeft mogelijk geen andere kopie.",
     "other": "%Ln zijn in Chitra geplakt en hebben mogelijk geen andere kopie."
@@ -169,6 +173,7 @@
   "A backup is at %1.": "Een reservekopie staat op %1.",
   "A page up or down": "Een pagina omhoog of omlaag",
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "Een jaar, maand of dag, zoals 2019, juli 2019 of 14 juli 2019",
+  "A4": "A4",
   "About %Ln hours left in this step": {
     "one": "Nog ongeveer een uur in deze stap",
     "other": "Nog ongeveer %Ln uur in deze stap"
@@ -358,6 +363,7 @@
   "Clear the selection": "De selectie wissen",
   "Close": "Sluit",
   "Closes the sample library and opens Chitra to sign in": "Sluit de voorbeeldbibliotheek en opent Chitra om in te loggen",
+  "Combine into one PDF": "Samenvoegen in één PDF",
   "Connect AI Agents": "AI-agents verbinden",
   "Connecting to iCloud…": "Verbinden met iCloud…",
   "Context menu": "Contextmenu",
@@ -413,6 +419,7 @@
   "Couldn’t play this video. %1": "Kan deze video niet afspelen. %1",
   "Couldn’t prepare the photos for dragging.": "Kan de foto's niet voorbereiden om te slepen.",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Kan de iCloud-servers van Apple niet bereiken. Controleer je internetverbinding en probeer het opnieuw.",
+  "Couldn’t read this album’s photos.": "Kan de foto’s van dit album niet lezen.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "De bibliotheek kon niet volledig van deze computer worden verwijderd. Chitra probeert het opnieuw bij de volgende start.",
   "Couldn’t save the pasted image.": "Kan de geplakte afbeelding niet bewaren.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Kan instelling niet opslaan in config.toml. Diagnostiek (D) heeft details.",
@@ -444,6 +451,7 @@
     "one": "“%1” is aangemaakt; %Ln onderdeel wordt later toegevoegd.",
     "other": "“%1” is aangemaakt; %Ln onderdelen worden later toegevoegd."
   },
+  "Creates one multi-page PDF instead of a separate file for each photo.": "Maakt één PDF met meerdere pagina’s in plaats van een apart bestand per foto.",
   "Creating “%1” in iCloud…": "“%1” aanmaken in iCloud…",
   "Date": "Datum",
   "Date: %1": "Datum: %1",
@@ -496,6 +504,10 @@
     "one": "%Ln origineel downloaden voor export…",
     "other": "%Ln originelen downloaden voor export…"
   },
+  "Downloading %Ln photos for export…": {
+    "one": "%Ln foto downloaden voor export…",
+    "other": "%Ln foto’s downloaden voor export…"
+  },
   "Downloading %Ln photos…": {
     "one": "%Ln foto downloaden…",
     "other": "%Ln foto's downloaden…"
@@ -504,6 +516,7 @@
   "Downloading original for export…": "Origineel downloaden voor export…",
   "Downloading original to open it…": "Origineel downloaden om te openen…",
   "Downloading photo for clipboard…": "Foto downloaden voor klembord…",
+  "Downloading photo for export…": "Foto downloaden voor export…",
   "Downloading photos to index: %1 of %2": "Foto’s downloaden om te indexeren: %1 van %2",
   "Downloading search files: %1 of %2": "Zoekbestanden downloaden: %1 van %2",
   "Downloading search files…": "Zoekbestanden downloaden…",
@@ -548,13 +561,26 @@
   "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc beëindigt de diavoorstelling, Links en Rechts bladeren, Spatie pauzeert.",
   "Everyone in this album will see them.": "Iedereen in dit album krijgt ze te zien.",
   "Explore Sample Library": "Verken voorbeeldbibliotheek",
+  "Export": "Exporteren",
+  "Export %1": "%1 exporteren",
   "Export %Ln Originals…": {
     "one": "Exporteer %Ln origineel…",
     "other": "Exporteer %Ln originelen…"
   },
+  "Export %Ln Photos": {
+    "one": "%Ln foto exporteren",
+    "other": "%Ln foto’s exporteren"
+  },
+  "Export %Ln Photos…": {
+    "one": "%Ln foto exporteren…",
+    "other": "%Ln foto’s exporteren…"
+  },
+  "Export Album…": "Album exporteren…",
   "Export Original": "Exporteer origineel",
   "Export Original…": "Exporteer origineel…",
+  "Export as JPEG, PNG, TIFF, or PDF": "Exporteren als JPEG, PNG, TIFF of PDF",
   "Export originals": "Originele foto('s) exporteren",
+  "Export “%1”": "“%1” exporteren",
   "Exported %1": "%1 geëxporteerd",
   "Exported %1 of %Ln photos. %2": {
     "one": "%1 van %Ln foto geëxporteerd. %2",
@@ -564,6 +590,7 @@
     "one": "%Ln foto geëxporteerd",
     "other": "%Ln foto's geëxporteerd"
   },
+  "Export…": "Exporteren…",
   "Favorite": "Favoriet",
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "Foto’s als favoriet markeren, verwijderen en uploaden, en albums bewerken. Staat dit uit, dan kan Chitra alleen lezen.",
   "Favorites": "Favorieten",
@@ -575,10 +602,12 @@
   "Finished indexing": "Klaar met indexeren",
   "First or last photo": "Eerste of laatste foto",
   "Fit all photos": "Toon alle foto's",
+  "Fit to photo": "Aanpassen aan foto",
   "Folders hold albums, not photos. Drop on an album inside it.": "Mappen bevatten albums, geen foto's. Zet neer op een album erin.",
   "Format": "Formaat",
   "Format when dragging photos out": "Formaat bij naar buiten slepen",
   "Frees %1. Signing in again downloads the library from iCloud.": "Maakt %1 vrij. Als je weer inlogt, wordt de bibliotheek uit iCloud gedownload.",
+  "Full Size": "Volledige grootte",
   "GB": "GB",
   "Get Info": "Toon info",
   "Go": "Ga",
@@ -592,10 +621,12 @@
   "Grid": "Raster",
   "Hide Info": "Verberg info",
   "Hide timeline when not in use": "Verberg tijdlijn als je die niet gebruikt",
+  "High": "Hoog",
   "How long each photo stays on screen.": "Hoe lang elke foto op het scherm blijft.",
   "Import Folder…": "Importeer map…",
   "Import…": "Importeer…",
   "In a photo or video": "In een foto of video",
+  "Include location": "Locatie opnemen",
   "Incorrect Apple Account email or password.": "Onjuist e-mailadres of wachtwoord voor Apple Account.",
   "Index More Photos…": "Meer foto’s indexeren…",
   "Index Photos…": "Foto’s indexeren…",
@@ -620,14 +651,17 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "De foto's erin blijven in je bibliotheek. Het album verdwijnt van al je apparaten en dit kan niet ongedaan worden gemaakt.",
   "JPEG": "JPEG",
   "Keep it": "Bewaren",
+  "Keep photo metadata": "Fotometadata behouden",
   "Keep timeline open": "Houd tijdlijn open",
   "Keeps this item in your library": "Behoudt dit item in je bibliotheek",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "Bewaart je klikken, wat je typt en je zoekopdrachten op deze computer, om trage plekken en fouten te vinden.",
   "Keyboard Shortcuts": "Toetscombinaties",
   "Kind: %1": "Soort: %1",
   "LIVE": "LIVE",
+  "Large (2048 px)": "Groot (2048 px)",
   "Larger, smaller or automatic thumbnails": "Grotere, kleinere of automatische miniaturen",
   "Last Updated": "Laatst bijgewerkt",
+  "Letter": "Letter",
   "Library": "Bibliotheek",
   "Library on this computer": "Bibliotheek op deze computer",
   "Library removed from this computer.": "Bibliotheek van deze computer verwijderd.",
@@ -644,7 +678,11 @@
   "Mark something that felt slow or wrong": "Iets markeren dat traag of verkeerd aanvoelde",
   "Marked. What just happened is kept for review.": "Gemarkeerd. Wat er net gebeurde, wordt bewaard om na te kijken.",
   "Matched by face, so a few may be someone else.": "Op gezicht gezocht, dus een paar kunnen iemand anders zijn.",
+  "Maximum": "Maximaal",
   "Media Types": "Mediatypen",
+  "Medium": "Gemiddeld",
+  "Medium (1280 px)": "Gemiddeld (1280 px)",
+  "Metadata & privacy": "Metadata en privacy",
   "Months": "Maanden",
   "Months run from 1 to 12": "Maanden lopen van 1 tot 12",
   "More": "Meer",
@@ -713,6 +751,9 @@
   "Opens config.toml in your text editor": "Opent config.toml in je teksteditor",
   "Or run this in a terminal:": "Of voer dit uit in een terminal:",
   "Original": "Origineel",
+  "PDF": "PDF",
+  "PNG": "PNG",
+  "Page size": "Paginaformaat",
   "Pan a zoomed photo": "Een ingezoomde foto verschuiven",
   "Panoramas": "Panorama's",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Een onderdeel van Chitra ontbreekt, dus synchroniseren kan niet. Installeer Chitra opnieuw.",
@@ -767,10 +808,12 @@
   "Posting to “%1”…": "Plaatsen in “%1”…",
   "Preferences": "Instellingen",
   "Preferences…": "Instellingen…",
+  "Preserves camera details, EXIF, and capture date where supported.": "Behoudt cameragegevens, EXIF en opnamedatum waar ondersteund.",
   "Press Esc to close": "Druk op Esc om te sluiten",
   "Press Esc to go back to People.": "Druk op Esc om terug te gaan naar Mensen.",
   "Press Esc to go back to your photos.": "Druk op Esc om terug te gaan naar je foto’s.",
   "Previous or next": "Vorige of volgende",
+  "Quality": "Kwaliteit",
   "Quit": "Afsluiten",
   "Raise Cache Limit…": "Cachelimiet verhogen…",
   "Reading text in photos: %1 of %2": "Tekst in foto’s lezen: %1 van %2",
@@ -829,6 +872,7 @@
   "Review": "Bekijk",
   "Ribbon": "Lint",
   "Sample library": "Voorbeeldbibliotheek",
+  "Saves the untouched original file with all its metadata, without iPhone edits.": "Slaat het ongewijzigde originele bestand op met alle metadata, zonder iPhone-bewerkingen.",
   "Screenshots": "Schermafbeeldingen",
   "Search": "Zoeken",
   "Search albums": "Zoek albums",
@@ -905,6 +949,7 @@
   "Slideshow speed": "Snelheid diavoorstelling",
   "Slideshow: Esc ends, ← → step, Space pauses": "Diavoorstelling: Esc beëindigt, ← → bladeren, Spatie pauzeert",
   "Slo-mo": "Slo-mo",
+  "Small": "Laag",
   "Some photos aren’t indexed yet": "Sommige foto’s zijn nog niet geïndexeerd",
   "Some photos aren’t indexed. Automatic downloads are off.": "Sommige foto’s zijn niet geïndexeerd. Automatisch downloaden staat uit.",
   "Some search files are missing and need to be downloaded again.": "Sommige zoekbestanden ontbreken en moeten opnieuw worden gedownload.",
@@ -948,6 +993,7 @@
   "Syncing with iCloud": "Synchroniseren met iCloud",
   "Syncing your library…": "Je bibliotheek synchroniseren…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "Synchronisatie, uploads en indexeren worden op de achtergrond afgemaakt, daarna sluit Chitra af.",
+  "TIFF": "TIFF",
   "Text in photos: %1": "Tekst in foto’s: %1",
   "That code isn’t right. Try again.": "Die code klopt niet. Probeer het opnieuw.",
   "The app chooser couldn’t be opened.": "Kan de appkiezer niet openen.",
@@ -975,6 +1021,7 @@
   "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "Deze Live Photo is niet gedownload en iCloud is niet bereikbaar.",
   "This Shared Album doesn’t take photos from Chitra.": "Dit gedeelde album kan geen foto’s vanuit Chitra ontvangen.",
   "This album can’t take photos. Choose an album of your own.": "Dit album kan geen foto's ontvangen. Kies een eigen album.",
+  "This album has no photos to export.": "Dit album bevat geen foto’s om te exporteren.",
   "This can take a while in a large library.": "Bij een grote bibliotheek kan dit even duren.",
   "This can’t be undone. The photos in your library stay.": "Dit kan niet ongedaan worden gemaakt. De foto’s in je bibliotheek blijven.",
   "This file is still uploading to iCloud.": "Dit bestand is nog onderweg naar iCloud.",
@@ -992,6 +1039,7 @@
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Probeer een datum, een plaats, een album of een type, zoals video’s. In je eigen bibliotheek kun je ook zoeken op wat er op je foto’s staat.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Probeer het opnieuw. Blijft het gebeuren, zie dan Diagnostiek voor details.",
   "Try other words, or remove a part of the search.": "Probeer andere woorden of verwijder een deel van de zoekopdracht.",
+  "Turn off to remove GPS coordinates before sharing.": "Schakel uit om GPS-coördinaten te verwijderen voordat je deelt.",
   "Two-Factor Verification": "Twee-factor-verificatie",
   "Undo": "Ongedaan maken",
   "Undo adding files": "Toevoegen van bestanden ongedaan maken",
@@ -1018,6 +1066,7 @@
   "Video, %1": "Video, %1",
   "Videos": "Video's",
   "Videos and Live Photos open without sound.": "Video's en Live Photos openen zonder geluid.",
+  "Videos can only be exported as Original.": "Video’s kunnen alleen als Origineel worden geëxporteerd.",
   "View %Ln in area": {
     "one": "Bekijk %Ln in gebied",
     "other": "Bekijk %Ln in gebied"

@@ -573,7 +573,7 @@ private slots:
         QQuickItem *tile = nullptr;
         QTRY_VERIFY((tile = ui.visibleTile("icloud|info-1")) && tile->width() > 0);
         rightClick(ui.window, tile);
-        check("contextMenu", 5); // Open with, Copy, Export, Import and Paste
+        check("contextMenu", 6); // Open with, Copy, Export, Export Original, Import and Paste
         if (QTest::currentTestFailed())
             return;
         QQuickItem *album = nullptr;
@@ -2125,7 +2125,7 @@ for line in sys.stdin:
             {"move", {"← / → / ↑ / ↓ / H / J / K / L", "PgUp / PgDn", "Home / End", "g g / G", "[ / ]", "Ctrl+G", "Alt+← / Alt+→"}},
             {"views", {"1 / 2 / 3 / 4", "+ / - / 0 / Ctrl+= / Ctrl+- / Ctrl+0", "Ctrl+wheel / pinch", "P", "+ / - / 0", "T", "S", "I"}},
             {"select", {"X", "Shift+X", "Ctrl+A", "Shift+Click", "Ctrl+Click", "Esc"}},
-            {"photos", {"Enter / Space", "Ctrl+C", "Ctrl+S", "Ctrl+O", "Menu / Shift+F10"}},
+            {"photos", {"Enter / Space", "Ctrl+C", "Ctrl+Shift+S", "Ctrl+S", "Ctrl+O", "Menu / Shift+F10"}},
             {"viewer", {"← / →", "← / → / ↑ / ↓ / H / J / K / L", "+ / - / 0 / 1", "Space", "← / →", ", / .", "Shift+Space / Hold", "M", "Shift+S", "Esc"}},
             {"search", {"/ / Ctrl+F", "↓", "← / → / Enter", "Del", "Shift+← / Shift+→", "Esc", "R", "Shift+R"}},
             {"chitra", {"Ctrl+,", "D", "?", "Q"}},

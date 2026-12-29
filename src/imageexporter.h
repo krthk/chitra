@@ -1,0 +1,124 @@
+// Headless image & PDF conversion engine for Export (JPEG, PNG, TIFF, PDF, Original).
+// Runs entirely off the GUI thread, writes atomically via QSaveFile, preserves/strips EXIF
+// and GPS metadata without external dependencies, and streams multi-page PDFs one photo at a time.
+
+#pragma once
+
+#include <QByteArray>
+#include <QDateTime>
+#include <QImage>
+#include <QSaveFile>
+#include <QString>
+#include <QVector>
+
+#include <cstdint>
+
+namespace chitra::exporting {
+
+enum class Format {
+    Original,
+    Jpeg,
+    Png,
+    Tiff,
+    Pdf,
+};
+
+enum class PdfPageSize {
+    Fit,
+    Letter,
+    A4,
+};
+
+struct Options {
+    Format format = Format::Jpeg;
+    int jpegQuality = 92; // 70 (Small), 82 (Medium), 92 (High), 98 (Maximum)
+    int maxEdgePx = 0;    // 0 = Full Size, 2048 = Large, 1280 = Medium
+    PdfPageSize pdfPageSize = PdfPageSize::Fit;
+    bool combinePdf = true;
+    bool includeMetadata = true; // EXIF / camera / capture date / PDF Info
+    bool includeLocation = true; // GPS tags (only effective when includeMetadata is true)
+};
+
+QString formatId(Format format);
+Format formatFromId(const QString &id);
+QString formatExtension(Format format);
+
+QString pdfPageId(PdfPageSize pageSize);
+PdfPageSize pdfPageFromId(const QString &id);
+// Default standard page size for the user's locale (Letter for ImperialUS, else A4).
+PdfPageSize defaultStandardPdfPage();
+
+// Returns a sanitized output filename with the extension swapped to match `format`
+// (for Format::Original, keeps the sanitized original filename unchanged).
+QString suggestedFilename(const QString &rawFilename, const QString &fallbackAssetId, Format format);
+
+// Suggested filename for a combined multi-page PDF ("<Album>.pdf" or "Photos.pdf").
+QString suggestedCombinedPdfFilename(const QString &albumTitle);
+
+// Extracts the raw TIFF EXIF block ("II*\0..." or "MM\0*...") from a JPEG, PNG (eXIf),
+// HEIC/AVIF (via dynamic libheif when available), or TIFF file. Returns empty if none found.
+QByteArray extractExifTiffBlock(const QString &filePath);
+
+// Sanitizes a raw TIFF EXIF block:
+//  - resets Orientation (0x0112) to 1 (pixels are already auto-rotated upright);
+//  - updates ExifIFD PixelXDimension/PixelYDimension when newWidth/newHeight > 0;
+//  - clears IFD1 (stale thumbnail) pointer;
+//  - when stripLocation is true, zeros the GPS IFD and removes GPSInfoIFDPointer (0x8825).
+// Returns empty if `tiff` is not a valid TIFF header.
+QByteArray sanitizeExifTiff(QByteArray tiff, bool stripLocation, int newWidth = 0, int newHeight = 0);
+
+// Metadata context for a single photo being exported.
+struct PhotoMeta {
+    QString title;
+    QString exifFallbackPath; // optional cached JPEG (display or thumb) to read EXIF from if src lacks it
+    qint64 captureEpochMs = 0;
+    int tzOffsetSec = 0;
+};
+
+// Converts and writes a single image file (JPEG, PNG, TIFF, or single-page PDF) atomically.
+// For Format::Original, copies raw bytes atomically without re-encoding.
+bool exportSingleImage(const QString &srcPath, const QString &destPath, const Options &options,
+                       const PhotoMeta &meta, QString *errorOut);
+
+// Streams a multi-page (or single-page) PDF with one image per page directly into a QSaveFile.
+// Each photo is decoded, JPEG-encoded (/Filter /DCTDecode), written, and freed before the next
+// so peak RAM stays flat regardless of page count.
+class PdfDocumentExporter {
+public:
+    PdfDocumentExporter() = default;
+    ~PdfDocumentExporter();
+
+    PdfDocumentExporter(const PdfDocumentExporter &) = delete;
+    PdfDocumentExporter &operator=(const PdfDocumentExporter &) = delete;
+
+    bool begin(const QString &destPath, const Options &options, const QString &title,
+               qint64 creationEpochMs, int tzOffsetSec, QString *errorOut);
+    bool addImagePage(const QString &srcPath, QString *errorOut);
+    bool finish(QString *errorOut);
+    void cancel();
+
+    int pageCount() const { return m_pageObjIds.size(); }
+
+private:
+    bool writeRaw(const QByteArray &data, QString *errorOut);
+    int allocObjId() { return m_nextObjId++; }
+    bool beginObject(int objId, QString *errorOut);
+    bool endObject(QString *errorOut);
+
+    QSaveFile m_file;
+    Options m_options;
+    QString m_destPath;
+    QString m_title;
+    qint64 m_creationEpochMs = 0;
+    int m_tzOffsetSec = 0;
+    bool m_active = false;
+
+    int m_nextObjId = 1;
+    int m_catalogId = 0;
+    int m_pagesId = 0;
+    QVector<int> m_pageObjIds;
+    QVector<qint64> m_offsets; // 1-indexed via m_offsets[objId - 1]
+    qint64 m_pos = 0;
+};
+
+} // namespace chitra::exporting

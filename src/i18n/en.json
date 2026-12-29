@@ -161,6 +161,10 @@
     "one": "%Ln video",
     "other": "%Ln videos"
   },
+  "%Ln videos will be skipped. Choose Original to include them.": {
+    "one": "%Ln video will be skipped. Choose Original to include it.",
+    "other": "%Ln videos will be skipped. Choose Original to include them."
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "one": "%Ln was pasted into Chitra and may have no other copy.",
     "other": "%Ln were pasted into Chitra and may have no other copy."
@@ -169,6 +173,7 @@
   "A backup is at %1.": "A backup is at %1.",
   "A page up or down": "A page up or down",
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "A year, month or day, like 2019, Jul 2019 or 14 July 2019",
+  "A4": "A4",
   "About %Ln hours left in this step": {
     "one": "About an hour left in this step",
     "other": "About %Ln hours left in this step"
@@ -358,6 +363,7 @@
   "Clear the selection": "Clear the selection",
   "Close": "Close",
   "Closes the sample library and opens Chitra to sign in": "Closes the sample library and opens Chitra to sign in",
+  "Combine into one PDF": "Combine into one PDF",
   "Connect AI Agents": "Connect AI Agents",
   "Connecting to iCloud…": "Connecting to iCloud…",
   "Context menu": "Context menu",
@@ -413,6 +419,7 @@
   "Couldn’t play this video. %1": "Couldn’t play this video. %1",
   "Couldn’t prepare the photos for dragging.": "Couldn’t prepare the photos for dragging.",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Couldn’t reach iCloud. Check your internet connection and try again.",
+  "Couldn’t read this album’s photos.": "Couldn’t read this album’s photos.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.",
   "Couldn’t save the pasted image.": "Couldn’t save the pasted image.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Couldn’t save the setting to config.toml. See Diagnostics for details.",
@@ -444,6 +451,7 @@
     "one": "Created “%1”; %Ln item will be added later.",
     "other": "Created “%1”; %Ln items will be added later."
   },
+  "Creates one multi-page PDF instead of a separate file for each photo.": "Creates one multi-page PDF instead of a separate file for each photo.",
   "Creating “%1” in iCloud…": "Creating “%1” in iCloud…",
   "Date": "Date",
   "Date: %1": "Date: %1",
@@ -496,6 +504,10 @@
     "one": "Downloading %Ln original for export…",
     "other": "Downloading %Ln originals for export…"
   },
+  "Downloading %Ln photos for export…": {
+    "one": "Downloading %Ln photo for export…",
+    "other": "Downloading %Ln photos for export…"
+  },
   "Downloading %Ln photos…": {
     "one": "Downloading %Ln photo…",
     "other": "Downloading %Ln photos…"
@@ -504,6 +516,7 @@
   "Downloading original for export…": "Downloading original for export…",
   "Downloading original to open it…": "Downloading original to open it…",
   "Downloading photo for clipboard…": "Downloading photo for clipboard…",
+  "Downloading photo for export…": "Downloading photo for export…",
   "Downloading photos to index: %1 of %2": "Downloading photos to index: %1 of %2",
   "Downloading search files: %1 of %2": "Downloading search files: %1 of %2",
   "Downloading search files…": "Downloading search files…",
@@ -548,13 +561,26 @@
   "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc ends the slideshow, Left and Right step, Space pauses.",
   "Everyone in this album will see them.": "Everyone in this album will see them.",
   "Explore Sample Library": "Explore Sample Library",
+  "Export": "Export",
+  "Export %1": "Export %1",
   "Export %Ln Originals…": {
     "one": "Export %Ln Original…",
     "other": "Export %Ln Originals…"
   },
+  "Export %Ln Photos": {
+    "one": "Export %Ln Photo",
+    "other": "Export %Ln Photos"
+  },
+  "Export %Ln Photos…": {
+    "one": "Export %Ln Photo…",
+    "other": "Export %Ln Photos…"
+  },
+  "Export Album…": "Export Album…",
   "Export Original": "Export Original",
   "Export Original…": "Export Original…",
+  "Export as JPEG, PNG, TIFF, or PDF": "Export as JPEG, PNG, TIFF, or PDF",
   "Export originals": "Export originals",
+  "Export “%1”": "Export “%1”",
   "Exported %1": "Exported %1",
   "Exported %1 of %Ln photos. %2": {
     "one": "Exported %1 of %Ln photo. %2",
@@ -564,6 +590,7 @@
     "one": "Exported %Ln photo",
     "other": "Exported %Ln photos"
   },
+  "Export…": "Export…",
   "Favorite": "Favorite",
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.",
   "Favorites": "Favorites",
@@ -575,10 +602,12 @@
   "Finished indexing": "Finished indexing",
   "First or last photo": "First or last photo",
   "Fit all photos": "Fit all photos",
+  "Fit to photo": "Fit to photo",
   "Folders hold albums, not photos. Drop on an album inside it.": "Folders hold albums, not photos. Drop on an album inside it.",
   "Format": "Format",
   "Format when dragging photos out": "Format when dragging photos out",
   "Frees %1. Signing in again downloads the library from iCloud.": "Frees %1. Signing in again downloads the library from iCloud.",
+  "Full Size": "Full Size",
   "GB": "GB",
   "Get Info": "Get Info",
   "Go": "Go",
@@ -592,10 +621,12 @@
   "Grid": "Grid",
   "Hide Info": "Hide Info",
   "Hide timeline when not in use": "Hide timeline when not in use",
+  "High": "High",
   "How long each photo stays on screen.": "How long each photo stays on screen.",
   "Import Folder…": "Import Folder…",
   "Import…": "Import…",
   "In a photo or video": "In a photo or video",
+  "Include location": "Include location",
   "Incorrect Apple Account email or password.": "Incorrect Apple Account email or password.",
   "Index More Photos…": "Index More Photos…",
   "Index Photos…": "Index Photos…",
@@ -620,14 +651,17 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.",
   "JPEG": "JPEG",
   "Keep it": "Keep it",
+  "Keep photo metadata": "Keep photo metadata",
   "Keep timeline open": "Keep timeline open",
   "Keeps this item in your library": "Keeps this item in your library",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.",
   "Keyboard Shortcuts": "Keyboard Shortcuts",
   "Kind: %1": "Kind: %1",
   "LIVE": "LIVE",
+  "Large (2048 px)": "Large (2048 px)",
   "Larger, smaller or automatic thumbnails": "Larger, smaller or automatic thumbnails",
   "Last Updated": "Last Updated",
+  "Letter": "Letter",
   "Library": "Library",
   "Library on this computer": "Library on this computer",
   "Library removed from this computer.": "Library removed from this computer.",
@@ -644,7 +678,11 @@
   "Mark something that felt slow or wrong": "Mark something that felt slow or wrong",
   "Marked. What just happened is kept for review.": "Marked. What just happened is kept for review.",
   "Matched by face, so a few may be someone else.": "Matched by face, so a few may be someone else.",
+  "Maximum": "Maximum",
   "Media Types": "Media Types",
+  "Medium": "Medium",
+  "Medium (1280 px)": "Medium (1280 px)",
+  "Metadata & privacy": "Metadata & privacy",
   "Months": "Months",
   "Months run from 1 to 12": "Months run from 1 to 12",
   "More": "More",
@@ -713,6 +751,9 @@
   "Opens config.toml in your text editor": "Opens config.toml in your text editor",
   "Or run this in a terminal:": "Or run this in a terminal:",
   "Original": "Original",
+  "PDF": "PDF",
+  "PNG": "PNG",
+  "Page size": "Page size",
   "Pan a zoomed photo": "Pan a zoomed photo",
   "Panoramas": "Panoramas",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.",
@@ -767,10 +808,12 @@
   "Posting to “%1”…": "Posting to “%1”…",
   "Preferences": "Preferences",
   "Preferences…": "Preferences…",
+  "Preserves camera details, EXIF, and capture date where supported.": "Preserves camera details, EXIF, and capture date where supported.",
   "Press Esc to close": "Press Esc to close",
   "Press Esc to go back to People.": "Press Esc to go back to People.",
   "Press Esc to go back to your photos.": "Press Esc to go back to your photos.",
   "Previous or next": "Previous or next",
+  "Quality": "Quality",
   "Quit": "Quit",
   "Raise Cache Limit…": "Raise Cache Limit…",
   "Reading text in photos: %1 of %2": "Reading text in photos: %1 of %2",
@@ -829,6 +872,7 @@
   "Review": "Review",
   "Ribbon": "Ribbon",
   "Sample library": "Sample library",
+  "Saves the untouched original file with all its metadata, without iPhone edits.": "Saves the untouched original file with all its metadata, without iPhone edits.",
   "Screenshots": "Screenshots",
   "Search": "Search",
   "Search albums": "Search albums",
@@ -905,6 +949,7 @@
   "Slideshow speed": "Slideshow speed",
   "Slideshow: Esc ends, ← → step, Space pauses": "Slideshow: Esc ends, ← → step, Space pauses",
   "Slo-mo": "Slo-mo",
+  "Small": "Small",
   "Some photos aren’t indexed yet": "Some photos aren’t indexed yet",
   "Some photos aren’t indexed. Automatic downloads are off.": "Some photos aren’t indexed. Automatic downloads are off.",
   "Some search files are missing and need to be downloaded again.": "Some search files are missing and need to be downloaded again.",
@@ -948,6 +993,7 @@
   "Syncing with iCloud": "Syncing with iCloud",
   "Syncing your library…": "Syncing your library…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "Syncing, uploads and indexing finish in the background, then Chitra quits.",
+  "TIFF": "TIFF",
   "Text in photos: %1": "Text in photos: %1",
   "That code isn’t right. Try again.": "That code isn’t right. Try again.",
   "The app chooser couldn’t be opened.": "The app chooser couldn’t be opened.",
@@ -975,6 +1021,7 @@
   "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "This Live Photo isn’t downloaded, and iCloud can’t be reached.",
   "This Shared Album doesn’t take photos from Chitra.": "This Shared Album doesn’t take photos from Chitra.",
   "This album can’t take photos. Choose an album of your own.": "This album can’t take photos. Choose an album of your own.",
+  "This album has no photos to export.": "This album has no photos to export.",
   "This can take a while in a large library.": "This can take a while in a large library.",
   "This can’t be undone. The photos in your library stay.": "This can’t be undone. The photos in your library stay.",
   "This file is still uploading to iCloud.": "This file is still uploading to iCloud.",
@@ -992,6 +1039,7 @@
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Try again. If it keeps happening, see Diagnostics for details.",
   "Try other words, or remove a part of the search.": "Try other words, or remove a part of the search.",
+  "Turn off to remove GPS coordinates before sharing.": "Turn off to remove GPS coordinates before sharing.",
   "Two-Factor Verification": "Two-Factor Verification",
   "Undo": "Undo",
   "Undo adding files": "Undo adding files",
@@ -1018,6 +1066,7 @@
   "Video, %1": "Video, %1",
   "Videos": "Videos",
   "Videos and Live Photos open without sound.": "Videos and Live Photos open without sound.",
+  "Videos can only be exported as Original.": "Videos can only be exported as Original.",
   "View %Ln in area": {
     "one": "View %Ln in area",
     "other": "View %Ln in area"

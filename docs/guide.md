@@ -151,7 +151,7 @@ opens Chitra's sign-in.
   double-click to switch between fit and 100%.
 - Play videos and Live Photos.
 - The bar above a photo holds the way back, its place and date, and icons for favorite, copy,
-  export the original, photo info and **More**, which opens the same menu as a right-click on
+  export, photo info and **More**, which opens the same menu as a right-click on
   the photo. The heart is there with [changes to iCloud](#making-changes-in-icloud) on.
 - Inspect camera, exposure, location and file information (`I`, or the **i** above the photos).
 - Play a fullscreen slideshow of the view, album or Places photos you're in with
@@ -160,9 +160,13 @@ opens Chitra's sign-in.
 
 ## Get photos out
 
-- Copy photos (`Ctrl+C`), drag them into other apps or onto an album, or export originals (`Ctrl+S`).
-  With several photos selected, all of them go: a copy puts them on the clipboard as files. The
-  bar above them has the same actions.
+- Copy photos (`Ctrl+C`), drag them into other apps or onto an album, export with format options
+  (`Ctrl+Shift+S`, or right-click a photo, selection, or sidebar album), or export untouched
+  originals (`Ctrl+S`). With several photos selected, all of them go: a copy puts them on the
+  clipboard as files, and **Export…** lets you save as **JPEG**, **PNG**, **TIFF**, **PDF**
+  (either one multi-page PDF or one file per photo, fitted to the photo or Letter/A4), or
+  **Original**, with size, quality, and EXIF/location privacy toggles (all metadata is preserved
+  by default where supported). The bar above selected photos has the same actions.
 - **Open With…** (`Ctrl+O`) opens a photo or video in another app, downloading it first
   if needed. The app gets its own temporary copy of the original (as Export saves it,
   without edits made in Photos), so nothing it does changes your library. Chitra removes
@@ -363,7 +367,8 @@ between fit and full detail.
 | `Shift+X` | Select the whole day of the focused photo, or deselect it when all of it is selected |
 | `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
 | `Ctrl+C` | Copy photo to clipboard (a video, or several selected photos, are copied as files) |
-| `Ctrl+S` | Export originals |
+| `Ctrl+Shift+S` | Export photos as JPEG, PNG, TIFF, PDF, or Original (with quality, size, and EXIF/location privacy options) |
+| `Ctrl+S` | Export untouched originals |
 | `Ctrl+O` | Open the current photo or video with another app |
 | `F` | Favorite/unfavorite the current photo or video, or the selected ones (iCloud writes enabled) |
 | `A` | Add the current photo or video to an album, or the selected ones (iCloud writes enabled) |

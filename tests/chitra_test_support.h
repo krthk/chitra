@@ -74,6 +74,7 @@
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "dragout.h"
+#include "exportcontroller.h"
 #include "gridlayout.h"
 #include "settingsstore.h"
 #include "handout.h"
@@ -244,8 +245,10 @@ public:
         else
             emit cancelled();
     }
-    void saveFile(const QString &, const QString &) override {
+    QString lastSuggestedName;
+    void saveFile(const QString &, const QString &suggestedName) override {
         ++saveRequests;
+        lastSuggestedName = suggestedName;
         if (!nextSavePath.isEmpty())
             emit savePathPicked(nextSavePath);
         else
