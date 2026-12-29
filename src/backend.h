@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "albumsmodel.h"
+#include "backendoptions.h"
 #include "cachelimit.h"
 #include "cachemanager.h"
 #include "catalogloader.h"
@@ -245,57 +246,11 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool searchFromPeople READ isSearchFromPeople NOTIFY navigationChanged)
 
 public:
-    struct Options {
-        QString dataDir;
-        QString cacheDir;
-        QString sessionDir;
-        QString syncExecutable;
-        bool autoStartICloud = true;
-        // The user's settings (config.toml, F0.4). Empty: defaults and environment only.
-        QString configPath;
-        // Today's date; tests set it to move Recently Added's window. Empty: the system clock.
-        std::function<QDate()> today;
-        // The sample library `chitra --demo` opens (demo::findSampleLibrary); empty if missing.
-        QString sampleLibrary;
-        // This process is the demo: dataDir and cacheDir are its temporary folder.
-        bool demo = false;
-        bool openSignIn = false;
-        // What this window was started with (--sign-in, files), for Retry to start the next one alike.
-        QStringList arguments;
-        // This program, to run `chitra index`; empty: it can't be (tests).
-        QStringList program;
-        // Lets search.index = "auto" and "local" run it without being asked. Off for tests, unless
-        // they are about that; the real app has it on.
-        bool autoIndex = false;
-        // Names the towns of photos after the catalog loads and after each sync (#744). Off for tests, which start a
-        // pass themselves (townNames()) when they are about that; the real app has it on.
-        bool nameTowns = false;
-        // Called as this quits with photos left for the index: indexafterclose::start(). Empty: never,
-        // and none is looked for at the start (tests).
-        std::function<void()> startIndexAfterClose;
-        QString powerSupplies = QStringLiteral("/sys/class/power_supply");
-        qint64 indexDownloadsAgainMs = 3'600'000; // AutoIndex::Host::downloadsAgainMs
-        qint64 indexPowerSeenMs = 30'000;         // AutoIndex::Host::powerSeenMs
-        // The desktop portal's bus name, asked to hold off idle during a slideshow and to
-        // choose an app for Open with. Empty: never asked (tests, unless they give a fake
-        // portal's name).
-        QString portalService;
-        // Where the copies for Open with go (handout::defaultRoot).
-        QString handoutDir;
-        // Opens a file in the user's app for it; tests record the URL. Empty:
-        // QDesktopServices::openUrl.
-        std::function<bool(const QUrl &)> openUrl;
-        // Tests: see CatalogLoader::setAfterFirstPart.
-        std::function<void()> afterLoaderFirstPart;
-        // Tests: called on the thread that checks which viewport thumbnails are cached.
-        std::function<void()> onViewportThumbLookup;
-        // Tests: called with m_ioPool when the backend starts, to keep its workers busy.
-        std::function<void(QThreadPool *)> onIoPool;
-    };
+    using Options = BackendOptions;
 
     // The real data, cache and session folders, config.toml, the installed sidecar and
     // sample library.
-    static Options defaultOptions();
+    static Options defaultOptions() { return defaultBackendOptions(); }
 
     explicit Backend(QObject *parent = nullptr);
     explicit Backend(const Options &opts, FilePicker *filePicker = nullptr, QObject *parent = nullptr);
@@ -647,7 +602,9 @@ public:
     Q_INVOKABLE void exportCurrentOrSelected();
     Q_INVOKABLE void exportViewerAsset();
     // Replaces destPath only once every byte is written.
-    static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut);
+    static void copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut) {
+        chitra::copyBytesAtomically(srcPath, destPath, errorOut);
+    }
 
     // Drag-out (#2). When a press becomes a drag, beginDragOut collects the photos (the whole
     // selection when the tile is selected; flatIndex -1 is the viewer's photo), downloads any

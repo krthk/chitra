@@ -11,7 +11,8 @@
 #include <sqlite3.h>
 
 #include "autoindex.h"
-#include "backend.h"
+#include "backendoptions.h"
+#include "catalogdb.h"
 #include "catalogdb.h"
 #include "config.h"
 #include "indexafterclose.h"
@@ -114,7 +115,7 @@ void print(const QJsonObject &status) {
 }
 
 // What goes on without the window. While it is open, its own index is in its iCloud menu.
-QJsonObject indexStatus(const chitra::Backend::Options &paths, const chitra::config::Values &config, bool window, bool readable) {
+QJsonObject indexStatus(const chitra::BackendOptions &paths, const chitra::config::Values &config, bool window, bool readable) {
     std::optional<QJsonObject> running = chitra::indexafterclose::report(paths.dataDir);
     QString waiting;
     if (running && running->value(QStringLiteral("phase")).toString() == QLatin1String("sync")) { // it only waits (#759)
@@ -131,7 +132,7 @@ QJsonObject indexStatus(const chitra::Backend::Options &paths, const chitra::con
 }
 
 int status(bool json) {
-    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    const chitra::BackendOptions paths = chitra::defaultBackendOptions();
     const QDir data(paths.dataDir);
     // Opened first, so the server is asked after anything this may do (#704): an older catalog is upgraded only
     // with nothing else at work, and an upgrade that failed is an error.
@@ -192,7 +193,7 @@ int status(bool json) {
 
 int stop() {
     using chitra::indexafterclose::Stop;
-    const QString dataDir = chitra::Backend::defaultOptions().dataDir;
+    const QString dataDir = chitra::defaultBackendOptions().dataDir;
     const Stop index = chitra::indexafterclose::stop(dataDir); // first: it has the server download
     if (index == Stop::Failed)
         return runtimeError(QStringLiteral("could not stop indexing: it is still running"));

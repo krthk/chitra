@@ -26,7 +26,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#include "backend.h"
+#include "backendoptions.h"
+#include "catalogdb.h"
 #include "catalogdb.h"
 #include "clifetch.h"
 #include "descriptionhelper.h"
@@ -65,7 +66,7 @@ chitra::DescriptionHelper *keptHelper = nullptr;
 // Finds the worker. False when it can't, with the reason.
 bool findWorker(const QStringList &arguments, bool offline, chitra::indexworker::Command *found, QString *error) {
     using chitra::indexworker::Command;
-    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    const chitra::BackendOptions paths = chitra::defaultBackendOptions();
     const Command command = *found = chitra::indexworker::command(arguments, paths.dataDir, paths.cacheDir, offline);
     if (command.problem == Command::Problem::NoScript) {
         *error = QStringLiteral("could not find chitra_index.py, which should be installed with Chitra; reinstall it");
@@ -609,7 +610,7 @@ int runIndex(const QStringList &args) {
 
     // Before hours of work that a later stage couldn't finish. Started by index-after-close, whose run uses the
     // library, it never upgrades (#704): it ends with the refusal, as on any other failure.
-    const QString dataDir = chitra::Backend::defaultOptions().dataDir;
+    const QString dataDir = chitra::defaultBackendOptions().dataDir;
     if (QString why; !chitra::CatalogDb(QDir(dataDir).filePath(QStringLiteral("catalog.db")))
                            .upgradeAndOpenReadOnly(&why, [&] { return chitra::whatElseUsesTheLibrary(dataDir); }))
         return runtimeError(why);
@@ -643,7 +644,7 @@ int runIndex(const QStringList &args) {
             show(QJsonDocument(summary).toJson(QJsonDocument::Compact) + '\n', summary);
         summary = {};
     };
-    Fetcher fetcher(chitra::Backend::defaultOptions(), parser.isSet(QStringLiteral("make-way")));
+    Fetcher fetcher(chitra::defaultBackendOptions(), parser.isSet(QStringLiteral("make-way")));
     for (const Fetch &what : kFetches) {
         if (code == 0 && goOn && parser.isSet(QLatin1String(what.flag))) {
             showSummary();
@@ -688,7 +689,7 @@ QString indexError(const chitra::IndexFailure &failure) {
 QByteArray askIndex(const QStringList &arguments, QString *error) {
     // Nothing to ask without an index, and starting the worker could make uv fetch its
     // runtime: a search, an agent's included, never downloads anything.
-    if (!chitra::indexworker::hasIndex(chitra::Backend::defaultOptions().dataDir)) {
+    if (!chitra::indexworker::hasIndex(chitra::defaultBackendOptions().dataDir)) {
         *error = errorText({{QStringLiteral("code"), QStringLiteral("index_missing")}});
         return {};
     }

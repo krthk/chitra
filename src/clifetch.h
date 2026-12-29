@@ -14,7 +14,9 @@
 #include <memory>
 #include <optional>
 
-#include "backend.h"
+#include "backendoptions.h"
+#include "cachemanager.h"
+#include "catalogdb.h"
 #include "catalogquery.h"
 
 namespace chitra {
@@ -37,7 +39,7 @@ class Fetcher : public QObject {
 public:
     // makeWay: the image index reads the display images once, so they leave a full cache before
     // anything the user opened.
-    explicit Fetcher(const chitra::Backend::Options &paths, bool makeWay = false);
+    explicit Fetcher(const chitra::BackendOptions &paths, bool makeWay = false);
     ~Fetcher() override;
 
     // Ends one download: empty, or why it failed. Called from the event loop, never from
@@ -81,7 +83,7 @@ private:
     void fail(const QString &reason);
     void keepCacheLimit();
 
-    chitra::Backend::Options m_paths;
+    chitra::BackendOptions m_paths;
     const bool m_makeWay;
     std::unique_ptr<chitra::CatalogDb> m_db; // read only: chitra-sync records what it downloads
     std::unique_ptr<chitra::CacheManager> m_cache;
