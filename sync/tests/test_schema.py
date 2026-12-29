@@ -137,6 +137,8 @@ class SharedSqlTests(unittest.TestCase):
         for name, data in shared.items():
             self.assertEqual(packaged[name], data, f"{name} differs from share/migrations")
         self.assertEqual([m.filename for m in schema.load_migrations()], sorted(shared))
+        latest = (SHARE_MIGRATIONS / "LATEST").read_text(encoding="utf-8").strip()
+        self.assertEqual(latest, sorted(shared)[-1], "share/migrations/LATEST must name the latest migration file")
 
     def test_loader_rejects_gaps_and_bad_names(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -144,6 +146,25 @@ class SharedSqlTests(unittest.TestCase):
                 migration_set(Path(tmp), V01, {"009_gap.sql": "SELECT 1;"})
             with self.assertRaisesRegex(schema.MigrationError, "NNN_name.sql"):
                 migration_set(Path(tmp), V01, {"2_Bad.sql": "SELECT 1;"})
+
+    def test_loader_rejects_stale_latest_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "m"
+            folder.mkdir()
+            (folder / "LATEST").write_text("008_next.sql\n", encoding="utf-8")
+            with self.assertRaisesRegex(schema.MigrationError, "LATEST"):
+                schema.load_migrations(folder)
+            baseline = f"{V01:03d}_baseline.sql"
+            (folder / baseline).write_bytes((SHARE_MIGRATIONS / baseline).read_bytes())
+            (folder / "008_next.sql").write_text("SELECT 1;", encoding="utf-8")
+            (folder / "LATEST").write_bytes(b"\xff\xfe")
+            with self.assertRaisesRegex(schema.MigrationError, "LATEST"):
+                schema.load_migrations(folder)
+            (folder / "LATEST").write_text(f"{baseline}\n", encoding="utf-8")
+            with self.assertRaisesRegex(schema.MigrationError, "LATEST"):
+                schema.load_migrations(folder)
+            (folder / "LATEST").write_text("008_next.sql\n", encoding="utf-8")
+            self.assertEqual(schema.load_migrations(folder)[-1].filename, "008_next.sql")
 
     def test_the_baseline_is_the_v01_schema(self) -> None:
         # Every v0.1.0/v0.1.1 catalog was built by migrations 001-007, squashed into this

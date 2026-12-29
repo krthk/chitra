@@ -19,6 +19,8 @@ FAKE_GH = r'''
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 state = Path(os.environ["LAND_TEST_STATE"])
@@ -27,9 +29,41 @@ args = sys.argv[1:]
 with (state / "calls.jsonl").open("a") as log:
     log.write(json.dumps(args) + "\n")
 
+def emit(payload, fallback):
+    if "--jq" in args and not os.environ.get("LAND_TEST_NO_JQ"):
+        expr = args[args.index("--jq") + 1]
+        jq = shutil.which("jq")
+        if jq:
+            res = subprocess.run([jq, "-r", expr], input=json.dumps(payload),
+                                 capture_output=True, text=True, check=True)
+            print(res.stdout, end="")
+            return
+    print(fallback)
+
 if args[:2] == ["pr", "view"]:
-    print(config["head"] if "headRefOid" == args[args.index("--json") + 1]
-          else "\t".join(["OPEN", "false", config["head"], "a title"]))
+    fields = args[args.index("--json") + 1]
+    if fields == "headRefOid,baseRefName":
+        emit(
+            {"headRefOid": config["post_head"], "baseRefName": config["post_base"]},
+            "\t".join([config["post_head"], config["post_base"]]),
+        )
+    else:
+        touches = any(p.startswith("share/migrations/") for p in config["pr_files"])
+        emit(
+            {
+                "state": "OPEN",
+                "isDraft": False,
+                "headRefOid": config["head"],
+                "baseRefName": config["base"],
+                "changedFiles": config["changed_files"],
+                "files": [{"path": p} for p in config["pr_files"]],
+                "title": "a title",
+            },
+            "\t".join([
+                "OPEN", "false", config["head"], config["base"],
+                str(config["changed_files"]), "true" if touches else "false", "a title",
+            ]),
+        )
 elif args[:2] == ["pr", "checks"]:
     pass
 elif args[:2] == ["pr", "merge"]:
@@ -37,13 +71,23 @@ elif args[:2] == ["pr", "merge"]:
         print(config["merge_error"], file=sys.stderr)
         sys.exit(1)
     print("merged the usual way")
+elif args[0] == "api" and any(a.startswith("repos/{owner}/{repo}/pulls/") and a.endswith("/files") for a in args):
+    hits = sum(1 for p in config["paginated_files"] if p.startswith("share/migrations/"))
+    emit([{"filename": p} for p in config["paginated_files"]], str(hits))
+elif args[0] == "api" and any(a.startswith("repos/{owner}/{repo}/compare/") for a in args):
+    migr = [p for p in config["base_migrations"] if p.startswith("share/migrations/")]
+    emit({"files": [{"filename": p} for p in config["base_migrations"]]}, ", ".join(migr))
 elif args[0] == "api":
     polls = state / "polls"
     seen = int(polls.read_text()) if polls.exists() else 0
     polls.write_text(str(seen + 1))
     answer = config["async"][seen]
     put = "-X" in args
-    print("\t".join([answer[0], "the-uuid", answer[1]] if put else answer))
+    emit(
+        {"status": answer[0], "details": {"uuid": "the-uuid", "message": answer[1]}}
+        if put else {"status": answer[0], "details": {"message": answer[1]}},
+        "\t".join([answer[0], "the-uuid", answer[1]] if put else answer),
+    )
 else:
     sys.exit(f"unexpected gh call: {args}")
 '''
@@ -51,11 +95,23 @@ else:
 
 @unittest.skipUnless(BASH, "bash is required")
 class LandTests(unittest.TestCase):
-    def land(self, merge_error="", answers=(), args=("42",)):
+    def land(self, merge_error="", answers=(), args=("42",), base="master", post_base=None,
+             post_head=None, pr_files=(), changed_files=None, paginated_files=(),
+             base_migrations=()):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
-            (state / "config.json").write_text(json.dumps(
-                {"head": HEAD, "merge_error": merge_error, "async": list(answers)}))
+            (state / "config.json").write_text(json.dumps({
+                "head": HEAD,
+                "post_head": HEAD if post_head is None else post_head,
+                "base": base,
+                "post_base": base if post_base is None else post_base,
+                "merge_error": merge_error,
+                "async": list(answers),
+                "pr_files": list(pr_files),
+                "changed_files": len(pr_files) if changed_files is None else changed_files,
+                "paginated_files": list(paginated_files),
+                "base_migrations": list(base_migrations),
+            }))
             (state / "fake_gh.py").write_text(FAKE_GH)
             gh = state / "bin" / "gh"
             gh.parent.mkdir()
@@ -113,6 +169,44 @@ class LandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("only with --squash", result.stderr)
         self.assertFalse([c for c in calls if c[0] == "api"])
+
+    def test_a_migration_pr_is_refused_when_base_changed_migrations(self):
+        result, calls = self.land(
+            pr_files=("share/migrations/027_mine.sql", "share/migrations/LATEST"),
+            base_migrations=("share/migrations/027_other.sql", "share/migrations/LATEST"),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("changed share/migrations/", result.stderr)
+        self.assertIn("027_other.sql", result.stderr)
+        self.assertFalse([c for c in calls if c[:2] == ["pr", "merge"]])
+        compare = [c for c in calls if c[0] == "api"]
+        self.assertEqual(len(compare), 1)
+        self.assertEqual(compare[0][1], f"repos/{{owner}}/{{repo}}/compare/{HEAD}...master")
+
+    def test_a_migration_pr_merges_when_base_did_not_change_migrations(self):
+        result, calls = self.land(pr_files=("share/migrations/027_mine.sql",), base_migrations=())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["pr", "merge", "42", "--match-head-commit", HEAD, "--squash"], calls)
+
+    def test_a_large_pr_paginates_files_to_detect_migrations_and_encodes_base(self):
+        result, calls = self.land(
+            base="feat/a#b",
+            pr_files=("src/a.cpp",),
+            changed_files=120,
+            paginated_files=("src/a.cpp", "share/migrations/027_late.sql"),
+            base_migrations=("share/migrations/027_other.sql",),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("changed share/migrations/", result.stderr)
+        api_paths = [c[2] if c[1] == "--paginate" else c[1] for c in calls if c[0] == "api"]
+        self.assertIn("repos/{owner}/{repo}/pulls/42/files", api_paths)
+        self.assertIn(f"repos/{{owner}}/{{repo}}/compare/{HEAD}...feat/a%23b", api_paths)
+
+    def test_base_retargeting_while_waiting_is_refused(self):
+        result, calls = self.land(base="feat/base", post_base="master")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("base changed", result.stderr)
+        self.assertFalse([c for c in calls if c[:2] == ["pr", "merge"]])
 
 
 if __name__ == "__main__":

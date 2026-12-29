@@ -174,6 +174,9 @@ private slots:
         QString err;
         QCOMPARE(SchemaMigrations::load(embedded.path(), &err).size(), names.size());
         QVERIFY2(err.isEmpty(), qPrintable(err));
+        QFile latestFile(source.filePath(QStringLiteral("LATEST")));
+        QVERIFY2(latestFile.open(QIODevice::ReadOnly), "share/migrations/LATEST is missing");
+        QCOMPARE(QString::fromUtf8(latestFile.readAll()).trimmed(), names.last());
     }
 
     void loaderRejectsGapsAndBadNames() {
