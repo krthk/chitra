@@ -56,6 +56,7 @@ from .downloader import (
     VIEWER_TIERS,
     Downloader,
     ExportsHeldError,
+    OfflineDeferredError,
     _VideoInImageTierError,
 )
 from .probe import (
@@ -73,15 +74,20 @@ from .reading import (
     LOOKUP_BATCH_ASSETS,
     PINNED_HEAD_ASSET_LIMIT,
     SHARED_STREAM_CRAWL_PAGE_SIZE,
+    TRANSIENT_RETRY_BACKOFF_S,
     CloudKitReading,
     _AssetHttpError,
     _ExpiredAssetUrlError,
     _all_photos,
     _boottime_sec,
     _is_auth_error,
+    _is_dns_or_offline_error,
+    _is_network_error,
     _is_refusal,
+    _is_transient_transport_error,
     _sync_error_text,
     _throttle_wait_s,
+    _wait_unless,
 )
 from .records import (
     _cache_plan_for_info,
@@ -520,6 +526,7 @@ class SyncServer(CloudKitReading):
             on_queue_moved=lambda: self._wake_resolver(),
             on_cancel=self._notify_resolver,
             app_here=lambda: self._app_here,
+            is_offline_error=_is_dns_or_offline_error,
         )
 
         self._resolve_thread = threading.Thread(
@@ -3576,6 +3583,10 @@ class SyncServer(CloudKitReading):
                     self._resolve_cond.wait()
                 if self._stop_event.is_set():
                     break
+                offline_wait = self._downloader.offline_hold_left()
+                if offline_wait is not None:
+                    self._resolve_cond.wait(timeout=min(0.5, offline_wait))
+                    continue
                 self._resolve_wakeup = False
                 awaiting = list(self._awaiting)
             head = self._downloader.queue_head_ids(RESOLVE_AHEAD)
@@ -3644,6 +3655,9 @@ class SyncServer(CloudKitReading):
             except Exception as exc:  # the workers waiting look the assets up themselves
                 if _is_refusal(exc):
                     self._report_refused(session, exc)
+                elif _is_dns_or_offline_error(exc):
+                    self._downloader.hold_offline()
+                    self._log(f"Batch resolve deferred while offline: {exc}")
                 else:
                     self._log(f"Batch resolve could not open the libraries: {exc}")
                 return
@@ -3667,6 +3681,15 @@ class SyncServer(CloudKitReading):
                             if _is_refusal(exc):  # a replaced session's: the workers look again
                                 self._report_refused(session, exc)
                                 return
+                            if _is_dns_or_offline_error(exc):
+                                self._downloader.hold_offline()
+                                self._log(f"Batch resolve deferred while offline for {zone_name}: {exc}")
+                                return
+                            if _is_network_error(exc):
+                                # Do not poison _batch_resolved_miss on transient transport errors;
+                                # workers either retry or surface the real network error.
+                                self._log(f"Batch resolve network error for {zone_name}: {exc}")
+                                continue
                             self._log(f"Batch resolve failed for {zone_name}: {exc}")
                 with self._state_lock:
                     for aid, _ in pairs:
@@ -3870,6 +3893,8 @@ class SyncServer(CloudKitReading):
                             with self._state_lock:
                                 if self._batch_resolved_miss.get(asset_id, 0.0) >= asked:
                                     return None
+                            if self._downloader.offline_hold_left() is not None:
+                                raise OfflineDeferredError()
                             self._resolve_cond.wait(timeout=0.2)
                     finally:
                         self._awaiting.discard(asset_id)
@@ -3878,6 +3903,8 @@ class SyncServer(CloudKitReading):
                 found = self._get_cached_live_asset(asset_id)
                 if found is not None:
                     return found
+                if self._downloader.offline_hold_left() is not None:
+                    raise OfflineDeferredError()
 
         info = self.db.lookup_asset_zone(asset_id)
         if not info:
@@ -4087,7 +4114,7 @@ class SyncServer(CloudKitReading):
             return 0, True
         except Exception as exc:
             self._log(f"Shared URL download failed ({asset_id}/{chosen}): {exc}")
-            if _is_auth_error(exc):
+            if _is_auth_error(exc) or _is_dns_or_offline_error(exc):
                 raise
             self._evict_shared_url(asset_id)
             return 0, True
@@ -4102,6 +4129,12 @@ class SyncServer(CloudKitReading):
         tier: str,
         gen: int,
     ) -> int:
+        last_error: Exception | None = None
+        retry_backoff_ms = 0.0
+
+        def _cancelled() -> bool:
+            return self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen))
+
         for attempt in range(2):
             recording.download_attempt(attempt + 1)
             # Fast path for Shared Album assets whose CDN URLs are already cached in memory
@@ -4114,7 +4147,7 @@ class SyncServer(CloudKitReading):
                 )
                 if written > 0:
                     return written
-                if self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen)):
+                if _cancelled():
                     return 0
                 if should_retry:
                     continue
@@ -4139,6 +4172,8 @@ class SyncServer(CloudKitReading):
                         return written
                     if should_retry:
                         continue
+                if last_error is not None and not _cancelled():
+                    raise last_error
                 return 0
             _, asset = found
 
@@ -4148,7 +4183,9 @@ class SyncServer(CloudKitReading):
                 expired_adj = False
                 for field_name, url in self._adjusted_video_urls(asset):
                     try:
-                        resp = self._ask_for_download(asset_id, tier, lambda: self._open_url_download(asset, url))
+                        ctx = recording.attempt(attempt + 1, retry_backoff_ms) if retry_backoff_ms > 0 else contextlib.nullcontext()
+                        with ctx:
+                            resp = self._ask_for_download(asset_id, tier, lambda: self._open_url_download(asset, url))
                         if resp is None:
                             continue
                         written = self._downloader.stream_to_file(
@@ -4160,7 +4197,7 @@ class SyncServer(CloudKitReading):
                         )
                         if written > 0:
                             return written
-                        if self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen)):
+                        if _cancelled():
                             return 0
                     except _ExpiredAssetUrlError as exc:
                         self._log(
@@ -4175,14 +4212,17 @@ class SyncServer(CloudKitReading):
                         self._log(
                             f"Adjusted video download attempt {attempt + 1} failed ({asset_id}/{field_name}): {exc}"
                         )
-                        if _is_auth_error(exc):
+                        if _is_auth_error(exc) or _is_dns_or_offline_error(exc):
                             raise
+                        last_error = exc
                 if expired_adj and attempt == 0:
                     continue
 
             versions = getattr(asset, "versions", {}) or {}
             available = [v for v in candidate_versions if v in versions]
             if not available:
+                if last_error is not None and not _cancelled():
+                    raise last_error
                 return 0
             # On attempt 0 try only the preferred version so an expired signed URL
             # triggers a fresh CloudKit records/lookup instead of falling back to a
@@ -4190,8 +4230,10 @@ class SyncServer(CloudKitReading):
             to_try = available[:1] if attempt == 0 else available
             for chosen in to_try:
                 try:
-                    resp = self._ask_for_download(
-                        asset_id, tier, lambda: self._open_asset_download(asset, chosen))
+                    ctx = recording.attempt(attempt + 1, retry_backoff_ms) if retry_backoff_ms > 0 else contextlib.nullcontext()
+                    with ctx:
+                        resp = self._ask_for_download(
+                            asset_id, tier, lambda: self._open_asset_download(asset, chosen))
                     if resp is None:
                         continue
                     written = self._downloader.stream_to_file(
@@ -4203,7 +4245,7 @@ class SyncServer(CloudKitReading):
                     )
                     if written > 0:
                         return written
-                    if self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen)):
+                    if _cancelled():
                         return 0
                 except (_VideoInImageTierError, ExportsHeldError):
                     raise
@@ -4211,9 +4253,19 @@ class SyncServer(CloudKitReading):
                     self._log(f"Asset URL expired on attempt {attempt + 1} ({asset_id}/{chosen}): {exc}")
                 except Exception as exc:
                     self._log(f"Asset download attempt {attempt + 1} failed ({asset_id}/{chosen}): {exc}")
-                    if _is_auth_error(exc):
+                    if _is_auth_error(exc) or _is_dns_or_offline_error(exc):
                         raise
+                    last_error = exc
             if attempt == 0:
+                if last_error is not None and _is_transient_transport_error(last_error) and TRANSIENT_RETRY_BACKOFF_S:
+                    delay = TRANSIENT_RETRY_BACKOFF_S[0]
+                    if delay > 0 and not _wait_unless(_cancelled, delay):
+                        return 0
+                    retry_backoff_ms = delay * 1000.0
+                else:
+                    retry_backoff_ms = 0.0
                 continue
+            if last_error is not None and not _cancelled():
+                raise last_error
             return 0
         return 0

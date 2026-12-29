@@ -289,8 +289,10 @@ def _discover_libraries(photos: Any, previous: dict[str, Any] | None = None,
     ]
 
     def _list_scope(client: Any) -> tuple[Any | None, Exception | None]:
+        from .reading import _retry_transient
+
         try:
-            return client.zones_list(), None
+            return _retry_transient(client.zones_list), None
         except Exception as exc:
             return None, exc
 

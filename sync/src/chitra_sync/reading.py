@@ -8,7 +8,12 @@ and the session are SyncServer's, and SyncServer starts, stops and answers for e
 from __future__ import annotations
 
 import collections
+import errno
 import gc
+import http.client
+import itertools
+import socket
+import ssl
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -17,6 +22,7 @@ from typing import Any, Callable, Iterable, Iterator, TypeVar
 from urllib.parse import urlencode
 
 import requests
+import urllib3.exceptions
 from pyicloud.common.cloudkit.errors import retry_after_of, status_of
 from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord, CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.exceptions import (
@@ -123,6 +129,9 @@ CRAWL_PIPELINE_AFTER_MS = 20
 # A dropped connection is asked for again, after 0.5 s and then 1 s, up to this many
 # tries in all. A throttle or an auth failure is never asked again at once.
 CRAWL_PAGE_TRIES = 3
+# Brief exponential backoff for transient transport drops (reset, TLS EOF, read timeout)
+# on idempotent reads (zones/list, changes/zone first page, records/lookup, CDN GET).
+TRANSIENT_RETRY_BACKOFF_S = (0.3, 0.8)
 # A throttled crawl waits as long as iCloud asks (capped), or the default when it
 # doesn't say, then asks for that page once more. A second throttle stops the crawl.
 CRAWL_THROTTLE_WAIT_S = 30.0
@@ -322,6 +331,106 @@ def _sync_error_text(exc: Exception, *, retried: bool = True) -> str:
     return str(exc)
 
 
+def _exc_chain(exc: BaseException) -> list[BaseException]:
+    """Walk an exception's cause/context/urllib3-reason chain (cycle-safe, bounded)."""
+    out: list[BaseException] = []
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack and len(out) < 16:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        out.append(cur)
+        for nxt in (getattr(cur, "__cause__", None), getattr(cur, "__context__", None), getattr(cur, "reason", None)):
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+        for arg in getattr(cur, "args", ()) or ():
+            if isinstance(arg, BaseException):
+                stack.append(arg)
+    return out
+
+
+_DNS_OFFLINE_MARKERS = (
+    "nameresolutionerror",
+    "failed to resolve",
+    "temporary failure in name resolution",
+    "name or service not known",
+    "nodename nor servname",
+    "network is unreachable",
+    "no route to host",
+)
+
+
+def _is_dns_or_offline_error(exc: Exception) -> bool:
+    """True when the host cannot be resolved or the local network is unreachable."""
+    if _is_refusal(exc) or isinstance(exc, (_ExpiredAssetUrlError, _AssetHttpError)):
+        return False
+    for err in _exc_chain(exc):
+        if isinstance(err, (socket.gaierror, urllib3.exceptions.NameResolutionError)):
+            return True
+        if isinstance(err, OSError) and getattr(err, "errno", None) in (
+            errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN
+        ):
+            return True
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _DNS_OFFLINE_MARKERS)
+
+
+def _is_network_error(exc: Exception) -> bool:
+    """True for transport, DNS, TLS, connection or timeout errors (never auth or HTTP status errors)."""
+    if _is_refusal(exc) or isinstance(exc, (_ExpiredAssetUrlError, _AssetHttpError)):
+        return False
+    if _is_dns_or_offline_error(exc):
+        return True
+    for err in _exc_chain(exc):
+        if isinstance(err, (
+            requests.ConnectionError, requests.Timeout, ConnectionError, TimeoutError,
+            ssl.SSLError, http.client.HTTPException, urllib3.exceptions.HTTPError,
+        )):
+            return True
+    return False
+
+
+def _is_transient_transport_error(exc: Exception) -> bool:
+    """True for per-request transport blips (reset, TLS EOF, read timeout) worth a brief retry.
+
+    Excludes DNS/network-unreachable (handled via download-queue backoff), auth refusals,
+    and HTTP status responses.
+    """
+    if _is_refusal(exc) or _is_dns_or_offline_error(exc) or isinstance(exc, (_ExpiredAssetUrlError, _AssetHttpError)):
+        return False
+    for err in _exc_chain(exc):
+        if isinstance(err, (
+            ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError,
+            requests.Timeout, requests.exceptions.SSLError, requests.exceptions.ChunkedEncodingError,
+            ssl.SSLError, http.client.RemoteDisconnected, http.client.IncompleteRead,
+            urllib3.exceptions.ReadTimeoutError, urllib3.exceptions.ProtocolError,
+        )):
+            return True
+    return False
+
+
+def _retry_transient(op: Callable[[], _T], *, stopping: Callable[[], bool] = lambda: False) -> _T:
+    """Run an idempotent read ``op`` with brief exponential backoff on transient transport blips."""
+    backoff_ms = 0.0
+    for attempt_num in range(1, len(TRANSIENT_RETRY_BACKOFF_S) + 2):
+        try:
+            if attempt_num == 1:
+                return op()
+            with recording.attempt(attempt_num, backoff_ms):
+                return op()
+        except Exception as exc:
+            if (attempt_num > len(TRANSIENT_RETRY_BACKOFF_S)
+                    or not _is_transient_transport_error(exc) or stopping()):
+                raise
+            delay = TRANSIENT_RETRY_BACKOFF_S[attempt_num - 1]
+            if delay > 0 and not _wait_unless(stopping, delay):
+                raise
+            backoff_ms = delay * 1000.0
+    raise AssertionError("unreachable")
+
+
 def _is_transient_error(exc: Exception) -> bool:
     """iCloud was unreachable, overloaded or throttling: says nothing about our sync token."""
     status = getattr(exc, "status", None)
@@ -332,7 +441,7 @@ def _is_transient_error(exc: Exception) -> bool:
         or status == 409
         or (isinstance(status, int) and status >= 500)
         # pyicloud reports "no answer at all" as a PhotosApiError without a status.
-        or isinstance(exc.__cause__, (requests.ConnectionError, requests.Timeout))
+        or _is_network_error(exc)
     )
 
 
@@ -530,7 +639,10 @@ class CloudKitReading:
             asked = [n for n in names if n not in have]
             if not asked:
                 return [have[n] for n in names]
-            resp = client.lookup(record_names=asked, zone_id=zone_id_req)
+            resp = _retry_transient(
+                lambda: client.lookup(record_names=asked, zone_id=zone_id_req),
+                stopping=is_stopping,
+            )
             records = list(getattr(resp, "records", None) or [])
             if strict:
                 # CloudKit can throttle single records inside a successful response.
@@ -582,7 +694,7 @@ class CloudKitReading:
                 if extra_masters:
                     _store_processed(records + _lookup(extra_masters))
             except Exception as exc:
-                if strict or _is_auth_error(exc):
+                if strict or _is_auth_error(exc) or _is_network_error(exc):
                     raise
                 self._log(f"Batched records/lookup failed in {zone_name}: {exc}")
 
@@ -604,7 +716,7 @@ class CloudKitReading:
                     continue
                 _store_processed(asset_records + _lookup(master_names))
             except Exception as exc:
-                if strict or _is_auth_error(exc):
+                if strict or _is_auth_error(exc) or _is_network_error(exc):
                     raise
                 self._log(f"Two-step records/lookup failed in {zone_name}: {exc}")
 
@@ -1193,7 +1305,18 @@ class CloudKitReading:
             # Only a token seen during this iteration can become safe: before the first record
             # lib.current_sync_token may hold one from an unrelated query.
             page_token: str | None = None
-            for rec_name, rec_type, deleted, sparse, tok, records in _zone_changes(lib, sync_token):
+
+            def _open_changes() -> Iterator[tuple[str, str, bool, bool, str, dict[str, CKRecord | None]]]:
+                it = iter(_zone_changes(lib, sync_token))
+                try:
+                    first = next(it)
+                except StopIteration:
+                    return iter(())
+                return itertools.chain((first,), it)
+
+            for rec_name, rec_type, deleted, sparse, tok, records in _retry_transient(
+                _open_changes, stopping=self._sync_stopping
+            ):
                 if self._sync_stopping():
                     return (True, albums_dirty)
                 if tok != page_token:

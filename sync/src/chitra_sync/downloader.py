@@ -50,10 +50,18 @@ READ_AHEAD_DOWNLOADS = 2
 
 # Video container brands under ISO BMFF 'ftyp' box (excludes HEIC/HEIF: heic/mif1/heix/msf1).
 VIDEO_FTYP_BRANDS = (b"mp42", b"isom", b"iso2", b"mp41", b"qt  ", b"M4V ")
+# Brief backoff when DNS/network is unreachable so a short connectivity blip does not
+# storm through dozens of queued thumbnails in seconds.
+OFFLINE_BACKOFF_INITIAL_S = 3.0
+OFFLINE_BACKOFF_MAX_S = 15.0
 
 
 class _VideoInImageTierError(RuntimeError):
     """Raised when a video container stream is returned for a thumb/display image tier."""
+
+
+class OfflineDeferredError(RuntimeError):
+    """Raised when a download defers to an active offline backoff without spending a request."""
 
 
 class ExportsHeldError(RuntimeError):
@@ -80,6 +88,7 @@ class _Fetch:
     requeue_prio: int | None = None
     on_thumb_worker: bool = False  # running, on a thumbnail worker
     throttled: bool = False  # iCloud throttled it before
+    offline_retried: bool = False  # requeued once after a DNS/network-unreachable backoff
     left_by_app: bool = False  # nobody waits any more, and the last who did was the app
     # Who waits for it, each with the priority and order it asked for. None stands for the app
     # and for what the sync itself queues, whose events are the app's too.
@@ -110,6 +119,9 @@ class Downloader:
     the workers wait with no timeout: whoever sets or clears either must call wake().
     """
 
+    _offline_until: float = 0.0
+    _offline_backoff_s: float = 0.0
+
     def __init__(
         self,
         *,
@@ -127,6 +139,7 @@ class Downloader:
         on_queue_moved: Callable[[], None],
         on_cancel: Callable[[], None],
         app_here: Callable[[], bool] = lambda: True,
+        is_offline_error: Callable[[Exception], bool] = lambda _exc: False,
     ) -> None:
         """``emit(event, clients)``: None for whoever gets unsolicited events. ``download(asset_id, candidate_versions, *, target, tier, gen)`` writes the file
         and returns its size, 0 if there was nothing to write. ``report_refused(session, exc)``
@@ -147,6 +160,7 @@ class Downloader:
         self._on_queue_moved = on_queue_moved
         self._on_cancel = on_cancel
         self._app_here = app_here
+        self._is_offline_error = is_offline_error
 
         self.commit_lock = threading.Lock()  # held to give a file its name, and to end that (_retire)
         self._lock = threading.Lock()
@@ -161,6 +175,8 @@ class Downloader:
         self._commands: set[Hashable] = set()  # clients but the app that have asked for downloads
         self._exports_from = 0.0  # no export starts before this time.monotonic(): iCloud asked to wait
         self._exports_slow = False  # throttled: one at a time, until the commands that ran have left
+        self._offline_until = 0.0  # no download starts before this time.monotonic(): DNS/network unreachable
+        self._offline_backoff_s = 0.0
         self._dl_stale = 0
         self._display_wanted: set[str] = set()  # asset ids anyone asked for without make_way, ever
         self.workers: list[threading.Thread] = []
@@ -439,6 +455,8 @@ class Downloader:
         return aid, tier, st.gen
 
     def _pop_fetch_locked(self, *, viewer_only: bool = False) -> tuple[str, str, int] | None:
+        if time.monotonic() < self._offline_until:
+            return None
         heap = self._viewer_heap if viewer_only else self._dl_heap
         export_may_start: bool | None = None  # asked once, and only when an export waits
         held: list[tuple[int, int, int, str, str, int]] = []
@@ -543,10 +561,42 @@ class Downloader:
             self._cond.notify_all()  # the workers wait no longer than that
         self._log(f"iCloud throttled a download; those for commands wait {wait_s:g} s, then go one at a time")
 
+    def hold_offline(self) -> float:
+        """DNS or network unreachable: pause new downloads briefly with capped exponential backoff."""
+        logged: float | None = None
+        with self._cond:
+            now = time.monotonic()
+            if now >= self._offline_until:
+                if self._offline_backoff_s <= 0.0:
+                    self._offline_backoff_s = OFFLINE_BACKOFF_INITIAL_S
+                else:
+                    self._offline_backoff_s = min(OFFLINE_BACKOFF_MAX_S, self._offline_backoff_s * 2.0)
+                self._offline_until = now + self._offline_backoff_s
+                logged = self._offline_backoff_s
+                self._cond.notify_all()
+            wait_s = max(0.0, self._offline_until - now)
+        if logged is not None:
+            self._log(f"Network unreachable during download; pausing download queue for {logged:g} s")
+        return wait_s
+
+    def clear_offline_hold(self) -> None:
+        """Connectivity recovered: drop any offline backoff."""
+        with self._cond:
+            if self._offline_until > 0.0 or self._offline_backoff_s > 0.0:
+                self._offline_until = 0.0
+                self._offline_backoff_s = 0.0
+                self._cond.notify_all()
+
+    def offline_hold_left(self) -> float | None:
+        with self._cond:
+            left = self._offline_until - time.monotonic()
+            return left if left > 0 else None
+
     def _hold_left_locked(self) -> float | None:
-        """How long a worker may wait before exports start again; None when only a notify ends its wait."""
-        left = self._exports_from - time.monotonic()
-        return left if left > 0 else None
+        """How long a worker may wait before exports or offline backoff ends; None when only a notify wakes it."""
+        now = time.monotonic()
+        waits = [w for w in (self._exports_from - now, self._offline_until - now) if w > 0]
+        return min(waits) if waits else None
 
     def queued_tiers(self, asset_id: str) -> list[str]:
         """The tiers ``asset_id`` is queued or downloading for."""
@@ -615,6 +665,7 @@ class Downloader:
             answer("asset_failed", self._waiting(key, gen, answered=True), reason=reason)
 
         def ready(size: int) -> None:
+            self.clear_offline_hold()
             outcome.update(outcome="ok", bytes=size)
             makes_way = self._makes_way(key)
             self._db.record_cache_entry(cache_key, tier, rel_path, size, make_way=makes_way)
@@ -659,6 +710,9 @@ class Downloader:
         except _VideoInImageTierError as exc:
             self._log(f"Blocked video payload in image tier ({tier} {asset_id}): {exc}")
             failed(str(exc))
+        except OfflineDeferredError:
+            if self._requeue_offline(key, gen, own=False):
+                outcome["outcome"] = "requeued"
         except ExportsHeldError as exc:
             if self._requeue_held(key, gen, own=exc.own):
                 outcome["outcome"] = "requeued"
@@ -670,6 +724,11 @@ class Downloader:
             if self._is_refusal(exc) and not self._report_refused(session, exc) and self.requeue_fetch(key, gen):
                 outcome["outcome"] = "requeued"
                 return  # a replaced session's refusal: download it again under the newer one
+            if self._is_offline_error(exc):
+                self.hold_offline()
+                if self._requeue_offline(key, gen, own=True):
+                    outcome["outcome"] = "requeued"
+                    return
             failed(redact_text(self._error_text(exc)))
         finally:
             if recording.on:  # also for one begun before recording: its try mustn't pass to the next
@@ -704,6 +763,16 @@ class Downloader:
                 if st.throttled:
                     return False
                 st.throttled = True
+        return self.requeue_fetch(key, gen)
+
+    def _requeue_offline(self, key: tuple[str, str], gen: int, *, own: bool) -> bool:
+        """Requeue a download after a DNS/network-unreachable backoff (once per item when ``own``)."""
+        with self._cond:
+            st = self._fetch_state.get(key)
+            if st is not None and own:
+                if st.offline_retried:
+                    return False
+                st.offline_retried = True
         return self.requeue_fetch(key, gen)
 
     def requeue_fetch(self, key: tuple[str, str], gen: int) -> bool:
