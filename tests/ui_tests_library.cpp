@@ -5938,7 +5938,26 @@ private slots:
         QTRY_VERIFY(!dialog->property("visible").toBool());
         QTRY_VERIFY(ui.hasVisibleLibraryFocus());
 
+        // Helper: scroll sidebarScroll so the target album row sits inside the visible sidebar viewport at 720x480.
+        auto *sidebarScroll = named(ui.root, "sidebarScroll");
+        QVERIFY(sidebarScroll);
+        const auto revealInSidebar = [&](QQuickItem *row) {
+            QVERIFY(row);
+            const qreal maxY = qMax<qreal>(0, sidebarScroll->property("contentHeight").toReal() - sidebarScroll->height());
+            const QPointF inScroll = row->mapToItem(sidebarScroll, QPointF(0, 0));
+            const qreal curY = sidebarScroll->property("contentY").toReal();
+            if (inScroll.y() < 0) {
+                sidebarScroll->setProperty("contentY", qMax<qreal>(0, curY + inScroll.y()));
+                settle(ui.window);
+            } else if (inScroll.y() + row->height() > sidebarScroll->height()) {
+                sidebarScroll->setProperty("contentY", qMin<qreal>(maxY, curY + inScroll.y() + row->height() - sidebarScroll->height() + 8));
+                settle(ui.window);
+            }
+            QVERIFY(inViewport(row, sidebarScroll));
+        };
+
         // 4. Right-click user album in sidebar -> Export Album… -> combined 2-page PDF!
+        revealInSidebar(albumRow(ui, "TRIP"));
         rightClick(ui.window, albumRow(ui, "TRIP"));
         QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
         settle(ui.window);
@@ -5959,6 +5978,7 @@ private slots:
         QVERIFY(pdfBytes.contains("/Count 2"));
 
         // 5. Right-click Shared Album in sidebar -> Export Album… (only exportAlbum, no delete/add!).
+        revealInSidebar(sharedRow(ui, "SH1"));
         rightClick(ui.window, sharedRow(ui, "SH1"));
         QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
         settle(ui.window);

@@ -65,6 +65,11 @@ Popup {
 
     // With an icon on any item, every row keeps the column, so that the texts line up.
     readonly property bool hasGlyphs: normalizedItems.some(entry => Boolean(entry.glyph))
+    // On short windows (720x480), tighten vertical padding of tall menus so every row stays on screen.
+    readonly property bool compact: {
+        const area = root.opener ? root.opener.Window.contentItem : root.parent
+        return Boolean(area && area.height > 0 && normalizedItems.length > 10 && area.height < 560)
+    }
 
     modal: false
     focus: true
@@ -195,7 +200,8 @@ Popup {
 
         Layout.fillWidth: true
         implicitWidth: isSeparator ? 0 : Math.ceil(menuButton.implicitWidth)
-        implicitHeight: isSeparator ? 9 : Math.max(32, Math.ceil(menuButton.implicitHeight))
+        implicitHeight: isSeparator ? (root.compact ? 5 : 9)
+                                    : Math.max(root.compact ? 24 : 32, Math.ceil(menuButton.implicitHeight))
 
         Rectangle {
             visible: entryItem.isSeparator
@@ -217,8 +223,8 @@ Popup {
             anchors.fill: parent
             leftPadding: 10
             rightPadding: 10
-            topPadding: 6
-            bottomPadding: 6
+            topPadding: root.compact ? 2 : 6
+            bottomPadding: root.compact ? 2 : 6
             focusPolicy: Qt.StrongFocus
             hoverEnabled: true
 
@@ -338,7 +344,7 @@ Popup {
     contentItem: ColumnLayout {
         id: contentColumn
         focus: true
-        spacing: 2
+        spacing: root.compact ? 0 : 2
         LayoutMirroring.enabled: root.rightToLeft
         LayoutMirroring.childrenInherit: true
         Accessible.role: Accessible.PopupMenu

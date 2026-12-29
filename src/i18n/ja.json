@@ -489,8 +489,8 @@
   "Export Album…": "アルバムを書き出す…",
   "Export Original": "オリジナルを書き出す",
   "Export Original…": "オリジナルを書き出す…",
-  "Export as JPEG, PNG, TIFF, or PDF": "JPEG、PNG、TIFF、または PDF として書き出す",
   "Export originals": "オリジナルの写真を書き出す",
+  "Export photos": "写真を書き出す",
   "Export “%1”": "「%1」を書き出す",
   "Exported %1": "%1 を書き出しました",
   "Exported %1 of %Ln photos. %2": {

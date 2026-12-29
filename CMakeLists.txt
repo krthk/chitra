@@ -32,7 +32,7 @@ add_library(chitra_core STATIC ${chitra_sources})
 # The command line runs once per call, the bench probe only under bin/bench, and the recording
 # only when diagnostics.record asks (its hot path is a few stores either way): small code
 # matters there, speed doesn't.
-set_source_files_properties(src/benchprobe.cpp src/recorder.cpp src/recordprobe.cpp src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/clifetch.cpp src/cliindex.cpp src/climcp.cpp src/clipropose.cpp
+set_source_files_properties(src/benchprobe.cpp src/recorder.cpp src/recordprobe.cpp src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/clifetch.cpp src/cliindex.cpp src/climcp.cpp src/clipropose.cpp src/exportcontroller.cpp src/imageexporter.cpp
                             PROPERTIES COMPILE_OPTIONS -Os)
 target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC

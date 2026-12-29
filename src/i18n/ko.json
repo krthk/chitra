@@ -489,8 +489,8 @@
   "Export Album…": "앨범 내보내기…",
   "Export Original": "원본 내보내기",
   "Export Original…": "원본 내보내기…",
-  "Export as JPEG, PNG, TIFF, or PDF": "JPEG, PNG, TIFF 또는 PDF로 내보내기",
   "Export originals": "원본 사진 내보내기",
+  "Export photos": "사진 내보내기",
   "Export “%1”": "“%1” 내보내기",
   "Exported %1": "%1 내보내기 완료",
   "Exported %1 of %Ln photos. %2": {
