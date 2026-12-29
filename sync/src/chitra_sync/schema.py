@@ -114,6 +114,17 @@ def load_migrations(directory: Path | Traversable | None = None) -> list[Migrati
             "Migrations must be numbered consecutively without gaps or duplicates; found "
             + ", ".join(m.filename for m in found)
         )
+    latest_marker = root / "LATEST"
+    if latest_marker.is_file():
+        try:
+            recorded = latest_marker.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise MigrationError(f"share/migrations/LATEST could not be read: {exc}") from exc
+        expected_latest = found[-1].filename if found else ""
+        if not found or recorded != expected_latest:
+            raise MigrationError(
+                f"share/migrations/LATEST names {recorded!r}, expected {expected_latest!r}"
+            )
     return found
 
 

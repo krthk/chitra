@@ -62,12 +62,26 @@ def latest_anchor(root: Path, rev: str = "HEAD") -> str | None:
 
 
 def migrations_clash(root: Path, sha: str) -> bool:
-    """Whether sha's catalog migrations have a gap or a duplicate, as after two pull requests that took
-    the same number (#792). chitra-sync refuses them (schema.load_migrations), so such a build can't make
-    the bench's catalog, and the pull request that repairs it would have nothing to compare with."""
+    """Whether sha's catalog migrations have a gap, duplicate, or stale LATEST marker, as after two
+    pull requests that took the same number (#792). chitra-sync refuses them (schema.load_migrations),
+    so such a build can't make the bench's catalog, and the pull request that repairs it would have
+    nothing to compare with."""
     names = (_try_git(root, "ls-tree", "--name-only", sha, "share/migrations/") or "").splitlines()
-    numbers = sorted(int(Path(n).name[:3]) for n in names if re.fullmatch(r"\d{3}_\w+\.sql", Path(n).name))
-    return bool(numbers) and numbers != list(range(numbers[0], numbers[0] + len(numbers)))
+    sql = sorted(Path(n).name for n in names if re.fullmatch(r"\d{3}_\w+\.sql", Path(n).name))
+    numbers = [int(n[:3]) for n in sql]
+    if numbers and numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+        return True
+    if "share/migrations/LATEST" in names:
+        out = subprocess.run(["git", "show", f"{sha}:share/migrations/LATEST"], cwd=root, capture_output=True)
+        if out.returncode != 0:
+            return True
+        try:
+            latest = out.stdout.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            return True
+        if not sql or latest != sql[-1]:
+            return True
+    return False
 
 
 def before_a_clash(root: Path, base: str, upstream: str) -> dict[str, str]:

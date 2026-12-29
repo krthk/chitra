@@ -32,7 +32,7 @@ def is_doc(path: str) -> bool:
     """Files no build, test or install step reads. Before adding one, delete it from a
     clone and run ./bin/test there."""
     return (path.startswith(("docs/", ".agents/", ".github/ISSUE_TEMPLATE/"))
-            or path == ".github/pull_request_template.md"
+            or path in (".github/pull_request_template.md", ".github/copilot-instructions.md")
             # THIRD_PARTY_NOTICES.md is installed with the app and checked by installed-smoke.
             or ("/" not in path and path.endswith(".md") and path != "THIRD_PARTY_NOTICES.md"))
 

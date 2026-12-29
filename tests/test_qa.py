@@ -507,6 +507,26 @@ class BenchBaseTests(TempRepoTestCase):
         self.assertTrue(qa_bench_base.migrations_clash(self.repo, base))
         self.assertEqual(qa_bench_base.resolve(self.repo, {})["sha"], base)
 
+    def test_stale_or_non_utf8_latest_marker_is_a_clash(self):
+        self.migration("007_baseline.sql", "008_towns.sql")
+        latest = self.repo / "share/migrations/LATEST"
+        latest.write_text("008_towns.sql\n", encoding="utf-8")
+        self.git("add", "share/migrations/LATEST")
+        good = self.commit("matching LATEST", "2026-01-01T00:00:00")
+        self.assertFalse(qa_bench_base.migrations_clash(self.repo, good))
+
+        latest.write_text("007_baseline.sql\n", encoding="utf-8")
+        self.git("add", "share/migrations/LATEST")
+        stale = self.commit("stale LATEST", "2026-01-02T00:00:00")
+        self.assertTrue(qa_bench_base.migrations_clash(self.repo, stale))
+        self.assertEqual(qa_bench_base.resolve(self.repo, {})["sha"], good)
+
+        latest.write_bytes(b"\xff\xfe")
+        self.git("add", "share/migrations/LATEST")
+        bad_utf8 = self.commit("non-utf8 LATEST", "2026-01-03T00:00:00")
+        self.assertTrue(qa_bench_base.migrations_clash(self.repo, bad_utf8))
+        self.assertEqual(qa_bench_base.resolve(self.repo, {})["sha"], good)
+
     def test_explicit_base_for_aa_runs(self):
         head = self.commit("one", "2026-01-01T00:00:00")
         got = qa_bench_base.resolve(self.repo, {"CHITRA_BENCH_BASE": "HEAD"})

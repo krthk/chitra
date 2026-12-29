@@ -115,7 +115,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 - [ ] Every new shortcut appears in the `?` overlay and the [user guide](guide.md#keyboard-and-mouse); all new user-visible strings use `qsTr`/`tr` and appear in every catalog in `src/i18n/*.json` (`python3 scripts/i18n.py check` and `bin/test` pass).
 - [ ] Works offline; cloud-dependent UI degrades gracefully.
 - [ ] Dark, light and RTL screenshots checked (`./bin/qa release`).
-- [ ] Any schema change ships as a numbered migration in `share/migrations/`.
+- [ ] Any schema change ships as a numbered migration in `share/migrations/` with its `sync/src/chitra_sync/migrations/` symlink and an updated `share/migrations/LATEST`.
 - [ ] Docs updated: the [user guide](guide.md) for user-facing changes (README only for headline features), `architecture.md` if a contract changed, this file if a budget or rule changed. The PR closes its issue.
 
 ---

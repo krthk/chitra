@@ -18,10 +18,13 @@ fi
 # Always operate on the repository containing this script, even when invoked from elsewhere.
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-read -r state is_draft head title < <(
-    gh pr view "$pr" --json state,isDraft,headRefOid,title \
-        --jq '[.state, (.isDraft | tostring), .headRefOid, .title] | @tsv'
+pr_meta=$(
+    gh pr view "$pr" --json state,isDraft,headRefOid,baseRefName,changedFiles,files,title \
+        --jq '[.state, (.isDraft | tostring), .headRefOid, .baseRefName, (.changedFiles | tostring),
+               (([(.files // [])[] | .path | select(startswith("share/migrations/"))] | length) > 0 | tostring),
+               .title] | @tsv'
 )
+IFS=$'\t' read -r state is_draft head base_ref changed_files touches_migrations title <<< "$pr_meta"
 if [[ "$state" != "OPEN" ]]; then
     echo "land: refusing to merge #$pr: PR is ${state,,}" >&2
     exit 1
@@ -34,10 +37,50 @@ fi
 echo "land: waiting for required checks on #$pr '$title' (${head:0:10}) ..."
 gh pr checks "$pr" --required --watch --fail-fast --interval 30
 
-new_head=$(gh pr view "$pr" --json headRefOid --jq '.headRefOid')
+post_meta=$(
+    gh pr view "$pr" --json headRefOid,baseRefName --jq '[.headRefOid, .baseRefName] | @tsv'
+)
+IFS=$'\t' read -r new_head new_base_ref <<< "$post_meta"
 if [[ "$new_head" != "$head" ]]; then
     echo "land: the PR head moved while waiting; run bin/land again" >&2
     exit 1
+fi
+if [[ "$new_base_ref" != "$base_ref" ]]; then
+    echo "land: the PR base changed from $base_ref to $new_base_ref while waiting; run bin/land again" >&2
+    exit 1
+fi
+
+if [[ "$touches_migrations" != "true" && "$changed_files" -gt 100 ]]; then
+    # `gh pr view --json files` only returns the first 100 files; paginate for large PRs.
+    migr_hits=$(
+        gh api --paginate "repos/{owner}/{repo}/pulls/$pr/files" \
+            --jq '[.[] | .filename | select(startswith("share/migrations/"))] | length' \
+            | awk '{ s += $1 } END { print s + 0 }'
+    )
+    if [[ "$migr_hits" -gt 0 ]]; then
+        touches_migrations="true"
+    fi
+fi
+
+if [[ "$touches_migrations" == "true" ]]; then
+    # Two PRs adding different NNN_*.sql files can merge without a git conflict
+    # and break every catalog on master (#792). Refuse to land if the base moved
+    # under share/migrations/ since this PR diverged.
+    encoded_base=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$base_ref")
+    compare_meta=$(
+        gh api "repos/{owner}/{repo}/compare/${head}...${encoded_base}" \
+            --jq '[((.files // []) | length | tostring),
+                   ([(.files // [])[] | .filename | select(startswith("share/migrations/"))] | join(", "))] | @tsv'
+    )
+    IFS=$'\t' read -r compare_count base_migrations <<< "$compare_meta"
+    if [[ -n "$base_migrations" ]]; then
+        echo "land: refusing to merge #$pr: $base_ref changed share/migrations/ since this PR diverged ($base_migrations); rebase and renumber first" >&2
+        exit 1
+    fi
+    if [[ "$compare_count" -ge 300 ]]; then
+        echo "land: refusing to merge #$pr: $base_ref has 300+ changed files since this PR diverged (GitHub compare truncated); rebase before landing a migration" >&2
+        exit 1
+    fi
 fi
 
 if out=$(gh pr merge "$pr" --match-head-commit "$head" "${merge_args[@]}" 2>&1); then

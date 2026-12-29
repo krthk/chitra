@@ -1,23 +1,48 @@
 {
-  "%1s": "%1年代",
-  "Add to Favorites": "添加到个人收藏",
-  "Remove from Favorites": "从个人收藏移除",
-  "Couldn’t update favorite in iCloud. Try again.": "无法在 iCloud 中更新个人收藏。请重试。",
-  "%1 thumbnails saved. Thumbnails for all %2 photos would take about %3 GB.": "已保存 %1 张缩略图。全部 %2 张照片的缩略图约需 %3 GB。",
-  "%1%": "%1%",
-  "%Ln months with photos": {
-    "other": "%Ln 个月有照片"
+  "%1 and %Ln others couldn’t be posted to “%2”.": {
+    "other": "%1 以及另外 %Ln 个文件无法发布到“%2”。"
   },
+  "%1 couldn’t be posted to “%2”.": "%1 无法发布到“%2”。",
+  "%1 has no day %2": "%1没有%2日",
+  "%1 in %2": "%1（单位：%2）",
+  "%1 is already in iCloud.": "%1 已在 iCloud 中。",
+  "%1 or %2": "%1或%2",
+  "%1 thumbnails saved. Thumbnails for all %2 photos would take about %3 GB.": "已保存 %1 张缩略图。全部 %2 张照片的缩略图约需 %3 GB。",
+  "%1 was added to iCloud, but not to the album.": "%1 已添加到 iCloud，但未添加到该相簿。",
+  "%1 wasn’t found in any photo indexed so far.": "在目前已索引的照片中未找到 %1。",
+  "%1 – %2": "%1 – %2",
+  "%1%": "%1%",
+  "%1, %2": "%1，%2",
+  "%1, %Ln photos": {
+    "other": "%1，%Ln 张照片"
+  },
+  "%1, favorite": "%1，个人收藏",
+  "%1, in %Ln photos with %2": {
+    "other": "%1，与%2同在 %Ln 张照片中"
+  },
+  "%1, selected": "%1，已选择",
+  "%1s": "%1年代",
   "%Ln columns": {
     "other": "%Ln 列"
   },
-  "%Ln photos with a location": {
-    "other": "%Ln 张带位置信息的照片"
+  "%Ln days": {
+    "other": "%Ln 天"
+  },
+  "%Ln files couldn’t be uploaded": {
+    "other": "%Ln 个文件无法上传"
+  },
+  "%Ln files waiting to upload": {
+    "other": "%Ln 个文件正在等待上传"
   },
   "%Ln items": {
     "other": "%Ln 个项目"
   },
-  "Show newest photos": "显示最新照片",
+  "%Ln months with photos": {
+    "other": "%Ln 个月有照片"
+  },
+  "%Ln more are left for another time.": {
+    "other": "还有 %Ln 张留待下次。"
+  },
   "%Ln new": {
     "other": "新增 %Ln 项"
   },
@@ -27,75 +52,423 @@
   "%Ln photos at this location": {
     "other": "此地点有 %Ln 张照片"
   },
+  "%Ln photos can’t be added to albums and are left out.": {
+    "other": "%Ln 张照片无法添加到相簿，已排除。"
+  },
+  "%Ln photos couldn’t be added to “%1”.": {
+    "other": "%Ln 张照片无法添加到“%1”。"
+  },
+  "%Ln photos couldn’t be posted to “%1”.": {
+    "other": "%Ln 张照片无法发布到“%1”。"
+  },
+  "%Ln photos couldn’t be removed from “%1”.": {
+    "other": "%Ln 张照片无法从“%1”移除。"
+  },
+  "%Ln photos deleted": {
+    "other": "已删除 %Ln 张照片"
+  },
   "%Ln photos in view": {
     "other": "当前视图中有 %Ln 张照片"
+  },
+  "%Ln photos to download": {
+    "other": "还有 %Ln 张照片要下载"
+  },
+  "%Ln photos waiting to be added to albums": {
+    "other": "%Ln 张照片等待添加到相册"
+  },
+  "%Ln photos waiting to be added to “%1”": {
+    "other": "%Ln 张照片等待添加到“%1”"
+  },
+  "%Ln photos waiting to upload will be canceled.": {
+    "other": "%Ln 张等待上传的照片将被取消。"
+  },
+  "%Ln photos waiting to upload will continue when you sign in again.": {
+    "other": "%Ln 张等待上传的照片会在你再次登录后继续上传。"
+  },
+  "%Ln photos were deleted from iCloud. Remove them here too?": {
+    "other": "%Ln 张照片已从 iCloud 删除。要从这台电脑上也移除吗？"
+  },
+  "%Ln photos were posted by someone else and stay.": {
+    "other": "%Ln 张照片由其他人发布，将会保留。"
+  },
+  "%Ln photos will be added to it.": {
+    "other": "将添加 %Ln 张照片。"
+  },
+  "%Ln photos will be added to “%1” later.": {
+    "other": "%Ln 张照片将稍后添加到“%1”。"
+  },
+  "%Ln photos will be added to “%1” later; the others were left out.": {
+    "other": "%Ln 张照片将稍后添加到“%1”；其他照片未添加。"
+  },
+  "%Ln photos will be posted to “%1” later.": {
+    "other": "%Ln 张照片将稍后发布到“%1”。"
+  },
+  "%Ln photos with a location": {
+    "other": "%Ln 张带位置信息的照片"
+  },
+  "%Ln photos without a location match too.": {
+    "other": "另有 %Ln 张无位置信息的照片也符合。"
+  },
+  "%Ln proposed items can’t be added and are left out.": {
+    "other": "%Ln 个建议的项目无法添加，已排除。"
   },
   "%Ln selected": {
     "other": "已选择 %Ln 项"
   },
+  "%Ln uploads waiting for iCloud": {
+    "other": "%Ln 个上传任务正在等待 iCloud"
+  },
+  "%Ln uploads waiting: changes to iCloud are off": {
+    "other": "%Ln 个上传任务正在等待：对 iCloud 的更改已关闭"
+  },
   "%Ln videos": {
     "other": "%Ln 个视频"
   },
+  "%Ln were pasted into Chitra and may have no other copy.": {
+    "other": "其中 %Ln 张是粘贴到 Chitra 的，可能没有其他副本。"
+  },
   "6-digit code": "6 位验证码",
   "A backup is at %1.": "备份位于 %1。",
+  "A page up or down": "向上或向下翻一页",
+  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "年、月或日，例如 2019、2019-07 或 2019-07-14",
+  "About %Ln hours left in this step": {
+    "other": "此步骤大约还需 %Ln 小时"
+  },
+  "About %Ln minutes left in this step": {
+    "other": "此步骤大约还需 %Ln 分钟"
+  },
+  "About Chitra": "关于 Chitra",
+  "Actual Size": "实际大小",
+  "Add": "添加",
+  "Add %Ln Photos to Favorites": {
+    "other": "将 %Ln 张照片添加到个人收藏"
+  },
+  "Add %Ln Photos to an Album": {
+    "other": "将 %Ln 张照片添加到相簿"
+  },
+  "Add %Ln Photos to an Album…": {
+    "other": "将 %Ln 张照片添加到相簿…"
+  },
+  "Add %Ln files from “%1” to iCloud?": {
+    "other": "要将“%1”中的 %Ln 个文件添加到 iCloud 吗？"
+  },
+  "Add %Ln files from “%1” to “%2”?": {
+    "other": "要将“%1”中的 %Ln 个文件添加到“%2”吗？"
+  },
+  "Add %Ln files to a new album?": {
+    "other": "要将 %Ln 个文件添加到新相簿吗？"
+  },
+  "Add %Ln files to iCloud?": {
+    "other": "要将 %Ln 个文件添加到 iCloud 吗？"
+  },
+  "Add %Ln files to “%1”?": {
+    "other": "要将 %Ln 个文件添加到“%1”吗？"
+  },
+  "Add Folder to iCloud": "将文件夹添加到 iCloud",
+  "Add Folder…": "添加文件夹…",
+  "Add Photos…": "添加照片…",
+  "Add copied photos or files": "添加拷贝的照片或文件",
+  "Add or remove one": "添加或移除一张",
+  "Add photos and videos from this computer to iCloud": "将这台电脑上的照片和视频添加到 iCloud",
+  "Add photos and videos to iCloud (Ctrl+Shift+I)": "将照片和视频添加到 iCloud（Ctrl+Shift+I）",
+  "Add photos to an album": "将照片添加到相簿",
+  "Add photos to iCloud": "将照片添加到 iCloud",
+  "Add to Album…": "添加到相簿…",
+  "Add to Favorites": "添加到个人收藏",
+  "Add to iCloud": "添加到 iCloud",
+  "Add to or remove from favorites": "添加到个人收藏或从中移除",
   "Added": "添加日期",
+  "Added %Ln photos to “%1”.": {
+    "other": "已将 %Ln 张照片添加到“%1”。"
+  },
+  "Added to “%1”; %Ln photos were left out.": {
+    "other": "已添加到“%1”；%Ln 张照片未添加。"
+  },
+  "Added to “%1”; %Ln photos will be added later.": {
+    "other": "已添加到“%1”；%Ln 张照片将稍后添加。"
+  },
+  "Adding %Ln files to iCloud": {
+    "other": "正在将 %Ln 个文件添加到 iCloud"
+  },
+  "Adding %Ln files to your Personal Library": {
+    "other": "正在将 %Ln 个文件添加到个人图库"
+  },
+  "Adding %Ln files to “%1”": {
+    "other": "正在将 %Ln 个文件添加到“%1”"
+  },
+  "Adding %Ln files to “%1” in your Personal Library": {
+    "other": "正在将 %Ln 个文件添加到个人图库的“%1”"
+  },
+  "Adding %Ln photos to “%1”…": {
+    "other": "正在将 %Ln 张照片添加到“%1”…"
+  },
+  "Adds the photos to the album again (Ctrl+Z)": "将照片重新添加到相簿 (Ctrl+Z)",
   "Advanced Data Protection is blocking Chitra.": "高级数据保护正在阻止 Chitra。",
+  "Advanced Data Protection is blocking Chitra. On your iPhone, turn on Settings → your name → iCloud → Access iCloud Data on the Web, then retry.": "高级数据保护正在阻止 Chitra。请在 iPhone 上前往“设置”→ 你的姓名 → iCloud，打开“通过网页访问 iCloud 数据”，然后重试。",
+  "Album name": "相簿名称",
+  "Album: %1": "相簿：%1",
   "Albums": "相簿",
   "All Photos": "所有照片",
+  "All available photos are indexed.": "所有可用照片均已索引。",
+  "Allow changes to iCloud": "允许更改 iCloud",
+  "Already in “%1”.": "已在“%1”中。",
+  "Animated": "动图",
+  "Another app wants to create this album in iCloud with %Ln items.": {
+    "other": "另一个程序请求在 iCloud 中创建此相簿，包含 %Ln 个项目。"
+  },
+  "Answer the open question first, then add these files again.": "请先回应当前打开的提示，然后再重新添加这些文件。",
+  "Apple Account (email)": "Apple 账户（电子邮箱）",
   "Apple Order": "Apple 顺序",
-  "Buffering…": "正在缓冲…",
-  "Hide timeline when not in use": "不使用时隐藏时间线",
+  "Applies the next time Chitra starts.": "将在下次启动 Chitra 时生效。",
+  "Auto": "自动",
+  "Auto uses up to 10% of the disk, less when it’s nearly full.": "“自动”最多使用磁盘的 10%，磁盘将满时会更少。",
+  "Automatic": "自动",
+  "Automatic picks what the other app accepts.": "“自动”会选择对方应用接受的格式。",
   "Back": "返回",
   "Back to %1": "返回%1",
   "Back to All Photos": "返回所有照片",
   "Back to Favorites": "返回个人收藏",
   "Back to Places": "返回地点",
   "Back to photo": "返回照片",
+  "Best %Ln matches": {
+    "other": "最匹配的 %Ln 张"
+  },
+  "Both Libraries": "两个图库",
+  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
+    "other": "可离线浏览 %Ln 张照片。使用此电脑账户的任何人仍可看到它们。"
+  },
+  "Buffering…": "正在缓冲…",
+  "Bursts": "连拍快照",
+  "Cache limit": "缓存上限",
   "Camera": "相机",
+  "Camera: %1": "相机：%1",
+  "Cancel": "取消",
+  "Cancel Adding": "取消添加",
+  "Cancel signs you out and keeps the old library, so you can still browse it offline.": "“取消”会退出当前登录并保留旧图库，以便你仍可离线浏览。",
+  "Can’t add photos while iCloud isn’t connected. Sign in or check the connection, then try again.": "未连接 iCloud 时无法添加照片。请登录或检查网络连接后重试。",
+  "Can’t add to albums right now": "目前无法添加到相簿",
+  "Can’t add to iCloud right now": "目前无法添加到 iCloud",
+  "Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed.": "无法播放视频。请检查是否已安装 Qt Multimedia 和 FFmpeg 编解码器。",
+  "Can’t reach iCloud": "无法连接 iCloud",
+  "Can’t reach iCloud right now.": "目前无法连接 iCloud。",
+  "Can’t recognize %1 yet": "暂时无法识别%1",
+  "Change how this is understood": "更改理解方式",
+  "Changes save automatically.": "更改会自动保存。",
+  "Changes to iCloud are off. Turn on “Allow changes to iCloud” in Preferences, then restart Chitra.": "对 iCloud 的更改已关闭。请在偏好设置中打开“允许更改 iCloud”，然后重新启动 Chitra。",
+  "Checked %Ln days ago": {
+    "other": "%Ln 天前检查过"
+  },
+  "Checked %Ln hours ago": {
+    "other": "%Ln 小时前检查过"
+  },
+  "Checked %Ln minutes ago": {
+    "other": "%Ln 分钟前检查过"
+  },
+  "Checked just now": "刚刚检查过",
   "Checking for new photos…": "正在检查新照片…",
+  "Checking what’s needed…": "正在检查需要什么…",
+  "Chitra %1": "Chitra %1",
+  "Chitra can’t sync a library on this drive. Keep it on a local disk.": "Chitra 无法同步此驱动器上的图库。请将其放在本地磁盘上。",
+  "Chitra doesn’t support signing in with security keys yet.": "iCloud 登录暂不支持硬件安全密钥。",
+  "Chitra indexes the new photos on this computer.": "Chitra 会索引这台电脑上的新照片。",
+  "Chitra indexes your photos on this computer so you can search them. Automatic also downloads photos from iCloud to index them.": "Chitra 在这台电脑上为照片建立索引，方便你搜索。“自动”还会从 iCloud 下载照片来建立索引。",
+  "Chitra indexes your photos once, so you can search by what’s in them. Your photos stay on this computer.": "Chitra 只需索引一次照片，之后你就可以按照片内容搜索。照片只保留在这台电脑上。",
+  "Chitra indexes your photos so you can search by what’s in them, their text and the people you’ve named.": "Chitra 会索引你的照片，让你可以按照片内容、其中的文字和你命名的人物来搜索。",
+  "Chitra indexes your photos with uv, a free tool that isn’t installed yet. Install it with your package manager, then try again.": "Chitra 使用免费工具 uv 索引照片，但它尚未安装。请用软件包管理器安装，然后重试。",
+  "Chitra is already open with this library.": "Chitra 已打开此图库。",
+  "Chitra is connected to %1 and %2. Start a new agent session to use it.": "Chitra 已连接到 %1 和 %2。开始新的代理会话即可使用。",
+  "Chitra is connected to %1. Start a new agent session to use it.": "Chitra 已连接到 %1。开始新的代理会话即可使用。",
+  "Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra 正在索引你的照片。期间你可以照常使用，照片只保留在这台电脑上。",
+  "Chitra menu": "Chitra 菜单",
+  "Chitra needs this person’s face picture from iCloud. It arrives as your library syncs.": "Chitra 需要从 iCloud 获取此人的面孔图片。图库同步时会一并下载。",
+  "Chitra needs two-factor authentication. Turn it on for your Apple Account, then sign in again.": "Chitra 需要双重认证。请为你的 Apple 账户开启双重认证，然后重新登录。",
+  "Chitra will stop syncing on this computer. Your photos stay in iCloud and on your other devices.": "Chitra 将停止在这台电脑上同步。你的照片仍保留在 iCloud 和你的其他设备上。",
   "Choose Export Folder": "选择导出文件夹",
+  "Choose a location on this computer.": "请选择这台电脑上的位置。",
+  "Choose a suggestion": "选择一个建议",
+  "Choose…": "选择…",
   "City": "城市",
   "Clear Downloaded Photos": "清除已下载的照片",
-  "Downloaded photos cleared. Thumbnails were kept.": "已清除下载的照片，缩略图已保留。",
+  "Clear Selection": "清除选择",
+  "Clear and Continue": "清除并继续",
+  "Clear and Continue removes the old library, with its downloaded photos and videos, from this computer. Nothing is deleted from iCloud.": "“清除并继续”会从此电脑上移除旧图库及其已下载的照片和视频。iCloud 中的任何内容都不会被删除。",
+  "Clear search": "清除搜索",
+  "Clear the selection": "清除选择",
   "Close": "关闭",
+  "Closes the sample library and opens Chitra to sign in": "关闭示例图库并打开 Chitra 登录界面",
+  "Connect AI Agents": "连接 AI 代理",
   "Connecting to iCloud…": "正在连接 iCloud…",
+  "Context menu": "上下文菜单",
+  "Copied": "已复制",
+  "Copied %Ln photos": {
+    "other": "已复制 %Ln 张照片"
+  },
   "Copied coordinates": "已复制坐标",
   "Copied photo to clipboard": "已将照片复制到剪贴板",
   "Copied video to clipboard": "已将视频复制到剪贴板",
   "Copy": "复制",
+  "Copy %Ln Photos": {
+    "other": "复制 %Ln 张照片"
+  },
+  "Copy Diagnostics": "复制诊断信息",
   "Copy coordinates": "复制坐标",
   "Copy photo or video to clipboard": "将照片或视频复制到剪贴板",
+  "Couldn’t add these files to iCloud.": "无法将这些文件添加到 iCloud。",
+  "Couldn’t clear the old library. See Diagnostics for details.": "无法清除旧图库。详情请查看“诊断”。",
+  "Couldn’t connect Chitra to %1 or %2.": "无法将 Chitra 连接到 %1 或 %2。",
+  "Couldn’t connect Chitra to %1.": "无法将 Chitra 连接到 %1。",
+  "Couldn’t copy %Ln photos": {
+    "other": "无法复制 %Ln 张照片"
+  },
   "Couldn’t copy this photo.": "无法拷贝此照片。",
+  "Couldn’t count each person’s photos": "无法统计每个人的照片数量",
+  "Couldn’t create %1. See Diagnostics for details.": "无法创建 %1。打开“诊断”（D）查看详情。",
+  "Couldn’t create “%1” in iCloud. Nothing was added.": "无法在 iCloud 中创建“%1”。未添加任何内容。",
+  "Couldn’t delete %Ln photos": {
+    "other": "无法删除 %Ln 张照片"
+  },
+  "Couldn’t delete photo from iCloud. Try again.": "无法从 iCloud 删除照片。请重试。",
+  "Couldn’t delete video from iCloud. Try again.": "无法从 iCloud 删除视频。请重试。",
+  "Couldn’t delete “%1”. Try again.": "无法删除“%1”。请重试。",
+  "Couldn’t download search files. Check your connection and try again.": "无法下载搜索文件。请检查网络连接后重试。",
   "Couldn’t export %1. %2": "无法导出 %1。%2",
+  "Couldn’t favorite %Ln photos": {
+    "other": "无法将 %Ln 张照片添加到个人收藏"
+  },
+  "Couldn’t finish syncing": "无法完成同步",
+  "Couldn’t index your photos. See Diagnostics for details.": "无法索引你的照片。详情请查看“诊断”。",
   "Couldn’t load this photo.": "无法载入照片。",
   "Couldn’t load this video.": "无法载入视频。",
+  "Couldn’t open %1. %2": "无法打开 %1。%2",
+  "Couldn’t open %1. Is there an app for text files?": "无法打开 %1。是否已安装文本文件应用？",
   "Couldn’t open the file picker: %1": "无法打开文件选择器：%1",
-  "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "没有可用的文件选择器。请安装 xdg-desktop-portal 以及适用于你桌面的后端（如 xdg-desktop-portal-gtk 或 xdg-desktop-portal-kde），然后重试。",
   "Couldn’t play this video.": "无法播放此视频。",
+  "Couldn’t play this video. %1": "无法播放此视频。%1",
   "Couldn’t prepare the photos for dragging.": "无法准备要拖移的照片。",
+  "Couldn’t reach iCloud. Check your internet connection and try again.": "无法连接到 Apple 的 iCloud 服务器。请检查互联网连接后重试。",
+  "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "无法从此电脑上移除整个图库。Chitra 会在下次启动时重试。",
+  "Couldn’t save the pasted image.": "无法保存粘贴的图像。",
+  "Couldn’t save the setting to config.toml. See Diagnostics for details.": "无法将设置保存到 config.toml。打开“诊断”（D）查看详情。",
+  "Couldn’t search your photos": "无法搜索你的照片",
+  "Couldn’t sign in to iCloud. See Diagnostics for details.": "无法登录 iCloud。详情请查看“诊断”。",
+  "Couldn’t unfavorite %Ln photos": {
+    "other": "无法从个人收藏移除 %Ln 张照片"
+  },
+  "Couldn’t update favorite in iCloud. Try again.": "无法在 iCloud 中更新个人收藏。请重试。",
   "Couldn’t upgrade the photo library: %1. Nothing was changed.": "无法升级照片图库：%1。未做任何更改。",
   "Country": "国家/地区",
+  "Create": "创建",
+  "Create Album": "创建相簿",
+  "Created “%1” with %Ln items.": {
+    "other": "已创建“%1”，包含 %Ln 个项目。"
+  },
+  "Created “%1”, but %Ln items couldn’t be added.": {
+    "other": "已创建“%1”，但有 %Ln 个项目无法添加。"
+  },
+  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
+    "other": "已创建“%1”，但 iCloud 未确认添加 %Ln 个项目。请先查看相簿，再重试。"
+  },
+  "Created “%1”.": "已创建“%1”。",
+  "Created “%1”; %Ln items will be added later.": {
+    "other": "已创建“%1”；%Ln 个项目将稍后添加。"
+  },
+  "Creating “%1” in iCloud…": "正在 iCloud 中创建“%1”…",
+  "Date": "日期",
+  "Date: %1": "日期：%1",
   "Dates": "日期",
+  "Dates…": "日期…",
   "Days": "日",
-  "The file picker isn’t available.": "文件选择器不可用。",
+  "Delete": "删除",
+  "Delete %Ln Photos": {
+    "other": "删除 %Ln 张照片"
+  },
+  "Delete Album": "删除相簿",
+  "Delete Album…": "删除相簿…",
+  "Delete Photo": "删除照片",
+  "Delete Video": "删除视频",
+  "Delete photo or video, or remove it from an album": "删除照片或视频，或从相簿移除",
+  "Delete “%1”?": "要删除“%1”吗？",
+  "Deleted from iCloud": "已从 iCloud 删除",
+  "Deleted “%1”.": "已删除“%1”。",
+  "Delete…": "删除…",
+  "Deselect": "取消选择",
+  "Deselect Day": "取消选择当天",
+  "Diagnostics": "诊断",
   "Diagnostics & Cache": "诊断与缓存",
   "Diagnostics and cache": "诊断与缓存",
+  "Diagnostics copied. Check for private details before sharing.": "已拷贝诊断信息。分享前请检查是否包含隐私内容。",
+  "Didn’t add %Ln files.": {
+    "other": "未添加 %Ln 个文件。"
+  },
+  "Different Apple Account": "不同的 Apple 账户",
+  "Discard Failed Uploads": "放弃失败的上传",
+  "Discard Upload": "放弃上传",
+  "Disk nearly full: the cache is limited to %1 GB until you free up space": "磁盘即将装满：在你释放空间前，缓存上限为 %1 GB",
   "Dismiss": "关闭",
+  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {
+    "other": "已完成，但有 %Ln 张照片无法下载。你可以稍后重试。"
+  },
+  "Done. %Ln photos are left for another time.": {
+    "other": "已完成。还有 %Ln 张照片留待下次。"
+  },
+  "Don’t add these files (Ctrl+Z)": "不添加这些文件（Ctrl+Z）",
   "Download failed.": "下载失败。",
+  "Download previews ahead of time": "提前下载预览图",
+  "Downloaded photos cleared. Thumbnails were kept.": "已清除下载的照片，缩略图已保留。",
+  "Downloaded photos only": "仅已下载的照片",
   "Downloading %Ln originals for export…": {
     "other": "正在下载 %Ln 个原片以供导出…"
   },
+  "Downloading %Ln photos…": {
+    "other": "正在下载 %Ln 张照片…"
+  },
+  "Downloading graphics card support (%1)…": "正在下载显卡支持组件（%1）…",
   "Downloading original for export…": "正在下载原片以供导出…",
+  "Downloading original to open it…": "正在下载原片以便打开…",
   "Downloading photo for clipboard…": "正在下载照片以复制到剪贴板…",
+  "Downloading photos to index: %1 of %2": "正在下载要索引的照片：%1 / %2",
+  "Downloading search files: %1 of %2": "正在下载搜索文件：%1 / %2",
+  "Downloading search files…": "正在下载搜索文件…",
   "Downloading video for clipboard…": "正在下载视频以复制到剪贴板…",
   "Downloading video…": "正在下载视频…",
   "Downloading video… %1 / %2 MB": "正在下载视频… %1 / %2 MB",
   "Downloading video… %1 MB": "正在下载视频… %1 MB",
+  "Downloads about %1 first.": "首先需下载约 %1。",
+  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": {
+    "other": "将从 iCloud 下载 %Ln 张照片的较大版本（每张几 MB），以读取其中的文字。"
+  },
+  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": {
+    "other": "将从 iCloud 下载 %Ln 张照片的缩略图（约 %1），用于查找面孔。"
+  },
+  "Downloads up to %1 first.": "首先需下载最多 %1。",
+  "Downloads up to %1 more to use your NVIDIA graphics card.": "为使用你的 NVIDIA 显卡，还需下载最多 %1。",
+  "Drop to add %Ln items to a new album": {
+    "other": "松开以将 %Ln 个项目添加到新相簿"
+  },
+  "Drop to add %Ln items to iCloud Photos": {
+    "other": "松开以将 %Ln 个项目添加到 iCloud 照片"
+  },
+  "Drop to add %Ln items to “%1”": {
+    "other": "松开以将 %Ln 个项目添加到“%1”"
+  },
+  "Drop to post %Ln items to “%1”": {
+    "other": "松开以将 %Ln 个项目发布到“%1”"
+  },
   "Duration": "时长",
   "Edited": "已编辑",
   "Enter Code": "输入验证码",
+  "Enter the 6-digit code from your Apple device to finish signing in.": "请输入你 Apple 设备上的 6 位验证码以完成登录。",
   "Enter the 6-digit verification code sent to your trusted Apple device.": "输入发送到你受信任 Apple 设备的 6 位验证码。",
+  "Enter the 6-digit verification code.": "请输入 6 位验证码。",
+  "Enter your Apple Account email and password.": "请输入你的 Apple 账户邮箱和密码。",
+  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc 结束幻灯片放映，左右方向键切换，空格键暂停。",
+  "Everyone in this album will see them.": "此相簿中的所有人都会看到。",
+  "Explore Sample Library": "浏览示例图库",
+  "Export %Ln Originals…": {
+    "other": "导出 %Ln 个原片…"
+  },
   "Export Original": "导出原片",
+  "Export Original…": "导出原片…",
   "Export originals": "导出原片",
   "Exported %1": "已导出 %1",
   "Exported %1 of %Ln photos. %2": {
@@ -105,876 +478,509 @@
     "other": "已导出 %Ln 张照片"
   },
   "Favorite": "个人收藏",
+  "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "收藏、删除和上传照片，并编辑相簿。关闭后，Chitra 为只读。",
   "Favorites": "个人收藏",
   "File": "文件",
+  "Filter shortcuts": "筛选快捷键",
+  "Finding faces: %1 of %2": "正在查找面孔：%1 / %2",
+  "Finding faces…": "正在查找面孔…",
+  "Finish work after closing": "关闭后完成剩余工作",
+  "Finished indexing": "索引已完成",
+  "First or last photo": "第一张或最后一张照片",
   "Fit all photos": "显示所有照片",
-  "Go back or forward (or the mouse side buttons)": "后退或前进（或使用鼠标侧键）",
+  "Folders hold albums, not photos. Drop on an album inside it.": "文件夹仅用于整理相簿，不能直接存放照片。请拖放到其中的某个相簿上。",
   "Format": "格式",
+  "Format when dragging photos out": "拖出照片时的格式",
+  "Frees %1. Signing in again downloads the library from iCloud.": "可释放 %1。再次登录时会从 iCloud 下载图库。",
+  "GB": "GB",
+  "Get Info": "显示简介",
+  "Go": "转到",
+  "Go back or forward (or the mouse side buttons)": "后退或前进（或使用鼠标侧键）",
+  "Go back, close suggestions, or clear the search": "返回、关闭建议或结束搜索",
+  "Go to Date": "转到日期",
+  "Go to a date": "转到某个日期",
+  "Go to suggestions, then to the photos": "转到建议，再到照片",
+  "Go to the month above or below": "转到上方或下方的月份",
+  "Go to the top or the bottom": "转到顶部或底部",
   "Grid": "网格",
+  "Hide Info": "隐藏简介",
+  "Hide timeline when not in use": "不使用时隐藏时间线",
+  "How long each photo stays on screen.": "每张照片在屏幕上停留的时间。",
+  "Import Folder…": "导入文件夹…",
+  "Import…": "导入…",
+  "In a photo or video": "查看照片或视频时",
+  "Incorrect Apple Account email or password.": "Apple 账户邮箱或密码不正确。",
+  "Index More Photos…": "索引更多照片…",
+  "Index Photos…": "索引照片…",
+  "Index more photos?": "要索引更多照片吗？",
+  "Index photos": "索引照片",
+  "Index your photos?": "要为照片建立索引吗？",
+  "Indexed %1 of %2 photos for faces so far": "目前已为识别面孔索引 %1 / %2 张照片",
+  "Indexed %1 of %2 photos for faces.": "已为识别面孔索引 %1 / %2 张照片。",
+  "Indexing %1 of %2": "正在建立索引：%1 / %2",
+  "Indexing is running in a terminal": "终端中正在建立索引",
+  "Indexing paused": "索引已暂停",
+  "Indexing paused while offline": "离线时索引已暂停",
+  "Indexing paused, battery is low": "电池电量低，索引已暂停",
+  "Indexing paused, cache is full": "缓存已满，索引已暂停",
+  "Indexing your photos on this computer.": "正在这台电脑上为你的照片建立索引。",
+  "Indexing your photos on this computer. Downloads about %1 to start.": "正在这台电脑上为你的照片建立索引。开始时需下载约 %1。",
+  "Indexing your photos on this computer. Downloads about %1.": "正在这台电脑上为你的照片建立索引。需下载约 %1。",
+  "Indexing your photos on this computer. Downloads up to %1 to start.": "正在这台电脑上为你的照片建立索引。开始时最多下载 %1。",
+  "Indexing…": "正在建立索引…",
   "Info": "信息",
-  "More": "更多",
+  "Install uv to search photos": "安装 uv 以搜索照片",
+  "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "其中的照片会保留在你的图库中。相簿将从你的所有设备上消失，且此操作无法撤销。",
+  "JPEG": "JPEG",
+  "Keep it": "保留",
+  "Keep timeline open": "保持时间线展开",
+  "Keeps this item in your library": "将此项目保留在你的图库中",
+  "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "将你的点击、输入和搜索保存在这台电脑上，用于找出卡顿和错误。",
   "Keyboard Shortcuts": "键盘快捷键",
-  "Personal Library": "个人图库",
-  "Photo": "照片",
-  "This photo isn’t downloaded, and iCloud can’t be reached.": "此照片尚未下载，而且无法连接 iCloud。",
-  "Select a photo to see its details": "选择一张照片以查看详细信息",
-  "Shared Library": "共享图库",
-  "Both Libraries": "两个图库",
-  "Show Both Libraries": "显示两个图库",
-  "Library to show": "要显示的图库",
-  "No Shared Library photos here": "此处没有共享图库中的照片",
-  "No Personal Library photos here": "此处没有个人图库中的照片",
-  "Switch between both libraries, Personal and Shared": "在两个图库、个人图库和共享图库之间切换",
-  "Adding %Ln files to your Personal Library": {
-    "other": "正在将 %Ln 个文件添加到个人图库"
-  },
-  "Adding %Ln files to “%1” in your Personal Library": {
-    "other": "正在将 %Ln 个文件添加到个人图库的“%1”"
-  },
-  "Show in Places": "在“地点”中显示",
-  "Show or hide photo info; hold to peek": "显示或隐藏照片信息；按住可速览",
-  "Size": "大小",
-  "Status": "状态",
-  "Video": "视频",
-  "Live Photo": "实况照片",
+  "Kind: %1": "类型：%1",
   "LIVE": "实况",
+  "Larger, smaller or automatic thumbnails": "放大、缩小缩略图或设为自动",
   "Last Updated": "上次更新",
   "Library": "图库",
-  "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "此实况照片尚未下载，而且无法连接 iCloud。",
+  "Library on this computer": "这台电脑上的图库",
+  "Library removed from this computer.": "已从此电脑上移除图库。",
+  "Library removed. %1 freed.": "图库已移除，释放了 %1。",
+  "Library to show": "要显示的图库",
+  "Live Photo": "实况照片",
+  "Live Photos": "实况照片",
   "Loading Live Photo…": "正在载入实况照片…",
   "Loading full resolution…": "正在载入完整分辨率…",
-  "Loading photo…": "正在载入照片…",
   "Loading photo locations…": "正在载入照片位置…",
+  "Loading photo…": "正在载入照片…",
+  "Locked by the %1 environment variable.": "已由环境变量 %1 锁定。",
+  "Manual": "手动",
+  "Mark something that felt slow or wrong": "标记感觉缓慢或不对的地方",
+  "Marked. What just happened is kept for review.": "已标记。刚才发生的情况会保留以供检查。",
+  "Matched by face, so a few may be someone else.": "按面孔匹配，因此少数照片里可能是别人。",
+  "Media Types": "媒体类型",
   "Months": "月",
+  "Months run from 1 to 12": "月份范围为 1 到 12",
+  "More": "更多",
   "Most Photos": "照片最多",
+  "Move %1 to Recently Deleted?": "要将 %1 移到“最近删除”吗？",
+  "Move %Ln photos to Recently Deleted?": {
+    "other": "要将 %Ln 张照片移到“最近删除”吗？"
+  },
+  "Move around": "浏览",
+  "Move between photos": "在照片之间移动",
+  "Move this photo to Recently Deleted?": "要将这张照片移到“最近删除”吗？",
+  "Move this video to Recently Deleted?": "要将这个视频移到“最近删除”吗？",
+  "Moved photo to Recently Deleted": "已将照片移到“最近删除”",
+  "Moved video to Recently Deleted": "已将视频移到“最近删除”",
+  "Moves this item to iCloud Recently Deleted": "将此项目移到 iCloud 的“最近删除”",
   "Mute": "静音",
   "Mute or unmute video": "视频静音或取消静音",
   "Muted": "已静音",
   "My Albums": "我的相簿",
   "Name (A–Z)": "名称（A–Z）",
   "Name (Z–A)": "名称（Z–A）",
+  "Name people in Photos on your iPhone or Mac, and they’ll appear here.": "在 iPhone 或 Mac 的“照片”中为人物命名后，他们会显示在这里。",
+  "New Album": "新建相簿",
+  "New Album “%1”…": "新建相簿“%1”…",
+  "New Album…": "新建相簿…",
+  "No AI agent found. Install Claude Code or Codex, then try again.": "未找到 AI 代理。请安装 Claude Code 或 Codex，然后重试。",
+  "No Personal Library photos here": "此处没有个人图库中的照片",
+  "No Shared Library photos here": "此处没有共享图库中的照片",
+  "No app chooser is available, so %1 was sent to its default app.": "没有可用的应用选择器，已将 %1 交给默认应用。",
+  "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "没有可用的应用选择器。请安装 xdg-desktop-portal 以及适用于你桌面的后端（如 xdg-desktop-portal-gtk 或 xdg-desktop-portal-kde），然后重试。",
+  "No deletions to review": "没有要查看的删除",
   "No favorite photos yet": "尚无个人收藏照片",
-  "No photos in this album": "此相簿中没有照片",
+  "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "没有可用的文件选择器。请安装 xdg-desktop-portal 以及适用于你桌面的后端（如 xdg-desktop-portal-gtk 或 xdg-desktop-portal-kde），然后重试。",
+  "No location": "无位置信息",
+  "No matching shortcuts.": "没有匹配的快捷键。",
+  "No named people yet": "尚无已命名的人物",
   "No photos": "无照片",
+  "No photos added in the last 30 days": "最近 30 天内未添加照片",
+  "No photos are downloaded this time, because iCloud is offline or signed out.": "由于 iCloud 离线或已退出登录，这次不会下载照片。",
+  "No photos from %1 or later. Showing the closest earlier day, %2.": "没有 %1 及之后的照片。正在显示最近的较早日期：%2。",
+  "No photos from %1. Showing the next day with photos, %2.": "没有 %1 的照片。正在显示下一个有照片的日期：%2。",
+  "No photos here have a date.": "这里没有带日期的照片。",
+  "No photos here yet. They’ll be indexed as they arrive.": "这里还没有照片。照片到达后会编入索引。",
+  "No photos in this album": "此相簿中没有照片",
+  "No photos match": "没有符合的照片",
+  "No photos or videos to add.": "没有可添加的照片或视频。",
   "No photos with a location yet": "尚无包含位置信息的照片",
   "No photos yet": "尚无照片",
+  "No recently deleted photos": "没有最近删除的照片",
+  "None of these photos can be shown right now.": "这些照片目前都无法显示。",
+  "Not Now": "以后",
   "Nothing logged yet.": "尚无日志记录。",
+  "Nothing to paste. Copy a photo or a photo file first.": "没有可粘贴的内容。请先复制照片或照片文件。",
+  "One frame back or forward": "后退或前进一帧",
+  "Only files on this computer can be added. Save the image first, then add the file.": "只能添加这台电脑上的文件。请先保存图像，再添加文件。",
+  "Open": "打开",
+  "Open Config File": "打开配置文件",
+  "Open With…": "打开方式…",
+  "Open application menu": "打开应用程序菜单",
+  "Open context menu": "打开上下文菜单",
   "Open or close Places": "打开或关闭“地点”",
   "Open photo": "打开照片",
+  "Open photo or video with another app": "用其他应用打开照片或视频",
+  "Opens a sample library without signing in. Changes aren’t saved.": "无需登录即可打开示例图库。更改不会保存。",
+  "Opens config.toml in your text editor": "在文本编辑器中打开 config.toml",
+  "Or run this in a terminal:": "或者在终端中运行：",
+  "Original": "原件",
+  "Pan a zoomed photo": "平移已缩放的照片",
+  "Panoramas": "全景照片",
+  "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Chitra 缺少部分组件，无法同步。请重新安装 Chitra。",
   "Password": "密码",
+  "Paste": "粘贴",
+  "Paste into Album": "粘贴到相簿",
+  "Pasted image": "粘贴的图像",
   "Pause": "暂停",
+  "Pause Sync": "暂停同步",
+  "Pause or resume syncing": "暂停或继续同步",
+  "Paused": "已暂停",
+  "Pausing sync…": "正在暂停同步…",
   "Peek": "速览",
+  "People": "人物",
+  "Person: %1": "人物：%1",
+  "Personal Library": "个人图库",
+  "Photo": "照片",
   "Photo on map": "地图上的照片",
+  "Photos": "照片",
+  "Photos appear faster as you scroll.": "滚动时照片显示得更快。",
+  "Photos by month": "各月照片",
+  "Photos matching this view will appear here.": "符合此视图的照片会显示在这里。",
+  "Photos on this computer are still available.": "已保存在这台电脑上的照片仍可浏览。",
   "Photos with a location appear here as your library syncs.": "随着图库同步，带位置信息的照片会显示在这里。",
-  "Keep timeline open": "保持时间线展开",
+  "Photos you open still download": "打开的照片仍会下载",
   "Pinned": "已固定",
+  "Place: %1": "地点：%1",
   "Places": "地点",
   "Play": "播放",
   "Play Live Photo": "播放实况照片",
-  "Couldn’t play this video. %1": "无法播放此视频。%1",
-  "Press Esc to close": "按 Esc 键关闭",
-  "Quit": "退出",
-  "Sync now": "立即同步",
-  "Pause or resume syncing": "暂停或继续同步",
-  "Pause Sync": "暂停同步",
-  "Resume Sync": "继续同步",
-  "Region": "地区",
-  "Retry": "重试",
-  "Ribbon": "时间带",
-  "Search places…": "搜索地点…",
-  "Seek position": "播放进度",
-  "Choose a location on this computer.": "请选择这台电脑上的位置。",
-  "Shared Albums": "共享相簿",
-  "Show or hide the shortcuts": "显示或隐藏快捷键",
-  "Show sidebar": "显示边栏",
-  "Sign In": "登录",
-  "Sign Out": "退出登录",
-  "Sign in to iCloud": "登录 iCloud",
-  "Sign in to iCloud Photos": "登录 iCloud 照片",
-  "Sign in to iCloud Photos to start browsing.": "登录 iCloud 照片以开始浏览。",
-  "Sign in to iCloud to sync your Apple Photos library.": "登录 iCloud 以同步你的 Apple 照片图库。",
-  "Sort albums": "排序相簿",
-  "Sources": "来源",
-  "Still downloading. Drag again in a moment.": "仍在下载中。请稍后再拖移。",
-  "Stop Live Photo": "停止播放实况照片",
-  "Switch Years / Months / Days / All Photos": "切换年 / 月 / 日 / 所有照片",
-  "Switch timeline style": "切换时间线样式",
-  "Show timeline as a grid": "以网格显示时间线",
-  "Show timeline as a grid (T)": "以网格显示时间线（T）",
-  "Show timeline as a ribbon (T)": "以时间带显示时间线（T）",
-  "Show timeline as a ribbon": "以时间带显示时间线",
-  "The copy was interrupted. Try again.": "拷贝被中断。请重试。",
-  "The drag was interrupted. Try again.": "拖移被中断。请重试。",
-  "The video download was interrupted. Try again.": "视频下载被中断。请重试。",
-  "Syncing %1 of %2": "正在同步 %1 / %2",
-  "Syncing albums…": "正在同步相簿…",
-  "Updating photo details: %1 of %2": "正在更新照片详细信息：%1 / %2",
-  "Syncing people…": "正在同步人物…",
-  "Working in the background": "正在后台处理",
-  "Syncing library…": "正在同步图库…",
-  "The desktop file picker closed unexpectedly.": "桌面文件选择器意外关闭。",
-  "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "此照片图库由较新版本的 Chitra 创建（架构 %1；当前版本最高支持 %2）。请更新 Chitra 以打开它。图库未被更改。",
-  "Today": "今天",
-  "Show or hide the sidebar": "显示或隐藏边栏",
-  "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "这些照片中有太多尚未下载，无法直接拖移。请减少拖移数量，或使用“导出”。",
-  "Two-Factor Verification": "双重认证",
-  "Enter the 6-digit code from your Apple device to finish signing in.": "请输入你 Apple 设备上的 6 位验证码以完成登录。",
-  "Unknown Date": "未知日期",
-  "Unmute": "取消静音",
-  "VIDEO": "视频",
-  "This video isn’t downloaded, and iCloud can’t be reached.": "此视频尚未下载，而且无法连接 iCloud。",
-  "Video, %1": "视频，%1",
-  "View %Ln in area": {
-    "other": "查看区域内 %Ln 张照片"
-  },
-  "View Months →": "查看月份 →",
-  "Years": "年",
-  "Yesterday": "昨天",
-  "Larger, smaller or automatic thumbnails": "放大、缩小缩略图或设为自动",
-  "→ Days": "→ 日",
-  "→ All Photos": "→ 所有照片",
-  "→ Months": "→ 月",
-  "→ Years": "→ 年",
-  "Zoom in": "放大",
-  "Zoom out": "缩小",
-  "iCloud connected": "已连接 iCloud",
-  "Auto": "自动",
-  "Using %1 of %2 GB: thumbnails %3 GB, downloaded photos %4 GB": "已用 %1 GB / 共 %2 GB：缩略图 %3 GB，已下载的照片 %4 GB",
-  "Disk nearly full: the cache is limited to %1 GB until you free up space": "磁盘即将装满：在你释放空间前，缓存上限为 %1 GB",
-  "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "%1 起的缩略图会保留。更早的缩略图会在查看时重新下载。",
-  "Can’t reach iCloud": "无法连接 iCloud",
-  "Sync Now": "立即同步",
-  "Photos on this computer are still available.": "已保存在这台电脑上的照片仍可浏览。",
-  "Sync is paused. Press Shift+R to resume.": "同步已暂停。按 Shift+R 继续。",
-  "Sync paused": "同步已暂停",
-  "Pausing sync…": "正在暂停同步…",
-  "Photos you open still download": "打开的照片仍会下载",
-  "Resume": "继续",
-  "Retry iCloud connection": "重试连接 iCloud",
-  "Verification required": "需要验证",
-  "iCloud access blocked": "iCloud 访问受阻",
-  "iCloud sign-in expired": "iCloud 登录已过期",
-  "iCloud status: %1": "iCloud 状态：%1",
-  "Your iCloud sign-in expired. Sign in again to keep syncing.": "你的 iCloud 登录已过期。请重新登录以继续同步。",
-  "Syncing will stay paused.": "同步将保持暂停。",
-  "Review": "查看",
-  "Not Now": "以后",
-  "Deleted from iCloud": "已从 iCloud 删除",
-  "No deletions to review": "没有要查看的删除",
-  "%Ln photos were deleted from iCloud. Remove them here too?": {
-    "other": "%Ln 张照片已从 iCloud 删除。要从这台电脑上也移除吗？"
-  },
-  "iCloud is offline or signed out.": "iCloud 已离线或已退出登录。",
-  "iCloud needs attention": "iCloud 需要处理",
-  "Syncing with iCloud": "正在与 iCloud 同步",
-  "Different Apple Account": "不同的 Apple 账户",
-  "The photos on this computer belong to another Apple Account.": "这台电脑上的照片属于另一个 Apple 账户。",
-  "You signed in as %1, but the photos on this computer belong to a different Apple Account. Chitra works with one account at a time.": "你当前登录的是 %1，但这台电脑上的照片属于另一个 Apple 账户。Chitra 每个图库仅保留一个账户。",
-  "Clear and Continue removes the old library, with its downloaded photos and videos, from this computer. Nothing is deleted from iCloud.": "“清除并继续”会从此电脑上移除旧图库及其已下载的照片和视频。iCloud 中的任何内容都不会被删除。",
-  "Cancel signs you out and keeps the old library, so you can still browse it offline.": "“取消”会退出当前登录并保留旧图库，以便你仍可离线浏览。",
-  "Clear and Continue": "清除并继续",
-  "Removes the old library from this computer": "从此电脑上移除旧图库",
-  "Cancel": "取消",
-  "Signs out and keeps the old library": "退出登录并保留旧图库",
-  "Sign out of iCloud?": "要退出登录 iCloud 吗？",
-  "Chitra will stop syncing on this computer. Your photos stay in iCloud and on your other devices.": "Chitra 将停止在这台电脑上同步。你的照片仍保留在 iCloud 和你的其他设备上。",
-  "The library on this computer": "此电脑上的图库",
-  "Keep it": "保留",
-  "Remove it": "移除",
-  "Frees %1. Signing in again downloads the library from iCloud.": "可释放 %1。再次登录时会从 iCloud 下载图库。",
-  "Signing in again downloads the library from iCloud.": "再次登录时会从 iCloud 下载图库。",
-  "Sign Out and Remove": "退出登录并移除",
-  "Remove the library from this computer?": "要从此电脑上移除图库吗？",
-  "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "这会释放 %1。你的照片仍保留在 iCloud 中，再次登录时会下载图库。",
-  "Your photos stay in iCloud, and signing in again downloads the library.": "你的照片仍保留在 iCloud 中，再次登录时会下载图库。",
-  "Remove": "移除",
-  "Sign Out…": "退出登录…",
-  "Remove Library from This Computer…": "从此电脑上移除图库…",
-  "Removing the library from this computer…": "正在从此电脑上移除图库…",
-  "Your photos stay in iCloud.": "你的照片仍保留在 iCloud 中。",
-  "Show account and sync details": "显示账户和同步详情",
-  "Signed out. Your library is still here to browse offline.": "已退出登录。你仍可离线浏览图库。",
-  "Library removed. %1 freed.": "图库已移除，释放了 %1。",
-  "Library removed from this computer.": "已从此电脑上移除图库。",
-  "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "无法从此电脑上移除整个图库。Chitra 会在下次启动时重试。",
-  "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
-    "other": "可离线浏览 %Ln 张照片。使用此电脑账户的任何人仍可看到它们。"
-  },
-  "%Ln photos waiting to upload will continue when you sign in again.": {
-    "other": "%Ln 张等待上传的照片会在你再次登录后继续上传。"
-  },
-  "%Ln photos waiting to upload will be canceled.": {
-    "other": "%Ln 张等待上传的照片将被取消。"
-  },
-  "%Ln were pasted into Chitra and may have no other copy.": {
-    "other": "其中 %Ln 张是粘贴到 Chitra 的，可能没有其他副本。"
-  },
-  "Choose…": "选择…",
-  "Apple Account (email)": "Apple 账户（电子邮箱）",
-  "Chitra %1": "Chitra %1",
-  "Copy Diagnostics": "复制诊断信息",
-  "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Chitra 缺少部分组件，无法同步。请重新安装 Chitra。",
-  "Chitra can’t sync a library on this drive. Keep it on a local disk.": "Chitra 无法同步此驱动器上的图库。请将其放在本地磁盘上。",
-  "Diagnostics": "诊断",
-  "Diagnostics copied. Check for private details before sharing.": "已拷贝诊断信息。分享前请检查是否包含隐私内容。",
-  "Enter your Apple Account email and password.": "请输入你的 Apple 账户邮箱和密码。",
-  "Enter the 6-digit verification code.": "请输入 6 位验证码。",
-  "Photos matching this view will appear here.": "符合此视图的照片会显示在这里。",
-  "Signing in to iCloud…": "正在登录 iCloud…",
-  "Syncing your library…": "正在同步你的图库…",
-  "Verify": "验证",
-  "Verifying code…": "正在验证验证码…",
-  "Can’t play videos. Check that Qt Multimedia and FFmpeg codecs are installed.": "无法播放视频。请检查是否已安装 Qt Multimedia 和 FFmpeg 编解码器。",
-  "Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.": "登录信息会直接发送给 Apple。Chitra 绝不保存你的密码，也不收集使用数据。",
-  "Sync stopped unexpectedly. Your photos on this computer are safe.": "同步意外停止。这台电脑上的照片安然无恙。",
-  "Chitra is already open with this library.": "Chitra 已打开此图库。",
-  "iCloud sync unavailable": "iCloud 同步不可用",
-  "Context menu": "上下文菜单",
-  "Open": "打开",
-  "Open With…": "打开方式…",
-  "Open photo or video with another app": "用其他应用打开照片或视频",
-  "Downloading original to open it…": "正在下载原片以便打开…",
-  "Couldn’t open %1. %2": "无法打开 %1。%2",
-  "No app chooser is available, so %1 was sent to its default app.": "没有可用的应用选择器，已将 %1 交给默认应用。",
-  "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "没有可用的应用选择器。请安装 xdg-desktop-portal 以及适用于你桌面的后端（如 xdg-desktop-portal-gtk 或 xdg-desktop-portal-kde），然后重试。",
-  "The app chooser couldn’t be opened.": "无法打开应用选择器。",
-  "Get Info": "显示简介",
-  "Hide Info": "隐藏简介",
-  "Export Original…": "导出原片…",
-  "Export %Ln Originals…": {
-    "other": "导出 %Ln 个原片…"
-  },
-  "Select": "选择",
-  "Deselect": "取消选择",
-  "Select Day": "选择当天",
-  "Deselect Day": "取消选择当天",
-  "Select or deselect the photo’s whole day": "选择或取消选择照片所在的整天",
-  "Clear Selection": "清除选择",
-  "Actual Size": "实际大小",
-  "Zoom to Fit": "缩放以适合窗口",
-  "Open context menu": "打开上下文菜单",
-  "Delete…": "删除…",
-  "Delete": "删除",
-  "Delete Photo": "删除照片",
-  "Delete Video": "删除视频",
-  "Move %1 to Recently Deleted?": "要将 %1 移到“最近删除”吗？",
-  "Move this photo to Recently Deleted?": "要将这张照片移到“最近删除”吗？",
-  "Move this video to Recently Deleted?": "要将这个视频移到“最近删除”吗？",
-  "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "这会将其从你所有设备上的 iCloud 照片图库中移除。你可以在 30 天内通过 iCloud.com 或 Apple 设备上的“最近删除”恢复它。",
-  "Moves this item to iCloud Recently Deleted": "将此项目移到 iCloud 的“最近删除”",
-  "Keeps this item in your library": "将此项目保留在你的图库中",
-  "Moved photo to Recently Deleted": "已将照片移到“最近删除”",
-  "Moved video to Recently Deleted": "已将视频移到“最近删除”",
-  "Couldn’t delete photo from iCloud. Try again.": "无法从 iCloud 删除照片。请重试。",
-  "Couldn’t delete video from iCloud. Try again.": "无法从 iCloud 删除视频。请重试。",
-  "Media Types": "媒体类型",
-  "Videos": "视频",
-  "Live Photos": "实况照片",
+  "Play or pause a video, or close a photo": "播放或暂停视频，或关闭照片",
   "Portrait": "人像",
-  "Panoramas": "全景照片",
-  "Time-lapse": "延时摄影",
-  "Slo-mo": "慢动作",
-  "Bursts": "连拍快照",
-  "Screenshots": "截屏",
-  "Animated": "动图",
-  "Recently Added": "最近添加",
-  "Utilities": "更多项目",
-  "Recently Deleted": "最近删除",
-  "%Ln days": {
-    "other": "%Ln 天"
+  "Post": "发布",
+  "Post %Ln Photos to “%1”?": {
+    "other": "将 %Ln 张照片发布到“%1”？"
   },
-  "No recently deleted photos": "没有最近删除的照片",
-  "No photos added in the last 30 days": "最近 30 天内未添加照片",
-  "%1 is already in iCloud.": "%1 已在 iCloud 中。",
-  "Add": "添加",
-  "Add Folder to iCloud": "将文件夹添加到 iCloud",
-  "Adding %Ln files to iCloud": {
-    "other": "正在将 %Ln 个文件添加到 iCloud"
-  },
-  "Changes to iCloud are off. Turn on “Allow changes to iCloud” in Preferences, then restart Chitra.": "对 iCloud 的更改已关闭。请在偏好设置中打开“允许更改 iCloud”，然后重新启动 Chitra。",
-  "Some settings in config.toml aren’t valid. See Diagnostics for details.": "config.toml 中的部分设置无效。详情请查看“诊断”。",
-  "Can’t add to iCloud right now": "目前无法添加到 iCloud",
-  "Add %Ln files from “%1” to iCloud?": {
-    "other": "要将“%1”中的 %Ln 个文件添加到 iCloud 吗？"
-  },
-  "Add %Ln files to iCloud?": {
-    "other": "要将 %Ln 个文件添加到 iCloud 吗？"
-  },
-  "Add photos and videos from this computer to iCloud": "将这台电脑上的照片和视频添加到 iCloud",
-  "Add photos and videos to iCloud (Ctrl+Shift+I)": "将照片和视频添加到 iCloud（Ctrl+Shift+I）",
-  "Add to iCloud": "添加到 iCloud",
-  "Can’t add photos while iCloud isn’t connected. Sign in or check the connection, then try again.": "未连接 iCloud 时无法添加照片。请登录或检查网络连接后重试。",
-  "Couldn’t add these files to iCloud.": "无法将这些文件添加到 iCloud。",
-  "Couldn’t save the pasted image.": "无法保存粘贴的图像。",
-  "Didn’t add %Ln files.": {
-    "other": "未添加 %Ln 个文件。"
-  },
-  "Discard Failed Uploads": "放弃失败的上传",
-  "Discard Upload": "放弃上传",
-  "Don’t add these files (Ctrl+Z)": "不添加这些文件（Ctrl+Z）",
-  "iCloud didn’t accept this file.": "iCloud 未接受此文件。",
-  "Import…": "导入…",
-  "Import Folder…": "导入文件夹…",
-  "%Ln files couldn’t be uploaded": {
-    "other": "%Ln 个文件无法上传"
-  },
-  "%Ln uploads waiting for iCloud": {
-    "other": "%Ln 个上传任务正在等待 iCloud"
-  },
-  "%Ln files waiting to upload": {
-    "other": "%Ln 个文件正在等待上传"
-  },
-  "%Ln uploads waiting: changes to iCloud are off": {
-    "other": "%Ln 个上传任务正在等待：对 iCloud 的更改已关闭"
-  },
-  "No photos or videos to add.": "没有可添加的照片或视频。",
-  "Nothing to paste. Copy a photo or a photo file first.": "没有可粘贴的内容。请先复制照片或照片文件。",
-  "Only files on this computer can be added. Save the image first, then add the file.": "只能添加这台电脑上的文件。请先保存图像，再添加文件。",
-  "Pasted image": "粘贴的图像",
-  "Retry Failed Uploads": "重试失败的上传",
-  "Retry Upload": "重试上传",
-  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
-    "other": "已跳过 %1 以及另外 %Ln 个文件：iCloud 不接受这些文件类型。"
-  },
-  "Skipped %1: iCloud doesn’t take this kind of file.": "已跳过 %1：iCloud 不接受此文件类型。",
-  "Still adding the last files. Try again in a moment.": "仍在添加上一批文件。请稍后重试。",
-  "The file is no longer there.": "文件已不存在。",
-  "They upload to your iCloud Photos library and appear on your devices. The files on this computer stay where they are.": "它们将上传到你的 iCloud 照片图库并显示在你的各台设备上。这台电脑上的文件会保留在原位。",
-  "Undo": "撤销",
-  "Upload failed": "上传失败",
-  "Uploading": "正在上传",
-  "Uploading %Ln files to iCloud…": {
-    "other": "正在将 %Ln 个文件上传到 iCloud…"
-  },
-  "Waiting to upload": "等待上传",
-  "Undo adding files": "撤销添加文件",
-  "This file is still uploading to iCloud.": "此文件仍在上传至 iCloud。",
-  "Paste": "粘贴",
-  "Upload paused": "上传已暂停",
-  "Drop to add %Ln items to iCloud Photos": {
-    "other": "松开以将 %Ln 个项目添加到 iCloud 照片"
-  },
-  "This album can’t take photos. Choose an album of your own.": "此相簿无法添加照片。请选择你自己的相簿。",
   "Post %Ln files to “%1”?": {
     "other": "要将 %Ln 个文件发布到“%1”吗？"
   },
-  "They’re also added to your iCloud Photos library.": "它们也会添加到你的 iCloud 照片图库。",
-  "Folders hold albums, not photos. Drop on an album inside it.": "文件夹仅用于整理相簿，不能直接存放照片。请拖放到其中的某个相簿上。",
-  "Untitled Album": "未命名相簿",
-  "%1 was added to iCloud, but not to the album.": "%1 已添加到 iCloud，但未添加到该相簿。",
-  "Can’t add to albums right now": "目前无法添加到相簿",
-  "Add Photos…": "添加照片…",
-  "Add Folder…": "添加文件夹…",
-  "Paste into Album": "粘贴到相簿",
-  "Delete Album…": "删除相簿…",
-  "Delete Album": "删除相簿",
-  "Delete “%1”?": "要删除“%1”吗？",
-  "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "其中的照片会保留在你的图库中。相簿将从你的所有设备上消失，且此操作无法撤销。",
-  "Deleted “%1”.": "已删除“%1”。",
-  "Couldn’t delete “%1”. Try again.": "无法删除“%1”。请重试。",
-  "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "iCloud 未确认删除“%1”。请先查看你的相簿，再重试。",
-  "Add %Ln files to “%1”?": {
-    "other": "要将 %Ln 个文件添加到“%1”吗？"
+  "Post to Shared Album": "发布到共享相簿",
+  "Posted %Ln photos to “%1”.": {
+    "other": "已将 %Ln 张照片发布到“%1”。"
   },
-  "Add %Ln files from “%1” to “%2”?": {
-    "other": "要将“%1”中的 %Ln 个文件添加到“%2”吗？"
+  "Posting %1 of %2 to “%3”…": "正在发布到“%3”：%1 / %2…",
+  "Posting %Ln photos to “%1”…": {
+    "other": "正在将 %Ln 张照片发布到“%1”…"
   },
-  "Adding %Ln files to “%1”": {
-    "other": "正在将 %Ln 个文件添加到“%1”"
-  },
-  "Drop to add %Ln items to “%1”": {
-    "other": "松开以将 %Ln 个项目添加到“%1”"
-  },
-  "Drop to post %Ln items to “%1”": {
-    "other": "松开以将 %Ln 个项目发布到“%1”"
-  },
-  "This Shared Album doesn’t take photos from Chitra.": "此共享相簿不接受来自 Chitra 的照片。",
-  "Answer the open question first, then add these files again.": "请先回应当前打开的提示，然后再重新添加这些文件。",
-  "Skipped %Ln files still uploading to iCloud.": {
-    "other": "已排除 %Ln 个仍在上传至 iCloud 的文件。"
-  },
-  "iCloud can’t take new albums from Chitra right now.": "目前无法通过 Chitra 在 iCloud 中创建新相簿。",
-  "Add %Ln files to a new album?": {
-    "other": "要将 %Ln 个文件添加到新相簿吗？"
-  },
-  "Creating “%1” in iCloud…": "正在 iCloud 中创建“%1”…",
-  "Couldn’t create “%1” in iCloud. Nothing was added.": "无法在 iCloud 中创建“%1”。未添加任何内容。",
-  "Drop to add %Ln items to a new album": {
-    "other": "松开以将 %Ln 个项目添加到新相簿"
-  },
-  "Album name": "相簿名称",
-  "Another app wants to create this album in iCloud with %Ln items.": {
-    "other": "另一个程序请求在 iCloud 中创建此相簿，包含 %Ln 个项目。"
-  },
-  "%Ln proposed items can’t be added and are left out.": {
-    "other": "%Ln 个建议的项目无法添加，已排除。"
-  },
-  "Create Album": "创建相簿",
-  "Created “%1”, but iCloud didn’t confirm adding %Ln items. Check the album before trying again.": {
-    "other": "已创建“%1”，但 iCloud 未确认添加 %Ln 个项目。请先查看相簿，再重试。"
-  },
-  "Created “%1”, but %Ln items couldn’t be added.": {
-    "other": "已创建“%1”，但有 %Ln 个项目无法添加。"
-  },
-  "Created “%1” with %Ln items.": {
-    "other": "已创建“%1”，包含 %Ln 个项目。"
-  },
-  "New Album": "新建相簿",
-  "Sample library": "示例图库",
-  "Closes the sample library and opens Chitra to sign in": "关闭示例图库并打开 Chitra 登录界面",
-  "Explore Sample Library": "浏览示例图库",
-  "Opens a sample library without signing in. Changes aren’t saved.": "无需登录即可打开示例图库。更改不会保存。",
-  "%1 in %2": "%1（单位：%2）",
-  "Allow changes to iCloud": "允许更改 iCloud",
-  "Finish work after closing": "关闭后完成剩余工作",
-  "Syncing, uploads and indexing finish in the background, then Chitra quits.": "同步、上传和索引会在后台完成，之后 Chitra 退出。",
-  "Auto uses up to 10% of the disk, less when it’s nearly full.": "“自动”最多使用磁盘的 10%，磁盘将满时会更少。",
-  "Cache limit": "缓存上限",
-  "Space for photos kept on this computer.": "用于在这台电脑上保存照片的空间。",
-  "Photos appear faster as you scroll.": "滚动时照片显示得更快。",
-  "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "收藏、删除和上传照片，并编辑相簿。关闭后，Chitra 为只读。",
-  "Start in": "启动时显示",
-  "The view you see when Chitra opens.": "打开 Chitra 时看到的视图。",
-  "Videos and Live Photos open without sound.": "视频和实况照片打开时没有声音。",
-  "How long each photo stays on screen.": "每张照片在屏幕上停留的时间。",
-  "Format when dragging photos out": "拖出照片时的格式",
-  "Automatic picks what the other app accepts.": "“自动”会选择对方应用接受的格式。",
-  "Index photos": "索引照片",
-  "Chitra indexes your photos on this computer so you can search them. Automatic also downloads photos from iCloud to index them.": "Chitra 在这台电脑上为照片建立索引，方便你搜索。“自动”还会从 iCloud 下载照片来建立索引。",
-  "Library on this computer": "这台电脑上的图库",
-  "Viewing": "查看",
-  "GB": "GB",
+  "Posting to “%1”…": "正在发布到“%1”…",
   "Preferences": "偏好设置",
-  "Download previews ahead of time": "提前下载预览图",
-  "Changes save automatically.": "更改会自动保存。",
-  "Sections": "分类",
-  "Set %1 automatically": "自动设置%1",
-  "Locked by the %1 environment variable.": "已由环境变量 %1 锁定。",
-  "Applies the next time Chitra starts.": "将在下次启动 Chitra 时生效。",
-  "Couldn’t save the setting to config.toml. See Diagnostics for details.": "无法将设置保存到 config.toml。打开“诊断”（D）查看详情。",
-  "Reset": "重置",
-  "Reset %1 to its default": "将“%1”重置为默认值",
-  "Open Config File": "打开配置文件",
-  "Opens config.toml in your text editor": "在文本编辑器中打开 config.toml",
-  "There’s no config.toml in this session.": "当前会话没有 config.toml。",
-  "Couldn’t create %1. See Diagnostics for details.": "无法创建 %1。打开“诊断”（D）查看详情。",
-  "Couldn’t open %1. Is there an app for text files?": "无法打开 %1。是否已安装文本文件应用？",
-  "Advanced Data Protection is blocking Chitra. On your iPhone, turn on Settings → your name → iCloud → Access iCloud Data on the Web, then retry.": "高级数据保护正在阻止 Chitra。请在 iPhone 上前往“设置”→ 你的姓名 → iCloud，打开“通过网页访问 iCloud 数据”，然后重试。",
-  "Sign in first.": "请先登录。",
-  "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again.": "此 Apple 账户已被锁定。请在 iforgot.apple.com 解锁后再试。",
-  "Chitra doesn’t support signing in with security keys yet.": "iCloud 登录暂不支持硬件安全密钥。",
-  "iCloud Photos is turned off for this Apple Account.": "此 Apple 账户尚未启用 iCloud 照片。",
-  "Couldn’t reach iCloud. Check your internet connection and try again.": "无法连接到 Apple 的 iCloud 服务器。请检查互联网连接后重试。",
-  "Incorrect Apple Account email or password.": "Apple 账户邮箱或密码不正确。",
-  "Chitra needs two-factor authentication. Turn it on for your Apple Account, then sign in again.": "Chitra 需要双重认证。请为你的 Apple 账户开启双重认证，然后重新登录。",
-  "That code isn’t right. Try again.": "验证码不正确。请重试。",
-  "Chitra menu": "Chitra 菜单",
-  "Open application menu": "打开应用程序菜单",
   "Preferences…": "偏好设置…",
-  "About Chitra": "关于 Chitra",
-  "iCloud Photos for Linux": "适用于 Linux 的 iCloud 照片",
-  "Automatic": "自动",
-  "JPEG": "JPEG",
-  "Original": "原件",
-  "Start videos muted": "视频默认静音播放",
-  "Go to Date": "转到日期",
-  "Go to a date": "转到某个日期",
-  "Date": "日期",
-  "Go": "转到",
-  "%1 has no day %2": "%1没有%2日",
-  "Months run from 1 to 12": "月份范围为 1 到 12",
-  "There is no year 0": "没有 0 年",
-  "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "年、月或日，例如 2019、2019-07 或 2019-07-14",
-  "No photos here have a date.": "这里没有带日期的照片。",
-  "No photos from %1 or later. Showing the closest earlier day, %2.": "没有 %1 及之后的照片。正在显示最近的较早日期：%2。",
-  "No photos from %1. Showing the next day with photos, %2.": "没有 %1 的照片。正在显示下一个有照片的日期：%2。",
-  "Go to the top or the bottom": "转到顶部或底部",
-  "Go to the month above or below": "转到上方或下方的月份",
-  "Select every photo in the view": "选择视图中的所有照片",
-  "%1, %2": "%1，%2",
-  "%1, favorite": "%1，个人收藏",
-  "%1, selected": "%1，已选择",
-  "Slideshow": "幻灯片放映",
-  "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc 结束幻灯片放映，左右方向键切换，空格键暂停。",
-  "None of these photos can be shown right now.": "这些照片目前都无法显示。",
-  "Paused": "已暂停",
-  "Slideshow: Esc ends, ← → step, Space pauses": "幻灯片放映：Esc 结束，← → 切换，空格键暂停",
-  "seconds": "秒",
-  "Connect AI Agents": "连接 AI 代理",
-  "Chitra is connected to %1. Start a new agent session to use it.": "Chitra 已连接到 %1。开始新的代理会话即可使用。",
-  "Chitra is connected to %1 and %2. Start a new agent session to use it.": "Chitra 已连接到 %1 和 %2。开始新的代理会话即可使用。",
-  "No AI agent found. Install Claude Code or Codex, then try again.": "未找到 AI 代理。请安装 Claude Code 或 Codex，然后重试。",
-  "Couldn’t connect Chitra to %1.": "无法将 Chitra 连接到 %1。",
-  "Couldn’t connect Chitra to %1 or %2.": "无法将 Chitra 连接到 %1 或 %2。",
-  "Person: %1": "人物：%1",
-  "Date: %1": "日期：%1",
-  "Text in photos: %1": "照片中的文字：%1",
-  "Will search:": "将搜索：",
-  "photos of “%1”": "“%1”的照片",
-  "Place: %1": "地点：%1",
-  "Album: %1": "相簿：%1",
-  "Kind: %1": "类型：%1",
-  "Camera: %1": "相机：%1",
-  "Change how this is understood": "更改理解方式",
-  "Searching…": "正在搜索…",
-  "Remove %1": "移除%1",
-  "Search photos": "搜索照片",
-  "Clear search": "清除搜索",
-  "No photos match": "没有符合的照片",
-  "Your photos aren’t indexed yet": "照片尚未索引",
-  "Your photos need indexing again after an update": "更新后需要重新索引照片",
-  "Your photos haven’t been indexed for text yet": "尚未索引照片中的文字",
-  "Your photos haven’t been indexed for faces yet": "尚未索引照片中的面孔",
-  "Can’t recognize %1 yet": "暂时无法识别%1",
-  "Search needs uv": "搜索需要 uv",
-  "Search needs to be set up again": "需要重新设置搜索",
-  "The sample library can’t be searched by content": "示例图库无法按内容搜索",
-  "Couldn’t search your photos": "无法搜索你的照片",
-  "Try other words, or remove a part of the search.": "请尝试其他词语，或移除部分搜索条件。",
-  "Chitra needs this person’s face picture from iCloud. It arrives as your library syncs.": "Chitra 需要从 iCloud 获取此人的面孔图片。图库同步时会一并下载。",
-  "Chitra indexes your photos with uv, a free tool that isn’t installed yet. Install it with your package manager, then try again.": "Chitra 使用免费工具 uv 索引照片，但它尚未安装。请用软件包管理器安装，然后重试。",
-  "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "可以试试日期、地点、相簿或视频等类型。在你自己的图库中，还可以按照片内容搜索。",
-  "Try again. If it keeps happening, see Diagnostics for details.": "请重试。如果问题反复出现，请查看“诊断”了解详情。",
-  "Copied": "已复制",
-  "No photos are downloaded this time, because iCloud is offline or signed out.": "由于 iCloud 离线或已退出登录，这次不会下载照片。",
-  "%1 wasn’t found in any photo indexed so far.": "在目前已索引的照片中未找到 %1。",
+  "Press Esc to close": "按 Esc 键关闭",
   "Press Esc to go back to People.": "按 Esc 返回“人物”。",
   "Press Esc to go back to your photos.": "按 Esc 返回照片。",
-  "Search": "搜索",
-  "Search photos, or places in Places": "搜索照片，或在“地点”中搜索地点",
-  "Best %Ln matches": {
-    "other": "最匹配的 %Ln 张"
-  },
-  "People": "人物",
-  "Indexed %1 of %2 photos for faces so far": "目前已为识别面孔索引 %1 / %2 张照片",
-  "Couldn’t count each person’s photos": "无法统计每个人的照片数量",
-  "No named people yet": "尚无已命名的人物",
-  "Name people in Photos on your iPhone or Mac, and they’ll appear here.": "在 iPhone 或 Mac 的“照片”中为人物命名后，他们会显示在这里。",
-  "Matched by face, so a few may be someone else.": "按面孔匹配，因此少数照片里可能是别人。",
-  "These are weak matches and may be someone else.": "这些匹配的相似度较低，可能是别人。",
-  "Checking what’s needed…": "正在检查需要什么…",
-  "All available photos are indexed.": "所有可用照片均已索引。",
-  "Finished indexing": "索引已完成",
-  "Your photos stay on this computer.": "你的照片只保留在这台电脑上，不会外传。",
-  "Indexing is running in a terminal": "终端中正在建立索引",
-  "The photos on this computer are indexed, but more couldn’t be downloaded.": "这台电脑上的照片已索引，但无法下载更多照片。",
-  "The photos on this computer are indexed. The rest need iCloud, which is offline or signed out.": "这台电脑上的照片已索引。其余照片需要 iCloud，但 iCloud 离线或已退出登录。",
-  "Chitra indexes your photos so you can search by what’s in them, their text and the people you’ve named.": "Chitra 会索引你的照片，让你可以按照片内容、其中的文字和你命名的人物来搜索。",
-  "Chitra indexes the new photos on this computer.": "Chitra 会索引这台电脑上的新照片。",
-  "Couldn’t download search files. Check your connection and try again.": "无法下载搜索文件。请检查网络连接后重试。",
-  "Downloading photos to index: %1 of %2": "正在下载要索引的照片：%1 / %2",
-  "Downloading search files…": "正在下载搜索文件…",
-  "Downloading search files: %1 of %2": "正在下载搜索文件：%1 / %2",
-  "Downloading graphics card support (%1)…": "正在下载显卡支持组件（%1）…",
-  "Downloads about %1 first.": "首先需下载约 %1。",
-  "Downloads up to %1 first.": "首先需下载最多 %1。",
-  "Done, but %Ln photos couldn’t be downloaded. You can try again later.": {
-    "other": "已完成，但有 %Ln 张照片无法下载。你可以稍后重试。"
-  },
-  "Indexing…": "正在建立索引…",
-  "Search isn’t ready yet": "搜索尚未就绪",
-  "Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.": "Chitra 正在索引你的照片。期间你可以照常使用，照片只保留在这台电脑上。",
-  "Indexing paused": "索引已暂停",
-  "Indexing paused, battery is low": "电池电量低，索引已暂停",
-  "Indexing paused while offline": "离线时索引已暂停",
-  "Indexing paused, cache is full": "缓存已满，索引已暂停",
-  "Some photos aren’t indexed yet": "部分照片尚未索引",
-  "Indexed %1 of %2 photos for faces.": "已为识别面孔索引 %1 / %2 张照片。",
-  "Finding faces…": "正在查找面孔…",
-  "Resume Indexing": "继续建立索引",
-  "Indexing your photos on this computer.": "正在这台电脑上为你的照片建立索引。",
-  "Indexing your photos on this computer. Downloads about %1.": "正在这台电脑上为你的照片建立索引。需下载约 %1。",
-  "Indexing your photos on this computer. Downloads up to %1 to start.": "正在这台电脑上为你的照片建立索引。开始时最多下载 %1。",
-  "Indexing your photos on this computer. Downloads about %1 to start.": "正在这台电脑上为你的照片建立索引。开始时需下载约 %1。",
-  "Downloaded photos only": "仅已下载的照片",
-  "Manual": "手动",
-  "No photos here yet. They’ll be indexed as they arrive.": "这里还没有照片。照片到达后会编入索引。",
-  "Some photos aren’t indexed. Automatic downloads are off.": "部分照片未索引。自动下载已关闭。",
-  "%Ln photos to download": {
-    "other": "还有 %Ln 张照片要下载"
-  },
-  "With a supported NVIDIA graphics card, it’s faster and downloads another %1.": "如果有受支持的 NVIDIA 显卡，速度会更快，并另外下载 %1。",
-  "Downloads up to %1 more to use your NVIDIA graphics card.": "为使用你的 NVIDIA 显卡，还需下载最多 %1。",
-  "Index more photos?": "要索引更多照片吗？",
-  "Index More Photos…": "索引更多照片…",
-  "Indexing %1 of %2": "正在建立索引：%1 / %2",
-  "Couldn’t index your photos. See Diagnostics for details.": "无法索引你的照片。详情请查看“诊断”。",
-  "Finding faces: %1 of %2": "正在查找面孔：%1 / %2",
-  "Or run this in a terminal:": "或者在终端中运行：",
-  "Reading text in photos: %1 of %2": "正在读取照片中的文字：%1 / %2",
-  "Search is ready": "搜索已就绪",
-  "Index your photos?": "要为照片建立索引吗？",
-  "Index Photos…": "索引照片…",
-  "Some search files are missing and need to be downloaded again.": "部分搜索文件缺失，需要重新下载。",
-  "Start": "开始",
-  "Stop": "停止",
-  "Stopped. Your progress is saved.": "已停止。进度已保存。",
-  "Stopping…": "正在停止…",
-  "This can take a while in a large library.": "图库较大时，可能需要一段时间。",
-  "Chitra indexes your photos once, so you can search by what’s in them. Your photos stay on this computer.": "Chitra 只需索引一次照片，之后你就可以按照片内容搜索。照片只保留在这台电脑上。",
-  "Your photos stay on this computer. You can stop at any time and continue later.": "照片只保留在这台电脑上。你可以随时停止，以后再继续。",
-  "%Ln more are left for another time.": {
-    "other": "还有 %Ln 张留待下次。"
-  },
-  "About %Ln hours left in this step": {
-    "other": "此步骤大约还需 %Ln 小时"
-  },
-  "About %Ln minutes left in this step": {
-    "other": "此步骤大约还需 %Ln 分钟"
-  },
-  "Done. %Ln photos are left for another time.": {
-    "other": "已完成。还有 %Ln 张照片留待下次。"
-  },
-  "Downloads larger versions of %Ln photos from iCloud, a few MB each, to read their text.": {
-    "other": "将从 iCloud 下载 %Ln 张照片的较大版本（每张几 MB），以读取其中的文字。"
-  },
-  "Downloads thumbnails of %Ln photos from iCloud, about %1, to find faces.": {
-    "other": "将从 iCloud 下载 %Ln 张照片的缩略图（约 %1），用于查找面孔。"
-  },
-  "Add %Ln Photos to Favorites": {
-    "other": "将 %Ln 张照片添加到个人收藏"
-  },
-  "Remove %Ln Photos from Favorites": {
-    "other": "从个人收藏移除 %Ln 张照片"
-  },
-  "Copy %Ln Photos": {
-    "other": "复制 %Ln 张照片"
-  },
-  "Delete %Ln Photos": {
-    "other": "删除 %Ln 张照片"
-  },
-  "Select up to %Ln photos at a time": {
-    "other": "一次最多选择 %Ln 张照片"
-  },
-  "Move %Ln photos to Recently Deleted?": {
-    "other": "要将 %Ln 张照片移到“最近删除”吗？"
-  },
-  "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "这会将它们从你所有设备上的 iCloud 照片图库中移除。你可以在 30 天内通过 iCloud.com 或 Apple 设备上的“最近删除”恢复它们。",
-  "Couldn’t favorite %Ln photos": {
-    "other": "无法将 %Ln 张照片添加到个人收藏"
-  },
-  "Couldn’t unfavorite %Ln photos": {
-    "other": "无法从个人收藏移除 %Ln 张照片"
-  },
-  "Skipped %Ln photos that can’t be changed": {
-    "other": "已跳过 %Ln 张照片（无法更改）"
-  },
-  "Couldn’t delete %Ln photos": {
-    "other": "无法删除 %Ln 张照片"
-  },
-  "%Ln photos deleted": {
-    "other": "已删除 %Ln 张照片"
-  },
-  "Too many photos to copy at once. Export them instead.": "照片太多，无法一次拷贝。请改用导出。",
-  "Downloading %Ln photos…": {
-    "other": "正在下载 %Ln 张照片…"
-  },
-  "Couldn’t copy %Ln photos": {
-    "other": "无法复制 %Ln 张照片"
-  },
-  "Copied %Ln photos": {
-    "other": "已复制 %Ln 张照片"
-  },
-  "Move around": "浏览",
-  "Views": "视图",
-  "Photos": "照片",
-  "In a photo or video": "查看照片或视频时",
-  "Search and add": "搜索与添加",
-  "Move between photos": "在照片之间移动",
-  "A page up or down": "向上或向下翻一页",
-  "First or last photo": "第一张或最后一张照片",
-  "Resize thumbnails, out to Months and Years": "调整缩略图大小，或缩小到“月”和“年”",
-  "Zoom the map": "缩放地图",
-  "Select or deselect the photo": "选择或取消选择照片",
-  "Select a range": "选择一个范围",
-  "Add or remove one": "添加或移除一张",
-  "Clear the selection": "清除选择",
   "Previous or next": "上一张或下一张",
-  "Pan a zoomed photo": "平移已缩放的照片",
-  "Zoom in, out, fit or 100%": "放大、缩小、适合窗口或 100%",
-  "Play or pause a video, or close a photo": "播放或暂停视频，或关闭照片",
-  "Seek in a playing video": "快进或快退正在播放的视频",
-  "One frame back or forward": "后退或前进一帧",
-  "Zoom to fit, then close": "缩放以适合窗口，再关闭",
-  "Add photos to iCloud": "将照片添加到 iCloud",
-  "Add copied photos or files": "添加拷贝的照片或文件",
-  "Filter shortcuts": "筛选快捷键",
-  "No matching shortcuts.": "没有匹配的快捷键。",
-  "Add to or remove from favorites": "添加到个人收藏或从中移除",
-  "Delete photo or video, or remove it from an album": "删除照片或视频，或从相簿移除",
-  "New Album…": "新建相簿…",
-  "New Album “%1”…": "新建相簿“%1”…",
-  "Add to Album…": "添加到相簿…",
-  "Search albums": "搜索相簿",
-  "Create": "创建",
-  "Created “%1”.": "已创建“%1”。",
-  "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud 未确认“%1”。请先查看你的相簿，再重试。",
-  "These photos can’t be added to an album.": "这些照片无法添加到相簿。",
-  "Still adding the last photos. Try again in a moment.": "上一批照片仍在添加中。请稍后再试。",
-  "Add photos to an album": "将照片添加到相簿",
-  "Select photos in the library and press A, or drop files here.": "在图库中选择照片并按 A，或将文件拖放到此处。",
-  "Add %Ln Photos to an Album…": {
-    "other": "将 %Ln 张照片添加到相簿…"
-  },
-  "Add %Ln Photos to an Album": {
-    "other": "将 %Ln 张照片添加到相簿"
-  },
-  "%Ln photos can’t be added to albums and are left out.": {
-    "other": "%Ln 张照片无法添加到相簿，已排除。"
-  },
-  "%Ln photos will be added to it.": {
-    "other": "将添加 %Ln 张照片。"
-  },
-  "Adding %Ln photos to “%1”…": {
-    "other": "正在将 %Ln 张照片添加到“%1”…"
-  },
-  "Added %Ln photos to “%1”.": {
-    "other": "已将 %Ln 张照片添加到“%1”。"
-  },
-  "Already in “%1”.": "已在“%1”中。",
-  "Still saving your last change. Try again in a moment.": "仍在保存上一次更改，请稍后再试。",
-  "Added to “%1”; %Ln photos were left out.": {
-    "other": "已添加到“%1”；%Ln 张照片未添加。"
-  },
-  "%Ln photos couldn’t be added to “%1”.": {
-    "other": "%Ln 张照片无法添加到“%1”。"
-  },
-  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": {
-    "other": "iCloud 未确认将 %Ln 张照片添加到“%1”。请先查看相簿，再重试。"
-  },
-  "Remove from Album": "从相簿移除",
-  "Remove from Album…": "从相簿移除…",
+  "Quit": "退出",
+  "Raise Cache Limit…": "提高缓存上限…",
+  "Reading text in photos: %1 of %2": "正在读取照片中的文字：%1 / %2",
+  "Recent search: %1": "最近搜索：%1",
+  "Recently Added": "最近添加",
+  "Recently Deleted": "最近删除",
+  "Record how Chitra performs": "记录 Chitra 的运行表现",
+  "Region": "地区",
+  "Remove": "移除",
+  "Remove %1": "移除%1",
   "Remove %Ln Photos from Album": {
     "other": "从相簿移除 %Ln 张照片"
   },
   "Remove %Ln Photos from Album…": {
     "other": "从相簿移除 %Ln 张照片…"
   },
+  "Remove %Ln Photos from Favorites": {
+    "other": "从个人收藏移除 %Ln 张照片"
+  },
+  "Remove %Ln photos from “%1” for everyone?": {
+    "other": "为所有人从“%1”移除 %Ln 张照片？"
+  },
+  "Remove Library from This Computer…": "从此电脑上移除图库…",
+  "Remove a recent search": "移除一条最近搜索",
+  "Remove from Album": "从相簿移除",
+  "Remove from Album keeps it in your library.": "“从相簿移除”会将其保留在你的图库中。",
+  "Remove from Album keeps them in your library.": "“从相簿移除”会将它们保留在你的图库中。",
+  "Remove from Album…": "从相簿移除…",
+  "Remove from Favorites": "从个人收藏移除",
+  "Remove from Recent Searches": "从最近搜索中移除",
+  "Remove it": "移除",
+  "Remove the library from this computer?": "要从此电脑上移除图库吗？",
   "Removed %Ln photos from “%1”.": {
     "other": "已从“%1”移除 %Ln 张照片。"
   },
-  "%Ln photos couldn’t be removed from “%1”.": {
-    "other": "%Ln 张照片无法从“%1”移除。"
+  "Removes the old library from this computer": "从此电脑上移除旧图库",
+  "Removing the library from this computer…": "正在从此电脑上移除图库…",
+  "Reset": "重置",
+  "Reset %1 to its default": "将“%1”重置为默认值",
+  "Reset to default": "恢复默认值",
+  "Resize thumbnails, out to Months and Years": "调整缩略图大小，或缩小到“月”和“年”",
+  "Resume": "继续",
+  "Resume Indexing": "继续建立索引",
+  "Resume Sync": "继续同步",
+  "Retry": "重试",
+  "Retry Failed Uploads": "重试失败的上传",
+  "Retry Indexing": "重试建立索引",
+  "Retry Upload": "重试上传",
+  "Retry iCloud connection": "重试连接 iCloud",
+  "Review": "查看",
+  "Ribbon": "时间带",
+  "Sample library": "示例图库",
+  "Screenshots": "截屏",
+  "Search": "搜索",
+  "Search albums": "搜索相簿",
+  "Search and add": "搜索与添加",
+  "Search is ready": "搜索已就绪",
+  "Search isn’t ready yet": "搜索尚未就绪",
+  "Search needs to be set up again": "需要重新设置搜索",
+  "Search needs uv": "搜索需要 uv",
+  "Search photos": "搜索照片",
+  "Search photos, or places in Places": "搜索照片，或在“地点”中搜索地点",
+  "Search places…": "搜索地点…",
+  "Searching…": "正在搜索…",
+  "Sections": "分类",
+  "Seek in a playing video": "快进或快退正在播放的视频",
+  "Seek position": "播放进度",
+  "Select": "选择",
+  "Select Day": "选择当天",
+  "Select a photo to see its details": "选择一张照片以查看详细信息",
+  "Select a range": "选择一个范围",
+  "Select every photo in the view": "选择视图中的所有照片",
+  "Select or deselect the photo": "选择或取消选择照片",
+  "Select or deselect the photo’s whole day": "选择或取消选择照片所在的整天",
+  "Select photos in the library and press A, or drop files here.": "在图库中选择照片并按 A，或将文件拖放到此处。",
+  "Select up to %Ln photos at a time": {
+    "other": "一次最多选择 %Ln 张照片"
+  },
+  "Set %1 automatically": "自动设置%1",
+  "Shared Albums": "共享相簿",
+  "Shared Library": "共享图库",
+  "Show": "显示",
+  "Show Both Libraries": "显示两个图库",
+  "Show account and sync details": "显示账户和同步详情",
+  "Show in Places": "在“地点”中显示",
+  "Show newest photos": "显示最新照片",
+  "Show or hide photo info; hold to peek": "显示或隐藏照片信息；按住可速览",
+  "Show or hide the shortcuts": "显示或隐藏快捷键",
+  "Show or hide the sidebar": "显示或隐藏边栏",
+  "Show sidebar": "显示边栏",
+  "Show timeline as a grid": "以网格显示时间线",
+  "Show timeline as a grid (T)": "以网格显示时间线（T）",
+  "Show timeline as a ribbon": "以时间带显示时间线",
+  "Show timeline as a ribbon (T)": "以时间带显示时间线（T）",
+  "Sign In": "登录",
+  "Sign Out": "退出登录",
+  "Sign Out and Remove": "退出登录并移除",
+  "Sign Out…": "退出登录…",
+  "Sign in first.": "请先登录。",
+  "Sign in to iCloud": "登录 iCloud",
+  "Sign in to iCloud Photos": "登录 iCloud 照片",
+  "Sign in to iCloud Photos to start browsing.": "登录 iCloud 照片以开始浏览。",
+  "Sign in to iCloud to download this.": "请登录 iCloud 以下载此项目。",
+  "Sign in to iCloud to sync your Apple Photos library.": "登录 iCloud 以同步你的 Apple 照片图库。",
+  "Sign out of iCloud?": "要退出登录 iCloud 吗？",
+  "Signed out. Your library is still here to browse offline.": "已退出登录。你仍可离线浏览图库。",
+  "Signing in again downloads the library from iCloud.": "再次登录时会从 iCloud 下载图库。",
+  "Signing in to iCloud…": "正在登录 iCloud…",
+  "Signs out and keeps the old library": "退出登录并保留旧图库",
+  "Size": "大小",
+  "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
+    "other": "已跳过 %1 以及另外 %Ln 个文件：iCloud 不接受这些文件类型。"
+  },
+  "Skipped %1: iCloud doesn’t take this kind of file.": "已跳过 %1：iCloud 不接受此文件类型。",
+  "Skipped %Ln files still uploading to iCloud.": {
+    "other": "已排除 %Ln 个仍在上传至 iCloud 的文件。"
+  },
+  "Skipped %Ln photos that can’t be changed": {
+    "other": "已跳过 %Ln 张照片（无法更改）"
+  },
+  "Slideshow": "幻灯片放映",
+  "Slideshow speed": "幻灯片放映速度",
+  "Slideshow: Esc ends, ← → step, Space pauses": "幻灯片放映：Esc 结束，← → 切换，空格键暂停",
+  "Slo-mo": "慢动作",
+  "Some photos aren’t indexed yet": "部分照片尚未索引",
+  "Some photos aren’t indexed. Automatic downloads are off.": "部分照片未索引。自动下载已关闭。",
+  "Some search files are missing and need to be downloaded again.": "部分搜索文件缺失，需要重新下载。",
+  "Some settings in config.toml aren’t valid. See Diagnostics for details.": "config.toml 中的部分设置无效。详情请查看“诊断”。",
+  "Sort albums": "排序相簿",
+  "Sources": "来源",
+  "Space for photos kept on this computer.": "用于在这台电脑上保存照片的空间。",
+  "Start": "开始",
+  "Start in": "启动时显示",
+  "Start videos muted": "视频默认静音播放",
+  "Status": "状态",
+  "Still adding the last files. Try again in a moment.": "仍在添加上一批文件。请稍后重试。",
+  "Still adding the last photos. Try again in a moment.": "上一批照片仍在添加中。请稍后再试。",
+  "Still downloading. Drag again in a moment.": "仍在下载中。请稍后再拖移。",
+  "Still saving your last change. Try again in a moment.": "仍在保存上一次更改，请稍后再试。",
+  "Stop": "停止",
+  "Stop Indexing": "停止建立索引",
+  "Stop Live Photo": "停止播放实况照片",
+  "Stop Posting": "停止发布",
+  "Stopped. Your progress is saved.": "已停止。进度已保存。",
+  "Stopped: %Ln photos were posted to “%1”.": {
+    "other": "已停止：%Ln 张照片已发布到“%1”。"
+  },
+  "Stopping…": "正在停止…",
+  "Stretch the chosen dates": "扩展所选日期",
+  "Suggestions": "建议",
+  "Switch Years / Months / Days / All Photos": "切换年 / 月 / 日 / 所有照片",
+  "Switch between both libraries, Personal and Shared": "在两个图库、个人图库和共享图库之间切换",
+  "Switch timeline style": "切换时间线样式",
+  "Sync Now": "立即同步",
+  "Sync is paused. Press Shift+R to resume.": "同步已暂停。按 Shift+R 继续。",
+  "Sync now": "立即同步",
+  "Sync paused": "同步已暂停",
+  "Sync stopped unexpectedly. Your photos on this computer are safe.": "同步意外停止。这台电脑上的照片安然无恙。",
+  "Syncing %1 of %2": "正在同步 %1 / %2",
+  "Syncing albums…": "正在同步相簿…",
+  "Syncing library…": "正在同步图库…",
+  "Syncing people…": "正在同步人物…",
+  "Syncing will stay paused.": "同步将保持暂停。",
+  "Syncing with iCloud": "正在与 iCloud 同步",
+  "Syncing your library…": "正在同步你的图库…",
+  "Syncing, uploads and indexing finish in the background, then Chitra quits.": "同步、上传和索引会在后台完成，之后 Chitra 退出。",
+  "Text in photos: %1": "照片中的文字：%1",
+  "That code isn’t right. Try again.": "验证码不正确。请重试。",
+  "The app chooser couldn’t be opened.": "无法打开应用选择器。",
+  "The copy was interrupted. Try again.": "拷贝被中断。请重试。",
+  "The desktop file picker closed unexpectedly.": "桌面文件选择器意外关闭。",
+  "The download was interrupted. Try again.": "下载被中断。请重试。",
+  "The drag was interrupted. Try again.": "拖移被中断。请重试。",
+  "The file is no longer there.": "文件已不存在。",
+  "The file picker isn’t available.": "文件选择器不可用。",
+  "The library on this computer": "此电脑上的图库",
+  "The location saved in a photo is shared with it.": "照片中保存的位置会随照片一起共享。",
+  "The photos on this computer are indexed, but more couldn’t be downloaded.": "这台电脑上的照片已索引，但无法下载更多照片。",
+  "The photos on this computer are indexed. The rest need iCloud, which is offline or signed out.": "这台电脑上的照片已索引。其余照片需要 iCloud，但 iCloud 离线或已退出登录。",
+  "The photos on this computer belong to another Apple Account.": "这台电脑上的照片属于另一个 Apple 账户。",
+  "The sample library can’t be searched by content": "示例图库无法按内容搜索",
+  "The video download was interrupted. Try again.": "视频下载被中断。请重试。",
+  "The view you see when Chitra opens.": "打开 Chitra 时看到的视图。",
+  "There is no year 0": "没有 0 年",
+  "There’s no config.toml in this session.": "当前会话没有 config.toml。",
+  "These are weak matches and may be someone else.": "这些匹配的相似度较低，可能是别人。",
+  "These photos can’t be added to an album.": "这些照片无法添加到相簿。",
+  "They upload to your iCloud Photos library and appear on your devices. The files on this computer stay where they are.": "它们将上传到你的 iCloud 照片图库并显示在你的各台设备上。这台电脑上的文件会保留在原位。",
+  "They’re also added to your iCloud Photos library.": "它们也会添加到你的 iCloud 照片图库。",
+  "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again.": "此 Apple 账户已被锁定。请在 iforgot.apple.com 解锁后再试。",
+  "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "此实况照片尚未下载，而且无法连接 iCloud。",
+  "This Shared Album doesn’t take photos from Chitra.": "此共享相簿不接受来自 Chitra 的照片。",
+  "This album can’t take photos. Choose an album of your own.": "此相簿无法添加照片。请选择你自己的相簿。",
+  "This can take a while in a large library.": "图库较大时，可能需要一段时间。",
+  "This can’t be undone. The photos in your library stay.": "此操作无法撤销。你图库中的照片会保留。",
+  "This file is still uploading to iCloud.": "此文件仍在上传至 iCloud。",
+  "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "这会释放 %1。你的照片仍保留在 iCloud 中，再次登录时会下载图库。",
+  "This photo isn’t downloaded, and iCloud can’t be reached.": "此照片尚未下载，而且无法连接 iCloud。",
+  "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "此照片图库由较新版本的 Chitra 创建（架构 %1；当前版本最高支持 %2）。请更新 Chitra 以打开它。图库未被更改。",
+  "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "这会将其从你所有设备上的 iCloud 照片图库中移除。你可以在 30 天内通过 iCloud.com 或 Apple 设备上的“最近删除”恢复它。",
+  "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "这会将它们从你所有设备上的 iCloud 照片图库中移除。你可以在 30 天内通过 iCloud.com 或 Apple 设备上的“最近删除”恢复它们。",
+  "This video isn’t downloaded, and iCloud can’t be reached.": "此视频尚未下载，而且无法连接 iCloud。",
+  "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "%1 起的缩略图会保留。更早的缩略图会在查看时重新下载。",
+  "Time-lapse": "延时摄影",
+  "Today": "今天",
+  "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "这些照片中有太多尚未下载，无法直接拖移。请减少拖移数量，或使用“导出”。",
+  "Too many photos to copy at once. Export them instead.": "照片太多，无法一次拷贝。请改用导出。",
+  "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "可以试试日期、地点、相簿或视频等类型。在你自己的图库中，还可以按照片内容搜索。",
+  "Try again. If it keeps happening, see Diagnostics for details.": "请重试。如果问题反复出现，请查看“诊断”了解详情。",
+  "Try other words, or remove a part of the search.": "请尝试其他词语，或移除部分搜索条件。",
+  "Two-Factor Verification": "双重认证",
+  "Undo": "撤销",
+  "Undo adding files": "撤销添加文件",
+  "Undo removing photos from an album": "撤销从相簿移除照片",
+  "Unknown Date": "未知日期",
+  "Unmute": "取消静音",
+  "Untitled Album": "未命名相簿",
+  "Up to date": "已是最新",
+  "Updating photo details: %1 of %2": "正在更新照片详细信息：%1 / %2",
+  "Upload failed": "上传失败",
+  "Upload paused": "上传已暂停",
+  "Uploading": "正在上传",
+  "Uploading %Ln files to iCloud…": {
+    "other": "正在将 %Ln 个文件上传到 iCloud…"
+  },
+  "Using %1 of %2 GB: thumbnails %3 GB, downloaded photos %4 GB": "已用 %1 GB / 共 %2 GB：缩略图 %3 GB，已下载的照片 %4 GB",
+  "Utilities": "更多项目",
+  "VIDEO": "视频",
+  "Verification required": "需要验证",
+  "Verify": "验证",
+  "Verifying code…": "正在验证验证码…",
+  "Video": "视频",
+  "Video, %1": "视频，%1",
+  "Videos": "视频",
+  "Videos and Live Photos open without sound.": "视频和实况照片打开时没有声音。",
+  "View %Ln in area": {
+    "other": "查看区域内 %Ln 张照片"
+  },
+  "View Months →": "查看月份 →",
+  "Viewing": "查看",
+  "Views": "视图",
+  "Waiting to upload": "等待上传",
+  "Will retry at the next sync": "将在下次同步时重试",
+  "Will search:": "将搜索：",
+  "With a supported NVIDIA graphics card, it’s faster and downloads another %1.": "如果有受支持的 NVIDIA 显卡，速度会更快，并另外下载 %1。",
+  "Working in the background": "正在后台处理",
+  "Years": "年",
+  "Yesterday": "昨天",
+  "You can only remove photos you posted.": "你只能移除自己发布的照片。",
+  "You signed in as %1, but the photos on this computer belong to a different Apple Account. Chitra works with one account at a time.": "你当前登录的是 %1，但这台电脑上的照片属于另一个 Apple 账户。Chitra 每个图库仅保留一个账户。",
+  "Your iCloud sign-in expired. Sign in again to keep syncing.": "你的 iCloud 登录已过期。请重新登录以继续同步。",
+  "Your photos aren’t indexed yet": "照片尚未索引",
+  "Your photos haven’t been indexed for faces yet": "尚未索引照片中的面孔",
+  "Your photos haven’t been indexed for text yet": "尚未索引照片中的文字",
+  "Your photos need indexing again after an update": "更新后需要重新索引照片",
+  "Your photos stay in iCloud, and signing in again downloads the library.": "你的照片仍保留在 iCloud 中，再次登录时会下载图库。",
+  "Your photos stay in iCloud.": "你的照片仍保留在 iCloud 中。",
+  "Your photos stay on this computer.": "你的照片只保留在这台电脑上，不会外传。",
+  "Your photos stay on this computer. You can stop at any time and continue later.": "照片只保留在这台电脑上。你可以随时停止，以后再继续。",
+  "Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.": "登录信息会直接发送给 Apple。Chitra 绝不保存你的密码，也不收集使用数据。",
+  "Zoom in": "放大",
+  "Zoom in, out, fit or 100%": "放大、缩小、适合窗口或 100%",
+  "Zoom out": "缩小",
+  "Zoom the map": "缩放地图",
+  "Zoom to Fit": "缩放以适合窗口",
+  "Zoom to fit, then close": "缩放以适合窗口，再关闭",
+  "and": "且",
+  "and %1": "且 %1",
+  "iCloud Photos for Linux": "适用于 Linux 的 iCloud 照片",
+  "iCloud Photos is turned off for this Apple Account.": "此 Apple 账户尚未启用 iCloud 照片。",
+  "iCloud access blocked": "iCloud 访问受阻",
+  "iCloud can’t take new albums from Chitra right now.": "目前无法通过 Chitra 在 iCloud 中创建新相簿。",
+  "iCloud connected": "已连接 iCloud",
+  "iCloud didn’t accept this file.": "iCloud 未接受此文件。",
+  "iCloud didn’t confirm adding %Ln photos to “%1”. Check the album before trying again.": {
+    "other": "iCloud 未确认将 %Ln 张照片添加到“%1”。请先查看相簿，再重试。"
+  },
+  "iCloud didn’t confirm deleting “%1”. Check your albums before trying again.": "iCloud 未确认删除“%1”。请先查看你的相簿，再重试。",
+  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": {
+    "other": "iCloud 未确认将 %Ln 张照片发布到“%1”。请先查看相簿，再重试。"
   },
   "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
     "other": "iCloud 未确认从“%1”移除 %Ln 张照片。请先查看相簿，再重试。"
   },
-  "Adds the photos to the album again (Ctrl+Z)": "将照片重新添加到相簿 (Ctrl+Z)",
-  "You can only remove photos you posted.": "你只能移除自己发布的照片。",
-  "Remove %Ln photos from “%1” for everyone?": {
-    "other": "为所有人从“%1”移除 %Ln 张照片？"
-  },
-  "This can’t be undone. The photos in your library stay.": "此操作无法撤销。你图库中的照片会保留。",
-  "%Ln photos were posted by someone else and stay.": {
-    "other": "%Ln 张照片由其他人发布，将会保留。"
-  },
-  "Remove from Album keeps it in your library.": "“从相簿移除”会将其保留在你的图库中。",
-  "Remove from Album keeps them in your library.": "“从相簿移除”会将它们保留在你的图库中。",
-  "Undo removing photos from an album": "撤销从相簿移除照片",
-  "Up to date": "已是最新",
-  "Checked just now": "刚刚检查过",
-  "Checked %Ln minutes ago": {
-    "other": "%Ln 分钟前检查过"
-  },
-  "Checked %Ln hours ago": {
-    "other": "%Ln 小时前检查过"
-  },
-  "Checked %Ln days ago": {
-    "other": "%Ln 天前检查过"
-  },
-  "Couldn’t finish syncing": "无法完成同步",
-  "Will retry at the next sync": "将在下次同步时重试",
-  "Can’t reach iCloud right now.": "目前无法连接 iCloud。",
+  "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud 未确认“%1”。请先查看你的相簿，再重试。",
+  "iCloud is offline or signed out.": "iCloud 已离线或已退出登录。",
+  "iCloud needs attention": "iCloud 需要处理",
   "iCloud needs attention. Open the iCloud menu to continue.": "iCloud 需要处理。请打开 iCloud 菜单继续。",
-  "Sign in to iCloud to download this.": "请登录 iCloud 以下载此项目。",
-  "The download was interrupted. Try again.": "下载被中断。请重试。",
-  "Stop Indexing": "停止建立索引",
-  "Install uv to search photos": "安装 uv 以搜索照片",
-  "Reset to default": "恢复默认值",
-  "Slideshow speed": "幻灯片放映速度",
-  "Couldn’t sign in to iCloud. See Diagnostics for details.": "无法登录 iCloud。详情请查看“诊断”。",
-  "Couldn’t clear the old library. See Diagnostics for details.": "无法清除旧图库。详情请查看“诊断”。",
-  "Record how Chitra performs": "记录 Chitra 的运行表现",
-  "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "将你的点击、输入和搜索保存在这台电脑上，用于找出卡顿和错误。",
-  "Marked. What just happened is kept for review.": "已标记。刚才发生的情况会保留以供检查。",
-  "Mark something that felt slow or wrong": "标记感觉缓慢或不对的地方",
-  "Post": "发布",
-  "Post to Shared Album": "发布到共享相簿",
-  "Everyone in this album will see them.": "此相簿中的所有人都会看到。",
-  "The location saved in a photo is shared with it.": "照片中保存的位置会随照片一起共享。",
-  "Posting %1 of %2 to “%3”…": "正在发布到“%3”：%1 / %2…",
-  "Posting to “%1”…": "正在发布到“%1”…",
-  "Stop Posting": "停止发布",
+  "iCloud sign-in expired": "iCloud 登录已过期",
+  "iCloud status: %1": "iCloud 状态：%1",
+  "iCloud sync unavailable": "iCloud 同步不可用",
+  "or": "或",
+  "or %1": "或 %1",
+  "photos of “%1”": "“%1”的照片",
+  "seconds": "秒",
+  "to": "至",
   "“%1” doesn’t take posts any more.": "“%1”不再接受发布内容。",
-  "Post %Ln Photos to “%1”?": {
-    "other": "将 %Ln 张照片发布到“%1”？"
-  },
-  "Posting %Ln photos to “%1”…": {
-    "other": "正在将 %Ln 张照片发布到“%1”…"
-  },
-  "Posted %Ln photos to “%1”.": {
-    "other": "已将 %Ln 张照片发布到“%1”。"
-  },
-  "Stopped: %Ln photos were posted to “%1”.": {
-    "other": "已停止：%Ln 张照片已发布到“%1”。"
-  },
-  "iCloud didn’t confirm posting %Ln photos to “%1”. Check the album before trying again.": {
-    "other": "iCloud 未确认将 %Ln 张照片发布到“%1”。请先查看相簿，再重试。"
-  },
   "“%1” is full: %Ln photos weren’t posted.": {
     "other": "“%1”已满：%Ln 张照片未发布。"
   },
-  "%Ln photos couldn’t be posted to “%1”.": {
-    "other": "%Ln 张照片无法发布到“%1”。"
-  },
-  "%1 couldn’t be posted to “%2”.": "%1 无法发布到“%2”。",
-  "%1 and %Ln others couldn’t be posted to “%2”.": {
-    "other": "%1 以及另外 %Ln 个文件无法发布到“%2”。"
-  },
-  "to": "至",
-  "%1 – %2": "%1 – %2",
-  "Recent search: %1": "最近搜索：%1",
-  "%1, in %Ln photos with %2": { "other": "%1，与%2同在 %Ln 张照片中" },
-  "%1, %Ln photos": { "other": "%1，%Ln 张照片" },
-  "Dates…": "日期…",
-  "Suggestions": "建议",
-  "Remove from Recent Searches": "从最近搜索中移除",
-  "and %1": "且 %1",
-  "or %1": "或 %1",
-  "and": "且",
-  "or": "或",
-  "%1 or %2": "%1或%2",
-  "Photos by month": "各月照片",
-  "Go to suggestions, then to the photos": "转到建议，再到照片",
-  "Choose a suggestion": "选择一个建议",
-  "Remove a recent search": "移除一条最近搜索",
-  "Stretch the chosen dates": "扩展所选日期",
-  "Go back, close suggestions, or clear the search": "返回、关闭建议或结束搜索",
-  "%Ln photos without a location match too.": { "other": "另有 %Ln 张无位置信息的照片也符合。" },
-  "Show": "显示",
-  "No location": "无位置信息",
-  "%Ln photos will be added to “%1” later.": {
-    "other": "%Ln 张照片将稍后添加到“%1”。"
-  },
-  "%Ln photos will be posted to “%1” later.": {
-    "other": "%Ln 张照片将稍后发布到“%1”。"
-  },
-  "Added to “%1”; %Ln photos will be added later.": {
-    "other": "已添加到“%1”；%Ln 张照片将稍后添加。"
-  },
-  "Created “%1”; %Ln items will be added later.": {
-    "other": "已创建“%1”；%Ln 个项目将稍后添加。"
-  },
-  "%Ln photos waiting to be added to “%1”": {
-    "other": "%Ln 张照片等待添加到“%1”"
-  },
-  "%Ln photos waiting to be added to albums": {
-    "other": "%Ln 张照片等待添加到相册"
-  },
-  "Cancel Adding": "取消添加",
-  "%Ln photos will be added to “%1” later; the others were left out.": {
-    "other": "%Ln 张照片将稍后添加到“%1”；其他照片未添加。"
-  },
-  "Retry Indexing": "重试建立索引",
-  "Raise Cache Limit…": "提高缓存上限…"
+  "→ All Photos": "→ 所有照片",
+  "→ Days": "→ 日",
+  "→ Months": "→ 月",
+  "→ Years": "→ 年"
 }

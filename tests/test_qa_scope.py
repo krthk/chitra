@@ -48,6 +48,7 @@ class ScopeTests(unittest.TestCase):
     def test_docs_skip_every_job(self):
         self.write("docs/qa.md", "new")
         self.write("docs/added.md", "new")
+        self.write(".github/copilot-instructions.md", "new")
         (self.root / "README.md").unlink()
         self.commit()
         self.assertEqual(self.skipped(), list(qa_scope.PROFILES))
