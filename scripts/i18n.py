@@ -465,14 +465,27 @@ def placeholders(text: str) -> list[str]:
     return sorted(PLACEHOLDER_RE.findall(text))
 
 
+def _load_catalog_json(path: Path) -> object:
+    """Parse a JSON catalog while rejecting duplicate keys at any object level."""
+    def reject_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError(f"duplicate key: {key!r}")
+            out[key] = value
+        return out
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicates)
+
+
 def check_catalogs(i18n_dir: Path, desktop_file: Path | None = None) -> list[str]:
     problems: list[str] = []
     en_path = i18n_dir / "en.json"
     if not en_path.is_file():
         return [f"missing base catalog: {en_path}"]
     try:
-        english = json.loads(en_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+        english = _load_catalog_json(en_path)
+    except (json.JSONDecodeError, ValueError) as exc:
         return [f"en.json: invalid JSON: {exc}"]
     if not isinstance(english, dict) or not english:
         return ["en.json: must be a non-empty JSON object"]
@@ -482,13 +495,16 @@ def check_catalogs(i18n_dir: Path, desktop_file: Path | None = None) -> list[str
     for path in sorted(i18n_dir.glob("*.json")):
         code = path.stem
         try:
-            catalog = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
+            catalog = _load_catalog_json(path)
+        except (json.JSONDecodeError, ValueError) as exc:
             problems.append(f"{code}.json: invalid JSON: {exc}")
             continue
         if not isinstance(catalog, dict) or not catalog:
             problems.append(f"{code}.json: must be a non-empty JSON object")
             continue
+
+        if list(catalog.keys()) != sorted(catalog.keys()):
+            problems.append(f"{code}.json: keys are not sorted alphabetically (run `python3 scripts/i18n.py fmt`)")
 
         if desktop_file is not None and code != "en":
             desktop_code = code.replace("-", "_")
@@ -549,6 +565,31 @@ def check_repo(root: Path = ROOT) -> list[str]:
     return problems
 
 
+def format_catalog(catalog: dict[str, object]) -> str:
+    """Serialize a catalog with top-level keys sorted deterministically while preserving plural form order."""
+    ordered = {key: catalog[key] for key in sorted(catalog)}
+    return json.dumps(ordered, indent=2, ensure_ascii=False) + "\n"
+
+
+def format_catalogs(i18n_dir: Path) -> list[Path]:
+    """Validate all catalogs first, then rewrite any whose key order or formatting differs."""
+    pending: list[tuple[Path, str]] = []
+    for path in sorted(i18n_dir.glob("*.json")):
+        raw = path.read_text(encoding="utf-8")
+        try:
+            catalog = _load_catalog_json(path)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError(f"{path.name}: invalid JSON: {exc}") from exc
+        if not isinstance(catalog, dict) or not catalog:
+            raise ValueError(f"{path.name}: must be a non-empty JSON object")
+        formatted = format_catalog(catalog)
+        if formatted != raw:
+            pending.append((path, formatted))
+    for path, formatted in pending:
+        path.write_text(formatted, encoding="utf-8")
+    return [path for path, _ in pending]
+
+
 def missing_by_language(i18n_dir: Path) -> dict[str, list[str]]:
     english = json.loads((i18n_dir / "en.json").read_text(encoding="utf-8"))
     out: dict[str, list[str]] = {}
@@ -565,7 +606,8 @@ def missing_by_language(i18n_dir: Path) -> dict[str, list[str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("check", help="Validate QML literals, catalog completeness, placeholders, and desktop entry")
+    sub.add_parser("check", help="Validate QML literals, catalog completeness, key order, placeholders, and desktop entry")
+    sub.add_parser("fmt", help="Sort top-level keys alphabetically across all src/i18n/*.json catalogs")
     sub.add_parser("missing", help="Print keys in en.json missing from other catalogs")
     args = parser.parse_args(argv)
 
@@ -578,6 +620,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"i18n OK ({len(catalogs)} catalogs: {', '.join(catalogs)})")
             return 0
         return 1
+
+    if args.cmd == "fmt":
+        try:
+            changed = format_catalogs(ROOT / "src/i18n")
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        if changed:
+            print(f"Formatted {len(changed)} catalogs: {', '.join(p.name for p in changed)}")
+        else:
+            print("All catalogs already formatted.")
+        return 0
 
     missing = missing_by_language(ROOT / "src/i18n")
     if not missing:

@@ -139,8 +139,8 @@ class I18nChecksTest(unittest.TestCase):
             i18n_dir = root / "i18n"
             i18n_dir.mkdir()
             (i18n_dir / "en.json").write_text(json.dumps({
-                "Save": "Save",
                 "Export %1": "Export %1",
+                "Save": "Save",
             }), encoding="utf-8")
             (i18n_dir / "pt-BR.json").write_text(json.dumps({
                 "Export %1": "Exportar",
@@ -153,6 +153,53 @@ class I18nChecksTest(unittest.TestCase):
             self.assertIn("missing key: 'Save'", joined)
             self.assertIn("placeholder mismatch", joined)
             self.assertIn("missing Comment[pt_BR]=", joined)
+
+    def test_catalog_check_catches_unsorted_keys_and_fmt_sorts_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            i18n_dir = Path(tmp) / "i18n"
+            i18n_dir.mkdir()
+            (i18n_dir / "en.json").write_text(
+                json.dumps({
+                    "Zoom": "Zoom",
+                    "%Ln photos": {
+                        "zero": "No photos",
+                        "one": "%Ln photo",
+                        "two": "%Ln photos",
+                        "few": "%Ln photos",
+                        "many": "%Ln photos",
+                        "other": "%Ln photos",
+                    },
+                    "Album": "Album",
+                }, indent=2),
+                encoding="utf-8",
+            )
+            problems = i18n.check_catalogs(i18n_dir)
+            self.assertTrue(any("not sorted alphabetically" in p for p in problems), problems)
+
+            changed = i18n.format_catalogs(i18n_dir)
+            self.assertEqual([p.name for p in changed], ["en.json"])
+            self.assertEqual(i18n.check_catalogs(i18n_dir), [])
+            formatted = json.loads((i18n_dir / "en.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(formatted.keys()), ["%Ln photos", "Album", "Zoom"])
+            # Inner CLDR plural order must stay intact (non-alphabetical: zero before one before few).
+            self.assertEqual(list(formatted["%Ln photos"].keys()), ["zero", "one", "two", "few", "many", "other"])
+            self.assertEqual(i18n.format_catalogs(i18n_dir), [])
+
+    def test_catalog_check_and_fmt_reject_duplicate_keys_and_invalid_json_atomically(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            i18n_dir = Path(tmp) / "i18n"
+            i18n_dir.mkdir()
+            en_raw = '{\n  "Zoom": "Zoom",\n  "Album": "Album"\n}\n'
+            (i18n_dir / "en.json").write_text(en_raw, encoding="utf-8")
+            (i18n_dir / "fr.json").write_text('{"Album": "A", "Album": "B"}\n', encoding="utf-8")
+
+            problems = i18n.check_catalogs(i18n_dir)
+            self.assertTrue(any("fr.json" in p and "duplicate key" in p for p in problems), problems)
+
+            with self.assertRaisesRegex(ValueError, "fr.json.*duplicate key"):
+                i18n.format_catalogs(i18n_dir)
+            # Atomic validation: en.json was not rewritten when fr.json failed.
+            self.assertEqual((i18n_dir / "en.json").read_text(encoding="utf-8"), en_raw)
 
     def test_wording_check_holds_the_house_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
