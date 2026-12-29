@@ -33,7 +33,7 @@ CachePass enforceCacheLimit(CacheManager &cache, const QString &dbPath, const QS
     if (pass.cap.ran && pass.cap.keptSinceDay > 0)
         QSettings(QDir(dataDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat)
             .setValue(QStringLiteral("cache/thumbnails_kept_since_day"), pass.cap.keptSinceDay);
-    if (!pass.usage.ok || pass.evicted > 0 || pass.cap.evicted > 0)
+    if (!pass.usage.ok || pass.evicted > 0 || pass.cap.evicted > 0 || pass.cap.ran)
         pass.usage = ThumbnailCap::measure(dbPath);
     return pass;
 }

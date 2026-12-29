@@ -2651,7 +2651,7 @@ void Backend::runCacheLimitEnforce() {
                     self->m_thumbKeptSinceDay = cap.keptSinceDay;
                     emit self->cacheChanged();
                 }
-                if (usage.ok)
+                if (usage.ok && cap.error.isEmpty())
                     self->m_initialCacheLimitEnforced = true;
                 self->applyCacheStats(usage, limit);
                 if (evicted > 0) {
@@ -2708,6 +2708,12 @@ void Backend::clearOriginalsCache() {
 void Backend::refreshCacheStats() {
     if (!m_db.isOpen())
         return;
+    // Never deliver a pre-eviction measurement before startup enforcement completes (and retry
+    // enforcement if an earlier startup pass failed).
+    if (!m_opts.demo && !m_initialCacheLimitEnforced) {
+        runCacheLimitEnforce();
+        return;
+    }
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
     const QString dbPath = m_db.dbPath();

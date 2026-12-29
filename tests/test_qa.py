@@ -214,7 +214,7 @@ class QaGateTests(unittest.TestCase):
     def test_verify_build_identity_rejects_missing_or_stale_builds(self):
         build = self.root / "qa-pr"
         build.mkdir()
-        expected = qa.build_identity("pr", "abc123", "digest-1")
+        expected = qa.build_identity("pr", "abc123", "digest-1", "/repo/sync/.venv/bin/python")
         self.assertIn("existing configured build", qa.verify_build_identity(build, expected))
 
         (build / "CTestTestfile.cmake").write_text("# ctest\n", encoding="utf-8")
@@ -224,13 +224,16 @@ class QaGateTests(unittest.TestCase):
         identity_path.write_text("{not-json", encoding="utf-8")
         self.assertIn("could not read", qa.verify_build_identity(build, expected))
 
-        identity_path.write_text(json.dumps(qa.build_identity("pr", "older", "digest-1")), encoding="utf-8")
+        identity_path.write_text(json.dumps(qa.build_identity("pr", "older", "digest-1", "/repo/sync/.venv/bin/python")), encoding="utf-8")
         self.assertIn("stale build", qa.verify_build_identity(build, expected))
 
-        identity_path.write_text(json.dumps(qa.build_identity("pr", "abc123", "digest-2")), encoding="utf-8")
+        identity_path.write_text(json.dumps(qa.build_identity("pr", "abc123", "digest-2", "/repo/sync/.venv/bin/python")), encoding="utf-8")
         self.assertIn("stale build", qa.verify_build_identity(build, expected))
 
-        identity_path.write_text(json.dumps(qa.build_identity("sanitizer", "abc123", "digest-1")), encoding="utf-8")
+        identity_path.write_text(json.dumps(qa.build_identity("sanitizer", "abc123", "digest-1", "/repo/sync/.venv/bin/python")), encoding="utf-8")
+        self.assertIn("stale build", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(qa.build_identity("pr", "abc123", "digest-1", "/other/.venv/bin/python")), encoding="utf-8")
         self.assertIn("stale build", qa.verify_build_identity(build, expected))
 
         identity_path.write_text(json.dumps(expected), encoding="utf-8")

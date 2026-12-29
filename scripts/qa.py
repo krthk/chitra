@@ -519,8 +519,8 @@ def write_report(artifacts, report):
 BUILD_IDENTITY_FILE = ".qa-build-identity.json"
 
 
-def build_identity(profile: str, commit: str, tree_digest: str) -> dict[str, str]:
-    return {"profile": profile, "commit": commit, "tree_digest": tree_digest}
+def build_identity(profile: str, commit: str, tree_digest: str, venv: Path | str) -> dict[str, str]:
+    return {"profile": profile, "commit": commit, "tree_digest": tree_digest, "venv": str(venv)}
 
 
 def verify_build_identity(build: Path, expected: dict[str, str]) -> str | None:
@@ -626,14 +626,17 @@ def main():
     bench_env = {k: v for k, v in os.environ.items() if k.startswith(("CHITRA_BENCH_", "GITHUB_"))}
     build = build_dir_for_profile(root, args.profile, build_root)
     generator = cmake_generator()
-    expected_identity = build_identity(args.profile, report["commit"], start_tree_digest)
+    venv_python = args.venv.absolute() if args.venv else root / "sync/.venv/bin/python"
+    expected_identity = build_identity(args.profile, report["commit"], start_tree_digest, venv_python)
     if args.skip_build:
         err = verify_build_identity(build, expected_identity)
         if err:
             parser.error(err)
     else:
         drop_tree_of_other_generator(build, generator)
-    venv_python = args.venv.absolute() if args.venv else root / "sync/.venv/bin/python"
+        # Invalidate any prior marker before rebuilding so an interrupted/failed rebuild cannot
+        # leave a stale build looking valid for --skip-build.
+        (build / BUILD_IDENTITY_FILE).unlink(missing_ok=True)
     ccache = shutil.which("ccache")
     lint = shutil.which("qmllint") or "/usr/lib/qt6/bin/qmllint"
 
