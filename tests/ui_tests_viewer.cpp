@@ -1021,7 +1021,7 @@ private slots:
         }
         QVERIFY(arrived);
         QCOMPARE(named(drawer, "infoFilename")->property("text").toString(), QString("IMG_4823.HEIC"));
-        QCOMPARE(title->property("text").toString(), QString("Inokashira"));
+        QCOMPARE(title->property("text").toString(), QString("Tokyo"));
         QVERIFY(ui.snapshot("switched"));
     }
 

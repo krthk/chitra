@@ -445,7 +445,8 @@ island, and a state where you have no photos: it finds those photos and no other
 far from the town, and `--radius` doesn't apply. Add the country to pick a state:
 `--place "Georgia, United States"`. After those come parks, islands, lakes, coasts and other
 features by their outline (`Yosemite`, `Oahu`, `Lake Tahoe`), then other names of cities:
-former ones, other spellings and abbreviations (`Bombay`, `Bangalore`, `NYC`). When a city
+former ones, other spellings and abbreviations (`Bombay`, `Bangalore`, `NYC`), and last small
+towns, down to about 500 people (`Solvang`). When a city
 shares its name with an island or a park elsewhere, use the full name:
 `--place "Flores Island"`. The parks are the US national parks, a lake includes the 13 km
 around it, and smaller islands aren't known.

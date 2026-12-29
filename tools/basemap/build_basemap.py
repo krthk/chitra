@@ -5,16 +5,18 @@ Output: share/basemap/world.cbm — a pre-clipped, pre-simplified Web Mercator
 vector pyramid (bathymetry, land, glaciers, urban areas, lakes, rivers, roads,
 state/country borders), a grayscale JPEG shaded-relief land pyramid (z0/z2/z4),
 and a global collision-free label table (countries, states, Natural Earth +
-GeoNames cities15000, oceans/seas, and major mountain ranges/deserts).
+GeoNames cities500, oceans/seas, and major mountain ranges/deserts).
 
 Usage (developer tool, not run by the build):
 
     uv run --no-project --with pyshp --with shapely --with numpy --with pillow \
         tools/basemap/build_basemap.py --src build/basemap-src --out share/basemap/world.cbm
 
+With --tiles-from OLD.cbm only the labels are built, and the tiles are taken from that file.
+
 File format (CBM2, little-endian unless noted):
 
-    header   "CBM2" u16 version(=2) u8 extentShift u8 bufferShift
+    header   "CBM2" u16 version(=3) u8 extentShift u8 bufferShift
              u8 levelCount u8[levelCount] levels
              u32 labelOffset u32 labelLength
              u8 reliefLevelCount u8[reliefLevelCount] reliefLevels
@@ -22,16 +24,23 @@ File format (CBM2, little-endian unless noted):
     rel idx  per reliefLevel: u32 tileCount, tileCount x (u32 key=x|y<<16, u32 off, u32 len)
     chunks   vector tiles: qCompress() blobs (u32 BE rawLen + zlib)
              relief tiles: raw 256x256 grayscale JPEG blobs
-             label blob:   qCompress() blob of packed label records
+             label blob:   u32 mainCount, u32 townCount and as many records, each group
+                           by worldX: main labels, then the small towns, which are drawn
+                           from z9 on or not at all (mask 0). Not compressed: unpacking
+                           it took longer than all else when the map is opened
+    record   u8 kind, u8 size, u16 zoomMask, u32 worldX, u32 worldY,
+             u8 reach (of a city, from its center, in 0.1 km), u8 length, UTF-8 name
 """
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import io
 import math
 import struct
 import sys
+import unicodedata
 import zlib
 from collections import defaultdict
 from pathlib import Path
@@ -44,7 +53,7 @@ from shapely.geometry import shape as to_shape
 
 Image.MAX_IMAGE_PIXELS = 250_000_000
 
-VERSION = 2
+VERSION = 3
 EXTENT = 4096
 BUFFER = 128
 LEVELS = [0, 2, 4, 6]
@@ -52,6 +61,13 @@ RELIEF_LEVELS = [0, 2, 4]
 RELIEF_TILE_PX = 256
 MAX_LAT = 85.05112878
 MAX_LABEL_ZOOM = 15
+
+# A photo belongs to the city whose edge is nearest, not its center: else the outer districts of San
+# Francisco would be Daly City's. The edge is a circle with room for the city's people, up to a limit,
+# as the largest numbers count whole regions. Of the values tried, these keep the most photos inside
+# large cities (93%, or 54% by center alone) while 99% of towns stay the nearest at their own center.
+PEOPLE_PER_KM2 = 4000
+MAX_REACH_KM = 12.0
 
 # Layer ids shared with src/basemap.h.
 (
@@ -396,12 +412,15 @@ def build_relief_pyramid(src: Path):
 
 
 # ---------------------------------------------------------------------------
-# Labels (Natural Earth Countries, States, Populated Places, Marine, Landforms + GeoNames cities15000)
+# Labels (Natural Earth Countries, States, Populated Places, Marine, Landforms + GeoNames cities500)
+
+SMALL_TOWN = 4
 
 LABEL_FONT_PX = {
     (LABEL_COUNTRY, 0): 14, (LABEL_COUNTRY, 1): 12, (LABEL_COUNTRY, 2): 11,
     (LABEL_STATE, 0): 11,
     (LABEL_CITY, 0): 13, (LABEL_CITY, 1): 12, (LABEL_CITY, 2): 11, (LABEL_CITY, 3): 11,
+    (LABEL_CITY, SMALL_TOWN): 11,
     (LABEL_MARINE, 0): 13, (LABEL_MARINE, 1): 11,
     (LABEL_LANDFORM, 0): 11, (LABEL_LANDFORM, 1): 10,
 }
@@ -425,6 +444,68 @@ def label_box(kind, size_class, text):
     if kind == LABEL_CITY:
         return (-w / 2, -h - 4, w / 2, 5)
     return (-w / 2, -h / 2, w / 2, h / 2)
+
+
+# Neighborhoods, and places nobody lives in any more. Only small towns are held to it: of the larger places,
+# GeoNames also has cities in their own right as neighborhoods (Navi Mumbai, Ichikawa).
+NOT_TOWNS = {"PPLX", "PPLQ", "PPLW", "PPLH", "PPLCH"}
+
+
+def reach_km(population: int) -> float:
+    return min(MAX_REACH_KM, math.sqrt(population / (math.pi * PEOPLE_PER_KM2)))
+
+
+def fold(name: str) -> str:
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    return plain.lower().replace("-", " ").strip()
+
+
+def alike(a: str, b: str) -> bool:
+    """Two spellings of a name: Obluchye and Obluch'ye, not Lisburn and Coalisland."""
+    a, b = ("".join(c for c in fold(name) if c.isalnum()) for name in (a, b))
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.7
+
+
+def load_geonames(src: Path):
+    towns = []
+    with (src / "cities500.txt").open(encoding="utf-8") as f:
+        for line in f:
+            cols = line.rstrip("\n").split("\t")
+            name = cols[1].strip()
+            if not name or len(name) > 40:
+                continue
+            towns.append(dict(name=name, names={fold(n) for n in (name, cols[2], *cols[3].split(","))},
+                              lat=float(cols[4]), lon=float(cols[5]), code=cols[7], pop=int(cols[14] or 0), used=False))
+    return towns
+
+
+def match_natural_earth(labels, geonames):
+    """Finds the GeoNames entry of each Natural Earth city (Munich is München there), for its people and
+    so that it isn't added again."""
+    grid = defaultdict(list)
+    for town in geonames:
+        if not town["used"]:
+            grid[round(town["lat"] * 4), round(town["lon"] * 4)].append(town)
+    unknown = 0
+    for label in labels:
+        if label["kind"] != LABEL_CITY or "reach" in label:
+            continue
+        lat, lon = label["lat"], label["lon"]
+        across = min(720, math.ceil(1 / max(0.01, math.cos(math.radians(lat)))))
+        near = []
+        for i in (-1, 0, 1):
+            for j in range(-across, across + 1):
+                for town in grid.get((round(lat * 4) + i, round(lon * 4) + j), ()):
+                    near.append((111.2 * math.hypot(town["lat"] - lat, (town["lon"] - lon) * math.cos(math.radians(lat))), town))
+        same = [t for km, t in near if km < 25 and fold(label["name"]) in t["names"]] or [
+            t for km, t in near if km < 5 and alike(label["name"], t["name"])]
+        town = max(same, key=lambda t: t["pop"], default=None)
+        if town:
+            town["used"] = True
+        else:
+            unknown += 1
+        label["reach"] = reach_km(town["pop"] if town else 0)
+    log(f"  Natural Earth: {unknown} cities aren't in GeoNames")
 
 
 def load_labels(src: Path):
@@ -539,54 +620,44 @@ def load_labels(src: Path):
         cls = 2 if sr <= 3 else 6
         wx, wy = project_point(lon_f, lat_f)
         labels.append(dict(kind=LABEL_CITY, size=size, name=name, wx=wx, wy=wy,
-                           minz=minz, maxz=99.0, prio=(cls, sr, -pop)))
+                           minz=minz, maxz=99.0, prio=(cls, sr, -pop), lat=lat_f, lon=lon_f))
         ne_city_grid[(int(round(lat_f * 4)), int(round(lon_f * 4)))].append((lat_f, lon_f, name.lower()))
 
-    # 6. GeoNames cities15000 (towns & suburbs worldwide at z7..15 + offline geocoding/search)
-    geo_path = src / "cities15000.txt"
+    # 6. GeoNames towns and suburbs of 15,000 or more, but for those next to a Natural Earth city
+    geonames = load_geonames(src)
     geo_added = 0
-    if geo_path.exists():
-        with geo_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                cols = line.rstrip("\n").split("\t")
-                if len(cols) < 15:
-                    continue
-                name = cols[1].strip()
-                if not name or len(name) > 40:
-                    continue
-                try:
-                    lat_f = float(cols[4])
-                    lon_f = float(cols[5])
-                    pop = int(cols[14] or 0)
-                except ValueError:
-                    continue
-                if pop < 15000:
-                    continue
+    for town in geonames:
+        if town["pop"] < 15000:
+            continue
+        lat_f, lon_f, pop = town["lat"], town["lon"], town["pop"]
+        near = [c for i in (-1, 0, 1) for j in (-1, 0, 1)
+                for c in ne_city_grid.get((round(lat_f * 4) + i, round(lon_f * 4) + j), ())]
+        if any(d2 < 0.012 or (d2 < 0.08 and name == town["name"].lower())
+               for d2, name in (((lat_f - la) ** 2 + ((lon_f - lo) * math.cos(math.radians(lat_f))) ** 2, name)
+                                for la, lo, name in near)):
+            continue
+        town["used"] = True
+        minz = 7.0 if pop >= 200000 else (8.0 if pop >= 60000 else 9.0)
+        wx, wy = project_point(lon_f, lat_f)
+        labels.append(dict(kind=LABEL_CITY, size=2 if pop >= 100000 else 3, name=town["name"], wx=wx, wy=wy,
+                           minz=minz, maxz=99.0, prio=(7, 0 if pop >= 100000 else 1, -pop), reach=reach_km(pop)))
+        geo_added += 1
+    log(f"  GeoNames: added {geo_added} non-duplicate cities/towns")
 
-                # Skip if already represented by a nearby Natural Earth city (~12 km)
-                glat, glon = int(round(lat_f * 4)), int(round(lon_f * 4))
-                dup = False
-                for dlat in (-1, 0, 1):
-                    for dlon in (-1, 0, 1):
-                        for nlat, nlon, nname in ne_city_grid.get((glat + dlat, glon + dlon), ()):
-                            dist2 = (lat_f - nlat) ** 2 + ((lon_f - nlon) * math.cos(math.radians(lat_f))) ** 2
-                            if dist2 < 0.012 or (dist2 < 0.08 and nname == name.lower()):
-                                dup = True
-                                break
-                        if dup:
-                            break
-                    if dup:
-                        break
-                if dup:
-                    continue
+    match_natural_earth(labels, geonames)
 
-                minz = 7.0 if pop >= 200000 else (8.0 if pop >= 60000 else 9.0)
-                size = 2 if pop >= 100000 else 3
-                wx, wy = project_point(lon_f, lat_f)
-                labels.append(dict(kind=LABEL_CITY, size=size, name=name, wx=wx, wy=wy,
-                                   minz=minz, maxz=99.0, prio=(7, 0 if pop >= 100000 else 1, -pop)))
-                geo_added += 1
-        log(f"  cities15000: added {geo_added} non-duplicate cities/towns")
+    # 7. All other towns. They come last, so they never take the room of a label above.
+    small = 0
+    for town in geonames:
+        if town["used"] or town["code"] in NOT_TOWNS:
+            continue
+        pop = town["pop"]
+        minz = 9.0 if pop >= 15000 else (10.0 if pop >= 5000 else (11.0 if pop >= 1000 else 12.0))
+        wx, wy = project_point(town["lon"], town["lat"])
+        labels.append(dict(kind=LABEL_CITY, size=SMALL_TOWN, name=town["name"], wx=wx, wy=wy,
+                           minz=minz, maxz=99.0, prio=(8, 0, -pop), reach=reach_km(pop)))
+        small += 1
+    log(f"  GeoNames: added {small} small towns")
 
     labels.sort(key=lambda l: l["prio"])
     return labels
@@ -627,16 +698,18 @@ def place_labels(labels):
             l["mask"] |= 1 << z
             placed += 1
         log(f"  labels z{z}: {placed}")
-    return [l for l in labels if l["mask"]]
+    return [l for l in labels if l["mask"] or l["size"] == SMALL_TOWN]
 
 
 def encode_labels(labels) -> bytes:
-    out = bytearray()
+    labels = sorted(labels, key=lambda l: (l["size"] == SMALL_TOWN, l["wx"]))
+    towns = sum(l["size"] == SMALL_TOWN for l in labels)
+    out = bytearray(struct.pack("<II", len(labels) - towns, towns))
     for l in labels:
-        name = l["name"].encode("utf-8")[:255]
+        name = l["name"].encode("utf-8")
         wx = min(0xFFFFFFFF, int(round(l["wx"] * 2**32)))
         wy = min(0xFFFFFFFF, int(round(l["wy"] * 2**32)))
-        out += struct.pack("<BBHIIB", l["kind"], l["size"], l["mask"], wx, wy, len(name))
+        out += struct.pack("<BBHIIBB", l["kind"], l["size"], l["mask"], wx, wy, round(l.get("reach", 0) * 10), len(name))
         out += name
     return bytes(out)
 
@@ -649,7 +722,22 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--tiles-from", type=Path, help="build only the labels; take the tiles from this file")
     args = ap.parse_args()
+
+    if args.tiles_from:
+        old = args.tiles_from.read_bytes()
+        at = 9 + old[8]
+        offset, length = struct.unpack_from("<II", old, at)
+        if old[:4] != b"CBM2" or offset + length != len(old):
+            sys.exit(f"{args.tiles_from} isn't a map whose labels come last")
+        blob = encode_labels(place_labels(load_labels(args.src)))
+        data = bytearray(old[:offset]) + blob
+        struct.pack_into("<H", data, 4, VERSION)
+        struct.pack_into("<I", data, at + 4, len(blob))
+        args.out.write_bytes(data)
+        log(f"wrote {args.out} ({len(data) / 1e6:.2f} MB)")
+        return
 
     log("loading vector layers")
     feats = load_layers(args.src)
@@ -671,7 +759,7 @@ def main():
 
     log("placing labels")
     labels = place_labels(load_labels(args.src))
-    label_blob = qcompress(encode_labels(labels))
+    label_blob = encode_labels(labels)
     log(f"  {len(labels)} labels, {len(label_blob) / 1e6:.2f} MB")
 
     header = bytearray(b"CBM2")

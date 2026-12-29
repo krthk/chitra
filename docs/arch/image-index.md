@@ -425,7 +425,8 @@ where the state has that name too ("Tokyo, Japan"), in the field's readings and 
 name alone.
 
 **Towns** (#744). The info panel names a photo after the nearest city or town of the offline map within 90 km
-(`Basemap::nearestPlaceName`), else its state or country. Naming 300k photos takes about 3 s, too long for each read of
+(`Basemap::nearestPlaceName`), else its state or country. Nearest is by the edge of the town, which has a reach by its
+people, so that a large city keeps its outer districts ([how](../../tools/basemap/README.md#which-city-a-photo-is-named-after)). Naming 300k photos takes about 3 s, too long for each read of
 the names, so `TownNames` keeps each photo's town in `asset_towns` (migration 023): the city of `nearestPlaceName`
 (`Basemap::nearestTownName`), or `''` where that is a state or country. It is derived data and may be emptied at any
 time. A pass runs on a thread at nice 19 3 s after the catalog opens and after the last batch of a sync, on its own

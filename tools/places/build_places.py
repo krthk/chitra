@@ -39,6 +39,7 @@ import argparse
 import math
 import re
 import struct
+import sys
 import unicodedata
 import zlib
 from collections import defaultdict
@@ -103,13 +104,15 @@ def unique(names) -> list[str]:
 # --- Cities
 
 def map_cities(basemap: Path):
-    """(name, size class, lat, lon) of the offline map's city labels."""
+    """(name, size class, lat, lon) of the offline map's city labels, but for its small towns."""
     raw = basemap.read_bytes()
     offset, length = struct.unpack_from("<II", raw, 9 + raw[8])
-    labels, at, out = zlib.decompress(raw[offset + 4:offset + length]), 0, []
-    while at < len(labels):
-        kind, size, _, x, y, length = struct.unpack_from("<BBHIIB", labels, at)
-        at += 13
+    if struct.unpack_from("<H", raw, 4) != (3,):
+        sys.exit(f"{basemap} isn't a version 3 map")
+    labels, at, out = raw[offset:offset + length], 8, []
+    for _ in range(struct.unpack_from("<I", labels)[0]):
+        kind, size, _, x, y, _, length = struct.unpack_from("<BBHIIBB", labels, at)
+        at += 14
         if kind == LABEL_CITY:
             lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / 2**32))))
             out.append((labels[at:at + length].decode(), size, lat, x / 2**32 * 360 - 180))

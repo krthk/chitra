@@ -8,6 +8,7 @@
 #pragma once
 
 #include <atomic>
+#include <QByteArrayView>
 #include <QCache>
 #include <QImage>
 #include <QMutex>
@@ -79,7 +80,8 @@ public:
     QVector<LabelItem> visibleLabels(double centerWorldX, double centerWorldY, double zoom,
                                      double viewportWidth, double viewportHeight);
 
-    // Offline reverse geocoding: returns nearest city/town (within maxKm) or state/country.
+    // Offline reverse geocoding: the city or town (within maxKm) a place is best named after, or
+    // state/country. A city counts as nearer by as far as it reaches from its point on the map.
     QString nearestPlaceName(double lat, double lon, double maxKm = 90.0);
     // The city or town nearestPlaceName() names a place after; empty where it names a state or country.
     QString nearestTownName(double lat, double lon, double maxKm = 90.0);
@@ -91,7 +93,10 @@ public:
     // has the letters anywhere matches.
     QVariantList searchPlaces(const QString &query, int limit = 8);
     // The one place a finished name means, as searchPlaces() lists it; empty when there is none.
+    // Small towns aren't asked: a hamlet mustn't stand for a city that goes by the same name.
     QVariantMap findPlace(const QString &name, PlaceMatch match);
+    // The small town of exactly that name, the widest first, for a name nothing else knows.
+    QVariantMap findTown(const QString &name);
 
     void unload();
 
@@ -109,15 +114,6 @@ private:
     struct LevelIndex {
         int zoom = 0;
         QVector<TileEntry> tiles; // sorted by key
-    };
-
-    struct Label {
-        quint8 kind = 0;
-        quint8 sizeClass = 0;
-        quint16 zoomMask = 0;
-        quint32 worldX = 0; // [0, 2^32)
-        quint32 worldY = 0; // [0, 2^32)
-        QString name;
     };
 
     struct Feature {
@@ -138,8 +134,10 @@ private:
 
     bool loadLocked();
     QString nearestName(double lat, double lon, double maxKm, bool regions);
-    // The places whose name gets a score of 0 (best) or more.
-    QVariantList rankedPlaces(int limit, const std::function<int(const QString &)> &scoreOf);
+    enum class Labels { Main, Towns, All };
+    // The places whose name (UTF-8) gets a score of 0 (best) or more.
+    QVariantList rankedPlaces(Labels among, int limit,
+                              const std::function<int(QByteArrayView)> &scoreOf);
     std::shared_ptr<const DecodedTile> loadSourceTile(int levelIdx, int srcX, int srcY);
     std::shared_ptr<const QImage> loadReliefTile(int reliefLevelIdx, int rx, int ry);
     static std::shared_ptr<DecodedTile> decodeTileBlob(const QByteArray &raw, bool pieces);
@@ -154,7 +152,12 @@ private:
     int m_buffer = 128;
     QVector<LevelIndex> m_levels;
     QVector<LevelIndex> m_reliefLevels;
-    QVector<Label> m_labels; // sorted by worldX
+    // The labels stay as the file has them, and are read where they lie: a struct with a QString each
+    // would take several times the memory. First the main ones, then the small towns, each group
+    // sorted by worldX.
+    QByteArray m_labelData;
+    QVector<quint32> m_labelOffsets;
+    int m_mainLabels = 0;
     QByteArray m_labelsDigest;
 
     QCache<quint64, std::shared_ptr<const DecodedTile>> m_tileCache;

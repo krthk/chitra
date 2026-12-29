@@ -71,11 +71,11 @@ requirements.
 ## GeoNames
 
 City and town names and positions in the offline map (`share/basemap/world.cbm`,
-built into the `chitra` program) come from the `cities15000` dataset by
+built into the `chitra` program) come from the `cities500` dataset by
 [GeoNames](https://www.geonames.org/), licensed under
 [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-Changes: places already in Natural Earth were removed, and the rest converted to
+Changes: neighborhoods, abandoned places and those already in Natural Earth were removed, and the rest converted to
 Chitra's map format with `tools/basemap/build_basemap.py`.
 
 Other names of cities (`share/places/world.cpl`, also built into the program) come from
