@@ -55,8 +55,8 @@ jobs:
             echo "unexpected ci image digest: $digest" >&2
             exit 1
           fi
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
-          candidate="ghcr.io/${owner}/chitra-ci:snap-${digest}"
+          repo="${GITHUB_REPOSITORY,,}"
+          candidate="ghcr.io/${repo}/ci:snap-${digest}"
           if timeout 15 docker manifest inspect "$candidate" >/dev/null 2>&1; then
             printf 'image=%s\nprebaked=true\n' "$candidate" >> "$GITHUB_OUTPUT"
             printf 'Using pre-baked image %s\n' "$candidate"

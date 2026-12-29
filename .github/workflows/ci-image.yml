@@ -35,8 +35,8 @@ jobs:
             echo "unexpected ci image digest: $digest" >&2
             exit 1
           fi
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
-          image="ghcr.io/${owner}/chitra-ci:snap-${digest}"
+          repo="${GITHUB_REPOSITORY,,}"
+          image="ghcr.io/${repo}/ci:snap-${digest}"
           printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
           printf 'Target image: %s\n' "$image"
 
@@ -68,5 +68,5 @@ jobs:
           if timeout 15 docker manifest inspect "$TARGET_IMAGE" >/dev/null 2>&1; then
             printf 'Verified: %s is publicly pullable.\n' "$TARGET_IMAGE"
           else
-            echo "::warning::${TARGET_IMAGE} is not anonymously pullable yet. Set the ghcr.io chitra-ci package visibility to Public once in GitHub Packages settings so PR jobs use it instead of falling back to archlinux:base."
+            echo "::warning::${TARGET_IMAGE} is not anonymously pullable yet. Set the ghcr.io ${GITHUB_REPOSITORY,,}/ci package visibility to Public once in GitHub Packages settings so PR jobs use it instead of falling back to archlinux:base."
           fi
