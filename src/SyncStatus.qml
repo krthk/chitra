@@ -453,7 +453,10 @@ Item {
         y: statusButton.height + 6
         width: status.width
         height: Math.min(detailsFlick.implicitHeight + topPadding + bottomPadding, Math.max(180, winHeight - 64))
-        padding: 12
+        topPadding: 12
+        bottomPadding: 12
+        leftPadding: 4
+        rightPadding: 4
         focus: true
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
@@ -509,6 +512,9 @@ Item {
         }
         onAboutToShow: {
             fromKeyboard = statusButton.activeFocus
+            detailsWheelScroller.stop()
+            detailsFlick.cancelFlick()
+            detailsFlick.contentY = 0
             if (theme.animations)
                 detailsGrow.restart()
         }
@@ -534,12 +540,13 @@ Item {
         contentItem: Flickable {
             id: detailsFlick
             objectName: "syncDetailsFlick"
+            readonly property int gutterX: 8
             focus: true
             activeFocusOnTab: false
             clip: true
             contentWidth: width
             contentHeight: detailsColumn.implicitHeight
-            implicitWidth: detailsColumn.implicitWidth
+            implicitWidth: detailsColumn.implicitWidth + gutterX * 2
             implicitHeight: detailsColumn.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             Keys.onTabPressed: details.moveFocus(1, false)
@@ -573,7 +580,8 @@ Item {
 
             ColumnLayout {
                 id: detailsColumn
-                width: detailsFlick.width
+                x: detailsFlick.gutterX
+                width: Math.max(0, detailsFlick.width - detailsFlick.gutterX * 2)
                 // Popups live in the window overlay, outside the mirrored sidebar.
                 LayoutMirroring.enabled: status.LayoutMirroring.enabled
                 LayoutMirroring.childrenInherit: true

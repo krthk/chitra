@@ -6320,12 +6320,16 @@ ApplicationWindow {
             Accessible.onDecreaseAction: stepSidebarWidth(-16)
             Accessible.onPressAction: backend.resetSidebarWidth()
             Keys.onShortcutOverride: event => {
+                if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                    return
                 if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
                     || event.key === Qt.Key_Home || event.key === Qt.Key_End
                     || event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                     event.accepted = true
             }
             Keys.onPressed: event => {
+                if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                    return
                 if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
                     const step = (event.modifiers & Qt.ShiftModifier) ? 32 : 12
                     const widen = (event.key === Qt.Key_Right) !== win.rightToLeft

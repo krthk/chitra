@@ -2371,10 +2371,11 @@ private slots:
         QTRY_COMPARE(popup->property("scale").toReal(), 1.0);
         settle(ui.window);
         auto *content = qobject_cast<QQuickItem *>(popup->property("contentItem").value<QObject *>());
-        QVERIFY(content);
+        auto *background = qvariant_cast<QQuickItem *>(popup->property("background"));
+        QVERIFY(content && background);
         QCOMPARE(content->objectName(), QString("syncDetailsFlick"));
         const QRectF winRect(0, 0, windowSize.width(), windowSize.height());
-        const QRectF popupRect = content->mapRectToScene(QRectF(-12, -12, content->width() + 24, content->height() + 24));
+        const QRectF popupRect = background->mapRectToScene(background->boundingRect());
         QVERIFY2(winRect.adjusted(-0.5, -0.5, 0.5, 0.5).contains(popupRect),
                  qPrintable(QStringLiteral("popup %1,%2 %3x%4 outside %5x%6")
                                 .arg(popupRect.x()).arg(popupRect.y()).arg(popupRect.width()).arg(popupRect.height())
@@ -2382,8 +2383,126 @@ private slots:
         const qreal minWidth = windowSize.width() >= 2000 ? 250.0 : 190.0;
         QVERIFY2(popup->property("width").toReal() >= minWidth, qPrintable(QString::number(popup->property("width").toReal())));
         QVERIFY2(popupRect.height() <= windowSize.height() - 60.0, qPrintable(QString::number(popupRect.height())));
+        // MenuAction backgrounds/focus borders must stay unclipped horizontally inside detailsFlick.
+        auto *refreshAction = named(content, "syncRefreshAction");
+        QVERIFY(refreshAction && refreshAction->isVisible());
+        const QRectF flickRect = content->mapRectToScene(content->boundingRect());
+        const QRectF actionRect = refreshAction->mapRectToScene(refreshAction->boundingRect());
+        QVERIFY2(flickRect.left() - 0.5 <= actionRect.left() && actionRect.right() <= flickRect.right() + 0.5,
+                 qPrintable(QStringLiteral("action [%1,%2] clipped by flick [%3,%4]")
+                                .arg(actionRect.left()).arg(actionRect.right())
+                                .arg(flickRect.left()).arg(flickRect.right())));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!popup->property("opened").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void syncDetailsPopupOverflowScrolls_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addRow("en") << QString("en");
+        QTest::addRow("ar") << QString("ar");
+    }
+    void syncDetailsPopupOverflowScrolls() {
+        QFETCH(QString, language);
+        QTemporaryDir script;
+        const QJsonObject more{
+            {"background", QJsonObject{{"phase", "details"}, {"done", 12}, {"total", 500}}},
+            {"events", QJsonArray{
+                QJsonObject{{"event", "album_waiting"}, {"count", 3}, {"album_ids", QJsonArray{"ALB1"}}},
+                QJsonObject{{"event", "sync_outcome"}, {"ok", false}},
+            }},
+        };
+        QVERIFY(syncStatusState(script.path(), "authenticated", "idle", false, 0, more));
+        const auto seed = [](const QString &dataDir, const QString &rootDir) {
+            return seedICloudLibrary(dataDir, rootDir)
+                && execCatalog(dataDir,
+                               "INSERT INTO upload_queue (upload_id, path, state, error_code, created_ms) VALUES"
+                               " (1, '/nowhere/a.jpg', 'queued', '', 1),"
+                               " (2, '/nowhere/fail-1.jpg', 'failed', 'too_large', 2),"
+                               " (3, '/nowhere/fail-2.jpg', 'failed', 'too_large', 3),"
+                               " (4, '/nowhere/fail-3.jpg', 'failed', 'too_large', 4),"
+                               " (5, '/nowhere/fail-4.jpg', 'failed', 'too_large', 5),"
+                               " (6, '/nowhere/fail-5.jpg', 'failed', 'too_large', 6);");
+        };
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("sync-popup-overflow-%1").arg(language),
+                        language, false, seed, syncStatusSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        auto *uploads = ui.backend->property("uploads").value<QObject *>();
+        QVERIFY(uploads);
+        QTRY_COMPARE(uploads->property("failedCount").toInt(), 5);
+        ui.backend->refreshNow();
+        QTRY_COMPARE(ui.backend->waitingAlbumAdds(), 3);
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        settle(ui.window);
+
+        auto *status = named(ui.root, "syncStatusButton");
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        auto *scroller = ui.window->findChild<QObject *>("syncDetailsWheelScroller");
+        auto *signOutDialog = ui.window->findChild<QObject *>("signOutDialog");
+        QVERIFY(status && popup && scroller && signOutDialog);
+
+        // Wheel flow: verify overflow, scroll with window-level wheel events, and click Sign Out.
+        click(ui.window, status);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_COMPARE(popup->property("scale").toReal(), 1.0);
+        settle(ui.window);
+        auto *flick = qobject_cast<QQuickItem *>(popup->property("contentItem").value<QObject *>());
+        auto *background = qvariant_cast<QQuickItem *>(popup->property("background"));
+        QVERIFY(flick && background);
+        const QRectF winRect(0, 0, 720, 480);
+        const QRectF popupRect = background->mapRectToScene(background->boundingRect());
+        QVERIFY2(winRect.adjusted(-0.5, -0.5, 0.5, 0.5).contains(popupRect),
+                 qPrintable(QStringLiteral("popup %1,%2 %3x%4 outside 720x480")
+                                .arg(popupRect.x()).arg(popupRect.y()).arg(popupRect.width()).arg(popupRect.height())));
+        QVERIFY2(flick->property("contentHeight").toReal() > flick->height() + 20.0,
+                 qPrintable(QStringLiteral("contentHeight=%1 height=%2")
+                                .arg(flick->property("contentHeight").toReal()).arg(flick->height())));
+        auto *firstAction = named(flick, "cancelWaitingAddsAction");
+        auto *lastAction = named(flick, "signOutAction");
+        QVERIFY(firstAction && firstAction->isVisible() && lastAction && lastAction->isVisible());
+        const auto flickRect = [&] { return flick->mapRectToScene(flick->boundingRect()); };
+        const auto inView = [&](QQuickItem *item) {
+            return flickRect().adjusted(-0.5, -0.5, 0.5, 0.5).contains(item->mapRectToScene(item->boundingRect()));
+        };
+        QVERIFY(inView(firstAction));
+        QVERIFY2(lastAction->mapRectToScene(lastAction->boundingRect()).bottom() > flickRect().bottom() + 1.0,
+                 "signOutAction should start clipped below the viewport on crowded 720x480");
+        for (int i = 0; i < 20 && !inView(lastAction); ++i) {
+            wheel(ui.window, flick, -120);
+            QTRY_VERIFY(scrollStopped(scroller));
+            settle(ui.window);
+        }
+        QVERIFY(flick->property("contentY").toReal() > 0.0);
+        QVERIFY(inView(lastAction));
+        click(ui.window, lastAction);
+        QTRY_VERIFY(signOutDialog->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!signOutDialog->property("visible").toBool());
+
+        // Keyboard flow: reopen resets scroll, End reveals Sign Out, Home returns to first action.
+        status->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_COMPARE(popup->property("scale").toReal(), 1.0);
+        settle(ui.window);
+        QCOMPARE(flick->property("contentY").toReal(), 0.0);
+        QTRY_VERIFY(firstAction->hasActiveFocus());
+        QVERIFY(inView(firstAction));
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(lastAction->hasActiveFocus());
+        QTRY_VERIFY(flick->property("contentY").toReal() > 0.0);
+        QTRY_VERIFY(inView(lastAction));
+        pressKey(ui.window, Qt::Key_Home);
+        QTRY_VERIFY(firstAction->hasActiveFocus());
+        QTRY_VERIFY(inView(firstAction));
+        pressKey(ui.window, Qt::Key_End);
+        QTRY_VERIFY(lastAction->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(signOutDialog->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!signOutDialog->property("visible").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
