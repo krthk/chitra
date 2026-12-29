@@ -161,6 +161,10 @@
     "one": "%Ln video",
     "other": "%Ln videoer"
   },
+  "%Ln videos will be skipped. Choose Original to include them.": {
+    "one": "%Ln video springes over. Vælg Original for at inkludere den.",
+    "other": "%Ln videoer springes over. Vælg Original for at inkludere dem."
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "one": "%Ln blev indsat i Chitra og findes måske ikke andre steder.",
     "other": "%Ln blev indsat i Chitra og findes måske ikke andre steder."
@@ -169,6 +173,7 @@
   "A backup is at %1.": "Der ligger en sikkerhedskopi i %1.",
   "A page up or down": "En side op eller ned",
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "Et år, en måned eller en dag, fx 2019, jul 2019 eller 14. juli 2019",
+  "A4": "A4",
   "About %Ln hours left in this step": {
     "one": "Cirka en time tilbage af dette trin",
     "other": "Cirka %Ln timer tilbage af dette trin"
@@ -358,6 +363,7 @@
   "Clear the selection": "Ryd markeringen",
   "Close": "Luk",
   "Closes the sample library and opens Chitra to sign in": "Lukker eksempelbiblioteket og åbner Chitra, så du kan logge ind",
+  "Combine into one PDF": "Saml i én PDF",
   "Connect AI Agents": "Forbind AI-agenter",
   "Connecting to iCloud…": "Opretter forbindelse til iCloud…",
   "Context menu": "Genvejsmenu",
@@ -381,6 +387,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "Kunne ikke rydde det gamle bibliotek. Se Diagnostik for detaljer.",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra kunne ikke forbindes med %1 eller %2.",
   "Couldn’t connect Chitra to %1.": "Chitra kunne ikke forbindes med %1.",
+  "Couldn’t convert this photo.": "Kunne ikke konvertere dette billede.",
   "Couldn’t copy %Ln photos": {
     "one": "Kunne ikke kopiere %Ln foto",
     "other": "Kunne ikke kopiere %Ln fotos"
@@ -413,7 +420,10 @@
   "Couldn’t play this video. %1": "Videoen kunne ikke afspilles. %1",
   "Couldn’t prepare the photos for dragging.": "Kunne ikke gøre fotoene klar til at trække.",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Kunne ikke oprette forbindelse til Apples iCloud-servere. Tjek din internetforbindelse, og prøv igen.",
+  "Couldn’t read this album’s photos.": "Kunne ikke læse billederne i dette album.",
+  "Couldn’t read this photo.": "Kunne ikke læse dette billede.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Hele biblioteket kunne ikke fjernes fra denne computer. Chitra prøver igen, næste gang det starter.",
+  "Couldn’t save the file.": "Filen kunne ikke gemmes.",
   "Couldn’t save the pasted image.": "Det indsatte billede kunne ikke gemmes.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Kunne ikke gemme indstillingen i config.toml. Diagnostik (D) har detaljer.",
   "Couldn’t search your photos": "Kunne ikke søge i dine fotos",
@@ -444,6 +454,7 @@
     "one": "“%1” blev oprettet; %Ln emne tilføjes senere.",
     "other": "“%1” blev oprettet; %Ln emner tilføjes senere."
   },
+  "Creates one multi-page PDF instead of a separate file for each photo.": "Opretter én PDF med flere sider i stedet for en separat fil for hvert billede.",
   "Creating “%1” in iCloud…": "Opretter “%1” i iCloud…",
   "Date": "Dato",
   "Date: %1": "Dato: %1",
@@ -496,6 +507,10 @@
     "one": "Henter %Ln original til eksport…",
     "other": "Henter %Ln originaler til eksport…"
   },
+  "Downloading %Ln photos for export…": {
+    "one": "Henter %Ln billede til eksport…",
+    "other": "Henter %Ln billeder til eksport…"
+  },
   "Downloading %Ln photos…": {
     "one": "Henter %Ln foto…",
     "other": "Henter %Ln fotos…"
@@ -504,6 +519,7 @@
   "Downloading original for export…": "Henter original til eksport…",
   "Downloading original to open it…": "Henter original for at åbne den…",
   "Downloading photo for clipboard…": "Henter foto til udklipsholder…",
+  "Downloading photo for export…": "Henter billede til eksport…",
   "Downloading photos to index: %1 of %2": "Henter fotos til indeksering: %1 af %2",
   "Downloading search files: %1 of %2": "Henter søgefiler: %1 af %2",
   "Downloading search files…": "Henter søgefiler…",
@@ -548,13 +564,21 @@
   "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc afslutter diasshowet, venstre og højre skifter billede, mellemrum sætter på pause.",
   "Everyone in this album will see them.": "Alle i dette album vil kunne se dem.",
   "Explore Sample Library": "Udforsk eksempelbibliotek",
-  "Export %Ln Originals…": {
-    "one": "Eksportér %Ln original…",
-    "other": "Eksportér %Ln originaler…"
+  "Export": "Eksportér",
+  "Export %1": "Eksportér %1",
+  "Export %Ln Photos": {
+    "one": "Eksportér %Ln billede",
+    "other": "Eksportér %Ln billeder"
   },
+  "Export %Ln Photos…": {
+    "one": "Eksportér %Ln billede…",
+    "other": "Eksportér %Ln billeder…"
+  },
+  "Export Album…": "Eksportér album…",
   "Export Original": "Eksportér original",
-  "Export Original…": "Eksportér original…",
-  "Export originals": "Eksportér originale fotos",
+  "Export photos": "Eksportér billeder",
+  "Export unmodified originals": "Eksportér uændrede originaler",
+  "Export “%1”": "Eksportér “%1”",
   "Exported %1": "Eksporterede %1",
   "Exported %1 of %Ln photos. %2": {
     "one": "Eksporterede %1 af %Ln foto. %2",
@@ -564,6 +588,7 @@
     "one": "Eksporterede %Ln foto",
     "other": "Eksporterede %Ln fotos"
   },
+  "Export…": "Eksportér…",
   "Favorite": "Favorit",
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "Marker som favorit, slet og overfør fotos, og rediger album. Når det er slået fra, kan Chitra kun læse.",
   "Favorites": "Favoritter",
@@ -575,10 +600,12 @@
   "Finished indexing": "Færdig med at indeksere",
   "First or last photo": "Første eller sidste foto",
   "Fit all photos": "Tilpas alle fotos",
+  "Fit to photo": "Tilpas til billede",
   "Folders hold albums, not photos. Drop on an album inside it.": "Mapper indeholder albummer, ikke fotos. Slip på et album i mappen.",
   "Format": "Format",
   "Format when dragging photos out": "Format, når fotos trækkes ud",
   "Frees %1. Signing in again downloads the library from iCloud.": "Frigør %1. Når du logger ind igen, hentes biblioteket fra iCloud.",
+  "Full Size": "Fuld størrelse",
   "GB": "GB",
   "Get Info": "Vis info",
   "Go": "Gå",
@@ -592,10 +619,12 @@
   "Grid": "Gitter",
   "Hide Info": "Skjul info",
   "Hide timeline when not in use": "Skjul tidslinjen, når den ikke bruges",
+  "High": "Høj",
   "How long each photo stays on screen.": "Hvor længe hvert foto vises.",
   "Import Folder…": "Importér mappe…",
   "Import…": "Importér…",
   "In a photo or video": "I et foto eller en video",
+  "Include location": "Inkludér placering",
   "Incorrect Apple Account email or password.": "Forkert Apple-konto-e-mail eller adgangskode.",
   "Index More Photos…": "Indekser flere fotos…",
   "Index Photos…": "Indekser fotos…",
@@ -620,14 +649,17 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Fotoene i det bliver i dit bibliotek. Albummet forsvinder fra alle dine enheder, og det kan ikke fortrydes.",
   "JPEG": "JPEG",
   "Keep it": "Behold det",
+  "Keep photo metadata": "Bevar billedmetadata",
   "Keep timeline open": "Hold tidslinjen åben",
   "Keeps this item in your library": "Beholder dette element i dit bibliotek",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "Gemmer dine klik, det du skriver, og dine søgninger på denne computer for at finde langsomme steder og fejl.",
   "Keyboard Shortcuts": "Tastaturgenveje",
   "Kind: %1": "Type: %1",
   "LIVE": "LIVE",
+  "Large (2048 px)": "Stor (2048 px)",
   "Larger, smaller or automatic thumbnails": "Større, mindre eller automatiske miniaturer",
   "Last Updated": "Senest opdateret",
+  "Letter": "Letter",
   "Library": "Bibliotek",
   "Library on this computer": "Biblioteket på denne computer",
   "Library removed from this computer.": "Biblioteket er fjernet fra denne computer.",
@@ -644,7 +676,11 @@
   "Mark something that felt slow or wrong": "Markér noget, der føltes langsomt eller forkert",
   "Marked. What just happened is kept for review.": "Markeret. Det, der lige skete, gemmes til gennemsyn.",
   "Matched by face, so a few may be someone else.": "Fundet ud fra ansigtet, så nogle få kan være en anden.",
+  "Maximum": "Maksimal",
   "Media Types": "Medietyper",
+  "Medium": "Mellem",
+  "Medium (1280 px)": "Mellem (1280 px)",
+  "Metadata & privacy": "Metadata og privatliv",
   "Months": "Måneder",
   "Months run from 1 to 12": "Måneder går fra 1 til 12",
   "More": "Mere",
@@ -713,6 +749,9 @@
   "Opens config.toml in your text editor": "Åbner config.toml i din teksteditor",
   "Or run this in a terminal:": "Eller kør dette i en terminal:",
   "Original": "Original",
+  "PDF": "PDF",
+  "PNG": "PNG",
+  "Page size": "Sidestørrelse",
   "Pan a zoomed photo": "Panorér et zoomet foto",
   "Panoramas": "Panoramaer",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "En del af Chitra mangler, så der kan ikke synkroniseres. Geninstallér Chitra.",
@@ -767,10 +806,12 @@
   "Posting to “%1”…": "Slår op i “%1”…",
   "Preferences": "Indstillinger",
   "Preferences…": "Indstillinger…",
+  "Preserves camera details, EXIF, and capture date where supported.": "Bevarer kameraoplysninger, EXIF og optagelsesdato, hvor det understøttes.",
   "Press Esc to close": "Tryk på Esc for at lukke",
   "Press Esc to go back to People.": "Tryk på Esc for at gå tilbage til Personer.",
   "Press Esc to go back to your photos.": "Tryk på Esc for at gå tilbage til dine fotos.",
   "Previous or next": "Forrige eller næste",
+  "Quality": "Kvalitet",
   "Quit": "Afslut",
   "Raise Cache Limit…": "Hæv cachegrænsen…",
   "Reading text in photos: %1 of %2": "Læser tekst i fotos: %1 af %2",
@@ -829,6 +870,7 @@
   "Review": "Gennemse",
   "Ribbon": "Bånd",
   "Sample library": "Eksempelbibliotek",
+  "Saves the untouched original file with all its metadata, without iPhone edits.": "Gemmer den urørte originalfil med alle dens metadata uden iPhone-redigeringer.",
   "Screenshots": "Skærmbilleder",
   "Search": "Søgning",
   "Search albums": "Søg i album",
@@ -905,6 +947,7 @@
   "Slideshow speed": "Diasshowets hastighed",
   "Slideshow: Esc ends, ← → step, Space pauses": "Diasshow: Esc afslutter, ← → skifter, mellemrum pauser",
   "Slo-mo": "Slo-mo",
+  "Small": "Lav",
   "Some photos aren’t indexed yet": "Nogle fotos er ikke indekseret endnu",
   "Some photos aren’t indexed. Automatic downloads are off.": "Nogle fotos er ikke indekseret. Automatisk hentning er slået fra.",
   "Some search files are missing and need to be downloaded again.": "Nogle søgefiler mangler og skal hentes igen.",
@@ -948,6 +991,7 @@
   "Syncing with iCloud": "Synkroniserer med iCloud",
   "Syncing your library…": "Synkroniserer dit bibliotek…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "Synkronisering, overførsler og indeksering gøres færdige i baggrunden, hvorefter Chitra afslutter.",
+  "TIFF": "TIFF",
   "Text in photos: %1": "Tekst i fotos: %1",
   "That code isn’t right. Try again.": "Koden er forkert. Prøv igen.",
   "The app chooser couldn’t be opened.": "Appvælgeren kunne ikke åbnes.",
@@ -975,8 +1019,10 @@
   "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "Dette Live Photo er ikke hentet, og iCloud kan ikke nås.",
   "This Shared Album doesn’t take photos from Chitra.": "Dette delte album modtager ikke fotos fra Chitra.",
   "This album can’t take photos. Choose an album of your own.": "Dette album kan ikke modtage fotos. Vælg et af dine egne albummer.",
+  "This album has no photos to export.": "Dette album har ingen billeder at eksportere.",
   "This can take a while in a large library.": "Det kan tage et stykke tid i et stort bibliotek.",
   "This can’t be undone. The photos in your library stay.": "Det kan ikke fortrydes. Fotoene i dit bibliotek bliver.",
+  "This export format isn’t supported on this computer.": "Dette eksportformat understøttes ikke på denne computer.",
   "This file is still uploading to iCloud.": "Filen er stadig på vej til iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Det frigør %1. Dine fotos bliver i iCloud, og biblioteket hentes, når du logger ind igen.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Fotoet er ikke hentet, og iCloud kan ikke nås.",
@@ -992,6 +1038,7 @@
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Prøv en dato, et sted, et album eller en type som videoer. I dit eget bibliotek kan du også søge på det, fotoene viser.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Prøv igen. Bliver det ved, så se Diagnostik for detaljer.",
   "Try other words, or remove a part of the search.": "Prøv andre ord, eller fjern en del af søgningen.",
+  "Turn off to remove GPS coordinates before sharing.": "Slå fra for at fjerne GPS-koordinater før deling.",
   "Two-Factor Verification": "Tofaktorbekræftelse",
   "Undo": "Fortryd",
   "Undo adding files": "Fortryd tilføjelse af filer",
@@ -1018,6 +1065,7 @@
   "Video, %1": "Video, %1",
   "Videos": "Videoer",
   "Videos and Live Photos open without sound.": "Videoer og Live Photos åbner uden lyd.",
+  "Videos can only be exported as Original.": "Videoer kan kun eksporteres som Original.",
   "View %Ln in area": {
     "one": "Vis %Ln i området",
     "other": "Vis %Ln i området"

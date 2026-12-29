@@ -161,6 +161,10 @@
     "one": "%Ln Video",
     "other": "%Ln Videos"
   },
+  "%Ln videos will be skipped. Choose Original to include them.": {
+    "one": "%Ln Video wird übersprungen. Wählen Sie Original, um es einzuschließen.",
+    "other": "%Ln Videos werden übersprungen. Wählen Sie Original, um sie einzuschließen."
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "one": "%Ln wurde in Chitra eingefügt und existiert möglicherweise nur hier.",
     "other": "%Ln wurden in Chitra eingefügt und existieren möglicherweise nur hier."
@@ -169,6 +173,7 @@
   "A backup is at %1.": "Ein Backup befindet sich unter %1.",
   "A page up or down": "Eine Seite nach oben oder unten",
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "Ein Jahr, Monat oder Tag, z. B. 2019, Juli 2019 oder 14. Juli 2019",
+  "A4": "A4",
   "About %Ln hours left in this step": {
     "one": "Noch etwa eine Stunde in diesem Schritt",
     "other": "Noch etwa %Ln Stunden in diesem Schritt"
@@ -358,6 +363,7 @@
   "Clear the selection": "Auswahl aufheben",
   "Close": "Schließen",
   "Closes the sample library and opens Chitra to sign in": "Schließt die Beispielmediathek und öffnet Chitra zum Anmelden",
+  "Combine into one PDF": "In einer PDF-Datei zusammenführen",
   "Connect AI Agents": "KI-Agenten verbinden",
   "Connecting to iCloud…": "Verbindung zu iCloud wird hergestellt…",
   "Context menu": "Kontextmenü",
@@ -381,6 +387,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "Die alte Mediathek konnte nicht entfernt werden. Details findest du unter „Diagnose“.",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra konnte weder mit %1 noch mit %2 verbunden werden.",
   "Couldn’t connect Chitra to %1.": "Chitra konnte nicht mit %1 verbunden werden.",
+  "Couldn’t convert this photo.": "Dieses Foto konnte nicht konvertiert werden.",
   "Couldn’t copy %Ln photos": {
     "one": "%Ln Foto konnte nicht kopiert werden",
     "other": "%Ln Fotos konnten nicht kopiert werden"
@@ -413,7 +420,10 @@
   "Couldn’t play this video. %1": "Dieses Video konnte nicht abgespielt werden. %1",
   "Couldn’t prepare the photos for dragging.": "Fotos konnten nicht zum Ziehen vorbereitet werden.",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Apples iCloud-Server sind nicht erreichbar. Prüfe deine Internetverbindung und versuche es erneut.",
+  "Couldn’t read this album’s photos.": "Die Fotos dieses Albums konnten nicht gelesen werden.",
+  "Couldn’t read this photo.": "Dieses Foto konnte nicht gelesen werden.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "Die Mediathek konnte nicht vollständig von diesem Computer entfernt werden. Chitra versucht es beim nächsten Start erneut.",
+  "Couldn’t save the file.": "Die Datei konnte nicht gespeichert werden.",
   "Couldn’t save the pasted image.": "Das eingesetzte Bild konnte nicht gespeichert werden.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "Einstellung konnte nicht in config.toml gespeichert werden. Diagnose (D) zeigt Details.",
   "Couldn’t search your photos": "Deine Fotos konnten nicht durchsucht werden",
@@ -444,6 +454,7 @@
     "one": "„%1“ wurde erstellt; %Ln Objekt wird später hinzugefügt.",
     "other": "„%1“ wurde erstellt; %Ln Objekte werden später hinzugefügt."
   },
+  "Creates one multi-page PDF instead of a separate file for each photo.": "Erstellt eine mehrseitige PDF-Datei statt einer einzelnen Datei pro Foto.",
   "Creating “%1” in iCloud…": "„%1“ wird in iCloud erstellt…",
   "Date": "Datum",
   "Date: %1": "Datum: %1",
@@ -496,6 +507,10 @@
     "one": "%Ln Original für Export wird geladen…",
     "other": "%Ln Originale für Export werden geladen…"
   },
+  "Downloading %Ln photos for export…": {
+    "one": "%Ln Foto wird für den Export geladen…",
+    "other": "%Ln Fotos werden für den Export geladen…"
+  },
   "Downloading %Ln photos…": {
     "one": "%Ln Foto wird geladen…",
     "other": "%Ln Fotos werden geladen…"
@@ -504,6 +519,7 @@
   "Downloading original for export…": "Original für Export wird geladen…",
   "Downloading original to open it…": "Original wird zum Öffnen geladen…",
   "Downloading photo for clipboard…": "Foto für Zwischenablage wird geladen…",
+  "Downloading photo for export…": "Foto wird für den Export geladen…",
   "Downloading photos to index: %1 of %2": "Lade Fotos zum Indexieren: %1 von %2",
   "Downloading search files: %1 of %2": "Suchdateien werden geladen: %1 von %2",
   "Downloading search files…": "Suchdateien werden geladen…",
@@ -548,13 +564,21 @@
   "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc beendet die Diashow, Links und Rechts blättern, die Leertaste pausiert.",
   "Everyone in this album will see them.": "Alle in diesem Album werden sie sehen.",
   "Explore Sample Library": "Beispielmediathek erkunden",
-  "Export %Ln Originals…": {
-    "one": "%Ln Original exportieren…",
-    "other": "%Ln Originale exportieren…"
+  "Export": "Exportieren",
+  "Export %1": "%1 exportieren",
+  "Export %Ln Photos": {
+    "one": "%Ln Foto exportieren",
+    "other": "%Ln Fotos exportieren"
   },
+  "Export %Ln Photos…": {
+    "one": "%Ln Foto exportieren…",
+    "other": "%Ln Fotos exportieren…"
+  },
+  "Export Album…": "Album exportieren…",
   "Export Original": "Original exportieren",
-  "Export Original…": "Original exportieren…",
-  "Export originals": "Originalfoto(s) exportieren",
+  "Export photos": "Fotos exportieren",
+  "Export unmodified originals": "Unbearbeitete Originale exportieren",
+  "Export “%1”": "„%1“ exportieren",
   "Exported %1": "%1 exportiert",
   "Exported %1 of %Ln photos. %2": {
     "one": "%1 von %Ln Foto exportiert. %2",
@@ -564,6 +588,7 @@
     "one": "%Ln Foto exportiert",
     "other": "%Ln Fotos exportiert"
   },
+  "Export…": "Exportieren…",
   "Favorite": "Favorit",
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "Fotos favorisieren, löschen und hochladen sowie Alben bearbeiten. Wenn deaktiviert, kann Chitra nur lesen.",
   "Favorites": "Favoriten",
@@ -575,10 +600,12 @@
   "Finished indexing": "Indexierung abgeschlossen",
   "First or last photo": "Erstes oder letztes Foto",
   "Fit all photos": "Alle Fotos einpassen",
+  "Fit to photo": "An Foto anpassen",
   "Folders hold albums, not photos. Drop on an album inside it.": "Ordner enthalten Alben, keine Fotos. Auf einem Album darin ablegen.",
   "Format": "Format",
   "Format when dragging photos out": "Format beim Herausziehen von Fotos",
   "Frees %1. Signing in again downloads the library from iCloud.": "Gibt %1 frei. Wenn du dich wieder anmeldest, wird die Mediathek aus iCloud geladen.",
+  "Full Size": "Volle Größe",
   "GB": "GB",
   "Get Info": "Infos",
   "Go": "Los",
@@ -592,10 +619,12 @@
   "Grid": "Raster",
   "Hide Info": "Infos ausblenden",
   "Hide timeline when not in use": "Zeitleiste bei Nichtgebrauch ausblenden",
+  "High": "Hoch",
   "How long each photo stays on screen.": "Wie lange jedes Foto angezeigt wird.",
   "Import Folder…": "Ordner importieren…",
   "Import…": "Importieren…",
   "In a photo or video": "In einem Foto oder Video",
+  "Include location": "Standort einschließen",
   "Incorrect Apple Account email or password.": "E-Mail oder Passwort des Apple Accounts ist falsch.",
   "Index More Photos…": "Weitere Fotos indexieren…",
   "Index Photos…": "Fotos indexieren…",
@@ -620,14 +649,17 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Die Fotos darin bleiben in deiner Mediathek. Das Album verschwindet von all deinen Geräten. Das kann nicht widerrufen werden.",
   "JPEG": "JPEG",
   "Keep it": "Behalten",
+  "Keep photo metadata": "Fotometadaten behalten",
   "Keep timeline open": "Zeitleiste geöffnet lassen",
   "Keeps this item in your library": "Behält dieses Objekt in deiner Mediathek",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "Speichert deine Klicks, Eingaben und Suchen auf diesem Computer, um langsame Stellen und Fehler zu finden.",
   "Keyboard Shortcuts": "Tastaturkurzbefehle",
   "Kind: %1": "Art: %1",
   "LIVE": "LIVE",
+  "Large (2048 px)": "Groß (2048 px)",
   "Larger, smaller or automatic thumbnails": "Größere, kleinere oder automatische Vorschaubilder",
   "Last Updated": "Zuletzt aktualisiert",
+  "Letter": "Letter",
   "Library": "Mediathek",
   "Library on this computer": "Mediathek auf diesem Computer",
   "Library removed from this computer.": "Mediathek von diesem Computer entfernt.",
@@ -644,7 +676,11 @@
   "Mark something that felt slow or wrong": "Etwas markieren, das langsam oder falsch wirkte",
   "Marked. What just happened is kept for review.": "Markiert. Was gerade passiert ist, wird zur Prüfung aufbewahrt.",
   "Matched by face, so a few may be someone else.": "Nach Gesicht zugeordnet, daher kann vereinzelt jemand anderes dabei sein.",
+  "Maximum": "Maximal",
   "Media Types": "Medienarten",
+  "Medium": "Mittel",
+  "Medium (1280 px)": "Mittel (1280 px)",
+  "Metadata & privacy": "Metadaten & Datenschutz",
   "Months": "Monate",
   "Months run from 1 to 12": "Monate gehen von 1 bis 12",
   "More": "Mehr",
@@ -713,6 +749,9 @@
   "Opens config.toml in your text editor": "Öffnet config.toml im Texteditor",
   "Or run this in a terminal:": "Oder führe dies in einem Terminal aus:",
   "Original": "Original",
+  "PDF": "PDF",
+  "PNG": "PNG",
+  "Page size": "Seitengröße",
   "Pan a zoomed photo": "Gezoomtes Foto verschieben",
   "Panoramas": "Panoramen",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Ein Teil von Chitra fehlt, daher ist keine Synchronisierung möglich. Installiere Chitra neu.",
@@ -767,10 +806,12 @@
   "Posting to “%1”…": "Wird in „%1“ gepostet…",
   "Preferences": "Einstellungen",
   "Preferences…": "Einstellungen…",
+  "Preserves camera details, EXIF, and capture date where supported.": "Behält Kameradaten, EXIF und Aufnahmedatum bei, sofern unterstützt.",
   "Press Esc to close": "Esc zum Schließen drücken",
   "Press Esc to go back to People.": "Drücke Esc, um zu den Personen zurückzukehren.",
   "Press Esc to go back to your photos.": "Drücke Esc, um zu deinen Fotos zurückzukehren.",
   "Previous or next": "Vorheriges oder nächstes",
+  "Quality": "Qualität",
   "Quit": "Beenden",
   "Raise Cache Limit…": "Cache-Limit erhöhen…",
   "Reading text in photos: %1 of %2": "Text in Fotos wird gelesen: %1 von %2",
@@ -829,6 +870,7 @@
   "Review": "Prüfen",
   "Ribbon": "Band",
   "Sample library": "Beispielmediathek",
+  "Saves the untouched original file with all its metadata, without iPhone edits.": "Speichert die unveränderte Originaldatei mit allen Metadaten, ohne iPhone-Bearbeitungen.",
   "Screenshots": "Bildschirmfotos",
   "Search": "Suche",
   "Search albums": "Alben suchen",
@@ -905,6 +947,7 @@
   "Slideshow speed": "Tempo der Diashow",
   "Slideshow: Esc ends, ← → step, Space pauses": "Diashow: Esc beendet, ← → blättern, Leertaste pausiert",
   "Slo-mo": "Slo-Mo",
+  "Small": "Niedrig",
   "Some photos aren’t indexed yet": "Einige Fotos sind noch nicht indexiert",
   "Some photos aren’t indexed. Automatic downloads are off.": "Einige Fotos sind nicht indexiert. Automatisches Laden ist aus.",
   "Some search files are missing and need to be downloaded again.": "Einige Suchdateien fehlen und müssen erneut geladen werden.",
@@ -948,6 +991,7 @@
   "Syncing with iCloud": "Synchronisierung mit iCloud",
   "Syncing your library…": "Deine Mediathek wird synchronisiert…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "Synchronisierung, Uploads und Indexierung werden im Hintergrund abgeschlossen, dann beendet sich Chitra.",
+  "TIFF": "TIFF",
   "Text in photos: %1": "Text in Fotos: %1",
   "That code isn’t right. Try again.": "Dieser Code stimmt nicht. Versuche es erneut.",
   "The app chooser couldn’t be opened.": "Die App-Auswahl konnte nicht geöffnet werden.",
@@ -975,8 +1019,10 @@
   "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "Dieses Live Photo ist nicht geladen, und iCloud ist nicht erreichbar.",
   "This Shared Album doesn’t take photos from Chitra.": "Dieses geteilte Album nimmt keine Fotos aus Chitra auf.",
   "This album can’t take photos. Choose an album of your own.": "Dieses Album kann keine Fotos aufnehmen. Wähle ein eigenes Album.",
+  "This album has no photos to export.": "Dieses Album enthält keine Fotos zum Exportieren.",
   "This can take a while in a large library.": "Bei einer großen Mediathek kann das eine Weile dauern.",
   "This can’t be undone. The photos in your library stay.": "Das kann nicht widerrufen werden. Die Fotos in deiner Mediathek bleiben.",
+  "This export format isn’t supported on this computer.": "Dieses Exportformat wird auf diesem Computer nicht unterstützt.",
   "This file is still uploading to iCloud.": "Diese Datei ist noch auf dem Weg zu iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Dadurch werden %1 frei. Deine Fotos bleiben in iCloud, und beim nächsten Anmelden wird die Mediathek neu geladen.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Dieses Foto ist nicht geladen, und iCloud ist nicht erreichbar.",
@@ -992,6 +1038,7 @@
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Versuche es mit einem Datum, einem Ort, einem Album oder einer Art wie Videos. In deiner eigenen Mediathek kannst du auch nach Bildinhalten suchen.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Versuche es erneut. Passiert das wieder, findest du Details unter „Diagnose“.",
   "Try other words, or remove a part of the search.": "Versuche andere Wörter oder entferne einen Teil der Suche.",
+  "Turn off to remove GPS coordinates before sharing.": "Deaktivieren, um GPS-Koordinaten vor dem Teilen zu entfernen.",
   "Two-Factor Verification": "Zwei-Faktor-Bestätigung",
   "Undo": "Widerrufen",
   "Undo adding files": "Hinzufügen der Dateien widerrufen",
@@ -1018,6 +1065,7 @@
   "Video, %1": "Video, %1",
   "Videos": "Videos",
   "Videos and Live Photos open without sound.": "Videos und Live Photos starten ohne Ton.",
+  "Videos can only be exported as Original.": "Videos können nur als Original exportiert werden.",
   "View %Ln in area": {
     "one": "%Ln im Bereich ansehen",
     "other": "%Ln im Bereich ansehen"

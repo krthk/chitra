@@ -85,7 +85,8 @@ Item {
                 { combos: [["F"]], action: qsTr("Add to or remove from favorites"), hidden: !(b && b.canFavorite) },
                 { combos: [["A"]], action: qsTr("Add photos to an album"), hidden: !(b && b.canAlbums) },
                 { combos: [["Ctrl", "C"]], action: qsTr("Copy photo or video to clipboard") },
-                { combos: [["Ctrl", "S"]], action: qsTr("Export originals") },
+                { combos: [["Ctrl", "S"]], action: qsTr("Export photos") },
+                { combos: [["Ctrl", "Shift", "S"]], action: qsTr("Export unmodified originals") },
                 { combos: [["Ctrl", "O"]], action: qsTr("Open photo or video with another app") },
                 { combos: [["Del"], ["Backspace"]], action: qsTr("Delete photo or video, or remove it from an album"),
                   hidden: !(b && b.canDelete) },
@@ -260,7 +261,7 @@ Item {
         readonly property bool shown: modelData.rows.some(row => root.matches(row, modelData.title))
         objectName: "shortcutGroup_" + modelData.id
         visible: shown
-        spacing: 4
+        spacing: 3
 
         Label {
             objectName: "shortcutHeading"

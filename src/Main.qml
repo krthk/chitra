@@ -106,6 +106,7 @@ ApplicationWindow {
     readonly property var removePostsSheet: removePostsSheetLoader.item
     readonly property var debugSheet: debugSheetLoader.item
     readonly property var albumProposalSheet: albumProposalLoader.item
+    readonly property var exportSheet: exportSheetLoader.item
     readonly property var albumPickerSheet: albumPickerLoader.item
     readonly property var activeSlideshow: slideshowLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
@@ -113,9 +114,11 @@ ApplicationWindow {
                                          || accountDialog.opened || deleteDialog.opened || uploadConfirmDialog.opened
                                          || signOutDialog.opened || albumProposalDialog.opened || indexDialog.opened
                                          || albumPickerDialog.opened || deleteAlbumDialog.opened || removePostsDialog.opened
+                                         || exportDialog.opened
                                          // Keys typed while its photos are looked up are meant for its field, or its buttons.
                                          || Boolean(backend.albumPicker?.checking)
                                          || Boolean(backend.albumRemoval?.checking)
+                                         || Boolean(backend.exporter?.loading)
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: sidebar.headerFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
@@ -1124,6 +1127,11 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Save]
         enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        onActivated: backend.exporter?.openForCurrentOrSelected()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+S"
+        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.exportCurrentOrSelected()
     }
     // One photo at a time: each would need a chooser of its own.
@@ -1340,7 +1348,7 @@ ApplicationWindow {
                     win.removalMenuItem(false, true),
                     { separator: true },
                     { id: "copy", text: qsTr("Copy %Ln Photos", "", photoContextMenu.multiCount), shortcut: "Ctrl+C" },
-                    { id: "export", text: qsTr("Export %Ln Originals…", "", photoContextMenu.multiCount), shortcut: "Ctrl+S" },
+                    { id: "export", text: qsTr("Export %Ln Photos…", "", photoContextMenu.multiCount), shortcut: "Ctrl+S" },
                     { separator: true },
                     { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" },
                     { separator: true },
@@ -1398,7 +1406,7 @@ ApplicationWindow {
                 { separator: true },
                 { id: "openWith", text: qsTr("Open With…"), shortcut: "Ctrl+O" },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
-                { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
+                { id: "export", text: qsTr("Export…"), shortcut: "Ctrl+S" },
                 { separator: true },
                 { id: "select", text: selected ? qsTr("Deselect") : qsTr("Select"), shortcut: "X" },
                 { separator: true },
@@ -1468,7 +1476,7 @@ ApplicationWindow {
                 { separator: true },
                 { id: "openWith", text: qsTr("Open With…"), shortcut: "Ctrl+O" },
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
-                { id: "export", text: qsTr("Export Original…"), shortcut: "Ctrl+S" },
+                { id: "export", text: qsTr("Export…"), shortcut: "Ctrl+S" },
                 { separator: true },
                 {
                     id: "delete",
@@ -1557,14 +1565,14 @@ ApplicationWindow {
             }
         } else if (actionId === "export") {
             if (photoContextMenu.contextKind === "viewer") {
-                backend.exportViewerAsset()
+                backend.exporter?.openForViewer()
             } else if (gridSingle) {
                 if (resolvedIdx < 0)
                     return
                 backend.setFocusedIndex(resolvedIdx)
-                backend.exportCurrentOrSelected()
+                backend.exporter?.openForCurrentOrSelected()
             } else {
-                backend.exportCurrentOrSelected()
+                backend.exporter?.openForCurrentOrSelected()
             }
         } else if (actionId === "select") {
             if (resolvedIdx >= 0)
@@ -1879,9 +1887,12 @@ ApplicationWindow {
                 glyphChevronLeft: win.glyphChevronLeft
                 glyphPlus: win.glyphPlus
                 onApplicationMenuRequested: fromKeyboard => win.toggleApplicationMenu(fromKeyboard)
-                onAlbumMenuRequested: (albumId, title, sceneX, sceneY) => {
+                onAlbumMenuRequested: (sourceId, albumId, title, itemCount, shared, sceneX, sceneY) => {
+                    albumContextMenu.sourceId = sourceId
                     albumContextMenu.albumId = albumId
                     albumContextMenu.albumTitle = title
+                    albumContextMenu.itemCount = itemCount
+                    albumContextMenu.isShared = shared
                     albumContextMenu.openAt(sceneX, sceneY, false, null)
                 }
                 onAuthenticationRequested: win.openAuthentication()
@@ -2412,10 +2423,10 @@ ApplicationWindow {
                                     glyph: win.glyphExport
                                     tip: {
                                         const _lang = translator.language
-                                        return qsTr("Export %Ln Originals…", "", backend.selectedCount)
+                                        return qsTr("Export %Ln Photos…", "", backend.selectedCount)
                                     }
                                     ToolTip.text: tip + " (Ctrl+S)"
-                                    onClicked: backend.exportCurrentOrSelected()
+                                    onClicked: backend.exporter?.openForCurrentOrSelected()
                                 }
 
                                 IconButton {
@@ -5206,9 +5217,9 @@ ApplicationWindow {
                                     IconButton {
                                         objectName: "viewerExportButton"
                                         glyph: win.glyphExport
-                                        tip: qsTr("Export Original…")
+                                        tip: qsTr("Export…")
                                         ToolTip.text: tip + " (Ctrl+S)"
-                                        onClicked: backend.exportCurrentOrSelected()
+                                        onClicked: backend.exporter?.openForViewer()
                                     }
 
                                     IconButton {
@@ -7736,6 +7747,56 @@ ApplicationWindow {
         onTriggered: function(actionId) { win.handleContextMenuAction(actionId) }
     }
 
+    // Export options dialog (JPEG, PNG, TIFF, PDF, Original): loaded lazily on first open.
+    Dialog {
+        id: exportDialog
+        objectName: "exportDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        title: qsTr("Export")
+        width: Math.min(480, win.width - 48)
+        height: Math.min(implicitHeight, win.height - 48)
+        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        Connections {
+            target: backend.exporter
+            function onChanged() {
+                if (backend.exporter?.asking)
+                    exportDialog.open()
+                else
+                    exportDialog.close()
+            }
+        }
+        onOpened: if (win.exportSheet) win.exportSheet.focusDefault()
+        onClosed: {
+            backend.exporter?.cancel()
+            win.focusVisibleContent()
+        }
+
+        contentItem: Loader {
+            id: exportSheetLoader
+            objectName: "exportSheetLoader"
+            active: exportDialog.visible
+            source: "qrc:/ExportSheet.qml"
+            onLoaded: {
+                const sheet = win.exportSheet
+                sheet.exporter = backend.exporter
+                sheet.themeObj = Qt.binding(() => theme)
+                sheet.languageKey = Qt.binding(() => translator.language)
+                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
+                if (exportDialog.opened)
+                    sheet.focusDefault()
+            }
+        }
+    }
+
     // An album's own ways in (Q29) and out (Q63): its sidebar row's context menu.
     PhotoContextMenu {
         id: albumContextMenu
@@ -7743,18 +7804,25 @@ ApplicationWindow {
         parent: Overlay.overlay
         themeObj: theme
         rightToLeft: win.rightToLeft
+        property string sourceId: ""
         property string albumId: ""
         property string albumTitle: ""
+        property int itemCount: 0
+        property bool isShared: false
         items: [
-            { id: "addPhotos", visible: backend.canUpload, text: qsTr("Add Photos…") },
-            { id: "addFolder", visible: backend.canUpload, text: qsTr("Add Folder…") },
-            { id: "pasteIntoAlbum", visible: backend.canUpload, text: qsTr("Paste into Album") },
+            { id: "exportAlbum", visible: itemCount > 0, text: qsTr("Export Album…") },
             { separator: true },
-            { id: "deleteAlbum", visible: backend.canAlbums && !backend.deletingAlbum, destructive: true,
+            { id: "addPhotos", visible: !isShared && backend.canUpload, text: qsTr("Add Photos…") },
+            { id: "addFolder", visible: !isShared && backend.canUpload, text: qsTr("Add Folder…") },
+            { id: "pasteIntoAlbum", visible: !isShared && backend.canUpload, text: qsTr("Paste into Album") },
+            { separator: true },
+            { id: "deleteAlbum", visible: !isShared && backend.canAlbums && !backend.deletingAlbum, destructive: true,
               text: qsTr("Delete Album…") }
         ]
         onTriggered: function(actionId) {
-            if (actionId === "addPhotos")
+            if (actionId === "exportAlbum")
+                backend.exporter?.openForAlbum(sourceId, albumId, albumTitle)
+            else if (actionId === "addPhotos")
                 backend.uploads?.importFiles(albumId)
             else if (actionId === "addFolder")
                 backend.uploads?.importFolder(albumId)

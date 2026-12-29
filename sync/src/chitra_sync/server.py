@@ -1611,10 +1611,10 @@ class SyncServer(CloudKitReading):
         self.db.drop_unused_cache_entries()  # again: the UI may have been saving a preview
         keep = self.db.cached_rel_paths()
         # A tier's files are spread evenly over its folders, so folders done is the progress.
-        # clipboard and drag hold copies the UI staged for other apps. Previews go last: the
+        # clipboard, drag and export hold copies the UI staged for other apps and PDFs. Previews go last: the
         # UI takes back one it saves after the file it was made from is gone (ensurePreview).
         tiers = sorted(CACHE_TIER_DIRS.values(), key=lambda name: name == CACHE_TIER_DIRS["preview"])
-        folders = [entry for name in ("clipboard", "drag", POSTING_DIR, *tiers)
+        folders = [entry for name in ("clipboard", "drag", "export", POSTING_DIR, *tiers)
                    if (self.cache_dir / name).is_dir() for entry in (self.cache_dir / name).iterdir()]
         percent = -1
         for done, entry in enumerate(folders):

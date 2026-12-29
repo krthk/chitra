@@ -161,6 +161,10 @@
     "one": "%Ln वीडियो",
     "other": "%Ln वीडियो"
   },
+  "%Ln videos will be skipped. Choose Original to include them.": {
+    "one": "%Ln वीडियो छोड़ दिया जाएगा। इसे शामिल करने के लिए मूल चुनें।",
+    "other": "%Ln वीडियो छोड़ दिए जाएँगे। उन्हें शामिल करने के लिए मूल चुनें।"
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "one": "%Ln को Chitra में पेस्ट किया गया था और शायद उसकी कोई दूसरी कॉपी नहीं है।",
     "other": "%Ln को Chitra में पेस्ट किया गया था और शायद उनकी कोई दूसरी कॉपी नहीं है।"
@@ -169,6 +173,7 @@
   "A backup is at %1.": "बैकअप %1 पर सहेजा गया है।",
   "A page up or down": "एक पृष्ठ ऊपर या नीचे",
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "कोई वर्ष, महीना या दिन, जैसे 2019, जुलाई 2019 या 14 जुलाई 2019",
+  "A4": "A4",
   "About %Ln hours left in this step": {
     "one": "इस चरण में लगभग %Ln घंटा बाकी है",
     "other": "इस चरण में लगभग %Ln घंटे बाकी हैं"
@@ -358,6 +363,7 @@
   "Clear the selection": "चयन साफ़ करें",
   "Close": "बंद करें",
   "Closes the sample library and opens Chitra to sign in": "नमूना लाइब्रेरी बंद करता है और साइन इन के लिए Chitra खोलता है",
+  "Combine into one PDF": "एक PDF में जोड़ें",
   "Connect AI Agents": "AI एजेंट कनेक्ट करें",
   "Connecting to iCloud…": "iCloud से कनेक्ट हो रहा है…",
   "Context menu": "संदर्भ मेनू",
@@ -381,6 +387,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "पुरानी लाइब्रेरी साफ़ नहीं हो सकी। विवरण के लिए डायग्नोस्टिक्स देखें।",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra को %1 या %2 से कनेक्ट नहीं किया जा सका।",
   "Couldn’t connect Chitra to %1.": "Chitra को %1 से कनेक्ट नहीं किया जा सका।",
+  "Couldn’t convert this photo.": "यह तस्वीर कन्वर्ट नहीं हो सकी।",
   "Couldn’t copy %Ln photos": {
     "one": "%Ln फ़ोटो कॉपी नहीं हो सका",
     "other": "%Ln फ़ोटो कॉपी नहीं हो सके"
@@ -413,7 +420,10 @@
   "Couldn’t play this video. %1": "यह वीडियो नहीं चल सका। %1",
   "Couldn’t prepare the photos for dragging.": "ड्रैग करने के लिए फ़ोटो तैयार नहीं हो सके।",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Apple के iCloud सर्वर तक पहुँच नहीं हो सकी। अपना इंटरनेट कनेक्शन जाँचें और पुनः प्रयास करें।",
+  "Couldn’t read this album’s photos.": "इस एल्बम की तस्वीरें नहीं पढ़ी जा सकीं।",
+  "Couldn’t read this photo.": "यह तस्वीर नहीं पढ़ी जा सकी।",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "इस कंप्यूटर से पूरी लाइब्रेरी नहीं हटाई जा सकी। Chitra अगली बार शुरू होने पर फिर कोशिश करेगा।",
+  "Couldn’t save the file.": "फ़ाइल सहेजी नहीं जा सकी।",
   "Couldn’t save the pasted image.": "पेस्ट की गई छवि सहेजी नहीं जा सकी।",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "सेटिंग config.toml में सहेजी नहीं जा सकी। विवरण डायग्नोस्टिक्स (D) में हैं।",
   "Couldn’t search your photos": "आपकी फ़ोटो में खोज नहीं हो सकी",
@@ -444,6 +454,7 @@
     "one": "“%1” बन गया; %Ln आइटम बाद में जोड़ा जाएगा।",
     "other": "“%1” बन गया; %Ln आइटम बाद में जोड़े जाएंगे।"
   },
+  "Creates one multi-page PDF instead of a separate file for each photo.": "हर तस्वीर के लिए अलग फ़ाइल के बजाय एक बहु-पृष्ठ PDF बनाता है।",
   "Creating “%1” in iCloud…": "iCloud में “%1” बनाया जा रहा है…",
   "Date": "तिथि",
   "Date: %1": "तिथि: %1",
@@ -496,6 +507,10 @@
     "one": "एक्सपोर्ट के लिए %Ln मूल फ़ाइल डाउनलोड हो रही है…",
     "other": "एक्सपोर्ट के लिए %Ln मूल फ़ाइलें डाउनलोड हो रही हैं…"
   },
+  "Downloading %Ln photos for export…": {
+    "one": "एक्सपोर्ट के लिए %Ln तस्वीर डाउनलोड हो रही है…",
+    "other": "एक्सपोर्ट के लिए %Ln तस्वीरें डाउनलोड हो रही हैं…"
+  },
   "Downloading %Ln photos…": {
     "one": "%Ln फ़ोटो डाउनलोड हो रहा है…",
     "other": "%Ln फ़ोटो डाउनलोड हो रहे हैं…"
@@ -504,6 +519,7 @@
   "Downloading original for export…": "एक्सपोर्ट के लिए मूल फ़ाइल डाउनलोड हो रही है…",
   "Downloading original to open it…": "खोलने के लिए मूल फ़ाइल डाउनलोड हो रही है…",
   "Downloading photo for clipboard…": "क्लिपबोर्ड के लिए फ़ोटो डाउनलोड हो रहा है…",
+  "Downloading photo for export…": "एक्सपोर्ट के लिए तस्वीर डाउनलोड हो रही है…",
   "Downloading photos to index: %1 of %2": "इंडेक्स के लिए फ़ोटो डाउनलोड हो रही हैं: %2 में से %1",
   "Downloading search files: %1 of %2": "खोज की फ़ाइलें डाउनलोड हो रही हैं: %2 में से %1",
   "Downloading search files…": "खोज की फ़ाइलें डाउनलोड हो रही हैं…",
@@ -548,13 +564,21 @@
   "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc स्लाइडशो समाप्त करता है, बाएँ और दाएँ तीर आगे-पीछे जाते हैं, Space रोकता है।",
   "Everyone in this album will see them.": "इस ऐल्बम के सभी लोग इन्हें देखेंगे।",
   "Explore Sample Library": "नमूना लाइब्रेरी देखें",
-  "Export %Ln Originals…": {
-    "one": "%Ln मूल फ़ाइल एक्सपोर्ट करें…",
-    "other": "%Ln मूल फ़ाइलें एक्सपोर्ट करें…"
+  "Export": "एक्सपोर्ट करें",
+  "Export %1": "%1 एक्सपोर्ट करें",
+  "Export %Ln Photos": {
+    "one": "%Ln तस्वीर एक्सपोर्ट करें",
+    "other": "%Ln तस्वीरें एक्सपोर्ट करें"
   },
+  "Export %Ln Photos…": {
+    "one": "%Ln तस्वीर एक्सपोर्ट करें…",
+    "other": "%Ln तस्वीरें एक्सपोर्ट करें…"
+  },
+  "Export Album…": "एल्बम एक्सपोर्ट करें…",
   "Export Original": "मूल एक्सपोर्ट करें",
-  "Export Original…": "मूल एक्सपोर्ट करें…",
-  "Export originals": "मूल फ़ोटो एक्सपोर्ट करें",
+  "Export photos": "तस्वीरें एक्सपोर्ट करें",
+  "Export unmodified originals": "बिना बदलाव के मूल एक्सपोर्ट करें",
+  "Export “%1”": "“%1” एक्सपोर्ट करें",
   "Exported %1": "%1 एक्सपोर्ट किया गया",
   "Exported %1 of %Ln photos. %2": {
     "one": "%Ln में से %1 फ़ोटो एक्सपोर्ट किया गया। %2",
@@ -564,6 +588,7 @@
     "one": "%Ln फ़ोटो एक्सपोर्ट किया गया",
     "other": "%Ln फ़ोटो एक्सपोर्ट किए गए"
   },
+  "Export…": "एक्सपोर्ट करें…",
   "Favorite": "पसंदीदा",
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "फ़ोटो पसंदीदा बनाएँ, डिलीट और अपलोड करें, और ऐल्बम संपादित करें। बंद होने पर Chitra में सिर्फ़ देखा जा सकता है।",
   "Favorites": "पसंदीदा",
@@ -575,10 +600,12 @@
   "Finished indexing": "इंडेक्सिंग पूरी हुई",
   "First or last photo": "पहली या आखिरी फ़ोटो",
   "Fit all photos": "सभी फ़ोटो फ़िट करें",
+  "Fit to photo": "तस्वीर के अनुसार फ़िट",
   "Folders hold albums, not photos. Drop on an album inside it.": "फ़ोल्डर में ऐल्बम होते हैं, फ़ोटो नहीं। इसके अंदर किसी ऐल्बम पर छोड़ें।",
   "Format": "फ़ॉर्मैट",
   "Format when dragging photos out": "फ़ोटो बाहर ड्रैग करते समय फ़ॉर्मैट",
   "Frees %1. Signing in again downloads the library from iCloud.": "%1 जगह ख़ाली होगी। फिर से साइन इन करने पर लाइब्रेरी iCloud से डाउनलोड होगी।",
+  "Full Size": "पूरा आकार",
   "GB": "GB",
   "Get Info": "जानकारी प्राप्त करें",
   "Go": "जाएँ",
@@ -592,10 +619,12 @@
   "Grid": "ग्रिड",
   "Hide Info": "जानकारी छिपाएँ",
   "Hide timeline when not in use": "इस्तेमाल न होने पर टाइमलाइन छिपाएँ",
+  "High": "उच्च",
   "How long each photo stays on screen.": "हर फ़ोटो स्क्रीन पर कितनी देर रहती है।",
   "Import Folder…": "फ़ोल्डर इम्पोर्ट करें…",
   "Import…": "इम्पोर्ट करें…",
   "In a photo or video": "फ़ोटो या वीडियो में",
+  "Include location": "स्थान शामिल करें",
   "Incorrect Apple Account email or password.": "Apple खाता ईमेल या पासवर्ड गलत है।",
   "Index More Photos…": "और फ़ोटो इंडेक्स करें…",
   "Index Photos…": "फ़ोटो इंडेक्स करें…",
@@ -620,14 +649,17 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "इसकी फ़ोटो आपकी लाइब्रेरी में बनी रहेंगी। ऐल्बम आपके सभी डिवाइस से हट जाएगा और इसे पूर्ववत नहीं किया जा सकता।",
   "JPEG": "JPEG",
   "Keep it": "इसे रखें",
+  "Keep photo metadata": "तस्वीर का मेटाडेटा रखें",
   "Keep timeline open": "टाइमलाइन खुली रखें",
   "Keeps this item in your library": "इस आइटम को आपकी लाइब्रेरी में रखता है",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "आपके क्लिक, टाइप किया हुआ और खोजें इसी कंप्यूटर पर रखता है, धीमी जगहें और बग ढूँढने के लिए।",
   "Keyboard Shortcuts": "कीबोर्ड शॉर्टकट",
   "Kind: %1": "प्रकार: %1",
   "LIVE": "LIVE",
+  "Large (2048 px)": "बड़ा (2048 px)",
   "Larger, smaller or automatic thumbnails": "थंबनेल बड़े, छोटे या अपने-आप करें",
   "Last Updated": "अंतिम अपडेट",
+  "Letter": "लेटर",
   "Library": "लाइब्रेरी",
   "Library on this computer": "इस कंप्यूटर पर लाइब्रेरी",
   "Library removed from this computer.": "इस कंप्यूटर से लाइब्रेरी हटा दी गई।",
@@ -644,7 +676,11 @@
   "Mark something that felt slow or wrong": "जो धीमा या गलत लगा, उसे चिह्नित करें",
   "Marked. What just happened is kept for review.": "चिह्नित किया गया। अभी जो हुआ, वह समीक्षा के लिए रखा गया है।",
   "Matched by face, so a few may be someone else.": "मिलान चेहरे से हुआ है, इसलिए कुछ फ़ोटो किसी और की हो सकती हैं।",
+  "Maximum": "अधिकतम",
   "Media Types": "मीडिया प्रकार",
+  "Medium": "मध्यम",
+  "Medium (1280 px)": "मध्यम (1280 px)",
+  "Metadata & privacy": "मेटाडेटा और गोपनीयता",
   "Months": "महीने",
   "Months run from 1 to 12": "महीने 1 से 12 तक होते हैं",
   "More": "अधिक",
@@ -713,6 +749,9 @@
   "Opens config.toml in your text editor": "आपके टेक्स्ट एडिटर में config.toml खोलता है",
   "Or run this in a terminal:": "या टर्मिनल में यह चलाएँ:",
   "Original": "मूल",
+  "PDF": "PDF",
+  "PNG": "PNG",
+  "Page size": "पृष्ठ आकार",
   "Pan a zoomed photo": "ज़ूम किए फ़ोटो को खिसकाएँ",
   "Panoramas": "पैनोरमा",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Chitra का एक हिस्सा गायब है, इसलिए सिंक नहीं हो सकता। Chitra को फिर से इंस्टॉल करें।",
@@ -767,10 +806,12 @@
   "Posting to “%1”…": "“%1” में पोस्ट हो रहा है…",
   "Preferences": "प्राथमिकताएँ",
   "Preferences…": "प्राथमिकताएँ…",
+  "Preserves camera details, EXIF, and capture date where supported.": "जहाँ समर्थित हो, वहाँ कैमरा विवरण, EXIF और लेने की तारीख सुरक्षित रखता है।",
   "Press Esc to close": "बंद करने के लिए Esc दबाएँ",
   "Press Esc to go back to People.": "लोग पर वापस जाने के लिए Esc दबाएँ।",
   "Press Esc to go back to your photos.": "अपनी फ़ोटो पर वापस जाने के लिए Esc दबाएँ।",
   "Previous or next": "पिछला या अगला",
+  "Quality": "गुणवत्ता",
   "Quit": "बाहर निकलें",
   "Raise Cache Limit…": "कैश सीमा बढ़ाएँ…",
   "Reading text in photos: %1 of %2": "फ़ोटो का टेक्स्ट पढ़ा जा रहा है: %2 में से %1",
@@ -829,6 +870,7 @@
   "Review": "समीक्षा करें",
   "Ribbon": "रिबन",
   "Sample library": "नमूना लाइब्रेरी",
+  "Saves the untouched original file with all its metadata, without iPhone edits.": "iPhone संपादनों के बिना, सभी मूल मेटाडेटा के साथ अपरिवर्तित मूल फ़ाइल सहेजता है।",
   "Screenshots": "स्क्रीनशॉट",
   "Search": "खोज",
   "Search albums": "ऐल्बम खोजें",
@@ -905,6 +947,7 @@
   "Slideshow speed": "स्लाइडशो की गति",
   "Slideshow: Esc ends, ← → step, Space pauses": "स्लाइडशो: Esc समाप्त, ← → आगे-पीछे, Space रोकें",
   "Slo-mo": "स्लो-मो",
+  "Small": "छोटा",
   "Some photos aren’t indexed yet": "कुछ फ़ोटो अभी इंडेक्स नहीं हुई हैं",
   "Some photos aren’t indexed. Automatic downloads are off.": "कुछ फ़ोटो इंडेक्स नहीं हुई हैं। स्वचालित डाउनलोड बंद हैं।",
   "Some search files are missing and need to be downloaded again.": "खोज की कुछ फ़ाइलें गायब हैं और उन्हें दोबारा डाउनलोड करना होगा।",
@@ -948,6 +991,7 @@
   "Syncing with iCloud": "iCloud के साथ सिंक हो रहा है",
   "Syncing your library…": "आपकी लाइब्रेरी सिंक हो रही है…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "सिंक, अपलोड और इंडेक्सिंग बैकग्राउंड में पूरी होती है, फिर Chitra बंद हो जाता है।",
+  "TIFF": "TIFF",
   "Text in photos: %1": "फ़ोटो में टेक्स्ट: %1",
   "That code isn’t right. Try again.": "यह कोड सही नहीं है। फिर से कोशिश करें।",
   "The app chooser couldn’t be opened.": "ऐप चुनने वाली विंडो नहीं खुल सकी।",
@@ -975,8 +1019,10 @@
   "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "यह Live Photo डाउनलोड नहीं है, और iCloud तक पहुँच नहीं हो पा रही।",
   "This Shared Album doesn’t take photos from Chitra.": "इस शेयर किए गए ऐल्बम में Chitra से फ़ोटो नहीं जोड़े जा सकते।",
   "This album can’t take photos. Choose an album of your own.": "इस ऐल्बम में फ़ोटो नहीं जोड़े जा सकते। अपना कोई ऐल्बम चुनें।",
+  "This album has no photos to export.": "इस एल्बम में एक्सपोर्ट करने के लिए कोई तस्वीर नहीं है।",
   "This can take a while in a large library.": "बड़ी लाइब्रेरी में इसमें कुछ समय लग सकता है।",
   "This can’t be undone. The photos in your library stay.": "इसे पूर्ववत नहीं किया जा सकता। आपकी लाइब्रेरी के फ़ोटो बने रहेंगे।",
+  "This export format isn’t supported on this computer.": "यह एक्सपोर्ट फ़ॉर्मैट इस कंप्यूटर पर समर्थित नहीं है।",
   "This file is still uploading to iCloud.": "यह फ़ाइल अभी iCloud पर भेजी जा रही है।",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "इससे %1 जगह ख़ाली होगी। आपके फ़ोटो iCloud में बने रहेंगे और फिर से साइन इन करने पर लाइब्रेरी डाउनलोड होगी।",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "यह फ़ोटो डाउनलोड नहीं है, और iCloud तक पहुँच नहीं हो पा रही।",
@@ -992,6 +1038,7 @@
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "कोई तारीख, जगह, ऐल्बम या वीडियो जैसा प्रकार आज़माएँ। अपनी लाइब्रेरी में आप फ़ोटो में क्या है, उससे भी खोज सकते हैं।",
   "Try again. If it keeps happening, see Diagnostics for details.": "फिर से कोशिश करें। अगर ऐसा होता रहे, तो विवरण के लिए डायग्नोस्टिक्स देखें।",
   "Try other words, or remove a part of the search.": "दूसरे शब्द आज़माएँ, या खोज का कोई हिस्सा हटाएँ।",
+  "Turn off to remove GPS coordinates before sharing.": "साझा करने से पहले GPS निर्देशांक हटाने के लिए बंद करें।",
   "Two-Factor Verification": "दो-कारक सत्यापन",
   "Undo": "पूर्ववत करें",
   "Undo adding files": "फ़ाइलें जोड़ना पूर्ववत करें",
@@ -1018,6 +1065,7 @@
   "Video, %1": "वीडियो, %1",
   "Videos": "वीडियो",
   "Videos and Live Photos open without sound.": "वीडियो और Live Photos बिना आवाज़ के खुलते हैं।",
+  "Videos can only be exported as Original.": "वीडियो केवल मूल प्रारूप में ही एक्सपोर्ट किए जा सकते हैं।",
   "View %Ln in area": {
     "one": "क्षेत्र में %Ln देखें",
     "other": "क्षेत्र में %Ln देखें"

@@ -41,6 +41,7 @@
 #include "datequery.h"
 #include "demo.h"
 #include "dragout.h"
+#include "exportcontroller.h"
 #include "filepicker.h"
 #include "gridlayout.h"
 #include "idleinhibitor.h"
@@ -211,6 +212,7 @@ Backend::~Backend() {
     }
     m_ioPool.waitForDone();
     m_viewportPool.waitForDone();
+    m_exportPool.waitForDone();
     m_settings.reset(); // saves what is still unsaved
     if (indexLeft && indexafterclose::allowed(m_opts)) // read again: the last change may be the one that forbids it
         m_opts.startIndexAfterClose();
@@ -225,10 +227,15 @@ void Backend::initialize(bool autoStartICloud) {
     // starts on first use and exits when idle.
     m_viewportPool.setMaxThreadCount(1);
     m_viewportPool.setExpiryTimeout(1000);
+    // Bounded conversion workers so batch HEIC/TIFF/PDF exports keep RSS flat and never starve grid work.
+    m_exportPool.setMaxThreadCount(qBound(1, QThread::idealThreadCount() / 2, 2));
+    m_exportPool.setExpiryTimeout(2000);
 
-    // Files staged for earlier drags (#2) are no longer being read by anyone; copies for
-    // Open with (#17) may be.
-    m_ioPool.start([root = dragStagingRoot(), handouts = m_opts.handoutDir] {
+    // Files staged for earlier drags (#2) and combined PDFs are no longer being read by anyone;
+    // copies for Open with (#17) may be.
+    m_ioPool.start([root = dragStagingRoot(), handouts = m_opts.handoutDir,
+                    pdfStaging = exportStagingRoot()] {
+        dragout::pruneStaging(pdfStaging, 0); // first, so it is over long before an export can start
         dragout::pruneStaging(root, 0);
         if (!handouts.isEmpty())
             handout::prune(handouts);
@@ -409,8 +416,14 @@ void Backend::initialize(bool autoStartICloud) {
         const PickerPurpose purpose = m_pickerPurpose;
         m_pickerPurpose = PickerPurpose::None;
         if (purpose == PickerPurpose::ExportBatchDirectory) {
-            performBatchExport(m_pendingExportAssets, path);
-            m_pendingExportAssets.clear();
+            exporting::Options original;
+            original.format = exporting::Format::Original;
+            performBatchExport(std::exchange(m_pendingExportAssets, {}), path, original);
+        } else if (purpose == PickerPurpose::ExportDialogDirectory) {
+            const auto assets = std::exchange(m_pendingDialogExportAssets, {});
+            const auto opts = m_pendingDialogExportOptions;
+            m_pendingDialogExportAlbum.clear();
+            performBatchExport(assets, path, opts);
         } else if (purpose == PickerPurpose::ImportFolder) {
             m_uploads->addPicked({path});
         }
@@ -423,17 +436,31 @@ void Backend::initialize(bool autoStartICloud) {
         const PickerPurpose purpose = m_pickerPurpose;
         m_pickerPurpose = PickerPurpose::None;
         if (purpose == PickerPurpose::ExportSingleFile && !m_pendingExportAssets.isEmpty()) {
-            startExport({{m_pendingExportAssets.first(), path}});
+            startExport({{m_pendingExportAssets.first(), path}}, m_transferSessionGen);
             m_pendingExportAssets.clear();
+        } else if (purpose == PickerPurpose::ExportDialogSingle && !m_pendingDialogExportAssets.isEmpty()) {
+            const auto assets = std::exchange(m_pendingDialogExportAssets, {});
+            const auto opts = m_pendingDialogExportOptions;
+            const QString album = std::exchange(m_pendingDialogExportAlbum, {});
+            if (opts.format == exporting::Format::Pdf && opts.combinePdf && assets.size() > 1)
+                startCombinedPdfExport(assets, path, opts, album);
+            else if (opts.format == exporting::Format::Original)
+                startExport({{assets.first(), path}}, m_transferSessionGen);
+            else
+                startConvertedExport({{assets.first(), path}}, opts, m_transferSessionGen);
         }
     });
     connect(m_filePicker, &FilePicker::cancelled, this, [this] {
         m_pickerPurpose = PickerPurpose::None;
         m_pendingExportAssets.clear();
+        m_pendingDialogExportAssets.clear();
+        m_pendingDialogExportAlbum.clear();
     });
     connect(m_filePicker, &FilePicker::failed, this, [this](const QString &msg) {
         m_pickerPurpose = PickerPurpose::None;
         m_pendingExportAssets.clear();
+        m_pendingDialogExportAssets.clear();
+        m_pendingDialogExportAlbum.clear();
         setError(msg);
     });
 
@@ -615,6 +642,52 @@ void Backend::initialize(bool autoStartICloud) {
         m_removalSelection = !m_viewerOpen && selectedCount() > 0 ? m_selectionRevision : -1;
     });
     connect(m_albumRemoval.get(), &AlbumRemoval::finished, this, &Backend::onRemovalFinished);
+    m_exporter = std::make_unique<ExportController>(
+        &m_ioPool, &m_db, m_settings.get(),
+        ExportController::Hooks{
+            [this] {
+                QVector<LightAsset> targets;
+                if (m_viewerOpen) {
+                    if (auto a = currentViewerLightAsset())
+                        targets.push_back(*a);
+                } else if (selectedCount() > 0) {
+                    const QList<int> indices = selectedIndices();
+                    targets.reserve(indices.size());
+                    for (int idx : indices)
+                        targets.push_back(m_rowModel.assetDetail(idx));
+                } else if (m_rowModel.isLoaded(m_focusedIndex)) {
+                    targets.push_back(m_rowModel.assetDetail(m_focusedIndex));
+                }
+                if (targets.isEmpty() || dropUploadPlaceholders(targets))
+                    return ExportController::TargetBundle{};
+                const QString album = m_activeView == QLatin1String("album") ? m_activeAlbumTitle : QString();
+                return ExportController::TargetBundle{std::move(targets), album};
+            },
+            [this] {
+                if (!m_viewerOpen)
+                    return ExportController::TargetBundle{};
+                std::optional<LightAsset> target;
+                if (!m_mapViewerAssets.isEmpty())
+                    target = currentViewerLightAsset();
+                else if (m_rowModel.isLoaded(m_viewerIndex))
+                    target = m_rowModel.assetDetail(m_viewerIndex);
+                if (!target)
+                    return ExportController::TargetBundle{};
+                QVector<LightAsset> one{*target};
+                if (dropUploadPlaceholders(one))
+                    return ExportController::TargetBundle{};
+                const QString album = m_activeView == QLatin1String("album") ? m_activeAlbumTitle : QString();
+                return ExportController::TargetBundle{std::move(one), album};
+            },
+            [this] { return m_hasSharedLibrary ? m_library : Library::Both; },
+            [this](const QVector<LightAsset> &assets, const exporting::Options &opts, const QString &album) {
+                startDialogExport(assets, opts, album);
+            },
+            [this](const QString &msg) { setNotice(msg); },
+            [this](const QString &msg) { setError(msg); },
+            [this](int count) { return skippedUploadsText(count); },
+        });
+    QQmlEngine::setObjectOwnership(m_exporter.get(), QQmlEngine::CppOwnership);
     connect(this, &Backend::viewChanged, this, [this] {
         m_openNewAlbum = false;
         m_albumToOpen.clear();
@@ -937,6 +1010,7 @@ QObject *Backend::uploadsObject() { return m_uploads.get(); }
 QObject *Backend::albumProposalObject() { return m_albumProposal.get(); }
 QObject *Backend::albumPickerObject() { return m_albumPicker.get(); }
 QObject *Backend::albumRemovalObject() { return m_albumRemoval.get(); }
+QObject *Backend::exporterObject() { return m_exporter.get(); }
 bool Backend::removingFromAlbum() const { return m_albumRemoval && m_albumRemoval->removing(); }
 
 SyncCapabilities Backend::syncCapabilities() const {
@@ -1042,9 +1116,16 @@ void Backend::attachSource(ICloudSource *source) {
                     stageOpenWith(localPath);
                 }
 
-                if (tier == CacheTier::Original) {
-                    for (const WaitingExport &item : takeWaitingExports(key))
-                        copyExportFiles(item.run, {{localPath, item.destPath}});
+                if (tier == CacheTier::Original || tier == CacheTier::Display) {
+                    for (const WaitingExport &item : takeWaitingExports(key, tier)) {
+                        if (item.run->combinedPdf) {
+                            addPdfDownload(item.run, item.pdfIndex, localPath);
+                        } else if (item.run->options.format == exporting::Format::Original) {
+                            copyExportFiles(item.run, {{localPath, item.destPath}});
+                        } else {
+                            convertExportItems(item.run, {{localPath, item.destPath, item.meta}});
+                        }
+                    }
                 }
 
                 onDragAssetReady(key, tier, localPath);
@@ -1246,9 +1327,21 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
         setError(!reason.isEmpty() ? reason : tr("Couldn’t copy this photo."));
     }
     onClipboardFile(key, tier, {}, reason.isEmpty() ? tr("Download failed.") : reason);
-    if (tier == CacheTier::Original) {
-        for (const WaitingExport &item : takeWaitingExports(key))
-            finishExportFiles(item.run, {item.destPath}, 1, reason.isEmpty() ? tr("Download failed.") : reason);
+    if (tier == CacheTier::Original || tier == CacheTier::Display) {
+        for (const WaitingExport &item : takeWaitingExports(key, tier)) {
+            const QString err = reason.isEmpty() ? tr("Download failed.") : reason;
+            if (item.run->combinedPdf) {
+                if (item.pdfIndex >= 0 && item.pdfIndex < item.run->pdfFailed.size())
+                    item.run->pdfFailed[item.pdfIndex] = true;
+                if (item.run->firstError.isEmpty())
+                    item.run->firstError = err;
+                ++item.run->failed;
+                --item.run->pdfWaiting;
+                writeCombinedPdfIfReady(item.run);
+            } else {
+                finishExportFiles(item.run, {item.destPath}, 1, err);
+            }
+        }
     }
     if (tier == CacheTier::Original && m_openWith.waitingKey == key)
         failOpenWith(reason.isEmpty() ? tr("Download failed.") : reason);
@@ -1377,9 +1470,13 @@ bool Backend::downloadCanArrive(CacheTier tier) const {
 }
 
 bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
-    if (tier == CacheTier::Original
-        && (m_waitingExportFiles.contains(key) || m_exportLookupKeys.contains(key)
-            || m_openWith.waitingKey == key || m_openWith.lookupKey == key))
+    if ((tier == CacheTier::Original || tier == CacheTier::Display) && m_exportLookupKeys.contains(key))
+        return true;
+    for (auto it = m_waitingExportFiles.constFind(key); it != m_waitingExportFiles.cend() && it.key() == key; ++it) {
+        if (it->tier == tier)
+            return true;
+    }
+    if (tier == CacheTier::Original && (m_openWith.waitingKey == key || m_openWith.lookupKey == key))
         return true;
     if (key == m_waitingClipboardKey && tier == CacheTier::Display)
         return true;
@@ -3891,16 +3988,90 @@ QString resolveVideoFileOnWorker(const CatalogDb &db, const CacheManager &cache,
     return {};
 }
 
+// Notes the file as used, so that making room for the export's downloads doesn't evict it first.
 QString resolveExportableFileOnWorker(const CatalogDb &db, const CacheManager &cache,
                                       const LightAsset &asset, const CatalogDb *reader = nullptr) {
     const CatalogDb &readDb = reader ? *reader : db;
     const auto stored = readDb.getAsset(asset.sourceId, asset.assetId);
     const QString &origChecksum = stored ? stored->originalChecksum : asset.originalChecksum;
     if (!origChecksum.isEmpty()) {
-        if (const QString p = cache.lookupPath(origChecksum, CacheTier::Original, false, reader); !p.isEmpty())
+        if (const QString p = cache.lookupPath(origChecksum, CacheTier::Original, true, reader); !p.isEmpty())
             return p;
     }
-    return cache.lookupPath(asset.compositeKey(), CacheTier::Original, false, reader);
+    return cache.lookupPath(asset.compositeKey(), CacheTier::Original, true, reader);
+}
+
+struct ResolvedConvertSource {
+    QString path;
+    CacheTier tier = CacheTier::Original;
+    QStringList exifFallbackPaths;
+};
+
+// The export's own copy of a combined PDF's page (a reflink where the disk can), or the cached
+// file itself when it can't be made.
+QString stagePdfPage(const QTemporaryDir &dir, int index, const QString &srcPath) {
+    if (srcPath.isEmpty() || !dir.isValid())
+        return srcPath;
+    const QString dest = dir.filePath(QString::number(index) + QLatin1Char('.') + QFileInfo(srcPath).suffix());
+    return dragout::placeFile(srcPath, dest, nullptr) ? dest : srcPath;
+}
+
+// Picks the best source for a converted export (JPEG, PNG, TIFF, PDF):
+//  - edited photos use Display (which carries Apple Photos' edits),
+//    and so do those this computer can't read (RAW or HEIC without their plugin);
+//  - unedited photos use Original (full resolution), falling back to a cached Display if a
+//    Shared Album item has no original checksum;
+//  - collects all other cached renditions (Original, Display, Thumb) in priority order as
+//    EXIF fallback candidates without triggering downloads or altering Display pixels.
+ResolvedConvertSource resolveConvertedSourceOnWorker(const CatalogDb &db, const CacheManager &cache,
+                                                     const LightAsset &asset, bool wantExif,
+                                                     const CatalogDb *reader = nullptr) {
+    ResolvedConvertSource out;
+    const CatalogDb &readDb = reader ? *reader : db;
+    const auto stored = readDb.getAsset(asset.sourceId, asset.assetId);
+    const QString key = asset.compositeKey();
+    const QString &origCs = stored ? stored->originalChecksum : asset.originalChecksum;
+    const QString &editCs = stored ? stored->editedChecksum : asset.editedChecksum;
+    const QString &thumbCs = stored ? stored->thumbChecksum : asset.thumbChecksum;
+    const bool useDisplay = (stored ? stored->isEdited() : asset.isEdited())
+        || !exporting::canDecode(stored ? stored->filename : asset.filename);
+
+    const auto lookupTier = [&](const QString &cs, CacheTier tier) -> QString {
+        if (!cs.isEmpty()) {
+            if (const QString p = cache.lookupPath(cs, tier, true, reader); !p.isEmpty())
+                return p;
+        }
+        return cache.lookupPath(key, tier, true, reader);
+    };
+
+    if (useDisplay) {
+        out.tier = CacheTier::Display;
+        out.path = lookupTier(editCs, CacheTier::Display);
+    } else {
+        out.tier = CacheTier::Original;
+        out.path = lookupTier(origCs, CacheTier::Original);
+        if (out.path.isEmpty() && asset.sourceId == QLatin1String("icloud_shared") && origCs.isEmpty()) {
+            if (const QString disp = lookupTier(editCs, CacheTier::Display); !disp.isEmpty()) {
+                out.tier = CacheTier::Display;
+                out.path = disp;
+            }
+        }
+    }
+
+    if (wantExif) {
+        const auto addFallback = [&](const QString &p) {
+            if (!p.isEmpty() && p != out.path && !out.exifFallbackPaths.contains(p))
+                out.exifFallbackPaths.push_back(p);
+        };
+        if (useDisplay) {
+            addFallback(lookupTier(origCs, CacheTier::Original));
+            addFallback(lookupTier(thumbCs, CacheTier::Thumb));
+        } else {
+            addFallback(lookupTier(editCs, CacheTier::Display));
+            addFallback(lookupTier(thumbCs, CacheTier::Thumb));
+        }
+    }
+    return out;
 }
 
 void createOpenWithCopyOnWorker(const QString &root, const QString &srcPath, const QString &name,
@@ -5064,8 +5235,12 @@ bool Backend::dropUploadPlaceholders(QVector<LightAsset> &assets) {
     if (assets.isEmpty() && before > 0)
         setNotice(tr("This file is still uploading to iCloud."));
     else if (assets.size() < before)
-        setNotice(tr("Skipped %Ln files still uploading to iCloud.", "", int(before - assets.size())));
+        setNotice(skippedUploadsText(int(before - assets.size())));
     return assets.isEmpty();
+}
+
+QString Backend::skippedUploadsText(int count) const {
+    return tr("Skipped %Ln files still uploading to iCloud.", "", count);
 }
 
 std::optional<LightAsset> Backend::actionTarget(int flatIndex) const {
@@ -5603,16 +5778,20 @@ bool Backend::openInDefaultApp(const QUrl &url) {
     return m_opts.openUrl ? m_opts.openUrl(url) : QDesktopServices::openUrl(url);
 }
 
-void Backend::startExport(const QVector<QPair<LightAsset, QString>> &items) {
+void Backend::startExport(const QVector<QPair<LightAsset, QString>> &items, int sessionGen) {
     if (items.isEmpty())
         return;
     auto run = std::make_shared<ExportRun>();
+    run->options.format = exporting::Format::Original;
     run->total = int(items.size());
-    const int sessionGen = m_transferSessionGen;
     QStringList lookupKeys;
     lookupKeys.reserve(items.size());
+    {
+        QMutexLocker lock(&m_exportDestsMutex);
+        for (const auto &[asset, destPath] : items)
+            m_exportDests.insert(destPath);
+    }
     for (const auto &[asset, destPath] : items) {
-        m_exportDests.insert(destPath);
         const QString key = asset.compositeKey();
         ++m_exportLookupKeys[key];
         lookupKeys.push_back(key);
@@ -5664,7 +5843,8 @@ void Backend::startExport(const QVector<QPair<LightAsset, QString>> &items) {
                     return;
                 }
                 for (const auto &[asset, destPath] : toDownload)
-                    self->m_waitingExportFiles.insert(asset.compositeKey(), {destPath, run});
+                    self->m_waitingExportFiles.insert(asset.compositeKey(),
+                                                      {CacheTier::Original, destPath, -1, {}, run});
                 self->showExportMessage(run->total == 1
                                             ? tr("Downloading original for export…")
                                             : tr("Downloading %Ln originals for export…", "", int(toDownload.size())));
@@ -5692,6 +5872,402 @@ void Backend::startExport(const QVector<QPair<LightAsset, QString>> &items) {
             [self, run, destPaths, failed, firstErr, locker] {
                 if (self)
                     self->finishExportFiles(run, destPaths, failed, firstErr);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::startDialogExport(const QVector<LightAsset> &assets, const exporting::Options &options,
+                                const QString &albumTitle) {
+    if (assets.isEmpty() || m_pickerPurpose != PickerPurpose::None) // a file dialog is already open
+        return;
+    m_exportFailures.clear();
+    m_pendingDialogExportAssets = assets;
+    m_pendingDialogExportOptions = options;
+    m_pendingDialogExportAlbum = albumTitle;
+
+    const bool combinedPdf = options.format == exporting::Format::Pdf && options.combinePdf && assets.size() > 1;
+    if (assets.size() == 1 || combinedPdf) {
+        m_pickerPurpose = PickerPurpose::ExportDialogSingle;
+        const QString title = options.format == exporting::Format::Original ? tr("Export Original") : tr("Export");
+        const QString suggested = combinedPdf
+            ? exporting::suggestedCombinedPdfFilename(albumTitle)
+            : exporting::suggestedFilename(assets.first().filename, assets.first().assetId, options.format);
+        m_filePicker->saveFile(title, suggested);
+    } else {
+        m_pickerPurpose = PickerPurpose::ExportDialogDirectory;
+        m_filePicker->pickDirectory(tr("Choose Export Folder"));
+    }
+}
+
+void Backend::startConvertedExport(const QVector<QPair<LightAsset, QString>> &items,
+                                   const exporting::Options &options, int sessionGen) {
+    if (items.isEmpty())
+        return;
+    auto run = std::make_shared<ExportRun>();
+    run->options = options;
+    run->total = int(items.size());
+    QStringList lookupKeys;
+    lookupKeys.reserve(items.size());
+    {
+        QMutexLocker lock(&m_exportDestsMutex);
+        for (const auto &[asset, destPath] : items)
+            m_exportDests.insert(destPath);
+    }
+    for (const auto &[asset, destPath] : items) {
+        const QString key = asset.compositeKey();
+        ++m_exportLookupKeys[key];
+        lookupKeys.push_back(key);
+    }
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    const CatalogDb *db = &m_db;
+    const QString dbPath = m_db.dbPath();
+    const CacheManager *cache = &m_cache;
+    m_ioPool.start([self, db, dbPath, cache, run, sessionGen, items, lookupKeys = std::move(lookupKeys), locker] {
+        if (!self)
+            return;
+        std::unique_ptr<CatalogDb> localDb;
+        const CatalogDb *reader = nullptr;
+        if (items.size() > 1) {
+            localDb = std::make_unique<CatalogDb>(dbPath);
+            if (localDb->openReadOnly())
+                reader = localDb.get();
+        }
+        struct DownloadNeed {
+            LightAsset asset;
+            QString destPath;
+            CacheTier tier;
+            exporting::PhotoMeta meta;
+        };
+        QVector<ExportWorkItem> ready;
+        QVector<DownloadNeed> toDownload;
+        for (const auto &[asset, destPath] : items) {
+            const ResolvedConvertSource src =
+                resolveConvertedSourceOnWorker(*db, *cache, asset, run->options.includeMetadata, reader);
+            exporting::PhotoMeta meta;
+            meta.title = QFileInfo(asset.filename).completeBaseName();
+            meta.exifFallbackPaths = src.exifFallbackPaths;
+            meta.captureEpochMs = asset.captureEpochMs;
+            meta.tzOffsetSec = asset.tzOffsetSec;
+            if (src.path.isEmpty())
+                toDownload.push_back({asset, destPath, src.tier, std::move(meta)});
+            else
+                ready.push_back({src.path, destPath, std::move(meta)});
+        }
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, run, sessionGen, ready = std::move(ready), toDownload = std::move(toDownload), lookupKeys,
+             locker]() mutable {
+                if (!self)
+                    return;
+                for (const QString &key : lookupKeys) {
+                    if (auto it = self->m_exportLookupKeys.find(key); it != self->m_exportLookupKeys.end()) {
+                        if (--(*it) <= 0)
+                            self->m_exportLookupKeys.erase(it);
+                    }
+                }
+                if (!ready.isEmpty())
+                    self->convertExportItems(run, ready);
+                if (toDownload.isEmpty())
+                    return;
+                if (sessionGen != self->m_transferSessionGen || !self->canDownload()) {
+                    QStringList dests;
+                    dests.reserve(toDownload.size());
+                    for (const auto &need : toDownload)
+                        dests << need.destPath;
+                    self->finishExportFiles(run, dests, int(dests.size()), self->noDownloadReason());
+                    return;
+                }
+                for (const auto &need : toDownload)
+                    self->m_waitingExportFiles.insert(need.asset.compositeKey(),
+                                                      {need.tier, need.destPath, -1, need.meta, run});
+                self->showExportMessage(run->total == 1
+                                            ? tr("Downloading photo for export…")
+                                            : tr("Downloading %Ln photos for export…", "", int(toDownload.size())));
+                for (const auto &need : toDownload)
+                    self->requestAssetFromSource(need.asset.sourceId, need.asset.assetId, need.tier, true);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::startCombinedPdfExport(const QVector<LightAsset> &assets, const QString &destPath,
+                                     const exporting::Options &options, const QString &albumTitle) {
+    if (assets.isEmpty())
+        return;
+    auto run = std::make_shared<ExportRun>();
+    run->options = options;
+    run->total = int(assets.size());
+    run->combinedPdf = true;
+    run->pdfDestPath = destPath;
+    run->pdfTitle = albumTitle.isEmpty() ? QFileInfo(destPath).completeBaseName() : albumTitle;
+    run->pdfCreationEpochMs = assets.first().captureEpochMs;
+    run->pdfTzOffsetSec = assets.first().tzOffsetSec;
+    run->pdfSources.resize(assets.size());
+    run->pdfFailed.resize(assets.size());
+    {
+        QMutexLocker lock(&m_exportDestsMutex);
+        m_exportDests.insert(destPath);
+    }
+
+    const int sessionGen = m_transferSessionGen;
+    QStringList lookupKeys;
+    lookupKeys.reserve(assets.size());
+    for (const LightAsset &asset : assets) {
+        const QString key = asset.compositeKey();
+        ++m_exportLookupKeys[key];
+        lookupKeys.push_back(key);
+    }
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    const CatalogDb *db = &m_db;
+    const QString dbPath = m_db.dbPath();
+    const CacheManager *cache = &m_cache;
+    const QString stagingParent = exportStagingRoot();
+    m_ioPool.start([self, db, dbPath, cache, stagingParent, run, sessionGen, assets,
+                    lookupKeys = std::move(lookupKeys), locker] {
+        if (!self)
+            return;
+        std::unique_ptr<CatalogDb> localDb;
+        const CatalogDb *reader = nullptr;
+        if (assets.size() > 1) {
+            localDb = std::make_unique<CatalogDb>(dbPath);
+            if (localDb->openReadOnly())
+                reader = localDb.get();
+        }
+        struct DownloadNeed {
+            int index = 0;
+            LightAsset asset;
+            CacheTier tier = CacheTier::Original;
+        };
+        QVector<QString> sources(assets.size());
+        QVector<DownloadNeed> toDownload;
+        for (int i = 0; i < assets.size(); ++i) {
+            const ResolvedConvertSource src = resolveConvertedSourceOnWorker(*db, *cache, assets.at(i), false, reader);
+            if (src.path.isEmpty())
+                toDownload.push_back({i, assets.at(i), src.tier});
+            else
+                sources[i] = src.path;
+        }
+        // While it waits for downloads, making room for them could evict the pages it already has.
+        std::shared_ptr<QTemporaryDir> stagingDir;
+        if (!toDownload.isEmpty() && QDir().mkpath(stagingParent)) {
+            stagingDir = std::make_shared<QTemporaryDir>(QDir(stagingParent).filePath(QStringLiteral("pdf-XXXXXX")));
+            for (int i = 0; i < sources.size(); ++i)
+                sources[i] = stagePdfPage(*stagingDir, i, sources.at(i));
+        }
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, run, stagingDir, sessionGen, sources = std::move(sources), toDownload = std::move(toDownload),
+             lookupKeys, locker]() mutable {
+                if (!self)
+                    return;
+                run->pdfStagingDir = std::move(stagingDir);
+                for (const QString &key : lookupKeys) {
+                    if (auto it = self->m_exportLookupKeys.find(key); it != self->m_exportLookupKeys.end()) {
+                        if (--(*it) <= 0)
+                            self->m_exportLookupKeys.erase(it);
+                    }
+                }
+                run->pdfSources = std::move(sources);
+                if (toDownload.isEmpty()) {
+                    self->writeCombinedPdfIfReady(run);
+                    return;
+                }
+                if (sessionGen != self->m_transferSessionGen || !self->canDownload()) {
+                    const QString reason = self->noDownloadReason();
+                    for (const auto &need : toDownload) {
+                        run->pdfFailed[need.index] = true;
+                        ++run->failed;
+                    }
+                    if (run->firstError.isEmpty())
+                        run->firstError = reason;
+                    self->writeCombinedPdfIfReady(run);
+                    return;
+                }
+                run->pdfWaiting = int(toDownload.size());
+                for (const auto &need : toDownload)
+                    self->m_waitingExportFiles.insert(need.asset.compositeKey(),
+                                                      {need.tier, run->pdfDestPath, need.index, {}, run});
+                self->showExportMessage(tr("Downloading %Ln photos for export…", "", int(toDownload.size())));
+                for (const auto &need : toDownload)
+                    self->requestAssetFromSource(need.asset.sourceId, need.asset.assetId, need.tier, true);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Backend::addPdfDownload(const std::shared_ptr<ExportRun> &run, int pdfIndex, const QString &srcPath) {
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    m_ioPool.start([this, self, run, stagingDir = run->pdfStagingDir, pdfIndex, srcPath, locker] {
+        const QString source = stagingDir ? stagePdfPage(*stagingDir, pdfIndex, srcPath) : srcPath;
+        QMetaObject::invokeMethod(
+            this, // ~Backend waits for m_ioPool
+            [self, run, pdfIndex, source, locker] {
+                if (!self)
+                    return;
+                run->pdfSources[pdfIndex] = source;
+                --run->pdfWaiting;
+                self->writeCombinedPdfIfReady(run);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+QString Backend::exportErrorText(exporting::ErrorCode code) const {
+    switch (code) {
+    case exporting::ErrorCode::None:
+        return {};
+    case exporting::ErrorCode::CopyFailed:
+    case exporting::ErrorCode::WriteFailed:
+        return tr("Couldn’t save the file.");
+    case exporting::ErrorCode::DecodeFailed:
+        return tr("Couldn’t read this photo.");
+    case exporting::ErrorCode::UnsupportedFormat:
+        return tr("This export format isn’t supported on this computer.");
+    case exporting::ErrorCode::EncodeFailed:
+        return tr("Couldn’t convert this photo.");
+    }
+    return tr("Couldn’t convert this photo.");
+}
+
+void Backend::convertExportItems(const std::shared_ptr<ExportRun> &run, const QVector<ExportWorkItem> &work) {
+    if (!run || work.isEmpty())
+        return;
+    const int maxWorkers = qMax(1, m_exportPool.maxThreadCount());
+    int toSpawn = 0;
+    {
+        QMutexLocker lock(&run->workMutex);
+        for (const ExportWorkItem &item : work)
+            run->pendingWork.push_back(item);
+        const int want = qMin(maxWorkers, int(run->pendingWork.size()));
+        if (run->activeWorkers < want) {
+            toSpawn = want - run->activeWorkers;
+            run->activeWorkers = want;
+        }
+    }
+
+    for (int w = 0; w < toSpawn; ++w) {
+        auto locker = std::make_shared<QEventLoopLocker>();
+        QPointer<Backend> self(this);
+        m_exportPool.start([self, run, locker] {
+            while (true) {
+                ExportWorkItem item;
+                {
+                    QMutexLocker lock(&run->workMutex);
+                    if (run->pendingWork.isEmpty()) {
+                        --run->activeWorkers;
+                        return;
+                    }
+                    item = run->pendingWork.takeFirst();
+                }
+                const exporting::Result res =
+                    exporting::exportSingleImage(item.srcPath, item.destPath, run->options, item.meta);
+                if (!self)
+                    return;
+                QMetaObject::invokeMethod(
+                    self.data(),
+                    [self, run, destPath = item.destPath, res, locker] {
+                        if (!self)
+                            return;
+                        QString msg;
+                        if (!res.ok) {
+                            msg = self->exportErrorText(res.code);
+                            if (!res.detail.isEmpty())
+                                self->appendDebugLog(QStringLiteral("Export failed (%1): %2")
+                                                         .arg(exporting::formatId(run->options.format), res.detail));
+                        }
+                        self->finishExportFiles(run, {destPath}, res.ok ? 0 : 1, msg);
+                    },
+                    Qt::QueuedConnection);
+            }
+        });
+    }
+}
+
+void Backend::writeCombinedPdfIfReady(const std::shared_ptr<ExportRun> &run) {
+    if (!run || !run->combinedPdf || run->pdfWaiting > 0 || run->pdfWriteStarted)
+        return;
+    run->pdfWriteStarted = true;
+
+    QStringList sources;
+    sources.reserve(run->pdfSources.size());
+    for (int i = 0; i < run->pdfSources.size(); ++i) {
+        if (!run->pdfFailed.at(i) && !run->pdfSources.at(i).isEmpty())
+            sources.push_back(run->pdfSources.at(i));
+    }
+
+    const QString destPath = run->pdfDestPath;
+    const QString fileName = QFileInfo(destPath).fileName();
+    if (sources.isEmpty()) {
+        {
+            QMutexLocker lock(&m_exportDestsMutex);
+            m_exportDests.remove(destPath);
+        }
+        m_exportFailures << tr("Couldn’t export %1. %2")
+                                .arg(fileName, run->firstError.isEmpty() ? tr("Download failed.") : run->firstError);
+        setError({});
+        return;
+    }
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    // The last reference goes with the worker, so the copies are deleted there.
+    m_exportPool.start([self, run, stagingDir = std::exchange(run->pdfStagingDir, {}), sources = std::move(sources),
+                        locker] {
+        exporting::PdfDocumentExporter pdf;
+        int pageFailed = 0;
+        exporting::Result firstPageRes;
+        exporting::Result res = pdf.begin(run->pdfDestPath, run->options, run->pdfTitle, run->pdfCreationEpochMs,
+                                          run->pdfTzOffsetSec);
+        if (res.ok) {
+            for (const QString &src : sources) {
+                const exporting::Result pageRes = pdf.addImagePage(src);
+                if (!pageRes.ok && ++pageFailed == 1)
+                    firstPageRes = pageRes;
+            }
+            if (pdf.pageCount() == 0) {
+                pdf.cancel();
+                res = firstPageRes;
+            } else {
+                res = pdf.finish();
+            }
+        }
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self.data(),
+            [self, run, res, pageFailed, firstPageRes, locker] {
+                if (!self)
+                    return;
+                {
+                    QMutexLocker lock(&self->m_exportDestsMutex);
+                    self->m_exportDests.remove(run->pdfDestPath);
+                }
+                const QString name = QFileInfo(run->pdfDestPath).fileName();
+                if (!res.ok) {
+                    if (!res.detail.isEmpty())
+                        self->appendDebugLog(QStringLiteral("PDF export failed: %1").arg(res.detail));
+                    self->m_exportFailures << tr("Couldn’t export %1. %2").arg(name, self->exportErrorText(res.code));
+                    self->setError({});
+                    return;
+                }
+                const int totalFailed = run->failed + pageFailed;
+                if (totalFailed == 0) {
+                    self->showExportMessage(tr("Exported %1").arg(name));
+                    return;
+                }
+                if (!firstPageRes.detail.isEmpty())
+                    self->appendDebugLog(QStringLiteral("PDF page export failed: %1").arg(firstPageRes.detail));
+                const QString detail = !run->firstError.isEmpty() ? run->firstError
+                                                                  : self->exportErrorText(firstPageRes.code);
+                self->m_exportFailures << tr("Exported %1 of %Ln photos. %2", "", run->total)
+                                              .arg(QLocale().toString(run->total - totalFailed), detail);
+                self->setError({});
             },
             Qt::QueuedConnection);
     });
@@ -5727,8 +6303,11 @@ void Backend::copyExportFiles(const std::shared_ptr<ExportRun> &run, const QVect
 
 void Backend::finishExportFiles(const std::shared_ptr<ExportRun> &run, const QStringList &destPaths, int failed,
                                 const QString &error) {
-    for (const QString &destPath : destPaths)
-        m_exportDests.remove(destPath);
+    {
+        QMutexLocker lock(&m_exportDestsMutex);
+        for (const QString &destPath : destPaths)
+            m_exportDests.remove(destPath);
+    }
     run->finished += int(destPaths.size());
     run->failed += failed;
     if (failed > 0 && run->firstError.isEmpty())
@@ -5749,16 +6328,37 @@ void Backend::finishExportFiles(const std::shared_ptr<ExportRun> &run, const QSt
     setError({});
 }
 
-QVector<Backend::WaitingExport> Backend::takeWaitingExports(const QString &key) {
-    const QVector<WaitingExport> items = m_waitingExportFiles.values(key);
+QVector<Backend::WaitingExport> Backend::takeWaitingExports(const QString &key, CacheTier tier) {
+    QVector<WaitingExport> matched;
+    QVector<WaitingExport> keep;
+    for (auto it = m_waitingExportFiles.constFind(key); it != m_waitingExportFiles.cend() && it.key() == key; ++it) {
+        if (it->tier == tier)
+            matched.push_back(*it);
+        else
+            keep.push_back(*it);
+    }
     m_waitingExportFiles.remove(key);
-    return items;
+    for (const WaitingExport &item : keep)
+        m_waitingExportFiles.insert(key, item);
+    return matched;
 }
 
 void Backend::failWaitingExports() {
     const auto waiting = std::exchange(m_waitingExportFiles, {});
-    for (const WaitingExport &item : waiting)
-        finishExportFiles(item.run, {item.destPath}, 1, noDownloadReason());
+    const QString reason = noDownloadReason();
+    for (const WaitingExport &item : waiting) {
+        if (item.run->combinedPdf) {
+            if (item.pdfIndex >= 0 && item.pdfIndex < item.run->pdfFailed.size())
+                item.run->pdfFailed[item.pdfIndex] = true;
+            if (item.run->firstError.isEmpty())
+                item.run->firstError = reason;
+            ++item.run->failed;
+            --item.run->pdfWaiting;
+            writeCombinedPdfIfReady(item.run);
+        } else {
+            finishExportFiles(item.run, {item.destPath}, 1, reason);
+        }
+    }
 }
 
 bool Backend::canDownload() const {
@@ -5772,27 +6372,9 @@ void Backend::showExportMessage(const QString &msg) {
         setError(msg);
 }
 
-void Backend::exportViewerAsset() {
-    if (!m_viewerOpen)
-        return;
-    std::optional<LightAsset> target;
-    if (!m_mapViewerAssets.isEmpty()) {
-        target = currentViewerLightAsset();
-    } else if (m_rowModel.isLoaded(m_viewerIndex)) {
-        target = m_rowModel.assetDetail(m_viewerIndex);
-    }
-    if (!target)
-        return;
-    if (QVector<LightAsset> one{*target}; dropUploadPlaceholders(one))
-        return;
-    m_exportFailures.clear();
-    m_pendingExportAssets = {*target};
-    m_pickerPurpose = PickerPurpose::ExportSingleFile;
-    const QString suggestedName = sanitizeExportFilename(target->filename, target->assetId);
-    m_filePicker->saveFile(tr("Export Original"), suggestedName);
-}
-
 void Backend::exportCurrentOrSelected() {
+    if (m_pickerPurpose != PickerPurpose::None)
+        return; // a file dialog is already open
     QVector<LightAsset> targets;
     if (m_viewerOpen) {
         // The photo on screen, whatever is still selected in the grid behind it.
@@ -5822,37 +6404,71 @@ void Backend::exportCurrentOrSelected() {
     }
 }
 
-void Backend::performBatchExport(const QVector<LightAsset> &assets, const QString &destDir) {
+void Backend::performBatchExport(const QVector<LightAsset> &assets, const QString &destDir,
+                                 const exporting::Options &options) {
+    if (assets.isEmpty())
+        return;
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QPointer<Backend> self(this);
+    // Looking for free names reads the folder, which can be slow or on a network.
+    m_ioPool.start([this, self, assets, destDir, options, sessionGen = m_transferSessionGen, locker] {
+        const auto items = claimExportPaths(assets, destDir, options.format); // ~Backend waits for m_ioPool
+        QMetaObject::invokeMethod(
+            this,
+            [self, items, options, sessionGen, locker] {
+                if (!self)
+                    return;
+                if (items.isEmpty())
+                    self->setError(tr("Choose a location on this computer."));
+                else if (options.format == exporting::Format::Original)
+                    self->startExport(items, sessionGen);
+                else
+                    self->startConvertedExport(items, options, sessionGen);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+QVector<QPair<LightAsset, QString>> Backend::claimExportPaths(const QVector<LightAsset> &assets,
+                                                              const QString &destDir, exporting::Format format) {
     const QDir targetDir(destDir);
     const QString expectedDir = QDir::cleanPath(targetDir.absolutePath());
-    QSet<QString> claimedPaths;
+    QHash<QString, int> tried; // name -> numbers used up, so many equal names don't start over each time
     QVector<QPair<LightAsset, QString>> items;
-
+    items.reserve(assets.size());
+    const auto release = [this](const QString &path) {
+        QMutexLocker lock(&m_exportDestsMutex);
+        m_exportDests.remove(path);
+    };
     for (const LightAsset &asset : assets) {
-        const QString baseName = sanitizeExportFilename(asset.filename, asset.assetId);
+        const QString baseName = exporting::suggestedFilename(asset.filename, asset.assetId, format);
         const QFileInfo fi(baseName);
         const QString stem = fi.completeBaseName().isEmpty() ? QStringLiteral("photo") : fi.completeBaseName();
-        const QString suffix = fi.suffix();
-
-        // Unique across files on disk, this batch, and exports that are still running.
-        QString destPath = targetDir.filePath(baseName);
-        int counter = 1;
-        while (QFileInfo::exists(destPath) || claimedPaths.contains(destPath) || m_exportDests.contains(destPath)) {
-            const QString candidate = suffix.isEmpty()
-                ? QStringLiteral("%1_%2").arg(stem, QString::number(counter))
-                : QStringLiteral("%1_%2.%3").arg(stem, QString::number(counter), suffix);
-            destPath = targetDir.filePath(candidate);
-            ++counter;
+        const QString ending = fi.suffix().isEmpty() ? QString() : QLatin1Char('.') + fi.suffix();
+        int &number = tried[baseName];
+        QString destPath;
+        while (true) {
+            destPath = targetDir.filePath(number == 0 ? baseName : stem + QLatin1Char('_') + QString::number(number) + ending);
+            ++number;
+            {
+                QMutexLocker lock(&m_exportDestsMutex);
+                if (m_exportDests.contains(destPath)) // this batch, or an export still running
+                    continue;
+                m_exportDests.insert(destPath);
+            }
+            // Claimed first, then looked up without the lock: the GUI thread takes it too.
+            if (!QFileInfo::exists(destPath))
+                break;
+            release(destPath);
         }
-        if (QDir::cleanPath(QFileInfo(destPath).absolutePath()) != expectedDir) {
-            setError(tr("Choose a location on this computer."));
-            return;
-        }
-        claimedPaths.insert(destPath);
-
         items.push_back({asset, destPath});
+        if (QDir::cleanPath(QFileInfo(destPath).absolutePath()) != expectedDir) {
+            for (const auto &item : std::as_const(items))
+                release(item.second);
+            return {};
+        }
     }
-    startExport(items);
+    return items;
 }
 
 void Backend::copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut) {
@@ -5921,6 +6537,10 @@ DragStaged stageDragBatchOnWorker(const QString &root, const QString &batchDir,
 
 QString Backend::dragStagingRoot() const {
     return QDir(m_cache.cacheRoot()).filePath(QStringLiteral("drag"));
+}
+
+QString Backend::exportStagingRoot() const {
+    return QDir(m_cache.cacheRoot()).filePath(QStringLiteral("export"));
 }
 
 void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &accentText) {
@@ -6630,6 +7250,10 @@ void Backend::onLibraryCleared() {
     if (m_library != Library::Both)
         saveLibrary(Library::Both);
     m_pendingExportAssets.clear();
+    m_pendingDialogExportAssets.clear();
+    m_pendingDialogExportAlbum.clear();
+    if (m_exporter)
+        m_exporter->cancel();
     if (m_imageProvider)
         m_imageProvider->clearMemoryCache();
     // As on a first launch: the new account's library arriving isn't news.

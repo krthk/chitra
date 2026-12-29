@@ -177,10 +177,10 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!ui.backend->viewerOpen());
 
-        // Export Original hands out the bundled file, byte for byte, without a network.
+        // Ctrl+Shift+S hands out the bundled original, byte for byte, without a network.
         const QString exported = ui.dir.filePath("exported.jpg");
         ui.picker.enqueueSaveFile(exported);
-        QTest::keyClick(ui.window, Qt::Key_S, Qt::ControlModifier);
+        QTest::keyClick(ui.window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(QFileInfo(exported).size() > 0);
         {
             QFile a(exported), b(newest.at(0).second);

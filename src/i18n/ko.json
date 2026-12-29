@@ -124,6 +124,9 @@
   "%Ln videos": {
     "other": "비디오 %Ln개"
   },
+  "%Ln videos will be skipped. Choose Original to include them.": {
+    "other": "비디오 %Ln개는 건너뜁니다. 포함하려면 원본을 선택하세요."
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "other": "%Ln장은 Chitra에 붙여넣은 것으로 다른 사본이 없을 수 있습니다."
   },
@@ -131,6 +134,7 @@
   "A backup is at %1.": "백업 위치: %1.",
   "A page up or down": "한 페이지 위 또는 아래로",
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "연도, 월 또는 일(예: 2019, 2019-07, 2019-07-14)",
+  "A4": "A4",
   "About %Ln hours left in this step": {
     "other": "이 단계는 약 %Ln시간 남았습니다"
   },
@@ -296,6 +300,7 @@
   "Clear the selection": "선택 모두 해제",
   "Close": "닫기",
   "Closes the sample library and opens Chitra to sign in": "샘플 보관함을 닫고 로그인 화면을 엽니다",
+  "Combine into one PDF": "하나의 PDF로 합치기",
   "Connect AI Agents": "AI 에이전트 연결",
   "Connecting to iCloud…": "iCloud에 연결 중…",
   "Context menu": "컨텍스트 메뉴",
@@ -317,6 +322,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "이전 보관함을 지울 수 없습니다. 자세한 내용은 진단을 확인하세요.",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra를 %1 또는 %2에 연결할 수 없습니다.",
   "Couldn’t connect Chitra to %1.": "Chitra를 %1에 연결할 수 없습니다.",
+  "Couldn’t convert this photo.": "이 사진을 변환할 수 없습니다.",
   "Couldn’t copy %Ln photos": {
     "other": "사진 %Ln장을 복사할 수 없습니다"
   },
@@ -346,7 +352,10 @@
   "Couldn’t play this video. %1": "이 비디오를 재생할 수 없습니다. %1",
   "Couldn’t prepare the photos for dragging.": "드래그할 사진을 준비할 수 없습니다.",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "Apple의 iCloud 서버에 연결할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요.",
+  "Couldn’t read this album’s photos.": "이 앨범의 사진을 읽을 수 없습니다.",
+  "Couldn’t read this photo.": "이 사진을 읽을 수 없습니다.",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "이 컴퓨터에서 보관함 전체를 제거하지 못했습니다. 다음에 Chitra를 시작할 때 다시 시도합니다.",
+  "Couldn’t save the file.": "파일을 저장할 수 없습니다.",
   "Couldn’t save the pasted image.": "붙여넣은 이미지를 저장할 수 없습니다.",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "설정을 config.toml에 저장할 수 없습니다. 자세한 내용은 진단 (D)을 확인하세요.",
   "Couldn’t search your photos": "사진을 검색할 수 없습니다",
@@ -372,6 +381,7 @@
   "Created “%1”; %Ln items will be added later.": {
     "other": "“%1” 앨범을 생성했습니다. %Ln개 항목은 나중에 추가됩니다."
   },
+  "Creates one multi-page PDF instead of a separate file for each photo.": "각 사진마다 별도 파일을 만드는 대신 여러 페이지로 된 하나의 PDF를 만듭니다.",
   "Creating “%1” in iCloud…": "iCloud에 “%1” 앨범 생성 중…",
   "Date": "날짜",
   "Date: %1": "날짜: %1",
@@ -419,6 +429,9 @@
   "Downloading %Ln originals for export…": {
     "other": "내보낼 원본 %Ln개 다운로드 중…"
   },
+  "Downloading %Ln photos for export…": {
+    "other": "내보낼 사진 %Ln장 다운로드 중…"
+  },
   "Downloading %Ln photos…": {
     "other": "사진 %Ln장 다운로드 중…"
   },
@@ -426,6 +439,7 @@
   "Downloading original for export…": "내보낼 원본 다운로드 중…",
   "Downloading original to open it…": "열기 위해 원본 다운로드 중…",
   "Downloading photo for clipboard…": "클립보드용 사진 다운로드 중…",
+  "Downloading photo for export…": "내보낼 사진 다운로드 중…",
   "Downloading photos to index: %1 of %2": "색인할 사진 다운로드 중: %1/%2",
   "Downloading search files: %1 of %2": "검색 파일 다운로드 중: %1/%2",
   "Downloading search files…": "검색 파일 다운로드 중…",
@@ -464,12 +478,19 @@
   "Esc ends the slideshow, Left and Right step, Space pauses.": "Esc는 슬라이드쇼를 끝내고, 왼쪽/오른쪽은 이동하며, Space는 일시 정지합니다.",
   "Everyone in this album will see them.": "이 앨범의 모든 사람이 보게 됩니다.",
   "Explore Sample Library": "샘플 보관함 둘러보기",
-  "Export %Ln Originals…": {
-    "other": "원본 %Ln개 내보내기…"
+  "Export": "내보내기",
+  "Export %1": "%1 내보내기",
+  "Export %Ln Photos": {
+    "other": "사진 %Ln장 내보내기"
   },
+  "Export %Ln Photos…": {
+    "other": "사진 %Ln장 내보내기…"
+  },
+  "Export Album…": "앨범 내보내기…",
   "Export Original": "원본 내보내기",
-  "Export Original…": "원본 내보내기…",
-  "Export originals": "원본 사진 내보내기",
+  "Export photos": "사진 내보내기",
+  "Export unmodified originals": "수정 전 원본 내보내기",
+  "Export “%1”": "“%1” 내보내기",
   "Exported %1": "%1 내보내기 완료",
   "Exported %1 of %Ln photos. %2": {
     "other": "사진 %Ln장 중 %1장을 내보냈습니다. %2"
@@ -477,6 +498,7 @@
   "Exported %Ln photos": {
     "other": "사진 %Ln장을 내보냈습니다"
   },
+  "Export…": "내보내기…",
   "Favorite": "즐겨찾기",
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "사진을 즐겨찾기하고, 삭제하고, 업로드하고, 앨범을 편집합니다. 끄면 Chitra는 읽기 전용입니다.",
   "Favorites": "즐겨찾기",
@@ -488,10 +510,12 @@
   "Finished indexing": "색인 생성 완료",
   "First or last photo": "첫 번째 또는 마지막 사진",
   "Fit all photos": "모든 사진 맞추기",
+  "Fit to photo": "사진에 맞추기",
   "Folders hold albums, not photos. Drop on an album inside it.": "폴더에는 사진이 아닌 앨범이 들어갑니다. 폴더 안의 앨범에 놓으세요.",
   "Format": "포맷",
   "Format when dragging photos out": "사진을 끌어 내보낼 때의 포맷",
   "Frees %1. Signing in again downloads the library from iCloud.": "%1를 확보합니다. 다시 로그인하면 iCloud에서 보관함을 다운로드합니다.",
+  "Full Size": "원본 크기",
   "GB": "GB",
   "Get Info": "정보 가져오기",
   "Go": "이동",
@@ -505,10 +529,12 @@
   "Grid": "격자",
   "Hide Info": "정보 가리기",
   "Hide timeline when not in use": "사용하지 않을 때 타임라인 가리기",
+  "High": "높음",
   "How long each photo stays on screen.": "각 사진이 화면에 표시되는 시간입니다.",
   "Import Folder…": "폴더 가져오기…",
   "Import…": "가져오기…",
   "In a photo or video": "사진 또는 비디오에서",
+  "Include location": "위치 정보 포함",
   "Incorrect Apple Account email or password.": "Apple 계정 이메일 또는 암호가 올바르지 않습니다.",
   "Index More Photos…": "사진 더 색인…",
   "Index Photos…": "사진 색인…",
@@ -533,14 +559,17 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "앨범에 있는 사진은 보관함에 그대로 남습니다. 앨범은 모든 기기에서 사라지며, 이 동작은 취소할 수 없습니다.",
   "JPEG": "JPEG",
   "Keep it": "유지",
+  "Keep photo metadata": "사진 메타데이터 유지",
   "Keep timeline open": "타임라인 계속 열어 두기",
   "Keeps this item in your library": "이 항목을 보관함에 유지합니다",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "클릭, 입력, 검색을 이 컴퓨터에만 보관하며, 느린 부분과 버그를 찾는 데 쓰입니다.",
   "Keyboard Shortcuts": "키보드 단축키",
   "Kind: %1": "종류: %1",
   "LIVE": "LIVE",
+  "Large (2048 px)": "크게 (2048 px)",
   "Larger, smaller or automatic thumbnails": "축소판 크게, 작게 또는 자동",
   "Last Updated": "최근 업데이트순",
+  "Letter": "레터",
   "Library": "보관함",
   "Library on this computer": "이 컴퓨터의 보관함",
   "Library removed from this computer.": "이 컴퓨터에서 보관함을 제거했습니다.",
@@ -557,7 +586,11 @@
   "Mark something that felt slow or wrong": "느리거나 이상하게 느껴진 부분 표시",
   "Marked. What just happened is kept for review.": "표시했습니다. 방금 일어난 일은 검토용으로 보관됩니다.",
   "Matched by face, so a few may be someone else.": "얼굴로 찾은 결과라서 몇 장은 다른 사람일 수 있습니다.",
+  "Maximum": "최고",
   "Media Types": "미디어 유형",
+  "Medium": "중간",
+  "Medium (1280 px)": "중간 (1280 px)",
+  "Metadata & privacy": "메타데이터 및 개인정보",
   "Months": "월별",
   "Months run from 1 to 12": "월은 1부터 12까지입니다",
   "More": "더 보기",
@@ -625,6 +658,9 @@
   "Opens config.toml in your text editor": "텍스트 편집기에서 config.toml을 엽니다",
   "Or run this in a terminal:": "또는 터미널에서 다음을 실행하세요:",
   "Original": "원본",
+  "PDF": "PDF",
+  "PNG": "PNG",
+  "Page size": "페이지 크기",
   "Pan a zoomed photo": "확대된 사진 이동",
   "Panoramas": "파노라마",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Chitra의 일부가 없어 동기화할 수 없습니다. Chitra를 다시 설치하세요.",
@@ -675,10 +711,12 @@
   "Posting to “%1”…": "“%1” 앨범에 게시하는 중…",
   "Preferences": "설정",
   "Preferences…": "설정…",
+  "Preserves camera details, EXIF, and capture date where supported.": "지원되는 형식에서 카메라 정보, EXIF 및 촬영 날짜를 유지합니다.",
   "Press Esc to close": "Esc 키를 눌러 닫기",
   "Press Esc to go back to People.": "사람들로 돌아가려면 Esc를 누르세요.",
   "Press Esc to go back to your photos.": "사진으로 돌아가려면 Esc를 누르세요.",
   "Previous or next": "이전 또는 다음",
+  "Quality": "품질",
   "Quit": "종료",
   "Raise Cache Limit…": "캐시 한도 늘리기…",
   "Reading text in photos: %1 of %2": "사진 속 텍스트 읽는 중: %1/%2",
@@ -732,6 +770,7 @@
   "Review": "검토",
   "Ribbon": "리본",
   "Sample library": "샘플 보관함",
+  "Saves the untouched original file with all its metadata, without iPhone edits.": "iPhone 편집 없이 모든 메타데이터가 포함된 원본 파일을 그대로 저장합니다.",
   "Screenshots": "스크린샷",
   "Search": "검색",
   "Search albums": "앨범 검색",
@@ -804,6 +843,7 @@
   "Slideshow speed": "슬라이드쇼 속도",
   "Slideshow: Esc ends, ← → step, Space pauses": "슬라이드쇼: Esc 종료, ← → 이동, Space 일시 정지",
   "Slo-mo": "슬로 모션",
+  "Small": "작게",
   "Some photos aren’t indexed yet": "일부 사진이 아직 색인되지 않았습니다",
   "Some photos aren’t indexed. Automatic downloads are off.": "일부 사진이 색인되지 않았습니다. 자동 다운로드가 꺼져 있습니다.",
   "Some search files are missing and need to be downloaded again.": "일부 검색 파일이 없어 다시 다운로드해야 합니다.",
@@ -846,6 +886,7 @@
   "Syncing with iCloud": "iCloud와 동기화 중",
   "Syncing your library…": "보관함 동기화 중…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "동기화, 업로드, 색인 생성을 백그라운드에서 마친 뒤 Chitra가 종료됩니다.",
+  "TIFF": "TIFF",
   "Text in photos: %1": "사진 속 텍스트: %1",
   "That code isn’t right. Try again.": "코드가 올바르지 않습니다. 다시 시도하세요.",
   "The app chooser couldn’t be opened.": "앱 선택기를 열 수 없습니다.",
@@ -873,8 +914,10 @@
   "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "이 Live Photo는 다운로드되지 않았고 iCloud에 연결할 수 없습니다.",
   "This Shared Album doesn’t take photos from Chitra.": "이 공유 앨범에는 Chitra에서 사진을 추가할 수 없습니다.",
   "This album can’t take photos. Choose an album of your own.": "이 앨범에는 사진을 추가할 수 없습니다. 직접 만든 앨범을 선택하세요.",
+  "This album has no photos to export.": "이 앨범에는 내보낼 사진이 없습니다.",
   "This can take a while in a large library.": "보관함이 크면 시간이 걸릴 수 있습니다.",
   "This can’t be undone. The photos in your library stay.": "이 동작은 취소할 수 없습니다. 보관함의 사진은 그대로 남습니다.",
+  "This export format isn’t supported on this computer.": "이 컴퓨터에서는 지원되지 않는 내보내기 형식입니다.",
   "This file is still uploading to iCloud.": "이 파일은 아직 iCloud로 전송 중입니다.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "%1를 확보합니다. 사진은 iCloud에 그대로 있으며 다시 로그인하면 보관함을 다운로드합니다.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "이 사진은 다운로드되지 않았고 iCloud에 연결할 수 없습니다.",
@@ -890,6 +933,7 @@
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "날짜, 장소, 앨범 또는 비디오 같은 유형으로 검색해 보세요. 내 보관함에서는 사진 내용으로도 검색할 수 있습니다.",
   "Try again. If it keeps happening, see Diagnostics for details.": "다시 시도하세요. 문제가 계속되면 진단에서 자세한 내용을 확인하세요.",
   "Try other words, or remove a part of the search.": "다른 단어를 시도하거나 검색의 일부를 제거하세요.",
+  "Turn off to remove GPS coordinates before sharing.": "공유 전에 GPS 좌표를 제거하려면 끄세요.",
   "Two-Factor Verification": "이중 인증",
   "Undo": "실행 취소",
   "Undo adding files": "파일 추가 실행 취소",
@@ -915,6 +959,7 @@
   "Video, %1": "비디오, %1",
   "Videos": "비디오",
   "Videos and Live Photos open without sound.": "비디오와 Live Photos가 소리 없이 열립니다.",
+  "Videos can only be exported as Original.": "비디오는 원본으로만 내보낼 수 있습니다.",
   "View %Ln in area": {
     "other": "이 영역의 %Ln개 보기"
   },

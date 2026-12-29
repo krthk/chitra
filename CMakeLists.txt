@@ -32,7 +32,7 @@ add_library(chitra_core STATIC ${chitra_sources})
 # The command line runs once per call, the bench probe only under bin/bench, and the recording
 # only when diagnostics.record asks (its hot path is a few stores either way): small code
 # matters there, speed doesn't.
-set_source_files_properties(src/benchprobe.cpp src/recorder.cpp src/recordprobe.cpp src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/clifetch.cpp src/cliindex.cpp src/climcp.cpp src/clipropose.cpp
+set_source_files_properties(src/benchprobe.cpp src/recorder.cpp src/recordprobe.cpp src/cli.cpp src/clicatalog.cpp src/cliexport.cpp src/clifetch.cpp src/cliindex.cpp src/climcp.cpp src/clipropose.cpp src/exportcontroller.cpp src/imageexporter.cpp
                             PROPERTIES COMPILE_OPTIONS -Os)
 target_include_directories(chitra_core PUBLIC src)
 target_link_libraries(chitra_core PUBLIC
@@ -49,12 +49,17 @@ target_compile_options(chitra_core PUBLIC -Wall -Wextra)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
   pkg_check_modules(LIBHEIF QUIET IMPORTED_TARGET libheif>=1.19)
+  pkg_check_modules(LIBHEIF_META QUIET IMPORTED_TARGET libheif)
 endif()
 if(LIBHEIF_FOUND)
   target_include_directories(chitra_core PRIVATE ${LIBHEIF_INCLUDE_DIRS})
-  target_compile_definitions(chitra_core PUBLIC CHITRA_HAVE_LIBHEIF=1)
+  target_compile_definitions(chitra_core PUBLIC CHITRA_HAVE_LIBHEIF=1 CHITRA_HAVE_LIBHEIF_META=1)
+elseif(LIBHEIF_META_FOUND)
+  target_include_directories(chitra_core PRIVATE ${LIBHEIF_META_INCLUDE_DIRS})
+  target_compile_definitions(chitra_core PUBLIC CHITRA_HAVE_LIBHEIF_META=1)
+  message(STATUS "libheif < 1.19 found: zoomed HEIC regions use capped decode; HEIC EXIF extraction enabled")
 else()
-  message(STATUS "libheif >= 1.19 not found: zoomed HEIC regions use the capped whole-image decode")
+  message(STATUS "libheif not found: zoomed HEIC regions use capped decode")
 endif()
 target_compile_definitions(chitra_core PUBLIC
   CHITRA_VERSION="${PROJECT_VERSION}"

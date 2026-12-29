@@ -124,6 +124,9 @@
   "%Ln videos": {
     "other": "ビデオ %Ln 本"
   },
+  "%Ln videos will be skipped. Choose Original to include them.": {
+    "other": "%Ln 件のビデオはスキップされます。含めるには「オリジナル」を選んでください。"
+  },
   "%Ln were pasted into Chitra and may have no other copy.": {
     "other": "%Ln 枚はChitraにペーストされたもので、ほかにコピーがない可能性があります。"
   },
@@ -131,6 +134,7 @@
   "A backup is at %1.": "バックアップは %1 にあります。",
   "A page up or down": "1ページ上または下へ",
   "A year, month or day, like 2019, Jul 2019 or 14 July 2019": "年、月、日を入力（例: 2019、2019-07、2019-07-14）",
+  "A4": "A4",
   "About %Ln hours left in this step": {
     "other": "この手順は残り約 %Ln 時間です"
   },
@@ -296,6 +300,7 @@
   "Clear the selection": "選択をすべて解除",
   "Close": "閉じる",
   "Closes the sample library and opens Chitra to sign in": "サンプルライブラリを閉じて、サインイン画面を開きます",
+  "Combine into one PDF": "1 つの PDF にまとめる",
   "Connect AI Agents": "AI エージェントを接続",
   "Connecting to iCloud…": "iCloudに接続中…",
   "Context menu": "コンテキストメニュー",
@@ -317,6 +322,7 @@
   "Couldn’t clear the old library. See Diagnostics for details.": "古いライブラリを消去できませんでした。詳細は「診断」をご覧ください。",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra を %1 にも %2 にも接続できませんでした。",
   "Couldn’t connect Chitra to %1.": "Chitra を %1 に接続できませんでした。",
+  "Couldn’t convert this photo.": "この写真を変換できませんでした。",
   "Couldn’t copy %Ln photos": {
     "other": "写真 %Ln 枚をコピーできませんでした"
   },
@@ -346,7 +352,10 @@
   "Couldn’t play this video. %1": "このビデオを再生できませんでした。%1",
   "Couldn’t prepare the photos for dragging.": "ドラッグ用に写真を準備できませんでした。",
   "Couldn’t reach iCloud. Check your internet connection and try again.": "AppleのiCloudサーバに接続できませんでした。インターネット接続を確認して再試行してください。",
+  "Couldn’t read this album’s photos.": "このアルバムの写真を読み込めませんでした。",
+  "Couldn’t read this photo.": "この写真を読み込めませんでした。",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "このコンピュータからライブラリ全体を削除できませんでした。次回Chitraの起動時にもう一度試します。",
+  "Couldn’t save the file.": "ファイルを保存できませんでした。",
   "Couldn’t save the pasted image.": "ペーストした画像を保存できませんでした。",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "設定を config.toml に保存できませんでした。詳細は診断 (D) をご覧ください。",
   "Couldn’t search your photos": "写真を検索できませんでした",
@@ -372,6 +381,7 @@
   "Created “%1”; %Ln items will be added later.": {
     "other": "「%1」を作成しました。%Ln 項目は後で追加されます。"
   },
+  "Creates one multi-page PDF instead of a separate file for each photo.": "写真ごとの別ファイルではなく、複数ページの 1 つの PDF を作成します。",
   "Creating “%1” in iCloud…": "iCloudに「%1」を作成中…",
   "Date": "日付",
   "Date: %1": "日付: %1",
@@ -419,6 +429,9 @@
   "Downloading %Ln originals for export…": {
     "other": "書き出し用にオリジナル %Ln 件をダウンロード中…"
   },
+  "Downloading %Ln photos for export…": {
+    "other": "書き出し用に %Ln 枚の写真をダウンロード中…"
+  },
   "Downloading %Ln photos…": {
     "other": "写真 %Ln 枚をダウンロード中…"
   },
@@ -426,6 +439,7 @@
   "Downloading original for export…": "書き出し用にオリジナルをダウンロード中…",
   "Downloading original to open it…": "開くためにオリジナルをダウンロード中…",
   "Downloading photo for clipboard…": "クリップボード用に写真をダウンロード中…",
+  "Downloading photo for export…": "書き出し用に写真をダウンロード中…",
   "Downloading photos to index: %1 of %2": "インデックス用の写真をダウンロード中: %1 / %2",
   "Downloading search files: %1 of %2": "検索用ファイルをダウンロード中: %1 / %2",
   "Downloading search files…": "検索用ファイルをダウンロード中…",
@@ -464,12 +478,19 @@
   "Esc ends the slideshow, Left and Right step, Space pauses.": "Escでスライドショーを終了、左右キーで移動、Spaceで一時停止します。",
   "Everyone in this album will see them.": "このアルバムの全員に表示されます。",
   "Explore Sample Library": "サンプルライブラリを見る",
-  "Export %Ln Originals…": {
-    "other": "%Ln 件のオリジナルを書き出す…"
+  "Export": "書き出す",
+  "Export %1": "%1 を書き出す",
+  "Export %Ln Photos": {
+    "other": "%Ln 枚の写真を書き出す"
   },
+  "Export %Ln Photos…": {
+    "other": "%Ln 枚の写真を書き出す…"
+  },
+  "Export Album…": "アルバムを書き出す…",
   "Export Original": "オリジナルを書き出す",
-  "Export Original…": "オリジナルを書き出す…",
-  "Export originals": "オリジナルの写真を書き出す",
+  "Export photos": "写真を書き出す",
+  "Export unmodified originals": "未編集のオリジナルを書き出す",
+  "Export “%1”": "「%1」を書き出す",
   "Exported %1": "%1 を書き出しました",
   "Exported %1 of %Ln photos. %2": {
     "other": "%Ln 枚中 %1 枚の写真を書き出しました。%2"
@@ -477,6 +498,7 @@
   "Exported %Ln photos": {
     "other": "写真 %Ln 枚を書き出しました"
   },
+  "Export…": "書き出す…",
   "Favorite": "お気に入り",
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "写真のお気に入り登録・削除・アップロードと、アルバムの編集ができます。オフのとき、Chitraは読み取り専用です。",
   "Favorites": "お気に入り",
@@ -488,10 +510,12 @@
   "Finished indexing": "インデックス作成が完了しました",
   "First or last photo": "最初または最後の写真",
   "Fit all photos": "すべての写真を表示",
+  "Fit to photo": "写真に合わせる",
   "Folders hold albums, not photos. Drop on an album inside it.": "フォルダには写真ではなくアルバムを入れます。中のアルバムにドロップしてください。",
   "Format": "フォーマット",
   "Format when dragging photos out": "写真をドラッグして書き出すときの形式",
   "Frees %1. Signing in again downloads the library from iCloud.": "%1を解放します。もう一度サインインすると、ライブラリがiCloudからダウンロードされます。",
+  "Full Size": "フルサイズ",
   "GB": "GB",
   "Get Info": "情報を見る",
   "Go": "移動",
@@ -505,10 +529,12 @@
   "Grid": "グリッド",
   "Hide Info": "情報を隠す",
   "Hide timeline when not in use": "使わないときはタイムラインを隠す",
+  "High": "高",
   "How long each photo stays on screen.": "各写真を画面に表示する時間。",
   "Import Folder…": "フォルダを読み込む…",
   "Import…": "読み込む…",
   "In a photo or video": "写真またはビデオの表示中",
+  "Include location": "位置情報を含める",
   "Incorrect Apple Account email or password.": "Apple Accountのメールアドレスまたはパスワードが正しくありません。",
   "Index More Photos…": "さらに写真をインデックス…",
   "Index Photos…": "写真をインデックス…",
@@ -533,14 +559,17 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "中の写真はライブラリに残ります。アルバムはすべてのデバイスから削除され、この操作は取り消せません。",
   "JPEG": "JPEG",
   "Keep it": "残す",
+  "Keep photo metadata": "写真のメタデータを保持",
   "Keep timeline open": "タイムラインを開いたままにする",
   "Keeps this item in your library": "この項目をライブラリに残します",
   "Keeps your clicks, typing and searches on this computer, to find slow spots and bugs.": "クリック、入力、検索をこのコンピュータ内に保存し、遅い箇所や不具合を見つけるのに使います。",
   "Keyboard Shortcuts": "キーボードショートカット",
   "Kind: %1": "種類: %1",
   "LIVE": "LIVE",
+  "Large (2048 px)": "大 (2048 px)",
   "Larger, smaller or automatic thumbnails": "サムネイルを大きく・小さく・自動にする",
   "Last Updated": "最終更新",
+  "Letter": "レター",
   "Library": "ライブラリ",
   "Library on this computer": "このコンピュータのライブラリ",
   "Library removed from this computer.": "このコンピュータからライブラリを削除しました。",
@@ -557,7 +586,11 @@
   "Mark something that felt slow or wrong": "遅い・おかしいと感じた瞬間をマーク",
   "Marked. What just happened is kept for review.": "マークしました。直前の出来事は確認用に保存されます。",
   "Matched by face, so a few may be someone else.": "顔で照合しているため、別の人の写真が少し混じることがあります。",
+  "Maximum": "最高",
   "Media Types": "メディアタイプ",
+  "Medium": "中",
+  "Medium (1280 px)": "中 (1280 px)",
+  "Metadata & privacy": "メタデータとプライバシー",
   "Months": "月別",
   "Months run from 1 to 12": "月は1〜12で指定します",
   "More": "その他",
@@ -625,6 +658,9 @@
   "Opens config.toml in your text editor": "テキストエディタで config.toml を開きます",
   "Or run this in a terminal:": "または、ターミナルで次を実行してください:",
   "Original": "オリジナル",
+  "PDF": "PDF",
+  "PNG": "PNG",
+  "Page size": "ページサイズ",
   "Pan a zoomed photo": "拡大表示中の写真をパン",
   "Panoramas": "パノラマ",
   "Part of Chitra is missing, so it can’t sync. Reinstall Chitra.": "Chitraの一部が見つからないため、同期できません。Chitraを再インストールしてください。",
@@ -675,10 +711,12 @@
   "Posting to “%1”…": "「%1」に投稿中…",
   "Preferences": "設定",
   "Preferences…": "設定…",
+  "Preserves camera details, EXIF, and capture date where supported.": "対応形式でカメラ情報、EXIF、撮影日時を保持します。",
   "Press Esc to close": "Escキーで閉じる",
   "Press Esc to go back to People.": "Esc を押すとピープルに戻ります。",
   "Press Esc to go back to your photos.": "Esc を押すと写真に戻ります。",
   "Previous or next": "前へまたは次へ",
+  "Quality": "画質",
   "Quit": "終了",
   "Raise Cache Limit…": "キャッシュ上限を上げる…",
   "Reading text in photos: %1 of %2": "写真の文字を読み取り中: %1 / %2",
@@ -732,6 +770,7 @@
   "Review": "確認",
   "Ribbon": "リボン",
   "Sample library": "サンプルライブラリ",
+  "Saves the untouched original file with all its metadata, without iPhone edits.": "iPhone での編集を含めず、すべてのメタデータを含む元のファイルをそのまま保存します。",
   "Screenshots": "スクリーンショット",
   "Search": "検索",
   "Search albums": "アルバムを検索",
@@ -804,6 +843,7 @@
   "Slideshow speed": "スライドショーの速度",
   "Slideshow: Esc ends, ← → step, Space pauses": "スライドショー：Escで終了、← →で移動、Spaceで一時停止",
   "Slo-mo": "スローモーション",
+  "Small": "小",
   "Some photos aren’t indexed yet": "一部の写真はまだインデックスされていません",
   "Some photos aren’t indexed. Automatic downloads are off.": "一部の写真はインデックスされていません。自動ダウンロードはオフです。",
   "Some search files are missing and need to be downloaded again.": "一部の検索用ファイルがないため、もう一度ダウンロードする必要があります。",
@@ -846,6 +886,7 @@
   "Syncing with iCloud": "iCloudと同期中",
   "Syncing your library…": "ライブラリを同期中…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "同期、アップロード、インデックス作成をバックグラウンドで完了してから、Chitraが終了します。",
+  "TIFF": "TIFF",
   "Text in photos: %1": "写真内のテキスト: %1",
   "That code isn’t right. Try again.": "コードが正しくありません。もう一度お試しください。",
   "The app chooser couldn’t be opened.": "アプリ選択ダイアログを開けませんでした。",
@@ -873,8 +914,10 @@
   "This Live Photo isn’t downloaded, and iCloud can’t be reached.": "この Live Photo は未ダウンロードで、iCloudに接続できません。",
   "This Shared Album doesn’t take photos from Chitra.": "この共有アルバムには Chitra から写真を追加できません。",
   "This album can’t take photos. Choose an album of your own.": "このアルバムには写真を追加できません。ご自身のアルバムを選択してください。",
+  "This album has no photos to export.": "このアルバムには書き出せる写真がありません。",
   "This can take a while in a large library.": "ライブラリが大きいと、時間がかかることがあります。",
   "This can’t be undone. The photos in your library stay.": "この操作は取り消せません。ライブラリの写真は残ります。",
+  "This export format isn’t supported on this computer.": "この書き出し形式はこのコンピュータでは対応していません。",
   "This file is still uploading to iCloud.": "このファイルはiCloudへ送信中です。",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "%1を解放します。写真はiCloudに残り、もう一度サインインするとライブラリがダウンロードされます。",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "この写真は未ダウンロードで、iCloudに接続できません。",
@@ -890,6 +933,7 @@
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "日付、場所、アルバム、またはビデオなどの種類で試してください。自分のライブラリなら、写真の内容でも検索できます。",
   "Try again. If it keeps happening, see Diagnostics for details.": "もう一度お試しください。繰り返し起こる場合は、「診断」で詳細を確認してください。",
   "Try other words, or remove a part of the search.": "別の言葉を試すか、検索の一部を取り除いてください。",
+  "Turn off to remove GPS coordinates before sharing.": "オフにすると共有前に GPS 位置情報を削除します。",
   "Two-Factor Verification": "2ファクタ認証",
   "Undo": "取り消す",
   "Undo adding files": "ファイルの追加を取り消す",
@@ -915,6 +959,7 @@
   "Video, %1": "ビデオ、%1",
   "Videos": "ビデオ",
   "Videos and Live Photos open without sound.": "ビデオと Live Photos は音なしで開きます。",
+  "Videos can only be exported as Original.": "ビデオはオリジナル形式でのみ書き出せます。",
   "View %Ln in area": {
     "other": "この範囲の %Ln 件を表示"
   },
