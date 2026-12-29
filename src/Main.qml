@@ -121,6 +121,7 @@ ApplicationWindow {
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
                                                  || Boolean(indexNotice.item && (indexNotice.item as IndexNotice).controlFocused)
                                                  || sidebar.takesReturn(activeFocusItem)
+                                                 || sidebarResizeHandle.activeFocus
                                                  || scrubberRail.activeFocus || unlocatedButton.activeFocus
     function focusVisibleContent() {
         if (win.inPeople && win.activePeopleView) {
@@ -6324,7 +6325,8 @@ ApplicationWindow {
                     return
                 if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
                     || event.key === Qt.Key_Home || event.key === Qt.Key_End
-                    || event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                    || event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                    || event.key === Qt.Key_Space)
                     event.accepted = true
             }
             Keys.onPressed: event => {
@@ -6343,6 +6345,8 @@ ApplicationWindow {
                     event.accepted = true
                 } else if (event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                     backend.resetSidebarWidth()
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Space) {
                     event.accepted = true
                 }
             }

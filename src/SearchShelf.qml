@@ -227,6 +227,13 @@ FocusScope {
     // On larger monitors, frame/card dimensions scale with surfaceScale and the second pass
     // packs by packTileWidth so wide shelves show fewer, more readable cards.
     readonly property int frameSize: Math.round(64 * surfaceScale)
+    // Decode at a constant max size across monitor resizes so faces/covers aren't re-read or re-cached.
+    readonly property int maxFaceDecodePx: Math.ceil(88 * Screen.devicePixelRatio)
+    readonly property int maxTogetherFaceDecodePx: Math.ceil(32 * Screen.devicePixelRatio)
+    readonly property int maxCoverDecodeW: Math.ceil(190 * Screen.devicePixelRatio)
+    readonly property int maxCoverDecodeH: Math.ceil(88 * Screen.devicePixelRatio)
+    readonly property int maxDateCoverDecodeW: Math.ceil(120 * Screen.devicePixelRatio)
+    readonly property int maxDateCoverDecodeH: Math.ceil(74 * Screen.devicePixelRatio)
     readonly property int minTileWidth: Math.round(88 * surfaceScale)
     readonly property int maxTileWidth: Math.round(140 * surfaceScale)
     readonly property int packTileWidth: Math.round((88 + 32 * Math.min(1, (surfaceScale - 1.0) / 0.25)) * surfaceScale)
@@ -659,7 +666,8 @@ FocusScope {
                                 focusX: tile.person || !tile.entry ? undefined : tile.entry.focusX
                                 focusY: tile.person || !tile.entry ? undefined : tile.entry.focusY
                                 clip: tile.person || tile.current // else the frame clips
-                                sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+                                sourceSize: tile.person ? Qt.size(root.maxFaceDecodePx, root.maxFaceDecodePx)
+                                                        : Qt.size(root.maxCoverDecodeW, root.maxCoverDecodeH)
                                 opacity: hover.hovered ? 0.88 : 1
                             }
                             // Someone without a picture: the initial.
@@ -705,7 +713,7 @@ FocusScope {
                                 anchors.margins: 2
                                 source: parent.visible ? root.chosenFace : ""
                                 asynchronous: true
-                                sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+                                sourceSize: Qt.size(root.maxTogetherFaceDecodePx, root.maxTogetherFaceDecodePx)
                             }
                         }
                         // A recent search: a clock in the corner.
@@ -997,7 +1005,7 @@ FocusScope {
                         focusY: cell.modelData.focusY
                         clip: cell.chosen || cell.current // else the box clips
                         asynchronous: true
-                        sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+                        sourceSize: Qt.size(root.maxDateCoverDecodeW, root.maxDateCoverDecodeH)
                     }
                     // The keyboard's ring outside, the chosen stretch's inside it: both show where they meet.
                     Rectangle {

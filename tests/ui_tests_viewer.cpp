@@ -3098,12 +3098,27 @@ private slots:
         std::sort(labels.begin(), labels.end(), [](QQuickItem *a, QQuickItem *b) {
             return sceneRect(a).left() < sceneRect(b).left();
         });
+        QQuickItem *truncated = nullptr;
         for (int i = 0; i < labels.size(); ++i) {
             const QRectF r = sceneRect(labels[i]);
             QVERIFY2(stripRect.contains(r), qPrintable(QStringLiteral("label %1 outside strip").arg(labels[i]->property("text").toString())));
+            const qreal painted = labels[i]->property("paintedWidth").toReal();
+            QVERIFY2(painted <= labels[i]->width() + 0.5,
+                     qPrintable(QStringLiteral("label %1 painted=%2 > width=%3")
+                                    .arg(labels[i]->property("text").toString())
+                                    .arg(painted).arg(labels[i]->width())));
             if (i > 0)
                 QVERIFY2(r.left() >= sceneRect(labels[i - 1]).right() - 0.5, "exposureStrip labels overlap");
+            if (!truncated && labels[i]->property("truncated").toBool())
+                truncated = labels[i];
         }
+        // Any truncated exposure value exposes its full text in a plain-text tooltip on hover.
+        QVERIFY2(truncated, "expected at least one truncated exposure label at 720x480");
+        QTest::mouseMove(ui.window, sceneRect(truncated).center().toPoint());
+        auto *tip = truncated->findChild<QObject *>("infoExposureTip");
+        QVERIFY(tip);
+        QTRY_VERIFY(tip->property("visible").toBool());
+        QCOMPARE(tip->property("text").toString(), truncated->property("text").toString());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

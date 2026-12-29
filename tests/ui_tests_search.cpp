@@ -2049,9 +2049,11 @@ private slots:
         QVERIFY(named(ui.root, "searchReadingLead")->isVisible());
         // Reading sits beside the search box rather than stranded across the wide bar.
         if (rtl)
-            QVERIFY2(lead.left() > last.right() && line.left() - box.right() < 40.0, "RTL reading not adjacent to searchBox");
+            QVERIFY2(lead.left() > last.right() && last.left() >= box.right() - 0.5 && last.left() - box.right() < 40.0,
+                     qPrintable(QStringLiteral("RTL reading gap=%1").arg(last.left() - box.right())));
         else
-            QVERIFY2(lead.right() < last.left() && box.left() - line.right() < 40.0, "LTR reading not adjacent to searchBox");
+            QVERIFY2(lead.right() < last.left() && box.left() >= last.right() - 0.5 && box.left() - last.right() < 40.0,
+                     qPrintable(QStringLiteral("LTR reading gap=%1").arg(box.left() - last.right())));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

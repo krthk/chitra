@@ -407,6 +407,7 @@ Rectangle {
                         Repeater {
                             model: exposureStrip.parts
                             delegate: Label {
+                                id: exposurePart
                                 required property string modelData
                                 textFormat: Text.PlainText
                                 text: modelData
@@ -417,6 +418,14 @@ Rectangle {
                                 elide: Text.ElideRight
                                 horizontalAlignment: Text.AlignHCenter
                                 Layout.fillWidth: true
+                                HoverHandler { id: exposureHover }
+                                PlainToolTip {
+                                    objectName: "infoExposureTip"
+                                    themeObj: root.themeObj
+                                    text: exposurePart.text
+                                    visible: exposureHover.hovered && exposurePart.truncated
+                                    delay: 400
+                                }
                             }
                         }
                     }

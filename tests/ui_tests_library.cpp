@@ -5759,6 +5759,11 @@ private slots:
         pressKey(ui.window, Qt::Key_Right, Qt::AltModifier);
         QTRY_COMPARE(ui.backend->activeView(), QString("favorites"));
         QCOMPARE(ui.backend->sidebarWidth(), widthBeforeShortcuts);
+        // Space while the handle has focus is consumed without opening a photo or resetting width.
+        pressKey(ui.window, Qt::Key_Space);
+        settle(ui.window);
+        QVERIFY(!ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->sidebarWidth(), widthBeforeShortcuts);
         ui.backend->setView("all");
         QTRY_COMPARE(ui.backend->activeView(), QString("all"));
         handle->forceActiveFocus(Qt::TabFocusReason);
