@@ -97,19 +97,24 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        RowLayout {
+        GridLayout {
+            id: noteBanner
+            readonly property bool stacked: root.width < 580 && command.visible && action.visible
             visible: root.note !== "" && grid.count > 0
+            columns: stacked ? 3 : 4
+            columnSpacing: 12
+            rowSpacing: 6
             Layout.fillWidth: true
             Layout.leftMargin: 16
             Layout.rightMargin: 16
             Layout.topMargin: 4
             Layout.bottomMargin: 4
-            spacing: 12
 
             Label {
                 objectName: "peopleNote"
+                Layout.columnSpan: noteBanner.stacked ? 3 : 1
                 Layout.fillWidth: true
-                Layout.maximumWidth: implicitWidth + 1
+                Layout.maximumWidth: noteBanner.stacked ? Number.POSITIVE_INFINITY : implicitWidth + 1
                 Layout.minimumWidth: 60
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText

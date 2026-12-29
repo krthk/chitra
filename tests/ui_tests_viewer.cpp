@@ -3194,20 +3194,28 @@ private slots:
         QVERIFY(controls->width() > 740.0);
         QVERIFY(controls->height() > 48.0);
 
-        // Narrow window collapses Mute button to icon-only so seek slider stays usable, and click still toggles mute.
-        ui.window->setProperty("sidebarOpen", false);
-        ui.window->resize(400, 520);
-        QTRY_COMPARE(ui.root->size().toSize(), QSize(400, 520));
+        // Wayland-valid narrow state (780x480 with sidebar + Info drawer open -> canvas ~320px)
+        // collapses Mute to icon-only with tooltip while keeping seek slider usable.
+        ui.window->setProperty("sidebarOpen", true);
+        ui.backend->info()->setOpen(true);
+        ui.window->resize(780, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(780, 480));
         settle(ui.window);
         auto *muteBtn = named(controls, "videoMuteButton");
         auto *muteIcon = named(muteBtn, "videoMuteIcon");
         auto *slider = named(controls, "videoSeekSlider");
         QVERIFY(muteBtn && muteIcon && slider);
         QTRY_VERIFY(muteIcon->isVisible());
-        QVERIFY2(slider->width() >= 80.0, qPrintable(QString::number(slider->width())));
+        QVERIFY2(slider->width() >= 50.0, qPrintable(QString::number(slider->width())));
+        QTest::mouseMove(ui.window, sceneRect(muteBtn).center().toPoint());
+        auto *muteTip = QQmlProperty(muteBtn, "ToolTip.toolTip", qmlContext(muteBtn)).read().value<QObject *>();
+        QTRY_VERIFY(muteTip && muteTip->property("visible").toBool());
+        QCOMPARE(QQmlProperty(muteBtn, "ToolTip.text", qmlContext(muteBtn)).read().toString(), QString("Mute (M)"));
         const bool wasMuted = ui.window->property("videoMuted").toBool();
         click(ui.window, muteBtn);
         QTRY_COMPARE(ui.window->property("videoMuted").toBool(), !wasMuted);
+        ui.backend->info()->setOpen(false);
+        settle(ui.window);
 
         // Slideshow decodeSize updates reactively when the window grows (leave offscreen FullScreen first).
         ui.window->resize(1120, 740);

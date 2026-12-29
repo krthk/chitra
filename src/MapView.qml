@@ -34,8 +34,14 @@ Item {
     property int searchIndex: 0 // the result Enter opens
     property bool narrowSearchExpanded: false
     readonly property bool compactSearch: root.width < 520
-    onCompactSearchChanged: if (!compactSearch) narrowSearchExpanded = false
+    onCompactSearchChanged: {
+        if (compactSearch)
+            narrowSearchExpanded = placeSearchInput.activeFocus || searchPopupOpen
+        else
+            narrowSearchExpanded = false
+    }
     readonly property bool searchInputFocused: placeSearchInput.activeFocus
+    readonly property bool searchOpen: searchInputFocused || searchPopupOpen || narrowSearchExpanded
 
     readonly property int maxPinDecodePx: Math.ceil(62 * Math.max(1.0, Screen.devicePixelRatio || 1.0))
     readonly property int maxDrawerDecodeW: Math.ceil(280 * Math.max(1.0, Screen.devicePixelRatio || 1.0))
@@ -96,6 +102,7 @@ Item {
         const hits = root.controller.searchPlaces(text)
         root.searchResults = hits
         root.searchIndex = 0
+        searchResultsWheel.stop()
         searchResultsFlick.contentY = 0
         root.searchPopupOpen = hits.length > 0
     }
@@ -103,6 +110,7 @@ Item {
     onSearchIndexChanged: {
         if (!searchResultsFlick || !root.searchPopupOpen)
             return
+        searchResultsWheel.stop()
         const rowStride = 32
         const top = searchIndex * rowStride
         const bottom = top + 30
@@ -273,16 +281,23 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                Button {
+                T.Button {
                     id: mapSearchToggleButton
                     objectName: "mapSearchToggleButton"
                     visible: root.compactSearch && !root.narrowSearchExpanded
+                    onVisibleChanged: if (!visible && activeFocus) root.forceActiveFocus()
                     implicitWidth: 30
                     implicitHeight: 30
                     padding: 0
+                    hoverEnabled: true
                     focusPolicy: Qt.TabFocus
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Search places…")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: Accessible.name + " (/)"
+                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
+                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
                     onClicked: root.focusSearch()
                     background: Rectangle {
                         radius: Math.min(8, root.cornerRadius)
@@ -316,6 +331,7 @@ Item {
                     Layout.preferredWidth: root.compactSearch ? 220 : Math.min(360, Math.max(140, root.width * 0.24))
                     Layout.preferredHeight: 30
                     visible: !root.compactSearch || root.narrowSearchExpanded
+                    onVisibleChanged: if (!visible && placeSearchInput.activeFocus) root.forceActiveFocus()
 
                     Rectangle {
                         id: searchBox
@@ -1242,6 +1258,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.maximumWidth: implicitWidth + 1
                             Layout.minimumWidth: 60
+                            textFormat: Text.PlainText
                             text: root.controller ? root.controller.drawerTitle : ""
                             font.pixelSize: 13
                             font.bold: true
@@ -1252,6 +1269,7 @@ Item {
                         Label {
                             objectName: "mapDrawerSubtitle"
                             visible: text.length > 0
+                            textFormat: Text.PlainText
                             text: root.controller ? root.controller.drawerSubtitle : ""
                             font.pixelSize: 12
                             color: root.mutedColor
@@ -1448,7 +1466,7 @@ Item {
         }
         y: toolbarRow.y + searchContainer.y + searchContainer.height + 6
         width: Math.min(root.width - 24, Math.max(320, searchContainer.width))
-        readonly property real maxResultsHeight: Math.max(120, root.height - y - 16)
+        readonly property real maxResultsHeight: Math.max(68, root.height - y - 12)
         height: Math.min(searchResultsCol.implicitHeight + 8, maxResultsHeight)
         radius: Math.min(10, root.cornerRadius)
         color: Qt.alpha(root.hudBg, 1) // or the map's own names show between these
@@ -1467,6 +1485,7 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
 
             WheelScroller {
+                id: searchResultsWheel
                 flickable: searchResultsFlick
             }
 

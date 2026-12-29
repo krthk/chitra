@@ -872,7 +872,7 @@ ApplicationWindow {
                 uploadDrop.release(true)
             else if (help.opened)
                 help.close()
-            else if (win.inMap && win.activeMapView && win.activeMapView.searchInputFocused)
+            else if (win.inMap && win.activeMapView && win.activeMapView.searchOpen)
                 win.activeMapView.dismissSearch()
             else if (win.searchFocused)
                 win.escapeSearch()
@@ -6184,6 +6184,13 @@ ApplicationWindow {
                                 visible: backend.viewerIndex > 0
                                 width: Math.round(40 + (win.surfaceScale - 1.0) * 23)
                                 height: width
+                                padding: 0
+                                leftPadding: 0
+                                rightPadding: 0
+                                topPadding: 0
+                                bottomPadding: 0
+                                topInset: 0
+                                bottomInset: 0
                                 text: "‹"
                                 focusPolicy: Qt.NoFocus
                                 onClicked: backend.stepViewer(-1)
@@ -6209,6 +6216,13 @@ ApplicationWindow {
                                 visible: backend.viewerIndex >= 0 && backend.viewerIndex < backend.viewerTotalCount - 1
                                 width: Math.round(40 + (win.surfaceScale - 1.0) * 23)
                                 height: width
+                                padding: 0
+                                leftPadding: 0
+                                rightPadding: 0
+                                topPadding: 0
+                                bottomPadding: 0
+                                topInset: 0
+                                bottomInset: 0
                                 text: "›"
                                 focusPolicy: Qt.NoFocus
                                 onClicked: backend.stepViewer(1)

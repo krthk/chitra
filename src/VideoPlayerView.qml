@@ -217,6 +217,8 @@ Item {
                 rightPadding: 0
                 topPadding: 0
                 bottomPadding: 0
+                topInset: 0
+                bottomInset: 0
                 focusPolicy: Qt.NoFocus
                 Accessible.role: Accessible.Button
                 Accessible.name: root.playing ? qsTr("Pause") : qsTr("Play")
@@ -277,12 +279,14 @@ Item {
                 rightPadding: controlsBar.compactMute ? 0 : 10
                 topPadding: 0
                 bottomPadding: 0
+                topInset: 0
+                bottomInset: 0
                 focusPolicy: Qt.NoFocus
                 Accessible.role: Accessible.Button
                 Accessible.name: root.muted ? qsTr("Unmute") : qsTr("Mute")
                 ToolTip.visible: hovered && controlsBar.compactMute
                 ToolTip.delay: 400
-                ToolTip.text: Accessible.name
+                ToolTip.text: Accessible.name + " (M)"
                 onClicked: root.toggleMute()
                 background: Rectangle {
                     radius: Math.min(6, root.cornerRadius)

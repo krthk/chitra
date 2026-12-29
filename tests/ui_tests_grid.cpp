@@ -1,6 +1,7 @@
 // Click-through UI tests: grid. Run with `chitra_ui_tests GridUiTests [testFunction...]`.
 #include "albumpicker.h"
 #include "gridlayout.h"
+#include "infopanel.h"
 #include "thumbimageprovider.h"
 #include "ui_test_support.h"
 #include "thumbnailcap.h"
@@ -4864,6 +4865,9 @@ private slots:
         QTRY_COMPARE(ui.root->size().toSize(), QSize(1500, 900));
         settle(ui.window);
         QTRY_COMPARE(compressed->property("yearColumns").toInt(), 2);
+        auto *count1500 = named(named(cards, "yearCard_2026"), "yearCardCount");
+        QVERIFY(count1500);
+        const int baseYearCountPx = count1500->property("font").value<QFont>().pixelSize();
 
         // Pin a middle year, widen to 2560x1440 (3 year columns, taller cards) and verify repack keeps it visible.
         QMetaObject::invokeMethod(compressed, "scrollToYear", Q_ARG(QVariant, 2022));
@@ -4875,14 +4879,20 @@ private slots:
         QVERIFY2(compressed->property("yearCardHeight").toInt() > 280,
                  qPrintable(QString::number(compressed->property("yearCardHeight").toInt())));
         QTRY_VERIFY(named(cards, "yearCard_2022") != nullptr);
+        auto *count2560 = named(named(cards, "yearCard_2022"), "yearCardCount");
+        QVERIFY(count2560);
+        QVERIFY(count2560->property("font").value<QFont>().pixelSize() > baseYearCountPx);
 
-        // Narrow 720x480 window keeps 1 year column and non-overlapping footer labels.
+        // Narrow 720x480 window with Info drawer open forces narrow year card (< 320 px):
+        // hides sparkline and elides both footer labels cleanly without overlap or overflow.
+        ui.backend->info()->setOpen(true);
         ui.window->resize(720, 480);
         QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
         settle(ui.window);
         QTRY_COMPARE(compressed->property("yearColumns").toInt(), 1);
         auto *card = named(cards, "yearCard_2026");
         QVERIFY(card);
+        QVERIFY2(card->width() < 320.0, qPrintable(QString::number(card->width())));
         const QRectF cardRect = sceneRect(card);
         QList<QQuickItem *> footerLabels;
         std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
@@ -4898,11 +4908,22 @@ private slots:
         std::sort(footerLabels.begin(), footerLabels.end(), [](QQuickItem *a, QQuickItem *b) {
             return sceneRect(a).left() < sceneRect(b).left();
         });
+        for (QQuickItem *lbl : std::as_const(footerLabels)) {
+            QVERIFY2(cardRect.adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(lbl)),
+                     qPrintable(lbl->property("text").toString()));
+            QVERIFY2(lbl->property("paintedWidth").toReal() <= lbl->width() + 0.5,
+                     qPrintable(QStringLiteral("%1 painted=%2 > width=%3")
+                                    .arg(lbl->property("text").toString())
+                                    .arg(lbl->property("paintedWidth").toReal()).arg(lbl->width())));
+        }
         QVERIFY(sceneRect(footerLabels[0]).right() <= sceneRect(footerLabels[1]).left() + 0.5);
 
-        // Months scales to more columns on 2560x1440 without exceeding height cap.
+        // Months drops to 1 column when ultra-narrow (< 360 px) and scales up on 2560x1440.
         ui.backend->setGridGranularity("months");
         QTRY_VERIFY(named(ui.root, "monthsList") && named(ui.root, "monthsList")->isVisible());
+        settle(ui.window);
+        QTRY_COMPARE(compressed->property("monthColumns").toInt(), 1);
+        ui.backend->info()->setOpen(false);
         ui.window->resize(2560, 1440);
         QTRY_COMPARE(ui.root->size().toSize(), QSize(2560, 1440));
         settle(ui.window);

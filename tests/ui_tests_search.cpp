@@ -2062,8 +2062,7 @@ private slots:
         QVERIFY(ui.init("people-scale", "en", false, seedPeopleCatalog));
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
-        worker.people(peopleCounts());
-        worker.faces("p-adams", {"2019-03-0"});
+        worker.fail("faces_missing", 18);
         ui.backend->setView("people");
         QQuickItem *view = nullptr;
         QQuickItem *grid = nullptr;
@@ -2077,7 +2076,7 @@ private slots:
         QCOMPARE(grid->property("cellHeight").toInt(), 176);
 
         const auto facePic = [&]() -> QQuickItem * {
-            auto *cell = named(grid, "person_p-adams");
+            auto *cell = named(grid, "person_p-washington");
             return cell ? named(cell, "picture") : nullptr;
         };
         QQuickItem *pic = nullptr;
@@ -2097,17 +2096,27 @@ private slots:
             QCOMPARE(pic->property("sourceSize").toSize(), decodeSize);
         }
 
-        // Narrow minimum window wraps peopleNote cleanly above peopleGrid without overlap.
+        // Narrow minimum window keeps peopleNote and command/action controls inside peopleView and above peopleGrid.
         ui.window->resize(720, 480);
         QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
         settle(ui.window);
         auto *note = named(view, "peopleNote");
-        QVERIFY(note);
-        if (note->isVisible()) {
-            const QRectF noteRect = sceneRect(note);
-            const QRectF gridRect = sceneRect(grid);
-            QVERIFY(noteRect.left() >= 0.0 && noteRect.right() <= 720.5);
-            QVERIFY(noteRect.bottom() <= gridRect.top() + 0.5);
+        auto *copy = named(view, "peopleCopy");
+        QVERIFY(note && copy);
+        QTRY_VERIFY(note->isVisible() && copy->isVisible());
+        const QRectF viewRect = sceneRect(view).adjusted(-0.5, -0.5, 0.5, 0.5);
+        const QRectF gridRect = sceneRect(grid);
+        for (QQuickItem *item : {note, copy, named(view, "peopleIndexButton")}) {
+            if (!item || !item->isVisible())
+                continue;
+            const QRectF r = sceneRect(item);
+            QVERIFY2(viewRect.contains(r),
+                     qPrintable(QStringLiteral("%1 %2,%3 %4x%5 outside view %6,%7 %8x%9")
+                                    .arg(item->objectName())
+                                    .arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height())
+                                    .arg(viewRect.x()).arg(viewRect.y()).arg(viewRect.width()).arg(viewRect.height())));
+            QVERIFY2(r.bottom() <= gridRect.top() + 0.5,
+                     qPrintable(QStringLiteral("%1 overlaps peopleGrid").arg(item->objectName())));
         }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }

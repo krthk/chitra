@@ -659,8 +659,6 @@ Item {
                                 }
                             }
 
-                            Item { Layout.fillWidth: true }
-
                             // 12-month mini activity sparkline
                             RowLayout {
                                 visible: yearCard.width >= 320
@@ -700,6 +698,7 @@ Item {
                         Label {
                             Layout.fillWidth: true
                             Layout.maximumWidth: implicitWidth + 1
+                            Layout.minimumWidth: 48
                             elide: Text.ElideRight
                             text: {
                                 const _lang = root.languageKey
@@ -712,6 +711,9 @@ Item {
                         Item { Layout.fillWidth: true }
 
                         Label {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: implicitWidth + 1
+                            Layout.minimumWidth: 48
                             elide: Text.ElideRight
                             text: {
                                 const _lang = root.languageKey

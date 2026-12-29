@@ -193,6 +193,7 @@ Popup {
             anchors.fill: parent
             asynchronous: true
             cache: false
+            retainWhileLoading: true
             fillMode: Image.PreserveAspectFit
             sourceSize: root.decodeSize
             onStatusChanged: {

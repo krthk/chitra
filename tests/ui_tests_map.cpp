@@ -1416,6 +1416,9 @@ private slots:
         QTRY_VERIFY((drawerPic = named(drawer, "mapDrawerPicture")) != nullptr);
         const QSize drawerDecodeSize = drawerPic->property("sourceSize").toSize();
         QVERIFY(drawerDecodeSize.width() > 0);
+        const qreal shownX = drawerPic->property("shownX").toReal();
+        const qreal shownY = drawerPic->property("shownY").toReal();
+        QVERIFY(shownX >= 0.0 && shownX <= 1.0 && shownY >= 0.0 && shownY <= 1.0);
 
         // Large monitors widen search box, grow zoom buttons & pins, cap drawer width, keep decode sizes constant.
         for (const QSize sz : {QSize(2080, 1386), QSize(2560, 1440)}) {
@@ -1434,22 +1437,43 @@ private slots:
             QCOMPARE(curDrawer->property("sourceSize").toSize(), drawerDecodeSize);
         }
 
-        // Long drawer title elides cleanly without pushing close button out of the drawer.
-        ui.backend->mapController()->setProperty("drawerTitle", QString(120, u'M'));
-        settle(ui.window);
-        auto *closeBtn = named(drawer, "mapDrawerCloseButton");
-        QVERIFY(closeBtn && sceneRect(drawer).adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(closeBtn)));
-
-        // Compact 720x480 with sidebar open collapses place search behind toggle; Ctrl+F still works.
+        // Compact 720x480 with sidebar open: long drawer title elides cleanly without pushing close button out.
         ui.window->resize(720, 480);
         QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
         settle(ui.window);
+        auto *titleLbl = named(drawer, "mapDrawerTitle");
+        auto *closeBtn = named(drawer, "mapDrawerCloseButton");
+        QVERIFY(titleLbl && closeBtn);
+        titleLbl->setProperty("text", QString(120, u'M'));
+        settle(ui.window);
+        QTRY_VERIFY(titleLbl->property("truncated").toBool());
+        QVERIFY2(titleLbl->property("paintedWidth").toReal() <= titleLbl->width() + 0.5,
+                 qPrintable(QStringLiteral("painted=%1 width=%2")
+                                .arg(titleLbl->property("paintedWidth").toReal()).arg(titleLbl->width())));
+        QVERIFY(sceneRect(drawer).adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(closeBtn)));
+
+        // Compact search toggle sits on the trailing side (left in Arabic RTL, right in English LTR)
+        // with its icon strictly inside the 30x30 border (no Material inset squash).
         QVERIFY(mapView->width() < 520.0);
         auto *toggle = named(mapView, "mapSearchToggleButton");
         auto *input = named(mapView, "mapSearchInput");
         QVERIFY(toggle && input);
         QTRY_VERIFY(toggle->isVisible());
         QVERIFY(!searchBox->isVisible());
+        const bool rtl = language == "ar";
+        const QRectF toggleRect = sceneRect(toggle);
+        const QRectF mapRect = sceneRect(mapView);
+        if (rtl)
+            QVERIFY(toggleRect.center().x() < mapRect.center().x());
+        else
+            QVERIFY(toggleRect.center().x() > mapRect.center().x());
+        auto *toggleContent = toggle->property("contentItem").value<QQuickItem *>();
+        QVERIFY(toggleContent);
+        for (QQuickItem *child : toggleContent->childItems())
+            QVERIFY2(toggleRect.adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(child)),
+                     "mapSearchToggleButton icon overflows button border");
+
+        // Ctrl+F expands search, typing shows clamped results, clicking jumps and collapses.
         QTest::keyClick(ui.window, Qt::Key_F, Qt::ControlModifier);
         QTRY_VERIFY(searchBox->isVisible() && input->hasActiveFocus());
         typeText(ui.window, "Tokyo");
@@ -1462,9 +1486,27 @@ private slots:
         QTRY_VERIFY(!results->isVisible());
         QTRY_VERIFY(toggle->isVisible());
 
-        // Re-opening via toggle and pressing Escape collapses back to toggle.
-        click(ui.window, toggle);
+        // Keyboard Return activates toggle; Escape collapses compact search even after focus leaves the field.
+        toggle->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(toggle->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(searchBox->isVisible() && input->hasActiveFocus());
+        named(ui.root, "sidebar")->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(!input->hasActiveFocus());
+        QVERIFY(mapView->property("searchOpen").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!searchBox->isVisible() && toggle->isVisible());
+
+        // Narrowing from wide while place search is focused keeps search visible (no hidden focus trap).
+        ui.window->setProperty("sidebarOpen", false);
+        QTRY_VERIFY(mapView->width() >= 520.0);
+        settle(ui.window);
+        QTest::keyClick(ui.window, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(input->hasActiveFocus() && searchBox->isVisible());
+        ui.window->setProperty("sidebarOpen", true);
+        QTRY_VERIFY(mapView->width() < 520.0);
+        settle(ui.window);
+        QVERIFY(searchBox->isVisible() && input->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!searchBox->isVisible() && toggle->isVisible());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
