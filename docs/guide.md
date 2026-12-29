@@ -560,7 +560,7 @@ much, once; the details are in **Preferences → Search**. It needs
   graphics card at full speed, and it pauses below 20%: the next sync or start with the computer plugged in
   goes on. If something goes wrong, the iCloud menu, Search and People say what, and it
   isn't tried again before the next start unless you choose **Retry Indexing**.
-- **It keeps to the [cache limit](#settings).** Larger images downloaded for this are the first to go when the cache is
+- **It keeps to the [cache limit](#configuration).** Larger images downloaded for this are the first to go when the cache is
   full, before any photo you opened, and nothing is downloaded that would take the place of those. The iCloud menu and
   Search then say so, and the menu offers **Raise Cache Limit…**.
 - **Decide how much it may do** in **Preferences → Search**: *Automatic*, *Downloaded photos only* (the models and
