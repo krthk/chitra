@@ -3,4 +3,9 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
-cmake --build "$root/build" -j"$(nproc)"
+# Budget 2 GB of available memory per compile job, so a build can't exhaust RAM.
+jobs=$(awk '/^MemAvailable:/ { print int($2 / (2 * 1024 * 1024)) }' /proc/meminfo)
+cpus=$(nproc)
+(( jobs > cpus )) && jobs=$cpus
+(( jobs < 1 )) && jobs=1
+cmake --build "$root/build" -j"$jobs"
