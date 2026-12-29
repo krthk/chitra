@@ -516,6 +516,32 @@ def write_report(artifacts, report):
     (artifacts / "scorecard.md").write_text("\n".join(lines))
 
 
+BUILD_IDENTITY_FILE = ".qa-build-identity.json"
+
+
+def build_identity(profile: str, commit: str, tree_digest: str) -> dict[str, str]:
+    return {"profile": profile, "commit": commit, "tree_digest": tree_digest}
+
+
+def verify_build_identity(build: Path, expected: dict[str, str]) -> str | None:
+    """Return an error message if `build` does not match the current source identity, else None."""
+    if not (build / "CTestTestfile.cmake").is_file():
+        return f"--skip-build requires an existing configured build at {build}"
+    identity_path = build / BUILD_IDENTITY_FILE
+    if not identity_path.is_file():
+        return f"--skip-build requires {BUILD_IDENTITY_FILE} in {build} (rebuild without --skip-build)"
+    try:
+        recorded = json.loads(identity_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return f"--skip-build could not read {identity_path}: {exc}"
+    if recorded != expected:
+        return (
+            f"--skip-build refuses stale build at {build}: "
+            f"recorded {recorded!r} != current {expected!r} (rebuild without --skip-build)"
+        )
+    return None
+
+
 def parse_shard(spec: str) -> tuple[int, int]:
     match = re.fullmatch(r"(\d+)/(\d+)", spec)
     if not match:
@@ -600,9 +626,11 @@ def main():
     bench_env = {k: v for k, v in os.environ.items() if k.startswith(("CHITRA_BENCH_", "GITHUB_"))}
     build = build_dir_for_profile(root, args.profile, build_root)
     generator = cmake_generator()
+    expected_identity = build_identity(args.profile, report["commit"], start_tree_digest)
     if args.skip_build:
-        if not (build / "CTestTestfile.cmake").is_file():
-            parser.error(f"--skip-build requires an existing configured build at {build}")
+        err = verify_build_identity(build, expected_identity)
+        if err:
+            parser.error(err)
     else:
         drop_tree_of_other_generator(build, generator)
     venv_python = args.venv.absolute() if args.venv else root / "sync/.venv/bin/python"
@@ -795,6 +823,10 @@ def main():
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
                 result = execute_step(name, command, root, env, artifacts, timeout=step_timeout(name, suite_limit))
+                if name == "build" and result["status"] == "PASS":
+                    (build / BUILD_IDENTITY_FILE).write_text(
+                        json.dumps(expected_identity, sort_keys=True) + "\n", encoding="utf-8"
+                    )
                 if name == "tests":
                     record_suite_times(result, artifacts / "ctest.xml", suite_limit)
                     for warning in result.get("warnings", []):
@@ -818,6 +850,8 @@ def main():
             )
             if report["tree_changed_during_run"]:
                 report["steps"].append({"name": "source-stability", "status": "FAIL", "log": "working-tree.txt"})
+                if not args.skip_build:
+                    (build / BUILD_IDENTITY_FILE).unlink(missing_ok=True)
             write_report(artifacts, report)
     for step in report["steps"]:
         log = artifacts / step["log"] if step.get("log") else None

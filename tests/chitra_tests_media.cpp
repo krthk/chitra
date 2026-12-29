@@ -1518,10 +1518,15 @@ private slots:
                 gate->release(heldWorkers);
         });
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
-        // Let the event loop turn while startup's cache measurement is still queued behind gate.
-        QTest::qWait(150);
+        // auth_state=authenticated runs setEnabled() synchronously on the GUI thread; until the
+        // startup cache-limit pass finishes, PreviewPreparation must remain disabled (even if a
+        // cache-stat refresh is requested while enforcement is pending).
+        QVERIFY(!backend.previewPreparationEnabled());
+        backend.refreshCacheStats();
+        QVERIFY(!backend.previewPreparationEnabled());
         gate->release(std::exchange(heldWorkers, 0));
         QTRY_COMPARE(backend.thumbnailFiles(), 4);
+        QVERIFY(!backend.previewPreparationEnabled());
         QCOMPARE(chitra::ThumbnailCap::measure(dbPath).previewFiles, 2);
     }
 

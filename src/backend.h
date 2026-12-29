@@ -450,6 +450,7 @@ public:
     double cacheThumbMb() const;
     double cacheOriginalsMb() const;
     int thumbnailFiles() const { return m_thumbFiles + m_previewFiles; }
+    bool previewPreparationEnabled() const;
     double thumbnailProjectedMb() const;
     QDate thumbnailsKeptSince() const;
     QString activeMonthLabel() const { return m_activeMonthLabel; }
@@ -965,8 +966,10 @@ private:
     std::unique_ptr<ICloudSource> m_icloudSource;
     std::unique_ptr<PreviewPreparation> m_previews;
     bool m_previewWindowHidden = false;
-    // Stay false until the startup cache-limit pass measures previewBytes against limitBytes,
-    // so authenticating first never writes previews past a tight cache limit.
+    // Stay false until the startup cache-limit pass completes and measures previewBytes against
+    // limitBytes, so neither early auth nor a concurrent refreshCacheStats() enables previews
+    // before initial eviction settles.
+    bool m_initialCacheLimitEnforced = false;
     bool m_previewStorageAvailable = false;
 
     QString m_activeView = QStringLiteral("all");

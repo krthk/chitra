@@ -16,6 +16,7 @@ public:
     PreviewPreparation(const QString &dbPath, const QString &cacheRoot, QObject *parent = nullptr);
     ~PreviewPreparation() override;
     void setEnabled(bool enabled);
+    bool isEnabled() const { return m_enabled; }
     void refresh();
     void offline();
     void assetReady(const QString &sourceId, const QString &assetId, CacheTier tier, const QString &path);

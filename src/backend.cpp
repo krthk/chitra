@@ -2651,6 +2651,8 @@ void Backend::runCacheLimitEnforce() {
                     self->m_thumbKeptSinceDay = cap.keptSinceDay;
                     emit self->cacheChanged();
                 }
+                if (usage.ok)
+                    self->m_initialCacheLimitEnforced = true;
                 self->applyCacheStats(usage, limit);
                 if (evicted > 0) {
                     self->appendDebugLog(
@@ -2734,10 +2736,12 @@ void Backend::applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit 
             emit cacheChanged();
         return;
     }
-    m_previewStorageAvailable = usage.previewBytes < limit.limitBytes;
-    if (m_previews)
-        m_previews->setEnabled(m_previewStorageAvailable && !m_previewWindowHidden && !m_syncPaused
-                              && m_authState == QLatin1String("authenticated"));
+    if (m_initialCacheLimitEnforced) {
+        m_previewStorageAvailable = usage.previewBytes < limit.limitBytes;
+        if (m_previews)
+            m_previews->setEnabled(m_previewStorageAvailable && !m_previewWindowHidden && !m_syncPaused
+                                  && m_authState == QLatin1String("authenticated"));
+    }
     if (!limitChanged && usage.thumbBytes == m_lastThumbBytes && usage.thumbFiles == m_thumbFiles
         && usage.previewBytes == m_lastPreviewBytes && usage.previewFiles == m_previewFiles
         && usage.originalsBytes == m_lastOriginalsBytes)
@@ -2748,6 +2752,10 @@ void Backend::applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit 
     m_previewFiles = usage.previewFiles;
     m_lastOriginalsBytes = usage.originalsBytes;
     emit cacheChanged();
+}
+
+bool Backend::previewPreparationEnabled() const {
+    return m_previews && m_previews->isEnabled();
 }
 
 // Last values summed off the GUI thread (refreshCacheStats or a cache-limit pass).

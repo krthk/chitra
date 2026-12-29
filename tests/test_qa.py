@@ -1,5 +1,6 @@
 """Check the gate itself cannot turn failures, blank renders, or stale evidence into PASS."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import struct
@@ -209,6 +210,31 @@ class QaGateTests(unittest.TestCase):
         )
         self.assertEqual(missing.returncode, 2)
         self.assertIn("requires an existing configured build", missing.stderr)
+
+    def test_verify_build_identity_rejects_missing_or_stale_builds(self):
+        build = self.root / "qa-pr"
+        build.mkdir()
+        expected = qa.build_identity("pr", "abc123", "digest-1")
+        self.assertIn("existing configured build", qa.verify_build_identity(build, expected))
+
+        (build / "CTestTestfile.cmake").write_text("# ctest\n", encoding="utf-8")
+        self.assertIn(qa.BUILD_IDENTITY_FILE, qa.verify_build_identity(build, expected))
+
+        identity_path = build / qa.BUILD_IDENTITY_FILE
+        identity_path.write_text("{not-json", encoding="utf-8")
+        self.assertIn("could not read", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(qa.build_identity("pr", "older", "digest-1")), encoding="utf-8")
+        self.assertIn("stale build", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(qa.build_identity("pr", "abc123", "digest-2")), encoding="utf-8")
+        self.assertIn("stale build", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(qa.build_identity("sanitizer", "abc123", "digest-1")), encoding="utf-8")
+        self.assertIn("stale build", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(expected), encoding="utf-8")
+        self.assertIsNone(qa.verify_build_identity(build, expected))
 
     def test_shard_expected_reports_check_only_that_shards_suites_and_hidpi(self):
         req = frozenset({"chitra_tests__catalog.xml", "chitra_ui_tests__grid_1.xml", "chitra_migration_tests.xml"})

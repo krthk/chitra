@@ -272,7 +272,7 @@ jobs:
           su tester -c 'tar -C build/qa-pr -I "zstd -1 -T0" -cf build/qa-pr-bundle.tar.zst \
             chitra chitra_tests chitra_ui_tests chitra_single_instance_tests \
             chitra_migration_tests chitra_test_runner_tests chitra_bench_tests \
-            CTestTestfile.cmake cmake_install.cmake demo'
+            CTestTestfile.cmake cmake_install.cmake .qa-build-identity.json demo'
           ls -lh build/qa-pr-bundle.tar.zst
           printf 'artifact_name=qa-pr-build-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
@@ -282,8 +282,17 @@ jobs:
           name: ${{ steps.pack.outputs.artifact_name }}
           path: build/qa-pr-bundle.tar.zst
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
           compression-level: 0
+
+      - name: Preserve QA build evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-pr-build-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 7
 
   pr-shard:
     name: QA (pr shard ${{ matrix.shard }}/2)
@@ -486,7 +495,7 @@ jobs:
           su tester -c 'tar -C build/qa-sanitizer -I "zstd -1 -T0" -cf build/qa-sanitizer-bundle.tar.zst \
             chitra chitra_tests chitra_ui_tests chitra_single_instance_tests \
             chitra_migration_tests chitra_test_runner_tests chitra_bench_tests \
-            CTestTestfile.cmake cmake_install.cmake demo'
+            CTestTestfile.cmake cmake_install.cmake .qa-build-identity.json demo'
           ls -lh build/qa-sanitizer-bundle.tar.zst
           printf 'artifact_name=qa-sanitizer-build-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
@@ -496,8 +505,17 @@ jobs:
           name: ${{ steps.pack.outputs.artifact_name }}
           path: build/qa-sanitizer-bundle.tar.zst
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
           compression-level: 0
+
+      - name: Preserve QA build evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-sanitizer-build-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 7
 
   sanitizer-shard:
     name: QA (sanitizer shard ${{ matrix.shard }}/3)
