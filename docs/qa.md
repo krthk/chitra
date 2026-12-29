@@ -183,7 +183,10 @@ or `startup_modules.qt` measurement fails the bench.
 A GitHub ruleset on `master` rejects direct pushes and force-pushes, so every change
 lands through a PR (squash or rebase). It also requires all four QA jobs to pass on
 the PR's head. `bin/land <pr>` waits for the jobs, says what is missing, and merges
-(squash by default). A PR that is part of a stack (its base is, or was, another PR's
+(squash by default). If the PR touches `share/migrations/`, `bin/land` also checks
+that the base branch has not changed `share/migrations/` since the PR diverged (in
+addition to `share/migrations/LATEST` forcing a git conflict on concurrent schema PRs).
+A PR that is part of a stack (its base is, or was, another PR's
 branch) is one GitHub merges only in the background: `bin/land` asks for that and waits
 for the answer. GitHub then moves the PR above it onto `master` with new commits, so
 that one's jobs run again before it can land.
@@ -206,7 +209,7 @@ the tracked files:
 
 | The PR changes only | Skipped |
 |---|---|
-| Docs: `docs/`, `.agents/`, issue and PR templates, `*.md` in the root except `THIRD_PARTY_NOTICES.md` | All four gates |
+| Docs: `docs/`, `.agents/`, issue/PR templates, `.github/copilot-instructions.md`, `*.md` in the root except `THIRD_PARTY_NOTICES.md` | All four gates |
 | Test-only Python (`sync/tests/`, `bench/tests/`, `tests/test_qa*.py`) or `packaging/` | `sanitizer` and both bench gates |
 | `sync/src/`, or `tests/*.cpp` and other `tests/*.py` | Both bench gates: the bench runs the app without the sidecar or any test |
 | Anything else, or a PR into a branch other than `master` | Nothing |

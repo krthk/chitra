@@ -256,15 +256,19 @@ Rules that keep this cheap and honest:
 
 ## Coding conventions
 
-- **Schema changes** ship as a new numbered `share/migrations/NNN_name.sql` plus its
-  relative symlink in `sync/src/chitra_sync/migrations/`. Never edit a migration
-  that has been merged. Migrations must work from old synthetic catalogs.
+- **Schema changes** ship as a new numbered `share/migrations/NNN_name.sql`, its
+  relative symlink in `sync/src/chitra_sync/migrations/`, and updating
+  `share/migrations/LATEST` to that filename (so concurrent schema PRs conflict
+  explicitly before merging instead of landing duplicate numbers). Never edit a
+  migration that has been merged. Migrations must work from old synthetic catalogs.
 - **Every user-visible string** is `qsTr(...)` (QML) or `tr(...)` (C++) with entries in
-  **every** catalog in `src/i18n/*.json` (100% completeness, placeholder parity, CLDR plural
-  forms, and `share/chitra.desktop` `Comment[<code>]` are enforced by `./bin/test` and
-  `python3 scripts/i18n.py check`). Never concatenate translated fragments or hardcode
-  `"MMMM yyyy"` / `"MMM yyyy"` formats (use `Translator::formatYearMonth`). Layouts must
-  stay RTL-safe (the release matrix renders Arabic RTL).
+  **every** catalog in `src/i18n/*.json` (100% completeness, alphabetically sorted keys,
+  placeholder parity, CLDR plural forms, and `share/chitra.desktop` `Comment[<code>]`
+  are enforced by `./bin/test` and `python3 scripts/i18n.py check`; run
+  `python3 scripts/i18n.py fmt` to keep catalog keys sorted). Never concatenate
+  translated fragments or hardcode `"MMMM yyyy"` / `"MMM yyyy"` formats (use
+  `Translator::formatYearMonth`). Layouts must stay RTL-safe (the release matrix
+  renders Arabic RTL).
 - **Every new shortcut** appears in the `?` overlay and the shortcut table in
   [docs/guide.md](docs/guide.md#keyboard-and-mouse).
   Keyboard-first: new controls need keyboard operation and focus handling.
@@ -320,9 +324,11 @@ change. Respect the repository's current approval and merge requirements.
 Additional edits, branch updates, investigations, and verification should have a
 concrete expected benefit. Do not keep polishing, refreshing a mergeable branch,
 or pursuing optional suggestions simply because more feedback is available.
-Batch necessary changes and reuse verification evidence that remains valid;
-changes still require the checks appropriate to their scope, and required CI
-must pass on the final head.
+Because every push triggers a full CI run and an automated Copilot re-review,
+batch all necessary fixes into one commit wave and self-review that fix diff
+locally before pushing. Reuse verification evidence that remains valid; changes
+still require the checks appropriate to their scope, and required CI must pass
+on the final head.
 
 Exercise judgment rather than following a fixed number of review rounds.
 Investigate credible material concerns; defer improvements that do not justify
@@ -357,9 +363,17 @@ handed to you by another agent):
    every failure. Don't retry until green, skip checks
    or weaken assertions. "It builds" is not verification: if a feature draws
    something (map, video, thumbnails), confirm it actually renders.
-4. **Ship.** When the work is complete and the full suite passes, check the diff for
-   private details, commit, push your branch and open a PR (following the template)
-   without waiting to be asked, then see its CI through to green.
+4. **Ship.** When the work is complete and the full suite passes, run a fast
+   **pre-PR local adversarial review** over `git diff origin/master...HEAD` (use a
+   fresh review subagent or dedicated review pass) before the first push—and
+   again before pushing any substantial review-fix batch. Check specifically for
+   concurrency/cancellation races, session replacement, suspend-safe clocks
+   (`CLOCK_BOOTTIME`), Qt 6.4+ compatibility, invalidation/rollback paths,
+   migration/i18n invariants, and tests that would pass even if the change were
+   broken. Catching those locally takes ~1–2 minutes and avoids 30–50 minute
+   CI + Copilot round-trips. Then check the diff for private details, commit,
+   push your branch and open a PR (following the template) without waiting to be
+   asked, then see its CI through to green.
    Inspect PR review comments while CI runs and before handing off (e.g.
    `gh pr view <pr> --json reviews,comments` and
    `gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`, every page). Apply
@@ -433,16 +447,21 @@ Most of an agent session's budget goes on reading, not on tests. Keep reads smal
 The owner often runs several agents (Claude, Codex, Antigravity) on this repo at
 the same time, and hands unfinished work from one to another.
 
-- **Expect a dirty `master`.** Before editing, run `git status` and `git worktree list`.
-  Uncommitted changes you didn't make belong to someone else: leave them alone,
-  never revert, stash or reformat them, and never sweep them into your commit.
-  Stage files explicitly (`git add <paths>`; no `git add -A` / `-a`). If you are
-  asked to commit pending work of unknown origin, review it and summarize what it
-  does first.
-- **Use a worktree for anything bigger than a small fix**:
-  `git worktree add .worktrees/<id> -b feat/<id>-<slug>` (`.worktrees/` is
-  git-excluded). Parallel subagents each get their own worktree and branch, and
-  must not touch the same files without a plan for merging.
+- **Always work in an isolated worktree; leave the primary checkout clean.**
+  Before editing, run `git status` and `git worktree list`. Never edit, build
+  or commit directly in the shared `master` checkout when other agents may be
+  running; create a dedicated worktree branched from `origin/master` (e.g.
+  `git worktree add .worktrees/<id> -b feat/<id>-<slug>`).
+  Never create nested worktrees inside `build/`. Uncommitted changes you didn't
+  make belong to someone else: leave them alone, never revert, stash or reformat
+  them, and never sweep them into your commit. Stage files explicitly
+  (`git add <paths>`; no `git add -A` / `-a`). If you are asked to commit
+  pending work of unknown origin, review it and summarize what it does first.
+- Parallel subagents and concurrent sessions each get their own worktree and
+  branch, and should target disjoint subsystems (`sync/`, `src/map*`,
+  `share/index/`, etc.). When two tasks must touch the same files, stack the
+  second PR on the first branch (`bin/land` merges stacked PRs cleanly) instead
+  of racing two independent branches against `master`.
 - Before starting an issue, check it isn't already claimed (an assignee, an
   existing branch/worktree, or an active agent). Wait or pick another unclaimed item.
 - When resuming another agent's half-finished work, rebuild and test it as if
