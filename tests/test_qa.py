@@ -190,6 +190,26 @@ class QaGateTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 qa.parse_shard(bad)
 
+    def test_skip_build_argument_validation(self):
+        qa_script = Path(__file__).resolve().parents[1] / "scripts/qa.py"
+        both = subprocess.run([sys.executable, str(qa_script), "pr", "--build-only", "--skip-build"],
+                              capture_output=True, text=True)
+        self.assertEqual(both.returncode, 2)
+        self.assertIn("cannot be combined", both.stderr)
+
+        wrong_profile = subprocess.run([sys.executable, str(qa_script), "bench-runtime", "--skip-build"],
+                                       capture_output=True, text=True)
+        self.assertEqual(wrong_profile.returncode, 2)
+        self.assertIn("only applies to pr, release, and sanitizer", wrong_profile.stderr)
+
+        missing = subprocess.run(
+            [sys.executable, str(qa_script), "pr", "--skip-build",
+             "--build-root", str(self.root / "empty-build"), "--output", str(self.root / "out")],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("requires an existing configured build", missing.stderr)
+
     def test_shard_expected_reports_check_only_that_shards_suites_and_hidpi(self):
         req = frozenset({"chitra_tests__catalog.xml", "chitra_ui_tests__grid_1.xml", "chitra_migration_tests.xml"})
         shard_reports, expect_hidpi = qa.expected_shard_reports(
