@@ -2866,9 +2866,24 @@ ApplicationWindow {
                                 }
                             }
                             readonly property bool showTimeline: backend.rowModel.monthBucketCount > 1 && backend.rowModel.yearBucketCount > 0
-                            readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
+                            // Pure functions of gridArea.width so usableWidth updates once per resize
+                            // instead of double-evaluating when win.surfaceScale updates out-of-phase.
+                            function railScaleFor(areaWidth) {
+                                return Math.max(1.0, Math.min(1.35, 1.0 + Math.max(0, (areaWidth - 1280) / 800) * 0.35))
+                            }
+                            function scrubberWidthFor(areaWidth) {
+                                if (!showTimeline)
+                                    return 0
+                                const s = railScaleFor(areaWidth)
+                                if (backend.timelineStyle === "heatmap")
+                                    return backend.heatmapPinned
+                                        ? Math.round(178 * (1 + (s - 1) * 0.75))
+                                        : Math.round(58 * (1 + (s - 1) * 0.5))
+                                return Math.round(76 * (1 + (s - 1) * 0.65))
+                            }
+                            readonly property int scrubberWidth: scrubberWidthFor(width)
                             readonly property int dayHeaderHeight: Math.round(42 * (1 + (win.surfaceScale - 1) * 0.5))
-                            readonly property int usableWidth: Math.max(200, width - scrubberWidth - 24)
+                            readonly property int usableWidth: Math.max(200, width - scrubberWidthFor(width) - 24)
                             readonly property real currentTileZoom: isDenseMode ? backend.allTileZoom : backend.daysTileZoom
                             readonly property var gridMetrics: backend.computeGridLayout(
                                 isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, currentTileZoom)
@@ -4928,6 +4943,7 @@ ApplicationWindow {
                                 languageKey: translator.language
                                 photosOnly: win.photosOnly
                                 surfaceScale: win.surfaceScale
+                                railScale: gridArea.railScaleFor(gridArea.width)
 
                                 onJumpToYearMonthRequested: function(year, month, label) {
                                     // One history step per press or click, not per month dragged across.
