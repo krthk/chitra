@@ -36,6 +36,22 @@ ApplicationWindow {
                                            && !backend.syncStopped // Retry recovers: the session is as it was
                                            && !backend.demoMode
     property bool sidebarOpen: true
+    // Smooth scale factor for media cards and chrome on monitors larger than 1440x900.
+    // Height caps vertical growth on short ultrawides; stays exact 1.0 at <= 1440x900.
+    readonly property real surfaceScale: {
+        const ratio = Math.min(width / 1440, height / 900)
+        return Math.max(1.0, Math.min(1.35, 1.0 + Math.max(0, ratio - 1.0) * 0.6))
+    }
+    readonly property int sidebarMinWidth: 180
+    readonly property int sidebarMaxWidth: Math.min(400, Math.round(width * 0.4))
+    readonly property int autoSidebarWidth: Math.round(Math.max(220, Math.min(296, width * 0.135)))
+    property int sidebarDragWidth: 0
+    readonly property int effectiveSidebarWidth: {
+        const raw = sidebarDragWidth > 0 ? sidebarDragWidth
+                  : (backend.sidebarWidth > 0 ? backend.sidebarWidth : autoSidebarWidth)
+        return Math.max(sidebarMinWidth, Math.min(sidebarMaxWidth, raw))
+    }
+    readonly property int gridBarHeight: Math.round(48 * (1 + (surfaceScale - 1) * 0.45))
     // Room the page headers leave for showSidebarButton while the sidebar is hidden.
     readonly property int sidebarButtonInset: sidebarOpen ? 0 : 44
     // Mute of the video or Live Photo in the viewer. A new clip starts with the "start videos
@@ -1842,8 +1858,9 @@ ApplicationWindow {
             Sidebar {
                 id: sidebar
                 visible: win.sidebarOpen
-                Layout.preferredWidth: 220
+                Layout.preferredWidth: win.effectiveSidebarWidth
                 Layout.fillHeight: true
+                surfaceScale: win.surfaceScale
                 rightToLeft: win.rightToLeft
                 authMessage: win.authBannerText()
                 signInAvailable: win.signInAvailable
@@ -1870,12 +1887,94 @@ ApplicationWindow {
                 onFocusReleased: win.focusVisibleContent()
             }
 
-            // Divider line
+            // Divider line with draggable resize handle (double-click resets to automatic width).
             Rectangle {
+                id: sidebarDivider
                 visible: win.sidebarOpen
                 Layout.preferredWidth: 1
                 Layout.fillHeight: true
-                color: theme.colors.selection || theme.background
+                z: 50
+                color: (sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed)
+                       ? theme.accent : (theme.colors.selection || theme.background)
+
+                Item {
+                    id: sidebarResizeHandle
+                    objectName: "sidebarResizeHandle"
+                    x: -4
+                    width: 9
+                    height: parent.height
+                    Accessible.role: Accessible.Slider
+                    Accessible.name: qsTr("Resize sidebar")
+                    ToolTip.visible: sidebarResizeMouse.containsMouse && !sidebarResizeMouse.pressed
+                    ToolTip.delay: 500
+                    ToolTip.text: qsTr("Resize sidebar")
+
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 2
+                        height: parent.height
+                        color: theme.accent
+                        opacity: sidebarResizeGrip.active ? 0.85 : 0
+                        Behavior on opacity { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                    }
+
+                    Rectangle {
+                        id: sidebarResizeGrip
+                        objectName: "sidebarResizeGrip"
+                        readonly property bool active: sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed
+                        anchors.centerIn: parent
+                        width: active ? 4 : 3
+                        height: active ? 44 : 36
+                        radius: width / 2
+                        color: active ? theme.accent : (theme.colors.muted || theme.foreground)
+                        opacity: active ? 1.0 : 0.55
+                        Behavior on height { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                    }
+
+                    MouseArea {
+                        id: sidebarResizeMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        preventStealing: true
+                        property real startSceneX: 0
+                        property int startWidth: 0
+                        property bool dragged: false
+
+                        onPressed: mouse => {
+                            startSceneX = mapToItem(null, mouse.x, 0).x
+                            startWidth = win.effectiveSidebarWidth
+                            dragged = false
+                        }
+                        onPositionChanged: mouse => {
+                            if (!pressed)
+                                return
+                            const dx = mapToItem(null, mouse.x, 0).x - startSceneX
+                            const delta = win.rightToLeft ? -dx : dx
+                            if (Math.abs(delta) >= 2)
+                                dragged = true
+                            if (dragged)
+                                win.sidebarDragWidth = Math.max(win.sidebarMinWidth,
+                                                                Math.min(win.sidebarMaxWidth, Math.round(startWidth + delta)))
+                        }
+                        onReleased: {
+                            if (dragged && win.sidebarDragWidth > 0)
+                                backend.sidebarWidth = win.sidebarDragWidth
+                            win.sidebarDragWidth = 0
+                            dragged = false
+                        }
+                        onCanceled: {
+                            win.sidebarDragWidth = 0
+                            dragged = false
+                        }
+                        onDoubleClicked: {
+                            win.sidebarDragWidth = 0
+                            dragged = false
+                            backend.resetSidebarWidth()
+                        }
+                    }
+                }
             }
 
             // Right side: StackLayout switching between Grid (0), Full-Window Viewer (1), and Places Map (2).
@@ -1899,7 +1998,7 @@ ApplicationWindow {
                         Rectangle {
                             id: granControl
                             objectName: "granularitySwitcher"
-                            implicitHeight: 30
+                            implicitHeight: Math.round(30 * (1 + (win.surfaceScale - 1) * 0.4))
                             implicitWidth: granRow.implicitWidth + 6
                             radius: Math.min(7, theme.radius)
                             color: theme.colors.lighter_background || theme.background
@@ -1992,7 +2091,7 @@ ApplicationWindow {
                                                 const _lang = translator.language
                                                 return granSeg.modelData.label
                                             }
-                                            font.pixelSize: 12
+                                            font.pixelSize: Math.round(12 * (1 + (win.surfaceScale - 1) * 0.35))
                                             font.bold: granSeg.isActive
                                             color: granSeg.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
                                         }
@@ -2035,7 +2134,7 @@ ApplicationWindow {
                         Rectangle {
                             objectName: "gridBar"
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 48
+                            Layout.preferredHeight: win.gridBarHeight
                             // Of the accent, as a theme's selection color can be its background.
                             color: win.selecting ? Qt.tint(theme.background, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14))
                                                  : theme.background
@@ -2049,11 +2148,15 @@ ApplicationWindow {
                                 // With both side panels open in a small window: what is searched for needs the room.
                                 readonly property bool searchInTiny: searching && gridPage.width < 480
                                 readonly property bool searchInTiniest: searchInTiny && gridPage.width < 360
+                                // Resting width grows gently on wide bars (> 1250px) so the field feels balanced
+                                // without snapping dramatically on focus; active width caps cleanly on ultrawides.
+                                readonly property real restingSearchWidth: Math.round(Math.max(240, Math.min(380, 240 + Math.max(0, width - 1250) * 0.25)))
                                 // How wide the field is while it is in use: the same typed in, searching and over what was
                                 // found, so that it stays put between them, with its end at the buttons. Wide enough for its
                                 // chips and some room to type, as far as the bar has room; the rest is for how it is read.
-                                readonly property real searchWidth: Math.max(200, Math.min(240, Math.round(width * 0.45)), Math.round(width * 0.42),
-                                    Math.min(Math.round(width * 0.75),
+                                readonly property real searchWidth: Math.max(200, Math.min(restingSearchWidth, Math.round(width * 0.45)),
+                                    Math.min(620, Math.round(width * 0.42)),
+                                    Math.min(Math.round(width * 0.75), 820,
                                              Math.ceil((win.searchField ? win.searchField.chipsWidth + win.searchField.typingRoom : 0) + 70)))
                                 // What the title and the buttons leave of a narrow bar beside it, for the count.
                                 readonly property real countRoom: width - searchWidth - viewHeadingLabel.Layout.minimumWidth
@@ -2099,7 +2202,7 @@ ApplicationWindow {
                                     text: backend.activeView === "album"
                                           ? backend.activeAlbumTitle
                                           : (win.viewTitle(backend.activeView) || qsTr("All Photos"))
-                                    font.pixelSize: 16
+                                    font.pixelSize: Math.round(16 * (1 + (win.surfaceScale - 1) * 0.4))
                                     font.bold: true
                                     elide: Text.ElideRight
                                 }
@@ -2222,9 +2325,9 @@ ApplicationWindow {
                                     visible: !win.selecting
                                     Layout.fillWidth: true // up to the width below
                                     Layout.minimumWidth: barRow.searchInTiny ? 120 : 34
-                                    Layout.preferredWidth: barRow.searching ? barRow.searchWidth : 240
+                                    Layout.preferredWidth: barRow.searching ? barRow.searchWidth : barRow.restingSearchWidth
                                     Layout.maximumWidth: Layout.preferredWidth
-                                    Layout.preferredHeight: 34
+                                    Layout.preferredHeight: Math.round(34 * (1 + (win.surfaceScale - 1) * 0.4))
                                     radius: Math.min(6, theme.radius)
                                     color: theme.background
                                     border.width: 1
@@ -2447,6 +2550,7 @@ ApplicationWindow {
                                 glyphFamily: mediaGlyphFont.name
                                 glyphBack: win.rightToLeft ? win.glyphChevronRight : win.glyphChevronLeft
                                 open: win.searchShelfOpen
+                                surfaceScale: win.surfaceScale
                             }
                         }
 
@@ -2763,6 +2867,7 @@ ApplicationWindow {
                             }
                             readonly property bool showTimeline: backend.rowModel.monthBucketCount > 1 && backend.rowModel.yearBucketCount > 0
                             readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
+                            readonly property int dayHeaderHeight: Math.round(42 * (1 + (win.surfaceScale - 1) * 0.5))
                             readonly property int usableWidth: Math.max(200, width - scrubberWidth - 24)
                             readonly property real currentTileZoom: isDenseMode ? backend.allTileZoom : backend.daysTileZoom
                             readonly property var gridMetrics: backend.computeGridLayout(
@@ -4298,7 +4403,7 @@ ApplicationWindow {
                                     required property var rowTiles
 
                                     width: ListView.view ? ListView.view.width : 0
-                                    height: isHeader ? 42 : gridArea.tileSize
+                                    height: isHeader ? gridArea.dayHeaderHeight : gridArea.tileSize
 
                                     // Read once per row: the wheel moves contentY every frame, and
                                     // each tile reading it re-evaluated the whole screen (#524).
@@ -4337,7 +4442,7 @@ ApplicationWindow {
 
                                         Label {
                                             text: rowDelegate.headerLabel
-                                            font.pixelSize: 15
+                                            font.pixelSize: Math.round(15 * (1 + (win.surfaceScale - 1) * 0.5))
                                             font.bold: true
                                             elide: Text.ElideRight
                                         }
@@ -4822,6 +4927,7 @@ ApplicationWindow {
                                 themeObj: theme
                                 languageKey: translator.language
                                 photosOnly: win.photosOnly
+                                surfaceScale: win.surfaceScale
 
                                 onJumpToYearMonthRequested: function(year, month, label) {
                                     // One history step per press or click, not per month dragged across.
@@ -6238,7 +6344,9 @@ ApplicationWindow {
                 active: Boolean(backend.info?.open) && !win.inMap && !win.inPeople
                 visible: active
                 Layout.fillHeight: true
-                Layout.preferredWidth: Math.round(Math.max(240, Math.min(300, win.width * 0.24)))
+                Layout.preferredWidth: Math.round(win.width <= 1250
+                    ? Math.max(240, Math.min(300, win.width * 0.24))
+                    : Math.min(360, 300 + (win.width - 1250) * 0.065))
                 sourceComponent: InfoPanel {
                     details: backend.info?.details
                     themeObj: theme
@@ -6258,7 +6366,7 @@ ApplicationWindow {
             anchors.left: parent.left
             anchors.leftMargin: 12
             // Level with the page headers, which the demo banner pushes down.
-            y: 7 + (demoBanner.visible ? demoBanner.height : 0)
+            y: Math.round((win.gridBarHeight - height) / 2) + (demoBanner.visible ? demoBanner.height : 0)
             width: 34
             Accessible.name: qsTr("Show sidebar")
             ToolTip.visible: hovered

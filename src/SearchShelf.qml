@@ -21,6 +21,7 @@ FocusScope {
     property string glyphFamily: ""
     property string glyphBack: "" // pointing back, in the direction the language reads
     property bool open: false // the field is in use
+    property real surfaceScale: 1.0
 
     readonly property var search: field ? field.search : null
     readonly property var suggestions: search ? search.suggestions : null
@@ -56,7 +57,7 @@ FocusScope {
     // The window counts the field as in use while the keyboard is here.
     readonly property bool holdsKeyboard: activeFocus || menuOpen
 
-    implicitHeight: 128 // the tiles and the date picker alike: the photos stay put between them
+    implicitHeight: Math.round(128 * surfaceScale) // the tiles and the date picker alike: the photos stay put between them
     clip: true
 
     // A click into the photos closed it: its room stays until a second click of a double-click could come, so that it
@@ -223,21 +224,27 @@ FocusScope {
     readonly property var yearItems: suggestions ? suggestions.years.filter(year => root.matches(year.year) || root.matches(year.label)) : []
 
     // Tiles are as wide as they can be when few are shown, all alike, between these.
-    readonly property int minTileWidth: 88
-    readonly property int maxTileWidth: 140
-    readonly property int tileGap: 8
-    readonly property int groupGap: 20
-    readonly property int sideMargin: 16
+    // On larger monitors, frame/card dimensions scale with surfaceScale and the second pass
+    // packs by packTileWidth so wide shelves show fewer, more readable cards.
+    readonly property int frameSize: Math.round(64 * surfaceScale)
+    readonly property int minTileWidth: Math.round(88 * surfaceScale)
+    readonly property int maxTileWidth: Math.round(140 * surfaceScale)
+    readonly property int packTileWidth: Math.round((88 + 32 * Math.min(1, (surfaceScale - 1.0) / 0.25)) * surfaceScale)
+    readonly property int tileGap: Math.round(8 * surfaceScale)
+    readonly property int groupGap: Math.round(20 * surfaceScale)
+    readonly property int sideMargin: Math.round(16 * surfaceScale)
+    readonly property int labelFontSize: Math.round(12 * (1 + (surfaceScale - 1) * 0.5))
+    readonly property int countFontSize: Math.round(11 * (1 + (surfaceScale - 1) * 0.45))
 
     // As many as fit, without scrolling: the first of every kind before a second of any, and then people first.
     // The order of each kind is the one the lists have.
     function fill(lengths, room) {
         const counts = lengths.map(() => 0)
         let used = 0
-        const add = kind => {
+        const add = (kind, tileCost) => {
             if (counts[kind] >= lengths[kind])
                 return true
-            const cost = root.minTileWidth + (used === 0 ? 0 : counts[kind] === 0 ? root.groupGap : root.tileGap)
+            const cost = tileCost + (used === 0 ? 0 : counts[kind] === 0 ? root.groupGap : root.tileGap)
             if (used + cost > room)
                 return false
             used += cost
@@ -245,13 +252,13 @@ FocusScope {
             return true
         }
         for (let kind = 0; kind < lengths.length; ++kind) {
-            if (!add(kind))
+            if (!add(kind, root.minTileWidth))
                 return counts
         }
         for (;;) {
             const before = used
             for (const kind of [1, 0, 2, 3]) {
-                if (!add(kind))
+                if (!add(kind, root.packTileWidth))
                     return counts
             }
             if (used === before)
@@ -630,11 +637,11 @@ FocusScope {
 
                         Rectangle {
                             id: frame
-                            y: 14
+                            y: Math.round(14 * root.surfaceScale)
                             anchors.horizontalCenter: parent.horizontalCenter
-                            width: tile.person ? 64 : root.tileWidth
-                            height: 64
-                            radius: tile.person ? 32 : Math.min(6, root.themeObj ? root.themeObj.radius : 6)
+                            width: tile.person ? root.frameSize : root.tileWidth
+                            height: root.frameSize
+                            radius: tile.person ? root.frameSize / 2 : Math.min(6, root.themeObj ? root.themeObj.radius : 6)
                             color: tile.person && picture.status === Image.Ready ? "transparent" : root.surface
                             clip: !tile.person
                             border.width: tile.current ? 2 : 0
@@ -661,7 +668,7 @@ FocusScope {
                                 anchors.centerIn: parent
                                 textFormat: Text.PlainText
                                 text: tile.person ? Array.from(tile.entry.name)[0].toLocaleUpperCase() : ""
-                                font.pixelSize: 28
+                                font.pixelSize: Math.round(28 * root.surfaceScale)
                                 color: root.muted
                                 Accessible.ignored: true
                             }
@@ -687,11 +694,11 @@ FocusScope {
                             visible: tile.person && tile.entry.together && root.chosenFace !== ""
                             anchors.right: frame.right
                             anchors.bottom: frame.bottom
-                            anchors.rightMargin: -6
-                            anchors.bottomMargin: -2
-                            width: 26
-                            height: 26
-                            radius: 13
+                            anchors.rightMargin: -Math.round(6 * root.surfaceScale)
+                            anchors.bottomMargin: -Math.round(2 * root.surfaceScale)
+                            width: Math.round(26 * root.surfaceScale)
+                            height: Math.round(26 * root.surfaceScale)
+                            radius: width / 2
                             color: root.background
                             Image {
                                 anchors.fill: parent
@@ -707,31 +714,31 @@ FocusScope {
                             anchors.right: frame.right
                             anchors.bottom: frame.bottom
                             anchors.margins: 4
-                            width: 18
-                            height: 18
-                            radius: 9
+                            width: Math.round(18 * root.surfaceScale)
+                            height: Math.round(18 * root.surfaceScale)
+                            radius: width / 2
                             color: root.background
                             opacity: 0.9
                             Rectangle {
                                 anchors.centerIn: parent
-                                width: 12
-                                height: 12
-                                radius: 6
+                                width: Math.round(12 * root.surfaceScale)
+                                height: Math.round(12 * root.surfaceScale)
+                                radius: width / 2
                                 color: "transparent"
                                 border.width: 1.5
                                 border.color: root.fg
                             }
                             Rectangle { // the hands
                                 x: parent.width / 2 - 0.75
-                                y: 5
+                                y: Math.round(5 * root.surfaceScale)
                                 width: 1.5
-                                height: 4.5
+                                height: 4.5 * root.surfaceScale
                                 color: root.fg
                             }
                             Rectangle {
                                 x: parent.width / 2 - 0.75
                                 y: parent.height / 2 - 0.75
-                                width: 3.5
+                                width: 3.5 * root.surfaceScale
                                 height: 1.5
                                 color: root.fg
                             }
@@ -741,7 +748,7 @@ FocusScope {
                         Column {
                             id: label
                             anchors.top: frame.bottom
-                            anchors.topMargin: 5
+                            anchors.topMargin: Math.round(5 * root.surfaceScale)
                             anchors.horizontalCenter: parent.horizontalCenter
                             width: root.tileWidth
                             readonly property string name: {
@@ -769,7 +776,7 @@ FocusScope {
                                 // A recent search has no count: its chips have two lines.
                                 wrapMode: tile.modelData.kind === "recent" ? Text.Wrap : Text.NoWrap
                                 maximumLineCount: tile.modelData.kind === "recent" ? 2 : 1
-                                font.pixelSize: 12
+                                font.pixelSize: root.labelFontSize
                                 color: root.fg
                                 Accessible.ignored: true
                             }
@@ -780,7 +787,7 @@ FocusScope {
                                 horizontalAlignment: Text.AlignHCenter
                                 textFormat: Text.PlainText
                                 text: label.photos
-                                font.pixelSize: 11
+                                font.pixelSize: root.countFontSize
                                 color: root.muted
                                 Accessible.ignored: true
                             }
@@ -839,7 +846,7 @@ FocusScope {
             anchors.verticalCenter: parent.verticalCenter
             focusPolicy: Qt.TabFocus
             implicitWidth: backRow.implicitWidth + 16
-            implicitHeight: 30
+            implicitHeight: Math.round(30 * (1 + (root.surfaceScale - 1) * 0.4))
             text: {
                 const _lang = root.languageKey
                 return qsTr("Back")
@@ -927,11 +934,11 @@ FocusScope {
             anchors.leftMargin: 12
             anchors.right: parent.right
             anchors.rightMargin: root.sideMargin
-            y: 8
-            height: 72
+            y: Math.round(8 * root.surfaceScale)
+            height: Math.round(72 * root.surfaceScale)
             orientation: ListView.Horizontal
             interactive: false // a drag chooses; the wheel scrolls
-            spacing: 6
+            spacing: Math.round(6 * root.surfaceScale)
             clip: true
             cacheBuffer: 320
             model: root.pictureModel
@@ -951,7 +958,7 @@ FocusScope {
                 }
                 readonly property string label: root.mode === "days" ? modelData.name : modelData.label
                 objectName: "searchDatesPicture_" + modelData.firstDay
-                width: Math.max(72, cellLabel.implicitWidth + 4) // a label with its year in whole
+                width: Math.max(Math.round(72 * root.surfaceScale), cellLabel.implicitWidth + 4) // a label with its year in whole
                 height: pictures.height
                 Accessible.role: Accessible.ListItem
                 Accessible.name: {
@@ -969,15 +976,15 @@ FocusScope {
                     visible: cell.turn
                     anchors.right: parent.left
                     anchors.rightMargin: 2
-                    y: 4
+                    y: Math.round(4 * root.surfaceScale)
                     width: 1
-                    height: 48
+                    height: Math.round(48 * root.surfaceScale)
                     color: root.line
                 }
                 Rectangle {
                     id: cover
                     width: parent.width
-                    height: 54
+                    height: Math.round(54 * root.surfaceScale)
                     radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
                     color: root.surface
                     clip: true
@@ -1024,7 +1031,7 @@ FocusScope {
                     Text {
                         textFormat: Text.PlainText
                         text: cell.label
-                        font.pixelSize: 11
+                        font.pixelSize: root.countFontSize
                         color: cell.chosen ? root.accent : root.fg
                         Accessible.ignored: true
                     }
@@ -1033,7 +1040,7 @@ FocusScope {
                         visible: cell.modelData.photos >= 0
                         textFormat: Text.PlainText
                         text: root.count(cell.modelData.photos)
-                        font.pixelSize: 11
+                        font.pixelSize: root.countFontSize
                         color: root.muted
                         Accessible.ignored: true
                     }
@@ -1125,7 +1132,7 @@ FocusScope {
             objectName: "searchDatesWheelScroller"
             flickable: pictures
             scrollOrientation: Qt.Horizontal
-            pixelsPerNotch: pictures.width / 3
+            pixelsPerNotch: Math.min(480, pictures.width / 3)
         }
         WheelHandler {
             orientation: Qt.Horizontal
@@ -1141,8 +1148,8 @@ FocusScope {
             anchors.left: pictures.left
             anchors.right: pictures.right
             anchors.top: pictures.bottom
-            anchors.topMargin: 10
-            height: 34
+            anchors.topMargin: Math.round(10 * root.surfaceScale)
+            height: Math.round(34 * root.surfaceScale)
             Accessible.role: Accessible.Chart
             Accessible.name: {
                 const _lang = root.languageKey
@@ -1151,7 +1158,7 @@ FocusScope {
             readonly property var bars: root.barsModel
             readonly property real step: bars.length > 0 ? width / bars.length : 0
             readonly property int most: bars.reduce((most, bar) => Math.max(most, bar.photos), 1)
-            readonly property int barHeight: 16
+            readonly property int barHeight: Math.round(16 * root.surfaceScale)
             function xOf(index) {
                 return root.mirrored ? width - (index + 1) * step : index * step
             }
@@ -1173,7 +1180,7 @@ FocusScope {
             }
             readonly property var chosen: root.chosenFirst > 0 && bars.length > 0 ? span(root.barOf(root.chosenFirst), root.barOf(root.chosenLast)) : null
             // A year label every so many years, so that they don't run into each other.
-            readonly property int labelRoom: 36
+            readonly property int labelRoom: Math.round(36 * (1 + (root.surfaceScale - 1) * 0.45))
             readonly property int yearsApart: Math.max(1, Math.ceil(labelRoom / Math.max(1, step * 12)))
             // Where each year begins: [{"bar", "year", "label"}], "label" if its number is drawn. A bar of years without
             // photos (suggestions.bars) has none, the year after it has, with room since the last.
@@ -1244,7 +1251,7 @@ FocusScope {
                             const _lang = root.languageKey
                             return new Date(yearMark.year, 0, 1).toLocaleDateString(Qt.locale(), "yyyy") // in the language's digits
                         }
-                        font.pixelSize: 10
+                        font.pixelSize: Math.round(10 * (1 + (root.surfaceScale - 1) * 0.45))
                         color: root.muted
                         Accessible.ignored: true
                     }
@@ -1385,6 +1392,7 @@ FocusScope {
     component CalendarIcon: Item {
         width: 30
         height: 28
+        scale: root.surfaceScale
         Rectangle {
             y: 3
             width: parent.width

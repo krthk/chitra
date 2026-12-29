@@ -1324,6 +1324,29 @@ private slots:
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
     }
+
+    void timelineScalesOnLargeMonitor() {
+        UiHarness ui;
+        QVERIFY(ui.init("timeline-large-monitor", "en", false, seedMultiYearCatalog));
+        ui.window->resize(2080, 1386);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2080, 1386));
+        settle(ui.window);
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(rail && rail->isVisible());
+        QVERIFY2(rail->width() > 82, qPrintable(QString::number(rail->width())));
+
+        click(ui.window, named(rail, "timelineStyleToggle"));
+        QTRY_COMPARE(ui.backend->timelineStyle(), QString("heatmap"));
+        settle(ui.window);
+        QVERIFY2(rail->width() > 200, qPrintable(QString::number(rail->width())));
+
+        // Verify unpinned heatmap callout clears the expanded peek panel.
+        click(ui.window, named(rail, "heatmapPinToggle"));
+        QTRY_VERIFY(!ui.backend->heatmapPinned());
+        settle(ui.window);
+        QVERIFY2(rail->width() > 60 && rail->width() < 80, qPrintable(QString::number(rail->width())));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(TimelineUiTests, 2)

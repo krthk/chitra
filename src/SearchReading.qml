@@ -129,7 +129,7 @@ FocusScope { // the window asks it whether the keyboard is here
         id: lead
         objectName: "searchReadingLead"
         visible: root.showsLead
-        anchors.left: parent.left
+        x: root.LayoutMirroring.enabled ? (view.x + row.width + 8) : (view.x + row.x - implicitWidth - 8)
         anchors.verticalCenter: parent.verticalCenter
         text: {
             const _lang = root.languageKey
@@ -150,9 +150,9 @@ FocusScope { // the window asks it whether the keyboard is here
             id: row
             objectName: "searchReadingRow"
             anchors.verticalCenter: parent.verticalCenter
-            // Not anchored to one side or the other: while that changes both hold for a moment, and the row
-            // keeps the width that gave it, with its beginning in sight.
-            x: LayoutMirroring.enabled === root.cut ? -root.pulled : view.width - width + root.pulled
+            // Trailing-edge aligned beside the search box in both directions so "Will search:" stays
+            // adjacent to what is typed on wide monitors, and the end stays pinned when cut (#624).
+            x: root.LayoutMirroring.enabled ? -root.pulled : view.width - width + root.pulled
             spacing: 6
 
             Repeater {

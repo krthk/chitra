@@ -3000,6 +3000,47 @@ private slots:
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
     }
+
+    void infoPanelScalesAndExposureFits() {
+        UiHarness ui;
+        QVERIFY(ui.init("info-panel-scale", "en", false, seedInfoCatalog));
+        auto *first = ui.visibleTile("icloud|info-0");
+        QVERIFY(first);
+        click(ui.window, first);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 0);
+        ui.backend->info()->setOpen(true);
+        QTRY_VERIFY(named(ui.root, "infoPanel") && named(ui.root, "infoPanel")->isVisible());
+
+        // Large monitor widens drawer (<= 360) and grows offline map preview height.
+        ui.window->resize(2080, 1386);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2080, 1386));
+        settle(ui.window);
+        auto *drawer = named(ui.root, "infoPanel");
+        QTRY_VERIFY(named(drawer, "infoMap") && named(drawer, "infoMap")->isVisible());
+        auto *map = named(drawer, "infoMap");
+        QVERIFY2(drawer->width() > 330 && drawer->width() <= 360, qPrintable(QString::number(drawer->width())));
+        QVERIFY2(map->height() > 125, qPrintable(QString::number(map->height())));
+
+        // Narrow minimum window keeps exposure strip items non-overlapping.
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        settle(ui.window);
+        auto *exposure = named(drawer, "infoExposure");
+        if (exposure && exposure->isVisible()) {
+            QList<QQuickItem *> labels;
+            for (auto *child : exposure->findChildren<QQuickItem *>()) {
+                if (child->isVisible() && child->property("text").isValid() && !child->property("text").toString().isEmpty())
+                    labels.append(child);
+            }
+            std::sort(labels.begin(), labels.end(), [](QQuickItem *a, QQuickItem *b) {
+                return sceneRect(a).left() < sceneRect(b).left();
+            });
+            for (int i = 1; i < labels.size(); ++i)
+                QVERIFY2(sceneRect(labels[i]).left() >= sceneRect(labels[i - 1]).right() - 1.0,
+                         "exposureStrip labels overlap");
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS(ViewerUiTests)

@@ -2467,6 +2467,40 @@ private slots:
         QVERIFY(named(ui.root, "searchDatesKeys")->hasActiveFocus());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void shelfScalesOnLargeMonitor() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-large-monitor", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        ui.window->resize(2080, 1386);
+        QTRY_COMPARE(ui.window->contentItem()->size(), QSizeF(2080, 1386));
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        settle(ui.window);
+        const qreal scaledHeight = sceneRect(shelf).height();
+        QVERIFY2(scaledHeight > 155.0, qPrintable(QString::number(scaledHeight)));
+        QVERIFY(shelf->property("frameSize").toInt() > 76);
+        // Filter to one suggestion so tiles grow to the scaled max width (> 140).
+        typeText(ui.window, "geo");
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"person", "dates"}));
+        settle(ui.window);
+        QVERIFY(shelf->property("tileWidth").toInt() > 140);
+        // Date picker shares the exact same height and caps horizontal wheel notch.
+        click(ui.window, named(ui.root, "searchShelfTile_dates_0"));
+        QTRY_VERIFY(named(ui.root, "searchDates")->isVisible());
+        settle(ui.window);
+        QCOMPARE(sceneRect(shelf).height(), scaledHeight);
+        ui.window->resize(2560, 1440);
+        QTRY_COMPARE(ui.window->contentItem()->size(), QSizeF(2560, 1440));
+        settle(ui.window);
+        auto *wheel = ui.window->findChild<QObject *>("searchDatesWheelScroller");
+        QVERIFY(wheel);
+        QVERIFY2(wheel->property("pixelsPerNotch").toReal() <= 480.5,
+                 qPrintable(QString::number(wheel->property("pixelsPerNotch").toReal())));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(SearchShelfUiTests, 2)

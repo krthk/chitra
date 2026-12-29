@@ -22,6 +22,9 @@ Rectangle {
     required property string glyphChevronRight
     required property string glyphChevronLeft
     required property string glyphPlus
+    property real surfaceScale: 1.0
+    readonly property int rowHeight: Math.round(34 * (1 + (surfaceScale - 1) * 0.35))
+    readonly property int coverSize: Math.round(22 * (1 + (surfaceScale - 1) * 0.6))
 
     signal applicationMenuRequested(bool fromKeyboard)
     signal albumMenuRequested(string albumId, string title, real sceneX, real sceneY)
@@ -94,7 +97,7 @@ Rectangle {
         property int indent: 0 // under a SidebarFoldRow
         readonly property bool isActive: backend.activeView === view
         Layout.fillWidth: true
-        Layout.preferredHeight: 34
+        Layout.preferredHeight: root.rowHeight
         radius: Math.min(4, theme.radius)
         color: isActive ? theme.colors.selection
                            : viewMouse.containsMouse ? root.hoverColor : "transparent"
@@ -163,7 +166,7 @@ Rectangle {
         property int count: 0 // the rows the section holds
         signal toggled()
         Layout.fillWidth: true
-        Layout.preferredHeight: 34
+        Layout.preferredHeight: root.rowHeight
         radius: Math.min(4, theme.radius)
         color: foldMouse.containsMouse ? root.hoverColor : "transparent"
         border.width: activeFocus ? 1 : 0
@@ -433,7 +436,7 @@ Rectangle {
                     objectName: "navAll"
                     readonly property bool isActive: backend.activeView === "all" && backend.activeSourceId === ""
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 34
+                    Layout.preferredHeight: root.rowHeight
                     radius: Math.min(4, theme.radius)
                     color: isActive ? theme.colors.selection
                            : allMouse.containsMouse ? root.hoverColor : "transparent"
@@ -474,7 +477,7 @@ Rectangle {
                     objectName: "navFavorites"
                     readonly property bool isActive: backend.activeView === "favorites"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 34
+                    Layout.preferredHeight: root.rowHeight
                     radius: Math.min(4, theme.radius)
                     color: isActive ? theme.colors.selection
                            : favMouse.containsMouse ? root.hoverColor : "transparent"
@@ -533,7 +536,7 @@ Rectangle {
                     objectName: "navMap"
                     readonly property bool isActive: backend.activeView === "map"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 34
+                    Layout.preferredHeight: root.rowHeight
                     radius: Math.min(4, theme.radius)
                     color: isActive ? theme.colors.selection
                            : mapMouse.containsMouse ? root.hoverColor : "transparent"
@@ -651,8 +654,8 @@ Rectangle {
                         id: newAlbumButton
                         objectName: "newAlbumButton"
                         visible: backend.canAlbums
-                        implicitWidth: 22
-                        implicitHeight: 22
+                        implicitWidth: 26
+                        implicitHeight: 26
                         padding: 0
                         leftPadding: 0 // Material sets these itself, which `padding` doesn't undo
                         rightPadding: 0
@@ -700,7 +703,7 @@ Rectangle {
                         compact: true
                         Layout.maximumWidth: naturalWidth
                         Layout.preferredWidth: naturalWidth
-                        implicitHeight: 22
+                        implicitHeight: 26
                         optionPrefix: "albumSortOption_"
                         options: {
                             const _lang = translator.language
@@ -741,7 +744,7 @@ Rectangle {
                         property int thumbRetryRev: 0
                         onCoverKeyChanged: thumbRetryRev = 0
                         width: ListView.view ? ListView.view.width : 0
-                        height: 34
+                        height: root.rowHeight
                         radius: Math.min(4, theme.radius)
                         color: isActiveAlbum ? theme.colors.selection
                            : userAlbumMouse.containsMouse ? root.hoverColor : "transparent"
@@ -778,8 +781,8 @@ Rectangle {
 
                             Rectangle {
                                 visible: !userAlbumDelegate.isFolder
-                                Layout.preferredWidth: 22
-                                Layout.preferredHeight: 22
+                                Layout.preferredWidth: root.coverSize
+                                Layout.preferredHeight: root.coverSize
                                 radius: Math.min(4, theme.radius)
                                 clip: true
                                 color: userAlbumDelegate.isActiveAlbum
@@ -798,8 +801,8 @@ Rectangle {
                                                   ? "?v=" + userAlbumDelegate.thumbRetryRev : ""))
                                             : ""
                                     sourceSize: Qt.size(
-                                        Math.ceil(22 * Screen.devicePixelRatio),
-                                        Math.ceil(22 * Screen.devicePixelRatio)
+                                        Math.ceil(root.coverSize * Screen.devicePixelRatio),
+                                        Math.ceil(root.coverSize * Screen.devicePixelRatio)
                                     )
                                 }
                             }
@@ -854,7 +857,7 @@ Rectangle {
                     readonly property bool isDropTarget: root.dropTarget !== null
                                                          && root.dropTarget.kind === "new"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 34
+                    Layout.preferredHeight: root.rowHeight
                     radius: Math.min(4, theme.radius)
                     color: "transparent"
                     border.width: isDropTarget ? 2 : 1
@@ -928,7 +931,7 @@ Rectangle {
                         property int thumbRetryRev: 0
                         onCoverKeyChanged: thumbRetryRev = 0
                         width: ListView.view ? ListView.view.width : 0
-                        height: 34
+                        height: root.rowHeight
                         radius: Math.min(4, theme.radius)
                         color: isActiveAlbum ? theme.colors.selection
                            : sharedAlbumMouse.containsMouse ? root.hoverColor : "transparent"
@@ -954,8 +957,8 @@ Rectangle {
                             spacing: 7
 
                             Rectangle {
-                                Layout.preferredWidth: 22
-                                Layout.preferredHeight: 22
+                                Layout.preferredWidth: root.coverSize
+                                Layout.preferredHeight: root.coverSize
                                 radius: Math.min(4, theme.radius)
                                 clip: true
                                 color: sharedAlbumDelegate.isActiveAlbum
@@ -974,8 +977,8 @@ Rectangle {
                                                   ? "?v=" + sharedAlbumDelegate.thumbRetryRev : ""))
                                             : ""
                                     sourceSize: Qt.size(
-                                        Math.ceil(22 * Screen.devicePixelRatio),
-                                        Math.ceil(22 * Screen.devicePixelRatio)
+                                        Math.ceil(root.coverSize * Screen.devicePixelRatio),
+                                        Math.ceil(root.coverSize * Screen.devicePixelRatio)
                                     )
                                 }
                             }
@@ -1030,7 +1033,7 @@ Rectangle {
                         required property var modelData
                         readonly property bool isActiveSource: backend.activeSourceId === modelData.sourceId
                         width: ListView.view ? ListView.view.width : 0
-                        height: 34
+                        height: root.rowHeight
                         radius: Math.min(4, theme.radius)
                         color: isActiveSource ? theme.colors.selection
                            : sourceMouse.containsMouse ? root.hoverColor : "transparent"

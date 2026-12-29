@@ -2344,6 +2344,48 @@ private slots:
         }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void syncDetailsPopupFitsWindow_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<QSize>("windowSize");
+        for (const char *lang : {"en", "ar"}) {
+            QTest::addRow("%s-720x480", lang) << QString(lang) << QSize(720, 480);
+            QTest::addRow("%s-2080x1386", lang) << QString(lang) << QSize(2080, 1386);
+        }
+    }
+    void syncDetailsPopupFitsWindow() {
+        QFETCH(QString, language);
+        QFETCH(QSize, windowSize);
+        QTemporaryDir script;
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("sync-popup-fit-%1-%2").arg(language).arg(windowSize.width()),
+                        language, false, seedICloudLibrary, signOutSidecar(script.path()), true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        ui.window->resize(windowSize);
+        QTRY_COMPARE(ui.root->size().toSize(), windowSize);
+        settle(ui.window);
+        click(ui.window, named(ui.root, "syncStatusButton"));
+        auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
+        QVERIFY(popup);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTRY_COMPARE(popup->property("scale").toReal(), 1.0);
+        settle(ui.window);
+        auto *content = qobject_cast<QQuickItem *>(popup->property("contentItem").value<QObject *>());
+        QVERIFY(content);
+        QCOMPARE(content->objectName(), QString("syncDetailsFlick"));
+        const QRectF winRect(0, 0, windowSize.width(), windowSize.height());
+        const QRectF popupRect = content->mapRectToScene(QRectF(-12, -12, content->width() + 24, content->height() + 24));
+        QVERIFY2(winRect.adjusted(-0.5, -0.5, 0.5, 0.5).contains(popupRect),
+                 qPrintable(QStringLiteral("popup %1,%2 %3x%4 outside %5x%6")
+                                .arg(popupRect.x()).arg(popupRect.y()).arg(popupRect.width()).arg(popupRect.height())
+                                .arg(windowSize.width()).arg(windowSize.height())));
+        const qreal minWidth = windowSize.width() >= 2000 ? 250.0 : 190.0;
+        QVERIFY2(popup->property("width").toReal() >= minWidth, qPrintable(QString::number(popup->property("width").toReal())));
+        QVERIFY2(popupRect.height() <= windowSize.height() - 60.0, qPrintable(QString::number(popupRect.height())));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->property("opened").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS(SyncUiTests)

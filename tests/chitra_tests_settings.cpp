@@ -108,6 +108,42 @@ private slots:
         QCOMPARE(again.daysTileZoom(), 1.5);
     }
 
+    void sidebarWidthClampsAndPersists() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString path = QDir(opts.dataDir).filePath("settings.ini");
+        QThreadPool *pool = nullptr;
+        opts.onIoPool = [&](QThreadPool *p) { pool = p; };
+        {
+            chitra::Backend backend(opts, new FakeFilePicker);
+            QCOMPARE(backend.sidebarWidth(), 0);
+
+            backend.setSidebarWidth(100);
+            QCOMPARE(backend.sidebarWidth(), 180);
+
+            backend.setSidebarWidth(900);
+            QCOMPARE(backend.sidebarWidth(), 400);
+
+            backend.setSidebarWidth(312);
+            QCOMPARE(backend.sidebarWidth(), 312);
+            QVERIFY(pool->waitForDone(10000));
+            const auto saved = [&path] {
+                return QSettings(path, QSettings::IniFormat).value(QStringLiteral("ui/sidebar_width")).toInt();
+            };
+            QTRY_COMPARE(saved(), 312);
+
+            backend.setSidebarWidth(-5);
+            QCOMPARE(backend.sidebarWidth(), 0);
+            backend.setSidebarWidth(275);
+            QCOMPARE(backend.sidebarWidth(), 275);
+        }
+        chitra::Backend again(opts, new FakeFilePicker);
+        QCOMPARE(again.sidebarWidth(), 275);
+        again.resetSidebarWidth();
+        QCOMPARE(again.sidebarWidth(), 0);
+    }
+
     // F0.4: config.toml, read with the environment over the file over the defaults.
     void configPrecedenceIsEnvironmentThenFileThenDefault() {
         namespace config = chitra::config;

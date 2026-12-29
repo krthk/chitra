@@ -5654,6 +5654,56 @@ private slots:
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
         }
     }
+
+    void sidebarFluidAndDraggableWidth_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addRow("en") << QString("en");
+        QTest::addRow("ar") << QString("ar");
+    }
+    void sidebarFluidAndDraggableWidth() {
+        QFETCH(QString, language);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("sidebar-resize-%1").arg(language), language, false, seedMultiYearCatalog));
+        const bool rtl = language == "ar";
+        auto *sidebar = named(ui.root, "sidebar");
+        auto *handle = named(ui.root, "sidebarResizeHandle");
+        auto *grip = named(ui.root, "sidebarResizeGrip");
+        QVERIFY(sidebar && handle && grip && grip->isVisible());
+        QVERIFY(sceneRect(handle).adjusted(-1, -1, 1, 1).contains(sceneRect(grip)));
+
+        // Automatic fluid width expands on large monitors.
+        ui.window->resize(2080, 1386);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2080, 1386));
+        settle(ui.window);
+        QVERIFY2(sidebar->width() > 260, qPrintable(QString::number(sidebar->width())));
+        QCOMPARE(ui.backend->sidebarWidth(), 0);
+
+        // Dragging widens the sidebar and persists the user's choice.
+        const qreal beforeDrag = sidebar->width();
+        const QPoint start = handle->mapToScene(QPointF(handle->width() / 2.0, handle->height() / 2.0)).toPoint();
+        const int delta = rtl ? -60 : 60;
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(ui.window, start + QPoint(delta, 0));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, start + QPoint(delta, 0));
+        settle(ui.window);
+        QVERIFY2(ui.backend->sidebarWidth() >= int(beforeDrag) + 50,
+                 qPrintable(QStringLiteral("before=%1 after=%2").arg(beforeDrag).arg(ui.backend->sidebarWidth())));
+        const int saved = ui.backend->sidebarWidth();
+
+        // Shrinking the window clamps the rendered width without clobbering the saved preference.
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        settle(ui.window);
+        QVERIFY(sidebar->width() <= qRound(720 * 0.4) + 1);
+        QCOMPARE(ui.backend->sidebarWidth(), saved);
+
+        // Double-clicking the handle resets back to automatic fluid width.
+        const QPoint dbl = handle->mapToScene(QPointF(handle->width() / 2.0, handle->height() / 2.0)).toPoint();
+        QTest::mouseDClick(ui.window, Qt::LeftButton, Qt::NoModifier, dbl);
+        settle(ui.window);
+        QCOMPARE(ui.backend->sidebarWidth(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(LibraryUiTests, 2)

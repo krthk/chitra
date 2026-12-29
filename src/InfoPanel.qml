@@ -115,13 +115,14 @@ Rectangle {
 
         Repeater {
             id: repeater
-            // Up to 3 x 2 tiles cover a 300 x 104 window.
-            model: tileLayer.spot && tileLayer.width > 0 ? 6 : 0
+            readonly property int cols: Math.max(2, Math.ceil(tileLayer.width / 256) + 1)
+            readonly property int rows: Math.max(2, Math.ceil(tileLayer.height / 256) + 1)
+            model: tileLayer.spot && tileLayer.width > 0 && tileLayer.height > 0 ? cols * rows : 0
             delegate: Image {
                 required property int index
                 // The tile's column and row as one value, for the same reason as `origin`.
-                readonly property point cell: Qt.point(Math.floor(tileLayer.origin.x / 256) + index % 3,
-                                                       Math.floor(tileLayer.origin.y / 256) + Math.floor(index / 3))
+                readonly property point cell: Qt.point(Math.floor(tileLayer.origin.x / 256) + index % repeater.cols,
+                                                       Math.floor(tileLayer.origin.y / 256) + Math.floor(index / repeater.cols))
                 readonly property bool inView: cell.y >= 0 && cell.y < tileLayer.tiles
                                                && cell.x * 256 - tileLayer.origin.x < tileLayer.width
                 x: cell.x * 256 - tileLayer.origin.x
@@ -256,7 +257,8 @@ Rectangle {
                     visible: root.hasLocation
                     Layout.fillWidth: true
                     Layout.topMargin: 6
-                    implicitHeight: 104
+                    Layout.preferredHeight: Math.round(Math.max(104, Math.min(180, flick.width * 0.45)))
+                    implicitHeight: Layout.preferredHeight
                     clip: true
 
                     // Two layers: a new spot loads in the hidden one, which then swaps in, so the
@@ -398,7 +400,7 @@ Rectangle {
                         anchors.fill: parent
                         anchors.leftMargin: 8
                         anchors.rightMargin: 8
-                        spacing: 0
+                        spacing: 4
                         Repeater {
                             model: exposureStrip.parts
                             delegate: Label {
@@ -407,6 +409,9 @@ Rectangle {
                                 text: modelData
                                 color: root.fg
                                 font.pixelSize: 12
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 10
+                                elide: Text.ElideRight
                                 horizontalAlignment: Text.AlignHCenter
                                 Layout.fillWidth: true
                             }
