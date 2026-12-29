@@ -47,8 +47,8 @@ Once focused tests give reasonable confidence, prepare a preview and offer it
 early for interaction, layout, keyboard/mouse feel or desktop behavior changes.
 Keep doing independent work while the owner tries it. This is a normal option,
 not a required approval: lack of feedback does not block completion, opening a PR
-or an otherwise authorized merge unless the owner asks to wait. Automated checks
-and the existing requirement for merge authorization remain unchanged. Do not run
+or landing it unless the owner asks to hold off on merging. Required CI checks
+and review-comment resolution still apply. Do not run
 performance benchmarks while someone is interacting with a preview.
 
 The command builds only the app and existing fixture generator. Each invocation
@@ -199,9 +199,14 @@ together; `pr` and `sanitizer` run again on every `master` push to catch that, w
 merge conflict or a concrete integration risk requires it, such as intervening changes
 to the same sync-write contract or migration sequence. Branch age, being behind
 `master`, or overlapping filenames alone do not justify another integration cycle.
-Follow [Finish and converge](../AGENTS.md#finish-and-converge): batch necessary
-changes, reuse verification evidence that remains valid, and stop when the PR is
-ready. Required checks must still pass on the final head; merge only when authorized.
+Follow [Finish and converge](../AGENTS.md#finish-and-converge): babysit the PR for
+CI failures and PR comments, batch necessary changes, reuse verification evidence
+that remains valid, and land it with `bin/land <pr>` once required checks pass on
+the final head, review comments are adequately addressed, and no owner-only
+blocker (such as `perf-approved` or an open decision) remains—unless the owner
+asked to hold off on merging or a workflow-specific policy restricts
+auto-merging (such as the usage-recording agent in `docs/product.md` Q64), in
+which case still monitor and address PR comments, just don't land it yet.
 
 **Skipped gates.** On a PR, a lightweight `plan` job checks `scripts/qa_scope.py`
 and existing `qa-green` caches before booting any Arch container, so skipped gates finish
