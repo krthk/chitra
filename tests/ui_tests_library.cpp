@@ -5766,6 +5766,8 @@ private slots:
         QCOMPARE(ui.backend->sidebarWidth(), widthBeforeShortcuts);
         ui.backend->setView("all");
         QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        QTRY_VERIFY(!ui.backend->viewLoading() && ui.backend->totalCount() == 648);
+        QTRY_COMPARE(ui.backend->focusedIndex(), focusedBefore);
         handle->forceActiveFocus(Qt::TabFocusReason);
         QTRY_VERIFY(handle->hasActiveFocus());
         pressKey(ui.window, Qt::Key_0);
