@@ -203,16 +203,27 @@ Follow [Finish and converge](../AGENTS.md#finish-and-converge): batch necessary
 changes, reuse verification evidence that remains valid, and stop when the PR is
 ready. Required checks must still pass on the final head; merge only when authorized.
 
-**Skipped gates.** On a PR, a QA job starts, finds that nothing it reads has changed, and
-succeeds in about a minute without running its gate. `scripts/qa_scope.py` decides, from
-the tracked files:
+**Skipped gates.** On a PR, a lightweight `plan` job checks `scripts/qa_scope.py`
+and existing `qa-green` caches before booting any Arch container, so skipped gates finish
+in seconds:
 
 | The PR changes only | Skipped |
 |---|---|
 | Docs: `docs/`, `.agents/`, issue/PR templates, `.github/copilot-instructions.md`, `*.md` in the root except `THIRD_PARTY_NOTICES.md` | All four gates |
-| Test-only Python (`sync/tests/`, `bench/tests/`, `tests/test_qa*.py`) or `packaging/` | `sanitizer` and both bench gates |
+| Test-only Python (`sync/tests/`, `bench/tests/`, `tests/test_qa*.py`, `tests/test_land.py`, `tests/test_install.py`), dev scripts (`bin/build`, `bin/land`, `bin/test`), or `packaging/` | `sanitizer` and both bench gates |
 | `sync/src/`, or `tests/*.cpp` and other `tests/*.py` | Both bench gates: the bench runs the app without the sidecar or any test |
 | Anything else, or a PR into a branch other than `master` | Nothing |
+
+On PRs, `pr` runs across 2 parallel shards and `sanitizer` across 3 parallel shards
+(`bin/qa <profile> --shard K/N`, using `ctest -I K,,N`; shard 1 also runs non-ctest checks),
+aggregated into the same four required status checks (`QA (pr, Arch Linux)`, etc.).
+When a pre-baked `ghcr.io/<owner>/chitra-ci:snap-<digest>` image built by
+`.github/workflows/ci-image.yml` exists for `ci/`, CI uses it directly and skips
+`ci/setup-arch.sh`; otherwise it falls back to `archlinux:base` + `ci/setup-arch.sh`.
+For bench profiles, raw `bench.json` measurements are cached separately from
+`Perf-Accepted` / `perf-approved` context so editing the PR body or labels re-evaluates
+the cached measurements (`bin/bench --recompare`) in seconds instead of re-running the
+300k workload.
 
 A job also skips when the same inputs already passed in an earlier run of the same PR, so
 pushing a docs fix to a green PR doesn't test its code again. For the bench, the base and
