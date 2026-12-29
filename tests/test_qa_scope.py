@@ -61,10 +61,17 @@ class ScopeTests(unittest.TestCase):
 
     def test_pure_python_test_changes_skip_sanitizer_and_bench(self):
         for name in ("sync/tests/test_server.py", "tests/test_qa.py", "tests/test_land.py",
-                     "tests/test_install.py", "bin/build", "bin/land", "bin/test"):
+                     "tests/test_install.py", "bin/build", "bin/land", "bin/test",
+                     ".github/workflows/release.yml"):
             self.write(name, "new")
             self.commit()
             self.assertEqual(self.skipped(), ["sanitizer", "bench-runtime", "bench-static"], name)
+            self.git("reset", "-q", "--hard", "master")
+        for name in (".github/workflows/ci-image.yml", ".github/workflows/nightly.yml",
+                     ".github/workflows/security.yml"):
+            self.write(name, "new")
+            self.commit()
+            self.assertEqual(self.skipped(), list(qa_scope.PROFILES), name)
             self.git("reset", "-q", "--hard", "master")
         # bench/tests/ has both Python unit tests and C++ chitra_bench_tests: only .py skips sanitizer.
         self.write("bench/tests/test_benchlib.py", "new")

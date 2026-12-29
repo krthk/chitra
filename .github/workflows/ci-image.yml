@@ -53,7 +53,11 @@ jobs:
             printf 'Image %s already exists; nothing to rebuild.\n' "$TARGET_IMAGE"
             exit 0
           fi
+          # Disable provenance/SBOM attestations so BuildKit pushes a single image manifest
+          # instead of an OCI index with an untagged attestation (avoids GHCR's first-push
+          # concurrent-manifest denied race on new packages).
           docker build -f ci/Containerfile \
+            --provenance=false --sbom=false \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             -t "$TARGET_IMAGE" ci
           docker push "$TARGET_IMAGE"
