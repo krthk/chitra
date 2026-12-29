@@ -1488,8 +1488,12 @@ exit 1
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Seed") && QDir().mkpath(files + "/Pick")
                 && QDir().mkpath(files + "/Select") && QDir().mkpath(files + "/Move")
-                && QDir().mkpath(files + "/Viewer"));
-        for (const char *name : {"Seed/a.jpg", "Seed/b.jpg", "Pick/c.jpg", "Select/d.jpg", "Move/e.jpg", "Viewer/f.jpg"})
+                && QDir().mkpath(files + "/Viewer") && QDir().mkpath(files + "/Chain1")
+                && QDir().mkpath(files + "/Chain2") && QDir().mkpath(files + "/Excl")
+                && QDir().mkpath(files + "/Manual"));
+        for (const char *name : {"Seed/a.jpg", "Seed/b.jpg", "Pick/c.jpg", "Select/d.jpg",
+                                 "Move/e.jpg", "Viewer/f.jpg", "Chain1/g.jpg", "Chain2/h.jpg",
+                                 "Excl/i.jpg", "Manual/j.jpg"})
             QVERIFY(write(files + "/" + name, tinyJpeg()));
         const QString modePath = script.left(script.size() - 3) + ".mode";
 
@@ -1506,7 +1510,7 @@ exit 1
         };
 
         // Seed A_a and A_b via a folder (no 5s Undo window) so placeholders land at index 0
-        // while A_c..A_f land at later indices.
+        // while A_c..A_j land at later indices.
         uploads->addPaths({files + "/Seed"});
         QTRY_VERIFY(!uploads->confirmText().isEmpty());
         uploads->confirm(true);
@@ -1551,7 +1555,8 @@ exit 1
         QVERIFY(backend.isSelected(indexOf("A_d")));
         backend.clearSelection();
 
-        // 3. If the user explicitly moves focus before upload_state done lands, their choice wins.
+        // 3. If the user explicitly picks the fallback photo before upload_state done lands,
+        // their choice wins (even though focus already fell back to A_a).
         QVERIFY(write(modePath, "fail"));
         uploads->addPaths({files + "/Move"});
         QTRY_VERIFY(!uploads->confirmText().isEmpty());
@@ -1562,12 +1567,13 @@ exit 1
         QVERIFY(write(modePath, "hold_done"));
         uploads->retry({});
         QTRY_COMPARE(indexOf("A_e"), 4);
-        backend.pickIndex(indexOf("A_b"));
+        QCOMPARE(backend.focusedIndex(), indexOf("A_a"));
+        backend.pickIndex(indexOf("A_a"));
         QVERIFY(QFile::remove(modePath));
         backend.refreshNow();
         QTRY_COMPARE(uploads->failedCount(), 0);
         QTRY_COMPARE(uploads->pendingCount(), 0);
-        QCOMPARE(backend.focusedIndex(), indexOf("A_b"));
+        QCOMPARE(backend.focusedIndex(), indexOf("A_a"));
 
         // 4. An open viewer on the placeholder also follows A_f across reload-before-done.
         QVERIFY(write(modePath, "fail"));
@@ -1587,6 +1593,77 @@ exit 1
         QTRY_COMPARE(backend.viewerAsset().value("assetId").toString(), QString("A_f"));
         QCOMPARE(backend.focusedIndex(), indexOf("A_f"));
         backend.closeViewer();
+
+        // 5. Two successive automatic reloads before either upload_state done arrives keep the
+        // original focused upload (g.jpg) instead of letting the second fallback (h.jpg) hijack it.
+        QVERIFY(write(modePath, "fail"));
+        uploads->addPaths({files + "/Chain1"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        uploads->addPaths({files + "/Chain2"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 2);
+        QTRY_COMPARE(backend.totalCount(), 8);
+        int gPlaceholderIdx = -1;
+        for (int i = 0; i < backend.totalCount(); ++i) {
+            if (backend.rowModel()->assetAt(i).value("filename").toString() == "g.jpg")
+                gPlaceholderIdx = i;
+        }
+        QVERIFY(gPlaceholderIdx >= 0);
+        backend.pickIndex(gPlaceholderIdx);
+        QVERIFY(write(modePath, "hold_done"));
+        uploads->retry({});
+        QTRY_VERIFY(indexOf("A_g") >= 0 && indexOf("A_h") >= 0);
+        QVERIFY(QFile::remove(modePath));
+        backend.refreshNow();
+        QTRY_COMPARE(uploads->failedCount(), 0);
+        QTRY_COMPARE(backend.focusedIndex(), indexOf("A_g"));
+        backend.toggleSelectedWithCurrent(indexOf("A_a"));
+        QCOMPARE(backend.selectedCount(), 2);
+        backend.clearSelection();
+
+        // 6. Select All + explicit exclusion of an upload placeholder preserves the exclusion.
+        QVERIFY(write(modePath, "fail"));
+        uploads->addPaths({files + "/Excl"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        QTRY_COMPARE(backend.totalCount(), 9);
+        backend.selectAll();
+        backend.toggleSelected(0); // exclude placeholder for i.jpg
+        QVERIFY(!backend.isSelected(0));
+        QVERIFY(write(modePath, "hold_done"));
+        uploads->retry({});
+        QTRY_COMPARE(indexOf("A_i"), 8);
+        QVERIFY(QFile::remove(modePath));
+        backend.refreshNow();
+        QTRY_COMPARE(uploads->failedCount(), 0);
+        QTRY_VERIFY(!backend.isSelected(indexOf("A_i")));
+        QCOMPARE(backend.selectedCount(), backend.totalCount() - 1);
+        backend.clearSelection();
+
+        // 7. Explicit selection toggle of the replacement during held-done is not undone when done lands.
+        QVERIFY(write(modePath, "fail"));
+        uploads->addPaths({files + "/Manual"});
+        QTRY_VERIFY(!uploads->confirmText().isEmpty());
+        uploads->confirm(true);
+        QTRY_COMPARE(uploads->failedCount(), 1);
+        QTRY_COMPARE(backend.totalCount(), 10);
+        backend.toggleSelected(0);
+        QVERIFY(write(modePath, "hold_done"));
+        uploads->retry({});
+        QTRY_COMPARE(indexOf("A_j"), 9);
+        // User explicitly selects then deselects A_j before upload_state done arrives.
+        backend.toggleSelected(indexOf("A_j"));
+        backend.toggleSelected(indexOf("A_j"));
+        QVERIFY(!backend.isSelected(indexOf("A_j")));
+        QVERIFY(QFile::remove(modePath));
+        backend.refreshNow();
+        QTRY_COMPARE(uploads->failedCount(), 0);
+        QTRY_COMPARE(uploads->pendingCount(), 0);
+        QVERIFY(!backend.isSelected(indexOf("A_j")));
     }
 
     // Q29 album targets (#237): files added to a user album show in it at once and join it in

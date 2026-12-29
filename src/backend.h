@@ -789,6 +789,7 @@ private:
         bool focusChanged = false;
         bool viewerChanged = false;
         bool selectionChanged = false;
+        int reopenViewerIndex = -1;
     };
 
     // How much a catalog reload has to read (F0.8). Delta: rows inserted since the current
@@ -1145,18 +1146,37 @@ private:
         emit accessibilityChanged();
     }
     AssetLocator m_lastSelectedAnchor;
-    // Upload placeholders dropped by a catalog reload before their upload_state (done/duplicate)
-    // arrived over the socket (#795), so followUploadedPhoto can still move focus/viewer/selection.
-    struct DisplacedUpload {
-        bool focused = false;
-        bool focusPicked = false;
-        QString fallbackFocusKey;
-        bool viewer = false;
-        QString fallbackViewerKey;
-        bool selected = false;
+    // Pending upload-placeholder replacement intent (#795): preserves focus, open viewer and
+    // selection/exclusion across reloads that overtake upload_state (done/duplicate) or finish
+    // before the replacement asset lands in the loaded snapshot.
+    struct PendingUploadFocus {
+        QString uploadKey;
+        QString targetKey;
+        AssetLocator hint;
+        bool picked = false;
+        bool active() const { return !uploadKey.isEmpty(); }
+    };
+    struct PendingUploadViewer {
+        QString uploadKey;
+        QString targetKey;
+        AssetLocator hint;
+        bool reopen = false;
+        bool active() const { return !uploadKey.isEmpty(); }
+    };
+    struct PendingUploadSelection {
+        QString uploadKey;
+        QString targetKey;
+        AssetLocator hint;
+        bool hasKey = false;
+        bool excluded = false; // true when remembered from m_selectedKeys while m_selectAll was true
         bool anchor = false;
     };
-    QHash<QString, DisplacedUpload> m_displacedUploads;
+    PendingUploadFocus m_pendingUploadFocus;
+    PendingUploadViewer m_pendingUploadViewer;
+    QList<PendingUploadSelection> m_pendingUploadSelections;
+    QSet<QString> m_explicitSelectionEdits;
+    void noteExplicitSelectionEdit(const QString &key);
+    int findPendingUploadTarget(const QString &targetKey, const AssetLocator &hint) const;
     int m_selectionRevision = 0;
     int m_infoSelectionRevision = -1; // selection the Info drawer last summarised, or -1
     AssetLocator m_infoSole;          // the one photo left selected after Select All

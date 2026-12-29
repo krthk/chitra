@@ -637,8 +637,18 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_icloudSource.get(), &ICloudSource::uploadReplaced, this, &Backend::followUploadedPhoto);
     connect(m_icloudSource.get(), &ICloudSource::uploadStateChanged, this,
             [this](qint64 id, const QString &state, const QString &, const QString &) {
-                if (state == QLatin1String("discarded"))
-                    m_displacedUploads.remove(QStringLiteral("upload|u%1").arg(id));
+                if (state != QLatin1String("discarded"))
+                    return;
+                const QString key = QStringLiteral("upload|u%1").arg(id);
+                if (m_pendingUploadFocus.uploadKey == key)
+                    m_pendingUploadFocus = {};
+                if (m_pendingUploadViewer.uploadKey == key)
+                    m_pendingUploadViewer = {};
+                m_pendingUploadSelections.removeIf([&](const PendingUploadSelection &e) {
+                    return e.uploadKey == key;
+                });
+                if (m_pendingUploadSelections.isEmpty())
+                    m_explicitSelectionEdits.clear();
             });
     if (m_config.value(QStringLiteral("cache.prepare_previews")).toBool()) {
         m_previews = std::make_unique<PreviewPreparation>(m_db.dbPath(), m_opts.cacheDir);
@@ -1709,38 +1719,74 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         emit viewerChanged();
     if (remap.selectionChanged)
         emit selectionChanged();
+    if (remap.reopenViewerIndex >= 0 && !m_viewerOpen && m_rowModel.isLoaded(remap.reopenViewerIndex))
+        openViewerAt(remap.reopenViewerIndex);
+}
+
+int Backend::findPendingUploadTarget(const QString &targetKey, const AssetLocator &hint) const {
+    if (targetKey.isEmpty())
+        return -1;
+    // Reuse the placeholder's date/capture hint for O(log N) binary search before falling back
+    // to a scan when iCloud reports a different capture date.
+    return m_rowModel.findAsset(AssetLocator{targetKey, hint.localDay, hint.captureEpochMs}, true);
+}
+
+void Backend::noteExplicitSelectionEdit(const QString &key) {
+    if (m_pendingUploadSelections.isEmpty())
+        return;
+    if (!key.isEmpty())
+        m_explicitSelectionEdits.insert(key);
+    for (auto &e : m_pendingUploadSelections)
+        e.anchor = false;
 }
 
 Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
     RemapResult res;
     const int oldFocusedIndex = m_focusedIndex;
+    const AssetLocator oldFocused = m_focused;
     const QString oldFocusedKey = m_focused.key;
     const bool oldFocusPicked = m_focusPicked;
     const bool oldViewerOpen = m_viewerOpen;
     const int oldViewerIndex = m_viewerIndex;
+    const AssetLocator oldViewer = m_viewer;
     const QString oldViewerKey = m_viewer.key;
+    const AssetLocator oldAnchor = m_lastSelectedAnchor;
     const QString oldAnchorKey = m_lastSelectedAnchor.key;
 
     const auto isUploadPlaceholder = [](const QString &key) {
         return key.startsWith(QLatin1String("upload|u"));
     };
+    const auto rememberPendingSelection = [&](const QString &uploadKey, const AssetLocator &hint,
+                                              bool hasKey, bool excluded, bool anchor) {
+        for (auto &e : m_pendingUploadSelections) {
+            if (e.uploadKey == uploadKey) {
+                if (hasKey) {
+                    e.hasKey = true;
+                    e.excluded = excluded;
+                }
+                e.anchor = e.anchor || anchor;
+                return;
+            }
+        }
+        m_pendingUploadSelections.push_back({uploadKey, {}, hint, hasKey, excluded, anchor});
+    };
 
     const int n = m_rowModel.totalAssets();
     if (n == 0) {
-        if (isUploadPlaceholder(oldFocusedKey)) {
-            auto &d = m_displacedUploads[oldFocusedKey];
-            d.focused = true;
-            d.focusPicked = oldFocusPicked;
-            d.fallbackFocusKey.clear();
+        if (isUploadPlaceholder(oldFocusedKey) && !m_pendingUploadFocus.active())
+            m_pendingUploadFocus = {oldFocusedKey, {}, oldFocused, oldFocusPicked};
+        if (oldViewerOpen && m_mapViewerAssets.isEmpty()) {
+            if (m_pendingUploadViewer.active())
+                m_pendingUploadViewer.reopen = true;
+            else if (isUploadPlaceholder(oldViewerKey))
+                m_pendingUploadViewer = {oldViewerKey, {}, oldViewer, true};
         }
-        if (!m_selectAll) {
-            for (auto it = m_selectedKeys.cbegin(); it != m_selectedKeys.cend(); ++it) {
-                if (isUploadPlaceholder(it.key()))
-                    m_displacedUploads[it.key()].selected = true;
-            }
+        for (auto it = m_selectedKeys.cbegin(); it != m_selectedKeys.cend(); ++it) {
+            if (isUploadPlaceholder(it.key()))
+                rememberPendingSelection(it.key(), it.value(), true, m_selectAll, it.key() == oldAnchorKey);
         }
         if (isUploadPlaceholder(oldAnchorKey))
-            m_displacedUploads[oldAnchorKey].anchor = true;
+            rememberPendingSelection(oldAnchorKey, oldAnchor, false, m_selectAll, true);
         m_focusedIndex = -1;
         m_focused = {};
         m_focusPicked = false;
@@ -1768,18 +1814,26 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
     // Remap focus by key (binary search from where it was) so it never drifts when new photos
     // arrive above it.
     const int focusedIdx = m_focused.isValid() ? m_rowModel.findAsset(m_focused) : -1;
-    if (focusedIdx >= 0)
+    if (focusedIdx >= 0) {
         m_focusedIndex = focusedIdx;
-    else
+        if (m_pendingUploadFocus.active() && m_focused.key == m_pendingUploadFocus.targetKey)
+            m_pendingUploadFocus = {};
+    } else {
         m_focusedIndex = (m_focusedIndex < 0) ? 0 : qBound(0, m_focusedIndex, n - 1);
+    }
     if (focusedIdx < 0 && m_focused.isValid())
         m_focusPicked = false; // its photo is gone: this is the next one
     m_focused = m_rowModel.locatorAt(m_focusedIndex);
-    if (focusedIdx < 0 && isUploadPlaceholder(oldFocusedKey)) {
-        auto &d = m_displacedUploads[oldFocusedKey];
-        d.focused = true;
-        d.focusPicked = oldFocusPicked;
-        d.fallbackFocusKey = m_focused.key;
+    if (focusedIdx < 0 && isUploadPlaceholder(oldFocusedKey) && !m_pendingUploadFocus.active())
+        m_pendingUploadFocus = {oldFocusedKey, {}, oldFocused, oldFocusPicked};
+    if (m_pendingUploadFocus.active() && !m_pendingUploadFocus.targetKey.isEmpty()) {
+        const int targetIdx = findPendingUploadTarget(m_pendingUploadFocus.targetKey, m_pendingUploadFocus.hint);
+        if (targetIdx >= 0) {
+            m_focusedIndex = targetIdx;
+            m_focused = m_rowModel.locatorAt(targetIdx);
+            m_focusPicked = m_pendingUploadFocus.picked;
+            m_pendingUploadFocus = {};
+        }
     }
     res.focusChanged = (m_focusedIndex != oldFocusedIndex || m_focused.key != oldFocusedKey);
 
@@ -1789,10 +1843,22 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
         const int idx = m_viewer.isValid() ? m_rowModel.findAsset(m_viewer) : -1;
         m_viewerIndex = (idx >= 0) ? idx : qBound(0, m_viewerIndex, n - 1);
         m_viewer = m_rowModel.locatorAt(m_viewerIndex);
-        if (idx < 0 && isUploadPlaceholder(oldViewerKey)) {
-            auto &d = m_displacedUploads[oldViewerKey];
-            d.viewer = true;
-            d.fallbackViewerKey = m_viewer.key;
+        if (idx >= 0 && m_pendingUploadViewer.active() && m_viewer.key == m_pendingUploadViewer.targetKey)
+            m_pendingUploadViewer = {};
+        else if (idx < 0 && isUploadPlaceholder(oldViewerKey) && !m_pendingUploadViewer.active())
+            m_pendingUploadViewer = {oldViewerKey, {}, oldViewer, false};
+    }
+    if (m_pendingUploadViewer.active() && !m_pendingUploadViewer.targetKey.isEmpty()) {
+        const int targetIdx = findPendingUploadTarget(m_pendingUploadViewer.targetKey, m_pendingUploadViewer.hint);
+        if (targetIdx >= 0) {
+            if (m_viewerOpen && m_mapViewerAssets.isEmpty()) {
+                m_viewerIndex = targetIdx;
+                m_viewer = m_rowModel.locatorAt(targetIdx);
+                m_pendingUploadViewer = {};
+            } else if (m_pendingUploadViewer.reopen && !m_viewerOpen) {
+                res.reopenViewerIndex = targetIdx;
+                m_pendingUploadViewer = {};
+            }
         }
     }
     res.viewerChanged = (m_viewerOpen != oldViewerOpen
@@ -1807,8 +1873,8 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
         for (auto it = m_selectedKeys.begin(); it != m_selectedKeys.end();) {
             const int idx = m_rowModel.findAsset(it.value());
             if (idx < 0) {
-                if (!m_selectAll && isUploadPlaceholder(it.key()))
-                    m_displacedUploads[it.key()].selected = true;
+                if (isUploadPlaceholder(it.key()))
+                    rememberPendingSelection(it.key(), it.value(), true, m_selectAll, it.key() == oldAnchorKey);
                 it = m_selectedKeys.erase(it);
                 pruned = true;
             } else {
@@ -1816,6 +1882,33 @@ Backend::RemapResult Backend::remapKeysAfterReload(bool assetsChanged) {
                 ++it;
             }
         }
+    }
+    if (!m_pendingUploadSelections.isEmpty()) {
+        for (auto it = m_pendingUploadSelections.begin(); it != m_pendingUploadSelections.end();) {
+            if (it->targetKey.isEmpty()) {
+                ++it;
+                continue;
+            }
+            if (m_explicitSelectionEdits.contains(it->targetKey)) {
+                it = m_pendingUploadSelections.erase(it);
+                continue;
+            }
+            const int targetIdx = findPendingUploadTarget(it->targetKey, it->hint);
+            if (targetIdx < 0) {
+                ++it;
+                continue;
+            }
+            const AssetLocator toLoc = m_rowModel.locatorAt(targetIdx);
+            if (it->hasKey && it->excluded == m_selectAll && !m_selectedKeys.contains(it->targetKey)) {
+                m_selectedKeys.insert(it->targetKey, toLoc);
+                pruned = true;
+            }
+            if (it->anchor && (m_lastSelectedAnchor.key == it->uploadKey || !m_lastSelectedAnchor.isValid()))
+                m_lastSelectedAnchor = toLoc;
+            it = m_pendingUploadSelections.erase(it);
+        }
+        if (m_pendingUploadSelections.isEmpty())
+            m_explicitSelectionEdits.clear();
     }
     const bool hadSelection = !m_selectedKeys.isEmpty() || m_selectAll;
     if (assetsChanged)
@@ -2881,7 +2974,10 @@ void Backend::switchGridView(const QString &view, const QString &sourceId, const
     m_focusedIndex = -1;
     m_focused = {};
     m_focusPicked = false;
-    m_displacedUploads.clear();
+    m_pendingUploadFocus = {};
+    m_pendingUploadViewer = {};
+    m_pendingUploadSelections.clear();
+    m_explicitSelectionEdits.clear();
 }
 
 SearchController *Backend::search() {
@@ -3328,10 +3424,8 @@ void Backend::openViewerAt(int flatIndex) {
     m_viewer = m_rowModel.locatorAt(flatIndex);
     m_focused = m_viewer;
     m_focusPicked = true;
-    for (auto &d : m_displacedUploads) {
-        d.focused = false;
-        d.viewer = false;
-    }
+    m_pendingUploadFocus = {};
+    m_pendingUploadViewer = {};
 
     if (canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
@@ -3443,8 +3537,7 @@ void Backend::closeViewer() {
         return;
     resetViewerZoomFetch();
     m_viewerOpen = false;
-    for (auto &d : m_displacedUploads)
-        d.viewer = false;
+    m_pendingUploadViewer = {};
     // Whatever closes the viewer ends the slideshow in it; the viewer is already closed when
     // that is announced, so its images don't reload on the way out.
     endSlideshow();
@@ -3677,10 +3770,8 @@ void Backend::stepViewer(int delta, bool picked) {
     m_viewer = m_rowModel.locatorAt(next);
     m_focused = m_viewer;
     m_focusPicked = picked;
-    for (auto &d : m_displacedUploads) {
-        d.focused = false;
-        d.viewer = false;
-    }
+    m_pendingUploadFocus = {};
+    m_pendingUploadViewer = {};
     if (canDownload())
         requestAssetFromSource(a.sourceId(), a.assetId(), CacheTier::Display, true);
 
@@ -4216,8 +4307,7 @@ void Backend::setFocusedIndex(int flatIndex) {
         return;
     const int clamped = qBound(0, flatIndex, m_rowModel.totalAssets() - 1);
     // Any explicit focus action supersedes a displaced placeholder waiting for upload_state done.
-    for (auto &d : m_displacedUploads)
-        d.focused = false;
+    m_pendingUploadFocus = {};
     // Before its photo has loaded (startup), focus is kept by index and keyed once it arrives.
     const AssetLocator locator = m_rowModel.locatorAt(clamped);
     if (m_focusedIndex == clamped && m_focused.key == locator.key)
@@ -4571,6 +4661,7 @@ void Backend::toggleSelected(int flatIndex) {
     if (!m_rowModel.isLoaded(flatIndex))
         return;
     const AssetLocator locator = m_rowModel.locatorAt(flatIndex);
+    noteExplicitSelectionEdit(locator.key);
     if (m_selectedKeys.contains(locator.key))
         m_selectedKeys.remove(locator.key);
     else
@@ -4583,8 +4674,10 @@ void Backend::toggleSelected(int flatIndex) {
 
 void Backend::toggleSelectedWithCurrent(int flatIndex) {
     if (selectedCount() == 0 && m_focusPicked && m_focused.isValid()
-        && flatIndex != m_focusedIndex && m_rowModel.isLoaded(flatIndex))
+        && flatIndex != m_focusedIndex && m_rowModel.isLoaded(flatIndex)) {
+        noteExplicitSelectionEdit(m_focused.key);
         m_selectedKeys.insert(m_focused.key, m_focused);
+    }
     toggleSelected(flatIndex);
 }
 
@@ -4599,6 +4692,7 @@ void Backend::selectRangeTo(int flatIndex) {
     for (int i = lo; i <= hi; ++i) {
         if (m_rowModel.isLoaded(i)) {
             const AssetLocator locator = m_rowModel.locatorAt(i);
+            noteExplicitSelectionEdit(locator.key);
             if (m_selectAll)
                 m_selectedKeys.remove(locator.key);
             else
@@ -4633,6 +4727,7 @@ void Backend::toggleDaySelected(int localDay) {
     const bool select = !isDaySelected(localDay);
     for (int i = day.first; i < day.first + day.count; ++i) {
         const AssetLocator locator = m_rowModel.locatorAt(i);
+        noteExplicitSelectionEdit(locator.key);
         if (select != m_selectAll)
             m_selectedKeys.insert(locator.key, locator);
         else
@@ -4647,10 +4742,8 @@ void Backend::toggleDaySelected(int localDay) {
 void Backend::selectAll() {
     if (m_rowModel.loadedCount() == 0 || (m_selectAll && m_selectedKeys.isEmpty()))
         return;
-    for (auto &d : m_displacedUploads) {
-        d.selected = false;
-        d.anchor = false;
-    }
+    m_pendingUploadSelections.clear();
+    m_explicitSelectionEdits.clear();
     m_selectAll = true;
     m_selectedKeys.clear();
     ++m_selectionRevision;
@@ -4658,10 +4751,8 @@ void Backend::selectAll() {
 }
 
 void Backend::clearSelection() {
-    for (auto &d : m_displacedUploads) {
-        d.selected = false;
-        d.anchor = false;
-    }
+    m_pendingUploadSelections.clear();
+    m_explicitSelectionEdits.clear();
     if (m_selectedKeys.isEmpty() && !m_selectAll)
         return;
     m_selectAll = false;
@@ -4841,79 +4932,98 @@ void Backend::applyViewportMissing(const QStringList &missingICloudIds) {
 }
 
 // A focused, open or selected placeholder stays so as the photo that replaces it: the next
-// reload finds the new key (by date, else by a scan), wherever iCloud put the photo. If a
-// reload already dropped the placeholder before upload_state arrived (#795), restore focus,
-// viewer and selection onto the replacement now (unless the user moved them meanwhile).
+// reload finds the new key (by date, else by a scan), wherever iCloud put the photo. Pending
+// intent is also kept across reloads that overtake upload_state or finish before the replacement
+// lands in the snapshot (#795), unless superseded by an explicit user action.
 void Backend::followUploadedPhoto(qint64 uploadId, const QString &assetId) {
     const QString from = QStringLiteral("upload|u%1").arg(uploadId);
     const QString to = QStringLiteral("icloud|") + assetId;
-    if (m_focused.key == from)
+    if (m_focused.key == from) {
+        m_pendingUploadFocus = {from, to, m_focused, m_focusPicked};
         m_focused.key = to;
-    if (m_viewer.key == from) {
+    } else if (m_pendingUploadFocus.uploadKey == from) {
+        m_pendingUploadFocus.targetKey = to;
+        const int toIdx = findPendingUploadTarget(to, m_pendingUploadFocus.hint);
+        if (toIdx >= 0) {
+            m_focusedIndex = toIdx;
+            m_focused = m_rowModel.locatorAt(toIdx);
+            m_focusPicked = m_pendingUploadFocus.picked;
+            m_pendingUploadFocus = {};
+            const int row = m_rowModel.rowForAssetIndex(toIdx);
+            if (row >= 0)
+                updateActiveMonthForRow(row);
+            emit focusChanged();
+        }
+    }
+
+    if (m_viewerOpen && m_mapViewerAssets.isEmpty() && m_viewer.key == from) {
+        m_pendingUploadViewer = {from, to, m_viewer, false};
         m_viewer.key = to;
         m_viewerReplacedKey = from; // so the next reload sets the viewer up for the new photo
+    } else if (m_pendingUploadViewer.uploadKey == from) {
+        m_pendingUploadViewer.targetKey = to;
+        const int toIdx = findPendingUploadTarget(to, m_pendingUploadViewer.hint);
+        if (toIdx >= 0) {
+            const bool reopen = m_pendingUploadViewer.reopen;
+            m_pendingUploadViewer = {};
+            if (reopen && !m_viewerOpen) {
+                openViewerAt(toIdx);
+            } else if (m_viewerOpen && m_mapViewerAssets.isEmpty()) {
+                m_viewerIndex = toIdx;
+                m_viewer = m_rowModel.locatorAt(toIdx);
+                dropViewerReadAhead();
+                noteViewerPhoto(false);
+                prepareViewerMedia();
+                emit viewerChanged();
+            }
+        }
     }
-    if (m_lastSelectedAnchor.key == from)
+
+    const bool anchorMatched = (m_lastSelectedAnchor.key == from);
+    if (anchorMatched)
         m_lastSelectedAnchor.key = to;
     if (const auto it = m_selectedKeys.constFind(from); it != m_selectedKeys.cend()) {
         AssetLocator moved = *it;
         moved.key = to;
         m_selectedKeys.erase(it);
         m_selectedKeys.insert(to, moved);
+        m_pendingUploadSelections.push_back({from, to, moved, true, m_selectAll, anchorMatched});
+    } else if (anchorMatched) {
+        m_pendingUploadSelections.push_back({from, to, m_lastSelectedAnchor, false, m_selectAll, true});
     }
 
-    const auto displacedIt = m_displacedUploads.find(from);
-    if (displacedIt == m_displacedUploads.end())
-        return;
-    const DisplacedUpload displaced = displacedIt.value();
-    m_displacedUploads.erase(displacedIt);
-
-    const int toIdx = m_rowModel.findAsset(AssetLocator{to, 0, 0}, true);
-    if (toIdx >= 0) {
+    bool selectionUpdated = false;
+    for (auto it = m_pendingUploadSelections.begin(); it != m_pendingUploadSelections.end();) {
+        if (it->uploadKey != from) {
+            ++it;
+            continue;
+        }
+        it->targetKey = to;
+        if (m_explicitSelectionEdits.contains(to)) {
+            it = m_pendingUploadSelections.erase(it);
+            continue;
+        }
+        const int toIdx = findPendingUploadTarget(to, it->hint);
+        if (toIdx < 0) {
+            ++it;
+            continue;
+        }
         const AssetLocator toLoc = m_rowModel.locatorAt(toIdx);
-        if (displaced.focused && m_focused.key == displaced.fallbackFocusKey) {
-            m_focusedIndex = toIdx;
-            m_focused = toLoc;
-            m_focusPicked = displaced.focusPicked;
-            const int row = m_rowModel.rowForAssetIndex(toIdx);
-            if (row >= 0)
-                updateActiveMonthForRow(row);
-            emit focusChanged();
-        }
-        if (displaced.viewer && m_viewerOpen && m_mapViewerAssets.isEmpty()
-            && m_viewer.key == displaced.fallbackViewerKey) {
-            m_viewerIndex = toIdx;
-            m_viewer = toLoc;
-            dropViewerReadAhead();
-            noteViewerPhoto(false);
-            prepareViewerMedia();
-            emit viewerChanged();
-        }
-        if (displaced.anchor && (m_lastSelectedAnchor.key == from || !m_lastSelectedAnchor.isValid()))
-            m_lastSelectedAnchor = toLoc;
-        if (displaced.selected && !m_selectAll) {
+        if (it->hasKey && it->excluded == m_selectAll && !m_selectedKeys.contains(to)) {
             m_selectedKeys.insert(to, toLoc);
-            ++m_selectionRevision;
-            emit selectionChanged();
+            selectionUpdated = true;
         }
-        return;
+        if (it->anchor && (m_lastSelectedAnchor.key == from || !m_lastSelectedAnchor.isValid()))
+            m_lastSelectedAnchor = toLoc;
+        it = m_pendingUploadSelections.erase(it);
     }
-
-    // The replacement photo has not landed in the model yet: point the locators at it so the
-    // reload that brings it in lands on it.
-    if (displaced.focused && m_focused.key == displaced.fallbackFocusKey) {
-        m_focused = AssetLocator{to, 0, 0};
-        m_focusPicked = displaced.focusPicked;
+    if (m_pendingUploadSelections.isEmpty())
+        m_explicitSelectionEdits.clear();
+    if (selectionUpdated) {
+        dropEmptySelectAll();
+        ++m_selectionRevision;
+        emit selectionChanged();
     }
-    if (displaced.viewer && m_viewerOpen && m_mapViewerAssets.isEmpty()
-        && m_viewer.key == displaced.fallbackViewerKey) {
-        m_viewer = AssetLocator{to, 0, 0};
-        m_viewerReplacedKey = displaced.fallbackViewerKey;
-    }
-    if (displaced.anchor && (m_lastSelectedAnchor.key == from || !m_lastSelectedAnchor.isValid()))
-        m_lastSelectedAnchor.key = to;
-    if (displaced.selected && !m_selectAll)
-        m_selectedKeys.insert(to, AssetLocator{to, 0, 0});
 }
 
 // Files still waiting to upload have nothing in iCloud or the cache to copy, export or drag
@@ -6467,7 +6577,10 @@ void Backend::onLibraryCleared() {
         m_indexJob->abandon();
     // Nothing of the old library may stay reachable: views, history, details or pixels.
     m_parked = {};
-    m_displacedUploads.clear();
+    m_pendingUploadFocus = {};
+    m_pendingUploadViewer = {};
+    m_pendingUploadSelections.clear();
+    m_explicitSelectionEdits.clear();
     m_namedPeople.clear();
     if (m_people)
         m_people->clear();
