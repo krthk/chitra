@@ -1448,6 +1448,83 @@ private slots:
         QCOMPARE(backend.totalCount(), 20);
     }
 
+    // Regression: PreviewPreparation must not start writing previews when auth_state=authenticated
+    // arrives before startup's initial cache-limit pass has measured previewBytes against limitBytes.
+    void previewPreparationWaitsForCacheLimitMeasurement() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            chitra::SourceInfo icloud;
+            icloud.sourceId = "icloud";
+            icloud.kind = "icloud";
+            icloud.label = "iCloud Photos";
+            QVERIFY(db.upsertSource(icloud));
+            chitra::CacheManager cache(&db, opts.cacheDir);
+            QVector<chitra::LightAsset> assets;
+            const QByteArray jpg = tinyJpeg();
+            for (const auto &[prefix, day] : {std::pair{QString("new"), QDate(2026, 11, 15)},
+                                              std::pair{QString("old"), QDate(2015, 6, 15)}}) {
+                for (int i = 0; i < 2; ++i) {
+                    chitra::LightAsset a;
+                    a.sourceId = "icloud";
+                    a.assetId = QString("%1-%2").arg(prefix).arg(i);
+                    a.filename = a.assetId + ".jpg";
+                    a.thumbChecksum = "t-" + a.assetId;
+                    a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
+                    a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+                    a.width = 96;
+                    a.height = 72;
+                    assets.push_back(a);
+                    QVERIFY(!cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "jpg", jpg).isEmpty());
+                }
+            }
+            QVERIFY(fixtures::seedAssets(db, "icloud", assets));
+        }
+        // Evict the 2 old thumbnails (preserving 2 previews) while keeping the 2 newest-year thumbnails.
+        const auto capped = chitra::ThumbnailCap::enforce(dbPath, opts.cacheDir, 1);
+        QCOMPARE(capped.evicted, 2);
+        QCOMPARE(chitra::ThumbnailCap::measure(dbPath).previewFiles, 2);
+
+        // Tiny limit (~10 bytes): previewBytes already exceeds limitBytes.
+        QVERIFY(writeConfig(opts, "[cache]\nlimit_gb = 0.00000001\nprepare_previews = true\n"));
+        const QString mock = dir.filePath("auth-only");
+        QVERIFY(write(mock,
+                      "#!/usr/bin/env python3\nimport json, sys\n"
+                      "for line in sys.stdin:\n"
+                      "    msg = json.loads(line)\n"
+                      "    if msg.get('cmd') == 'auth_resume':\n"
+                      "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated'}), flush=True)\n"
+                      "    elif msg.get('cmd') == 'shutdown': break\n"));
+        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        opts.syncExecutable = standIn(mock);
+        opts.autoStartICloud = true;
+
+        // Hold m_ioPool busy so auth_state=authenticated arrives before startup's runCacheLimitEnforce().
+        auto gate = std::make_shared<QSemaphore>(0);
+        int heldWorkers = 0;
+        opts.onIoPool = [gate, &heldWorkers](QThreadPool *pool) {
+            heldWorkers = pool->maxThreadCount();
+            for (int i = 0; i < heldWorkers; ++i)
+                pool->start([gate] { gate->acquire(); });
+        };
+
+        chitra::Backend backend(opts, new FakeFilePicker);
+        const auto releaseGate = qScopeGuard([gate, &heldWorkers] {
+            if (heldWorkers > 0)
+                gate->release(heldWorkers);
+        });
+        QTRY_COMPARE(backend.authState(), QString("authenticated"));
+        // Let the event loop turn while startup's cache measurement is still queued behind gate.
+        QTest::qWait(150);
+        gate->release(std::exchange(heldWorkers, 0));
+        QTRY_COMPARE(backend.thumbnailFiles(), 4);
+        QCOMPARE(chitra::ThumbnailCap::measure(dbPath).previewFiles, 2);
+    }
+
     // Turning Auto off fixes the limit at the one in force; the setter saves it and Auto
     // removes it again.
     void cacheLimitRunsDuringContinuousAssetArrivals() {

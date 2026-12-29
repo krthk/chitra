@@ -965,7 +965,9 @@ private:
     std::unique_ptr<ICloudSource> m_icloudSource;
     std::unique_ptr<PreviewPreparation> m_previews;
     bool m_previewWindowHidden = false;
-    bool m_previewStorageAvailable = true;
+    // Stay false until the startup cache-limit pass measures previewBytes against limitBytes,
+    // so authenticating first never writes previews past a tight cache limit.
+    bool m_previewStorageAvailable = false;
 
     QString m_activeView = QStringLiteral("all");
     QString m_activeSourceId;
