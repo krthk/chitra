@@ -60,7 +60,8 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual(self.skipped(), ["bench-runtime", "bench-static"], name)
 
     def test_pure_python_test_changes_skip_sanitizer_and_bench(self):
-        for name in ("sync/tests/test_server.py", "tests/test_qa.py"):
+        for name in ("sync/tests/test_server.py", "tests/test_qa.py", "tests/test_land.py",
+                     "tests/test_install.py", "bin/build", "bin/land", "bin/test"):
             self.write(name, "new")
             self.commit()
             self.assertEqual(self.skipped(), ["sanitizer", "bench-runtime", "bench-static"], name)
@@ -135,6 +136,20 @@ class ScopeTests(unittest.TestCase):
         self.git("rebase", "-q", "master")
         self.assertEqual(self.scope("pr")["key"], before["pr"])
         self.assertNotEqual(self.scope("bench-runtime")["key"], before["bench-runtime"])
+
+    def test_bench_raw_key_ignores_perf_accepted_so_body_edits_can_recompare(self):
+        self.write("src/main.cpp", "new")
+        self.commit()
+        a = self.scope("bench-runtime", context={})
+        b = self.scope("bench-runtime", context={"body": "Perf-Accepted: rss_steady_mb +2%, cache"})
+        self.assertEqual(a["raw_key"], b["raw_key"])
+        self.assertNotEqual(a["key"], b["key"])
+        self.assertNotEqual(a["acceptance_hash"], b["acceptance_hash"])
+        # Changing bench inputs (noise.json or src/) must invalidate raw_key too.
+        self.write("bench/noise.json", "updated")
+        self.commit()
+        c = self.scope("bench-runtime", context={})
+        self.assertNotEqual(a["raw_key"], c["raw_key"])
 
 
 if __name__ == "__main__":

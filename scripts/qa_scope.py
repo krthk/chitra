@@ -37,21 +37,29 @@ def is_doc(path: str) -> bool:
             or ("/" not in path and path.endswith(".md") and path != "THIRD_PARTY_NOTICES.md"))
 
 
+DEV_ONLY_SCRIPTS = frozenset({"bin/build", "bin/land", "bin/test"})
+
+
 def affects(path: str, profile: str) -> bool:
     if is_doc(path):
         return False
     if profile == "sanitizer":
-        # Pure-Python test suites and packaging never run under ASan/UBSan.
+        # Pure-Python test suites, dev helper scripts, and packaging never run under ASan/UBSan.
         # bench/tests/bench_tests.cpp is a C++ suite, and sync/src + share/index
-        # feed instrumented C++ tests, so exclude only Python test files here.
+        # feed instrumented C++ tests, so exclude only pure-Python test files here.
         return not (
-            path.startswith(("sync/tests/", "packaging/"))
+            path in DEV_ONLY_SCRIPTS
+            or path.startswith(("sync/tests/", "packaging/"))
             or (path.startswith("bench/tests/") and path.endswith(".py"))
-            or re.fullmatch(r"tests/test_qa[^/]*\.py", path)
+            or re.fullmatch(r"tests/test_(?:qa[^/]*|land|install)\.py", path)
         )
     if profile.startswith("bench"):
-        # The bench runs the app without the sidecar, and builds no test.
-        return not (path.startswith(("sync/", "packaging/")) or re.fullmatch(r"tests/[^/]+\.(cpp|h|py)", path))
+        # The bench runs the app without the sidecar, and builds no test or dev wrapper.
+        return not (
+            path in DEV_ONLY_SCRIPTS
+            or path.startswith(("sync/", "packaging/"))
+            or re.fullmatch(r"tests/[^/]+\.(cpp|h|py)", path)
+        )
     return True
 
 
@@ -73,22 +81,30 @@ def acceptance(context: dict) -> str:
 
 
 def scope(root: Path, profile: str, env: dict[str, str], context: dict) -> dict:
-    """{"unchanged", "key", "changed"} for HEAD against its base."""
+    """{"unchanged", "key", "changed", ...} for HEAD against its base."""
     base = qa_bench_base.resolve(root, env)["sha"]
     head_files, base_files = inputs(root, "HEAD", profile), inputs(root, base, profile)
     changed = sorted(p for p in head_files.keys() | base_files.keys() if head_files.get(p) != base_files.get(p))
-    extra = [fingerprint(base_files), acceptance(context)] if profile.startswith("bench") else []
+    is_bench = profile.startswith("bench")
+    base_fp = fingerprint(base_files) if is_bench else ""
+    acc = acceptance(context) if is_bench else ""
+    extra = [base_fp, acc] if is_bench else []
     # Only master is known to be tested in full. A stacked PR's base is not, and GitHub can
     # retarget the PR to master without running CI again.
     on_master = env.get("GITHUB_BASE_REF") in ("master", "main")
-    return {"unchanged": on_master and not changed, "changed": changed,
-            "key": f"qa-green-{profile}-{fingerprint(head_files, *extra)}"}
+    out = {"unchanged": on_master and not changed, "changed": changed,
+           "key": f"qa-green-{profile}-{fingerprint(head_files, *extra)}"}
+    if is_bench:
+        out["raw_key"] = f"qa-bench-raw-{profile}-{fingerprint(head_files, base_fp)}"
+        out["acceptance_hash"] = hashlib.sha256(acc.encode()).hexdigest()[:16]
+    return out
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("profile", choices=PROFILES)
     ap.add_argument("--context", type=Path, help="qa_bench_base.py context output (bench profiles)")
+    ap.add_argument("--prefix", default="", help="prefix for keys written to $GITHUB_OUTPUT")
     args = ap.parse_args()
     if args.profile.startswith("bench") and not args.context:
         ap.error("bench profiles need --context")
@@ -98,8 +114,11 @@ def main() -> int:
     print(f"{len(changed)} changed files can affect {args.profile}: "
           + ", ".join(changed[:10]) + (", ..." if len(changed) > 10 else ""))
     if os.environ.get("GITHUB_OUTPUT"):
+        p = args.prefix
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-            out.write(f"unchanged={str(result['unchanged']).lower()}\nkey={result['key']}\n")
+            out.write(f"{p}unchanged={str(result['unchanged']).lower()}\n{p}key={result['key']}\n")
+            if "raw_key" in result:
+                out.write(f"{p}raw_key={result['raw_key']}\n{p}acceptance_hash={result['acceptance_hash']}\n")
     return 0
 
 

@@ -178,9 +178,50 @@ class QaGateTests(unittest.TestCase):
         ci.mkdir()
         (ci / "arch-snapshot").write_text("2026/12/08\n")
         first = qa.container_image_tag(ci)
+        self.assertEqual(first, f"localhost/chitra-ci:{qa.ci_image_digest(ci)}")
         self.assertEqual(first, qa.container_image_tag(ci))
         (ci / "arch-snapshot").write_text("2026/12/15\n")
         self.assertNotEqual(first, qa.container_image_tag(ci))
+
+    def test_parse_shard_validates_bounds(self):
+        self.assertEqual(qa.parse_shard("1/2"), (1, 2))
+        self.assertEqual(qa.parse_shard("3/3"), (3, 3))
+        for bad in ("0/2", "3/2", "1/0", "1", "a/b"):
+            with self.assertRaises(ValueError, msg=bad):
+                qa.parse_shard(bad)
+
+    def test_shard_expected_reports_check_only_that_shards_suites_and_hidpi(self):
+        req = frozenset({"chitra_tests__catalog.xml", "chitra_ui_tests__grid_1.xml", "chitra_migration_tests.xml"})
+        shard_reports, expect_hidpi = qa.expected_shard_reports(
+            {"chitra_tests_catalog", "chitra_ui_tests_hidpi", "chitra_sync_tests_1"}, req
+        )
+        self.assertEqual(shard_reports, frozenset({"chitra_tests__catalog.xml"}))
+        self.assertTrue(expect_hidpi)
+
+        other_reports, other_hidpi = qa.expected_shard_reports(
+            {"chitra_ui_tests_grid_1", "chitra_migration_tests"}, req
+        )
+        self.assertEqual(other_reports, frozenset({"chitra_ui_tests__grid_1.xml", "chitra_migration_tests.xml"}))
+        self.assertFalse(other_hidpi)
+
+        # In a pinned environment, a shard passes when its own reports + hidpi (if scheduled) exist,
+        # and fails if one of its scheduled reports or its hidpi report is missing.
+        reports_dir = self.root / "reports"
+        reports_dir.mkdir()
+        (reports_dir / "chitra_tests__catalog.xml").write_text("<testsuite><testcase name='ok'/></testsuite>")
+        art1 = self.root / "art1"
+        art1.mkdir()
+        rep1 = {"profile": "pr", "environment": {"pinned": True}, "steps": [{"name": "tests", "status": "PASS"}]}
+        qa.check_unexpected_skips(rep1, art1, reports_dir, shard_reports, expect_hidpi)
+        self.assertEqual(rep1["steps"][-1]["status"], "FAIL")
+        self.assertIn("chitra_ui_tests_hidpi", (art1 / "skips.log").read_text())
+
+        (reports_dir / "chitra_ui_tests_hidpi__GridUiTests.xml").write_text("<testsuite><testcase name='ok'/></testsuite>")
+        art2 = self.root / "art2"
+        art2.mkdir()
+        rep2 = {"profile": "pr", "environment": {"pinned": True}, "steps": [{"name": "tests", "status": "PASS"}]}
+        qa.check_unexpected_skips(rep2, art2, reports_dir, shard_reports, expect_hidpi)
+        self.assertEqual(rep2["steps"][-1]["status"], "PASS")
 
     def test_container_runs_as_the_caller_and_sees_a_worktree_git_dir(self):
         root, common = Path("/w/chitra-wt"), Path("/w/chitra/.git")
