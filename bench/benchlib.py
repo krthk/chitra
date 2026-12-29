@@ -489,11 +489,16 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
         notes.append("the fixture differs between base and head (generator or schema changed): "
                      "differences include the change of workload")
 
-    def accept(row: dict[str, Any], band: str) -> None:
+    def accept(row: dict[str, Any], band: str, raw_change: float | None = None) -> None:
         entry = accepted["entries"].get(row["metric"])
         # A module set has no percentage: any Perf-Accepted line for it covers the new modules.
+        # Derive displayed_pct directly from raw change (matching _fmt_pct's `+.1f%`) to avoid
+        # double-rounding mismatches like 1.5456% -> 1.55 -> 1.6% when the report prints +1.5%.
+        basis = row["change_pct"] if raw_change is None else raw_change
+        displayed_pct = float(f"{basis:.1f}") if (basis is not None and math.isfinite(basis)) else basis
         covered = entry is not None and (row["metric"] in MODULE_METRICS
-                                         or (math.isfinite(row["change_pct"]) and row["change_pct"] <= entry["pct"]))
+                                         or (displayed_pct is not None and math.isfinite(displayed_pct)
+                                             and displayed_pct <= entry["pct"]))
         if mode == "drift":
             row["status"] = "drift" if row["change_pct"] > DRIFT_THRESHOLD_PCT else "ok"
             return
@@ -509,7 +514,8 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
             if entry is not None and not covered:
                 row["detail"] += f"; Perf-Accepted states only +{entry['pct']:g}%"
             elif band == "warn":
-                row["detail"] += f"; needs `Perf-Accepted: {row['metric']} +N%, <reason>` in the PR body"
+                needed = f"+{displayed_pct:g}%" if (displayed_pct is not None and math.isfinite(displayed_pct)) else "+N%"
+                row["detail"] += f"; needs `Perf-Accepted: {row['metric']} {needed}, <reason>` in the PR body"
             else:
                 row["detail"] += (f"; past the fail threshold: needs Perf-Accepted and the owner's "
                                   f"`{APPROVAL_LABEL}` label")
@@ -563,16 +569,16 @@ def compare(doc: dict[str, Any], noise: dict[str, Any] | None = None,
                 row["detail"] += f"; calibration does not support detecting +{TIMING_TARGET_PCT:g}% here"
             elif change > limits["fail"] and slower == compared:
                 row["band"] = "fail"
-                accept(row, "fail")
+                accept(row, "fail", change)
             elif change > limits["fail"]:
                 row["status"] = "report"
                 row["detail"] += "; not consistent, reported only"
         elif change > limits["fail"]:
             row["band"] = "fail"
-            accept(row, "fail")
+            accept(row, "fail", change)
         elif change > limits["warn"]:
             row["band"] = "warn"
-            accept(row, "warn")
+            accept(row, "warn", change)
         if row["band"]:
             row["detail"] += f" [warn > {limits.get('warn', limits['fail']):.2g}%, fail > {limits['fail']:.2g}%]"
         # Drift is independent of the PR acceptance bands: several individually

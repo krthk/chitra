@@ -241,6 +241,78 @@ class GateTests(unittest.TestCase):
         self.assertEqual(status(res, "viewer_sql_statements"), "fail")
         self.assertIn("states only +2%", row(res, "viewer_sql_statements")["detail"])
 
+    def test_perf_accepted_matches_displayed_one_decimal_percentage(self):
+        # 524 -> 532 is +1.5267% (displayed +1.5%) and 647 -> 657 is +1.5456% (also displayed +1.5%,
+        # which double-rounding through round(x, 2) -> 1.55 -> 1.6 would falsely reject).
+        ctx = accepted("Perf-Accepted: viewer_qobjects +1.5%, rounded corners")
+        for base, head in ((524, 532), (647, 657)):
+            unaccepted = benchlib.compare(doc({"viewer_qobjects": ([base] * 3, [head] * 3)}))
+            self.assertIn("needs `Perf-Accepted: viewer_qobjects +1.5%, <reason>`",
+                          row(unaccepted, "viewer_qobjects")["detail"])
+            ok = benchlib.compare(doc({"viewer_qobjects": ([base] * 3, [head] * 3)}), context=ctx)
+            self.assertFalse(ok["failed"])
+            self.assertEqual(status(ok, "viewer_qobjects"), "accepted")
+        over = benchlib.compare(doc({"viewer_qobjects": ([524] * 3, [533] * 3)}), context=ctx)
+        self.assertTrue(over["failed"])
+        self.assertEqual(status(over, "viewer_qobjects"), "fail")
+
+    def test_bench_recompare_cli_reevaluates_cached_samples_without_running(self):
+        import json, subprocess, tempfile
+        runtime_samples = {
+            m: ([0.0] * 3, [0.0] * 3) if pol["class"] == "absolute" else ([100.0] * 3, [100.0] * 3)
+            for m, pol in benchlib.POLICY.items()
+            if pol["part"] == "runtime" and m != "gui_watchdog_stalls"
+        }
+        runtime_samples["viewer_qobjects"] = ([524] * 3, [532] * 3)
+        sample_doc = doc(runtime_samples, parts=["runtime"])
+        sample_doc["bench_version"] = benchlib.BENCH_VERSION
+        sample_doc["base"] = {"label": "aaaa1111"}
+        sample_doc["head"] = {"label": "bbbb2222"}
+        sample_doc["notes"] = ["measured earlier"]
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            raw = t / "raw.json"
+            raw.write_text(json.dumps(sample_doc))
+            ctx_none = t / "ctx-none.json"
+            ctx_none.write_text(json.dumps({"body": "", "labels": [], "commit_messages": []}))
+            ctx_ok = t / "ctx-ok.json"
+            ctx_ok.write_text(json.dumps({
+                "body": "Perf-Accepted: viewer_qobjects +1.5%, rounded corners",
+                "labels": [],
+                "commit_messages": [],
+            }))
+            bench_bin = Path(__file__).resolve().parents[2] / "bin" / "bench"
+            r_fail = subprocess.run([sys.executable, str(bench_bin), "--recompare", str(raw),
+                                     "--part", "runtime", "--context", str(ctx_none),
+                                     "--noise", str(t / "missing-noise.json")],
+                                    capture_output=True, text=True)
+            self.assertEqual(r_fail.returncode, 1, r_fail.stderr)
+            out_json = t / "out.json"
+            r_ok = subprocess.run([sys.executable, str(bench_bin), "--recompare", str(raw),
+                                   "--part", "runtime", "--context", str(ctx_ok),
+                                   "--noise", str(t / "missing-noise.json"), "--out", str(out_json)],
+                                  capture_output=True, text=True)
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            cmp = json.loads((t / "out-compare.json").read_text())
+            self.assertFalse(cmp["failed"])
+            self.assertEqual(status(cmp, "viewer_qobjects"), "accepted")
+            self.assertEqual(cmp["notes"].count("measured earlier"), 1)
+            # In-place --out == --recompare and invalid inputs (bad version, missing part, null base).
+            r_inplace = subprocess.run([sys.executable, str(bench_bin), "--recompare", str(raw),
+                                        "--part", "runtime", "--context", str(ctx_ok),
+                                        "--noise", str(t / "missing-noise.json"), "--out", str(raw)],
+                                       capture_output=True, text=True)
+            self.assertEqual(r_inplace.returncode, 0, r_inplace.stderr)
+            r_wrong_part = subprocess.run([sys.executable, str(bench_bin), "--recompare", str(raw),
+                                           "--part", "static", "--context", str(ctx_ok)],
+                                          capture_output=True, text=True)
+            self.assertEqual(r_wrong_part.returncode, 2)
+            bad = t / "bad.json"
+            bad.write_text(json.dumps({**sample_doc, "base": None}))
+            r_bad = subprocess.run([sys.executable, str(bench_bin), "--recompare", str(bad), "--part", "runtime"],
+                                   capture_output=True, text=True)
+            self.assertEqual(r_bad.returncode, 2)
+
     def test_count_within_measured_noise_passes(self):
         noise = {"metrics": {"layout_sql_statements": {"sigma_pct": 1.0}}}
         res = benchlib.compare(doc({"layout_sql_statements": ([405] * 3, [413] * 3)}), noise)  # +2.0% < 4%
