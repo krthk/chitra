@@ -401,6 +401,17 @@ private slots:
             const qint64 shelf = work.steps();
             QVERIFY2(shelf > 0 && shelf < kPhotos / 5, qPrintable(QString::number(shelf)));
         }
+        // Near a town or two (#894): what is there.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 34.6, longitude = -120.1 WHERE rowid % 1000 = 1;"));
+        chitra::query::Filters near;
+        near.around = {{"One", 34.5, -120.1, 1}};
+        for (int towns = 1; towns <= 2; ++towns) {
+            work.steps();
+            QCOMPARE(catalog.find(near, nullptr, {}, 100, none, &error).nearby.photos.size(), 5);
+            const qint64 steps = work.steps();
+            QVERIFY2(steps > 0 && steps < kPhotos / 5, qPrintable(QString::number(steps)));
+            near.around << chitra::MapTown{"Two", 34.7, -118.0, 1};
+        }
         QCOMPARE(catalog.names(&error).cameras.size(), 3);
         const qint64 cameras = work.steps("asset_details"); // 8 a photo; 18 with each one's row
         QVERIFY2(cameras > 0 && cameras < 12 * kPhotos, qPrintable(QString::number(cameras)));
@@ -821,8 +832,11 @@ private slots:
             if (!QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs))
                 return QString("still running");
             QStringList found;
-            for (int i = 0; i < backend.rowModel()->totalAssets(); ++i)
+            for (int i = 0; i < backend.rowModel()->totalAssets(); ++i) {
+                if (i == backend.rowModel()->snapshot()->nearbyFrom)
+                    found << "|"; // and those taken around it (#894)
                 found << QString::number(all.size() - 1 - all.indexOf(backend.rowModel()->compositeKeyAt(i).section('|', 1)));
+            }
             return found.join(' ');
         };
         const auto read = [&](const QString &typed) {
@@ -848,7 +862,7 @@ private slots:
         // A photo that moved is the old town's no more, and the new one's once it is named again.
         QVERIFY(execSql(dbPath, at(4, "36.98", "-122.03")));
         QCOMPARE(find("monterey"), QString("3"));
-        QCOMPARE(find("santa cruz"), QString("0 1 2"));
+        QCOMPARE(find("santa cruz"), QString("0 1 2 | 4"));
         towns->consider();
         QTRY_VERIFY_WITH_TIMEOUT(towns->isIdle(), kWorkerMs);
         QCOMPARE(find("santa cruz"), QString("0 1 2 4"));
@@ -5388,7 +5402,7 @@ private slots:
         const QStringList ids = {"a", "a0", "a00", "B", "b", "b-1", "Z", "\u00e9", "e\u0301", "\u65e5", "~", "0", "q\"", "s\\", "t\t"};
         const QStringList cameras = {"Apple iPhone 15", "Canon EOS R5", "Sony A7"};
         const int days[] = {0, 20231231, 20240101, 20240101, 20240615, 20250102};
-        int compared = 0, fellBack = 0, photos = 0;
+        int compared = 0, fellBack = 0, photos = 0, nearbyPhotos = 0;
         for (int seed = 1; seed <= 60; ++seed) {
             std::mt19937 random(seed);
             const auto below = [&](int n) { return int(random() % unsigned(n)); };
@@ -5445,11 +5459,18 @@ private slots:
             const auto read = [&](chitra::CatalogFilter filter) {
                 filter.library = db.effectiveLibrary(filter.library);
                 chitra::SnapshotPtr snap = chitra::makeSnapshot();
-                db.beginRead();
-                const bool ok = db.streamGridAssets(filter, -1, [&](const chitra::GridAssetRow &row) {
+                const auto add = [&](const chitra::GridAssetRow &row) {
                     snap->add(row);
                     return true;
-                });
+                };
+                db.beginRead();
+                bool ok = db.streamGridAssets(filter, -1, add);
+                if (filter.hits && filter.hits->nearby) {
+                    snap->nearbyFrom = snap->size();
+                    chitra::CatalogFilter nearby = filter;
+                    nearby.hits = filter.hits->nearby;
+                    ok = db.streamGridAssets(nearby, -1, add) && ok;
+                }
                 db.endRead();
                 snap->text.squeeze();
                 snap->rebuildDays();
@@ -5482,12 +5503,28 @@ private slots:
                 chitra::CatalogFilter filter;
                 filter.library = library;
                 auto shared = std::make_shared<chitra::SearchHits>();
-                shared->keys = hits;
+                if (below(2) == 0) {
+                    shared->keys = hits;
+                } else { // some of them around a town, in an order of their own (#894)
+                    std::vector<qsizetype> around;
+                    for (qsizetype at = 0; at < hits.size(); ++at) {
+                        if (below(3) == 0)
+                            around.push_back(at);
+                        else
+                            shared->keys.add(hits.source(at), hits.id(at));
+                    }
+                    std::shuffle(around.begin(), around.end(), random);
+                    auto nearby = std::make_shared<chitra::SearchHits>();
+                    nearby->ranked = true;
+                    for (const qsizetype at : around)
+                        nearby->keys.add(hits.source(at), hits.id(at));
+                    shared->nearby = nearby;
+                }
                 filter.hits = shared;
                 filter.firstDay = firstDay;
                 filter.lastDay = lastDay;
                 const chitra::SnapshotPtr sql = read(filter);
-                const chitra::SnapshotPtr ram = chitra::pickHits(*memory, hits, firstDay, lastDay);
+                const chitra::SnapshotPtr ram = chitra::pickHits(*memory, *shared, firstDay, lastDay);
                 QVERIFY(sql);
                 const QByteArray where = QByteArray("seed ") + QByteArray::number(seed) + " library " + QByteArray::number(int(library))
                     + " days " + QByteArray::number(firstDay) + ".." + QByteArray::number(lastDay);
@@ -5499,6 +5536,8 @@ private slots:
                 }
                 QVERIFY2(inMemory(hits), where);
                 QCOMPARE(keysOf(*ram), keysOf(*sql));
+                QCOMPARE(ram->nearbyFrom, sql->nearbyFrom);
+                nearbyPhotos += ram->size() - ram->ownCount();
                 if (exact) {
                     for (int i = 0; i < sql->size(); ++i)
                         QVERIFY2(ram->photo(i) == sql->photo(i), where + " photo " + QByteArray::number(i));
@@ -5594,7 +5633,7 @@ private slots:
                 return;
         }
         qInfo("%d searches compared (%d photos), %d read from the catalog", compared, photos, fellBack);
-        QVERIFY(compared > 1500 && photos > 20000 && fellBack > 300); // both ways, many times
+        QVERIFY(compared > 1500 && photos > 20000 && nearbyPhotos > 2000 && fellBack > 300); // both ways, many times
     }
 
     // A search after a ranked one, which the catalog read, is still taken from memory. A photo deleted or hidden after

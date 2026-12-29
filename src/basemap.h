@@ -80,11 +80,20 @@ public:
     QVector<LabelItem> visibleLabels(double centerWorldX, double centerWorldY, double zoom,
                                      double viewportWidth, double viewportHeight);
 
+    // How far from a place the city or town it is named after can be.
+    static constexpr double kMaxNamedKm = 90.0;
     // Offline reverse geocoding: the city or town (within maxKm) a place is best named after, or
     // state/country. A city counts as nearer by as far as it reaches from its point on the map.
-    QString nearestPlaceName(double lat, double lon, double maxKm = 90.0);
+    QString nearestPlaceName(double lat, double lon, double maxKm = kMaxNamedKm);
     // The city or town nearestPlaceName() names a place after; empty where it names a state or country.
-    QString nearestTownName(double lat, double lon, double maxKm = 90.0);
+    QString nearestTownName(double lat, double lon, double maxKm = kMaxNamedKm);
+    // Every city and town, whose name (UTF-8) lasts as long as the call. Don't ask the map anything meanwhile.
+    void eachTown(const std::function<void(QByteArrayView name, double lat, double lon, double reachKm)> &found);
+    // Those of exactly that name, which several towns can have: a place that nearestTownName() names so is named after
+    // the one whose edge is nearest.
+    QVector<MapTown> townsNamed(const QString &name);
+    // Those whose point is at most that far away.
+    QVector<MapTown> townsWithin(double lat, double lon, double km);
     // Which labels the names above come from (a hash): another map may name a place otherwise. Empty
     // when there is no map.
     QByteArray labelsDigest();

@@ -401,6 +401,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/chitra_tests_cli.cpp` | `CliTests` | command line, MCP, regions |
 | `tests/chitra_tests_export.cpp` | `ExportTests` | export, drag out, Open with, portals |
 | `tests/chitra_tests_media.cpp` | `MediaTests` | images, caches, video, slideshow, map |
+| `tests/chitra_tests_nearby.cpp` | `NearbyTests` | the photos around a town: the query, the grid's section, the towns only near photos |
 | `tests/chitra_tests_search.cpp` | `SearchTests` | search, people, the image index |
 | `tests/chitra_tests_searchshelf.cpp` | `SearchShelfTests` | the shelf under the search field, the order of chips, places and stretches of dates |
 | `tests/chitra_tests_settings.cpp` | `SettingsTests` | config, theme, translations, app startup |

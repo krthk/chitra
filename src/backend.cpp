@@ -3295,8 +3295,9 @@ void Backend::showSearch(SearchResultPtr result) {
         return;
     }
     // The photos a search found, picked from that library on the loader's thread instead of read back one by one
-    // (#862): 18 ms instead of 530 for 174,000 of 300,000. A ranked search keeps the order of its ranking.
-    if (base && filter.hits && !filter.hits->ranked) {
+    // (#862): 18 ms instead of 530 for 174,000 of 300,000. A ranked search keeps the order of its ranking, but one
+    // with photos around a town only (#894) has nothing ranked to keep.
+    if (base && filter.hits && (!filter.hits->ranked || filter.hits->keys.size() == 0)) {
         m_loader->startSearchInMemory(m_loadGeneration, filter, std::move(base), m_counts, m_rowModel.newCutoffEpochMs(), m_recentSinceMs);
         return;
     }

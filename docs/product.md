@@ -782,6 +782,7 @@ where nearly all photos are of one), a collage (too small on a tile), and states
 500 people, in Info, search and on the Places map when zoomed in, for 5 MB (up to 10 MB was fine), as long as nothing gets
 slower. Photos are named after real towns, not neighborhoods, and those inside a large city after the city. Only general
 rules decide it (people, distance, GeoNames' kinds of places), none for a certain city or country. Next, a search for a
-town also brings up the photos taken around it, after the town's own.
+town also brings up the photos taken around it, after the town's own (#894): within 25 km of its edge, the closest town
+first. A town that only has photos near it is offered, never assumed: many are common words.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

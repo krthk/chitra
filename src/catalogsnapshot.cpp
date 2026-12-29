@@ -8,6 +8,8 @@
 #include <atomic>
 #include <climits>
 #include <iterator>
+#include <numeric>
+#include <vector>
 
 namespace chitra {
 
@@ -224,19 +226,25 @@ void GridPhotos::add(const LightAsset &a) {
 
 void CatalogSnapshot::rebuildDays() {
     days.clear();
-    const int n = int(items.size());
-    if (ranked) {
-        if (n > 0)
-            days = {DayGroup{0, 0, n}};
-        return;
-    }
-    for (int i = 0; i < n;) {
+    if (nearbyFrom >= size())
+        nearbyFrom = -1;
+    const int n = ownCount();
+    if (ranked && n > 0)
+        days = {DayGroup{0, 0, n}};
+    for (int i = 0; !ranked && i < n;) {
         int end = i + 1;
         while (end < n && items[end].localDay == items[i].localDay)
             ++end;
         days.push_back(DayGroup{items[i].localDay, i, end - i});
         i = end;
     }
+    nearbyByDate.clear();
+    if (nearbyFrom < 0)
+        return;
+    days.push_back(DayGroup{kNearbyDay, n, size() - n});
+    nearbyByDate.resize(size() - n);
+    std::iota(nearbyByDate.begin(), nearbyByDate.end(), n);
+    std::sort(nearbyByDate.begin(), nearbyByDate.end(), [this](int a, int b) { return gridOrderBefore(photo(a), photo(b)); });
 }
 
 void CatalogSnapshot::setSkeleton(const QVector<QPair<int, int>> &dayCounts) {
@@ -417,28 +425,44 @@ SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay) 
     return out;
 }
 
-SnapshotPtr pickHits(const CatalogSnapshot &library, const PhotoKeys &hits, int firstDay, int lastDay) {
-    if (!library.fullyLoaded() || library.ranked)
+SnapshotPtr pickHits(const CatalogSnapshot &library, const SearchHits &hits, int firstDay, int lastDay) {
+    if (!library.fullyLoaded() || library.ranked || library.nearbyFrom >= 0 || (hits.ranked && hits.keys.size() > 0))
         return nullptr;
     SnapshotPtr out = makeSnapshot();
     out->text = library.text;
     out->maxRowid = library.maxRowid;
     const int minDay = firstDay > 0 ? firstDay : (lastDay > 0 ? 1 : INT_MIN);
     const int maxDay = lastDay > 0 ? lastDay : INT_MAX;
-    const PhotoKeys::Lookup lookup(hits);
+    static const PhotoKeys kNone;
+    const PhotoKeys &own = hits.keys, &around = hits.nearby ? hits.nearby->keys : kNone;
+    const PhotoKeys::Lookup lookup(own), lookupAround(around);
     qsizetype found = 0, next = 0; // the hits are newest first too: mostly the next one
-    for (qsizetype i = 0; i < library.items.size() && found < hits.size(); ++i) {
+    qsizetype foundAround = 0;
+    std::vector<int> nearby(size_t(around.size()), -1); // where each is in the library
+    for (qsizetype i = 0; i < library.items.size() && (found < own.size() || foundAround < around.size()); ++i) {
         const GridPhoto photo = library.photo(int(i));
-        const qsizetype at = lookup.find(photo.source(), photo.field(GridText::AssetId), next);
-        if (at < 0)
-            continue;
-        ++found;
-        next = at + 1;
-        if (photo.localDay >= minDay && photo.localDay <= maxDay)
-            out->items.push_back(library.items.at(i));
+        const std::string_view source = photo.source(), id = photo.field(GridText::AssetId);
+        const bool wanted = photo.localDay >= minDay && photo.localDay <= maxDay;
+        if (const qsizetype at = found < own.size() ? lookup.find(source, id, next) : -1; at >= 0) {
+            ++found;
+            next = at + 1;
+            if (wanted)
+                out->items.push_back(library.items.at(i));
+        } else if (const qsizetype near = foundAround < around.size() ? lookupAround.find(source, id) : -1; near >= 0) {
+            ++foundAround;
+            if (wanted)
+                nearby[size_t(near)] = int(i);
+        }
     }
-    if (found < hits.size())
+    if (found < own.size() || foundAround < around.size())
         return nullptr;
+    out->ranked = hits.ranked;
+    out->nearbyFrom = out->size();
+    out->nearbyTown = hits.nearbyTown;
+    for (const int at : nearby) {
+        if (at >= 0)
+            out->items.push_back(library.items.at(at));
+    }
     out->rebuildDays();
     out->loaded = out->size();
     out->revision = library.revision;

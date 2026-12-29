@@ -52,6 +52,19 @@ QVector<QStringList> people(const SearchQuery &query) {
     return all;
 }
 
+// The place of a search's photos around it (#894), as its chip names it; empty with several.
+QString townOf(const SearchQuery &query) {
+    QString town;
+    for (const SearchChip &chip : query.chips) {
+        if (chip.kind != SearchChip::Place)
+            continue;
+        if (!town.isEmpty())
+            return {};
+        town = chip.isNearTown() ? chip.names.value(0) : chip.label;
+    }
+    return town;
+}
+
 const char *kindKey(SearchChip::Kind kind) {
     static constexpr const char *kKeys[] = {"person", "date", "words", "place", "album", "kind", "camera"};
     return kKeys[kind];
@@ -95,6 +108,11 @@ SearchNames searchNames(const query::Names &found) {
     // After them: where a country or state has a town's name, it is read first.
     for (const query::Names::Town &town : found.towns)
         names.add({town.name, town.label}, {SearchChip::Place, town.label, {}, {town.name}, 0, 0, SearchChip::kTown});
+    QVector<NearTowns::Town> near;
+    near.reserve(found.near.size());
+    for (const query::Names::NearTown &town : found.near)
+        near.append({town.town, town.where});
+    names.setNear(NearTowns(near));
     for (const query::Names::Album &album : found.albums)
         names.add({album.title}, {SearchChip::Album, album.title.simplified(), {}, {album.id}});
     addKinds(&names);
@@ -414,6 +432,14 @@ bool SearchController::pickTown(const QString &name, const QVariant &typed) {
     return pick(*town, typed);
 }
 
+bool SearchController::pickNearTown(double lat, double lon, const QVariant &typed) {
+    std::optional<SearchChip> town = m_names ? m_names->near().at(lat, lon) : std::nullopt;
+    if (!town || std::any_of(picked().chips.cbegin(), picked().chips.cend(), [&](const SearchChip &chip) { return chip.sameAs(*town); }))
+        return false;
+    town->typed = town->names.first(); // what Backspace turns it back into: its name, not the label's "Near"
+    return pick(*town, typed);
+}
+
 bool SearchController::pickDates(int firstDay, int lastDay, const QVariant &typed) {
     if (!dateOf(firstDay).isValid() || !dateOf(lastDay).isValid())
         return false;
@@ -578,6 +604,8 @@ query::Filters SearchController::filtersFor(const QVector<SearchChip> &chips, Li
             filters.to = dateOf(chip.lastDay);
         } else if (chip.kind == SearchChip::Place && chip.id == SearchChip::kTown)
             filters.towns << chip.names;
+        else if (chip.isNearTown())
+            filters.around << chip.near;
         else if (chip.isNoLocation())
             filters.noLocation = true;
         else if (chip.kind == SearchChip::Place)
@@ -613,24 +641,27 @@ void SearchController::findInIndex(const QByteArray &described) {
     const bool ranked = !m_query.text.isEmpty();
     // A photo without a location is in no place: how many of those match a description too (#664).
     const bool placed = ranked && hasPlace(m_query);
-    m_pool.start([this, generation = m_generation.load(), ranked, placed, filters = filters(), wanted, described, paths = m_paths]() mutable {
+    m_pool.start([this, generation = m_generation.load(), ranked, placed, town = townOf(m_query), filters = filters(), wanted, described, paths = m_paths]() mutable {
         QString error;
-        query::Matches matches;
+        query::Found found;
         qsizetype unlocated = 0;
         PhotoLook look; // the first match's: the picture of a recent search
         IndexReader index(paths.dataDir);
         index.setStop([this, generation] { return generation != m_generation; });
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
         if (index.open(!wanted.words.isEmpty()) && (!ranked || index.describedVector(described, &wanted.vector)) && catalog.open(&error)) {
-            matches = catalog.match(filters, index, wanted, ranked ? kMaxRanked : std::numeric_limits<int>::max(), &error);
+            found = catalog.find(filters, &index, wanted, ranked ? kMaxRanked : std::numeric_limits<int>::max(),
+                                 [this, generation] { return generation != m_generation; }, &error);
             if (placed && error.isEmpty()) {
                 filters.regions.clear();
                 filters.towns.clear();
+                filters.around.clear();
                 filters.noLocation = true;
                 unlocated = catalog.match(filters, index, wanted, 1, &error).total;
             }
-            if (index.failure().code.isEmpty() && !matches.photos.isEmpty())
-                look = index.look(matches.photos.first().source, matches.photos.first().id);
+            const auto &photos = found.photos.photos.isEmpty() ? found.nearby.photos : found.photos.photos;
+            if (index.failure().code.isEmpty() && !photos.isEmpty())
+                look = index.look(photos.first().source, photos.first().id);
         }
         if (!index.failure().code.isEmpty()) {
             QMetaObject::invokeMethod(this, [this, generation, failure = index.failure()] {
@@ -639,35 +670,45 @@ void SearchController::findInIndex(const QByteArray &described) {
             }, Qt::QueuedConnection);
             return;
         }
-        showHits(generation, matches, ranked, error, unlocated, look);
+        showHits(generation, found, ranked, town, error, unlocated, look);
     });
 }
 
 void SearchController::findInCatalog() {
-    m_pool.start([this, generation = m_generation.load(), filters = filters(), paths = m_paths] {
+    m_pool.start([this, generation = m_generation.load(), town = townOf(m_query), filters = filters(), paths = m_paths] {
         QString error;
-        query::Matches matches;
+        query::Found found;
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
         if (catalog.open(&error))
-            matches = catalog.match(filters, [this, generation] { return generation != m_generation; }, &error);
-        showHits(generation, matches, false, error);
+            found = catalog.find(filters, nullptr, {}, std::numeric_limits<int>::max(), [this, generation] { return generation != m_generation; }, &error);
+        showHits(generation, found, false, town, error);
     });
 }
 
-void SearchController::showHits(int generation, const query::Matches &matches, bool ranked, const QString &error, qsizetype unlocated,
+void SearchController::showHits(int generation, const query::Found &found, bool ranked, const QString &nearbyTown, const QString &error, qsizetype unlocated,
                                 const PhotoLook &look) {
     if (generation != m_generation)
         return;
-    auto found = std::make_shared<SearchHits>();
-    found->ranked = ranked;
-    for (const query::Matches::Match &photo : matches.photos) {
-        const QByteArray source = photo.source.toUtf8(), id = photo.id.toUtf8();
-        found->keys.add({source.constData(), size_t(source.size())}, {id.constData(), size_t(id.size())});
+    const auto hitsOf = [](const query::Matches &matches, bool ranked) {
+        auto hits = std::make_shared<SearchHits>();
+        hits->ranked = ranked;
+        for (const query::Matches::Match &photo : matches.photos) {
+            const QByteArray source = photo.source.toUtf8(), id = photo.id.toUtf8();
+            hits->keys.add({source.constData(), size_t(source.size())}, {id.constData(), size_t(id.size())});
+        }
+        return hits;
+    };
+    const bool onlyNearby = found.photos.photos.isEmpty() && !found.nearby.photos.isEmpty(); // and so without a day to show
+    const auto all = hitsOf(found.photos, ranked || onlyNearby);
+    if (!found.nearby.photos.isEmpty()) {
+        all->nearby = hitsOf(found.nearby, true);
+        all->nearbyTown = nearbyTown;
     }
-    const SearchHitsPtr hits = std::move(found);
-    const QString cover = matches.photos.isEmpty() ? QString() : matches.photos.first().source + QLatin1Char('|') + matches.photos.first().id;
-    QMetaObject::invokeMethod(this, [this, generation, hits, capped = ranked && matches.total > kMaxRanked, weak = !matches.weakPeople.isEmpty(), error, cover,
-                                     unlocated, look] {
+    const SearchHitsPtr hits = all;
+    const query::Matches &first = onlyNearby ? found.nearby : found.photos;
+    const QString cover = first.photos.isEmpty() ? QString() : first.photos.first().source + QLatin1Char('|') + first.photos.first().id;
+    const bool capped = ranked && std::max(found.photos.total, found.nearby.total) > kMaxRanked;
+    QMetaObject::invokeMethod(this, [this, generation, hits, capped, weak = !first.weakPeople.isEmpty(), error, cover, unlocated, look] {
         if (generation != m_generation)
             return;
         if (!error.isEmpty())

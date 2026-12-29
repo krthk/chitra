@@ -13,9 +13,11 @@
 
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "catalogsnapshot.h"
 #include "indexquestion.h"
+#include "placedata.h"
 
 namespace chitra {
 
@@ -26,21 +28,27 @@ struct SearchChip {
     QString typed;     // what the user wrote for it, to turn it back into text
     // Person: any of these people, by their full names, or one by id (openPerson). Album: any of these
     // ids, which share the title. Camera: its "make model". Place: its Regions::key(), which outlasts its id, or
-    // a town's name.
+    // a town's name; for kNearTown as it is shown, "Springfield, Missouri".
     QStringList names;
     int firstDay = 0;  // Date: the days it covers, as local_day (yyyymmdd)
     int lastDay = 0;
-    int id = 0;        // Place: in Regions, kTown or kNoLocation. MediaType: a MediaKind bit, or kFavorites
+    int id = 0;        // Place: in Regions, kTown, kNearTown or kNoLocation. MediaType: a MediaKind bit, or kFavorites
+
+    MapTown near{};    // Place, kNearTown: which town, without its name
 
     static constexpr int kFavorites = 0;
     static constexpr int kTown = -2; // Place: the photos the info panel names after the town (#744)
     // Place: the photos without a location, which no place has (#664). Offered by a search with a place, not typed.
     static constexpr int kNoLocation = -1;
 
+    // Place: the photos taken near a town that none is named after (#894).
+    static constexpr int kNearTown = -3;
+
+    bool isNearTown() const { return kind == Place && id == kNearTown; }
     bool isNoLocation() const { return kind == Place && id == kNoLocation; }
     bool sameAs(const SearchChip &other) const { // whatever was typed for it
         return kind == other.kind && names == other.names && firstDay == other.firstDay && lastDay == other.lastDay && id == other.id
-            && (kind != Words || label == other.label);
+            && near == other.near && (kind != Words || label == other.label);
     }
 };
 
@@ -59,6 +67,9 @@ void groupChips(QVector<SearchChip> *chips);
 // Its `typed` reads back as the same days.
 SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale);
 
+// The chip for the photos near a town, as the map has it, with where it is if another has its name.
+SearchChip nearTownChip(const MapTown &town, const QString &where);
+
 struct SearchQuery {
     QVector<SearchChip> chips; // all must match
     QString text;              // describes the picture; empty: only exact parts
@@ -69,14 +80,53 @@ struct SearchQuery {
     bool isViewFilter() const;
 };
 
+// The towns near photos that no photo is named after (#894), by name. There can be tens of thousands, so their names
+// share two blocks of text and nothing is made of one until it is asked for.
+class NearTowns {
+public:
+    struct Town {
+        MapTown town;
+        QString where; // see nearTownChip()
+    };
+    NearTowns() = default;
+    explicit NearTowns(const QVector<Town> &towns);
+
+    // Those of that name (nameKey()), the farthest reaching first, and how many words the longest name has.
+    QVector<SearchChip> called(const QString &key) const;
+    qsizetype longest() const { return m_longest; }
+    // Those with a word that this one starts, both folded: at most so many, the farthest reaching first, then by name.
+    QVector<SearchChip> starting(const QString &word, qsizetype most) const;
+    std::optional<SearchChip> at(double lat, double lon) const;
+
+private:
+    struct Entry {
+        double lat, lon;
+        int key;  // where it begins in m_keys, which has each key after a line break, in order
+        int name; // in m_names, up to a line break
+        float reachKm;
+        int where; // in m_wheres; -1: none
+    };
+    QStringView keyOf(const Entry &entry) const;
+    SearchChip chip(const Entry &entry) const;
+
+    std::vector<Entry> m_entries; // by key
+    QString m_keys;
+    QByteArray m_names; // UTF-8
+    QStringList m_wheres;
+    qsizetype m_longest = 0;
+};
+
 // What can be meant by name, ready to look up on every keystroke.
 class SearchNames {
 public:
     void addPerson(const QString &name); // whole, or by a first name, which several can share
     // By any of `names`. Words with several meanings are read in the order those were added.
     void add(const QStringList &names, const SearchChip &meaning);
+    void setNear(NearTowns towns) { m_near = std::move(towns); }
 
-    QVector<SearchChip> meanings(const QString &key) const { return m_called.value(key); }
+    // Those near a town come last: such a town is never the first meaning of a word.
+    QVector<SearchChip> meanings(const QString &key) const { return m_called.value(key) + m_near.called(key); }
+    const NearTowns &near() const { return m_near; }
     qsizetype longest() const { return m_longest; } // in words
     // In scripts without spaces, where a name can be anywhere in a run of characters. Longest first.
     const QStringList &unspaced() const { return m_unspaced; }
@@ -92,6 +142,7 @@ private:
     QHash<QString, SearchChip> m_towns; // by name
     qsizetype m_longest = 1;
     QStringList m_unspaced;
+    NearTowns m_near;
 };
 
 // Words the user reads another way than by default.

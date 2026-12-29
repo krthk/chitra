@@ -155,6 +155,10 @@ struct GridPhotos {
     void add(const LightAsset &a); // without the flags only the grid keeps
 };
 
+// DayGroup::localDay of the last group of a search for a town: the photos taken around it (#894). It comes after every
+// day, also after 0, the photos without a date.
+constexpr int kNearbyDay = -1;
+
 struct DayGroup {
     int localDay = 0;
     int first = 0; // index of the day's first asset
@@ -200,6 +204,9 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
 struct SearchHits {
     PhotoKeys keys;      // best first, or newest first
     bool ranked = false; // in that order and without days, not by date
+    // Below them, under a heading of their own: the photos taken around the town, in this order (#894). Null: none.
+    std::shared_ptr<const SearchHits> nearby;
+    QString nearbyTown; // of the heading; empty: there are several
 };
 using SearchHitsPtr = std::shared_ptr<const SearchHits>;
 
@@ -267,7 +274,9 @@ struct CatalogCounts {
 
 // items' size is the total of photos; those at >= loaded are placeholders.
 struct CatalogSnapshot : GridPhotos {
-    QVector<DayGroup> days;   // strictly decreasing localDay; a ranked snapshot is one group, of day 0
+    // Strictly decreasing localDay; a ranked snapshot is one group, of day 0. After either, the photos of a search's
+    // SearchHits::nearby are one of kNearbyDay, whatever days they were taken on.
+    QVector<DayGroup> days;
     bool ranked = false;      // items are in a search's order (complete from the start), not by date
     int loaded = 0;           // items[0, loaded) carry data (startup fills the rest in chunks)
     qint64 maxRowid = 0;      // assets.rowid high-water mark this snapshot was read at
@@ -275,9 +284,16 @@ struct CatalogSnapshot : GridPhotos {
     // there, none of its photos' edits changed, though a snapshot cut from another can't know their hash (#864).
     qint64 revision = 0;
 
-    bool fullyLoaded() const { return loaded >= items.size(); }
+    int nearbyFrom = -1;      // items[nearbyFrom, size()) are those; -1: none
+    QString nearbyTown;       // SearchHits::nearbyTown
+    QVector<int> nearbyByDate; // their indices in grid order, to find one by when it was taken
 
-    // Rebuilds days from items' localDay (items must already be grouped by day, unless ranked).
+    bool fullyLoaded() const { return loaded >= items.size(); }
+    // How many photos come before those: all, mostly.
+    int ownCount() const { return nearbyFrom < 0 ? size() : nearbyFrom; }
+
+    // Rebuilds days from items' localDay (items must already be grouped by day, unless ranked) and nearbyFrom, with
+    // nearbyByDate. No photo at nearbyFrom: there are none.
     void rebuildDays();
     // Days from (localDay, count) pairs in grid order; items are sized to the total.
     void setSkeleton(const QVector<QPair<int, int>> &dayCounts);
@@ -318,9 +334,9 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
 // Shares source's GridText arenas without copying strings. Requires source.daysMonotonic().
 SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay);
 // The photos of `hits` in `library`, a whole library's snapshot in grid order, taken on days in [firstDay, lastDay] as
-// sliceDays() takes them, in library's order and sharing its text: what CatalogDb::streamGridAssets reads for a search
-// that isn't ranked, while library is the catalog's (#862). Null when library lacks one of the hits, which only the
+// sliceDays() takes them, in library's order, then its nearby ones in theirs, and sharing its text: what CatalogLoader
+// reads for a search that isn't ranked, or has nearby photos only, while library is the catalog's (#862). Null when library lacks one of the hits, which only the
 // catalog has then, or isn't fully loaded.
-SnapshotPtr pickHits(const CatalogSnapshot &library, const PhotoKeys &hits, int firstDay, int lastDay);
+SnapshotPtr pickHits(const CatalogSnapshot &library, const SearchHits &hits, int firstDay, int lastDay);
 
 } // namespace chitra

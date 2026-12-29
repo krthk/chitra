@@ -18,11 +18,31 @@ namespace {
 
 const QVector<int> kNoRows{0};
 
-// What a dense row can change: it is never a header, so it has no label. (Under day headers
+// What a dense row can change without nearby photos: it is never a header, so it has no label. (Under day headers
 // the same row can turn from a header into tiles, which changes every role.)
 const QList<int> kDenseRowRoles{PhotoRowModel::LocalDayRole, PhotoRowModel::HeaderCountRole,
                                 PhotoRowModel::RowStartIndexRole, PhotoRowModel::RowTileCountRole,
                                 PhotoRowModel::RowTilesRole};
+
+// Dense rows: the photos of a view one after the other, and for a search with nearby photos its own, a heading, and
+// those from a row of their own.
+int rowsOf(int photos, int columns) {
+    return (photos + columns - 1) / columns;
+}
+
+int denseHeadingRow(const CatalogSnapshot &snap, int columns) { // -1: none
+    return snap.nearbyFrom < 0 ? -1 : rowsOf(snap.nearbyFrom, columns);
+}
+
+int denseRowCount(const CatalogSnapshot &snap, int columns) {
+    const int own = rowsOf(snap.ownCount(), columns);
+    return snap.nearbyFrom < 0 ? own : own + 1 + rowsOf(snap.size() - snap.nearbyFrom, columns);
+}
+
+int denseRowOf(const CatalogSnapshot &snap, int flatIndex, int columns) {
+    return flatIndex < snap.ownCount() || snap.nearbyFrom < 0 ? flatIndex / columns
+        : denseHeadingRow(snap, columns) + 1 + (flatIndex - snap.nearbyFrom) / columns;
+}
 
 bool splitKey(const QString &compositeKey, QByteArray *sourceId, QByteArray *assetId) {
     const int bar = int(compositeKey.indexOf(QLatin1Char('|')));
@@ -57,7 +77,7 @@ QVector<int> PhotoRowModel::computeFirstRows(const CatalogSnapshot &snap, int co
 
 int PhotoRowModel::structuralRowCount() const {
     if (dense())
-        return (m_snap && !m_snap->items.isEmpty()) ? (m_snap->size() + m_columns - 1) / m_columns : 0;
+        return m_snap ? denseRowCount(*m_snap, m_columns) : 0;
     if (!m_transition.active)
         return m_firstRow.last();
     const auto &oldRows = m_transition.oldFirstRow;
@@ -91,10 +111,12 @@ PhotoRowModel::GridRow PhotoRowModel::rowAt(int row) const {
     if (dense()) {
         if (!m_snap || row < 0 || row >= structuralRowCount())
             return out;
-        const int start = row * m_columns;
-        const int count = qMin(m_columns, m_snap->size() - start);
+        const int heading = denseHeadingRow(*m_snap, m_columns);
+        const bool nearby = heading >= 0 && row > heading;
+        out.isHeader = row == heading;
+        const int start = out.isHeader ? m_snap->nearbyFrom : nearby ? m_snap->nearbyFrom + (row - heading - 1) * m_columns : row * m_columns;
+        const int count = out.isHeader ? m_snap->size() - start : qMin(m_columns, (nearby ? m_snap->size() : m_snap->ownCount()) - start);
         const int d = m_snap->dayOfAsset(start);
-        out.isHeader = false;
         out.localDay = d >= 0 ? m_snap->days[d].localDay : 0;
         out.startIndex = start;
         out.count = count;
@@ -129,13 +151,13 @@ QVariant PhotoRowModel::data(const QModelIndex &index, int role) const {
             return {};
         const GridRow r = rowAt(index.row());
         switch (role) {
-        case IsHeaderRole:      return false;
+        case IsHeaderRole:      return r.isHeader;
         case LocalDayRole:      return r.localDay;
-        case HeaderLabelRole:   return QString();
+        case HeaderLabelRole:   return r.isHeader ? sectionLabel(*m_snap, m_snap->days.last()) : QString();
         case HeaderCountRole:   return r.count;
         case RowStartIndexRole: return r.startIndex;
         case RowTileCountRole:  return r.count;
-        case RowTilesRole:      return gridTiles(*m_snap, r.startIndex, r.count);
+        case RowTilesRole:      return r.isHeader ? QVariantList{} : gridTiles(*m_snap, r.startIndex, r.count);
         default:
             return {};
         }
@@ -151,7 +173,7 @@ QVariant PhotoRowModel::data(const QModelIndex &index, int role) const {
     switch (role) {
     case IsHeaderRole:      return header;
     case LocalDayRole:      return day.localDay;
-    case HeaderLabelRole:   return header ? formatDayLabel(day.localDay) : QString();
+    case HeaderLabelRole:   return header ? sectionLabel(*loc.snap, day) : QString();
     case HeaderCountRole:   return count;
     case RowStartIndexRole: return start;
     case RowTileCountRole:  return count;
@@ -203,7 +225,7 @@ void PhotoRowModel::setColumns(int cols) {
 
     if (dense()) {
         const int oldCount = structuralRowCount();
-        const int newCount = (m_snap->size() + clamped - 1) / clamped;
+        const int newCount = denseRowCount(*m_snap, clamped);
         QVector<int> next = computeFirstRows(*m_snap, clamped);
         if (newCount > oldCount) {
             beginInsertRows(QModelIndex(), oldCount, newCount - 1);
@@ -221,7 +243,7 @@ void PhotoRowModel::setColumns(int cols) {
         }
         const int kept = qMin(oldCount, newCount);
         if (kept > 0)
-            emit dataChanged(index(0), index(kept - 1), kDenseRowRoles);
+            emit dataChanged(index(0), index(kept - 1), m_snap->nearbyFrom < 0 ? kDenseRowRoles : QList<int>());
         emit columnsChanged();
         notifyAssetsChanged();
         return;
@@ -373,9 +395,18 @@ void PhotoRowModel::applyDenseUpdate(SnapshotPtr next, int firstChangedDay) {
     const int common = qMin(m_snap->size(), next->size());
     while (first < common && m_snap->photo(first) == next->photo(first))
         ++first;
-    const int firstRow = first / m_columns;
+    int firstRow = 0;
+    if (m_snap->nearbyFrom == next->nearbyFrom) {
+        firstRow = denseRowOf(*next, first, m_columns);
+    } else { // the heading moves, and the last row above it may be another
+        first = std::min({first, m_snap->ownCount(), next->ownCount()});
+        firstRow = first / m_columns;
+    }
+    // The heading above them says how many there are.
+    const bool recounted = next->nearbyFrom >= 0 && next->size() != m_snap->size();
+    const QList<int> roles = m_snap->nearbyFrom < 0 && next->nearbyFrom < 0 ? kDenseRowRoles : QList<int>();
     const int oldCount = structuralRowCount();
-    const int newCount = (next->size() + m_columns - 1) / m_columns;
+    const int newCount = denseRowCount(*next, m_columns);
     const auto adopt = [&] {
         m_snap = std::move(next);
         m_firstRow = computeFirstRows(*m_snap, m_columns);
@@ -391,8 +422,10 @@ void PhotoRowModel::applyDenseUpdate(SnapshotPtr next, int firstChangedDay) {
     } else {
         adopt();
     }
+    if (recounted)
+        firstRow = std::min(firstRow, denseHeadingRow(*m_snap, m_columns));
     if (firstRow < newCount)
-        emit dataChanged(index(firstRow), index(newCount - 1), kDenseRowRoles);
+        emit dataChanged(index(firstRow), index(newCount - 1), roles);
     rebuildBuckets();
     notifyAssetsChanged();
 }
@@ -496,7 +529,7 @@ AssetLocator PhotoRowModel::locatorAt(int flatIndex) const {
     if (!isLoaded(flatIndex))
         return {};
     const GridPhoto a = m_snap->photo(flatIndex);
-    return AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs};
+    return AssetLocator{a.compositeKey(), a.localDay, a.captureEpochMs, m_snap->nearbyFrom < 0 ? -1 : std::max(-1, flatIndex - m_snap->nearbyFrom)};
 }
 
 int PhotoRowModel::findAsset(const AssetLocator &locator, bool moved) const {
@@ -509,24 +542,32 @@ int PhotoRowModel::findAssetInSnapshot(const CatalogSnapshot &snap, const AssetL
         return -1;
     const auto &items = snap.items;
     const auto begin = items.cbegin();
-    const auto end = items.cbegin() + snap.loaded;
+    const auto end = items.cbegin() + std::min(snap.loaded, snap.ownCount());
+    const auto before = [](const GridAsset &a, const AssetLocator &l) {
+        return a.localDay != l.localDay ? a.localDay > l.localDay : a.captureEpochMs > l.captureEpochMs;
+    };
+    const auto isIt = [&](int i) { return snap.photo(i).hasKey(view(src), view(id)); };
     // Grid order is (localDay DESC, captureEpochMs DESC, ...): find the first photo at the
     // locator's position, then check the few that share it. A search's order has no such place.
-    auto it = snap.ranked ? end : std::lower_bound(begin, end, locator, [](const GridAsset &a, const AssetLocator &l) {
-        if (a.localDay != l.localDay)
-            return a.localDay > l.localDay;
-        return a.captureEpochMs > l.captureEpochMs;
-    });
+    auto it = snap.ranked ? end : std::lower_bound(begin, end, locator, before);
     for (; it != end && it->localDay == locator.localDay && it->captureEpochMs == locator.captureEpochMs; ++it) {
-        if (GridPhoto(*it, snap.text).hasKey(view(src), view(id)))
+        if (isIt(int(it - begin)))
             return int(it - begin);
+    }
+    // Nearby photos have such a place in an order of their own.
+    const auto &byDate = snap.nearbyByDate;
+    auto near = std::lower_bound(byDate.cbegin(), byDate.cend(), locator, [&](int i, const AssetLocator &l) { return before(items.at(i), l); });
+    for (; near != byDate.cend() && items.at(*near).localDay == locator.localDay
+           && items.at(*near).captureEpochMs == locator.captureEpochMs; ++near) {
+        if (isIt(*near))
+            return *near;
     }
     if (!moved && !snap.ranked)
         return -1;
     // The photo's date changed (or it is gone): look everywhere.
-    for (auto scan = begin; scan != end; ++scan) {
-        if (GridPhoto(*scan, snap.text).hasKey(view(src), view(id)))
-            return int(scan - begin);
+    for (int i = 0; i < snap.loaded; ++i) {
+        if (isIt(i))
+            return i;
     }
     return -1;
 }
@@ -560,6 +601,8 @@ int PhotoRowModel::indexInDay(int localDay, int n) const {
 int PhotoRowModel::indexNear(const AssetLocator &locator) const {
     if (!m_snap || m_snap->items.isEmpty())
         return -1;
+    if (locator.nearbyAt >= 0 && m_snap->nearbyFrom >= 0) // these aren't by date: what has its place
+        return std::min(m_snap->nearbyFrom + locator.nearbyAt, m_snap->size() - 1);
     const auto &days = m_snap->days;
     const auto day = std::lower_bound(days.cbegin(), days.cend(), locator.localDay,
                                       [](const DayGroup &d, int localDay) { return d.localDay > localDay; });
@@ -618,15 +661,19 @@ int PhotoRowModel::rowForAssetIndex(int flatIndex) const {
     if (!m_snap || flatIndex < 0 || flatIndex >= m_snap->size())
         return -1;
     if (dense())
-        return flatIndex / m_columns;
+        return denseRowOf(*m_snap, flatIndex, m_columns);
     const int d = m_snap->dayOfAsset(flatIndex);
     if (d < 0)
         return -1;
     return m_firstRow[d] + 1 + (flatIndex - m_snap->days[d].first) / m_columns;
 }
 
+int PhotoRowModel::dayCount() const {
+    return m_snap ? int(m_snap->days.size()) - (m_snap->nearbyFrom < 0 ? 0 : 1) : 0;
+}
+
 int PhotoRowModel::dayForYearMonth(int year, int month) const {
-    if (!m_snap || m_snap->days.isEmpty())
+    if (dayCount() == 0)
         return -1;
     const int ym = year * 100 + month;
     int bestInYearDay = -1;
@@ -635,7 +682,7 @@ int PhotoRowModel::dayForYearMonth(int year, int month) const {
     int bestOverallDist = 999999;
     const int targetOrdinal = year * 12 + month;
 
-    for (int d = 0; d < m_snap->days.size(); ++d) {
+    for (int d = 0; d < dayCount(); ++d) {
         const int dy = m_snap->days[d].localDay / 10000;
         const int dm = (m_snap->days[d].localDay / 100) % 100;
         if (dy * 100 + dm == ym)
@@ -657,11 +704,11 @@ int PhotoRowModel::dayForYearMonth(int year, int month) const {
 }
 
 int PhotoRowModel::dayForYear(int year) const {
-    if (!m_snap || m_snap->days.isEmpty())
+    if (dayCount() == 0)
         return -1;
     int bestDay = 0;
     int bestDist = 999999;
-    for (int d = 0; d < m_snap->days.size(); ++d) {
+    for (int d = 0; d < dayCount(); ++d) {
         const int dy = m_snap->days[d].localDay / 10000;
         if (dy == year)
             return d;
@@ -677,7 +724,7 @@ int PhotoRowModel::dayForYear(int year) const {
 int PhotoRowModel::firstRowOfDay(int d) const {
     if (d < 0)
         return 0;
-    return dense() ? (m_snap->days[d].first / m_columns) : m_firstRow[d];
+    return dense() ? denseRowOf(*m_snap, m_snap->days[d].first, m_columns) : m_firstRow[d];
 }
 
 int PhotoRowModel::firstRowForYearMonth(int year, int month) const {
@@ -702,9 +749,9 @@ int PhotoRowModel::adjacentYearMonth(int flatIndex, int step) const {
     const int d = m_snap ? m_snap->dayOfAsset(flatIndex) : -1;
     if (d < 0 || step == 0)
         return -1;
-    const auto yearMonth = [this](int day) { return m_snap->days[day].localDay / 100; };
+    const auto yearMonth = [this](int day) { return day < dayCount() ? m_snap->days[day].localDay / 100 : -1; };
     const int from = yearMonth(d);
-    for (int k = d + (step > 0 ? 1 : -1); k >= 0 && k < m_snap->days.size(); k += step > 0 ? 1 : -1) {
+    for (int k = d + (step > 0 ? 1 : -1); k >= 0 && k < dayCount(); k += step > 0 ? 1 : -1) {
         if (yearMonth(k) != from)
             return yearMonth(k);
     }
@@ -724,6 +771,8 @@ QString PhotoRowModel::monthLabelForRow(int rowIndex) const {
     if (rowIndex < 0 || rowIndex >= rowCount())
         return {};
     const int day = rowAt(rowIndex).localDay;
+    if (day == kNearbyDay)
+        return sectionLabel(*m_snap, m_snap->days.last());
     return formatMonthLabel(day / 10000, (day / 100) % 100);
 }
 
@@ -788,11 +837,11 @@ QVariantList PhotoRowModel::dateBuckets() const {
     if (!m_snap)
         return out;
     const QVector<DayGroup> &days = m_snap->days;
-    for (int d = 0; d < days.size();) {
+    for (int d = 0; d < dayCount();) {
         const int first = d;
         const int ym = days[d].localDay / 100;
         int count = 0;
-        for (; d < days.size() && days[d].localDay / 100 == ym; ++d)
+        for (; d < dayCount() && days[d].localDay / 100 == ym; ++d)
             count += days[d].count;
         const int year = ym / 100;
         out.push_back(QVariantMap{
@@ -823,7 +872,7 @@ void PhotoRowModel::rebuildBuckets() {
     int maxMonthCount = 1;
 
     if (m_snap) {
-        for (int d = 0; d < m_snap->days.size(); ++d) {
+        for (int d = 0; d < dayCount(); ++d) {
             const DayGroup &day = m_snap->days[d];
             const int year = day.localDay / 10000;
             const int month = (day.localDay / 100) % 100;
@@ -985,6 +1034,12 @@ QVariantList PhotoRowModel::buildMonthSummaries(const std::vector<PhotoLook> *lo
         }
     }
     return out;
+}
+
+QString PhotoRowModel::sectionLabel(const CatalogSnapshot &snap, const DayGroup &day) const {
+    if (day.localDay != kNearbyDay)
+        return formatDayLabel(day.localDay);
+    return snap.nearbyTown.isEmpty() ? tr("Nearby") : tr("Near %1", "a town: photos taken around it").arg(snap.nearbyTown);
 }
 
 QString PhotoRowModel::formatDayLabel(int localDay) const {
