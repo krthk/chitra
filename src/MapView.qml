@@ -23,6 +23,7 @@ Item {
     property int cornerRadius: 8
     readonly property color badgeFill: "#8C000000" // as Main.qml's
     property string languageKey: "en"
+    property real surfaceScale: 1.0
     // Shown after a link out of a photo's context (Show on map) lands here.
     property string backText: ""
     // Extra room at the start of the header for the window's "Show sidebar" button.
@@ -31,15 +32,25 @@ Item {
     property var searchResults: []
     property bool searchPopupOpen: false
     property int searchIndex: 0 // the result Enter opens
+    property bool narrowSearchExpanded: false
+    readonly property bool compactSearch: root.width < 520
+    onCompactSearchChanged: if (!compactSearch) narrowSearchExpanded = false
     readonly property bool searchInputFocused: placeSearchInput.activeFocus
 
+    readonly property int maxPinDecodePx: Math.ceil(62 * Math.max(1.0, Screen.devicePixelRatio || 1.0))
+    readonly property int maxDrawerDecodeW: Math.ceil(280 * Math.max(1.0, Screen.devicePixelRatio || 1.0))
+    readonly property int maxDrawerDecodeH: Math.ceil(260 * Math.max(1.0, Screen.devicePixelRatio || 1.0))
+
     function focusSearch() {
+        if (root.compactSearch)
+            root.narrowSearchExpanded = true
         placeSearchInput.forceActiveFocus(Qt.ShortcutFocusReason)
         placeSearchInput.selectAll()
     }
 
     function dismissSearch() {
         root.searchPopupOpen = false
+        root.narrowSearchExpanded = false
         placeSearchInput.focus = false
         root.forceActiveFocus()
     }
@@ -85,7 +96,21 @@ Item {
         const hits = root.controller.searchPlaces(text)
         root.searchResults = hits
         root.searchIndex = 0
+        searchResultsFlick.contentY = 0
         root.searchPopupOpen = hits.length > 0
+    }
+
+    onSearchIndexChanged: {
+        if (!searchResultsFlick || !root.searchPopupOpen)
+            return
+        const rowStride = 32
+        const top = searchIndex * rowStride
+        const bottom = top + 30
+        if (top < searchResultsFlick.contentY)
+            searchResultsFlick.contentY = Math.max(0, top)
+        else if (bottom > searchResultsFlick.contentY + searchResultsFlick.height)
+            searchResultsFlick.contentY = Math.min(Math.max(0, searchResultsFlick.contentHeight - searchResultsFlick.height),
+                                                   bottom - searchResultsFlick.height)
     }
 
     // Lists the results again once it is known where each one is. The highlight stays on its
@@ -108,6 +133,7 @@ Item {
         if (!root.controller || !item)
             return
         root.searchPopupOpen = false
+        root.narrowSearchExpanded = false
         placeSearchInput.text = item.name
         placeSearchInput.focus = false
         if (root.backendRef)
@@ -119,10 +145,10 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        // Top toolbar matching Grid view header height (48px)
+        // Top toolbar matching Grid view header height (48px at baseline, scales with surfaceScale)
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 48
+            Layout.preferredHeight: Math.round(48 + (root.surfaceScale - 1.0) * 16)
             color: root.backgroundColor
             z: 60
 
@@ -188,6 +214,7 @@ Item {
 
                 Label {
                     objectName: "mapHeading"
+                    visible: !(root.compactSearch && root.narrowSearchExpanded)
                     text: {
                         const _l = root.languageKey
                         return qsTr("Places")
@@ -213,6 +240,7 @@ Item {
                     id: visiblePhotosBtn
                     objectName: "mapVisiblePhotosButton"
                     visible: root.controller && root.controller.visiblePhotoCount > 0
+                             && !(root.compactSearch && root.narrowSearchExpanded)
                     implicitHeight: 28
                     leftPadding: 10
                     rightPadding: 10
@@ -245,12 +273,49 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
+                Button {
+                    id: mapSearchToggleButton
+                    objectName: "mapSearchToggleButton"
+                    visible: root.compactSearch && !root.narrowSearchExpanded
+                    implicitWidth: 30
+                    implicitHeight: 30
+                    padding: 0
+                    focusPolicy: Qt.TabFocus
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Search places…")
+                    onClicked: root.focusSearch()
+                    background: Rectangle {
+                        radius: Math.min(8, root.cornerRadius)
+                        color: mapSearchToggleButton.down ? root.selectionColor
+                                                          : (mapSearchToggleButton.hovered ? root.surfaceColor : "transparent")
+                        border.color: mapSearchToggleButton.activeFocus ? root.accentColor : root.hudBorder
+                        border.width: 1
+                    }
+                    contentItem: Item {
+                        Rectangle {
+                            width: 11; height: 11; radius: 5.5
+                            x: 8; y: 8
+                            color: "transparent"
+                            border.width: 1.5
+                            border.color: root.foregroundColor
+                        }
+                        Rectangle {
+                            width: 6; height: 1.5; radius: 0.75
+                            x: 16; y: 18
+                            rotation: 45
+                            color: root.foregroundColor
+                        }
+                    }
+                }
+
                 // Offline place search (backed by bundled Natural Earth + GeoNames labels)
                 Item {
                     id: searchContainer
-                    Layout.preferredWidth: Math.min(240, Math.max(140, root.width * 0.24))
+                    Layout.fillWidth: root.compactSearch && root.narrowSearchExpanded
+                    Layout.minimumWidth: root.compactSearch ? 120 : 140
+                    Layout.preferredWidth: root.compactSearch ? 220 : Math.min(360, Math.max(140, root.width * 0.24))
                     Layout.preferredHeight: 30
-                    visible: root.width >= 520
+                    visible: !root.compactSearch || root.narrowSearchExpanded
 
                     Rectangle {
                         id: searchBox
@@ -568,6 +633,7 @@ Item {
 
                     onPressed: function(mouse) {
                         root.searchPopupOpen = false
+                        root.narrowSearchExpanded = false
                         placeSearchInput.focus = false
                         lastX = mouse.x
                         lastY = mouse.y
@@ -676,7 +742,9 @@ Item {
                             readonly property bool isCluster: pinCount > 1
                             readonly property bool isSelected: selected
                             readonly property bool isHovered: pinMouse.containsMouse
-                            readonly property int framePx: isCluster ? 52 : 44
+                            readonly property int framePx: isCluster
+                                ? Math.round(52 + (root.surfaceScale - 1.0) * 28)
+                                : Math.round(44 + (root.surfaceScale - 1.0) * 22)
                             property int thumbRetryRev: 0
 
                             width: framePx + 8
@@ -777,10 +845,7 @@ Item {
                                         source: pinRoot.coverThumbUrl
                                                 ? (pinRoot.coverThumbUrl + (pinRoot.thumbRetryRev > 0 ? "&v=" + pinRoot.thumbRetryRev : ""))
                                                 : ""
-                                        sourceSize: Qt.size(
-                                            Math.ceil(pinRoot.framePx * Math.max(1.0, Screen.devicePixelRatio || 1.0)),
-                                            Math.ceil(pinRoot.framePx * Math.max(1.0, Screen.devicePixelRatio || 1.0))
-                                        )
+                                        sourceSize: Qt.size(root.maxPinDecodePx, root.maxPinDecodePx)
                                     }
 
                                     // Small video indicator
@@ -846,7 +911,7 @@ Item {
                 Rectangle {
                     id: zoomControls
                     objectName: "mapZoomControls"
-                    readonly property int buttonSize: 34
+                    readonly property int buttonSize: Math.round(17 + (root.surfaceScale - 1.0) * 6) * 2
                     readonly property real innerRadius: Math.max(0, radius - 1)
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
@@ -1139,11 +1204,12 @@ Item {
                 id: clusterDrawer
                 objectName: "mapClusterDrawer"
                 visible: root.controller && root.controller.drawerOpen
-                anchors.left: parent.left
-                anchors.right: parent.right
+                anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
-                anchors.margins: 12
-                height: Math.min(220, Math.max(162, parent.height * 0.34))
+                anchors.bottomMargin: 12
+                width: Math.min(parent.width - 24, 1600)
+                height: Math.min(Math.round(220 + (root.surfaceScale - 1.0) * 228),
+                                 Math.max(132, Math.round(parent.height * 0.30)))
                 radius: Math.min(14, root.cornerRadius)
                 color: root.drawerBg
                 border.color: root.hudBorder
@@ -1173,6 +1239,9 @@ Item {
 
                         Label {
                             objectName: "mapDrawerTitle"
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: implicitWidth + 1
+                            Layout.minimumWidth: 60
                             text: root.controller ? root.controller.drawerTitle : ""
                             font.pixelSize: 13
                             font.bold: true
@@ -1187,6 +1256,7 @@ Item {
                             font.pixelSize: 12
                             color: root.mutedColor
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 40
                             elide: Text.ElideRight
                         }
 
@@ -1290,20 +1360,20 @@ Item {
                                 }
                             }
 
-                            Image {
+                            CoverImage {
                                 id: drawerImg
+                                objectName: "mapDrawerPicture"
                                 anchors.fill: parent
                                 asynchronous: true
                                 cache: false
                                 retainWhileLoading: true
-                                fillMode: Image.PreserveAspectCrop
+                                clip: false // the tile frame clips
+                                focusX: drawerTile.modelData.focusX
+                                focusY: drawerTile.modelData.focusY
                                 source: drawerTile.modelData.thumbUrl
                                         ? (drawerTile.modelData.thumbUrl + (drawerTile.thumbRetryRev > 0 ? "&v=" + drawerTile.thumbRetryRev : ""))
                                         : ""
-                                sourceSize: Qt.size(
-                                    Math.ceil(drawerTile.width * Math.max(1.0, Screen.devicePixelRatio || 1.0)),
-                                    Math.ceil(drawerTile.height * Math.max(1.0, Screen.devicePixelRatio || 1.0))
-                                )
+                                sourceSize: Qt.size(root.maxDrawerDecodeW, root.maxDrawerDecodeH)
                             }
 
                             // Subtle bottom caption
@@ -1372,78 +1442,94 @@ Item {
     Rectangle {
         objectName: "mapSearchResults"
         visible: searchContainer.visible && root.searchPopupOpen && root.searchResults.length > 0
-        x: toolbarRow.x + searchContainer.x + (LayoutMirroring.enabled ? 0 : searchContainer.width - width)
+        x: {
+            const ideal = toolbarRow.x + searchContainer.x + (LayoutMirroring.enabled ? 0 : searchContainer.width - width)
+            return Math.max(12, Math.min(root.width - width - 12, ideal))
+        }
         y: toolbarRow.y + searchContainer.y + searchContainer.height + 6
-        width: 320
-        height: searchResultsCol.implicitHeight + 8
+        width: Math.min(root.width - 24, Math.max(320, searchContainer.width))
+        readonly property real maxResultsHeight: Math.max(120, root.height - y - 16)
+        height: Math.min(searchResultsCol.implicitHeight + 8, maxResultsHeight)
         radius: Math.min(10, root.cornerRadius)
         color: Qt.alpha(root.hudBg, 1) // or the map's own names show between these
         border.color: root.hudBorder
         border.width: 1
         z: 80
 
-        Column {
-            id: searchResultsCol
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
+        Flickable {
+            id: searchResultsFlick
+            objectName: "mapSearchResultsFlick"
+            anchors.fill: parent
             anchors.margins: 4
-            spacing: 2
+            clip: true
+            contentWidth: width
+            contentHeight: searchResultsCol.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
 
-            Repeater {
-                model: root.searchResults
-                delegate: Rectangle {
-                    id: srItem
-                    required property var modelData
-                    required property int index
-                    objectName: "mapSearchResult_" + index
-                    width: searchResultsCol.width
-                    height: 30
-                    radius: Math.min(6, root.cornerRadius)
-                    Accessible.role: Accessible.ListItem
-                    Accessible.name: modelData.name
-                    Accessible.description: {
-                        const kind = root.placeKindLabel(modelData.kind)
-                        if (!modelData.detail) return kind
-                        return modelData.kind === "city" ? modelData.detail : modelData.detail + ", " + kind
-                    }
-                    Accessible.selected: root.searchIndex === index
-                    Accessible.onPressAction: root.jumpToSearchResult(modelData)
-                    color: root.searchIndex === index ? root.selectionColor : "transparent"
+            WheelScroller {
+                flickable: searchResultsFlick
+            }
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 8
+            Column {
+                id: searchResultsCol
+                width: searchResultsFlick.width
+                spacing: 2
 
-                        Label {
-                            objectName: "mapSearchResultName"
-                            Layout.fillWidth: true
-                            textFormat: Text.PlainText
-                            text: srItem.modelData.name
-                            horizontalAlignment: Text.AlignLeft // mirrored, whatever script the name is in
-                            font.pixelSize: 12
-                            color: root.foregroundColor
-                            elide: Text.ElideRight
+                Repeater {
+                    model: root.searchResults
+                    delegate: Rectangle {
+                        id: srItem
+                        required property var modelData
+                        required property int index
+                        objectName: "mapSearchResult_" + index
+                        width: searchResultsCol.width
+                        height: 30
+                        radius: Math.min(6, root.cornerRadius)
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: modelData.name
+                        Accessible.description: {
+                            const kind = root.placeKindLabel(modelData.kind)
+                            if (!modelData.detail) return kind
+                            return modelData.kind === "city" ? modelData.detail : modelData.detail + ", " + kind
                         }
-                        Label {
-                            objectName: "mapSearchResultDetail"
-                            Layout.maximumWidth: srItem.width * 0.6
-                            textFormat: Text.PlainText
-                            text: srItem.modelData.detail || root.placeKindLabel(srItem.modelData.kind)
-                            font.pixelSize: 10
-                            color: root.mutedColor
-                            elide: Text.ElideRight
-                        }
-                    }
+                        Accessible.selected: root.searchIndex === index
+                        Accessible.onPressAction: root.jumpToSearchResult(modelData)
+                        color: root.searchIndex === index ? root.selectionColor : "transparent"
 
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onPositionChanged: root.searchIndex = srItem.index
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.jumpToSearchResult(srItem.modelData)
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 8
+
+                            Label {
+                                objectName: "mapSearchResultName"
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: srItem.modelData.name
+                                horizontalAlignment: Text.AlignLeft // mirrored, whatever script the name is in
+                                font.pixelSize: 12
+                                color: root.foregroundColor
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                objectName: "mapSearchResultDetail"
+                                Layout.maximumWidth: srItem.width * 0.6
+                                textFormat: Text.PlainText
+                                text: srItem.modelData.detail || root.placeKindLabel(srItem.modelData.kind)
+                                font.pixelSize: 10
+                                color: root.mutedColor
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onPositionChanged: root.searchIndex = srItem.index
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.jumpToSearchResult(srItem.modelData)
+                        }
                     }
                 }
             }

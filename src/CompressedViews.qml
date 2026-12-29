@@ -16,6 +16,7 @@ Item {
     property string languageKey: "en"
     property bool photosOnly: false
     property var backendRef: null
+    property real surfaceScale: 1.0
 
     readonly property color bgColor: themeObj ? themeObj.background : "#1e1e2e"
     readonly property color surfaceColor: themeObj ? (themeObj.colors.lighter_background || themeObj.background) : "#313244"
@@ -634,23 +635,26 @@ Item {
 
                             ColumnLayout {
                                 Layout.alignment: Qt.AlignBottom
+                                Layout.fillWidth: true
                                 spacing: 2
 
                                 Label {
                                     text: String(yearCard.modelData.yearLabel || "")
-                                    font.pixelSize: 28
+                                    font.pixelSize: Math.round(28 + (root.surfaceScale - 1.0) * 12)
                                     font.bold: true
                                     color: "#FFFFFF"
                                 }
 
                                 Label {
                                     objectName: "yearCardCount"
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
                                     text: {
                                         const _lang = root.languageKey
                                         return root.photosOnly ? qsTr("%Ln photos", "", Number(yearCard.modelData.count || 0))
                                                                : qsTr("%Ln items", "", Number(yearCard.modelData.count || 0))
                                     }
-                                    font.pixelSize: 12
+                                    font.pixelSize: Math.round(12 + (root.surfaceScale - 1.0) * 3)
                                     color: "#D8FFFFFF"
                                 }
                             }
@@ -659,9 +663,10 @@ Item {
 
                             // 12-month mini activity sparkline
                             RowLayout {
+                                visible: yearCard.width >= 320
                                 Layout.alignment: Qt.AlignBottom
                                 Layout.preferredHeight: 34
-                                spacing: 3
+                                spacing: yearCard.width < 400 ? 2 : 3
 
                                 Repeater {
                                     model: yearCard.modelData.monthCounts || []
@@ -669,7 +674,7 @@ Item {
                                         required property var modelData
                                         readonly property int c: Number(modelData || 0)
                                         readonly property int maxM: Math.max(1, Number(yearCard.modelData.maxMonthCount || 1))
-                                        Layout.preferredWidth: 7
+                                        Layout.preferredWidth: yearCard.width < 400 ? 5 : 7
                                         Layout.preferredHeight: c > 0 ? Math.max(4, Math.round((c / maxM) * 32)) : 2
                                         Layout.alignment: Qt.AlignBottom
                                         radius: 2
@@ -693,22 +698,26 @@ Item {
                         anchors.rightMargin: 16
 
                         Label {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: implicitWidth + 1
+                            elide: Text.ElideRight
                             text: {
                                 const _lang = root.languageKey
                                 return qsTr("%Ln months with photos", "", Number(yearCard.modelData.activeMonths || 0))
                             }
-                            font.pixelSize: 11
+                            font.pixelSize: Math.round(11 + (root.surfaceScale - 1.0) * 3)
                             color: root.mutedColor
                         }
 
                         Item { Layout.fillWidth: true }
 
                         Label {
+                            elide: Text.ElideRight
                             text: {
                                 const _lang = root.languageKey
                                 return qsTr("View Months →")
                             }
-                            font.pixelSize: 11
+                            font.pixelSize: Math.round(11 + (root.surfaceScale - 1.0) * 3)
                             font.bold: true
                             color: root.accentColor
                         }
@@ -781,7 +790,7 @@ Item {
 
                 Label {
                     text: String(monthRowDel.modelData.yearLabel || "")
-                    font.pixelSize: 18
+                    font.pixelSize: Math.round(18 + (root.surfaceScale - 1.0) * 9)
                     font.bold: true
                     color: root.fgColor
                 }
@@ -873,7 +882,7 @@ Item {
 
                                 Label {
                                     text: String(monthCard.modelData.fullLabel || monthCard.modelData.label || "")
-                                    font.pixelSize: 13
+                                    font.pixelSize: Math.round(13 + (root.surfaceScale - 1.0) * 3)
                                     font.bold: true
                                     color: root.fgColor
                                     Layout.fillWidth: true
@@ -887,7 +896,7 @@ Item {
                                         return root.photosOnly ? qsTr("%Ln photos", "", Number(monthCard.modelData.count || 0))
                                                                : qsTr("%Ln items", "", Number(monthCard.modelData.count || 0))
                                     }
-                                    font.pixelSize: 11
+                                    font.pixelSize: Math.round(11 + (root.surfaceScale - 1.0) * 3)
                                     color: root.mutedColor
                                 }
                             }

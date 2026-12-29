@@ -4848,6 +4848,68 @@ private slots:
 
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void compressedViewsScaleAcrossMonitors() {
+        UiHarness ui;
+        QVERIFY(ui.init("compressed-scale", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.backend->setGridGranularity("years");
+        QQuickItem *cards = nullptr;
+        QTRY_VERIFY((cards = named(ui.root, "yearsList")) && cards->isVisible());
+        auto *compressed = cards->parentItem();
+        QVERIFY(compressed);
+
+        // 1500x900 keeps 2 year columns.
+        ui.window->resize(1500, 900);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(1500, 900));
+        settle(ui.window);
+        QTRY_COMPARE(compressed->property("yearColumns").toInt(), 2);
+
+        // Pin a middle year, widen to 2560x1440 (3 year columns, taller cards) and verify repack keeps it visible.
+        QMetaObject::invokeMethod(compressed, "scrollToYear", Q_ARG(QVariant, 2022));
+        settle(ui.window);
+        ui.window->resize(2560, 1440);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2560, 1440));
+        settle(ui.window);
+        QTRY_COMPARE(compressed->property("yearColumns").toInt(), 3);
+        QVERIFY2(compressed->property("yearCardHeight").toInt() > 280,
+                 qPrintable(QString::number(compressed->property("yearCardHeight").toInt())));
+        QTRY_VERIFY(named(cards, "yearCard_2022") != nullptr);
+
+        // Narrow 720x480 window keeps 1 year column and non-overlapping footer labels.
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        settle(ui.window);
+        QTRY_COMPARE(compressed->property("yearColumns").toInt(), 1);
+        auto *card = named(cards, "yearCard_2026");
+        QVERIFY(card);
+        const QRectF cardRect = sceneRect(card);
+        QList<QQuickItem *> footerLabels;
+        std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+            for (auto *child : item->childItems()) {
+                if (child->isVisible() && child->property("text").isValid() && !child->property("text").toString().isEmpty()
+                        && sceneRect(child).top() >= cardRect.bottom() - 36.0)
+                    footerLabels.append(child);
+                collect(child);
+            }
+        };
+        collect(card);
+        QCOMPARE(footerLabels.size(), 2);
+        std::sort(footerLabels.begin(), footerLabels.end(), [](QQuickItem *a, QQuickItem *b) {
+            return sceneRect(a).left() < sceneRect(b).left();
+        });
+        QVERIFY(sceneRect(footerLabels[0]).right() <= sceneRect(footerLabels[1]).left() + 0.5);
+
+        // Months scales to more columns on 2560x1440 without exceeding height cap.
+        ui.backend->setGridGranularity("months");
+        QTRY_VERIFY(named(ui.root, "monthsList") && named(ui.root, "monthsList")->isVisible());
+        ui.window->resize(2560, 1440);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2560, 1440));
+        settle(ui.window);
+        QVERIFY(compressed->property("monthColumns").toInt() >= 6);
+        QVERIFY(compressed->property("monthCardHeight").toInt() <= 300);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(GridUiTests, 2)

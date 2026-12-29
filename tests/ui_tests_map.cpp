@@ -1375,6 +1375,100 @@ private slots:
         QTRY_VERIFY(!diagnostics->property("visible").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void mapResponsiveAcrossMonitors_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addRow("en") << QString("en");
+        QTest::addRow("ar") << QString("ar");
+    }
+    void mapResponsiveAcrossMonitors() {
+        QFETCH(QString, language);
+        UiHarness ui;
+        QVERIFY(ui.init(QStringLiteral("map-responsive-%1").arg(language), language, false, seedInfoCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 3);
+        ui.backend->openMap();
+        QQuickItem *mapView = nullptr;
+        QTRY_VERIFY((mapView = named(ui.root, "mapView")) && mapView->isVisible());
+        QTRY_VERIFY(named(mapView, "mapPin_0"));
+
+        // Baseline 1440x900 keeps 34px zoom buttons.
+        ui.window->resize(1440, 900);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(1440, 900));
+        settle(ui.window);
+        auto *zoomIn = named(mapView, "mapZoomInButton");
+        auto *searchBox = named(mapView, "mapSearchBox");
+        QVERIFY(zoomIn && searchBox);
+        QCOMPARE(int(zoomIn->width()), 34);
+        QVERIFY(searchBox->width() <= 360.5);
+        auto *pinPic = named(named(mapView, "mapPin_0"), "mapPinPicture");
+        QVERIFY(pinPic);
+        const QSize pinDecodeSize = pinPic->property("sourceSize").toSize();
+        QVERIFY(pinDecodeSize.width() > 0);
+        const int basePinFrame = named(mapView, "mapPin_0")->property("framePx").toInt();
+
+        // Open visible-photos drawer and record constant drawer decode size.
+        auto *visibleBtn = named(mapView, "mapVisiblePhotosButton");
+        QVERIFY(visibleBtn && visibleBtn->isVisible());
+        click(ui.window, visibleBtn);
+        auto *drawer = named(mapView, "mapClusterDrawer");
+        QTRY_VERIFY(drawer && drawer->isVisible());
+        QQuickItem *drawerPic = nullptr;
+        QTRY_VERIFY((drawerPic = named(drawer, "mapDrawerPicture")) != nullptr);
+        const QSize drawerDecodeSize = drawerPic->property("sourceSize").toSize();
+        QVERIFY(drawerDecodeSize.width() > 0);
+
+        // Large monitors widen search box, grow zoom buttons & pins, cap drawer width, keep decode sizes constant.
+        for (const QSize sz : {QSize(2080, 1386), QSize(2560, 1440)}) {
+            ui.window->resize(sz);
+            QTRY_COMPARE(ui.root->size().toSize(), sz);
+            settle(ui.window);
+            QVERIFY2(searchBox->width() > 240.0 && searchBox->width() <= 360.5, qPrintable(QString::number(searchBox->width())));
+            QVERIFY2(zoomIn->width() > 34.0, qPrintable(QString::number(zoomIn->width())));
+            QVERIFY(drawer->width() <= 1600.5);
+            QVERIFY(drawer->height() > 220.0);
+            QVERIFY(named(mapView, "mapPin_0")->property("framePx").toInt() > basePinFrame);
+            auto *curPin = named(named(mapView, "mapPin_0"), "mapPinPicture");
+            auto *curDrawer = named(drawer, "mapDrawerPicture");
+            QVERIFY(curPin && curDrawer);
+            QCOMPARE(curPin->property("sourceSize").toSize(), pinDecodeSize);
+            QCOMPARE(curDrawer->property("sourceSize").toSize(), drawerDecodeSize);
+        }
+
+        // Long drawer title elides cleanly without pushing close button out of the drawer.
+        ui.backend->mapController()->setProperty("drawerTitle", QString(120, u'M'));
+        settle(ui.window);
+        auto *closeBtn = named(drawer, "mapDrawerCloseButton");
+        QVERIFY(closeBtn && sceneRect(drawer).adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(closeBtn)));
+
+        // Compact 720x480 with sidebar open collapses place search behind toggle; Ctrl+F still works.
+        ui.window->resize(720, 480);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(720, 480));
+        settle(ui.window);
+        QVERIFY(mapView->width() < 520.0);
+        auto *toggle = named(mapView, "mapSearchToggleButton");
+        auto *input = named(mapView, "mapSearchInput");
+        QVERIFY(toggle && input);
+        QTRY_VERIFY(toggle->isVisible());
+        QVERIFY(!searchBox->isVisible());
+        QTest::keyClick(ui.window, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(searchBox->isVisible() && input->hasActiveFocus());
+        typeText(ui.window, "Tokyo");
+        auto *results = named(mapView, "mapSearchResults");
+        QTRY_VERIFY(results && results->isVisible());
+        QVERIFY(QRectF(0, 0, 720, 480).adjusted(-0.5, -0.5, 0.5, 0.5).contains(sceneRect(results)));
+        auto *firstHit = named(results, "mapSearchResult_0");
+        QVERIFY(firstHit);
+        click(ui.window, firstHit);
+        QTRY_VERIFY(!results->isVisible());
+        QTRY_VERIFY(toggle->isVisible());
+
+        // Re-opening via toggle and pressing Escape collapses back to toggle.
+        click(ui.window, toggle);
+        QTRY_VERIFY(searchBox->isVisible() && input->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!searchBox->isVisible() && toggle->isVisible());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS(MapUiTests)

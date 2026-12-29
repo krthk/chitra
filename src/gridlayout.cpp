@@ -165,10 +165,11 @@ MonthCardMetrics computeMonthCards(double usableWidth, double screenWidth, doubl
     const double targetCardW = 248.0 * monitorFactor * dprNudge;
 
     m.gap = 10;
-    m.columns = qBound(2, int(std::floor((u + m.gap) / targetCardW)), 6);
+    const int minCols = u < 360.0 ? 1 : 2;
+    m.columns = qBound(minCols, int(std::floor((u + m.gap) / targetCardW)), 8);
     m.cardWidth = qMax(120, int(std::floor((u - double(m.gap) * double(m.columns - 1)) / double(m.columns))));
     // Aspect-proportional height so wide screens never flatten cards into narrow strips.
-    m.cardHeight = qBound(142, int(std::lround(double(m.cardWidth) * 0.62)), 256);
+    m.cardHeight = qBound(142, int(std::lround(double(m.cardWidth) * 0.62)), 300);
     return m;
 }
 
@@ -178,11 +179,14 @@ YearCardMetrics computeYearCards(double usableWidth) {
     const double u = std::max(280.0, safeUsableWidth(usableWidth));
 
     m.gap = 14;
-    // Two columns on wide / ultrawide windows so year cards never turn into 2400x236 ribbons.
-    m.columns = u >= 1040.0 ? 2 : 1;
+    // Scale from 1 -> 2 -> 3 -> 4 columns across wide and ultrawide windows so year cards
+    // stay well-proportioned instead of stretching into wide ribbons.
+    m.columns = u >= 2900.0 ? 4 : (u >= 2000.0 ? 3 : (u >= 1040.0 ? 2 : 1));
     m.cardWidth = qMax(240, int(std::floor((u - double(m.gap) * double(m.columns - 1)) / double(m.columns))));
-    const double ratio = m.columns == 1 ? 0.30 : 0.44;
-    m.cardHeight = qBound(210, int(std::lround(double(m.cardWidth) * ratio)), 310);
+    if (m.columns == 1)
+        m.cardHeight = qBound(210, int(std::lround(double(m.cardWidth) * 0.28)), 260);
+    else
+        m.cardHeight = qBound(210, int(std::lround(double(m.cardWidth) * 0.44)), 380);
     return m;
 }
 

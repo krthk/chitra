@@ -13,12 +13,15 @@ Item {
     property var themeObj: null
     property string languageKey: "en"
     property var backendRef: null
+    property real surfaceScale: 1.0
     signal indexRequested()
     signal personOpened(string personId, string name)
 
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property int faceSize: 104
+    readonly property int faceSize: Math.round(104 + (surfaceScale - 1.0) * 137)
+    readonly property int minCellWidth: Math.round(150 + (surfaceScale - 1.0) * 155)
+    readonly property int maxFaceDecodePx: Math.ceil(152 * Math.max(1.0, Screen.devicePixelRatio || 1.0))
     readonly property string problem: people ? people.problem : ""
     // Why there are no numbers, or that they aren't about all photos yet.
     readonly property bool needsIndex: ["no-index", "other-version", "no-faces", "no-runtime"].includes(problem)
@@ -105,7 +108,7 @@ Item {
 
             Label {
                 objectName: "peopleNote"
-                Layout.fillWidth: !command.visible
+                Layout.fillWidth: true
                 Layout.maximumWidth: implicitWidth + 1
                 Layout.minimumWidth: 60
                 wrapMode: Text.Wrap
@@ -138,7 +141,7 @@ Item {
             id: grid
             objectName: "peopleGrid"
             property bool placing: false
-            readonly property int columns: Math.max(1, Math.floor(width / 150))
+            readonly property int columns: Math.max(1, Math.floor(width / root.minCellWidth))
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.leftMargin: 12
@@ -147,7 +150,7 @@ Item {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             cellWidth: Math.floor(width / columns)
-            cellHeight: 176
+            cellHeight: Math.round(root.faceSize + 72 + (root.surfaceScale - 1.0) * 24)
             // moveTo() scrolls; a list that changes must not.
             highlightFollowsCurrentItem: false
             keyNavigationEnabled: false
@@ -230,7 +233,7 @@ Item {
                     id: face
                     objectName: "face"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    y: 14
+                    y: Math.round(14 * root.surfaceScale)
                     width: root.faceSize
                     height: width
                     radius: width / 2
@@ -244,15 +247,17 @@ Item {
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
                         text: Array.from(cell.modelData.name)[0].toLocaleUpperCase()
-                        font.pixelSize: 40
+                        font.pixelSize: Math.round(40 * root.surfaceScale)
                         color: root.muted
                     }
                     Image {
                         id: picture
                         objectName: "picture"
                         anchors.fill: parent
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
                         source: cell.modelData.face
-                        sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+                        sourceSize: Qt.size(root.maxFaceDecodePx, root.maxFaceDecodePx)
                         opacity: hover.hovered && !cell.isCurrent ? 0.88 : 1
                     }
                 }
@@ -267,7 +272,7 @@ Item {
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: cell.modelData.name
-                    font.pixelSize: 14
+                    font.pixelSize: Math.round(14 + (root.surfaceScale - 1.0) * 4)
                     color: root.fg
                 }
                 Label {
@@ -279,7 +284,7 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                     text: cell.countText
-                    font.pixelSize: 12
+                    font.pixelSize: Math.round(12 + (root.surfaceScale - 1.0) * 3)
                     color: cell.isCurrent ? root.fg : root.muted
                 }
                 HoverHandler { id: hover }

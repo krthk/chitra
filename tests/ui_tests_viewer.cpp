@@ -3121,6 +3121,109 @@ private slots:
         QCOMPARE(tip->property("text").toString(), truncated->property("text").toString());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    void viewerVideoAndSlideshowScaleAcrossMonitors() {
+        const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required (dependency of qt6-multimedia-ffmpeg)");
+
+        UiHarness ui;
+        const QString vidMp4Path = ui.dir.filePath("sample_scale.mp4");
+        QProcess p;
+        p.start(ffmpegBin, {
+            QStringLiteral("-y"), QStringLiteral("-loglevel"), QStringLiteral("error"),
+            QStringLiteral("-f"), QStringLiteral("lavfi"),
+            QStringLiteral("-i"), QStringLiteral("color=c=0x1e88e5:s=160x120:r=15:d=3.0"),
+            QStringLiteral("-c:v"), QStringLiteral("mpeg4"),
+            QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+            QStringLiteral("-movflags"), QStringLiteral("+faststart"),
+            vidMp4Path,
+        });
+        QVERIFY(p.waitForFinished(15000) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0);
+        QFile vidFile(vidMp4Path);
+        QVERIFY(vidFile.open(QIODevice::ReadOnly));
+        const QByteArray vidBytes = vidFile.readAll();
+
+        QVERIFY(ui.init("viewer-tier2-scale", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            QImage img(160, 120, QImage::Format_RGB32);
+            img.fill(QColor("#2060c8"));
+            QByteArray poster;
+            QBuffer buf(&poster);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "PNG");
+            chitra::LightAsset v;
+            v.sourceId = "icloud"; v.assetId = "vid-0"; v.filename = "clip.mp4";
+            v.localDay = 20261210; v.captureEpochMs = 1796904000000LL;
+            v.width = 160; v.height = 120; v.flags = chitra::FlagVideo;
+            chitra::LightAsset ph;
+            ph.sourceId = "icloud"; ph.assetId = "ph-1"; ph.filename = "two.png";
+            ph.localDay = 20261210; ph.captureEpochMs = 1796903000000LL;
+            ph.width = 160; ph.height = 120;
+            if (!fixtures::seedAssets(db, "icloud", {v, ph}))
+                return false;
+            return !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Thumb, "png", poster).isEmpty()
+                && !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Display, "png", poster).isEmpty()
+                && !cache.storeBytes("icloud|vid-0", chitra::CacheTier::Video, "mp4", vidBytes).isEmpty()
+                && !cache.storeBytes("icloud|ph-1", chitra::CacheTier::Thumb, "png", poster).isEmpty()
+                && !cache.storeBytes("icloud|ph-1", chitra::CacheTier::Display, "png", poster).isEmpty();
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        ui.backend->openViewer(0);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        QQuickItem *controls = nullptr;
+        QQuickItem *nextBtn = nullptr;
+        QTRY_VERIFY((controls = named(ui.root, "videoControlsBar")) != nullptr);
+        QTRY_VERIFY((nextBtn = named(ui.root, "viewerNextButton")) != nullptr);
+
+        // Baseline 1440x900 keeps exact 40px nav buttons and 620x46 controls bar.
+        ui.window->resize(1440, 900);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(1440, 900));
+        settle(ui.window);
+        QCOMPARE(int(nextBtn->width()), 40);
+        QCOMPARE(int(controls->width()), 620);
+        QCOMPARE(int(controls->height()), 46);
+
+        // Large monitor 2560x1440 scales nav buttons (48px) and video controls bar.
+        ui.window->resize(2560, 1440);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2560, 1440));
+        settle(ui.window);
+        QCOMPARE(int(nextBtn->width()), 48);
+        QVERIFY(controls->width() > 740.0);
+        QVERIFY(controls->height() > 48.0);
+
+        // Narrow window collapses Mute button to icon-only so seek slider stays usable, and click still toggles mute.
+        ui.window->setProperty("sidebarOpen", false);
+        ui.window->resize(400, 520);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(400, 520));
+        settle(ui.window);
+        auto *muteBtn = named(controls, "videoMuteButton");
+        auto *muteIcon = named(muteBtn, "videoMuteIcon");
+        auto *slider = named(controls, "videoSeekSlider");
+        QVERIFY(muteBtn && muteIcon && slider);
+        QTRY_VERIFY(muteIcon->isVisible());
+        QVERIFY2(slider->width() >= 80.0, qPrintable(QString::number(slider->width())));
+        const bool wasMuted = ui.window->property("videoMuted").toBool();
+        click(ui.window, muteBtn);
+        QTRY_COMPARE(ui.window->property("videoMuted").toBool(), !wasMuted);
+
+        // Slideshow decodeSize updates reactively when the window grows (leave offscreen FullScreen first).
+        ui.window->resize(1120, 740);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(1120, 740));
+        ui.backend->startSlideshow();
+        QObject *show = nullptr;
+        QTRY_VERIFY((show = slideshowPopup(ui.root)) != nullptr);
+        const QSize smallDecode = show->property("decodeSize").toSize();
+        QVERIFY(smallDecode.width() > 0 && smallDecode.height() > 0);
+        ui.window->showNormal();
+        ui.window->resize(2560, 1440);
+        QTRY_COMPARE(ui.root->size().toSize(), QSize(2560, 1440));
+        QTRY_VERIFY(show->property("decodeSize").toSize().width() >= qMax(smallDecode.width(), 2560));
+        ui.backend->stopSlideshow("");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS(ViewerUiTests)
