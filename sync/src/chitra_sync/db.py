@@ -1254,7 +1254,9 @@ class SyncDatabase:
                 "INSERT OR REPLACE INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms,"
                 " is_key_asset, can_remove)",
                 "",
-                [(source_id, album_id, *astuple(m)) for m in rows],
+                # Not astuple: it copies deeply, ten times as slow, and an album can hold most of the library.
+                [(source_id, album_id, m.asset_id, m.position, m.added_epoch_ms, m.is_key_asset, m.can_remove)
+                 for m in rows],
             )
             # A photo Chitra added that this listing left out keeps the album marked, so the next
             # pass reads it again and the listing can catch up.

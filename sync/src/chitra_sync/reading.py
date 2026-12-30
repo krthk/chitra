@@ -2503,9 +2503,10 @@ class CloudKitReading:
     # ------------------------------------------------------------------
     def _backfill_zone(self, zone_name: str, lib: Any, what: str, keys: list[str], cursor_rowid: int, limit: int, *,
                        read: Callable[[str, int, int], list[Any]], ask: Callable[[list[Any]], Iterable[str]],
-                       store: Callable[..., int]) -> None:
+                       store: Callable[..., int], private_errors: bool = False) -> None:
         """Look up the zone's assets that ``read`` lists once, ``limit`` at a time: the records ``ask``
         names of each batch, which ``store`` gets by name. One that didn't come back isn't among them.
+        ``private_errors``: an error may quote people's ids, so only its type is logged.
 
         A rowid cursor is saved with every batch, so an interrupted pass resumes where it
         stopped. It gives way to a queued sync between batches; that sync, or a later one,
@@ -2526,7 +2527,7 @@ class CloudKitReading:
                                          desired_keys=keys)
                 except Exception as exc:
                     if not self._sync_lost_session(exc):
-                        reason = type(exc).__name__ if keys is CONTRIBUTORS_KEYS else exc  # it may quote ids
+                        reason = type(exc).__name__ if private_errors else exc
                         self._log(f"{what} backfill lookup failed in {zone_name}: {reason}")
                     self._ended_short()
                     return
@@ -2936,4 +2937,4 @@ class CloudKitReading:
 
         self._backfill_zone(zone_name, lib, "Contributors", CONTRIBUTORS_KEYS, state.contributors_backfill_rowid,
                             LOOKUP_BATCH_ASSETS * 2, read=self.db.list_assets_for_details,
-                            ask=lambda batch: [aid for _, aid, _ in batch], store=store)
+                            ask=lambda batch: [aid for _, aid, _ in batch], store=store, private_errors=True)
