@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <tuple>
 #include <utility>
 
 #include "indexreader.h"
@@ -165,6 +166,7 @@ void SearchSuggestions::setNamed(const QVector<NamedPerson> &named) {
     m_named = named;
     findChosenFace();
     rebuild();
+    findTowns(); // whose guesses can be people
 }
 
 void SearchSuggestions::findChosenFace() {
@@ -432,6 +434,14 @@ void SearchSuggestions::take(std::shared_ptr<const Answer> answer) {
         setReady(m_names != nullptr);
 }
 
+const SearchSuggestions::Answer &SearchSuggestions::wholeAnswer() const {
+    return m_chips.isEmpty() || !m_order ? *m_answer : *m_order;
+}
+
+QString SearchSuggestions::folded(const QString &text) const {
+    return foldWords(text);
+}
+
 void SearchSuggestions::rebuild() {
     if (!m_answer || m_waitsForNames) // the lists as they were, until the names of the catalog now are here too
         return;
@@ -469,7 +479,7 @@ void SearchSuggestions::rebuild() {
         people.append({person.name, FaceImageProvider::urlFor(person), photos});
     }
     // In the order of the whole library, whatever the chips (Q63); but those in photos with the chosen, by those.
-    const Answer &whole = m_chips.isEmpty() || !m_order ? answer : *m_order;
+    const Answer &whole = wholeAnswer();
     const auto inWhole = [&](const QString &name) {
         const auto counted = whole.all.people.constFind(name);
         return !whole.counted || counted == whole.all.people.cend() ? -1 : counted->photos;
@@ -627,10 +637,7 @@ std::vector<SearchSuggestions::Town> SearchSuggestions::countTowns(const QVector
     for (auto it = mine.towns.cbegin(); it != mine.towns.cend(); ++it) {
         if (it->photos >= total) // narrows nothing
             continue;
-        QStringList words;
-        for (const QString &word : it.key().split(QLatin1Char(' '), Qt::SkipEmptyParts))
-            words << fold(word);
-        towns.push_back({it.key(), words, whole.towns.value(it.key()).photos, *it});
+        towns.push_back({it.key(), foldWords(it.key()), whole.towns.value(it.key()).photos, *it});
     }
     std::sort(towns.begin(), towns.end(), [](const Town &a, const Town &b) {
         return a.inWhole != b.inWhole ? a.inWhole > b.inWhole : a.name.localeAwareCompare(b.name) < 0;
@@ -645,29 +652,121 @@ void SearchSuggestions::setTyped(const QString &typed) {
     findTowns();
 }
 
-void SearchSuggestions::findTowns() {
-    QVariantList found;
-    // As the shelf reads what is typed: "ott," is no town's, and picking one takes the words that found it.
-    const QString word = fold(m_typed);
-    if (m_answer && m_names && !word.isEmpty() && !has(m_chips, SearchChip::Place)) {
-        if (m_townsOf != m_answer && m_townsCounting != m_answer && m_active && !m_outdated)
-            startTownCount();
-        // Those of the last count until the next is here: the tiles stay put under the pointer.
-        for (const Town &town : m_towns) {
-            const std::optional<SearchChip> chip = m_names->town(town.name); // a town the field can read, by its label
-            if (!chip || std::none_of(town.words.cbegin(), town.words.cend(), [&](const QString &other) { return other.startsWith(word); }))
-                continue;
-            found << withCover({{QStringLiteral("id"), SearchChip::kTown}, {QStringLiteral("town"), town.name},
-                                {QStringLiteral("label"), chip->label},
-                                {QStringLiteral("photos"), m_townsOf->guessed ? -1 : town.group.photos}}, town.group);
-            if (found.size() == kMaxTowns)
-                break;
-        }
-        if (m_townsOf && found.size() < kMaxTowns) // not before those: they would push these along
-            findNearTowns(word, &found);
+QVariantMap SearchSuggestions::townTile(const Town &town) const {
+    const std::optional<SearchChip> chip = m_names->town(town.name); // a town the field can read, by its label
+    return !chip ? QVariantMap() : withCover({{QStringLiteral("id"), SearchChip::kTown}, {QStringLiteral("town"), town.name},
+                                              {QStringLiteral("label"), chip->label},
+                                              {QStringLiteral("photos"), m_townsOf->guessed ? -1 : town.group.photos}}, town.group);
+}
+
+// Those with photos of the chips, but not all of them; with a word that this one starts, or all for none.
+QVariantList SearchSuggestions::findGroups(const QString &word) const {
+    struct Found {
+        qint64 inWhole;
+        qsizetype members;
+        QVariantMap tile;
+    };
+    std::vector<Found> found;
+    for (const SearchNames::Group &group : m_names->groups()) {
+        const std::optional<SearchChip> chip = m_names->place(group.region);
+        if (!chip || std::none_of(group.names.cbegin(), group.names.cend(), [&](const QString &name) { return hasWordsStarting(foldWords(name), word); }))
+            continue;
+        const query::Shelf::Group photos = m_answer->all.photosOf(group.members);
+        if (photos.photos > 0 && photos.photos < m_answer->all.total)
+            found.push_back({wholeAnswer().all.photosOf(group.members).photos, group.members.size(),
+                             withCover({{QStringLiteral("id"), group.region}, {QStringLiteral("label"), chip->label},
+                                        {QStringLiteral("names"), group.names}, {QStringLiteral("photos"), m_answer->guessed ? -1 : photos.photos}}, photos)});
     }
-    if (found != m_foundTowns) {
+    std::stable_sort(found.begin(), found.end(), [](const Found &a, const Found &b) {
+        return std::tie(a.inWhole, a.members) > std::tie(b.inWhole, b.members); // the Americas before North America
+    });
+    QVariantList tiles;
+    for (const Found &one : found)
+        tiles << one.tile;
+    return tiles;
+}
+
+QVariantList SearchSuggestions::findGuesses(const QString &word) const {
+    struct Guess {
+        int typos;
+        QVariantMap tile;
+    };
+    std::vector<Guess> guesses;
+    const auto consider = [&](const QStringList &keys, const char *kind, const auto &tileOf) {
+        std::optional<NearWord> like;
+        for (const QString &key : keys) {
+            if (const std::optional<NearWord> one = nearWord(key, word); one && (!like || one->typos < like->typos))
+                like = one;
+        }
+        QVariantMap tile = like ? tileOf() : QVariantMap();
+        if (tile.isEmpty())
+            return;
+        tile.insert(QStringLiteral("kind"), QString::fromLatin1(kind));
+        tile.insert(QStringLiteral("guess"), like->word);
+        guesses.push_back({like->typos, tile});
+    };
+    // In the order the shelf has them.
+    for (const QVariant &person : m_people)
+        consider({foldWords(person.toMap().value(QStringLiteral("name")).toString())}, "person", [&] { return person.toMap(); });
+    if (!has(m_chips, SearchChip::Place)) {
+        for (const QVariant &place : m_places)
+            consider({foldWords(place.toMap().value(QStringLiteral("label")).toString())}, "place", [&] { return place.toMap(); });
+        for (const QVariant &group : findGroups({})) {
+            QStringList keys;
+            for (const QString &name : group.toMap().value(QStringLiteral("names")).toStringList())
+                keys << foldWords(name);
+            consider(keys, "place", [&] { return group.toMap(); });
+        }
+        for (const Town &town : m_towns)
+            consider({town.words}, "place", [&] { return townTile(town); });
+    }
+    std::stable_sort(guesses.begin(), guesses.end(), [](const Guess &a, const Guess &b) { return a.typos < b.typos; });
+    QVariantList tiles;
+    for (size_t i = 0; i < std::min<size_t>(guesses.size(), kMaxGuesses); ++i)
+        tiles << guesses[i].tile;
+    return tiles;
+}
+
+void SearchSuggestions::findTowns() {
+    QVariantList found, guesses;
+    // As the shelf reads what is typed: "ott," is no town's, and picking one takes the words that found it.
+    const QString word = foldWords(m_typed);
+    const bool places = !has(m_chips, SearchChip::Place);
+    if (m_answer && m_names && !word.isEmpty()) {
+        if (places && m_townsOf != m_answer && m_townsCounting != m_answer && m_active && !m_outdated)
+            startTownCount();
+        if (places) {
+            found = findGroups(word);
+            const qsizetype most = found.size() + kMaxTowns;
+            // Those of the last count until the next is here: the tiles stay put under the pointer.
+            for (const Town &town : m_towns) {
+                if (found.size() == most)
+                    break;
+                if (!hasWordsStarting(town.words, word))
+                    continue;
+                if (const QVariantMap tile = townTile(town); !tile.isEmpty())
+                    found << tile;
+            }
+            if (m_townsOf && found.size() < most) { // not before those: they would push these along
+                QVector<std::pair<SearchChip, QString>> near;
+                for (const SearchChip &chip : m_names->near().starting(word, kMaxNearCounts))
+                    near.append({chip, {}});
+                if (!near.isEmpty()) // else the counts for what may be meant stay
+                    findNearTowns(near, most, &found);
+            }
+        }
+        // Once the towns are known. Something with a digit is a date or a camera, not a name misspelled.
+        const auto inName = [](QChar c) { return c.isLetter() || c.isMark() || c == QLatin1Char(' ') || c == QLatin1Char('\''); };
+        if ((!places || m_townsOf) && found.isEmpty() && std::all_of(word.cbegin(), word.cend(), inName) && typosAllowed(word.size()) > 0
+            && !m_names->anyStarts(word)) {
+            guesses = findGuesses(word);
+            if (places && guesses.size() < kMaxGuesses)
+                findNearTowns(m_names->near().nearly(word, query::kMaxNear), kMaxGuesses, &guesses);
+        }
+    }
+    if (found != m_foundTowns || guesses != m_guesses) {
         m_foundTowns = found;
+        m_guesses = guesses;
         emit townsChanged();
     }
 }
@@ -675,10 +774,10 @@ void SearchSuggestions::findTowns() {
 // Towns that no photo is named after, but some were taken near (#894). As there can be tens of thousands, they are
 // counted a few at a time, once for the chips, until enough can be shown. Each batch only adds tiles behind those there.
 // Of a word that very many have, only the first kMaxNearCounts are tried.
-void SearchSuggestions::findNearTowns(const QString &word, QVariantList *found) {
+void SearchSuggestions::findNearTowns(const QVector<std::pair<SearchChip, QString>> &towns, qsizetype most, QVariantList *found) {
     QVector<SearchChip> uncounted;
-    for (const SearchChip &chip : m_names->near().starting(word, kMaxNearCounts)) {
-        if (found->size() == kMaxTowns)
+    for (const auto &[chip, guess] : towns) {
+        if (found->size() == most)
             break;
         const NearCount *count = nullptr;
         for (const NearCount &one : m_near) {
@@ -691,9 +790,14 @@ void SearchSuggestions::findNearTowns(const QString &word, QVariantList *found) 
         // chips. All of them: it narrows nothing.
         if (!count || count->group.photos == 0 || count->group.photos >= count->answer->all.total)
             continue;
-        *found << withCover({{QStringLiteral("id"), SearchChip::kNearTown}, {QStringLiteral("name"), chip.typed},
-                             {QStringLiteral("lat"), chip.near.lat}, {QStringLiteral("lon"), chip.near.lon}, {QStringLiteral("label"), chip.label},
-                             {QStringLiteral("photos"), count->answer->guessed ? -1 : count->group.photos}}, count->group);
+        QVariantMap tile = withCover({{QStringLiteral("id"), SearchChip::kNearTown}, {QStringLiteral("name"), chip.typed},
+                                      {QStringLiteral("lat"), chip.near.lat}, {QStringLiteral("lon"), chip.near.lon}, {QStringLiteral("label"), chip.label},
+                                      {QStringLiteral("photos"), count->answer->guessed ? -1 : count->group.photos}}, count->group);
+        if (!guess.isEmpty()) {
+            tile.insert(QStringLiteral("kind"), QStringLiteral("place"));
+            tile.insert(QStringLiteral("guess"), guess);
+        }
+        *found << tile;
     }
     if (uncounted.isEmpty())
         m_near.removeIf([this](const NearCount &one) { return one.answer != m_answer; });
@@ -916,7 +1020,9 @@ void SearchSuggestions::forgetLibrary() {
     m_townsOf.reset();
     m_townsCounting.reset();
     m_near.clear();
-    if (!std::exchange(m_foundTowns, {}).isEmpty())
+    const bool hadTowns = !m_foundTowns.isEmpty() || !m_guesses.isEmpty();
+    m_foundTowns = m_guesses = {};
+    if (hadTowns)
         emit townsChanged();
     emit forgotten();
     refresh();

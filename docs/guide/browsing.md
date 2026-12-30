@@ -63,6 +63,7 @@ opens Chitra's sign-in.
   - A year, a month and year or a full date keeps to those days: `2019`, `June 2021`, and so does a
     stretch of them: `sep 12 2025 to nov 8 2025`, `sep – nov 2025`.
   - A country, state or province where you took photos keeps to those from there: `Japan`, `Bavaria`.
+    So does a continent, a part of one, or a nation in a country: `Europe`, `Southeast Asia`, `England`.
     So does a city or town that photos are named after in **Info**: `Santa Cruz` finds exactly the photos
     Info names that way. Where a country or state has the same name, it is read first and the town is the
     other meaning, shown with where it is: `Tokyo, Japan`. These are the names on Chitra's map, which are in English. Chitra names a library's photos
@@ -94,7 +95,7 @@ opens Chitra's sign-in.
   While the field is in use, a shelf of pictures opens under the bar, and the photos move down for it:
   your recent searches, the
   people you named (those in most photos first), places, years and **Dates…**. As many fit as the window is wide, and while you type only the names that start
-  with the last word you typed are left. Towns come up only as you type, those your photos are named after before those with photos near them: with nothing typed the places are countries and states. A click adds the chip, in place of the words that found it, and searches at
+  with the last word you typed are left. Towns come up only as you type, those your photos are named after before those with photos near them: with nothing typed the places are countries and states. Continents and the like also come up as you type. When what you type begins no name, the closest names are offered (`solvng` offers *Solvang*). A click adds the chip, in place of the words that found it, and searches at
   once, with the rest of what you typed, and the shelf stays for the next one. People and places keep their places whatever you choose; after someone,
   the people shown are those in photos with them. **Dates…** shows the
   months as pictures in one row across the years (the wheel scrolls it), with a timeline of the whole
@@ -141,7 +142,7 @@ opens Chitra's sign-in.
 - **Media Types** in the sidebar: Videos, Live Photos, Portraits, Panoramas, Time-lapse,
   Slo-mo, Bursts, Screenshots and Animated GIFs, as iCloud classifies them, plus
   Recently Added (the last 30 days) and Edited.
-- **Places** (`P`): explore photo locations and search places on a bundled offline map. A place you search for is marked with its name.
+- **Places** (`P`): explore photo locations and search places on a bundled offline map. Accents don’t matter (`zurich` finds *Zürich*), places where you have photos come first among those of the same name, and a small typo still finds the closest names. A place you search for is marked with its name.
   Results say which state and country a city is in, to tell places that share a name apart.
 - **Recently Deleted**: see what is in iCloud's Recently Deleted, deleted here or on
   another device, with the days left where iCloud says. Restore them from an Apple

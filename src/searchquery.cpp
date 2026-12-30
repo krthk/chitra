@@ -28,11 +28,17 @@ struct Text {
 };
 
 
+// Of words by nameWord().
+QString joinedKey(const QStringList &words) {
+    const QString key = words.join(QLatin1Char(' '));
+    return key.contains(QLatin1Char('-')) ? foldWords(key) : key;
+}
+
 QString nameKey(const QStringList &words) {
     QStringList folded;
     for (const QString &word : words)
         folded << nameWord(word);
-    return folded.join(QLatin1Char(' '));
+    return joinedKey(folded);
 }
 
 // Written without spaces between words.
@@ -223,22 +229,13 @@ struct Token {
 
 } // namespace
 
-QString fold(const QString &text) {
-    const bool plain = std::all_of(text.cbegin(), text.cend(), [](QChar c) { return c.unicode() < 0x80; });
-    if (plain)
-        return text.simplified().toLower();
-    QString out = text.normalized(QString::NormalizationForm_KD);
-    out.removeIf([](QChar c) { return c.unicode() >= 0x300 && c.unicode() < 0x370; });
-    return out.normalized(QString::NormalizationForm_C).simplified().toCaseFolded();
-}
-
 QString nameWord(const QString &token) {
     QString word = fold(token);
     while (!word.isEmpty() && word.back().isPunct())
         word.chop(1);
     while (!word.isEmpty() && word.front().isPunct())
         word.remove(0, 1);
-    if (word.endsWith(QStringLiteral("'s")) || word.endsWith(QStringLiteral("\u2019s")))
+    if (word.endsWith(QStringLiteral("'s")))
         word.chop(2);
     return word;
 }
@@ -304,7 +301,7 @@ NearTowns::NearTowns(const QVector<Town> &towns) {
         const QString key = nameKey(words);
         if (key.trimmed().isEmpty())
             continue;
-        m_longest = std::max(m_longest, words.size());
+        m_longest = std::max(m_longest, key.count(QLatin1Char(' ')) + 1);
         keys.push_back({key, int(i)});
     }
     std::sort(keys.begin(), keys.end(), [&](const auto &a, const auto &b) {
@@ -371,6 +368,21 @@ QVector<SearchChip> NearTowns::starting(const QString &word, qsizetype most) con
     return chips;
 }
 
+QVector<std::pair<SearchChip, QString>> NearTowns::nearly(const QString &word, qsizetype most) const {
+    std::vector<std::pair<NearWord, const Entry *>> found;
+    for (const Entry &entry : m_entries) {
+        if (std::optional<NearWord> like = nearWord(keyOf(entry), word))
+            found.push_back({std::move(*like), &entry});
+    }
+    std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) {
+        return a.first.typos != b.first.typos ? a.first.typos < b.first.typos : a.second->reachKm > b.second->reachKm;
+    });
+    QVector<std::pair<SearchChip, QString>> chips;
+    for (qsizetype i = 0; i < std::min<qsizetype>(most, qsizetype(found.size())); ++i)
+        chips.append({chip(*found[size_t(i)].second), found[size_t(i)].first.word});
+    return chips;
+}
+
 std::optional<SearchChip> NearTowns::at(const QString &name, double lat, double lon) const {
     for (const Entry &one : m_entries) {
         if (one.lat != lat || one.lon != lon)
@@ -389,6 +401,12 @@ std::optional<SearchChip> SearchNames::place(int region) const {
 std::optional<SearchChip> SearchNames::town(const QString &name) const {
     const auto found = m_towns.constFind(name);
     return found == m_towns.cend() ? std::nullopt : std::optional(*found);
+}
+
+bool SearchNames::anyStarts(const QString &word) const {
+    if (word.isEmpty() || !m_near.starting(word, 1).isEmpty())
+        return !word.isEmpty();
+    return std::any_of(m_called.keyBegin(), m_called.keyEnd(), [&](const QString &key) { return hasWordsStarting(key, word); });
 }
 
 const SearchChip *SearchQuery::date() const {
@@ -429,7 +447,9 @@ void SearchNames::addPerson(const QString &name) {
                                            QStringLiteral("mrs"), QStringLiteral("ms"), QStringLiteral("dr")};
     if (first.isEmpty() || (parts.size() > 1 && (first.size() < 2 || noFirstName.contains(first))))
         return;
-    QVector<SearchChip> &called = m_called[first];
+    const QString key = nameKey({parts.first()});
+    m_longest = std::max(m_longest, key.count(QLatin1Char(' ')) + 1);
+    QVector<SearchChip> &called = m_called[key];
     auto sharing = std::find_if(called.begin(), called.end(), [](const SearchChip &chip) { return chip.kind == SearchChip::Person; });
     if (sharing == called.end())
         sharing = called.insert(called.begin(), SearchChip{SearchChip::Person, parts.first(), {}, {}});
@@ -455,7 +475,7 @@ void SearchNames::add(const QStringList &names, const SearchChip &meaning) {
             called << meaning;
         else if (meaning.kind == SearchChip::Album && same->names != meaning.names)
             same->names << meaning.names; // the title says no more than that it is one of these
-        m_longest = std::max(m_longest, parts.size());
+        m_longest = std::max(m_longest, key.count(QLatin1Char(' ')) + 1);
         addUnspaced(name.simplified());
     }
     if (meaning.kind == SearchChip::Place && meaning.id == SearchChip::kTown)
@@ -552,7 +572,7 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
             if (const std::optional<SearchChip> date = readDates(words, locale, thisYear))
                 meanings << *date;
         }
-        meanings += names.meanings(keys.join(QLatin1Char(' ')));
+        meanings += names.meanings(joinedKey(keys));
         for (SearchChip &meaning : meanings)
             meaning.typed = words;
         return meanings;

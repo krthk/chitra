@@ -999,6 +999,50 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #910: a name without its accents finds the place, and a name nothing has says so.
+    void mapSearchFindsWithoutAccentsOrSaysNothing() {
+        UiHarness ui;
+        QVERIFY(ui.init("map-search-accents", "en", false, [](const QString &dataDir, const QString &) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            return db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+        }));
+        ui.backend->openMap();
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        QQuickItem *input = nullptr;
+        QTRY_VERIFY((input = named(ui.root, "mapSearchInput")) && input->isVisible() && input->width() > 0);
+        auto *map = qobject_cast<chitra::MapController *>(ui.backend->mapController());
+        QVERIFY(map);
+        const auto type = [&](std::string_view text) {
+            click(ui.window, input);
+            QTRY_VERIFY(input->hasActiveFocus());
+            QTest::keyClick(ui.window, Qt::Key_A, Qt::ControlModifier);
+            for (const char ch : text)
+                pressChar(ui.window, ch);
+            QTRY_COMPARE(input->property("text").toString(), QString::fromLatin1(text.data(), int(text.size())));
+        };
+        map->jumpToPlace(0, 0, 3);
+        type("qwrtzpl");
+        QTRY_VERIFY(named(ui.root, "mapSearchResults")->isVisible());
+        QQuickItem *empty = named(ui.root, "mapSearchEmpty");
+        QVERIFY(empty && empty->isVisible() && empty->height() > 0);
+        QCOMPARE(empty->property("text").toString(), QString("No places found"));
+        QTest::keyClick(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
+        click(ui.window, empty);
+        QCOMPARE(map->centerLat(), 0.0);
+        QCOMPARE(map->centerLon(), 0.0);
+        QVERIFY(ui.snapshot("map-search-empty"));
+
+        type("zurich");
+        QTRY_VERIFY(named(ui.root, "mapSearchResult_0"));
+        QVERIFY(!empty->isVisible());
+        QCOMPARE(named(named(ui.root, "mapSearchResult_0"), "mapSearchResultName")->property("text").toString(), QString::fromUtf8("Zürich"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY2(qAbs(map->centerLat() - 47.37) < 0.1 && qAbs(map->centerLon() - 8.54) < 0.1,
+                     qPrintable(QString("map at %1,%2").arg(map->centerLat()).arg(map->centerLon())));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Every offered place must be reachable. The popup also closes when a press falls through
     // to the map, so assert on the chosen place and where the map went.
     void mapPlaceSearchResultsNavigate() {

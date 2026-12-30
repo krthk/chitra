@@ -260,7 +260,7 @@ private slots:
             QStringList out;
             for (const int id : regions.find(name)) {
                 const chitra::Regions::Region r = regions.region(id);
-                out << (r.isCountry() ? r.name : r.name + '/' + regions.region(r.country).name);
+                out << (r.isState() ? r.name + '/' + regions.region(r.country).name : r.isGroup() ? r.name + '*' : r.name);
             }
             return out;
         };
@@ -275,6 +275,15 @@ private slots:
         QCOMPARE(named("Punjab"), (QStringList{"Punjab/Pakistan", "Punjab/India"}));
         QCOMPARE(named("punjab,india"), QStringList{"Punjab/India"});
         QCOMPARE(named("Washington, D.C."), QStringList{"District of Columbia/United States"});
+        // Without accents, and whichever sign stands between the words.
+        QCOMPARE(named("COTE D\u2019IVOIRE"), QStringList{QString::fromUtf8("Côte d'Ivoire")});
+        QCOMPARE(named("timor leste"), QStringList{"Timor-Leste"});
+        QCOMPARE(named("europe"), QStringList{"Europe*"});
+        QCOMPARE(named("South-Eastern Asia"), QStringList{"Southeast Asia*"});
+        QCOMPARE(named("southeast asia"), QStringList{"Southeast Asia*"});
+        QCOMPARE(named("the americas"), QStringList{"Americas*"});
+        QCOMPARE(named("america"), (QStringList{"United States", "Americas*"}));
+        QCOMPARE(named("England, United Kingdom"), QStringList()); // no state
         for (const char *none : {"", ",", "Fran", "Georgia, France", "Zzyzxqq"})
             QCOMPARE(named(none), QStringList());
 
@@ -298,6 +307,58 @@ private slots:
         }
     }
 
+    // The groups of the file (#910): each has members, a name that no country or state is shown by, and a place on the map.
+    void regionGroups() {
+        chitra::Regions regions;
+        const QVector<int> groups = regions.groups();
+        QVERIFY(groups.size() > 30);
+        QSet<QString> shown;
+        for (int id = 0; id < groups.first(); ++id)
+            shown.insert(regions.region(id).searchNames.value(0));
+        for (const int id : groups) {
+            const chitra::Regions::Region region = regions.region(id);
+            const chitra::Regions::Group group = regions.group(id);
+            QVERIFY2(region.isGroup() && !region.isCountry() && !region.isState(), qPrintable(region.name));
+            QVERIFY2(group.members.size() >= 2, qPrintable(region.name));
+            QVERIFY(std::is_sorted(group.members.cbegin(), group.members.cend()) && group.members.last() < groups.first());
+            QSet<int> countries;
+            for (const int member : group.members) {
+                QVERIFY2(!regions.region(member).name.isEmpty(), qPrintable(region.name));
+                countries.insert(regions.region(member).country);
+            }
+            QCOMPARE(countries.size(), 1); // all countries (-1), or all states of one
+            for (const QString &name : region.searchNames)
+                QVERIFY2(!shown.contains(name), qPrintable(name));
+            QCOMPARE(regions.byKey(regions.key(id)), id);
+            QVERIFY(std::abs(group.lat) < 75 && std::abs(group.lon) <= 180 && group.zoom >= 2.5 && group.zoom <= 7);
+            QVERIFY(!regions.boxes(id).isEmpty());
+        }
+        QVERIFY(regions.group(0).members.isEmpty() && regions.group(regions.count()).members.isEmpty());
+
+        const auto holds = [&](const char *name, double lat, double lon) {
+            const int id = regions.find(name).value(0, -1);
+            const bool in = regions.contains(id, lat, lon);
+            const auto boxes = regions.boxes(id);
+            const bool boxed = std::any_of(boxes.begin(), boxes.end(), [&](const chitra::Regions::Box &b) {
+                return lat >= b.south && lat <= b.north && lon >= b.west && lon <= b.east;
+            });
+            return in && boxed ? 1 : in ? -1 : 0;
+        };
+        QCOMPARE(holds("Europe", 48.857, 2.352), 1);
+        QCOMPARE(holds("Europe", 51.507, -0.128), 1);
+        QCOMPARE(holds("Europe", 47.377, 8.541), 1);
+        QCOMPARE(holds("Europe", 40.713, -74.006), 0);
+        QCOMPARE(holds("Europe", 41.013, 28.955), 0); // Istanbul: the source has Turkey in Asia
+        QCOMPARE(holds("Asia", 41.013, 28.955), 1);
+        QCOMPARE(holds("England", 51.507, -0.128), 1);
+        QCOMPARE(holds("England", 55.953, -3.188), 0);
+        QCOMPARE(holds("Scotland", 55.953, -3.188), 1);
+        QCOMPARE(holds("Oceania", -17.713, 178.065), 1); // Fiji, on both sides of the date line
+        QCOMPARE(holds("Oceania", -16.85, -179.97), 1);
+        QCOMPARE(holds("Americas", 40.713, -74.006), 1);
+        QCOMPARE(holds("Europe", -45.0, -30.0), 0); // in no country
+    }
+
     void regionsDamagedFile() {
         QTemporaryDir dir;
         QFile source(":/regions/world.crg");
@@ -315,13 +376,117 @@ private slots:
         };
         QVERIFY(loads(good));
         QVERIFY(!loads({}));
-        QVERIFY(!loads("CRG2" + good.mid(4)));
+        QVERIFY(!loads("CRG1" + good.mid(4)));
         QVERIFY(!loads(good.left(good.size() / 2)));
         for (const qsizetype size : {qsizetype(0), qsizetype(1), qsizetype(5000), raw.size() / 2, raw.size() - 1})
-            QVERIFY(!loads("CRG1" + qCompress(raw.left(size))));
-        QVERIFY(!loads("CRG1" + qCompress(QByteArray(1000, char(0xFF)))));
+            QVERIFY(!loads("CRG2" + qCompress(raw.left(size))));
+        QVERIFY(!loads("CRG2" + qCompress(QByteArray(1000, char(0xFF)))));
         chitra::Regions missing(dir.filePath("none.crg"));
         QCOMPARE(missing.at(48.8584, 2.2945).country, -1);
+    }
+
+    // #910: one way to compare names.
+    void namesAreFoldedAlike() {
+        using chitra::fold;
+        using chitra::placeKey;
+        for (const auto &[name, folded] : {std::pair{"ZÜRICH", "zurich"}, {"Tromsø", "tromso"}, {"Łódź", "lodz"}, {"Straße", "strasse"},
+                                           {"Þórshöfn", "thorshofn"}, {"Diyarbakır", "diyarbakir"}, {"İzmir", "izmir"}, {"Bærum", "baerum"},
+                                           {"Le Fœil", "le foeil"}, {"Đà Nẵng", "da nang"}, {"Għarb", "gharb"}, {"Līhuʻe", "lihu'e"},
+                                           {"Αθήνα", "αθηνα"}, {"Йошкар", "иошкар"}, {"  Coeur   d’Alene ", "coeur d'alene"}})
+            QCOMPARE(fold(QString::fromUtf8(name)), QString::fromUtf8(folded));
+        // Marks that make another word stay: a voiced sound, a vowel sign.
+        QVERIFY(fold(QString::fromUtf8("が")) != fold(QString::fromUtf8("か")));
+        QVERIFY(placeKey(QString::fromUtf8("की")) != placeKey(QString::fromUtf8("क")));
+        for (const char *name : {"Saint-Tropez", "saint tropez", "Saint‑Tropez"})
+            QCOMPARE(placeKey(QString::fromUtf8(name)), QString("saint tropez"));
+        QCOMPARE(placeKey("- ' -"), QString());
+
+        // Every town of the map, as its bytes are compared, is as fold() has it.
+        chitra::Basemap basemap;
+        chitra::FoldBuffer buffer;
+        int others = 0;
+        QStringList wrong;
+        basemap.eachTown([&](QByteArrayView name, double, double, double) {
+            const QByteArrayView label = chitra::foldedLabel(name, buffer);
+            if (label.data() == name.data() && !name.contains('`'))
+                return; // ASCII
+            ++others;
+            if (label.toByteArray().toLower().simplified() != fold(QString::fromUtf8(name)).toUtf8() && !name.contains('`'))
+                wrong << QString::fromUtf8(name);
+        });
+        QVERIFY(others > 40000);
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.mid(0, 20).join('|')));
+
+        const auto score = [&](const char *name, const char *typed) {
+            return chitra::labelScore(chitra::foldedLabel(name, buffer), placeKey(QString::fromUtf8(typed)).toUtf8());
+        };
+        QCOMPARE(score("Zürich", "zurich"), 0);
+        QCOMPARE(score("Zürich", "zur"), 1);
+        QCOMPARE(score("Lake Zurich", "zürich"), 2);
+        QCOMPARE(score("Zürich", "zurichs"), -1);
+        for (const char *typed : {"coeur d'alene", "Coeur d’Alene", "coeur d alene", "coeur dalene"})
+            QCOMPARE(score("Coeur d'Alene", typed), 0);
+        QCOMPARE(score("Līhuʻe", "lihue"), 0);
+        QCOMPARE(score("‘Ewa Gentry", "ewa"), 1);
+        QCOMPARE(score("Rabat - Salé - Zemmour", "rabat-sale-zem"), 1);
+        QCOMPARE(score("San Jose", "sanjose"), -1);
+        QCOMPARE(score("Paris", ""), -1);
+    }
+
+    void typosAreFewAndCounted() {
+        const auto typos = [](const QString &typed, const QString &name) {
+            return chitra::typosIn(typed, name, chitra::typosAllowed(typed.size()));
+        };
+        QCOMPARE(typos("solvang", "solvang"), 0);
+        QCOMPARE(typos("solvng", "solvang"), 1);
+        QCOMPARE(typos("slovang", "solvang"), 1);
+        QCOMPARE(typos("oslvang", "solvang"), 1); // the first two swapped
+        QCOMPARE(typos("zolvang", "solvang"), -1); // the first is another
+        QCOMPARE(typos("solxxng", "solvang"), -1); // two, in seven
+        QCOMPARE(typos("barcelna", "barcelona"), 1);
+        QCOMPARE(typos("bracelna", "barcelona"), 2);
+        QCOMPARE(typos("swizer", "switzerland"), 1); // not finished
+        QCOMPARE(typos("fransico", "francisco bay"), 2);
+        QCOMPARE(typos("sol", "sil"), -1); // too short to guess
+        QCOMPARE(typos("solvang", "so"), -1);
+        QCOMPARE(typos("solvang", ""), -1);
+        QCOMPARE(typos(QString(60, 'a'), QString(60, 'a')), -1); // no name is that long
+        const auto near = chitra::nearWord(u"san francisco", "fransisco");
+        QVERIFY(near && near->typos == 1);
+        QCOMPARE(near->word, QString("francisco"));
+        QVERIFY(!chitra::nearWord(u"san francisco", "ancisco"));
+    }
+
+    void placesAreFoundWithoutAccentsAndGuessed() {
+        chitra::Basemap basemap;
+        const auto first = [&](const char *query) {
+            const QVariantMap hit = basemap.searchPlaces(QString::fromUtf8(query)).value(0).toMap();
+            return hit.value("name").toString() + ' ' + QString::number(std::round(hit.value("lat").toDouble()));
+        };
+        for (const char *query : {"zurich", "zürich", "ZURICH", "Zurich "})
+            QCOMPARE(first(query), QString::fromUtf8("Zürich 47"));
+        QCOMPARE(basemap.searchPlaces("zurich").last().toMap().value("name").toString(), QString("Lake Zurich"));
+        QCOMPARE(first("tromso"), QString::fromUtf8("Tromsø 70"));
+        QCOMPARE(first("Tromsø"), QString::fromUtf8("Tromsø 70"));
+        QCOMPARE(first("sao paulo"), QString::fromUtf8("São Paulo -24"));
+        QCOMPARE(first("lodz"), QString::fromUtf8("Łódź 52"));
+        QCOMPARE(first("saint tropez"), QString("Saint-Tropez 43"));
+        QCOMPARE(basemap.findTown("saint tropez").value("name").toString(), QString("Saint-Tropez"));
+
+        const auto guessed = [&](const char *query) {
+            QStringList names;
+            for (const QVariant &hit : basemap.guessPlaces(query))
+                names << hit.toMap().value("name").toString();
+            return names;
+        };
+        QVERIFY(basemap.searchPlaces("solvng").isEmpty());
+        QVERIFY2(guessed("solvng").contains("Solvang"), qPrintable(guessed("solvng").join('|')));
+        QCOMPARE(guessed("swizerland"), QStringList{"Switzerland"});
+        QCOMPARE(guessed("barcelna").value(0), QString("Barcelona"));
+        QCOMPARE(guessed("zuerich").value(0), QString::fromUtf8("Zürich"));
+        QCOMPARE(guessed("san fransico").value(0), QString("San Francisco"));
+        QVERIFY(guessed("slv").isEmpty());
+        QVERIFY(guessed("solvng").size() <= 5);
     }
 
     void placeNamesMatchWhole() {
@@ -594,6 +759,39 @@ private slots:
         // A name nothing has is still an error, alone or among others.
         find({"Monterey", "Zzyzxqq"});
         QCOMPARE(error, QStringLiteral("no place called \"Zzyzxqq\" in the offline map"));
+    }
+
+    // #910: groups of countries, and of states. Turkey isn't in Europe in this data, nor Edinburgh in England.
+    void cliPlaceIsAGroup() {
+        QTemporaryDir dir;
+        QVERIFY(writeCliCatalog(dir.path())); // Paris, London and Fiji
+        QByteArray sql;
+        for (const auto &[id, lat, lon] : {std::tuple{"istanbul", "41.013", "28.955"}, {"edinburgh", "55.953", "-3.188"}, {"newyork", "40.713", "-74.006"}})
+            sql += QByteArray("INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, latitude, longitude) "
+                              "VALUES ('icloud', '") + id + "', 'PrimarySync', 'm-" + id + "', 1577836800000, 20200101, " + lat + ", " + lon + ");";
+        QVERIFY(execSql(dir.filePath("catalog.db"), sql));
+        cliq::Catalog catalog(dir.path(), dir.path());
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        const auto find = [&](const QStringList &places) {
+            cliq::Filters filters;
+            filters.places = places;
+            return catalog.search(filters, {}, &error);
+        };
+        const QJsonObject europe = find({"europe"});
+        QCOMPARE(cliIds(europe), (QStringList{"a2", "a1", "a3", "edinburgh"}));
+        QCOMPARE(europe.value("area")[0].toObject(), (QJsonObject{{"kind", "region"}, {"name", "Europe"}}));
+        QCOMPARE(cliIds(find({"England"})), QStringList{"a2"});
+        QCOMPARE(cliIds(find({"Scotland", "West Asia"})), QStringList({"istanbul", "edinburgh"}));
+        QCOMPARE(cliIds(find({"oceania"})), (QStringList{"east", "west"}));
+        QCOMPARE(cliIds(find({"Americas"})), QStringList{"newyork"});
+        QCOMPARE(cliIds(find({"Southeast Asia"})), QStringList());
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        // What a photo's own place is stays a country and a state.
+        QStringList countries;
+        for (const QJsonValue &group : catalog.stats(cliq::StatsBy::Country, {}, &error).value("groups").toArray())
+            countries << group["name"].toString();
+        QVERIFY(!countries.contains("Europe") && !countries.contains("England"));
     }
 
     void cliPlaceMatchesOutlines() {

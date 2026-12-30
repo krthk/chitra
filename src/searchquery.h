@@ -13,6 +13,7 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "catalogsnapshot.h"
@@ -52,9 +53,6 @@ struct SearchChip {
     }
 };
 
-// Without regard to case, nor to accents: those on Latin, Greek and Cyrillic letters, as marks of other scripts
-// (Hindi's vowels, Japanese's voiced sounds) make another word.
-QString fold(const QString &text);
 // A word as names are compared, without case or accents: "Anna," and "Anna's" are Anna.
 QString nameWord(const QString &token);
 
@@ -97,6 +95,9 @@ public:
     // Those with a word that this one starts, both folded: at most so many, the farthest reaching first, then by name.
     QVector<SearchChip> starting(const QString &word, qsizetype most) const;
     std::optional<SearchChip> at(const QString &name, double lat, double lon) const;
+    // As starting(), but those with a word that this one starts but for a typo or two, the closest first. Second: the
+    // word of the name that it is.
+    QVector<std::pair<SearchChip, QString>> nearly(const QString &word, qsizetype most) const;
 
 private:
     struct Entry {
@@ -123,6 +124,16 @@ public:
     // By any of `names`. Words with several meanings are read in the order those were added.
     void add(const QStringList &names, const SearchChip &meaning);
     void setNear(NearTowns towns) { m_near = std::move(towns); }
+    // A group of countries or states (Regions::Group), added as the others are.
+    struct Group {
+        int region;
+        QStringList names; // all it is called: "Eastern Asia" for East Asia
+        QVector<int> members;
+    };
+    void addGroup(const Group &group) { m_groups << group; }
+    const QVector<Group> &groups() const { return m_groups; }
+    // Whether some name has a word that this one, folded, starts.
+    bool anyStarts(const QString &word) const;
 
     // Those near a town come last: such a town is never the first meaning of a word.
     QVector<SearchChip> meanings(const QString &key) const { return m_called.value(key) + m_near.called(key); }
@@ -142,6 +153,7 @@ private:
     QHash<QString, SearchChip> m_towns; // by name
     qsizetype m_longest = 1;
     QStringList m_unspaced;
+    QVector<Group> m_groups;
     NearTowns m_near;
 };
 

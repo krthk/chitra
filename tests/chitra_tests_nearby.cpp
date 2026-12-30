@@ -763,6 +763,7 @@ private slots:
         QCOMPARE(read("sunset in solvang", names).query.chips.value(0).label, QString("Solvang"));
         QCOMPARE(read("buellton", names).query.text, QString("buellton"));
         QCOMPARE(meanings(read("mountain view", names)), QStringList{"Near Mountain View"}); // two words, one town
+        QCOMPARE(meanings(read("mountain-view", names)), QStringList{"Near Mountain View"});
         QVERIFY(read("photos of", names).parts.isEmpty()); // a word that only joins
         // After the town photos are named after; two of one name are two.
         QCOMPARE(meanings(read("springfield", names)), (QStringList{"Springfield", "Near Springfield, Missouri", "Near Springfield, Illinois"}));
@@ -809,6 +810,23 @@ private slots:
             shelf->setActive(true);
             shelf->setTyped("bue");
             QTRY_COMPARE_WITH_TIMEOUT(listed(shelf), QString("Near Buellton 9"), kWorkerMs);
+            // Misspelled, it is guessed.
+            const auto guessed = [&] {
+                const QVariantMap guess = shelf->guesses().value(0).toMap();
+                return guess.value("label").toString() + ' ' + guess.value("photos").toString() + ' ' + guess.value("guess").toString();
+            };
+            shelf->setTyped("buelton");
+            QTRY_COMPARE_WITH_TIMEOUT(guessed(), QString("Near Buellton 9 buellton"), kWorkerMs);
+            QVERIFY(shelf->towns().isEmpty());
+            // Counted again for someone, it stays there until the new number is.
+            QStringList shown;
+            const auto watch = connect(shelf, &chitra::SearchSuggestions::townsChanged, this, [&] { shown << guessed(); });
+            QVERIFY(search->pickPerson("Anna", QString()));
+            QTRY_COMPARE_WITH_TIMEOUT(guessed(), QString("Near Buellton 2 buellton"), kWorkerMs);
+            disconnect(watch);
+            QCOMPARE(shown, QStringList{"Near Buellton 2 buellton"});
+            QVERIFY(searchEnds(search));
+            backend.leaveSearch();
             shelf->setTyped("lo"); // after those photos are named after
             QTRY_VERIFY_WITH_TIMEOUT(listed(shelf).contains("Near Los Gatos 1"), kWorkerMs);
             QVERIFY2(listed(shelf).startsWith("Lompoc 2, Los Alamos 1, Los Olivos 1, Near "), qPrintable(listed(shelf)));

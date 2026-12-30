@@ -244,12 +244,14 @@ public:
     // Asks for the pins' thumbnails once more, for when the last ask could not be served.
     void requestThumbnailsAgain();
     Q_INVOKABLE void openDrawerPhoto(int index);
-    // Loads the outlines that say where a search result is, off the GUI thread; emits
-    // placeDetailsReady() when searchPlaces() has them. They are dropped by clear().
+    // Loads the outlines that say where a search result is, and finds the places with photos, off the GUI
+    // thread; emits placeDetailsReady() when searchPlaces() has them. They are dropped by clear().
     Q_INVOKABLE void preparePlaceSearch();
     // Basemap::searchPlaces() with a "detail" that tells places of one name apart
     // ("Nevada, United States"), empty until the outlines are loaded. From then on, a town that
-    // the map data has twice is listed once.
+    // the map data has twice is listed once, places with photos come before others as good a match,
+    // and groups of countries or states (Europe) are listed, of kind "region". When nothing matches: the
+    // few places that differ by a typo.
     Q_INVOKABLE QVariantList searchPlaces(const QString &query) const;
     Q_INVOKABLE void jumpToPlace(double lat, double lon, double zoom);
     // Where a place is in the viewport, in the copy of the world closest to its middle. It changes with viewportChanged().
@@ -271,6 +273,10 @@ private:
     struct Projection;
     // The part of the world in view, to test many photos against.
     struct ViewWindow;
+
+    struct PhotoPlaces;
+    void findPhotoPlaces(); // of the photos now, for m_photoPlaces
+    QVariantList groupsCalled(const QString &query, bool guess) const;
 
     // A rectangle of grid squares. It may run across the date line.
     struct CellRegion {
@@ -345,6 +351,7 @@ private:
     QThreadPool *m_ioPool = nullptr;
     MapTileProvider *m_tileProvider = nullptr; // non-owning
     std::shared_ptr<Regions> m_regions; // while Places is open and its search was used
+    std::shared_ptr<const PhotoPlaces> m_photoPlaces; // the same; null until found
 
     double m_centerLat = 20.0;
     double m_centerLon = 0.0;

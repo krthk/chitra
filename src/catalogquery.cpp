@@ -409,27 +409,38 @@ bool Catalog::listAlbums(QVector<AlbumInfo> *albums, QString *error) {
     return false;
 }
 
-// What a name means, best first: a country, a major city, a state, another city on the offline
+void Catalog::mentionStates(const QVector<int> &others, QJsonObject *area) {
+    QJsonArray also;
+    for (const int id : others) {
+        const Regions::Region other = m_regions->region(id);
+        if (other.isState())
+            also << other.name + QStringLiteral(", ") + m_regions->region(other.country).name;
+    }
+    if (!also.isEmpty())
+        area->insert(QStringLiteral("also"), also);
+}
+
+QJsonObject Catalog::areaOf(int id, const QVector<int> &others) {
+    const Regions::Region region = m_regions->region(id);
+    QJsonObject area{{QStringLiteral("kind"), region.isCountry() ? QStringLiteral("country")
+                          : region.isGroup() ? QStringLiteral("region") : QStringLiteral("state")},
+                     {QStringLiteral("name"), region.name}};
+    if (region.isState())
+        area.insert(QStringLiteral("country"), m_regions->region(region.country).name);
+    mentionStates(others, &area);
+    return area;
+}
+
+// What a name means, best first: a country or a group of them or of states, a major city, a state, another city on the offline
 // map, a park, island or other feature, another name of a city, a small town. Names match whole;
 // when none does, the beginning of one will do, but not of a small town's. False: no such place.
 bool Catalog::resolvePlace(const QString &name, ResolvedPlace *place, QJsonObject *area) {
     QVector<int> found = m_regions->find(name);
-    // The states of that name that weren't chosen, as --place takes them.
-    const auto mentionOthers = [&] {
-        QJsonArray also;
-        for (const int id : std::as_const(found)) {
-            const Regions::Region other = m_regions->region(id);
-            if (!other.isCountry())
-                also << other.name + QStringLiteral(", ") + m_regions->region(other.country).name;
-        }
-        if (!also.isEmpty())
-            area->insert(QStringLiteral("also"), also);
-    };
     const auto isCity = [&](const QString &label, LatLon at) {
         place->center = at;
         area->insert(QStringLiteral("kind"), QStringLiteral("place"));
         area->insert(QStringLiteral("name"), label);
-        mentionOthers();
+        mentionStates(found, area);
         return true;
     };
     const auto isFeature = [&](int id) {
@@ -437,11 +448,11 @@ bool Catalog::resolvePlace(const QString &name, ResolvedPlace *place, QJsonObjec
         place->feature = id;
         area->insert(QStringLiteral("kind"), feature.kind);
         area->insert(QStringLiteral("name"), feature.name);
-        mentionOthers();
+        mentionStates(found, area);
         return true;
     };
-    // A country can't be a city that shares its name; a state can.
-    if (found.isEmpty() || !m_regions->region(found.first()).isCountry()) {
+    // A country or a group can't be a city that shares its name; a state can.
+    if (found.isEmpty() || m_regions->region(found.first()).isState()) {
         QVariantMap hit = basemap().findPlace(name, PlaceMatch::Whole);
         if (hit.isEmpty() && found.isEmpty()) {
             for (const PlaceMatch match : {PlaceMatch::Whole, PlaceMatch::Beginning}) {
@@ -480,12 +491,7 @@ bool Catalog::resolvePlace(const QString &name, ResolvedPlace *place, QJsonObjec
     }
 
     place->region = found.takeFirst();
-    const Regions::Region match = m_regions->region(place->region);
-    area->insert(QStringLiteral("kind"), match.isCountry() ? QStringLiteral("country") : QStringLiteral("state"));
-    area->insert(QStringLiteral("name"), match.name);
-    if (!match.isCountry())
-        area->insert(QStringLiteral("country"), m_regions->region(match.country).name);
-    mentionOthers();
+    *area = areaOf(place->region, found);
     return true;
 }
 
@@ -699,7 +705,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         if (!townsCalled(name, &named, error))
             return false;
         if (!named.isEmpty()) {
-            // Any country or state of that name with a photo comes first, the first that find() lists, even where
+            // Any country, group or state of that name with a photo comes first, the first that find() lists, even where
             // resolvePlace() prefers a major city (San Jose); else the town.
             QVector<int> candidates = m_regions->find(name);
             if (place.region >= 0 && !candidates.contains(place.region))
@@ -720,23 +726,11 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
                 continue;
             }
             if (region != place.region) {
-                const Regions::Region match = m_regions->region(region);
                 place = {};
                 place.region = region;
                 known = true;
-                area = {{QStringLiteral("kind"), match.isCountry() ? QStringLiteral("country") : QStringLiteral("state")},
-                        {QStringLiteral("name"), match.name}};
-                if (!match.isCountry())
-                    area.insert(QStringLiteral("country"), m_regions->region(match.country).name);
-                // The other states of that name, as resolvePlace() lists them.
-                QJsonArray also;
-                for (const int id : std::as_const(candidates)) {
-                    const Regions::Region other = m_regions->region(id);
-                    if (id != region && !other.isCountry())
-                        also << other.name + QStringLiteral(", ") + m_regions->region(other.country).name;
-                }
-                if (!also.isEmpty())
-                    area.insert(QStringLiteral("also"), also);
+                candidates.removeOne(region);
+                area = areaOf(region, candidates);
             }
         }
         if (!known) {
@@ -1310,6 +1304,14 @@ Names Catalog::names(QString *error) {
     }
     if (!spots.check(error))
         return {};
+    // The groups first, whose names are never the one a country or state is shown by: America is all of the Americas
+    // before it is the United States.
+    for (const int id : m_regions->groups()) {
+        const Regions::Region group = m_regions->region(id);
+        const QVector<int> members = m_regions->group(id).members;
+        if (std::any_of(members.cbegin(), members.cend(), [&](int member) { return regions.count(member) > 0; }))
+            out.places.append({id, m_regions->key(id), group.name, QStringList{group.name} + group.searchNames, members});
+    }
     QHash<QString, int> sharing;
     for (const int id : regions)
         ++sharing[m_regions->region(id).name];
@@ -1318,7 +1320,7 @@ Names Catalog::names(QString *error) {
         // Luxembourg's province of that name says nothing its country doesn't.
         if (region.name.isEmpty() || (!region.isCountry() && region.name == m_regions->region(region.country).name))
             continue;
-        const bool alone = region.isCountry() || sharing[region.name] == 1;
+        const bool alone = !region.isState() || sharing[region.name] == 1;
         const QString label = alone ? region.name : region.name + QStringLiteral(", ") + m_regions->region(region.country).name;
         out.places.append({id, m_regions->key(id), label, QStringList{region.name, label} + region.searchNames});
     }
@@ -1792,6 +1794,15 @@ void Shelf::Group::add(const Group &later) {
     photos = all;
 }
 
+Shelf::Group Shelf::photosOf(const QVector<int> &ids) const {
+    Group all;
+    for (const int id : ids) {
+        if (const auto group = regions.constFind(allInState.value(id, id)); group != regions.cend())
+            all.add(*group);
+    }
+    return all;
+}
+
 Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places,
                      bool byPerson, const std::function<bool()> &stopped, QString *error) {
     const ReadTransaction transaction(*m_db);
@@ -1927,11 +1938,13 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
     if (stopped() || !rows.check(error))
         return {};
     // A state with all of its country's photos says no more than the country.
+    Shelf out;
     for (auto it = regions.begin(); it != regions.end();) {
         const auto country = regions.find(m_regions->region(it->first).country);
-        if (country != regions.end() && country != it && tallies[size_t(country->second)].photos == tallies[size_t(it->second)].photos)
+        if (country != regions.end() && country != it && tallies[size_t(country->second)].photos == tallies[size_t(it->second)].photos) {
+            out.allInState.insert(it->first, country->first);
             it = regions.erase(it);
-        else
+        } else
             ++it;
     }
 
@@ -2084,7 +2097,6 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         return Shelf::Group{tally.photos, toString(photos.source(tally.cover)) + QLatin1Char('|') + toString(photos.id(tally.cover)),
                             tally.score, look.focusX, look.focusY};
     };
-    Shelf out;
     out.total = qint64(known.size());
     for (const auto &[day, tally] : days) {
         const Shelf::Group &added = out.days.emplace(day, group(tally)).first->second;

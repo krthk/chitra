@@ -26,7 +26,7 @@ Filters all have to match:
 | `--kind <kind>` | `photo`, `video`, `live`, `portrait`, `panorama`, `timelapse`, `slomo`, `burst`, `screenshot` or `animated` |
 | `--favorite` | Favorites |
 | `--camera <text>`, `--lens <text>` | Part of the camera's or lens's name, ignoring case for the letters A to Z |
-| `--place <name>` | Anywhere in a country, state or province (English names), or in a park, island, lake or coast; the photos named after a town, without those around it that the search field adds; or within `--radius` km (default 25) of a city. Repeat it for a photo in any of several places |
+| `--place <name>` | Anywhere in a country, state or province (English names), in a continent, a part of one or a nation of a country (`Europe`, `Southeast Asia`, `England`), or in a park, island, lake or coast; the photos named after a town, without those around it that the search field adds; or within `--radius` km (default 25) of a city. Repeat it for a photo in any of several places |
 | `--near <lat>,<lon>` | Within `--radius` km of a point |
 | `--no-location` | Only photos without a location, which `--place` and `--near` never find; not together with them |
 | `--around <id>` | Only photos taken within `--window-minutes` before or after this photo (excludes it; closest in time first unless `--text`, `--like`, `--ocr`, `--person` or `--oldest` sets the order) |
@@ -46,7 +46,7 @@ $ chitra search --camera "iphone 15" --favorite --limit 1 --json
 {"assets":[{"captured":"2024-03-10T05:00:00+09:00","country":"France","favorite":true,"filename":"IMG_0001.HEIC","height":3024,"id":"AbC123","kind":["photo","live"],"place":"Paris","region":"Paris","source":"icloud","width":4032}],"limit":1,"offset":0,"total":12}
 ```
 
-`--place` takes a country first, then a state (the largest of that name), then a city; but a
+`--place` takes a country first, then a continent or other group of countries or states, then a state (the largest of that name), then a city; but a
 major city wins over a state elsewhere that shares its name (San Jose, Victoria). A town your
 photos are named after (the place the info panel shows) comes before a city, a park or
 island, and a state where you have no photos: it finds those photos and no others, however
@@ -66,7 +66,7 @@ Letters inside a name never match, and a name that isn't found is an error.
 A photo up to 15 km off a coast counts as in the nearest country and state. Overseas
 territories with their own entry on the map, such as Puerto Rico, aren't part of the
 country they belong to. The `area` in the JSON lists what each place matched (`kind` is
-`country`, `state`, `town`, `place` for a city's circle, or the kind of feature), and `also`
+`country`, `region` for a continent or other group, `state`, `town`, `place` for a city's circle, or the kind of feature), and `also`
 lists other states of that name.
 
 ### How current the answers are

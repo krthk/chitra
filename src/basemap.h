@@ -98,9 +98,15 @@ public:
     // when there is no map.
     QByteArray labelsDigest();
 
-    // Offline place search across countries, states, and cities, as the user types: a name that
-    // has the letters anywhere matches.
-    QVariantList searchPlaces(const QString &query, int limit = 8);
+    // Whether there are photos at a country's, state's or city's label. Called with the map locked.
+    using PhotosAt = std::function<bool(LabelKind kind, double lat, double lon, double reachKm)>;
+    // Offline place search across countries, states, and cities, as the user types, without regard to accents: a name
+    // that has the letters anywhere matches. Best first by "score", labelScore(); of places alike in that, those with
+    // photos ("photos"), if it can be told: only the first kMostAsked are asked for theirs. Then the largest.
+    QVariantList searchPlaces(const QString &query, int limit = 8, const PhotosAt &photosAt = {});
+    // Those whose name is a typo or two away, for a name that searchPlaces() has nothing for: "score" is how many.
+    QVariantList guessPlaces(const QString &query, int limit = 5, const PhotosAt &photosAt = {});
+    static constexpr int kMostAsked = 256; // the map has 71 places called Santa Cruz
     // The one place a finished name means, as searchPlaces() lists it; empty when there is none.
     // Small towns aren't asked: a hamlet mustn't stand for a city that goes by the same name.
     QVariantMap findPlace(const QString &name, PlaceMatch match);
@@ -146,7 +152,7 @@ private:
     enum class Labels { Main, Towns, All };
     // The places whose name (UTF-8) gets a score of 0 (best) or more.
     QVariantList rankedPlaces(Labels among, int limit,
-                              const std::function<int(QByteArrayView)> &scoreOf);
+                              const std::function<int(QByteArrayView)> &scoreOf, const PhotosAt &photosAt = {});
     std::shared_ptr<const DecodedTile> loadSourceTile(int levelIdx, int srcX, int srcY);
     std::shared_ptr<const QImage> loadReliefTile(int reliefLevelIdx, int rx, int ry);
     static std::shared_ptr<DecodedTile> decodeTileBlob(const QByteArray &raw, bool pieces);

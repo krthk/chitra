@@ -17,12 +17,14 @@
 #include <QMetaObject>
 #include <QPointF>
 #include <QPointer>
+#include <QSet>
 #include <QThreadPool>
 #include <QUrl>
 
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <tuple>
 
 namespace chitra {
 
@@ -703,6 +705,8 @@ void MapController::applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit) {
         m_worldY.push_back(quint32(std::clamp(latToWorldY(a.latitude) * kFixedWorld, 0.0, double(kFixedMax))));
         m_points.push_back(std::move(a));
     }
+    if (m_regions)
+        findPhotoPlaces();
 
     if (autoFit && !m_hasFittedOnce && !m_points.isEmpty()) {
         m_hasFittedOnce = true;
@@ -719,6 +723,7 @@ void MapController::clear() {
     m_openedOn.reset();
     m_sized = false;
     m_regions.reset();
+    m_photoPlaces.reset();
     if (m_tileProvider)
         m_tileProvider->clearMemoryCache();
     const bool hadTiles = !m_activeTiles.isEmpty();
@@ -1469,8 +1474,95 @@ void MapController::openDrawerPhoto(int index) {
     emit openViewerRequested(m_drawerKeys, index);
 }
 
+// Where the photos are, coarsely: which squares of the map have one, and which countries and states.
+struct MapController::PhotoPlaces {
+    static constexpr int kSquareBits = 14; // 16,384 across the world: 2.4 km at the equator
+    static constexpr double kNearKm = 5.0; // from the edge of a town
+    std::vector<quint32> squares; // the row, then the column, in order
+    QSet<int> regions;
+
+    PhotoPlaces(const QVector<quint32> &worldX, const QVector<quint32> &worldY, Regions &outlines) {
+        quint32 last = 0;
+        for (qsizetype i = 0; i < worldX.size(); ++i) {
+            const quint32 square = (worldY[i] >> (32 - kSquareBits)) << kSquareBits | worldX[i] >> (32 - kSquareBits);
+            if (squares.empty() || square != last) // mostly taken where the last one was
+                squares.push_back(last = square);
+        }
+        std::sort(squares.begin(), squares.end());
+        squares.erase(std::unique(squares.begin(), squares.end()), squares.end());
+        squares.shrink_to_fit();
+        constexpr double across = 1 << kSquareBits;
+        for (const quint32 square : squares) {
+            const Regions::Location at = outlines.at(worldYToLat(((square >> kSquareBits) + 0.5) / across),
+                                                     worldXToLon(((square & ((1u << kSquareBits) - 1)) + 0.5) / across));
+            regions << at.country << at.state;
+        }
+        regions.remove(-1);
+    }
+
+    bool isNear(double lat, double lon, double km) const {
+        constexpr int across = 1 << kSquareBits;
+        const double radius = km * across / (2 * kPi * kEarthRadiusKm * std::max(0.05, std::cos(lat * kPi / 180.0)));
+        const double x = lonToWorldX(lon) * across, y = latToWorldY(lat) * across;
+        const auto hasAny = [&](int row, int from, int to) {
+            const quint32 begin = quint32(row) << kSquareBits;
+            const auto square = std::lower_bound(squares.cbegin(), squares.cend(), begin + quint32(std::max(from, 0)));
+            return from <= to && square != squares.cend() && *square <= begin + quint32(std::min(to, across - 1));
+        };
+        for (int row = std::max(0, int(std::floor(y - radius))), last = std::min(across - 1, int(std::floor(y + radius))); row <= last; ++row) {
+            const double off = std::max({0.0, row - y, y - (row + 1)});
+            const double half = std::sqrt(std::max(0.0, radius * radius - off * off));
+            const int from = int(std::floor(x - half)), to = int(std::floor(x + half));
+            if (hasAny(row, from, to) || (from < 0 && hasAny(row, from + across, across - 1)) || (to >= across && hasAny(row, 0, to - across)))
+                return true;
+        }
+        return false;
+    }
+};
+
+// Those of that name, or with a typo in it, best first: as Basemap::searchPlaces() lists a place.
+QVariantList MapController::groupsCalled(const QString &query, bool guess) const {
+    const QByteArray key = placeKey(query).toUtf8();
+    const int most = typosAllowed(key.size());
+    if (!m_regions || !m_regions->isLoaded() || key.size() < 2 || (guess && most == 0))
+        return {};
+    struct Found {
+        int score;
+        bool photos;
+        qsizetype members;
+        QVariantMap place;
+    };
+    std::vector<Found> found;
+    for (const int id : m_regions->groups()) {
+        const Regions::Region region = m_regions->region(id);
+        int score = -1;
+        for (const QString &name : region.searchNames) {
+            const int one = guess ? labelTypos(name.toUtf8(), key, most) : labelScore(name.toUtf8(), key);
+            if (one >= 0 && (score < 0 || one < score))
+                score = one;
+        }
+        if (score < 0)
+            continue;
+        const Regions::Group group = m_regions->group(id);
+        const bool photos = !m_photoPlaces || std::any_of(group.members.cbegin(), group.members.cend(), [&](int member) {
+            return m_photoPlaces->regions.contains(member);
+        });
+        found.push_back({score, photos, group.members.size(),
+                         {{QStringLiteral("name"), region.name}, {QStringLiteral("kind"), QStringLiteral("region")},
+                          {QStringLiteral("lat"), group.lat}, {QStringLiteral("lon"), group.lon}, {QStringLiteral("zoom"), group.zoom},
+                          {QStringLiteral("score"), score}, {QStringLiteral("photos"), photos}}});
+    }
+    std::stable_sort(found.begin(), found.end(), [](const Found &a, const Found &b) {
+        return std::make_tuple(a.score, !a.photos, b.members) < std::make_tuple(b.score, !b.photos, a.members);
+    });
+    QVariantList places;
+    for (const Found &one : found)
+        places << one.place;
+    return places;
+}
+
 QVariantList MapController::searchPlaces(const QString &query) const {
-    constexpr int kResults = 8;
+    constexpr int kResults = 8, kGuesses = 5;
     constexpr double kSameTownKm = 15.0;
     Basemap *bm = basemap();
     if (!bm)
@@ -1484,7 +1576,31 @@ QVariantList MapController::searchPlaces(const QString &query) const {
     };
     QVector<Town> towns;
     QVariantList results;
-    const QVariantList hits = bm->searchPlaces(query, 2 * kResults); // spares for the repeated ones
+    Basemap::PhotosAt photosAt;
+    if (regions && m_photoPlaces) {
+        photosAt = [&](Basemap::LabelKind kind, double lat, double lon, double reachKm) {
+            if (kind == Basemap::LabelCity)
+                return m_photoPlaces->isNear(lat, lon, reachKm + PhotoPlaces::kNearKm);
+            const Regions::Location at = regions->at(lat, lon);
+            return m_photoPlaces->regions.contains(kind == Basemap::LabelCountry ? at.country : at.state);
+        };
+    }
+    int most = kResults;
+    QVariantList hits = bm->searchPlaces(query, 2 * most, photosAt); // spares for the repeated ones
+    QVariantList groups = groupsCalled(query, false);
+    if (hits.isEmpty() && groups.isEmpty()) {
+        most = kGuesses;
+        hits = bm->guessPlaces(query, 2 * most, photosAt);
+        groups = groupsCalled(query, true);
+    }
+    // A group is larger than any place that is as good a match.
+    for (auto group = groups.crbegin(); group != groups.crend(); ++group) {
+        const auto rank = [](const QVariant &place) {
+            const QVariantMap map = place.toMap();
+            return std::make_pair(map.value(QStringLiteral("score")).toInt(), !map.value(QStringLiteral("photos")).toBool());
+        };
+        hits.insert(std::find_if(hits.cbegin(), hits.cend(), [&](const QVariant &hit) { return rank(hit) >= rank(*group); }), *group);
+    }
     for (const QVariant &hit : hits) {
         QVariantMap place = hit.toMap();
         const QString name = place.value(QStringLiteral("name")).toString();
@@ -1495,7 +1611,7 @@ QVariantList MapController::searchPlaces(const QString &query) const {
 
         QString detail;
         int state = -1;
-        if (regions && kind != QLatin1String("country")) {
+        if (regions && kind != QLatin1String("country") && kind != QLatin1String("region")) {
             const Regions::Location at = regions->at(lat, lon);
             state = at.state;
             detail = regions->region(at.country).name;
@@ -1515,7 +1631,7 @@ QVariantList MapController::searchPlaces(const QString &query) const {
         }
         place.insert(QStringLiteral("detail"), detail);
         results.push_back(place);
-        if (results.size() == kResults)
+        if (results.size() == most)
             break;
     }
     return results;
@@ -1525,16 +1641,27 @@ void MapController::preparePlaceSearch() {
     if (m_regions)
         return;
     m_regions = std::make_shared<Regions>();
+    findPhotoPlaces();
+}
+
+void MapController::findPhotoPlaces() {
     if (!m_ioPool) {
-        m_regions->ensureLoaded();
+        if (m_regions->ensureLoaded())
+            m_photoPlaces = std::make_shared<const PhotoPlaces>(m_worldX, m_worldY, *m_regions);
         emit placeDetailsReady();
         return;
     }
     QPointer<MapController> self(this);
-    m_ioPool->start([self, regions = m_regions] {
+    m_ioPool->start([self, regions = m_regions, loads = m_loads, worldX = m_worldX, worldY = m_worldY] {
         if (!self || !regions->ensureLoaded())
             return;
-        QMetaObject::invokeMethod(self.data(), &MapController::placeDetailsReady, Qt::QueuedConnection);
+        const auto places = std::make_shared<const PhotoPlaces>(worldX, worldY, *regions);
+        QMetaObject::invokeMethod(self.data(), [self, regions, loads, places] {
+            if (!self || self->m_regions != regions || self->m_loads != loads)
+                return; // Places was left, or other photos were read, which are asked about themselves
+            self->m_photoPlaces = places;
+            emit self->placeDetailsReady();
+        }, Qt::QueuedConnection);
     });
 }
 

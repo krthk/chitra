@@ -29,14 +29,21 @@ named after it, as the field's town chip does, unless it names a country or stat
 the embedded `share/regions/world.crg` on first use (about 15 ms and 8 MB; the GUI only
 for the search field in Places, off its main thread, until Places closes), and is called
 from SQL as `chitra_in_region()` after a bounding-box prefilter on `idx_assets_geo`, so totals and pages come from the same query. A country is the union of
-its states. A point outside every outline belongs to the nearest one within 15 km:
+its states. A group (#910: a continent, a part of one, England) is a list of countries or states and
+matches a photo in any of them; `find()` has it after the countries and before the states, so `america` is the United States here, while the
+search field reads all of the Americas first. A photo's own place is never a group. A point outside every outline belongs to the nearest one within 15 km:
 simplified coastlines and GPS drift put beaches and piers in the sea.
 
+One folding compares names everywhere (`fold()` in `src/namefold.h`, #910): case, accents of Latin, Greek and Cyrillic letters,
+and letters without a decomposition (`ø` as `o`, `ß` as `ss`). For places a hyphen or an apostrophe is also as good as a space (`placeKey()`).
+The map's labels are folded as they are searched, without a copy of the 230,000 names in memory.
 Names match whole, or else by their beginning (`matchesPlace` in `src/placedata.h`), unlike
 the map's own search field, which lists every place that contains the letters while you type
 (`Basemap::searchPlaces`). `MapController::searchPlaces` adds the state and country each result
 is in, and lists a town that the map data has twice (Natural Earth and GeoNames, or GeoNames
-alone) once. A name that is no country, state or city label is looked up in
+alone) once. Of places that match as well as each other, those with photos within 5 km of their reach come first; the squares
+with photos, and the countries and states, are gathered off the GUI thread when the field is first used and when the photos change. Only when nothing matches
+does it offer up to 5 names with a typo or two (`typosAllowed()`). A name that is no country, state or city label is looked up in
 `Places` (`src/places.*`), which reads the embedded `share/places/world.cpl` on first use
 (about 10 ms and 2.6 MB; the GUI never does): parks, islands, lakes and other features by
 outline, tested in SQL as `chitra_in_feature()`, and other names of cities, at the position

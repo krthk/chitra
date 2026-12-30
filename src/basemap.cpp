@@ -249,24 +249,6 @@ void scanAround(const uchar *data, const quint32 *first, const quint32 *towns, c
     });
 }
 
-bool isAscii(QByteArrayView text) {
-    return std::all_of(text.begin(), text.end(), [](char c) { return uchar(c) < 0x80; });
-}
-
-// 0 the name is wanted, 1 it starts with it, 2 it has it inside, -1 none of these. Case counts
-// for nothing in ASCII letters; wanted is in lower case.
-int asciiScore(QByteArrayView name, QByteArrayView wanted) {
-    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? char(c + ('a' - 'A')) : c; };
-    for (qsizetype at = 0; at + wanted.size() <= name.size(); ++at) {
-        qsizetype i = 0;
-        while (i < wanted.size() && lower(name[at + i]) == wanted[i])
-            ++i;
-        if (i == wanted.size())
-            return at > 0 ? 2 : (name.size() == wanted.size() ? 0 : 1);
-    }
-    return -1;
-}
-
 // How long the name is as a QString.
 int utf16Length(QByteArrayView name) {
     int length = 0;
@@ -1196,37 +1178,23 @@ QString Basemap::nearestName(double lat, double lon, double maxKm, bool regions)
     return bestRegion ? LabelRecord{bestRegion}.text() : QString();
 }
 
-QVariantList Basemap::searchPlaces(const QString &query, int limit) {
-    const QString q = query.trimmed().toLower();
-    if (q.size() < 2)
+QVariantList Basemap::searchPlaces(const QString &query, int limit, const PhotosAt &photosAt) {
+    const QByteArray key = placeKey(query).toUtf8();
+    if (key.size() < 2)
         return {};
     // This runs at each key press: names are compared without making a QString of each.
-    const QByteArray bytes = q.toUtf8();
-    const bool asciiQuery = isAscii(bytes);
-    QStringDecoder decode(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
-    QChar lower[256]; // a name has at most 255 bytes
-    return rankedPlaces(Labels::All, limit, [&](QByteArrayView name) {
-        // The other bytes of a name can't match ASCII ones.
-        if (asciiQuery)
-            return asciiScore(name, bytes);
-        if (isAscii(name))
-            return -1;
-        QString whole;
-        QStringView folded;
-        if (name.contains("\xC4\xB0")) { // İ, the one letter that is two in lower case
-            whole = QString::fromUtf8(name).toLower();
-            folded = whole;
-        } else {
-            QChar *end = decode.appendToBuffer(lower, name);
-            std::transform(lower, end, lower, [](QChar c) { return c.toLower(); });
-            folded = QStringView(lower, end);
-        }
-        if (folded == q)
-            return 0;
-        if (folded.startsWith(q))
-            return 1;
-        return folded.contains(q) ? 2 : -1;
-    });
+    FoldBuffer buffer;
+    return rankedPlaces(Labels::All, limit, [&](QByteArrayView name) { return labelScore(foldedLabel(name, buffer), key); }, photosAt);
+}
+
+QVariantList Basemap::guessPlaces(const QString &query, int limit, const PhotosAt &photosAt) {
+    const QString key = placeKey(query);
+    const int most = typosAllowed(key.size());
+    if (most == 0)
+        return {};
+    const QByteArray bytes = key.toUtf8();
+    FoldBuffer buffer;
+    return rankedPlaces(Labels::All, limit, [&](QByteArrayView name) { return labelTypos(foldedLabel(name, buffer), bytes, most); }, photosAt);
 }
 
 QVariantMap Basemap::findPlace(const QString &name, PlaceMatch match) {
@@ -1241,22 +1209,21 @@ QVariantMap Basemap::findTown(const QString &name) {
     if (wanted.isEmpty())
         return {};
     const QByteArray bytes = wanted.toUtf8();
+    FoldBuffer buffer;
     return rankedPlaces(Labels::Towns, 1, [&](QByteArrayView label) {
-        // The key of an ASCII name is its lower case, so only the others need one made.
-        if (isAscii(label))
-            return asciiScore(label, bytes) == 0 ? 0 : -1;
-        return placeKey(QString::fromUtf8(label)) == wanted ? 0 : -1;
+        return labelScore(foldedLabel(label, buffer), bytes) == 0 ? 0 : -1;
     }).value(0).toMap();
 }
 
 QVariantList Basemap::rankedPlaces(Labels among, int limit,
-                                   const std::function<int(QByteArrayView)> &scoreOf) {
+                                   const std::function<int(QByteArrayView)> &scoreOf, const PhotosAt &photosAt) {
     QVariantList results;
     if (limit <= 0 || !ensureLoaded())
         return results;
 
     struct Match {
         int score = 0;
+        bool empty = false; // without photos, as far as is known
         int kindRank = 0;
         int sizeClass = 0;
         int reach = 0;
@@ -1293,14 +1260,25 @@ QVariantList Basemap::rankedPlaces(Labels among, int limit,
             kindRank = 3 + lbl.sizeClass();
         // Reach orders only the small towns, which are otherwise alike.
         const int reach = i >= m_mainLabels ? lbl.reach() : 0;
-        matches.push_back(Match{score, kindRank, lbl.sizeClass(), reach, utf16Length(lbl.name()), offset});
+        matches.push_back(Match{score, false, kindRank, lbl.sizeClass(), reach, utf16Length(lbl.name()), offset});
     }
 
-    const int n = std::min(limit, int(matches.size()));
-    std::partial_sort(matches.begin(), matches.begin() + n, matches.end(), [](const Match &a, const Match &b) {
-        return std::tie(a.score, a.kindRank, a.sizeClass, b.reach, a.length, a.offset)
-            < std::tie(b.score, b.kindRank, b.sizeClass, a.reach, b.length, b.offset);
-    });
+    const auto sortFirst = [&](int most) {
+        const int n = std::min(most, int(matches.size()));
+        std::partial_sort(matches.begin(), matches.begin() + n, matches.end(), [](const Match &a, const Match &b) {
+            return std::tie(a.score, a.empty, a.kindRank, a.sizeClass, b.reach, a.length, a.offset)
+                < std::tie(b.score, b.empty, b.kindRank, b.sizeClass, a.reach, b.length, b.offset);
+        });
+        return n;
+    };
+    if (photosAt) {
+        matches.resize(sortFirst(std::max(limit, kMostAsked)));
+        for (Match &match : matches) {
+            const LabelRecord lbl{data + match.offset};
+            match.empty = !photosAt(LabelKind(lbl.kind()), lbl.lat(), lbl.lon(), lbl.reachKm());
+        }
+    }
+    const int n = sortFirst(limit);
 
     results.reserve(n);
     for (int i = 0; i < n; ++i) {
@@ -1325,6 +1303,8 @@ QVariantList Basemap::rankedPlaces(Labels among, int limit,
             {QStringLiteral("lat"), lat},
             {QStringLiteral("lon"), lon},
             {QStringLiteral("zoom"), suggestedZoom},
+            {QStringLiteral("score"), matches.at(i).score},
+            {QStringLiteral("photos"), !matches.at(i).empty},
         });
     }
     return results;

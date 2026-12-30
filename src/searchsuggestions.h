@@ -66,7 +66,13 @@ class SearchSuggestions : public QObject {
     // chips or another catalog is here, those of the last. None with nothing typed, or when a place is chosen.
     // After them, while there are fewer: towns that no photo is named after, but some of the chips were taken near (#894),
     // the farthest reaching first, with "Near Buellton" as the label, and "lat" and "lon" for pickNearTown() instead of "town".
+    // Before them all: the groups of countries or states (Europe, England), with an "id" for pickPlace(), with most
+    // photos in the whole library first. Not in `places`, which the shelf shows with nothing typed.
     Q_PROPERTY(QVariantList towns READ towns NOTIFY townsChanged)
+    // What was perhaps meant, when no name starts with what is typed: the kMaxGuesses closest people, places and towns,
+    // a typo or two away. As in the other lists, with "kind", "person" or "place", and "guess": the word of the name,
+    // as folded() has it, that the word typed stands for.
+    Q_PROPERTY(QVariantList guesses READ guesses NOTIFY townsChanged)
     // [{"year", "label", "firstDay", "lastDay", "photos", "cover"}], newest first; "label" is the year in the language's digits. Empty when a date is chosen, or when every
     // photo with a date is in one year.
     Q_PROPERTY(QVariantList years READ years NOTIFY changed)
@@ -94,6 +100,7 @@ class SearchSuggestions : public QObject {
 public:
     static constexpr int kMaxRecents = 12;
     static constexpr int kMaxTowns = 8;
+    static constexpr int kMaxGuesses = 3;
     static constexpr int kMaxBars = 480; // forty years of months: the timeline is a few hundred pixels wide
 
     SearchSuggestions(const IndexQuestion::Paths &paths, QObject *parent = nullptr);
@@ -111,12 +118,14 @@ public:
     QVariantList days() const { return m_days; }
     QVariantList recents() const;
     QVariantList towns() const { return m_foundTowns; }
+    QVariantList guesses() const { return m_guesses; }
     QString typed() const { return m_typed; }
     void setTyped(const QString &typed);
 
     // The days of `days`, from one local day to another (a month: its first and last). They follow later counts.
     Q_INVOKABLE void loadDays(int firstDay, int lastDay);
     Q_INVOKABLE void forgetRecent(int index);
+    Q_INVOKABLE QString folded(const QString &text) const; // foldWords(): how the shelf compares names too
 
     // From SearchController.
     void setChips(const QVector<SearchChip> &chips);
@@ -184,7 +193,7 @@ private:
     };
     struct Town {
         QString name;
-        QStringList words; // fold() of each
+        QString words; // its name by foldWords()
         qint64 inWhole = 0; // photos in the whole library
         query::Shelf::Group group; // of the chips
     };
@@ -200,7 +209,12 @@ private:
         query::Shelf::Group group;
         std::shared_ptr<const Answer> answer; // of its chips
     };
-    void findNearTowns(const QString &word, QVariantList *found);
+    // Adds tiles of these towns until there are `most`, and counts those it lacks. Second: the tile's "guess", or "".
+    void findNearTowns(const QVector<std::pair<SearchChip, QString>> &towns, qsizetype most, QVariantList *found);
+    QVariantMap townTile(const Town &town) const; // empty: the field can't read it
+    QVariantList findGroups(const QString &word) const;
+    QVariantList findGuesses(const QString &word) const;
+    const Answer &wholeAnswer() const; // of the whole library, for the order of people and places (Q63)
     void startNearCount(const QVector<SearchChip> &towns);
     void findTowns(); // `towns`, of what is typed and the answer now
     void startTownCount();
@@ -250,7 +264,7 @@ private:
     QVector<NearCount> m_near; // the last ones counted
     bool m_nearCounting = false;
     std::shared_ptr<const Answer> m_nearFailed; // the last count of them failed for this one
-    QVariantList m_foundTowns;
+    QVariantList m_foundTowns, m_guesses;
     QString m_chosenFace;
     int m_firstDay = 0, m_lastDay = -1; // of `days`
     QVector<Recent> m_recents;

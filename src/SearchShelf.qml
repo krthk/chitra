@@ -181,9 +181,9 @@ FocusScope {
     }
 
     // What is typed narrows the tiles: names with a word that starts with the last word typed, in capitals or
-    // not, with accents or without.
+    // not, with accents or without, and with a hyphen or a space.
     function fold(text) {
-        return String(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase()
+        return suggestions ? suggestions.folded(String(text)) : ""
     }
     readonly property string typedWord: {
         if (!field || !field.edited)
@@ -192,25 +192,23 @@ FocusScope {
         return last ? fold(last[1]) : ""
     }
     function matches(label) {
-        const word = typedWord
-        return word === "" || String(label).split(/\s+/).some(part => root.fold(part).startsWith(word))
+        return typedWord === "" || (" " + root.fold(label)).includes(" " + typedWord)
     }
     // Where the words typed last that a tile's name begins with start in the field ("thomas jef" for Thomas
-    // Jefferson, "jef" alone too): a pick takes them all. -1: none.
-    function typedPartOf(label) {
+    // Jefferson, "jef" alone too): a pick takes them all. -1: none. Of a guess, the last stands for `guess`.
+    function typedPartOf(label, guess) {
         if (!field)
             return -1
-        const names = String(label).split(/\s+/).map(part => root.fold(part))
+        const name = " " + root.fold(label)
         const words = []
         const word = /\S+/g
         for (let match = word.exec(field.text); match; match = word.exec(field.text))
             words.push({ text: root.fold(match[0]), at: match.index })
+        if (guess && words.length > 0)
+            words[words.length - 1].text = guess
         for (let first = 0; first < words.length; ++first) {
-            const typed = words.slice(first)
-            for (let at = 0; at + typed.length <= names.length; ++at) {
-                if (typed.every((word, i) => i === typed.length - 1 ? names[at + i].startsWith(word.text) : names[at + i] === word.text))
-                    return words[first].at
-            }
+            if (name.includes(" " + words.slice(first).map(word => word.text).join(" ")))
+                return words[first].at
         }
         return -1
     }
@@ -218,10 +216,13 @@ FocusScope {
     // The tiles that fit, by kind.
     readonly property var recentItems: suggestions
         ? suggestions.recents.filter(recent => recent.names.some(name => root.matches(name))) : []
-    readonly property var peopleItems: suggestions ? suggestions.people.filter(person => root.matches(person.name)) : []
-    // Then the few towns that what is typed finds (#744): there can be thousands.
-    readonly property var placeItems: suggestions ? suggestions.places.filter(place => root.matches(place.label)).concat(suggestions.towns)
+    readonly property var peopleItems: suggestions ? suggestions.people.filter(person => root.matches(person.name)).concat(root.guessed("person")) : []
+    // Then the few groups and towns that what is typed finds (#744): there can be thousands.
+    readonly property var placeItems: suggestions ? suggestions.places.filter(place => root.matches(place.label)).concat(suggestions.towns, root.guessed("place"))
                                                   : []
+    function guessed(kind) {
+        return suggestions.guesses.filter(guess => guess.kind === kind)
+    }
     readonly property var yearItems: suggestions ? suggestions.years.filter(year => root.matches(year.year) || root.matches(year.label)) : []
 
     // Tiles are as wide as they can be when few are shown, all alike, between these.
@@ -338,10 +339,10 @@ FocusScope {
         }
         // The names it was found by, as the lists match them. A recent search is all of what is searched for.
         const labels = tile.kind === "person" ? [tile.data.name] : tile.kind === "year" ? [tile.data.year, tile.data.label]
-            : tile.kind === "place" ? [tile.data.label] : []
+            : tile.kind === "place" ? [tile.data.label].concat(tile.data.names || []) : []
         let typed = tile.kind === "recent" ? 0 : -1 // where the words it takes start: the most of them
         for (const label of typedWord !== "" ? labels : []) {
-            const at = typedPartOf(label)
+            const at = typedPartOf(label, tile.data.guess)
             if (at >= 0 && (typed < 0 || at < typed))
                 typed = at
         }
