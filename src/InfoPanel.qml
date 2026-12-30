@@ -574,9 +574,12 @@ Rectangle {
                         required property var modelData
                         objectName: "infoLink"
                         // All of an address that is cut off: its end may be what tells where it leads.
-                        ToolTip.visible: (hovered || activeFocus) && link.width < link.implicitWidth
-                        ToolTip.delay: 300
-                        ToolTip.text: text
+                        PlainToolTip {
+                            visible: (link.hovered || link.activeFocus) && link.width < link.implicitWidth
+                            delay: 300
+                            themeObj: root.themeObj
+                            text: link.text
+                        }
                         Layout.fillWidth: true
                         Layout.maximumWidth: implicitWidth
                         implicitHeight: 22
