@@ -92,8 +92,8 @@ your `PATH`), then choose **Sign in to iCloud**. On Omarchy, a package built wit
 
 ## Update
 
-Run the same one-line command again (keep `--user` for a per-user install), or repeat
-your manual install. Your settings, sign-in and cached photos stay. The installer does
+Run the same one-line command again, or repeat your manual install. It updates the Chitra you
+have, also a per-user install. Your settings, sign-in and cached photos stay. The installer does
 not add an automatic update service.
 
 Chitra's sync only works with the Python minor version it was installed with, such as

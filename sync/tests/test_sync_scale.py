@@ -540,6 +540,7 @@ class CrawlPipelineTests(_Tmp):
         # still ends the crawl as a serial one would, and nothing more is asked of iCloud.
         zone = FakeZone(count=800)
         settled = threading.Event()
+        ahead_too = {245: threading.Event(), 294: threading.Event()}  # the other two pages in flight
         refused: list[int] = []
         known_at: list[int] = []
         original = reading_mod._PageAhead._fetch_once
@@ -554,10 +555,15 @@ class CrawlPipelineTests(_Tmp):
                     settled.set()
 
         def before(offset: int) -> None:
+            if offset in ahead_too:
+                ahead_too[offset].set()
             if offset == 196 and _crawl_thread() and not refused:
                 # After pages 49 and 98 were answered, so the crawl takes them both.
                 for page in (49, 98):
                     q.ended.setdefault(page, threading.Event()).wait(10)
+                # Asked for before the refusal, so they don't count as asked for after it.
+                for started in ahead_too.values():
+                    self.assertTrue(started.wait(10), "a page in flight never started")
                 refused.append(offset)
                 raise PhotosAuthError("HTTP 401: unauthorized")
 
