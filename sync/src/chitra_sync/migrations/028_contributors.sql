@@ -1,0 +1,1 @@
+../../../../share/migrations/028_contributors.sql

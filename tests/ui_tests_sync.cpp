@@ -1241,8 +1241,9 @@ private slots:
                 count += QJsonDocument::fromJson(line).object().value("cmd").toString() == "sync_start";
             return count;
         };
-        const int before = starts();
-        QVERIFY(before >= 0);
+        // The app starts a sync itself once it is signed in, which the sidecar may log only now.
+        constexpr int before = 1;
+        QTRY_COMPARE(starts(), before);
         QVERIFY(ui.snapshot("connected"));
         click(ui.window, refresh);
         QTRY_COMPARE(starts(), before + 1);

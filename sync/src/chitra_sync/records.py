@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlparse
 
 from pyicloud.services.photos.service import PhotoAsset
 
-from .db import AssetDetails, AssetFace, AssetRow, FaceCropRow, PersonRow, compute_local_day
+from .db import AssetDetails, AssetFace, AssetRow, FaceCropRow, LibraryMember, PersonRow, compute_local_day
 
 
 _ALLOWED_ASSET_HOST_SUFFIXES = (
@@ -638,6 +638,36 @@ def _extract_shared_asset_urls(asset: Any) -> dict[str, str]:
     return urls
 
 
+# Zones of iCloud Shared Libraries, and the record in each that lists its members (028).
+SHARED_LIBRARY_ZONES = "SharedSync"
+SHARE_RECORD = "cloudkit.zoneshare"
+# The field of a CPLAsset record that _contributors() reads.
+CONTRIBUTORS_KEYS = ["contributors"]
+
+
+def _contributors(asset_rec: Any) -> tuple[str, ...]:
+    """Who added a Shared Library photo, by userRecordName; nearly always one."""
+    refs = _field_val(asset_rec, "contributors", None)
+    names = [ref.get("recordName") if isinstance(ref, dict) else getattr(ref, "recordName", None)
+             for ref in (refs if isinstance(refs, list) else ())]
+    return tuple(dict.fromkeys(name for name in names if isinstance(name, str) and name))
+
+
+def _library_members(share: Any) -> tuple[list[LibraryMember], str]:
+    """The members a Shared Library's share record lists, and the user's own id ("" if it doesn't
+    say). Takes nothing else of it: it also has their email addresses, phone numbers and keys."""
+    def user_id(participant: Any) -> str:
+        return str(getattr(getattr(participant, "userIdentity", None), "userRecordName", None) or "")
+
+    members = []
+    for participant in getattr(share, "participants", None) or ():
+        if user := user_id(participant):
+            name = participant.userIdentity.nameComponents
+            members.append(LibraryMember(user, _detail_text(getattr(name, "givenName", None)).strip(),
+                                         _detail_text(getattr(name, "familyName", None)).strip()))
+    return members, user_id(getattr(share, "currentUserParticipant", None))
+
+
 def _parse_relation_record_name(record_name: str) -> tuple[str, str] | None:
     """Parse CloudKit CPLContainerRelation recordName '<itemId>-IN-<containerId>'."""
     sep = "-IN-"
@@ -777,6 +807,8 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         expunge_epoch_ms=int(expunge_ms),
         # Shared Albums' records have none of these fields.
         details=_asset_details(asset_rec, master_rec) if source_id == "icloud" else None,
+        contributors=(None if source_id != "icloud"
+                      else _contributors(asset_rec) if zone_name.startswith(SHARED_LIBRARY_ZONES) else ()),
     )
 
 

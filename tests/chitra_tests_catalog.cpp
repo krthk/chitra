@@ -210,6 +210,11 @@ bool seedEveryTable(const QString &dbPath) {
         "INSERT INTO asset_faces (source_id, asset_id, n, person_id, center_x, center_y, size) VALUES ('icloud', " + id(0) + ", 0, 'p', 0.5, 0.5, 0.1);"
         "INSERT INTO asset_towns (asset_row, latitude, longitude, town) VALUES (1, 11, 20, 'Town');"
         "INSERT INTO asset_towns_map (digest) VALUES ('d');"
+        "INSERT INTO library_members (member, user_id, given_name, family_name, is_me) VALUES (1, '_ada', 'Ada', 'Example', 0),"
+            " (2, '_bo', 'Bo', '', 1), (3, '_eve', '', '', 0);"
+        "INSERT INTO asset_contributors (asset_row, member) SELECT rowid, 1 FROM assets WHERE asset_id IN (" + id(0) + ", " + id(2) + ")"
+            " UNION ALL SELECT rowid, 2 FROM assets WHERE asset_id IN (" + id(1) + ", " + id(2) + ")"
+            " UNION ALL SELECT rowid, 3 FROM assets WHERE asset_id IN (" + id(2) + ", " + id(3) + ");"
         "INSERT INTO upload_queue (path, album_id, created_ms) VALUES ('/f.jpg', 'A', 1);"
         "INSERT INTO album_adds_waiting (album_id, asset_id, queued_epoch_ms) VALUES ('A', " + id(16) + ", 1);"
         "INSERT INTO album_removals (source_id, album_id, asset_id) VALUES ('icloud', 'A', " + id(17) + ");"
@@ -1370,6 +1375,28 @@ private slots:
         QCOMPARE(model.loadedCount(), int(seed.size()));
     }
 
+    void whoAddedAPhotoIsWhomICloudNamed() {
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("a", QDate(2026, 11, 30), 4, 6);
+        QVERIFY(seedEveryTable(dbPath));
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        const auto added = [&](const QString &id, const QString &source = "icloud") {
+            QStringList out;
+            for (const chitra::CatalogDb::Contributor &c : db.loadContributors(source, id))
+                out << c.name + (c.isMe ? " (me)" : "");
+            return out;
+        };
+        QCOMPARE(added(rows[0].id), QStringList{"Ada Example"});
+        QCOMPARE(added(rows[1].id), QStringList{"Bo (me)"});
+        QCOMPARE(added(rows[2].id), (QStringList{"Ada Example", "Bo (me)"})); // and somebody no share record named
+        QCOMPARE(added(rows[3].id), QStringList()); // only them
+        QCOMPARE(added(rows[4].id), QStringList());
+        QCOMPARE(added(rows[0].id, "icloud_shared"), QStringList());
+        QCOMPARE(added("none"), QStringList());
+    }
+
     // A read that failed isn't taken for one that was complete: the next update reads again, although nothing
     // was written in between. Each statement in turn fails, alone or with all that follow it.
     void aFailedReadIsReadAgain() {
@@ -1513,8 +1540,8 @@ private slots:
         // Read only by what isn't kept by revision: the info panel, search, town names, indexing, uploads, the
         // sync's own bookkeeping. cache_entries is what is downloaded: the grid finds its thumbnails itself, and
         // of the reads kept by revision only the preview pass looks at it, which two triggers of 026 cover.
-        const QStringList notShown{"asset_details", "asset_faces", "asset_towns", "asset_towns_map", "cache_entries",
-                                   "sync_zones", "upload_queue"};
+        const QStringList notShown{"asset_contributors", "asset_details", "asset_faces", "asset_towns", "asset_towns_map", "cache_entries",
+                                   "library_members", "sync_zones", "upload_queue"};
         for (const QString &table : notShown) {
             QVERIFY2(tables.contains(table), qPrintable(table + ": no such table any more"));
             QVERIFY2(!kept.contains(table), qPrintable(table + ": has triggers, so it isn't one of these"));
