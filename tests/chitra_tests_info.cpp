@@ -4,6 +4,7 @@
 #include "indexjob.h"
 #include "townnames.h"
 #include "indexreader.h"
+#include "syncbridge.h"
 #include "infopanel.h"
 #include "inforeader.h"
 #include "searchcontroller.h"
@@ -117,6 +118,23 @@ private slots:
             QCOMPARE(each(info->details(), "addedBy", "me"), expected[row].second);
             lib.backend->stepViewer(1);
         }
+    }
+
+    // Stored by a pass that tells of none of its photos, between the two times a sync says it is idle.
+    void whoAddedItShowsWhenTheSyncEnds() {
+        InfoLibrary lib;
+        QVERIFY(lib.make());
+        chitra::InfoPanel *info = lib.open(0);
+        QTRY_VERIFY(info->details().value("ready").toBool());
+        emit lib.backend->icloudSource()->syncProgress("icloud", 0, 0, "changes");
+        emit lib.backend->icloudSource()->syncProgress("icloud", 0, 0, "idle");
+        QTRY_VERIFY(info->isCached("icloud|" + lib.id(0)));
+        QTest::qWait(200); // what the first one has read
+        QVERIFY(!info->details().contains("addedBy"));
+        QVERIFY(execSql(lib.dbPath(), "INSERT INTO library_members (member, user_id, given_name) VALUES (1, '_ada', 'Ada');"
+                                      "INSERT INTO asset_contributors SELECT rowid, 1 FROM assets" + lib.where(0)));
+        emit lib.backend->icloudSource()->syncProgress("icloud", 0, 0, "idle");
+        QTRY_COMPARE(each(info->details(), "addedBy", "name"), QStringList{"Ada"});
     }
 
     // A photo edited since the index looked at it still has its people, but not where they are in it.

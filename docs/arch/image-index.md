@@ -509,7 +509,8 @@ person chosen) until those places are full, and at most the first `kMaxNearCount
 with each batch, behind those there. One with the name of another town
 or place of the library says its state or country. The command line knows neither: its `--place` keeps its meaning.
 
-A search is one step of the history however often it changes. The grid it began from is parked
+A search is one step of the history however often it changes. One opened from a photo or
+a person (`SearchController::open`: its people, its town, those similar to it) is a step of its own, also over results. The grid it began from is parked
 (its snapshot, kept only while the search is open), so `Esc` puts it back at once on the same row
 even at 300k photos, and then reads what the catalog reported meanwhile.
 

@@ -180,6 +180,7 @@ signals:
 private:
     void start(const QString &text, QVector<SearchChip> chips);
     void start(SearchQuery query);
+    void open(SearchQuery query); // the same, as SearchResult::opened
     void loadNames();
     bool wantsNames() const; // something is typed, or the shelf is open
     void namesLoaded(std::shared_ptr<const SearchNames> names, const QString &error);
@@ -222,6 +223,7 @@ private:
     SearchResultPtr m_shown;
     bool m_running = false;
     bool m_runsWithChips = false; // or may: they are in the field a little later
+    bool m_opened = false; // by open(): what runs
     bool m_again = false;
     SearchResultPtr m_found; // told with found(), and not shown yet
     std::atomic<int> m_generation = 0; // changed on the GUI thread only

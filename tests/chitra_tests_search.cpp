@@ -6434,7 +6434,11 @@ private slots:
         QCOMPARE(search->text(), QString("dogs"));
         QCOMPARE(worker.asked().size(), 1);
 
-        // One step of history, however often it changed: back at the photo it began with.
+        // One step of history for each photo, however often its search changed: back at what the second was opened from,
+        // and then at the photo the first began with.
+        backend.goBack();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), photos({1, 3, 4, 5}), kWorkerMs);
+        QCOMPARE(chips(), QString("person:Ben"));
         backend.goBack();
         QCOMPARE(backend.activeView(), QString("all"));
         QCOMPARE(model->compositeKeyAt(backend.focusedIndex()), "icloud|" + id(4));
@@ -6474,6 +6478,70 @@ private slots:
         backend.goBack();
         QTRY_VERIFY(backend.viewerOpen());
         QCOMPARE(backend.viewerAsset()["compositeKey"].toString(), "icloud|" + ids[209]);
+    }
+
+    // What is opened from a photo found by a search is a step of its own: Back is that photo, or where it is in the
+    // grid, and then what was before the search. Changing the search is none.
+    void openedFromResultsGoesBackToThem() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 6), 4, 3);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath,
+                                "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'p1', 'Ben', 1);"));
+        SearchWorker worker(opts.dataDir);
+        worker.names({});
+        worker.nameFace("p1", rows[1].id, QRect(1, 1, 2, 2), QSize(10, 10));
+        QStringList ids;
+        QList<double> scores;
+        for (const SyncRow &row : rows) {
+            scores << 1 - ids.size() / 100.0;
+            ids << row.id;
+        }
+        worker.find(ids, scores);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), int(rows.size()), kWorkerMs);
+        const auto chips = [&] {
+            QStringList out;
+            for (const QVariant &chip : backend.search()->chips())
+                out << chip.toMap()["kind"].toString();
+            return out;
+        };
+        const auto shown = [&](const char *kind) {
+            return backend.activeView() == "search" && !backend.search()->isRunning() && !backend.viewerOpen() && chips() == QStringList{kind};
+        };
+        backend.search()->run("2025");
+        QTRY_VERIFY_WITH_TIMEOUT(shown("date"), kWorkerMs);
+        const QString photo = "icloud|" + ids[1];
+        const auto at = [&] { return backend.rowModel()->indexForKey(photo); };
+        const std::pair<const char *, std::function<void()>> opened[] = {
+            {"similar", [&] { backend.findSimilar(photo); }},
+            {"person", [&] { backend.openPerson("p1", "Ben"); }},
+        };
+        for (const auto &[kind, open] : opened) {
+            backend.openViewer(at());
+            open();
+            QTRY_VERIFY_WITH_TIMEOUT(shown(kind), kWorkerMs);
+            backend.search()->rerun(); // the same again
+            QTRY_VERIFY_WITH_TIMEOUT(shown(kind), kWorkerMs);
+            backend.goBack();
+            QTRY_VERIFY(backend.viewerOpen());
+            QCOMPARE(backend.viewerAsset()["compositeKey"].toString(), photo);
+            QCOMPARE(chips(), QStringList{"date"});
+            backend.goBack(); // out of the photo
+            QTRY_VERIFY(shown("date") && backend.totalCount() == rows.size() && at() >= 0);
+
+            backend.setFocusedIndex(at());
+            open();
+            QTRY_VERIFY_WITH_TIMEOUT(shown(kind), kWorkerMs);
+            backend.goBack();
+            QTRY_VERIFY(shown("date") && backend.totalCount() == rows.size() && at() >= 0);
+            QTRY_COMPARE(backend.focusedIndex(), at());
+        }
+        backend.goBack();
+        QTRY_COMPARE(backend.activeView(), QString("all"));
     }
 
     // The shelf counts for a photo to be like as for a description: as if it weren't there.

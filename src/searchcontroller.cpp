@@ -494,11 +494,11 @@ void SearchController::openTogether(const QVariantList &people) {
         const QString name = p.value(QStringLiteral("name")).toString();
         query.chips.append(SearchChip{SearchChip::Person, name, name, {p.value(QStringLiteral("id")).toString()}});
     }
-    start(query);
+    open(query);
 }
 
 void SearchController::openSimilar(const QString &source, const QString &id) {
-    start(SearchQuery{{SearchChip{SearchChip::Similar, tr("Similar to this photo"), {}, {source, id}}}, {}});
+    open(SearchQuery{{SearchChip{SearchChip::Similar, tr("Similar to this photo"), {}, {source, id}}}, {}});
 }
 
 void SearchController::openTown(const QString &town, int firstDay, int lastDay) {
@@ -508,7 +508,7 @@ void SearchController::openTown(const QString &town, int firstDay, int lastDay) 
     const std::optional<SearchChip> known = m_names ? m_names->town(town) : std::nullopt;
     SearchChip place = known.value_or(SearchChip{SearchChip::Place, town, {}, {town}, 0, 0, SearchChip::kTown});
     place.typed = place.label;
-    start(SearchQuery{{place, dateChip(firstDay, lastDay, QLocale())}, {}});
+    open(SearchQuery{{place, dateChip(firstDay, lastDay, QLocale())}, {}});
 }
 
 void SearchController::rerun() {
@@ -591,8 +591,14 @@ void SearchController::start(const QString &text, QVector<SearchChip> chips) {
     m_runsWithChips = true; // the words can be names
 }
 
+void SearchController::open(SearchQuery query) {
+    start(std::move(query));
+    m_opened = true;
+}
+
 void SearchController::start(SearchQuery query) {
     query = query.settled();
+    m_opened = false;
     drop();
     setRunning(true);
     m_runsWithChips = !query.chips.isEmpty();
@@ -808,10 +814,13 @@ void SearchController::end(IndexProblem problem, const QString &detail) {
 
 void SearchController::endWith(SearchResult result) {
     if (m_again) {
+        const bool opened = m_opened;
         start(result.query);
+        m_opened = opened;
         return;
     }
     result.library = m_library;
+    result.opened = m_opened;
     // Something to search for again, from the shelf, once it found photos. Those of a filter for the view
     // (no hits) are found as the grid reads them: viewFiltered(). A photo to be like is not kept: it may be deleted.
     if (result.problem == IndexProblem::None && result.hits && !result.cover.isEmpty() && !result.query.similar())

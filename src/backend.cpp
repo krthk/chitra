@@ -1213,6 +1213,10 @@ void Backend::attachSource(ICloudSource *source) {
                     m_previews->refresh();
                 if (phase == QLatin1String("idle") && isBusyPhase(prevPhase))
                     m_autoIndex->consider();
+                // What a pass over photos synced long ago stored (who added them, the direction) comes with no batch.
+                // It runs between two idles.
+                if (phase == QLatin1String("idle"))
+                    forgetInfo(false);
                 if (phase == QLatin1String("idle")
                     && (std::exchange(m_batchSinceIdle, false) || isBusyPhase(prevPhase))) {
                     m_reloadCoalesceTimer.stop();
@@ -3365,7 +3369,7 @@ void Backend::commitSearch() {
     const bool dated = !result->hits || !result->hits->ranked;
     // Days of a few photos each: the years and months the user may have been in say little.
     const bool toDays = dated && (m_gridGranularity == QLatin1String("years") || m_gridGranularity == QLatin1String("months"));
-    if (m_activeView == QLatin1String("search")) { // a search changed is still one step of history
+    if (m_activeView == QLatin1String("search") && !result->opened) { // a search changed is still one step of history
         switchGridView(m_activeView, {}, {}, {}, {}, result);
         emit viewChanged();
     } else {
