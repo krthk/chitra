@@ -16,6 +16,7 @@ import time
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import Any
 
 from chitra_sync import schema
 from chitra_sync.db import SyncDatabase
@@ -189,6 +190,22 @@ class MigrateTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def old_catalog(self, version: int, sql: str) -> Path:
+        """A catalog of that schema version, with what ``sql`` puts in it."""
+        db = self.tmp / f"from-{version}.db"
+        schema.migrate(db, migrations=migration_set(self.tmp, version))
+        with contextlib.closing(sqlite3.connect(str(db))) as conn:
+            conn.executescript(sql)
+        return db
+
+    def upgraded(self, version: int, sql: str, step: int) -> Path:
+        """An ``old_catalog`` after ``step`` and the later ones, which must leave its photos as they were."""
+        db = self.old_catalog(version, sql)
+        before = data_dump(db)
+        self.assertIn(step, schema.migrate(db).applied)
+        self.assertEqual(data_dump(db), before)
+        return db
+
     def test_fresh_database_gets_every_step_without_backup(self) -> None:
         result = schema.migrate(self.db)
         self.assertEqual((result.from_version, result.to_version), (0, self.latest))
@@ -201,15 +218,10 @@ class MigrateTests(unittest.TestCase):
 
     def test_v01_catalog_upgrades_to_the_schema_a_new_catalog_gets(self) -> None:
         # A catalog a v0.1 release made: the baseline, a synced zone and a photo.
-        schema.migrate(self.db, migrations=migration_set(self.tmp, V01))
-        conn = sqlite3.connect(str(self.db))
-        conn.executescript(SAMPLE_ROWS)
-        conn.execute(
-            "INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done, locations_backfilled)"
-            " VALUES ('icloud', 'PrimarySync', 'tok', 1, 1)"
-        )
-        conn.commit()
-        conn.close()
+        self.db = self.old_catalog(V01, SAMPLE_ROWS + """
+            INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done, locations_backfilled)
+                VALUES ('icloud', 'PrimarySync', 'tok', 1, 1);
+            """)
         data_before = data_dump(self.db)
 
         result = schema.migrate(self.db)
@@ -232,11 +244,7 @@ class MigrateTests(unittest.TestCase):
             )
 
     def test_upgrade_removes_only_the_retired_local_folder_rows(self) -> None:
-        schema.migrate(self.db, migrations=migration_set(self.tmp, V01))
-        conn = sqlite3.connect(str(self.db))
-        conn.executescript(
-            SAMPLE_ROWS
-            + """
+        self.db = self.old_catalog(V01, SAMPLE_ROWS + """
             INSERT INTO sources (source_id, kind, label) VALUES
                 ('icloud', 'icloud', 'iCloud Photos'), ('local:abc', 'local', 'Pictures');
             INSERT INTO masters (source_id, master_id, thumb_checksum) VALUES ('local:abc', 'L_m', 'lt1');
@@ -246,10 +254,7 @@ class MigrateTests(unittest.TestCase):
             INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES
                 ('lt1', 'thumb', 'thumbs/lt/lt1.jpg'), ('local:abc|L_b', 'thumb', 'thumbs/lb.jpg'),
                 ('t1', 'thumb', 'thumbs/t1.jpg'), ('m1', 'display', 'display/m1.jpg');
-            """
-        )
-        conn.commit()
-        conn.close()
+            """)
         schema.migrate(self.db)
         self.assertEqual(query(self.db, "SELECT source_id FROM sources"), [("icloud",)])
         self.assertEqual(query(self.db, "SELECT source_id, asset_id FROM assets"), [("icloud", "A_img")])
@@ -272,20 +277,14 @@ class MigrateTests(unittest.TestCase):
         self.assertFalse(schema.backup_dir_for(self.db).exists())
 
     def test_media_kinds_step_marks_existing_videos_and_live_photos(self) -> None:
-        schema.migrate(self.db, migrations=migration_set(self.tmp, V01))
-        conn = sqlite3.connect(str(self.db))
-        conn.executescript(
-            """
+        self.db = self.old_catalog(V01, """
             INSERT INTO masters (source_id, master_id, item_type) VALUES
                 ('icloud', 'M_img', 'image'), ('icloud', 'M_live', 'image'), ('icloud', 'M_vid', 'video');
             INSERT INTO assets (source_id, asset_id, master_id, is_live_photo) VALUES
                 ('icloud', 'A_img', 'M_img', 0), ('icloud', 'A_live', 'M_live', 1),
                 ('icloud', 'A_vid', 'M_vid', 0), ('icloud', 'A_orphan', 'M_gone', 0);
             INSERT INTO sync_zones (source_id, zone_name, initial_crawl_done) VALUES ('icloud', 'PrimarySync', 1);
-            """
-        )
-        conn.commit()
-        conn.close()
+            """)
         result = schema.migrate(self.db)
         self.assertIn(8, result.applied)
         self.assertEqual(
@@ -298,10 +297,7 @@ class MigrateTests(unittest.TestCase):
         )
 
     def test_photos_filed_as_videos_become_images(self) -> None:
-        schema.migrate(self.db, migrations=migration_set(self.tmp, 11))
-        conn = sqlite3.connect(str(self.db))
-        conn.executescript(
-            """
+        self.db = self.old_catalog(11, """
             INSERT INTO masters (source_id, master_id, filename, item_type) VALUES
                 ('icloud', 'M_webp', 'Photo.WEBP', 'video'), ('icloud', 'M_gif', 'a.gif', 'video'),
                 ('icloud', 'M_mov', 'IMG_1.MOV', 'video'), ('icloud', 'M_heic', 'IMG_2.HEIC', 'image'),
@@ -312,10 +308,7 @@ class MigrateTests(unittest.TestCase):
                 ('icloud', 'A_mov', 'M_mov', 1, 4000, 1, 'edit'),
                 ('icloud', 'A_heic', 'M_heic', 2, 0, 0, 'med'),
                 ('icloud', 'A_jp2', 'M_jp2', 1, 0, 0, 'med'), ('icloud', 'A_psd', 'M_psd', 1, 0, 0, 'med');
-            """
-        )
-        conn.commit()
-        conn.close()
+            """)
         self.assertIn(12, schema.migrate(self.db).applied)
         self.assertEqual(
             query(self.db, "SELECT master_id, item_type FROM masters ORDER BY master_id"),
@@ -330,17 +323,11 @@ class MigrateTests(unittest.TestCase):
         )
 
     def test_recently_deleted_step_keeps_every_row_and_shows_none_until_a_listing(self) -> None:
-        schema.migrate(self.db, migrations=migration_set(self.tmp, 15))
-        conn = sqlite3.connect(str(self.db))
-        conn.executescript(
-            """
+        self.db = self.old_catalog(15, """
             INSERT INTO assets (source_id, asset_id, is_deleted) VALUES
                 ('icloud', 'A_live', 0), ('icloud', 'A_deleted', 1), ('icloud', 'A_also_deleted', 1);
             INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('icloud|A_deleted', 'display', 'display/d.jpg');
-            """
-        )
-        conn.commit()
-        conn.close()
+            """)
         self.assertIn(16, schema.migrate(self.db).applied)
         # A deleted row may be in Recently Deleted or gone for good: only iCloud's listing says.
         self.assertEqual(
@@ -354,18 +341,10 @@ class MigrateTests(unittest.TestCase):
     def test_asset_details_step_leaves_every_synced_zone_its_backfill(self) -> None:
         for start in (V01, 16):
             with self.subTest(start):
-                db = self.tmp / f"from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                conn = sqlite3.connect(str(db))
-                conn.executescript(SAMPLE_ROWS + """
+                db = self.upgraded(start, SAMPLE_ROWS + """
                     INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done)
                         VALUES ('icloud', 'PrimarySync', 'tok', 1);
-                """)
-                conn.commit()
-                conn.close()
-                before = data_dump(db)
-                self.assertIn(17, schema.migrate(db).applied)
-                self.assertEqual(data_dump(db), before)
+                """, step=17)
                 self.assertEqual(query(db, "SELECT COUNT(*) FROM asset_details"), [(0,)])
                 self.assertEqual(
                     query(db, "SELECT sync_token, initial_crawl_done, details_backfilled, details_backfill_rowid"
@@ -374,36 +353,20 @@ class MigrateTests(unittest.TestCase):
     def test_people_step_leaves_every_synced_zone_its_people_to_read(self) -> None:
         for start in (V01, 18):
             with self.subTest(start):
-                db = self.tmp / f"people-from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                conn = sqlite3.connect(str(db))
-                conn.executescript(SAMPLE_ROWS + """
+                db = self.upgraded(start, SAMPLE_ROWS + """
                     INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done)
                         VALUES ('icloud', 'PrimarySync', 'tok', 1);
-                """)
-                conn.commit()
-                conn.close()
-                before = data_dump(db)
-                self.assertIn(19, schema.migrate(db).applied)
-                self.assertEqual(data_dump(db), before)
+                """, step=19)
                 self.assertEqual(query(db, "SELECT sync_token, initial_crawl_done, people_backfilled, people_sync_token"
                                            " FROM sync_zones"), [("tok", 1, 0, None)])
 
     def test_faces_step_leaves_every_synced_zone_its_faces_to_read(self) -> None:
         for start in (V01, 19):
             with self.subTest(start):
-                db = self.tmp / f"faces-from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                conn = sqlite3.connect(str(db))
-                conn.executescript(SAMPLE_ROWS + """
+                db = self.upgraded(start, SAMPLE_ROWS + """
                     INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done)
                         VALUES ('icloud', 'PrimarySync', 'tok', 1);
-                """)
-                conn.commit()
-                conn.close()
-                before = data_dump(db)
-                self.assertIn(20, schema.migrate(db).applied)
-                self.assertEqual(data_dump(db), before)
+                """, step=20)
                 self.assertEqual(query(db, "SELECT COUNT(*) FROM asset_faces"), [(0,)])
                 self.assertEqual(query(db, "SELECT sync_token, initial_crawl_done, faces_backfilled, faces_sync_token"
                                            " FROM sync_zones"), [("tok", 1, 0, None)])
@@ -411,19 +374,13 @@ class MigrateTests(unittest.TestCase):
     def test_album_members_step_leaves_every_album_to_read_and_keeps_its_members(self) -> None:
         for start in (V01, 17):
             with self.subTest(start):
-                db = self.tmp / f"albums-from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                conn = sqlite3.connect(str(db))
-                conn.executescript("""
+                db = self.upgraded(start, """
                     INSERT INTO albums (source_id, album_id, title, sync_tag) VALUES
                         ('icloud', 'trip', 'Trip', 't1'), ('icloud_shared', 'friends', 'Friends', 't2');
                     INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'trip', 'A1');
                     INSERT INTO sync_zones (source_id, zone_name, initial_crawl_done)
                         VALUES ('icloud', 'PrimarySync:AlbumMembers', 1);
-                """)
-                conn.commit()
-                conn.close()
-                self.assertIn(18, schema.migrate(db).applied)
+                """, step=18)
                 self.assertEqual(query(db, "SELECT album_id, title, sync_tag, members_pending FROM albums ORDER BY 1"),
                                  [("friends", "Friends", "", 1), ("trip", "Trip", "t1", 1)])  # 024 clears a tag
                 self.assertEqual(query(db, "SELECT album_id, asset_id FROM album_assets"), [("trip", "A1")])
@@ -433,29 +390,16 @@ class MigrateTests(unittest.TestCase):
     def test_can_post_step_offers_no_album_until_a_listing_says_so(self) -> None:
         for start in (V01, 20):
             with self.subTest(start):
-                db = self.tmp / f"can-post-from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                conn = sqlite3.connect(str(db))
-                conn.execute("INSERT INTO albums (source_id, album_id, title, sync_tag) VALUES"
-                             " ('icloud', 'trip', 'Trip', 't1'), ('icloud_shared', 'friends', 'Friends', 't2')")
-                conn.commit()
-                conn.close()
-                self.assertIn(21, schema.migrate(db).applied)
+                db = self.upgraded(start, "INSERT INTO albums (source_id, album_id, title, sync_tag) VALUES"
+                                   " ('icloud', 'trip', 'Trip', 't1'), ('icloud_shared', 'friends', 'Friends', 't2')",
+                                   step=21)
                 self.assertEqual(query(db, "SELECT album_id, title, sync_tag, can_post FROM albums ORDER BY 1"),
                                  [("friends", "Friends", "", 0), ("trip", "Trip", "t1", 0)])  # 024 clears a tag
 
     def test_album_adds_waiting_step_starts_with_nothing_waiting(self) -> None:
         for start in (V01, 21):
             with self.subTest(start):
-                db = self.tmp / f"waiting-from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                make_rows = sqlite3.connect(str(db))
-                make_rows.executescript(SAMPLE_ROWS)
-                make_rows.commit()
-                make_rows.close()
-                data_before = data_dump(db)
-                self.assertIn(22, schema.migrate(db).applied)
-                self.assertEqual(data_dump(db), data_before)
+                db = self.upgraded(start, SAMPLE_ROWS, step=22)
                 self.assertEqual(query(db, "SELECT * FROM album_adds_waiting"), [])
                 waiting = SyncDatabase(db)
                 try:
@@ -467,17 +411,11 @@ class MigrateTests(unittest.TestCase):
     def test_can_remove_step_has_every_shared_album_read_again_and_keeps_its_posts(self) -> None:
         for start in (V01, 23):
             with self.subTest(start):
-                db = self.tmp / f"can-remove-from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                conn = sqlite3.connect(str(db))
-                conn.executescript("""
+                db = self.upgraded(start, """
                     INSERT INTO albums (source_id, album_id, title, sync_tag) VALUES
                         ('icloud', 'trip', 'Trip', 't1'), ('icloud_shared', 'friends', 'Friends', 't2');
                     INSERT INTO album_assets (source_id, album_id, asset_id, position) VALUES
-                        ('icloud', 'trip', 'A', 3), ('icloud_shared', 'friends', 'S', 4);""")
-                conn.commit()
-                conn.close()
-                self.assertIn(24, schema.migrate(db).applied)
+                        ('icloud', 'trip', 'A', 3), ('icloud_shared', 'friends', 'S', 4);""", step=24)
                 self.assertEqual(query(db, "SELECT album_id, sync_tag FROM albums ORDER BY 1"),
                                  [("friends", ""), ("trip", "t1")])
                 self.assertEqual(query(db, "SELECT album_id, asset_id, position, can_remove FROM album_assets"
@@ -487,20 +425,13 @@ class MigrateTests(unittest.TestCase):
     def test_shared_posts_step_keeps_queued_uploads_and_posts_none_of_them(self) -> None:
         for start in (11, 24):  # from the first catalog with an upload queue
             with self.subTest(start):
-                db = self.tmp / f"posts-from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                make_rows = sqlite3.connect(str(db))
-                make_rows.executescript(SAMPLE_ROWS)
-                make_rows.execute("INSERT INTO upload_queue (path, album_id, state, created_ms)"
-                                  " VALUES ('/synthetic/a.jpg', NULL, 'queued', 1), ('/synthetic/b.jpg', 'trip', 'failed', 2)")
-                make_rows.commit()
-                make_rows.close()
-                data_before = data_dump(db)
-                self.assertIn(25, schema.migrate(db).applied)
+                db = self.upgraded(start, SAMPLE_ROWS +
+                                   "INSERT INTO upload_queue (path, album_id, state, created_ms)"
+                                   " VALUES ('/synthetic/a.jpg', NULL, 'queued', 1), ('/synthetic/b.jpg', 'trip', 'failed', 2)",
+                                   step=25)
                 self.assertEqual(query(db, "SELECT path, album_id, post_album_id, state FROM upload_queue ORDER BY 1"),
                                  [("/synthetic/a.jpg", None, None, "queued"), ("/synthetic/b.jpg", "trip", None, "failed")])
                 self.assertEqual(query(db, "SELECT * FROM shared_posts_waiting"), [])
-                self.assertEqual(data_dump(db), data_before)
                 catalog = SyncDatabase(db)
                 try:
                     (row,) = catalog.enqueue_uploads([{"path": "/synthetic/c.jpg"}], post_album_id="friends")
@@ -514,18 +445,10 @@ class MigrateTests(unittest.TestCase):
     def test_contributors_step_leaves_every_synced_zone_its_pass_and_its_share_record_to_read(self) -> None:
         for start in (V01, 27):
             with self.subTest(start):
-                db = self.tmp / f"contributors-from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                conn = sqlite3.connect(str(db))
-                conn.executescript(SAMPLE_ROWS + """
+                db = self.upgraded(start, SAMPLE_ROWS + """
                     INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done)
                         VALUES ('icloud', 'SharedSync-1A2B', 'tok', 1);
-                """)
-                conn.commit()
-                conn.close()
-                before = data_dump(db)
-                self.assertIn(28, schema.migrate(db).applied)
-                self.assertEqual(data_dump(db), before)
+                """, step=28)
                 self.assertEqual(query(db, "SELECT (SELECT COUNT(*) FROM asset_contributors),"
                                            " (SELECT COUNT(*) FROM library_members)"), [(0, 0)])
                 self.assertEqual(query(db, "SELECT sync_token, initial_crawl_done, contributors_backfilled,"
@@ -536,14 +459,7 @@ class MigrateTests(unittest.TestCase):
         # Which tables those are is checked against the app's reads by everyTableTheAppShowsMovesTheRevision.
         for start in (V01, 25):
             with self.subTest(start):
-                db = self.tmp / f"revision-from-{start}.db"
-                schema.migrate(db, migrations=migration_set(self.tmp, start))
-                make_rows = sqlite3.connect(str(db))
-                make_rows.executescript(SAMPLE_ROWS)
-                make_rows.close()
-                data_before = data_dump(db)
-                self.assertIn(26, schema.migrate(db).applied)
-                self.assertEqual(data_dump(db), data_before)
+                db = self.upgraded(start, SAMPLE_ROWS, step=26)
                 conn = sqlite3.connect(str(db))
                 self.addCleanup(conn.close)
 
@@ -686,20 +602,25 @@ class MigrateTests(unittest.TestCase):
         self.assertIn("newer version of Chitra", events[0]["message"])
         self.assertIn("newer version of Chitra", proc.stderr)
 
-    def test_loser_waits_for_the_lock_then_skips(self) -> None:
-        # Hold the write lock as another process mid-migration would, then finish its job.
-        winner = sqlite3.connect(str(self.db), autocommit=True)
-        winner.execute("BEGIN IMMEDIATE")
-        results: list[schema.MigrationResult | BaseException] = []
+    def migrating(self) -> tuple[threading.Thread, list[Any]]:
+        """``migrate`` on another thread, and its result or error."""
+        results: list[Any] = []
 
         def run() -> None:
             try:
                 results.append(schema.migrate(self.db))
-            except BaseException as exc:  # noqa: BLE001 - reported below
+            except BaseException as exc:  # noqa: BLE001 - for the caller to report
                 results.append(exc)
 
-        loser = threading.Thread(target=run)
-        loser.start()
+        thread = threading.Thread(target=run)
+        thread.start()
+        return thread, results
+
+    def test_loser_waits_for_the_lock_then_skips(self) -> None:
+        # Hold the write lock as another process mid-migration would, then finish its job.
+        winner = sqlite3.connect(str(self.db), autocommit=True)
+        winner.execute("BEGIN IMMEDIATE")
+        loser, results = self.migrating()
         time.sleep(0.3)
         self.assertTrue(loser.is_alive(), "the loser must wait for the lock")
         for step in schema.load_migrations():
@@ -711,7 +632,6 @@ class MigrateTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         result = results[0]
         self.assertIsInstance(result, schema.MigrationResult)
-        assert isinstance(result, schema.MigrationResult)
         self.assertFalse(result.migrated)
         self.assertEqual(schema.list_backups(self.db), [])
 
@@ -722,16 +642,7 @@ class MigrateTests(unittest.TestCase):
         holder = sqlite3.connect(str(self.db), autocommit=True)
         holder.execute("CREATE TABLE IF NOT EXISTS t (x)")
         holder.execute("BEGIN IMMEDIATE")
-        results: list[object] = []
-
-        def run() -> None:
-            try:
-                results.append(schema.migrate(self.db))
-            except BaseException as exc:  # noqa: BLE001 - reported below
-                results.append(exc)
-
-        t = threading.Thread(target=run)
-        t.start()
+        t, results = self.migrating()
         time.sleep(0.3)
         self.assertTrue(t.is_alive(), "migrate must wait for the writer, not fail")
         holder.execute("COMMIT")

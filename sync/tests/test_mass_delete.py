@@ -23,7 +23,6 @@ from scale_harness import EventSink, make_server
 
 from chitra_sync import db as db_mod
 from chitra_sync import reading as reading_mod
-from chitra_sync import server as server_mod
 from chitra_sync.db import AssetRow
 
 
@@ -191,7 +190,7 @@ class ZoneTests(GuardCase):
             added_epoch_ms=1_700_000_000_000, is_favorite=False, is_hidden=False,
             is_deleted=False, is_live_photo=False, has_adjustments=False,
             original_checksum="o", thumb_checksum="t", medium_checksum="m",
-            edited_checksum="", resources_meta={},
+            edited_checksum="",
         )
         db.upsert_asset_batch([photo])
         stored = ("SELECT a.zone_name, a.is_deleted, a.in_recently_deleted, m.original_checksum, m.thumb_checksum "

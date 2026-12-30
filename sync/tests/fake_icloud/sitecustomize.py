@@ -60,15 +60,18 @@ if "server" in sys.orig_argv:
             self.down, self.rejects_session = (home / "down").exists(), (home / "expired").exists()
             return super().answer(api, request)
 
-    class SharedAlbum(list):  # of its photos: none
+    class SharedAlbum:  # without photos
         id, name, sharing_type, service, _album_location = "FRIENDS", "Friends", "owned", None, ""
         is_web_upload_supported = True
+
+        def _get_photos_at(self, *_):
+            return []
 
     def photos(service, opened=_Service.photos.fget):
         journal("libraries", "opened")
         found = opened(service)
         if (home / "shared_albums").exists():
-            found._shared_library = SimpleNamespace(albums=[SharedAlbum()])
+            found._shared_library = SimpleNamespace(refresh_albums=lambda: [SharedAlbum()])
         return found
 
     def post_file(_service, _location, _album, path, *, filename, **_):

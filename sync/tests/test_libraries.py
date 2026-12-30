@@ -24,6 +24,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from fake_cloudkit import FakeTransport, real_session
+from pyicloud.common.cloudkit.models import CKZoneIDReq
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.constants import DirectionEnum, SmartAlbumEnum
 from pyicloud.services.photos.exceptions import PhotosApiError
@@ -129,6 +130,10 @@ class CloudKitHosts:
                                                  base_params={}),
             _shared_client=PhotosCloudKitClient(base_url="https://ck.invalid/shared", session=session,
                                                 base_params={}))
+
+    def personal_only(self) -> None:
+        """An account without a Shared Library."""
+        self.private_zones, self.shared_zones = self.private_zones[:1], []
 
     def answered(self, request: Any) -> tuple[int, bytes]:
         answer = self.answer(request)
@@ -287,6 +292,41 @@ class CloudKitHosts:
         return sum(b["query"]["recordType"] == "CPLAlbumByPositionLive" for _, b in self.sent("/records/query"))
 
 
+class HostsCase(unittest.TestCase):
+    """A signed-in sidecar with pyicloud's own libraries and session under it, over fake hosts."""
+
+    HOSTS = CloudKitHosts
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.hosts = self.HOSTS(str(self.root / "cookies"))
+        self.out, self.err = io.StringIO(), io.StringIO()
+
+    def start_server(self, *, icloud_writes: bool = True) -> SyncServer:
+        srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
+                         session_dir=self.root / "session", out_stream=self.out, err_stream=self.err)
+        self.addCleanup(srv.shutdown)
+        srv.db.claim_library("", "synthetic")
+        srv._api = SimpleNamespace(photos=self.hosts.photos)
+        srv._auth_ready.set()
+        srv.handle_command({"cmd": "hello", "id": 1, "icloud_writes": icloud_writes})
+        return srv
+
+    def start_sidecar(self) -> None:
+        """A sidecar on this catalog that has said nothing yet, as the app starts one."""
+        self.out, self.err = io.StringIO(), io.StringIO()
+        self.srv = self.start_server()
+
+    def forget(self) -> None:
+        self.out.seek(0)
+        self.out.truncate()
+
+    def events(self, *names: str) -> list[dict[str, Any]]:
+        return [e for e in _parse_events(self.out) if not names or e.get("event") in names]
+
+
 class LibraryDiscoveryTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -331,32 +371,12 @@ class LibraryDiscoveryTests(unittest.TestCase):
             self.assertEqual(_discover_libraries(other.photos, previous), {})
 
 
-class NewAlbumThroughPyiCloudTests(unittest.TestCase):
+class NewAlbumThroughPyiCloudTests(HostsCase):
     """The sidecar, signed in, with pyicloud's own library and client under it."""
 
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        root = Path(self._tmp.name)
-        self.hosts = CloudKitHosts(str(root / "cookies"))
-        self.root = root
+        super().setUp()
         self.start_sidecar()
-
-    def start_sidecar(self) -> None:
-        """A sidecar on this catalog, signed in, as the app starts one."""
-        self.out = io.StringIO()
-        self.err = io.StringIO()
-        root = self.root
-        self.srv = SyncServer(db_path=root / "catalog.db", cache_dir=root / "cache", session_dir=root / "session",
-                              out_stream=self.out, err_stream=self.err)
-        self.addCleanup(self.srv.shutdown)
-        self.srv.db.claim_library("", "synthetic")
-        self.srv._api = SimpleNamespace(photos=self.hosts.photos)
-        self.srv._auth_ready.set()
-        self.srv.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
-
-    def events(self, name: str) -> list[dict[str, Any]]:
-        return [e for e in _parse_events(self.out) if e.get("event") == name]
 
     def test_a_throttled_record_in_an_exports_lookup_holds_the_lookup_after_it(self) -> None:
         """CloudKit throttles one record inside a 200 answer, through pyicloud's own session and client:
@@ -618,8 +638,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 with self.subTest(cmd=cmd, answers=len(answers), taken=taken):
                     self.hosts.asset("A1")
                     self.hosts.modify_answers = list(answers)
-                    self.out.seek(0)
-                    self.out.truncate()
+                    self.forget()
                     with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
                         self.srv.handle_command({"cmd": cmd, "id": 4, "asset_ids": ["A1"], "source_id": "icloud",
                                                  "favorite": True})
@@ -671,8 +690,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.hosts.asset("A1")
                 self.hosts.modify_answers = [(status, {"reason": "Unauthorized"})]
                 self.srv._auth_ready.set()
-                self.out.seek(0)
-                self.out.truncate()
+                self.forget()
                 self.srv.handle_command({"cmd": "set_favorite", "id": 4, "asset_ids": ["A1"], "source_id": "icloud",
                                          "favorite": True})
                 self.assertFalse(self.wait_for("favorite_result")["ok"])
@@ -680,17 +698,22 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
                 self.assertEqual(self.hosts.modify_answers, [])  # sent once: never retried
 
-    def test_a_server_error_keeps_the_session_and_the_next_sync_retries(self) -> None:
-        # pyicloud words a 500 as it words an expired session (#314); CloudKit means it failed.
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+    def synced_catalog(self, *names: str) -> SyncDatabase:
+        """The catalog of a personal library that was synced to its end, with these photos."""
+        self.hosts.personal_only()
         db = self.srv.db
-        db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=1, initial_crawl_done=True,
-                             media_kinds_backfilled=True)
+        db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=len(names),
+                             initial_crawl_done=True, media_kinds_backfilled=True)
         db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                              initial_crawl_done=True)
-        self.srv._upsert_asset_batch([records_mod._asset_to_row(
-            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        when = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        self.srv._upsert_asset_batch([records_mod._asset_to_row(_FakeAsset(a, f"{a}.jpg", when), "PrimarySync")
+                                      for a in names])
+        return db
+
+    def test_a_server_error_keeps_the_session_and_the_next_sync_retries(self) -> None:
+        # pyicloud words a 500 as it words an expired session (#314); CloudKit means it failed.
+        db = self.synced_catalog("A1")
         failed = (500, {"serverErrorCode": "INTERNAL_ERROR", "reason": "Internal Server Error"})
 
         # Through pyicloud's own session and Photos client, as a sync meets it.
@@ -725,15 +748,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def test_a_value_pyicloud_cannot_parse_does_not_hold_the_backfills_up(self) -> None:
         # pyicloud rejects a whole lookup over one bad value, and the next sync would ask for
         # the same batch again, for good.
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
-        db = self.srv.db
-        db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=2, initial_crawl_done=True)
-        db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
-                             initial_crawl_done=True)
-        when = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
-        self.srv._upsert_asset_batch([records_mod._asset_to_row(_FakeAsset(a, f"{a}.jpg", when), "PrimarySync")
-                                      for a in ("A1", "A2")])
+        db = self.synced_catalog("A1", "A2")
         with db._write() as cur:
             cur.execute("UPDATE assets SET media_kinds = 0")
             cur.execute("UPDATE sync_zones SET media_kinds_backfilled = 0, details_backfilled = 0")
@@ -743,7 +758,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.hosts.assets_in["PrimarySync"]["A2"]["fields"]["assetSubtypeV2"] = {"type": "INT64", "value": 3}
         client = reading_mod._all_photos(self.srv._ensure_libraries()["root"])._client
         with self.assertRaises(PhotosApiError):
-            client.lookup(record_names=["A1", "A2"], zone_id=reading_mod._make_zone_id_req("PrimarySync"))
+            client.lookup(record_names=["A1", "A2"], zone_id=CKZoneIDReq(zoneName="PrimarySync"))
 
         self.srv._run_sync("incremental")
         state = db.get_zone_state("PrimarySync")
@@ -754,15 +769,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_server_error_is_reported_as_icloud_s_problem_on_each_sync_path(self) -> None:
         # pyicloud words a 409 and a 500 as "Authentication required"; the user sees our wording.
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
-        db = self.srv.db
-        db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=1, initial_crawl_done=True,
-                             media_kinds_backfilled=True)
-        db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
-                             initial_crawl_done=True)
-        self.srv._upsert_asset_batch([records_mod._asset_to_row(
-            _FakeAsset("A1", "a.jpg", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)), "PrimarySync")])
+        db = self.synced_catalog("A1")
         self.srv._ensure_libraries()
 
         def server_says(status: int) -> str:
@@ -770,8 +777,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
         for status in (409, 500):
             with self.subTest("sync", status=status):
-                self.out.seek(0)
-                self.out.truncate()
+                self.forget()
                 self.hosts.failures["changes/zone"] = [(status, {"serverErrorCode": "INTERNAL_ERROR"})]
                 self.srv._run_sync("incremental")
                 self.assertEqual([e["message"] for e in self.events("error")], [f"Sync error: {server_says(status)}"])
@@ -779,8 +785,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
         for status in (409, 500):
             with self.subTest("discovery", status=status):
-                self.out.seek(0)
-                self.out.truncate()
+                self.forget()
                 # Discovery passes on a zones list that fails generically, so the error is the one it raises.
                 refused_text = f"Authentication required for Account. ({status})"
                 with patch.object(server_mod, "_discover_libraries",
@@ -792,8 +797,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
         for status in (409, 500):
             with self.subTest("crawl", status=status):
-                self.out.seek(0)
-                self.out.truncate()
+                self.forget()
                 db.upsert_zone_state("PrimarySync", sync_token=None, total_remote_count=1, initial_crawl_done=False,
                                      media_kinds_backfilled=True)
                 # The album listing answers first, then the crawl's first page meets the server error.
@@ -805,8 +809,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_a_server_error_to_the_album_listing_keeps_the_session_and_the_albums(self) -> None:
         # The path #315 found: a sync's listing of the personal library's albums.
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+        self.hosts.personal_only()
         self.hosts.album("OLD", "Old")
         self.srv._run_sync("full")
         self.assertEqual(self.live_albums(), {"OLD": []})
@@ -845,16 +848,14 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.assertEqual(server_mod._is_refusal(caught.exception), refused, caught.exception)
 
     def test_a_refused_session_ends_it_when_a_sync_meets_it(self) -> None:
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+        self.hosts.personal_only()
         self.srv.db.upsert_zone_state("PrimarySync", sync_token="tok-stored", total_remote_count=0,
                                       initial_crawl_done=True, media_kinds_backfilled=True)
         for status in (401, 421):
             with self.subTest(status):
                 self.srv._auth_ready.set()
                 self.srv._sync_cancel.clear()  # as _start_sync does: the last refusal stopped that sync
-                self.out.seek(0)
-                self.out.truncate()
+                self.forget()
                 self.hosts.failures["changes/zone"] = [(status, {"reason": "Unauthorized"})]
                 self.srv._run_sync("incremental")
                 self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")
@@ -892,8 +893,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 arrange(self.hosts)
                 self.srv._ensure_libraries()
                 self.hosts.requests.clear()
-                self.out.seek(0)
-                self.out.truncate()
+                self.forget()
                 with self.srv.db._lock:
                     self.srv.db._conn.execute("DELETE FROM albums")
                     self.srv.db._conn.commit()
@@ -918,8 +918,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                 self.hosts.album_fields_omitted = {"isDeleted"}
                 self.srv._ensure_libraries()
                 self.hosts.requests.clear()
-                self.out.seek(0)
-                self.out.truncate()
+                self.forget()
                 self.hosts.lookup_errors = list(busy)
                 with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
                     reply = self.create_album("Trip")
@@ -966,8 +965,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.srv._ensure_libraries()
         album_id = self.create_album("Trip")["album_id"]
         self.hosts.requests.clear()
-        self.out.seek(0)
-        self.out.truncate()
+        self.forget()
         return album_id
 
     def add(self, album_id: str, *names: str) -> dict[str, Any]:
@@ -1724,8 +1722,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         for answers, ok in (([BUSY], True), ([BUSY] * 4, False)):
             with self.subTest(answers=len(answers)):
                 self.hosts.requests.clear()
-                self.out.seek(0)
-                self.out.truncate()
+                self.forget()
                 self.hosts.modify_answers = list(answers)
                 reply = self.add(album, "P1")
                 self.assertEqual(reply["ok"], ok)
@@ -1856,8 +1853,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def fresh(self) -> None:
         self.hosts.requests.clear()
-        self.out.seek(0)
-        self.out.truncate()
+        self.forget()
 
     def album_with_photos(self) -> str:
         """The album TRIP with P1 and P2, as a sync brought it."""
@@ -2746,8 +2742,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def test_an_album_the_lookup_could_not_settle_is_asked_about_at_the_next_sync(self) -> None:
         # The change feed tells of a deletion once; a sync after it whose lookup failed must not
         # leave the album for good (review of #295).
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+        self.hosts.personal_only()
         self.hosts.album("OLD", "Old")
         self.srv._run_sync("incremental")
         self.assertEqual(self.live_albums(), {"OLD": []})
@@ -2776,8 +2771,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
 
     def test_photos_added_to_an_album_the_listing_lags_are_crawled_once_it_lists(self) -> None:
         # An account without a Shared Library: memberships come only from crawling listed albums.
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+        self.hosts.personal_only()
         self.srv._run_sync("incremental")
         self.srv._ensure_libraries()
         album = self.create_album("Trip")["album_id"]
@@ -2803,8 +2797,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
     def upload_an_unlisted_member(self) -> str:
         """An account without a Shared Library uploads N1 into TRIP, which holds P1. iCloud stores
         the relation, but the album's photo listing leaves N1 out (#303). Returns its record name."""
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+        self.hosts.personal_only()
         self.hosts.album("TRIP", "Trip")
         self.hosts.member("P1", "TRIP")
         self.srv._run_sync("incremental")
@@ -2962,8 +2955,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
                              media_kinds_backfilled=True)
         db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
                              initial_crawl_done=True)
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+        self.hosts.personal_only()
         self.srv._run_sync("incremental")
         (database, body), (people_database, people_body), (faces_database, faces_body) = \
             self.hosts.sent("/changes/zone")
@@ -3071,8 +3063,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
              1_770_000_000_000, 1, 2, 3, 4)])
 
     def test_a_recently_deleted_listing_icloud_fails_changes_nothing_and_is_read_by_the_next_sync(self) -> None:
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+        self.hosts.personal_only()
         self.hosts.photos_in = {"PrimarySync": ["P1"]}
         self.hosts.deleted_in = {"PrimarySync": ["D1", "D2"]}
         self.srv._run_sync("incremental")
@@ -3097,8 +3088,7 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(tuple(kept), (1, 0))  # hidden from the view, still in the catalog
 
     def test_a_refused_recently_deleted_listing_ends_the_session_and_changes_nothing(self) -> None:
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+        self.hosts.personal_only()
         self.hosts.deleted_in = {"PrimarySync": ["D1"]}
         self.srv._run_sync("incremental")
         self.hosts.deleted_in = {}
@@ -3170,13 +3160,11 @@ class NewAlbumThroughPyiCloudTests(unittest.TestCase):
         self.assertEqual(self.photo_zones(), photos)  # the full crawl read them all again
 
     def test_a_failed_album_listing_waits_for_the_next_sync_though_albums_change(self) -> None:
-        self.hosts.private_zones = self.hosts.private_zones[:1]
-        self.hosts.shared_zones = []
+        self.hosts.personal_only()
         self.hosts.album_listing_error = (503, {"serverErrorCode": "SERVICE_UNAVAILABLE"})
         self.srv._run_sync("incremental")  # photos crawled, albums pending
         listed = self.hosts.album_listings()
-        self.out.seek(0)
-        self.out.truncate()
+        self.forget()
         # The next sync lists the albums first, fails, then hears from the delta that one changed.
         self.hosts.zone_changes = [{"recordName": "ALBUM-2", "recordType": "CPLAlbum", "recordChangeTag": "2", "fields": {}}]
         self.srv._run_sync("incremental")

@@ -189,6 +189,13 @@ def _private_service(service: Any) -> Any:
     return SimpleNamespace(session=SimpleNamespace(request_raw=session.request))
 
 
+def _smart_album(lib: PhotoLibrary, which: SmartAlbumEnum) -> SmartPhotoAlbum:
+    spec = lib.SMART_ALBUMS[which]
+    return SmartPhotoAlbum(lib, name=which, obj_type=spec.obj_type, list_type=spec.list_type,
+                           direction=spec.direction, client=lib._client, zone_id=lib.zone_id,
+                           query_filters=list(spec.query_filters) or None)
+
+
 def _all_photos(lib: Any) -> Any:
     """The library's All Photos album, built as pyicloud builds it, without the request.
 
@@ -198,10 +205,7 @@ def _all_photos(lib: Any) -> Any:
     """
     if not isinstance(lib, PhotoLibrary):  # a stand-in, whose album costs nothing
         return lib.all
-    spec = lib.SMART_ALBUMS[SmartAlbumEnum.ALL_PHOTOS]
-    return SmartPhotoAlbum(lib, name=SmartAlbumEnum.ALL_PHOTOS, obj_type=spec.obj_type, list_type=spec.list_type,
-                           direction=spec.direction, client=lib._client, zone_id=lib.zone_id,
-                           query_filters=list(spec.query_filters) or None)
+    return _smart_album(lib, SmartAlbumEnum.ALL_PHOTOS)
 
 
 def _recently_deleted(lib: Any) -> Any:
@@ -209,25 +213,30 @@ def _recently_deleted(lib: Any) -> Any:
     like ``_all_photos`` without listing the albums; None for a stand-in without one."""
     if not isinstance(lib, PhotoLibrary):
         return getattr(lib, "recently_deleted", None)
-    spec = lib.SMART_ALBUMS[SmartAlbumEnum.RECENTLY_DELETED]
-    return SmartPhotoAlbum(lib, name=SmartAlbumEnum.RECENTLY_DELETED, obj_type=spec.obj_type,
-                           list_type=spec.list_type, direction=spec.direction, client=lib._client,
-                           zone_id=lib.zone_id, query_filters=list(spec.query_filters) or None)
+    return _smart_album(lib, SmartAlbumEnum.RECENTLY_DELETED)
 
 
-def _make_zone_id_req(zone_id: Any, fallback_zone_name: str = "") -> CKZoneIDReq:
-    if isinstance(zone_id, CKZoneIDReq):
-        return zone_id
-    if isinstance(zone_id, dict):
-        return CKZoneIDReq(**zone_id)
-    return CKZoneIDReq(zoneName=str(zone_id or fallback_zone_name))
+def _zone_id_req(lib: Any, zone_name: str) -> CKZoneIDReq:
+    return CKZoneIDReq(**(getattr(lib, "zone_id", None) or {"zoneName": zone_name}))
+
+
+def _record_str(rec: Any, name: str) -> str:
+    """An attribute of a record, which pyicloud hands over typed or as iCloud sent it."""
+    return str((rec.get(name) if isinstance(rec, dict) else getattr(rec, name, None)) or "")
+
+
+def _int_or(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def _records_gone(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]:
     """Whether iCloud says each record, looked up by name, is deleted or doesn't exist. Raises
     if the library can't look records up; a name without a clear answer (busy, say) is left out."""
     client = _all_photos(lib)._client
-    zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+    zone_id = _zone_id_req(lib, zone_name)
     gone: dict[str, bool] = {}
     per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
     for start in range(0, len(names), per_request):
@@ -581,6 +590,21 @@ class _PageAhead:
             raise
 
 
+class _StepState(threading.local):
+    """What the zone step running on this thread says of itself; zones sync in parallel."""
+
+    short = failed = delta_read_to_end = False  # short: _ended_short()
+    seen = 0
+
+
+def _for_each_zone(name: str, step: Callable[..., _T], zones: list[tuple[Any, ...]]) -> list[_T]:
+    """Run ``step`` for each zone, at the same time if there are several (on threads named ``name``)."""
+    if len(zones) < 2:
+        return [step(*zone) for zone in zones]
+    with ThreadPoolExecutor(min(len(zones), ZONE_SYNC_WORKERS), thread_name_prefix=name) as pool:
+        return [done.result() for done in [pool.submit(step, *zone) for zone in zones]]
+
+
 class CloudKitReading:
     """SyncServer's reading of iCloud: what a sync run reads, and how it goes into the catalog."""
 
@@ -590,26 +614,19 @@ class CloudKitReading:
         zone_name: str,
         items: list[tuple[str, str | None]],
         *,
-        pin: bool = False,
         cache: bool = True,
         strict: bool = False,
         have: dict[str, Any] | None = None,
         stopping: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        """O(1) batched CloudKit records/lookup replacing slow lib.all._get_photo() scans.
-
-        For each ``(asset_id, master_id)`` pair:
-        - When ``master_id`` is known, look up ``[asset_id, master_id]`` together in chunks of
-          25 assets (50 recordNames per RPC).
-        - When ``master_id`` is unknown, batch-lookup ``[asset_id]`` first, extract
-          ``fields.get_value("masterRef").recordName``, then batch-lookup the ``CPLMaster``
-          records in chunks of 25 assets.
+        """Look up each ``(asset_id, master_id)`` and its master, LOOKUP_BATCH_ASSETS assets a request.
+        A master that isn't known, or isn't the one the asset names, takes a second request.
 
         ``have``: records at hand, by name. They are not asked for, so a photo with both of its
         records there costs no request, and one with only its asset there asks for its master.
 
         A failed lookup is logged and its assets are missing from the result, except an
-        auth error, which is raised. With ``strict`` every failure is raised: the caller
+        auth or network error, which is raised. With ``strict`` every failure is raised: the caller
         needs to tell "not in iCloud any more" from "could not ask".
         """
         if not items:
@@ -617,28 +634,21 @@ class CloudKitReading:
 
         all_album = _all_photos(lib)
         client = getattr(all_album, "_client", None)
-        process_fn = getattr(all_album, "_process_photo_list_response", None)
-        if client is None or not hasattr(client, "lookup") or not callable(process_fn):
+        if not hasattr(client, "lookup"):
             return {}
-
-        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
 
         have = have or {}
         at_hand: dict[str, Any] = {}  # the records of the photos that need no request
-        known_pairs: list[tuple[str, str]] = []
-        unknown_ids: list[str] = []
-        seen_ids: set[str] = set()
-        for aid, mid in items:
-            if not aid or aid in seen_ids:
-                continue
-            seen_ids.add(aid)
+        known: list[tuple[str, ...]] = []  # with the name of the master
+        unknown: list[tuple[str, ...]] = []
+        for aid, mid in dict(items).items():
             own = _extract_master_ref_name(have[aid]) if aid in have else None
             if own in have:
                 at_hand |= {aid: have[aid], own: have[own]}
             elif mid:
-                known_pairs.append((aid, own or mid))
+                known.append((aid, own or mid))
             else:
-                unknown_ids.append(aid)
+                unknown.append((aid,))
 
         found: dict[str, Any] = {}
 
@@ -647,7 +657,7 @@ class CloudKitReading:
             if not asked:
                 return [have[n] for n in names]
             resp = _retry_transient(
-                lambda: client.lookup(record_names=asked, zone_id=zone_id_req),
+                lambda: client.lookup(record_names=asked, zone_id=_zone_id_req(lib, zone_name)),
                 stopping=is_stopping,
             )
             records = list(getattr(resp, "records", None) or [])
@@ -660,72 +670,33 @@ class CloudKitReading:
             return records + [have[n] for n in names if n in have]
 
         def _store_processed(records: list[Any]) -> None:
-            for asset in process_fn(records):
+            for asset in all_album._process_photo_list_response(records):
                 aid = str(getattr(asset, "asset_id", None) or getattr(asset, "id", ""))
-                if not aid:
-                    continue
-                if cache or pin:
-                    self._cache_live_asset(aid, zone_name, asset, pin=pin)
+                if cache:
+                    self._cache_live_asset(aid, zone_name, asset)
                 found[aid] = asset
 
         _store_processed(list(at_hand.values()))
 
         is_stopping = stopping or self._stop_event.is_set
 
-        # 1. Known (asset_id, master_id) pairs: 1 RPC per 25 assets (up to 50 recordNames).
-        for start in range(0, len(known_pairs), LOOKUP_BATCH_ASSETS):
-            if is_stopping():
-                break
-            chunk = known_pairs[start : start + LOOKUP_BATCH_ASSETS]
-            rec_names: list[str] = []
-            seen_rec: set[str] = set()
-            for aid, mid in chunk:
-                for rn in (aid, mid):
-                    if rn and rn not in seen_rec:
-                        seen_rec.add(rn)
-                        rec_names.append(rn)
-            try:
-                records = _lookup(rec_names)
-                _store_processed(records)
-
-                # If an asset's masterRef differed from the cached master_id, fetch missing masters.
-                extra_masters: list[str] = []
-                for rec in records:
-                    rtype = getattr(rec, "recordType", None) or (rec.get("recordType") if isinstance(rec, dict) else "")
-                    rname = getattr(rec, "recordName", None) or (rec.get("recordName") if isinstance(rec, dict) else "")
-                    if rtype == "CPLAsset" and rname and rname not in found:
-                        mname = _extract_master_ref_name(rec)
-                        if mname and mname not in seen_rec:
-                            seen_rec.add(mname)
-                            extra_masters.append(mname)
-                if extra_masters:
-                    _store_processed(records + _lookup(extra_masters))
-            except Exception as exc:
-                if strict or _is_auth_error(exc) or _is_network_error(exc):
-                    raise
-                self._log(f"Batched records/lookup failed in {zone_name}: {exc}")
-
-        # 2. Unknown master_id (e.g. incremental changes/zone): lookup assets, read masterRef, lookup masters.
-        for start in range(0, len(unknown_ids), LOOKUP_BATCH_ASSETS):
-            if is_stopping():
-                break
-            chunk_ids = unknown_ids[start : start + LOOKUP_BATCH_ASSETS]
-            try:
-                asset_records = _lookup(chunk_ids)
-                master_names: list[str] = []
-                seen_m: set[str] = set()
-                for rec in asset_records:
-                    mname = _extract_master_ref_name(rec)
-                    if mname and mname not in seen_m:
-                        seen_m.add(mname)
-                        master_names.append(mname)
-                if not master_names:
-                    continue
-                _store_processed(asset_records + _lookup(master_names))
-            except Exception as exc:
-                if strict or _is_auth_error(exc) or _is_network_error(exc):
-                    raise
-                self._log(f"Two-step records/lookup failed in {zone_name}: {exc}")
+        for group in (known, unknown):
+            for start in range(0, len(group), LOOKUP_BATCH_ASSETS):
+                if is_stopping():
+                    break
+                names = list(dict.fromkeys(itertools.chain(*group[start : start + LOOKUP_BATCH_ASSETS])))
+                try:
+                    records = _lookup(names)
+                    _store_processed(records)
+                    masters = dict.fromkeys(
+                        _extract_master_ref_name(rec) for rec in records
+                        if getattr(rec, "recordType", None) == "CPLAsset" and rec.recordName not in found)
+                    if missing := [name for name in masters if name and name not in names]:
+                        _store_processed(records + _lookup(missing))
+                except Exception as exc:
+                    if strict or _is_auth_error(exc) or _is_network_error(exc):
+                        raise
+                    self._log(f"Batched records/lookup failed in {zone_name}: {exc}")
 
         return found
 
@@ -758,6 +729,12 @@ class CloudKitReading:
                         row.in_recently_deleted = True  # a delete iCloud just confirmed (#24)
             return self.db.upsert_asset_batch(rows, **kwargs)
 
+    def _sync_again(self) -> None:
+        """Queue a sync that asks iCloud for the libraries, for what this one left."""
+        with self._state_lock:
+            self._sync_next_mode = self._sync_next_mode or "incremental"
+            self._sync_next_trigger = "manual"
+
     def _yielded(self) -> bool:
         """Whether the run's passes give way to a sync queued meanwhile, so end short."""
         return self._sync_backfilling and self._sync_next_mode is not None
@@ -765,13 +742,12 @@ class CloudKitReading:
     def _ended_short(self) -> None:
         """The running zone step gives up before its work is done, with no stop or failure of the
         sync to say so (a failed lookup it leaves to the next sync, say): its time is no step's."""
-        self._step_short = True
         self._step_local.short = True
 
     def _note_seen(self, count: int) -> None:
         if count <= 0:
             return
-        self._step_local.seen = getattr(self._step_local, "seen", 0) + count
+        self._step_local.seen = self._step_local.seen + count
         with self._batch_lock:
             self._run_seen += count
 
@@ -786,22 +762,19 @@ class CloudKitReading:
         step's."""
         began = recording.clock()
         complete = False
-        self._step_short = False
         self._step_local.short = False
         self._step_local.seen = 0
         self._step_local.failed = False
         self._step_local.delta_read_to_end = False
         try:
             result = step(*args, **kwargs)
-            short = bool(getattr(self._step_local, "short", False)) or (
-                how == "changes" and not bool(getattr(self._step_local, "delta_read_to_end", False))
-            )
-            failed = bool(getattr(self._step_local, "failed", False))
-            complete = not short and not self._sync_stopping() and not failed and not self._yielded()
+            step_state = self._step_local
+            short = step_state.short or (how == "changes" and not step_state.delta_read_to_end)
+            complete = not short and not self._sync_stopping() and not step_state.failed and not self._yielded()
             return result
         finally:
             recording.timed("zone", began, zone=zone_name, how=how,
-                            seen=getattr(self._step_local, "seen", 0),
+                            seen=self._step_local.seen,
                             complete=None if complete else False)
 
     def _shared_albums_skip_on_focus(self, mode: str, discover_shared_first: bool) -> bool:
@@ -837,12 +810,8 @@ class CloudKitReading:
             )
             try:
                 # The libraries may be a sign-in's since: this sync's requests are their session's.
-                if reuse_libraries:
-                    libs, shared_lib, self._sync_session = self._session_libraries(
-                        force_refresh=False, max_age=LIBRARIES_REFRESH_TTL_SEC
-                    )
-                else:
-                    libs, shared_lib, self._sync_session = self._session_libraries(force_refresh=True)
+                libs, shared_lib, self._sync_session = self._session_libraries(
+                    force_refresh=not reuse_libraries, max_age=LIBRARIES_REFRESH_TTL_SEC)
             except Exception as exc:
                 # A failed discovery names its session too: the sync failed under that one.
                 self._sync_session = getattr(exc, "chitra_session", self._sync_session)
@@ -863,8 +832,7 @@ class CloudKitReading:
             for lib_key, lib in libs.items():
                 if self._sync_stopping():
                     return
-                zone_id = getattr(lib, "zone_id", None)
-                zone_name = str(zone_id["zoneName"]) if isinstance(zone_id, dict) and "zoneName" in zone_id else str(lib_key)
+                zone_name = _zone_id_req(lib, lib_key).zoneName
                 is_shared = zone_name.startswith(SHARED_LIBRARY_ZONES) or getattr(lib, "scope", "") == "shared-library"
                 has_shared_library = has_shared_library or is_shared
                 if primary_zone_lib is None and not is_shared:
@@ -902,7 +870,6 @@ class CloudKitReading:
                 else:
                     crawl_zones.append((zone_name, lib, state))
 
-            multi_inc = len(incremental_zones) > 1
             inc_progress_lock = threading.Lock()
             inc_progress: dict[str, tuple[int, int]] = {
                 zn: (0, st.total_remote_count) for zn, _, st in incremental_zones
@@ -910,9 +877,6 @@ class CloudKitReading:
             inc_report_zone = incremental_zones[0][0] if incremental_zones else ""
 
             def _report_inc_progress(zn: str, applied: int, total: int, force: bool) -> None:
-                if not multi_inc:
-                    self._emit_sync_progress(zn, applied, total, "changes", force=force)
-                    return
                 with inc_progress_lock:
                     inc_progress[zn] = (applied, total)
                     sum_applied = sum(a for a, _ in inc_progress.values())
@@ -924,10 +888,9 @@ class CloudKitReading:
                     return (True, False, False)
                 ok, inc_albums_dirty = self._zone_step(
                     "changes", zone_name, self._sync_zone_incremental,
-                    zone_name, lib, state.sync_token, state.total_remote_count,
-                    progress_cb=_report_inc_progress if multi_inc else None,
+                    zone_name, lib, state.sync_token, state.total_remote_count, _report_inc_progress,
                 )
-                read_to_end = bool(getattr(self._step_local, "delta_read_to_end", False))
+                read_to_end = self._step_local.delta_read_to_end
                 # Invalidate cached discovery immediately on a stale token or incomplete delta,
                 # before a concurrent cancellation/pause can return early and skip result processing.
                 if not ok or not read_to_end:
@@ -935,14 +898,7 @@ class CloudKitReading:
                         self._libraries_discovered_at = None
                 return ok, inc_albums_dirty, read_to_end
 
-            if multi_inc:
-                workers = min(len(incremental_zones), ZONE_SYNC_WORKERS)
-                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="chitra-changes") as pool:
-                    futs = [pool.submit(_run_inc, zn, lib, st) for zn, lib, st in incremental_zones]
-                    inc_results = [fut.result() for fut in futs]
-            else:
-                inc_results = [_run_inc(zn, lib, st) for zn, lib, st in incremental_zones]
-
+            inc_results = _for_each_zone("chitra-changes", _run_inc, incremental_zones)
             if self._sync_stopping():
                 return
 
@@ -972,18 +928,14 @@ class CloudKitReading:
                     # incremental sync and return before settling deletions or reporting read.
                     with self._state_lock:
                         self._libraries_discovered_at = None
-                        self._sync_next_mode = self._sync_next_mode or "incremental"
-                        self._sync_next_trigger = "manual"
+                    self._sync_again()
                     return
                 crawl_zones.extend(stale_zones)
 
             for zone_name, lib, state in crawl_zones:
                 if self._sync_stopping():
                     return
-                self.db.upsert_zone_state(
-                    USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
-                    initial_crawl_done=False,
-                )
+                self.db.upsert_zone_state(USER_ALBUMS_SYNC_SENTINEL, initial_crawl_done=False)
                 self._recently_deleted_stale(zone_name)
                 self.db.owe_people(zone_name)  # a crawl doesn't see what changed since the last token
                 self.db.owe_faces(zone_name)
@@ -1000,23 +952,8 @@ class CloudKitReading:
             # Before the decision below, so the deletions a listing finds count with the
             # deltas' in one decision. A listing that fails records nothing and doesn't hold
             # the decision up: iCloud's index failing must not stop deletions for good.
-            due_rd = sum(1 for zn, _, _ in zones if self._recently_deleted_due(zn))
-            if due_rd > 1:
-                workers = min(len(zones), ZONE_SYNC_WORKERS)
-                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="chitra-rd") as pool:
-                    rd_futs = [
-                        pool.submit(
-                            self._zone_step, "recently_deleted", zn, self._sync_recently_deleted, zn, lib
-                        )
-                        for zn, lib, _state in zones
-                    ]
-                    for fut in rd_futs:
-                        fut.result()
-            else:
-                for zone_name, lib, _state in zones:
-                    if self._sync_stopping():
-                        return
-                    self._zone_step("recently_deleted", zone_name, self._sync_recently_deleted, zone_name, lib)
+            _for_each_zone("chitra-rd", lambda zone_name, lib, _: self._zone_step(
+                "recently_deleted", zone_name, self._sync_recently_deleted, zone_name, lib), zones)
             if self._sync_stopping():
                 return
 
@@ -1048,26 +985,19 @@ class CloudKitReading:
                 )
                 members_state = self.db.get_zone_state(USER_ALBUMS_SYNC_SENTINEL)
                 members_pending = members_state is None or not members_state.initial_crawl_done
-                if discover_user_first:
-                    if user_albums is not None:
-                        self._zone_step(
-                            "albums", p_zone, self._sync_user_albums,
-                            p_zone, p_lib, has_shared_library=has_shared_library, mode=mode,
-                            discovered=user_albums,
-                        )
-                elif albums_need_sync or relations_pending or members_pending:
+                # A listing asked for first and None failed.
+                if (user_albums is not None if discover_user_first
+                        else albums_need_sync or relations_pending or members_pending):
                     self._zone_step(
                         "albums", p_zone, self._sync_user_albums,
-                        p_zone, p_lib, has_shared_library=has_shared_library, mode=mode
+                        p_zone, p_lib, has_shared_library=has_shared_library, mode=mode, discovered=user_albums,
                     )
 
-            if not self._sync_stopping() and shared_lib is not None:
-                if not self._shared_albums_skip_on_focus(mode, discover_shared_first):
-                    if not discover_shared_first:
-                        self._zone_step("albums", "shared_albums", self._sync_shared_albums, shared_lib, mode=mode)
-                    elif shared_albums is not None:
-                        self._zone_step("albums", "shared_albums", self._sync_shared_albums, shared_lib, mode=mode,
-                                        discovered=shared_albums)
+            if (not self._sync_stopping() and shared_lib is not None
+                    and not self._shared_albums_skip_on_focus(mode, discover_shared_first)
+                    and (shared_albums is not None or not discover_shared_first)):
+                self._zone_step("albums", "shared_albums", self._sync_shared_albums, shared_lib, mode=mode,
+                                discovered=shared_albums)
 
             # Recover any missing album cover thumbnails (user + shared) not yet on disk.
             if not self._sync_stopping():
@@ -1081,9 +1011,7 @@ class CloudKitReading:
                     and not self._sync_stopping()):
                 if reuse_libraries:
                     if self.db.waiting_adds():
-                        with self._state_lock:
-                            self._sync_next_mode = self._sync_next_mode or "incremental"
-                            self._sync_next_trigger = "manual"
+                        self._sync_again()
                 else:
                     self._add_waiting()
             # Photos uploaded to be posted to a Shared Album (#670): those the read-back missed are in the
@@ -1091,9 +1019,7 @@ class CloudKitReading:
             if not self._sync_stopping():
                 if reuse_libraries:
                     if self.db.waiting_posts():
-                        with self._state_lock:
-                            self._sync_next_mode = self._sync_next_mode or "incremental"
-                            self._sync_next_trigger = "manual"
+                        self._sync_again()
                     self._start_post_waiting(read_since_ms=0)
                 else:
                     self._start_post_waiting(
@@ -1111,38 +1037,34 @@ class CloudKitReading:
             # Then the people (019), for a new library and whenever some changed. Last the faces
             # confirmed in photos (020), for a new library and whenever photos changed. After
             # them, who added the photos of a Shared Library crawled before that was stored (028).
-            owe_edits = [zone for zone in crawled_zones if not zone[2].edits_backfilled]
-            owe_kinds = [zone for zone in crawled_zones if not zone[2].media_kinds_backfilled]
-            owe_details = [zone for zone in crawled_zones if not zone[2].details_backfilled]
-            owe_people = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE
-                          and (self._face_crops_lost(zone[0]) or not zone[2].people_backfilled)]
-            owe_faces = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE and not zone[2].faces_backfilled]
-            owe_contributors = [zone for zone in shared_zones if not zone[2].contributors_backfilled]
-            if (owe_edits or owe_kinds or owe_details or owe_people or owe_faces
-                    or owe_contributors) and not self._sync_stopping():
+            personal = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE]
+            # Each with the zones that owe it, and the state's field with how far it is, if it can tell.
+            passes = [
+                ("edits", self._backfill_zone_edits,
+                 [zone for zone in crawled_zones if not zone[2].edits_backfilled], "edits_backfill_rowid"),
+                ("media_types", self._backfill_zone_media_kinds,
+                 [zone for zone in crawled_zones if not zone[2].media_kinds_backfilled], "media_kinds_backfill_rowid"),
+                ("details", self._backfill_zone_details,
+                 [zone for zone in crawled_zones if not zone[2].details_backfilled], "details_backfill_rowid"),
+                ("people", self._backfill_people,
+                 [zone for zone in personal if self._face_crops_lost(zone[0]) or not zone[2].people_backfilled], ""),
+                ("faces", self._backfill_faces, [zone for zone in personal if not zone[2].faces_backfilled], ""),
+                ("contributors", self._backfill_zone_contributors,
+                 [zone for zone in shared_zones if not zone[2].contributors_backfilled], "contributors_backfill_rowid"),
+            ]
+            if any(owed for _, _, owed, _ in passes) and not self._sync_stopping():
                 with self._state_lock:
                     self._sync_backfilling = True
                 # The library is up to date: the UI must not show it syncing for this. It hears
                 # first what goes on, so that it doesn't show nothing running in between.
                 self._flush_catalog_batch()
-                passes = [
-                    ("edits", self._backfill_zone_edits, owe_edits,
-                     [(name, state.edits_backfill_rowid) for name, _, state in owe_edits]),
-                    ("media_types", self._backfill_zone_media_kinds, owe_kinds,
-                     [(name, state.media_kinds_backfill_rowid) for name, _, state in owe_kinds]),
-                    ("details", self._backfill_zone_details, owe_details,
-                     [(name, state.details_backfill_rowid) for name, _, state in owe_details]),
-                    ("people", self._backfill_people, owe_people, []),
-                    ("faces", self._backfill_faces, owe_faces, []),
-                    ("contributors", self._backfill_zone_contributors, owe_contributors,
-                     [(name, state.contributors_backfill_rowid) for name, _, state in owe_contributors]),
-                ]
                 idle = False
-                for phase, backfill, owed, counted in passes:
+                for phase, backfill, owed, rowid in passes:
                     if not owed:
                         continue
                     # To the user, who added a photo is one of its details.
-                    self._begin_background("details" if phase == "contributors" else phase, counted)
+                    self._begin_background("details" if phase == "contributors" else phase,
+                                           [(name, getattr(state, rowid)) for name, _, state in owed if rowid])
                     if not idle:
                         self._emit_sync_progress("", 0, 0, "idle", force=True)
                         idle = True
@@ -1175,8 +1097,7 @@ class CloudKitReading:
         lib: Any,
         sync_token: str,
         known_total: int,
-        *,
-        progress_cb: Callable[[str, int, int, bool], None] | None = None,
+        progress: Callable[[str, int, int, bool], None],
     ) -> tuple[bool, bool]:
         """Apply one changes/zone delta in bounded steps.
 
@@ -1194,18 +1115,14 @@ class CloudKitReading:
         applied is reported to the UI, keeps its token and is retried by the next sync.
 
         Deletions are only recorded, before the token moves past them; _run_sync settles them
-        once every zone is read. ``_delta_read_to_end`` says whether this one was.
+        once every zone is read. ``_step_local.delta_read_to_end`` says whether this one was.
 
         A live stand-in of a Shared Library photo in the Personal Library's zone is not looked
         up: it holds no photo. Apple's devices keep changing them, so in a library of mostly
         Shared Library photos they are most of the delta (#793). Their tombstones are applied.
         """
-        self._delta_read_to_end = False
         self._step_local.delta_read_to_end = False
-        if progress_cb is not None:
-            progress_cb(zone_name, 0, known_total, True)
-        else:
-            self._emit_sync_progress(zone_name, 0, known_total, "changes", force=True)
+        progress(zone_name, 0, known_total, True)
 
         changed: dict[str, str] = {}  # the changed assets' ids, in order, with their type: "" for an error entry
         # Their records and masters, the last the delta held of each; None for a master that is yet to
@@ -1236,10 +1153,7 @@ class CloudKitReading:
         def _albums_changed() -> None:
             nonlocal albums_dirty
             if not albums_dirty:
-                self.db.upsert_zone_state(
-                    USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
-                    initial_crawl_done=False,
-                )
+                self.db.upsert_zone_state(USER_ALBUMS_SYNC_SENTINEL, initial_crawl_done=False)
                 self._recently_deleted_stale(zone_name)  # any change in the zone
             albums_dirty = True
 
@@ -1319,10 +1233,7 @@ class CloudKitReading:
                 stats["applied"] += len(dead_assets) + len(dead_masters)
                 dead_assets.clear()
                 dead_masters.clear()
-            if progress_cb is not None:
-                progress_cb(zone_name, stats["applied"], known_total, False)
-            else:
-                self._emit_sync_progress(zone_name, stats["applied"], known_total, "changes")
+            progress(zone_name, stats["applied"], known_total, False)
 
         def _checkpoint(token: str | None) -> None:
             # A pause or shutdown cuts lookups short, so the last flush may not have applied everything.
@@ -1434,18 +1345,11 @@ class CloudKitReading:
             total_remote_count=self.db.count_zone_assets(zone_name),
             initial_crawl_done=True,
         )
-        self._delta_read_to_end = True
         self._step_local.delta_read_to_end = True
         self._flush_catalog_batch()
 
         if eager:
-            eager.sort(reverse=True)
-            self._downloader.queue_fetches(
-                tier="thumb",
-                asset_ids=[aid for _, aid in eager],
-                priority=PRIO_EAGER_NEWEST,
-                order_ms={aid: ms for ms, aid in eager},
-            )
+            self._queue_thumbs({aid: ms for ms, aid in sorted(eager, reverse=True)})
         return (True, albums_dirty)
 
     # ------------------------------------------------------------------
@@ -1456,6 +1360,8 @@ class CloudKitReading:
         state = self.db.get_zone_state(key)
         if state is not None and state.initial_crawl_done:
             return False
+        # An unfinished crawl resumes from the oldest row it stored (zone_crawl_frontier_ms):
+        # until it is done, every row of the zone must be the crawl's.
         crawl = self.db.get_zone_state(zone_name)
         return crawl is not None and crawl.initial_crawl_done
 
@@ -1464,7 +1370,7 @@ class CloudKitReading:
         key = zone_name + RECENTLY_DELETED_SENTINEL_SUFFIX
         state = self.db.get_zone_state(key)
         if state is None or state.initial_crawl_done:
-            self.db.upsert_zone_state(key, sync_token=None, total_remote_count=0, initial_crawl_done=False)
+            self.db.upsert_zone_state(key, initial_crawl_done=False)
 
     def _sync_recently_deleted(self, zone_name: str, lib: Any) -> None:
         """List the zone's Recently Deleted and make the catalog agree, if the zone changed.
@@ -1478,14 +1384,7 @@ class CloudKitReading:
         written. A failed, refused, interrupted or odd listing (a record that isn't
         deleted, or can't be parsed) changes nothing and is read again by the next sync.
         """
-        key = zone_name + RECENTLY_DELETED_SENTINEL_SUFFIX
-        state = self.db.get_zone_state(key)
-        if state is not None and state.initial_crawl_done:
-            return
-        # An unfinished crawl resumes from the oldest row it stored (zone_crawl_frontier_ms):
-        # until it is done, every row of the zone must be the crawl's.
-        crawl = self.db.get_zone_state(zone_name)
-        if crawl is None or not crawl.initial_crawl_done:
+        if self._sync_stopping() or not self._recently_deleted_due(zone_name):
             return
         album = _recently_deleted(lib)
         get_at = getattr(album, "_get_photos_at", None)
@@ -1546,7 +1445,8 @@ class CloudKitReading:
         with self._favorite_lock:
             keep = [aid for zone, aid in self._deleted_overrides if zone == zone_name]
             changed = self.db.apply_recently_deleted_listing(zone_name, rows.values(), keep=keep)
-        self.db.upsert_zone_state(key, sync_token=None, total_remote_count=len(rows), initial_crawl_done=True)
+        self.db.upsert_zone_state(zone_name + RECENTLY_DELETED_SENTINEL_SUFFIX, total_remote_count=len(rows),
+                                  initial_crawl_done=True)
         self._note_catalog_change(0, changed, 0)
 
     # ------------------------------------------------------------------
@@ -1629,7 +1529,6 @@ class CloudKitReading:
             preserve_sync_token=preserve_token,
         )
 
-        get_at = getattr(all_album, "_get_photos_at", None)
         # Created after the first slow page, so a fast link stays the serial crawl.
         ahead: _PageAhead | None = None
         # After a 429 the rest of this crawl asks one page at a time.
@@ -1673,16 +1572,10 @@ class CloudKitReading:
             pending_rows.clear()
             self._note_catalog_change(upserted, 0, dels)
             if pending_eager:
-                self._downloader.queue_fetches(
-                    tier="thumb",
-                    asset_ids=[aid for aid, _ in pending_eager],
-                    priority=PRIO_EAGER_NEWEST,
-                    order_ms=dict(pending_eager),
-                )
+                self._queue_thumbs(dict(pending_eager))
                 pending_eager.clear()
 
         def _query(page_offset: int) -> list:
-            assert get_at is not None
             with slots:
                 # Checked just before sending: a sibling's 429 or refusal, a newer sign-in or a
                 # stop may have come while this query waited for its slot or between tries.
@@ -1691,7 +1584,7 @@ class CloudKitReading:
                     raise halt
                 if self._session_replaced() or self._sync_stopping():
                     raise InterruptedError("crawl stopping")
-                return list(get_at(page_offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
+                return list(all_album._get_photos_at(page_offset, DirectionEnum.ASCENDING, CRAWL_PAGE_SIZE))
 
         def _read_page(page_offset: int, tries: int = 0) -> list:
             """One page, asked for again when the connection drops. Not a throttle or an auth failure.
@@ -1711,7 +1604,7 @@ class CloudKitReading:
 
         def _enable_ahead() -> None:
             nonlocal ahead
-            if ahead is not None or throttled or CRAWL_IN_FLIGHT <= 1 or total <= 0 or not callable(get_at):
+            if ahead is not None or throttled or CRAWL_IN_FLIGHT <= 1 or total <= 0:
                 return
             ahead = _PageAhead(_query, stop=self._sync_stopping, limit=CRAWL_IN_FLIGHT)
 
@@ -1768,13 +1661,8 @@ class CloudKitReading:
         def _fetch_page(page_offset: int, fresh: bool = False) -> list[tuple[AssetRow, Any]] | None:
             ahead_page = False
             try:
-                if callable(get_at):
-                    # Rank 0 is newest in CloudKit's CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted.
-                    raw, ahead_page = _fetch_or_wait(page_offset, fresh)
-                elif page_offset > 0:
-                    raw = []
-                else:
-                    raw = list(all_album.photos)
+                # Rank 0 is newest in CloudKit's CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted.
+                raw, ahead_page = _fetch_or_wait(page_offset, fresh)
             except InterruptedError:
                 return None  # stopping between retries: not a failed sync
             except Exception as exc:
@@ -1863,7 +1751,7 @@ class CloudKitReading:
                 if page0:
                     _ingest_page(page0, pin_head=True)
                     _flush_pending(commit_offset=None)
-                if not page0 or not callable(get_at) or len(page0) < max(1, CRAWL_PAGE_SIZE // 2):
+                if len(page0) < max(1, CRAWL_PAGE_SIZE // 2):
                     offset = len(page0)
                     skip_backfill = True
                 else:
@@ -1881,8 +1769,7 @@ class CloudKitReading:
 
                 page, start = _fetch_aligned(offset)
                 if page is None:
-                    if pending_rows or pending_commit_offset is not None:
-                        _flush_pending(commit_offset=pending_commit_offset)
+                    _flush_pending(commit_offset=pending_commit_offset)
                     return
 
                 if not page:
@@ -1912,8 +1799,6 @@ class CloudKitReading:
                     gc.collect()
                 self._note_catalog_change(0)  # send held-back changes once they are due
 
-                if not callable(get_at):
-                    break
                 # A short page is the end unless the album still reports more assets; then
                 # one more (empty or not) page decides.
                 if page_len < max(1, CRAWL_PAGE_SIZE // 2) and (total <= 0 or offset >= total):
@@ -1922,8 +1807,7 @@ class CloudKitReading:
             # No page query runs past here.
             _close_ahead()
 
-        if pending_rows or pending_commit_offset is not None:
-            _flush_pending(commit_offset=pending_commit_offset)
+        _flush_pending(commit_offset=pending_commit_offset)
         self._flush_catalog_batch()
 
         if not self._sync_stopping():
@@ -1946,10 +1830,8 @@ class CloudKitReading:
                 preserve_sync_token=preserve_token,
                 # A resumed pre-upgrade crawl holds rows the old parser stored without
                 # kinds, details, edits or contributors. Finishing later pages must not discard their repair.
-                media_kinds_backfilled=not (existing_state and not existing_state.media_kinds_backfilled),
-                details_backfilled=not (existing_state and not existing_state.details_backfilled),
-                edits_backfilled=not (existing_state and not existing_state.edits_backfilled),
-                contributors_backfilled=not (existing_state and not existing_state.contributors_backfilled),
+                **{field: existing_state is None or getattr(existing_state, field) for field in (
+                    "media_kinds_backfilled", "details_backfilled", "edits_backfilled", "contributors_backfilled")},
             )
             if rewinds:
                 self._log(f"Crawl of {zone_name} rewound {rewinds} time(s) over remote deletions")
@@ -1967,117 +1849,55 @@ class CloudKitReading:
             return None
         # Discovery is not a completed membership sync. Keep interrupted/failed
         # work retryable even when the library's changes token has advanced.
-        self.db.upsert_zone_state(
-            USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
-            initial_crawl_done=False,
-        )
+        self.db.upsert_zone_state(USER_ALBUMS_SYNC_SENTINEL, initial_crawl_done=False)
         self._emit_sync_progress(zone_name, 0, 0, "albums", force=True)
         root_sentinel = "----Root-Folder----"
         album_rows: list[AlbumRow] = []
         albums_to_populate: list[tuple[str, Any]] = []
 
         try:
-            fetch_records = getattr(lib, "_fetch_album_records", None)
-            convert_rec = getattr(lib, "_convert_record_to_album", None)
-            if callable(fetch_records):
-                raw_records = list(fetch_records() or [])
-                seen_ids: set[str] = set()
-                for idx, rec in enumerate(raw_records):
-                    if self._sync_stopping():
-                        return None
-                    rec_id = str(
-                        getattr(rec, "recordName", None)
-                        or (rec.get("recordName") if isinstance(rec, dict) else "")
-                        or ""
-                    )
-                    if not rec_id or rec_id == root_sentinel or rec_id in seen_ids:
-                        continue
-                    if bool(_field_val(rec, "isDeleted", False)):
-                        continue
-                    raw_type = _field_val(rec, "albumType", AlbumTypeEnum.ALBUM.value)
-                    try:
-                        atype = int(raw_type)
-                    except (TypeError, ValueError):
-                        atype = AlbumTypeEnum.ALBUM.value
-                    if atype == AlbumTypeEnum.SMART_ALBUM.value:
-                        continue
-                    title = _decode_b64_text(_field_val(rec, "albumNameEnc", None))
-                    if title is None:
-                        continue
-                    seen_ids.add(rec_id)
-                    parent_raw = str(_field_val(rec, "parentId", "") or "")
-                    parent_id = "" if parent_raw == root_sentinel else parent_raw
-                    pos_raw = _field_val(rec, "position", idx)
-                    try:
-                        position = int(pos_raw)
-                    except (TypeError, ValueError):
-                        position = idx
-                    sort_asc_raw = _field_val(rec, "sortAscending", 1)
-                    sort_asc = int(sort_asc_raw) == 1 if sort_asc_raw is not None else True
-                    change_tag = str(
-                        getattr(rec, "recordChangeTag", None)
-                        or (rec.get("recordChangeTag") if isinstance(rec, dict) else "")
-                        or ""
-                    )
-                    mod_ms = (
-                        _coerce_epoch_ms(_field_val(rec, "userModificationDate", None))
-                        or _coerce_epoch_ms(_field_val(rec, "recordModificationDate", None))
-                        or _coerce_epoch_ms(getattr(getattr(rec, "modified", None), "timestamp", None))
-                    )
-                    kind = "folder" if atype == AlbumTypeEnum.FOLDER.value else "album"
-                    album_rows.append(
-                        AlbumRow(
-                            source_id="icloud",
-                            album_id=rec_id,
-                            zone_name=zone_name,
-                            kind=kind,
-                            title=title,
-                            parent_id=parent_id,
-                            position=position,
-                            sort_ascending=sort_asc,
-                            sync_tag=change_tag,
-                            updated_epoch_ms=mod_ms,
-                        )
-                    )
-                    if kind == "album" and callable(convert_rec):
-                        converted = convert_rec(rec)
-                        if converted is not None:
-                            albums_to_populate.append((rec_id, converted))
-            else:
-                # Fallback for simplified libraries/mocks exposing lib.albums directly.
-                raw_albums = getattr(lib, "albums", None)
-                if raw_albums is None:
+            seen_ids: set[str] = set()
+            for idx, rec in enumerate(lib._fetch_album_records()):
+                if self._sync_stopping():
                     return None
-                iter_vals = raw_albums.values() if isinstance(raw_albums, dict) else raw_albums
-                for idx, alb in enumerate(iter_vals):
-                    if self._sync_stopping():
-                        return None
-                    cls_name = type(alb).__name__
-                    if cls_name == "SmartPhotoAlbum":
-                        continue
-                    aid = str(getattr(alb, "id", "") or "")
-                    title = str(getattr(alb, "name", "") or "")
-                    if not aid or aid == root_sentinel or not title:
-                        continue
-                    parent_raw = str(getattr(alb, "parent_id", "") or "")
-                    parent_id = "" if parent_raw == root_sentinel else parent_raw
-                    kind = "folder" if cls_name == "PhotoAlbumFolder" or bool(getattr(alb, "is_folder", False)) else "album"
-                    mod_ms = _coerce_epoch_ms(getattr(alb, "_record_modification_date", None))
-                    album_rows.append(
-                        AlbumRow(
-                            source_id="icloud",
-                            album_id=aid,
-                            zone_name=zone_name,
-                            kind=kind,
-                            title=title,
-                            parent_id=parent_id,
-                            position=int(getattr(alb, "position", idx) or idx),
-                            sync_tag=str(getattr(alb, "record_change_tag", "") or ""),
-                            updated_epoch_ms=mod_ms,
-                        )
+                rec_id = _record_str(rec, "recordName")
+                if not rec_id or rec_id == root_sentinel or rec_id in seen_ids:
+                    continue
+                if bool(_field_val(rec, "isDeleted", False)):
+                    continue
+                atype = _int_or(_field_val(rec, "albumType"), AlbumTypeEnum.ALBUM.value)
+                if atype == AlbumTypeEnum.SMART_ALBUM.value:
+                    continue
+                title = _decode_b64_text(_field_val(rec, "albumNameEnc", None))
+                if title is None:
+                    continue
+                seen_ids.add(rec_id)
+                parent_raw = str(_field_val(rec, "parentId", "") or "")
+                parent_id = "" if parent_raw == root_sentinel else parent_raw
+                mod_ms = (
+                    _coerce_epoch_ms(_field_val(rec, "userModificationDate", None))
+                    or _coerce_epoch_ms(_field_val(rec, "recordModificationDate", None))
+                    or _coerce_epoch_ms(getattr(getattr(rec, "modified", None), "timestamp", None))
+                )
+                kind = "folder" if atype == AlbumTypeEnum.FOLDER.value else "album"
+                album_rows.append(
+                    AlbumRow(
+                        source_id="icloud",
+                        album_id=rec_id,
+                        zone_name=zone_name,
+                        kind=kind,
+                        title=title,
+                        parent_id=parent_id,
+                        position=_int_or(_field_val(rec, "position"), idx),
+                        sort_ascending=_int_or(_field_val(rec, "sortAscending"), 1) == 1,
+                        sync_tag=_record_str(rec, "recordChangeTag"),
+                        updated_epoch_ms=mod_ms,
                     )
-                    if kind == "album":
-                        albums_to_populate.append((aid, alb))
+                )
+                if kind == "album":
+                    converted = lib._convert_record_to_album(rec)
+                    if converted is not None:
+                        albums_to_populate.append((rec_id, converted))
         except Exception as exc:
             self._albums_listed = False  # this sync's albums aren't current
             if self._sync_lost_session(exc):
@@ -2108,8 +1928,7 @@ class CloudKitReading:
         if self._sync_stopping():
             return None
         changed = self.db.sync_albums_metadata("icloud", album_rows, gone=gone)
-        if changed > 0:
-            self._emit({"event": "albums_updated"})
+        self._albums_updated(changed)
         # Every album kept takes relations, the unlisted too: once listed, an album already
         # known gets no rewind. Ids of folders among them match no relation.
         active_album_ids = set(self.db.get_album_sync_tags("icloud"))
@@ -2139,8 +1958,7 @@ class CloudKitReading:
             self._ended_short()
             return False
         gone = [member for name, member in awaiting.items() if answers.get(name)]
-        if self.db.merge_album_relations("icloud", [], gone)[0] > 0:
-            self._emit({"event": "albums_updated"})
+        self._albums_updated(self.db.merge_album_relations("icloud", [], gone)[0])
         return awaiting.keys() <= answers.keys()
 
     def _let_back_in(self, lib: Any, zone_name: str, members: Iterable[tuple[str, str]]) -> None:
@@ -2226,10 +2044,7 @@ class CloudKitReading:
 
         if unchanged and not self._sync_stopping():  # a cover may have been deleted since
             changed += self.db.refresh_album_summaries("icloud", unchanged, self._sync_stopping)[0]
-        if changed > 0:
-            self._emit({"event": "albums_updated"})
-        if cover_ids:
-            self._downloader.queue_fetches(tier="thumb", asset_ids=cover_ids, priority=PRIO_EAGER_NEWEST)
+        self._albums_updated(changed, cover_ids)
 
         # For iCloud Shared Library accounts, PrimarySync's CPLContainerRelationLiveByAssetDate
         # index omits relations whose CPLAsset lives in SharedSync-*. Scan PrimarySync's
@@ -2241,10 +2056,7 @@ class CloudKitReading:
             ) and all_members_ok
 
         if all_members_ok and not self._sync_stopping():
-            self.db.upsert_zone_state(
-                USER_ALBUMS_SYNC_SENTINEL, sync_token=None, total_remote_count=0,
-                initial_crawl_done=True,
-            )
+            self.db.upsert_zone_state(USER_ALBUMS_SYNC_SENTINEL, initial_crawl_done=True)
 
     def _sync_primary_album_relations(
         self,
@@ -2258,21 +2070,14 @@ class CloudKitReading:
 
         False when that failed: the next sync then goes on from the saved token."""
         service = getattr(lib, "service", None)
-        session = getattr(service, "session", None)
-        endpoint = getattr(service, "service_endpoint", None)
-        if session is None or not callable(getattr(session, "post", None)) or not endpoint:
+        if not hasattr(service, "service_endpoint"):  # a stand-in
             return True
-        zone_id = getattr(lib, "zone_id", None)
-        if not isinstance(zone_id, dict):
-            return True
-
         state = self.db.get_zone_state(ALBUM_RELATIONS_ZONE_KEY)
         sync_token: str | None = None
         if mode != "full" and state is not None and state.sync_token:
             sync_token = state.sync_token
 
-        params_dict = getattr(service, "params", None) or {}
-        url = f"{endpoint}/changes/zone?{urlencode(params_dict)}" if params_dict else f"{endpoint}/changes/zone"
+        url = f"{service.service_endpoint}/changes/zone?{urlencode(service.params)}"
 
         pending_ops: dict[tuple[str, str], AlbumMemberRow | None] = {}
         pages_since_flush = 0
@@ -2309,19 +2114,14 @@ class CloudKitReading:
                 self._log("Album relations: an album made here may have some behind the position; reading them again")
                 self._ended_short()
             pages_since_flush = 0
-            if chg > 0:
-                self._emit({"event": "albums_updated"})
-            if covers:
-                self._downloader.queue_fetches(
-                    tier="thumb", asset_ids=list(covers.values()), priority=PRIO_EAGER_NEWEST
-                )
+            self._albums_updated(chg, covers.values())
             return moved
 
         self._emit_sync_progress(zone_name, 0, 0, "albums", force=True)
         try:
             while not self._sync_stopping():
                 zone_req: dict[str, Any] = {
-                    "zoneID": zone_id,
+                    "zoneID": lib.zone_id,
                     "resultsLimit": 500,
                     "desiredKeys": [
                         "containerId",
@@ -2335,13 +2135,13 @@ class CloudKitReading:
                 if last_token:
                     zone_req["syncToken"] = last_token
 
-                resp = session.post(
+                resp = service.session.post(
                     url,
                     json={"zones": [zone_req]},
                     headers={"Content-Type": "text/plain"},
                     timeout=(15, 60),
                 )
-                payload = resp.json() if hasattr(resp, "json") else resp
+                payload = resp.json()
                 zones = payload.get("zones") if isinstance(payload, dict) else None
                 z = zones[0] if isinstance(zones, list) and zones else None
                 if not isinstance(z, dict):
@@ -2397,18 +2197,11 @@ class CloudKitReading:
                     if bool(_field_val(rec, "isDeleted", False)):
                         pending_ops[(cid, iid)] = None
                         continue
-                    pos_raw = _field_val(rec, "position", 0)
-                    try:
-                        pos = int(pos_raw)
-                    except (TypeError, ValueError):
-                        pos = 0
-                    added_ms = _coerce_epoch_ms(_field_val(rec, "addedDate", None))
-                    is_key = bool(_field_val(rec, "isKeyAsset", False))
                     pending_ops[(cid, iid)] = AlbumMemberRow(
                         asset_id=iid,
-                        position=pos,
-                        added_epoch_ms=added_ms,
-                        is_key_asset=is_key,
+                        position=_int_or(_field_val(rec, "position"), 0),
+                        added_epoch_ms=_coerce_epoch_ms(_field_val(rec, "addedDate", None)),
+                        is_key_asset=bool(_field_val(rec, "isKeyAsset", False)),
                     )
 
                 # Before the token moves past this page, the only one that shows them.
@@ -2423,15 +2216,8 @@ class CloudKitReading:
                 if not more_coming:
                     if not _flush_relations(done=True):
                         break
-                    chg_all, covers_all = self.db.refresh_album_summaries("icloud", stopping=self._sync_stopping)
-                    if chg_all > 0:
-                        self._emit({"event": "albums_updated"})
-                    if covers_all:
-                        self._downloader.queue_fetches(
-                            tier="thumb",
-                            asset_ids=list(covers_all.values()),
-                            priority=PRIO_EAGER_NEWEST,
-                        )
+                    chg, covers = self.db.refresh_album_summaries("icloud", stopping=self._sync_stopping)
+                    self._albums_updated(chg, covers.values())
                     break
 
                 if pages_since_flush >= ALBUM_RELATIONS_FLUSH_PAGES:
@@ -2457,8 +2243,6 @@ class CloudKitReading:
         zone_name: str,
         *,
         source_id: str,
-        cache_live: bool = False,
-        cache_shared_urls: bool = False,
         page_size: int = CRAWL_PAGE_SIZE,
         expected_total: int | None = None,
         stopping: Callable[[], bool] | None = None,
@@ -2470,18 +2254,12 @@ class CloudKitReading:
         members: list[AlbumMemberRow] = []
         extra_rows: list[AssetRow] = []
         seen: set[str] = set()
-        get_at = getattr(album_obj, "_get_photos_at", None)
         direction = getattr(album_obj, "direction", DirectionEnum.ASCENDING)
         offset = 0
         pos = 0
 
         while not stopping():
-            if callable(get_at):
-                page = list(get_at(offset, direction, page_size))
-            elif offset == 0:
-                page = list(getattr(album_obj, "photos", None) or album_obj)
-            else:
-                page = []
+            page = list(album_obj._get_photos_at(offset, direction, page_size))
             if not page:
                 break
             self._run_pages += 1  # an album's pages are a run's progress too, for stalls
@@ -2498,16 +2276,13 @@ class CloudKitReading:
                 seen.add(aid)
                 new_in_page += 1
                 asset_rec = getattr(asset, "asset_record", None) or {}
-                is_key = bool(_field_val(asset_rec, "isKeyAsset", False))
                 added_ms = 0
                 try:
                     row = _asset_to_row(asset, zone_name, source_id=source_id)
                     added_ms = row.added_epoch_ms
                     extra_rows.append(row)
-                    if cache_shared_urls:
+                    if source_id == "icloud_shared":
                         self._cache_shared_stream_asset(row.asset_id, zone_name, asset)
-                    elif cache_live:
-                        self._cache_live_asset(row.asset_id, zone_name, asset, pin=False)
                 except Exception as exc:
                     self._log(f"Skipping malformed album asset {aid}: {exc}")
                     self._record_skip("CPLAsset", type(exc).__name__, aid, str(exc))
@@ -2516,13 +2291,13 @@ class CloudKitReading:
                         asset_id=aid,
                         position=pos,
                         added_epoch_ms=added_ms,
-                        is_key_asset=is_key,
+                        is_key_asset=bool(_field_val(asset_rec, "isKeyAsset", False)),
                         can_remove=can_remove(asset_rec),
                     )
                 )
                 pos += 1
 
-            if not callable(get_at) or new_in_page == 0:
+            if new_in_page == 0:
                 break
             # Advance by unique assets in this page (handles SharedStream duplicate-master
             # Cartesian yields without skipping records, and PrimarySync's 3-record-per-item
@@ -2541,11 +2316,9 @@ class CloudKitReading:
     # iCloud Shared Albums (PhotoStreamLibrary)
     # ------------------------------------------------------------------
     @staticmethod
-    def _list_shared_albums(shared_lib: Any) -> list[Any] | None:
+    def _list_shared_albums(shared_lib: Any) -> list[Any]:
         """The Shared Albums as iCloud lists them now, with one request."""
-        refresh_fn = getattr(shared_lib, "refresh_albums", None)
-        albums = refresh_fn() if callable(refresh_fn) else getattr(shared_lib, "albums", None)
-        return None if albums is None else list(albums.values() if isinstance(albums, dict) else albums)
+        return list(shared_lib.refresh_albums())
 
     def _discover_shared_albums(self, shared_lib: Any) -> dict[str, Any] | None:
         if self._sync_stopping():
@@ -2556,9 +2329,6 @@ class CloudKitReading:
         listed_at = _boottime_sec()
         try:
             shared_albums = self._list_shared_albums(shared_lib)
-            if shared_albums is None:
-                self._invalidate_shared_albums_freshness()
-                return None
         except Exception as exc:
             self._invalidate_shared_albums_freshness()
             if self._sync_lost_session(exc):
@@ -2599,12 +2369,9 @@ class CloudKitReading:
 
         # Chitra makes no shared album, and their listing is never behind.
         listed = {a.album_id for a in album_rows}
-        meta_changed = self.db.sync_albums_metadata(
+        self._albums_updated(self.db.sync_albums_metadata(
             "icloud_shared", album_rows,
-            gone=[aid for aid in self.db.get_album_sync_tags("icloud_shared") if aid not in listed])
-        if meta_changed > 0:
-            self._emit({"event": "albums_updated"})
-
+            gone=[aid for aid in self.db.get_album_sync_tags("icloud_shared") if aid not in listed]))
         return album_map
 
     def _shared_albums_caller(self, album: Any) -> str:
@@ -2638,8 +2405,6 @@ class CloudKitReading:
             album,
             f"SharedStream:{album_id}",
             source_id="icloud_shared",
-            cache_live=True,
-            cache_shared_urls=True,
             page_size=SHARED_STREAM_CRAWL_PAGE_SIZE,
             expected_total=expected_total,
             stopping=stopping,
@@ -2648,10 +2413,7 @@ class CloudKitReading:
         for start in range(0, len(asset_rows), DB_COMMIT_BATCH_SIZE):
             self._upsert_asset_batch(asset_rows[start : start + DB_COMMIT_BATCH_SIZE])
         n_chg, cover_id = self.db.replace_album_members("icloud_shared", album_id, members, sync_tag=sync_tag)
-        if n_chg > 0:
-            self._emit({"event": "albums_updated"})
-        if cover_id:
-            self._downloader.queue_fetches(tier="thumb", asset_ids=[cover_id], priority=PRIO_EAGER_NEWEST)
+        self._albums_updated(n_chg, [cover_id] if cover_id else [])
 
     def _sync_shared_albums(
         self, shared_lib: Any, *, mode: str = "incremental",
@@ -2666,36 +2428,27 @@ class CloudKitReading:
             return
         if self._sync_stopping():
             return
-        stamp = getattr(self, "_shared_albums_discovered_stamp", None)
-        album_map = discovered
+        stamp = self._shared_albums_discovered_stamp
         existing_tags = self.db.get_album_sync_tags("icloud_shared")
         v2_state = self.db.get_zone_state(SHARED_STREAM_SYNC_SENTINEL, source_id="icloud_shared")
         need_count_verify = mode == "full" or v2_state is None or not v2_state.initial_crawl_done
         existing_counts = self.db.get_album_counts("icloud_shared") if need_count_verify else {}
 
         all_ok = True
-        for aid, alb in album_map.items():
+        for aid, alb in discovered.items():
             if self._sync_stopping():
                 all_ok = False
                 break
             ctag = str(getattr(alb, "_album_ctag", "") or "")
-            remote_len: int | None = None
-            if mode != "full" and ctag and existing_tags.get(aid) == ctag:
-                if need_count_verify and callable(getattr(alb, "_get_len", None)):
-                    try:
-                        remote_len = int(alb._get_len())
-                    except Exception:
-                        remote_len = None
-                    if remote_len is None or remote_len == existing_counts.get(aid, 0):
-                        continue
-                else:
-                    continue
-            elif callable(getattr(alb, "_get_len", None)):
-                try:
-                    remote_len = int(alb._get_len())
-                except Exception:
-                    remote_len = None
-
+            unchanged = mode != "full" and ctag and existing_tags.get(aid) == ctag
+            if unchanged and not need_count_verify:
+                continue
+            try:
+                remote_len = int(alb._get_len())
+            except Exception:
+                remote_len = None
+            if unchanged and remote_len in (None, existing_counts.get(aid, 0)):
+                continue
             try:
                 self._read_shared_album(alb, aid, sync_tag=ctag, expected_total=remote_len)
             except Exception as exc:
@@ -2713,249 +2466,155 @@ class CloudKitReading:
                 self.db.upsert_zone_state(
                     SHARED_STREAM_SYNC_SENTINEL,
                     sync_token=None,
-                    total_remote_count=len(album_map),
+                    total_remote_count=len(discovered),
                     initial_crawl_done=True,
                     source_id="icloud_shared",
                 )
         elif not all_ok:
             self._invalidate_shared_albums_freshness()
 
+    def _queue_thumbs(self, taken: dict[str, int]) -> None:
+        """Have the thumbnails of these photos downloaded, given when each was taken."""
+        self._downloader.queue_fetches(tier="thumb", asset_ids=list(taken), priority=PRIO_EAGER_NEWEST, order_ms=taken)
+
+    def _albums_updated(self, changed: int, covers: Iterable[str] = ()) -> None:
+        """Tell the app if albums changed, and have the thumbnails of their new covers downloaded."""
+        if changed > 0:
+            self._emit({"event": "albums_updated"})
+        if covers := list(covers):
+            self._downloader.queue_fetches(tier="thumb", asset_ids=covers, priority=PRIO_EAGER_NEWEST)
+
     def _queue_missing_album_covers(self) -> None:
         """Queue thumbnail fetches for any active album covers not yet cached on disk."""
         covers = self.db.list_album_cover_assets()
-        missing: list[str] = []
-        order_ms: dict[str, int] = {}
+        missing: dict[str, int] = {}
         for info in covers:
-            aid = str(info.get("asset_id") or "")
-            if not aid:
-                continue
+            aid = str(info["asset_id"])
             cache_key, ext, _ = _cache_plan_for_info(aid, "thumb", info)
             abs_path = self.cache_dir / sharded_rel_path("thumb", cache_key, ext)
             if abs_path.is_file() and abs_path.stat().st_size > 0:
                 continue
-            missing.append(aid)
-            order_ms[aid] = int(info.get("capture_epoch_ms") or 0)
+            missing[aid] = int(info.get("capture_epoch_ms") or 0)
         if missing:
-            self._downloader.queue_fetches(
-                tier="thumb",
-                asset_ids=missing,
-                priority=PRIO_EAGER_NEWEST,
-                order_ms=order_ms,
-            )
+            self._queue_thumbs(missing)
 
     # ------------------------------------------------------------------
-    # Resumable edits backfill for zones synced before migration 027
+    # Backfills of zones synced before a migration stored more of each photo
     # ------------------------------------------------------------------
-    def _backfill_zone_edits(self, zone_name: str, lib: Any, state: ZoneState) -> None:
-        """Look up the zone's edited photos once, for the keys of their files as edited (#678): few of a
-        library's photos, and only their own records. Resumes and gives way like the media types pass below.
+    def _backfill_zone(self, zone_name: str, lib: Any, what: str, keys: list[str], cursor_rowid: int, limit: int, *,
+                       read: Callable[[str, int, int], list[Any]], ask: Callable[[list[Any]], Iterable[str]],
+                       store: Callable[..., int], private_errors: bool = False) -> None:
+        """Look up the zone's assets that ``read`` lists once, ``limit`` at a time: the records ``ask``
+        names of each batch, which ``store`` gets by name. One that didn't come back isn't among them.
+        ``private_errors``: an error may quote people's ids, so only its type is logged.
 
-        One whose record didn't come back, or has no such file, keeps the keys it has.
+        A rowid cursor is saved with every batch, so an interrupted pass resumes where it
+        stopped. It gives way to a queued sync between batches; that sync, or a later one,
+        goes on from the saved cursor.
         """
         client = getattr(_all_photos(lib), "_client", None)
-        cursor_rowid = state.edits_backfill_rowid
-        if client is None or not hasattr(client, "lookup"):
-            self.db.store_backfilled_edits([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
-            return
-
-        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
-        limit = LOOKUP_BATCH_ASSETS * 2  # as many records as the other passes ask for, whose assets bring masters
+        done = not hasattr(client, "lookup")
+        if done:
+            store([], {}, zone_name=zone_name, last_rowid=cursor_rowid, done=True)
         stored = 0
-        done = False
         while not done and not self._sync_stopping() and self._sync_next_mode is None:
             self._run_pages += 1
-            batch = self.db.list_assets_for_edits(zone_name, cursor_rowid, limit)
-            updates: list[tuple[str, str, str, str, str]] = []
-            before = {aid: keys for _, aid, *keys in batch}
+            batch = read(zone_name, cursor_rowid, limit)
+            by_name: dict[str, Any] = {}
             if batch:
                 try:
-                    resp = client.lookup(record_names=list(before), zone_id=zone_id_req, desired_keys=EDIT_KEYS)
+                    resp = client.lookup(record_names=list(ask(batch)), zone_id=_zone_id_req(lib, zone_name),
+                                         desired_keys=keys)
                 except Exception as exc:
                     if not self._sync_lost_session(exc):
-                        self._log(f"Edits backfill lookup failed in {zone_name}: {exc}")
+                        reason = type(exc).__name__ if private_errors else exc
+                        self._log(f"{what} backfill lookup failed in {zone_name}: {reason}")
                     self._ended_short()
                     return
                 for rec in getattr(resp, "records", None) or []:
                     code = getattr(rec, "serverErrorCode", None)
                     if code in RETRYABLE_RECORD_ERRORS:
                         # Before the cursor moves, so the next sync looks this batch up again.
-                        self._log(f"Edits backfill paused in {zone_name}: records/lookup {code}")
+                        self._log(f"{what} backfill paused in {zone_name}: records/lookup {code}")
                         self._ended_short()
                         return
-                    name = str(getattr(rec, "recordName", ""))
-                    if (not code and not getattr(rec, "deleted", None) and name in before
-                            and (key := _rendered_key(rec, "display"))):
-                        updates.append((name, key, _rendered_key(rec, "thumb"), *before[name]))
+                    if not code and not getattr(rec, "deleted", None):  # a tombstone has no fields
+                        by_name[str(getattr(rec, "recordName", ""))] = rec
                 cursor_rowid = batch[-1][0]
-
             done = len(batch) < limit
-            updated = self.db.store_backfilled_edits(updates, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
-            self._note_catalog_change(0, updated, 0)  # per batch, as below: the grid shows these photos anew
+            stored += store(batch, by_name, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
             self._step_background(len(batch))
             self.db.pace_bulk_write()
-            stored += updated
-
         if stored:
-            self._log(f"Backfilled the edits of {stored} item(s) in {zone_name}")
+            self._log(f"{what} backfill stored {stored} item(s) in {zone_name}")
 
-    # ------------------------------------------------------------------
-    # Resumable media types backfill for pre-v8 synced zones
-    # ------------------------------------------------------------------
+    def _backfill_zone_edits(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Look up the zone's edited photos once, for the keys of their files as edited (027, #678): few of a
+        library's photos, and only their own records.
+
+        One whose record didn't come back, or has no such file, keeps the keys it has.
+        """
+        def store(batch: list[Any], by_name: dict[str, Any], **at: Any) -> int:
+            updated = self.db.store_backfilled_edits(
+                [(aid, key, _rendered_key(by_name[aid], "thumb"), *before) for _, aid, *before in batch
+                 if aid in by_name and (key := _rendered_key(by_name[aid], "display"))], **at)
+            # Per batch, so the UI hears about committed rows even if a later batch fails. Also
+            # with none, which sends changes held back earlier once they are due.
+            self._note_catalog_change(0, updated, 0)
+            return updated
+
+        self._backfill_zone(zone_name, lib, "Edits", EDIT_KEYS, state.edits_backfill_rowid,
+                            LOOKUP_BATCH_ASSETS * 2,  # as many records as the passes that ask for masters too
+                            read=self.db.list_assets_for_edits, ask=lambda batch: [aid for _, aid, *_ in batch], store=store)
+
     def _backfill_zone_media_kinds(self, zone_name: str, lib: Any, state: ZoneState) -> None:
-        """Look up every asset of the zone once, LOOKUP_BATCH_ASSETS at a time, for its media types.
-
-        A rowid cursor is saved with every batch, so an interrupted pass resumes where it
-        stopped. It gives way to a queued sync between batches; that sync, or a later one,
-        goes on from the saved cursor.
+        """Look up every asset of the zone once for its media types (008).
 
         Bits the asset record can't carry (video, Live Photo) were set by migration 008 or by
         sync and are kept. GIFs are the one kind only the master record shows, so the masters
         of ``.gif`` files are looked up in the same request and their itemType decides.
         """
-        client = getattr(_all_photos(lib), "_client", None)
-        if client is None or not hasattr(client, "lookup"):
-            self.db.update_asset_media_kinds(
-                [], zone_name=zone_name,
-                last_rowid=state.media_kinds_backfill_rowid, done=True,
-            )
-            return
+        def gif_masters(batch: list[Any]) -> dict[str, str]:  # several assets can share one
+            return {aid: mid for _, aid, mid, name in batch if mid and name.lower().endswith(".gif")}
 
-        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
-        cursor_rowid = state.media_kinds_backfill_rowid
-        total_updated = 0
-
-        while not self._sync_stopping() and self._sync_next_mode is None:
-            self._run_pages += 1
-            batch = self.db.list_assets_for_media_kinds(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
-            if not batch:
-                self.db.update_asset_media_kinds(
-                    [], zone_name=zone_name,
-                    last_rowid=cursor_rowid, done=True,
-                )
-                break
-            last_rowid = batch[-1][0]
-            # Several assets can share a master, so map each asset to its own.
-            gif_master_of = {aid: mid for _, aid, mid, name in batch if mid and name.lower().endswith(".gif")}
-            try:
-                resp = client.lookup(
-                    record_names=[aid for _, aid, _, _ in batch] + sorted(set(gif_master_of.values())),
-                    zone_id=zone_id_req,
-                    desired_keys=MEDIA_KIND_KEYS,
-                )
-                records = list(getattr(resp, "records", None) or [])
-            except Exception as exc:
-                if self._sync_lost_session(exc):
-                    return
-                self._log(f"Media type backfill lookup failed in {zone_name}: {exc}")
-                self._ended_short()
-                return
-
-            by_name: dict[str, Any] = {}
-            for rec in records:
-                code = getattr(rec, "serverErrorCode", None) or (
-                    rec.get("serverErrorCode") if isinstance(rec, dict) else None
-                )
-                if code in RETRYABLE_RECORD_ERRORS:
-                    # Throttled inside a successful response: stop before the cursor
-                    # moves, so the next sync looks this batch up again.
-                    self._log(f"Media type backfill paused in {zone_name}: records/lookup {code}")
-                    self._ended_short()
-                    return
-                if code or getattr(rec, "deleted", None):
-                    continue  # e.g. deleted since: nothing to classify
-                rname = str(
-                    getattr(rec, "recordName", None)
-                    or (rec.get("recordName") if isinstance(rec, dict) else "")
-                    or ""
-                )
-                if rname:
-                    by_name[rname] = rec
-            updates: list[tuple[int, int, str, str]] = []
+        def store(batch: list[Any], by_name: dict[str, Any], **at: Any) -> int:
+            gif_master_of = gif_masters(batch)
+            updates: list[tuple[int, int, str]] = []
             for _, aid, _, _ in batch:
-                rec = by_name.get(aid)
-                if rec is None:
+                if (rec := by_name.get(aid)) is None:
                     continue
                 keep = MEDIA_KINDS_NOT_FROM_ASSET
                 kinds = _asset_record_kinds(rec)
-                master = by_name.get(gif_master_of.get(aid, ""))
-                if master is not None:
+                if (master := by_name.get(gif_master_of.get(aid, ""))) is not None:
                     keep &= ~MEDIA_ANIMATED
                     kinds |= _master_record_kinds(master)
-                updates.append((kinds, keep, "icloud", aid))
+                updates.append((kinds, keep, aid))
+            updated = self.db.update_asset_media_kinds(updates, **at)
+            self._note_catalog_change(0, updated, 0)  # per batch, as for the edits
+            return updated
 
-            done = len(batch) < LOOKUP_BATCH_ASSETS
-            updated = self.db.update_asset_media_kinds(
-                updates, zone_name=zone_name, last_rowid=last_rowid, done=done
-            )
-            # Per batch, so the UI hears about committed rows even if a later batch fails. Also
-            # with none, which sends changes held back earlier once they are due.
-            self._note_catalog_change(0, updated, 0)
-            total_updated += updated
-            self._step_background(len(batch))
-            self.db.pace_bulk_write()
-            cursor_rowid = last_rowid
-            if done:
-                break
+        self._backfill_zone(zone_name, lib, "Media type", MEDIA_KIND_KEYS, state.media_kinds_backfill_rowid,
+                            LOOKUP_BATCH_ASSETS, read=self.db.list_assets_for_media_kinds, store=store,
+                            ask=lambda batch: [row[1] for row in batch] + sorted(set(gif_masters(batch).values())))
 
-        if total_updated > 0:
-            self._log(f"Backfilled media types of {total_updated} item(s) in {zone_name}")
-
-    # ------------------------------------------------------------------
-    # Resumable asset details backfill for zones synced before migration 017
-    # ------------------------------------------------------------------
     def _backfill_zone_details(self, zone_name: str, lib: Any, state: ZoneState) -> None:
-        """Look up every asset of the zone and its master once, LOOKUP_BATCH_ASSETS assets at
-        a time, for asset_details. Resumes and gives way like the media types pass above.
+        """Look up every asset of the zone and its master once, for asset_details (017).
 
         An asset whose record or master didn't come back is passed over:
         its details aren't known, and a delta may have stored them already.
 
         Nothing on screen depends on the rows, so the UI isn't told about them.
         """
-        client = getattr(_all_photos(lib), "_client", None)
-        cursor_rowid = state.details_backfill_rowid
-        if client is None or not hasattr(client, "lookup"):
-            self.db.store_backfilled_details([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
-            return
-
-        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
-        stored = 0
-        done = False
-        while not done and not self._sync_stopping() and self._sync_next_mode is None:
-            self._run_pages += 1
-            batch = self.db.list_assets_for_details(zone_name, cursor_rowid, LOOKUP_BATCH_ASSETS)
-            by_name: dict[str, Any] = {}
-            if batch:
-                # Several assets can share a master, so each name is asked for once.
-                names = dict.fromkeys(name for _, aid, mid in batch for name in (aid, mid) if name)
-                try:
-                    resp = client.lookup(record_names=list(names), zone_id=zone_id_req, desired_keys=DETAIL_KEYS)
-                except Exception as exc:
-                    if not self._sync_lost_session(exc):
-                        self._log(f"Details backfill lookup failed in {zone_name}: {exc}")
-                    self._ended_short()
-                    return
-                for rec in getattr(resp, "records", None) or []:
-                    code = getattr(rec, "serverErrorCode", None)
-                    if code in RETRYABLE_RECORD_ERRORS:
-                        # Before the cursor moves, so the next sync looks this batch up again.
-                        self._log(f"Details backfill paused in {zone_name}: records/lookup {code}")
-                        self._ended_short()
-                        return
-                    if not code and not getattr(rec, "deleted", None):  # a tombstone has no fields
-                        by_name[str(getattr(rec, "recordName", ""))] = rec
-                cursor_rowid = batch[-1][0]
-
+        def store(batch: list[Any], by_name: dict[str, Any], **at: Any) -> int:
             updates = [(aid, _asset_details(by_name[aid], by_name.get(mid))) for _, aid, mid in batch
                        if aid in by_name and (not mid or mid in by_name)]
-            done = len(batch) < LOOKUP_BATCH_ASSETS
-            self.db.store_backfilled_details(updates, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
-            self._step_background(len(batch))
-            self.db.pace_bulk_write()
-            stored += len(updates)
+            self.db.store_backfilled_details(updates, **at)
+            return len(updates)
 
-        if stored:
-            self._log(f"Backfilled details of {stored} item(s) in {zone_name}")
+        self._backfill_zone(zone_name, lib, "Details", DETAIL_KEYS, state.details_backfill_rowid, LOOKUP_BATCH_ASSETS,
+                            read=self.db.list_assets_for_details, store=store,
+                            # Several assets can share a master, so each name is asked for once.
+                            ask=lambda batch: dict.fromkeys(name for _, *names in batch for name in names if name))
 
     # ------------------------------------------------------------------
     # People and their face crops (019, #446)
@@ -3166,7 +2825,7 @@ class CloudKitReading:
                               fail: Callable[..., None]) -> dict[str, str]:
         """New download URLs, by crop; without the crops that have none."""
         client = _all_photos(lib)._client
-        zone_id = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+        zone_id = _zone_id_req(lib, zone_name)
         urls: dict[str, str] = {}
         per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
         for start in range(0, len(crop_ids), per_request):
@@ -3251,12 +2910,12 @@ class CloudKitReading:
         logged in full, as the record holds personal data.
         """
         client = getattr(_all_photos(lib), "_client", None)
-        if client is None or not hasattr(client, "lookup"):
+        if not hasattr(client, "lookup"):
             return
         self._run_pages += 1
         try:
             resp = client.lookup(record_names=[SHARE_RECORD],
-                                 zone_id=_make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name))
+                                 zone_id=_zone_id_req(lib, zone_name))
             share = next(iter(getattr(resp, "records", None) or ()), None)
         except Exception as exc:
             if _is_refusal(exc) or not self._sync_lost_session(exc):  # a newer sign-in's sync asks again
@@ -3271,50 +2930,11 @@ class CloudKitReading:
         self.db.store_members(zone_name, *_library_members(share))  # none of a record that isn't there
 
     def _backfill_zone_contributors(self, zone_name: str, lib: Any, state: ZoneState) -> None:
-        """Look up every asset of the zone once for who added it, as many records at a time as the
-        details pass asks for. Resumes and gives way like that one, and the UI isn't told either.
+        """Look up every asset of the zone once for who added it. The UI isn't told, as for the details."""
+        def store(_batch: list[Any], by_name: dict[str, Any], **at: Any) -> int:
+            self.db.store_backfilled_contributors({aid: _contributors(rec) for aid, rec in by_name.items()}, **at)
+            return len(by_name)
 
-        An asset whose record didn't come back is passed over.
-        """
-        client = getattr(_all_photos(lib), "_client", None)
-        cursor_rowid = state.contributors_backfill_rowid
-        if client is None or not hasattr(client, "lookup"):
-            self.db.store_backfilled_contributors({}, zone_name=zone_name, last_rowid=cursor_rowid, done=True)
-            return
-
-        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
-        limit = LOOKUP_BATCH_ASSETS * 2  # no masters
-        stored = 0
-        done = False
-        while not done and not self._sync_stopping() and self._sync_next_mode is None:
-            self._run_pages += 1
-            batch = self.db.list_assets_for_details(zone_name, cursor_rowid, limit)
-            contributors: dict[str, tuple[str, ...]] = {}
-            if batch:
-                try:
-                    resp = client.lookup(record_names=[aid for _, aid, _ in batch], zone_id=zone_id_req,
-                                         desired_keys=CONTRIBUTORS_KEYS)
-                except Exception as exc:
-                    if not self._sync_lost_session(exc):
-                        self._log(f"Contributors backfill lookup failed in {zone_name}: {type(exc).__name__}")  # it may quote ids
-                    self._ended_short()
-                    return
-                for rec in getattr(resp, "records", None) or []:
-                    code = getattr(rec, "serverErrorCode", None)
-                    if code in RETRYABLE_RECORD_ERRORS:
-                        # Before the cursor moves, so the next sync looks this batch up again.
-                        self._log(f"Contributors backfill paused in {zone_name}: records/lookup {code}")
-                        self._ended_short()
-                        return
-                    if not code and not getattr(rec, "deleted", None):
-                        contributors[str(getattr(rec, "recordName", ""))] = _contributors(rec)
-                cursor_rowid = batch[-1][0]
-
-            done = len(batch) < limit
-            self.db.store_backfilled_contributors(contributors, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
-            self._step_background(len(batch))
-            self.db.pace_bulk_write()
-            stored += len(contributors)
-
-        if stored:
-            self._log(f"Backfilled who added {stored} item(s) in {zone_name}")
+        self._backfill_zone(zone_name, lib, "Contributors", CONTRIBUTORS_KEYS, state.contributors_backfill_rowid,
+                            LOOKUP_BATCH_ASSETS * 2, read=self.db.list_assets_for_details,
+                            ask=lambda batch: [aid for _, aid, _ in batch], store=store, private_errors=True)

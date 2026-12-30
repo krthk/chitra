@@ -17,16 +17,11 @@ _URL_QUERY_RE = re.compile(r"(https?://[^\s?#]+)\?[^\s\"']+")
 # /B/<signed>/photo.jpg?o=…"): its path can be signed or name a file, its query a token.
 _RELATIVE_URL_RE = re.compile(r"(?i)(\burl:\s*)/[^\s\"']*")
 
-_SECRET_KEY_NAMES = (
-    r"(?:session[_-]?token|trust[_-]?token|access[_-]?token|pcs[_-]?token|"
-    r"session[_-]?id|dsid|scnt|x[_-]apple[_-][a-z0-9_-]+|"
-    r"set[_-]?cookie|cookie|authorization|password)"
-)
-
 _UNQUOTED_TOKEN_KEYS = (
     r"(?:session[_-]?token|trust[_-]?token|access[_-]?token|pcs[_-]?token|"
     r"session[_-]?id|dsid|scnt|x[_-]apple[_-][a-z0-9_-]+|password)"
 )
+_SECRET_KEY_NAMES = rf"(?:{_UNQUOTED_TOKEN_KEYS}|set[_-]?cookie|cookie|authorization)"
 
 # JSON / Python-dict quoted key with quoted string value (handles opposite quotes inside value):
 # e.g. {"session_token": "SEC'RET"}, {'x_apple_auth': 'VAL"UE'}, {"Authorization": "Bearer eyJ..."}

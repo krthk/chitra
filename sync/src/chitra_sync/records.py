@@ -798,7 +798,6 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         edited_checksum=edited_cs,
         edited_thumb_checksum=_rendered_key(asset_rec, "thumb"),
         original_checksum=orig_cs,
-        resources_meta={},
         latitude=lat,
         longitude=lon,
         duration_ms=duration_ms,

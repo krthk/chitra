@@ -6,15 +6,13 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
-import tempfile
 import unittest
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 from fake_cloudkit import Fault, FakeZone, _FakeClient
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosRateLimited
-from scale_harness import EventSink, make_server
+from scale_harness import CatalogCase, EventSink, make_server
 
 from chitra_sync import db as db_mod
 from chitra_sync import reading as reading_mod
@@ -25,11 +23,9 @@ MEMBERS = {ADA: ("Ada", "Example"), BO: ("Bo", None)}
 SHARED = "SharedSync-1A2B"
 
 
-class ContributorsTests(unittest.TestCase):
+class ContributorsTests(CatalogCase):
     def setUp(self) -> None:
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.tmp = Path(folder.name)
+        super().setUp()
         self.personal = FakeZone(count=3)
         self.shared = self.shared_zone(6)
         self.shared.contributors = {0: [ADA], 1: [BO], 2: [BO, ADA], 3: [EVE], 4: [ADA, EVE]}  # and 5: nobody
@@ -49,10 +45,6 @@ class ContributorsTests(unittest.TestCase):
         finally:
             srv.shutdown()
         return sink
-
-    def sql(self, sql: str, *args: Any) -> list[tuple]:
-        with contextlib.closing(sqlite3.connect(self.tmp / "catalog.db")) as conn, conn:
-            return conn.execute(sql, args).fetchall()
 
     def users(self) -> dict[str, set[str]]:
         """asset id -> the users stored as having added it."""

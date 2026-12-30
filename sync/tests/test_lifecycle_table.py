@@ -390,7 +390,7 @@ class LifecycleTables(unittest.TestCase):
                 paused = cmd == "sync_stop"
                 self.assertEqual(self.flags(), {**before, "sync_paused": paused, "user_paused": paused})
                 self.assertEqual(self.stops, [True] if paused else [])
-                self.assertEqual(starts, [] if paused else [{"mode": "incremental", "why": "app"}])
+                self.assertEqual(starts, [] if paused else [{"mode": "incremental", "why": "app", "trigger": "manual"}])
 
     # --- What may start or go on without the app ------------------------------------------------
 
@@ -549,7 +549,7 @@ class LifecycleTables(unittest.TestCase):
                 held = row["sync_paused"] or not session
                 queued = not held and row["sync_running"] and not cancelling
                 self.assertEqual(self.srv._sync_next_mode, "incremental" if queued else None)
-                self.assertEqual(starts, [{"mode": "incremental", "why": "upload"}] if not held and not queued else [])
+                self.assertEqual(starts, [{"mode": "incremental", "why": "upload", "trigger": "manual"}] if not held and not queued else [])
         self.srv._api = None
 
     def test_an_owed_sync_after_a_sign_in(self) -> None:

@@ -68,7 +68,6 @@ class _Writes:
             medium_checksum=r.choice(["", f"md{n}"]),
             edited_checksum=r.choice(["", f"e{n}"]),
             original_checksum=r.choice(["", f"o{n}"]),
-            resources_meta={},
             latitude=r.choice([None, 12.5]), longitude=r.choice([None, 77.5]),
             duration_ms=r.choice([0, 9000]), media_kinds=r.choice([0, 1, 128]),
             in_recently_deleted=deleted and r.random() < 0.5,

@@ -15,7 +15,6 @@ import signal
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -29,7 +28,7 @@ from pyicloud.exceptions import PyiCloudAPIResponseException
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosRateLimited
 
 from fake_cloudkit import FakeAlbum, Fault, FakeZone, build_zone_at_epoch
-from scale_harness import EventSink, db_active_names, make_server, tuning_constants
+from scale_harness import CatalogCase, db_active_names, EventSink, make_server, tuning_constants
 
 from chitra_sync import db as db_mod
 from chitra_sync import downloader as downloader_mod
@@ -55,22 +54,8 @@ def _all_rows(db_path: Path) -> list[tuple[str, int]]:
         conn.close()
 
 
-class _Tmp(unittest.TestCase):
-    def setUp(self) -> None:
-        self._td = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._td.name)
-        self.db = self.tmp / "catalog.db"
-
-    def tearDown(self) -> None:
-        self._td.cleanup()
-
-    def sync_once(self, zone: FakeZone, sink: EventSink | None = None) -> EventSink:
-        srv, sink, _ = make_server(self.tmp, [zone], sink)
-        try:
-            srv._run_sync("incremental")
-        finally:
-            srv.shutdown()
-        return sink
+class _Tmp(CatalogCase):
+    PREFETCH = reading_mod.EAGER_THUMB_PREFETCH
 
     def assert_matches_remote(self, zone: FakeZone) -> None:
         live = zone.live_names()
@@ -122,7 +107,6 @@ class CrawlResumeTests(_Tmp):
         with patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), patch.object(reading_mod, "DB_COMMIT_BATCH_SIZE", 100):
             for stop in (50, 400, 1150, 1950):
                 with self.subTest(stop=stop):
-                    self.tearDown()
                     self.setUp()
                     self._interrupted_then_resumed(stop, churn_pct=2.0)
 
@@ -318,7 +302,6 @@ class CrawlPipelineTests(_Tmp):
         )
         for name, exc, wait_s, in_flight in cases:
             with self.subTest(name):
-                self.tearDown()
                 self.setUp()
                 zone = FakeZone(count=800)
                 with _Queries() as q, patch.object(reading_mod, "CRAWL_PAGE_SIZE", 50), \
@@ -410,7 +393,6 @@ class CrawlPipelineTests(_Tmp):
         # share, an asset left out): the walk leaves the offsets it fetched ahead.
         for extra in (1, -1):
             with self.subTest(extra=extra):
-                self.tearDown()
                 self.setUp()
                 zone = FakeZone(count=800)
                 odd: list[int] = []
@@ -593,7 +575,6 @@ class CrawlPipelineTests(_Tmp):
         # The worker's attempt is the page's first try: two more, after 0.5 s and 1 s.
         for name, always in (("every attempt drops", True), ("only the worker's drops", False)):
             with self.subTest(name):
-                self.tearDown()
                 self.setUp()
                 zone = FakeZone(count=800)
 
@@ -817,7 +798,6 @@ class DeltaTests(_Tmp):
         ]
         for exc, page, chunk in cases:
             with self.subTest(exc=str(exc), page=page, chunk=chunk):
-                self.tearDown()
                 self.setUp()
                 zone, sink = self._failing_delta(exc, page=page, chunk=chunk)
                 self.assertEqual(zone.token_pos(self._token()), 0, "nothing was applied")
@@ -876,7 +856,6 @@ class DeltaTests(_Tmp):
         offline.__cause__ = requests.ConnectionError()
         for exc in (PhotosApiError("HTTP 503", status=503), offline):
             with self.subTest(exc=str(exc)):
-                self.tearDown()
                 self.setUp()
                 zone = self._crawled(250)
                 zone.remove_permanently([7])

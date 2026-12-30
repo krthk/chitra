@@ -18,26 +18,22 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Hashable, Iterable, Iterator, Protocol, TextIO
+from typing import Any, Callable, Hashable, Iterable, Protocol, TextIO
 from urllib.parse import urljoin
 
 from pyicloud import PyiCloudService
 from pyicloud.common.cloudkit.errors import parse_retry_after
 from pyicloud.exceptions import (
-    PyiCloud2FARequiredException,
     PyiCloudAccountLockedException,
-    PyiCloudAPIResponseException,
     PyiCloudConnectionException,
     PyiCloudException,
     PyiCloudFailedLoginException,
     PyiCloudPCSTimeoutException,
     PyiCloudSecurityKeyException,
-    PyiCloudSecurityKeyTimeoutException,
     PyiCloudServiceNotActivatedException,
-    PyiCloudTrustedDevicePromptException,
-    PyiCloudTrustedDeviceVerificationException,
 )
 from pyicloud.services.photos.constants import DirectionEnum
+from requests.adapters import HTTPAdapter
 
 from .db import (
     CACHE_TIER_DIRS,
@@ -78,6 +74,7 @@ from .reading import (
     CloudKitReading,
     _AssetHttpError,
     _ExpiredAssetUrlError,
+    _StepState,
     _all_photos,
     _boottime_sec,
     _is_auth_error,
@@ -119,6 +116,7 @@ PROTOCOL_VERSION = 32
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link",
                                      "sync_start", "shutdown"})
 LINK_NO_SESSION = "offline or signed out of iCloud"  # why an asset_link has none
+UNREACHABLE = ("icloud_unreachable", "Couldn’t reach iCloud. Check your internet connection and try again.")
 # The iCloud writes the UI can offer, in the order of the `capabilities` event.
 CAPABILITY_KEYS = ("canFavorite", "canHide", "canDelete", "canUpload", "canAlbums", "canSharedAlbums")
 # Which writes this sidecar has a command for. A capability is only ever reported true
@@ -177,16 +175,13 @@ def _request_validated_asset(
         if headers is not None:
             kwargs["headers"] = headers
         resp = session.request_raw("GET", current, **kwargs)
-        status = getattr(resp, "status_code", 200)
-        if isinstance(status, int) and status in (301, 302, 303, 307, 308):
-            resp_headers = getattr(resp, "headers", None) or {}
-            location = resp_headers.get("Location") or resp_headers.get("location")
-            close_fn = getattr(resp, "close", None)
-            if callable(close_fn):
-                close_fn()
+        status = resp.status_code
+        if status in (301, 302, 303, 307, 308):
+            location = resp.headers.get("Location")
+            resp.close()
             if not location:
                 raise ValueError(f"HTTP {status} redirect without Location header")
-            current = urljoin(current, str(location))
+            current = urljoin(current, location)
             continue
         return resp
     raise ValueError("Too many redirects on asset download")
@@ -195,19 +190,8 @@ def _request_validated_asset(
 def _configure_session_pool(api: Any) -> None:
     """Enlarge requests.Session connection pools so resolver + download workers don't contend."""
     session = getattr(api, "session", None)
-    adapters = getattr(session, "adapters", None)
-    if not isinstance(adapters, dict):
-        return
-    try:
-        from requests.adapters import HTTPAdapter
-    except Exception:
-        return
-    existing = adapters.get("https://")
-    if existing is None or type(existing) is HTTPAdapter:
-        try:
-            session.mount("https://", HTTPAdapter(pool_connections=16, pool_maxsize=24))
-        except Exception:
-            pass
+    if type(getattr(session, "adapters", {}).get("https://")) is HTTPAdapter:
+        session.mount("https://", HTTPAdapter(pool_connections=16, pool_maxsize=24))
 
 
 class _WakingEvent(threading.Event):
@@ -368,9 +352,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         self._apply_thread: threading.Thread | None = None
         self._applying = False  # between the user's Apply and its answer
         self._held_announced = previous._held_announced if previous else (0, 0)  # what the UI knows of
-        self._delta_read_to_end = False
-        self._step_short = False  # the running zone step ended before its work was done (_ended_short)
-        self._step_local = threading.local()  # per-thread zone step counters when zones sync in parallel
+        self._step_local = _StepState()
         self._skips_lock = threading.Lock()
         self._bulk_write_lock = threading.Lock()  # keeps parallel delta bulk writes + pacing gaps serialized
         self._libraries_discovered_at: float | None = None
@@ -632,25 +614,32 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         phase, done, total = self._background
         self._emit({"event": "background_progress", "phase": phase, "done": done, "total": total})
 
-    def _emit_auth_state(self, payload: dict[str, Any]) -> None:
+    def _emit_auth_state(self, state: str, apple_id: str = "", hint: str = "", hint_code: str = "") -> None:
         """Emits an auth_state transition, then the capabilities it leaves the UI with.
 
         Nothing from a sign-in or resume that a newer one has replaced: that one's outcome counts.
         """
+        payload = {"event": "auth_state", "state": state, "apple_id": apple_id, "hint": hint}
+        if hint_code:
+            payload["hint_code"] = hint_code
         with self._auth_lock:  # together, so a client that asks meanwhile gets this one or a later one
             if self._replaced_sign_in():
                 return
-            if payload["state"] != "authenticated":
+            if state != "authenticated":
                 self._auth_ready.clear()
             # Not for another thread, such as a download that the old session refused: a sign-in
             # under way still has its own outcome to tell.
             if getattr(self._this_thread, "sign_in", None) is self._sign_in:
                 self._sign_in = None
             self._auth_state = payload
-            self._note_sign_in(payload["state"])
+            self._note_sign_in(state)
             self._emit(payload)
-        self._go_on_with_owed_sync(payload["state"])
+        self._go_on_with_owed_sync(state)
         self._emit_capabilities()
+
+    def _sign_in_failed(self, reason: str, message: str, state: str = "needs_login", apple_id: str = "") -> None:
+        self._emit({"event": "error", "code": "auth", "reason": reason, "message": message})
+        self._emit_auth_state(state, apple_id)
 
     @property
     def _sign_in_marker(self) -> Path:
@@ -698,12 +687,11 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         self._emit({"event": "capabilities", **self.capabilities()})
 
     def _emit_adp_blocked(self) -> None:
-        self._emit_auth_state({"event": "auth_state", "state": "adp_blocked", "apple_id": self._apple_id,
-                               "hint": "Advanced Data Protection blocked Photos web access.",
-                               "hint_code": "adp_blocked"})
+        self._emit_auth_state("adp_blocked", self._apple_id, "Advanced Data Protection blocked Photos web access.",
+                              "adp_blocked")
 
     def _emit_session_expired(self) -> None:
-        self._emit_auth_state({"event": "auth_state", "state": "session_expired", "apple_id": self._apple_id, "hint": ""})
+        self._emit_auth_state("session_expired", self._apple_id)
 
     def _log(self, message: str) -> None:
         with self._out_lock:
@@ -741,8 +729,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             found = self._live_assets.get(asset_id)
             if found is not None:
                 self._live_assets.move_to_end(asset_id)
-                return found
-            return None
+            return found
 
     def run_forever(self) -> int:
         server = self
@@ -986,7 +973,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             return
         if cmd == "auth_resume":
             if self._removal_marker.exists():  # a removal that failed: the saved sign-in is to go too
-                self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+                self._emit_auth_state("needs_login")
                 return
             self._resume(str(msg.get("apple_id") or "").strip().lower(), client)
             return
@@ -1001,23 +988,25 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             with self._session_lock, self._auth_lock:
                 self._start_sign_in(self._do_auth_2fa, code)
             return
-        if cmd in ("set_favorite", "delete_asset"):
-            self._start_asset_write(msg)
+        work = {
+            "set_favorite": self._start_asset_write,
+            "delete_asset": self._start_asset_write,
+            "album_create": self._start_album_create,
+            "album_add": self._start_album_add,
+            "album_delete": self._start_album_delete,
+            "album_remove": self._start_album_remove,
+            "shared_album_add": self._start_shared_album_add,
+            "shared_album_remove": self._start_shared_album_remove,
+            "upload": self._uploader.queue,
+            "upload_release": self._uploader.release,
+            "upload_retry": self._uploader.retry,
+            "upload_discard": self._uploader.discard,
+        }.get(cmd)
+        if work is not None:
+            work(msg)
             return
         if cmd == "deletions_apply":
             self._apply_deletions(msg.get("revision"))
-            return
-        if cmd == "album_create":
-            self._start_album_create(msg)
-            return
-        if cmd == "album_add":
-            self._start_album_add(msg)
-            return
-        if cmd == "album_delete":
-            self._start_album_delete(msg)
-            return
-        if cmd == "album_remove":
-            self._start_album_remove(msg)
             return
         if cmd == "album_waiting_cancel":
             with self._waiting_lock:  # one change: a pass or an add sees the queue with its count
@@ -1025,28 +1014,10 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 self.db.clear_waiting_adds()
             self._announce_waiting(again=True)
             return
-        if cmd == "shared_album_add":
-            self._start_shared_album_add(msg)
-            return
-        if cmd == "shared_album_remove":
-            self._start_shared_album_remove(msg)
-            return
         if cmd == "shared_album_cancel":
             with self._favorite_lock:
                 if self._shared_album_add is not None and self._shared_album_add[0] == req_id:
                     self._shared_album_add[1].set()
-            return
-        if cmd == "upload":
-            self._uploader.queue(msg)
-            return
-        if cmd == "upload_release":
-            self._uploader.release(msg)
-            return
-        if cmd == "upload_retry":
-            self._uploader.retry(msg)
-            return
-        if cmd == "upload_discard":
-            self._uploader.discard(msg)
             return
         if cmd == "sync_start":
             mode = str(msg.get("mode") or "incremental")
@@ -1054,10 +1025,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             if trigger != "focus":
                 self._invalidate_shared_albums_freshness()
             self._user_paused = self._resting = False
-            if trigger == "focus":
-                self._start_sync(mode=mode, why="app", trigger="focus")
-            else:
-                self._start_sync(mode=mode, why="app")
+            self._start_sync(mode=mode, why="app", trigger=trigger)
             self._uploader.kick()  # window focus and R also move a queue that waited
             return
         if cmd == "sync_stop":
@@ -1462,9 +1430,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 try:  # a removal that failed must not resume on the library this sign-in fills
                     self._removal_marker.unlink(missing_ok=True)
                 except OSError as exc:
-                    self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
-                                "message": redact_text(f"Could not sign in: {exc}")})
-                    self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+                    self._sign_in_failed("sign_in_failed", redact_text(f"Could not sign in: {exc}"))
                     return
             with self._state_lock:
                 self._api = api if mine else None
@@ -1483,8 +1449,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 self._auth_ready.set()
             else:
                 self._auth_ready.clear()
-            self._emit_auth_state({"event": "auth_state", "state": "authenticated" if mine else "account_mismatch",
-                                   "apple_id": self._apple_id, "hint": ""})
+            self._emit_auth_state("authenticated" if mine else "account_mismatch", self._apple_id)
         if mine and app_here:  # else a download or link opens the libraries itself
             self._uploader.kick()
             # canAlbums waits for the libraries, which a paused library never syncs to open.
@@ -1587,7 +1552,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         return successor
 
     def _clear_library(self, api: Any) -> None:
-        self._emit_auth_state({"event": "auth_state", "state": "clearing_library", "apple_id": self._apple_id, "hint": ""})
+        self._emit_auth_state("clearing_library", self._apple_id)
         try:
             self.db.clear_icloud_library()
             self._delete_cached_files()
@@ -1603,7 +1568,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 self._clearing = False
             self._emit({"event": "error", "code": "clear_library", "reason": "clear_library",
                         "message": redact_text(f"Could not clear the library: {exc}")})
-            self._emit_auth_state({"event": "auth_state", "state": "account_mismatch", "apple_id": self._apple_id, "hint": ""})
+            self._emit_auth_state("account_mismatch", self._apple_id)
 
     def _delete_cached_files(self) -> None:
         """Delete every cached photo and video that the catalog no longer lists, and the image index."""
@@ -1660,7 +1625,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
 
     def _remove_library(self, session_left: Exception | None) -> None:
         """Signed out, and the user chose to keep nothing here. iCloud is never touched."""
-        self._emit_auth_state({"event": "auth_state", "state": "clearing_library", "apple_id": "", "hint": ""})
+        self._emit_auth_state("clearing_library")
         try:
             self.db.clear_icloud_library()
             self._emit({"event": "library_cleared"})
@@ -1688,7 +1653,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
 
     def _removal_ended(self) -> None:
         self._clearing = False
-        self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+        self._emit_auth_state("needs_login")
 
     def _delete_session(self) -> Exception | None:
         """Delete the session cookies and the Apple ID. Returns why, if any of it stayed.
@@ -1746,7 +1711,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         if session_left is not None:  # last, because the UI shows the last error
             successor._emit({"event": "error", "code": "auth", "message": redact_text(
                 f"Could not delete the saved sign-in, so Chitra may sign in again: {session_left}")})
-        successor._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": "", "hint": ""})
+        successor._emit_auth_state("needs_login")
         return successor
 
     def _do_auth_resume(self, apple_id: str) -> None:
@@ -1755,7 +1720,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         try:
             resolved = apple_id or (self._load_apple_id() or "")
             if not resolved:
-                self._emit_auth_state({"event": "auth_state", "state": "needs_login", "hint": ""})
+                self._emit_auth_state("needs_login")
                 return
 
             if not self._begin_sign_in(resolved):
@@ -1788,19 +1753,16 @@ class SyncServer(CloudKitReading, CloudKitWriting):
 
         if guard is not None and self._session_guard is not guard:
             return  # a newer sign-in took over while this one waited for the network
-        payload: dict[str, Any] = {"event": "auth_state", "state": state, "apple_id": self._apple_id, "hint": hint}
-        if hint_code:
-            payload["hint_code"] = hint_code
-        self._emit_auth_state(payload)
+        self._emit_auth_state(state, self._apple_id, hint, hint_code)
 
     def _do_auth_login(self, apple_id: str, password: str) -> None:
         if not apple_id or not password:
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login",
-                                   "hint": "Apple ID and password required.",
-                                   "hint_code": "credentials_required"})
+            self._emit_auth_state("needs_login", hint="Apple ID and password required.",
+                                  hint_code="credentials_required")
             return
         if not self._begin_sign_in(apple_id):
             return
+        state = "needs_login"
         try:
             api = self._factory(
                 apple_id,
@@ -1813,43 +1775,27 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 return
             authenticate_with_password(api)
         except PyiCloudPCSTimeoutException:
-            self._emit_auth_state({
-                "event": "auth_state",
-                "state": "adp_blocked",
-                "apple_id": apple_id,
-                "hint": "Advanced Data Protection is blocking Chitra. On your iPhone, turn on Settings → your name → iCloud → Access iCloud Data on the Web, then retry.",
-                "hint_code": "adp_web_access",
-            })
+            self._emit_auth_state(
+                "adp_blocked", apple_id,
+                "Advanced Data Protection is blocking Chitra. On your iPhone, turn on Settings → your name → iCloud → Access iCloud Data on the Web, then retry.",
+                "adp_web_access")
             return
         except PyiCloudAccountLockedException:
-            self._emit({"event": "error", "code": "auth", "reason": "account_locked",
-                        "message": "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again."})
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
-            return
-        except (PyiCloudSecurityKeyException, PyiCloudSecurityKeyTimeoutException):
-            self._emit({"event": "error", "code": "auth", "reason": "security_keys_unsupported",
-                        "message": "Chitra doesn’t support signing in with security keys yet."})
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
-            return
+            failure = ("account_locked", "This Apple Account is locked. Unlock it at iforgot.apple.com, then try again.")
+        except PyiCloudSecurityKeyException:
+            failure = "security_keys_unsupported", "Chitra doesn’t support signing in with security keys yet."
         except PyiCloudServiceNotActivatedException:
-            self._emit({"event": "error", "code": "auth", "reason": "photos_not_enabled",
-                        "message": "iCloud Photos is turned off for this Apple Account."})
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
-            return
+            failure = "photos_not_enabled", "iCloud Photos is turned off for this Apple Account."
         except PyiCloudConnectionException:
-            self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
-                        "message": "Couldn’t reach iCloud. Check your internet connection and try again."})
-            self._emit_auth_state({"event": "auth_state", "state": "offline", "apple_id": apple_id, "hint": ""})
-            return
+            state, failure = "offline", UNREACHABLE
         except PyiCloudFailedLoginException:
-            self._emit({"event": "error", "code": "auth", "reason": "invalid_credentials",
-                        "message": "Incorrect Apple Account email or password."})
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
-            return
+            failure = "invalid_credentials", "Incorrect Apple Account email or password."
         except Exception as exc:
-            self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
-                        "message": redact_text(f"iCloud sign-in failed: {exc}")})
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
+            failure = "sign_in_failed", redact_text(f"iCloud sign-in failed: {exc}")
+        else:
+            failure = None
+        if failure is not None:
+            self._sign_in_failed(*failure, state, apple_id)
             return
 
         _configure_session_pool(api)
@@ -1857,9 +1803,10 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             return
 
         if getattr(api, "requires_2sa", False) and not getattr(api, "requires_2fa", False):
-            self._emit({"event": "error", "code": "auth", "reason": "legacy_2sa_unsupported",
-                        "message": "Chitra needs two-factor authentication. Turn it on for your Apple Account, then sign in again."})
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login", "apple_id": apple_id, "hint": ""})
+            self._sign_in_failed(
+                "legacy_2sa_unsupported",
+                "Chitra needs two-factor authentication. Turn it on for your Apple Account, then sign in again.",
+                apple_id=apple_id)
             return
 
         if getattr(api, "requires_2fa", False):
@@ -1869,13 +1816,8 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 with self._state_lock:
                     self._api = None
                     self._unverified_api = api
-                self._emit_auth_state({
-                    "event": "auth_state",
-                    "state": "needs_2fa",
-                    "apple_id": apple_id,
-                    "hint": "Enter the 6-digit code sent to your trusted Apple device.",
-                    "hint_code": "enter_2fa_code",
-                })
+                self._emit_auth_state("needs_2fa", apple_id, "Enter the 6-digit code sent to your trusted Apple device.",
+                                      "enter_2fa_code")
             return
 
         self._open_session(api, guard)
@@ -1884,39 +1826,22 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         with self._state_lock:
             api, guard = self._unverified_api, self._session_guard
         if api is None:
-            self._emit_auth_state({"event": "auth_state", "state": "needs_login",
-                                   "hint": "Sign in first.", "hint_code": "sign_in_first"})
+            self._emit_auth_state("needs_login", hint="Sign in first.", hint_code="sign_in_first")
             return
+        failure = None
         try:
-            ok = bool(api.validate_2fa_code(code))
-            if not ok:
-                self._emit({"event": "error", "code": "auth", "reason": "invalid_2fa_code",
-                            "message": "That code isn’t right. Try again."})
-                self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
-                return
-            if not getattr(api, "is_trusted_session", False):
+            if not api.validate_2fa_code(code):
+                failure = "invalid_2fa_code", "That code isn’t right. Try again."
+            elif not getattr(api, "is_trusted_session", False):
                 api.trust_session()
         except PyiCloudConnectionException:
-            self._emit({"event": "error", "code": "auth", "reason": "icloud_unreachable",
-                        "message": "Couldn’t reach iCloud. Check your internet connection and try again."})
-            self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
-            return
-        except (
-            PyiCloudTrustedDeviceVerificationException,
-            PyiCloudTrustedDevicePromptException,
-            PyiCloud2FARequiredException,
-            PyiCloudAPIResponseException,
-            PyiCloudFailedLoginException,
-            PyiCloudException,
-        ) as exc:
-            self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
-                        "message": redact_text(f"2FA failed: {exc}")})
-            self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
-            return
+            failure = UNREACHABLE
+        except PyiCloudException as exc:
+            failure = "sign_in_failed", redact_text(f"2FA failed: {exc}")
         except Exception as exc:
-            self._emit({"event": "error", "code": "auth", "reason": "sign_in_failed",
-                        "message": redact_text(f"2FA error: {exc}")})
-            self._emit_auth_state({"event": "auth_state", "state": "needs_2fa", "apple_id": self._apple_id, "hint": ""})
+            failure = "sign_in_failed", redact_text(f"2FA error: {exc}")
+        if failure is not None:
+            self._sign_in_failed(*failure, "needs_2fa", self._apple_id)
             return
 
         self._open_session(api, guard)
@@ -2075,10 +2000,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
     def _start_sync(self, *, mode: str, unless_paused: bool = False, why: str = "app", trigger: str = "manual") -> None:
         with self._state_lock:
             if not (unless_paused and (self._user_paused or self._resting)):
-                if trigger == "focus":
-                    self._start_sync_locked(mode=mode, why=why, trigger="focus")
-                else:
-                    self._start_sync_locked(mode=mode, why=why)
+                self._start_sync_locked(mode=mode, why=why, trigger=trigger)
 
     def _start_sync_locked(self, *, mode: str, for_guest: bool = False, why: str = "app", trigger: str = "manual") -> bool:
         """False when none may run. A guest's reads the photos' changes from now on, also if the
@@ -2306,13 +2228,11 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             return self._shared_stream_lib
 
     def _find_library_for_zone(self, zone_name: str) -> Any | None:
-        libs = self._ensure_libraries()
-        for lib in libs.values():
-            zid = getattr(lib, "zone_id", None)
-            zname = str(zid["zoneName"]) if isinstance(zid, dict) and "zoneName" in zid else ""
-            if zname == zone_name:
-                return lib
-        return None
+        return self._libraries_by_zone().get(zone_name)
+
+    def _libraries_by_zone(self) -> dict[str | None, Any]:
+        return {(getattr(lib, "zone_id", None) or {}).get("zoneName"): lib
+                for lib in self._ensure_libraries().values()}
 
     def _run_sync(self, mode: str) -> None:
         """One sync run, with its start and end in the recording."""
@@ -2517,7 +2437,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         now = time.monotonic()
         if by_zone:
             try:
-                libs = self._ensure_libraries()
+                libraries = self._libraries_by_zone()
             except Exception as exc:  # the workers waiting look the assets up themselves
                 if _is_refusal(exc):
                     self._report_refused(session, exc)
@@ -2527,19 +2447,12 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 else:
                     self._log(f"Batch resolve could not open the libraries: {exc}")
                 return
-            lib_by_zone: dict[str, Any] = {}
-            for lib in libs.values():
-                zid = getattr(lib, "zone_id", None)
-                zname = str(zid["zoneName"]) if isinstance(zid, dict) and "zoneName" in zid else ""
-                if zname:
-                    lib_by_zone[zname] = lib
             for zone_name, pairs in by_zone.items():
                 resolved: dict[str, Any] = {}
                 if zone_name.startswith("SharedStream:"):
-                    album_id = zone_name[len("SharedStream:") :]
-                    resolved = self._lookup_shared_stream_assets(album_id, zone_name, [aid for aid, _ in pairs])
+                    resolved = self._lookup_shared_stream_assets(zone_name, [aid for aid, _ in pairs])
                 else:
-                    target_lib = lib_by_zone.get(zone_name)
+                    target_lib = libraries.get(zone_name)
                     if target_lib is not None:
                         try:
                             resolved = self._batch_lookup_assets(target_lib, zone_name, pairs)
@@ -2585,7 +2498,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 self._batch_resolved_miss.pop(asset_id, None)
         else:
             # Fallback for mocks / assets without direct HTTP download URLs.
-            self._cache_live_asset(asset_id, zone_name, asset, pin=False)
+            self._cache_live_asset(asset_id, zone_name, asset)
 
     def _has_cached_shared_url(self, asset_id: str) -> bool:
         with self._state_lock:
@@ -2606,15 +2519,10 @@ class SyncServer(CloudKitReading, CloudKitWriting):
 
     def _get_shared_album_lock(self, album_id: str) -> threading.Lock:
         with self._state_lock:
-            lock = self._shared_album_locks.get(album_id)
-            if lock is None:
-                lock = threading.Lock()
-                self._shared_album_locks[album_id] = lock
-            return lock
+            return self._shared_album_locks.setdefault(album_id, threading.Lock())
 
     def _lookup_shared_stream_assets(
         self,
-        album_id: str,
         zone_name: str,
         asset_ids: list[str],
         *,
@@ -2622,6 +2530,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         ask: Callable[[Callable[[], Any]], Any] = lambda send: send(),
     ) -> dict[str, Any]:
         """The photos of one Shared Album; a failure is logged. ``ask`` sends each request."""
+        album_id = zone_name.removeprefix("SharedStream:")
         wanted = set(asset_ids)
         if not wanted:
             return {}
@@ -2671,7 +2580,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                     page_unique.add(aid)
                     self._cache_shared_stream_asset(aid, zone_name, asset)
                     if aid in wanted:
-                        self._cache_live_asset(aid, zone_name, asset, pin=False)
+                        self._cache_live_asset(aid, zone_name, asset)
                         found[aid] = asset
                         wanted.discard(aid)
                 return page_unique
@@ -2776,29 +2685,18 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         if not info:
             return None
         zone_name = str(info.get("zone_name") or "")
-        master_id = str(info.get("master_id") or "") or None
         if not zone_name:
             return None
 
         if zone_name.startswith("SharedStream:"):
-            album_id = zone_name[len("SharedStream:") :]
-            resolved = self._lookup_shared_stream_assets(
-                album_id, zone_name, [asset_id], force_refresh=force_refresh
-            )
-            fresh = resolved.get(asset_id)
-            if fresh is not None:
-                return (zone_name, fresh)
-            return None
-
-        target_lib = self._find_library_for_zone(zone_name)
-        if target_lib is None:
-            return None
-
-        resolved = self._batch_lookup_assets(target_lib, zone_name, [(asset_id, master_id)], strict=strict)
-        fresh = resolved.get(asset_id)
-        if fresh is not None:
-            return (zone_name, fresh)
-        return None
+            resolved = self._lookup_shared_stream_assets(zone_name, [asset_id], force_refresh=force_refresh)
+        else:
+            target_lib = self._find_library_for_zone(zone_name)
+            if target_lib is None:
+                return None
+            resolved = self._batch_lookup_assets(
+                target_lib, zone_name, [(asset_id, info.get("master_id") or None)], strict=strict)
+        return (zone_name, resolved[asset_id]) if asset_id in resolved else None
 
     def _ask_for_download(
         self, asset_id: str, tier: str, send: Callable[[], Any], busy: list[Any] | None = None) -> Any:
@@ -2860,7 +2758,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 # This photo alone: its page brings its neighbours, and one that moved has the whole
                 # album read under the album's lock, which the window may wait for.
                 resolved = self._lookup_shared_stream_assets(
-                    zone_name[len("SharedStream:") :], zone_name, [asset_id], force_refresh=force_refresh, ask=ask)
+                    zone_name, [asset_id], force_refresh=force_refresh, ask=ask)
             else:
                 library = ask(lambda: self._find_library_for_zone(zone_name))
                 if library is None:
@@ -2887,20 +2785,14 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         if session is not None and callable(getattr(session, "request_raw", None)):
             # Not get(): it raises on 401/403/410 as if iCloud had rejected the session.
             resp = _request_validated_asset(session, url, timeout=(15, 120), before_redirect=before_redirect)
-            status = getattr(resp, "status_code", 200)
-            if isinstance(status, int) and status in (401, 403, 410):
-                close_fn = getattr(resp, "close", None)
-                if callable(close_fn):
-                    close_fn()
+            status = resp.status_code
+            if status >= 400:
+                resp.close()
                 # Apple's signed CDN URLs return 401/403/410 when expired; retry via
                 # CloudKit records/lookup instead of tearing down the iCloud session.
-                raise _ExpiredAssetUrlError(f"HTTP {status} expired CDN URL")
-            if isinstance(status, int) and status >= 400:
-                close_fn = getattr(resp, "close", None)
-                if callable(close_fn):
-                    close_fn()
-                resp_headers = getattr(resp, "headers", None) or {}
-                raise _AssetHttpError(status, parse_retry_after(resp_headers.get("Retry-After")))
+                if status in (401, 403, 410):
+                    raise _ExpiredAssetUrlError(f"HTTP {status} expired CDN URL")
+                raise _AssetHttpError(status, parse_retry_after(resp.headers.get("Retry-After")))
             return resp
         return None
 
@@ -2955,21 +2847,14 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         if cached_shared is None:
             return 0, False
         svc, url_map = cached_shared
-        avail_urls = [v for v in candidate_versions if v in url_map]
-        if not avail_urls:
+        chosen = next((v for v in candidate_versions if v in url_map), None)
+        if chosen is None:
             return 0, False
-        chosen = avail_urls[0]
         try:
             resp = self._ask_for_download(
                 asset_id, tier, lambda: self._open_url_download_service(svc, url_map[chosen]))
             if resp is not None:
-                written = self._downloader.stream_to_file(
-                    resp,
-                    target=target,
-                    asset_id=asset_id,
-                    tier=tier,
-                    gen=gen,
-                )
+                written = self._downloader.stream_to_file(resp, target=target, asset_id=asset_id, tier=tier, gen=gen)
                 if written > 0:
                     return written, False
         except (_VideoInImageTierError, ExportsHeldError):
@@ -3001,6 +2886,15 @@ class SyncServer(CloudKitReading, CloudKitWriting):
 
         def _cancelled() -> bool:
             return self._stop_event.is_set() or (gen > 0 and self._downloader.is_cancelled(asset_id, tier, gen))
+
+        def _fetch(send: Callable[[], Any]) -> int | None:
+            """The bytes that ``send``'s answer brought, 0 once cancelled, or None to try the next file."""
+            with recording.attempt(attempt + 1, retry_backoff_ms) if retry_backoff_ms > 0 else contextlib.nullcontext():
+                resp = self._ask_for_download(asset_id, tier, send)
+            if resp is None:
+                return None
+            written = self._downloader.stream_to_file(resp, target=target, asset_id=asset_id, tier=tier, gen=gen)
+            return written if written > 0 else 0 if _cancelled() else None
 
         for attempt in range(2):
             recording.download_attempt(attempt + 1)
@@ -3065,22 +2959,8 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 expired_adj = False
                 for field_name, url in self._adjusted_video_urls(asset):
                     try:
-                        ctx = recording.attempt(attempt + 1, retry_backoff_ms) if retry_backoff_ms > 0 else contextlib.nullcontext()
-                        with ctx:
-                            resp = self._ask_for_download(asset_id, tier, lambda: self._open_url_download(asset, url))
-                        if resp is None:
-                            continue
-                        written = self._downloader.stream_to_file(
-                            resp,
-                            target=target,
-                            asset_id=asset_id,
-                            tier=tier,
-                            gen=gen,
-                        )
-                        if written > 0:
-                            return written
-                        if _cancelled():
-                            return 0
+                        if (fetched := _fetch(lambda: self._open_url_download(asset, url))) is not None:
+                            return fetched
                     except _ExpiredAssetUrlError as exc:
                         self._log(
                             f"Adjusted video URL expired on attempt {attempt + 1} ({asset_id}/{field_name}): {exc}"
@@ -3111,24 +2991,10 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             to_try = available[:1] if attempt == 0 else available
             for chosen, url in to_try:
                 try:
-                    ctx = recording.attempt(attempt + 1, retry_backoff_ms) if retry_backoff_ms > 0 else contextlib.nullcontext()
-                    with ctx:
-                        resp = self._ask_for_download(
-                            asset_id, tier, lambda: self._open_url_download(asset, url) if url
-                            else self._open_asset_download(asset, chosen))
-                    if resp is None:
-                        continue
-                    written = self._downloader.stream_to_file(
-                        resp,
-                        target=target,
-                        asset_id=asset_id,
-                        tier=tier,
-                        gen=gen,
-                    )
-                    if written > 0:
-                        return written
-                    if _cancelled():
-                        return 0
+                    fetched = _fetch(lambda: self._open_url_download(asset, url) if url
+                                     else self._open_asset_download(asset, chosen))
+                    if fetched is not None:
+                        return fetched
                 except (_VideoInImageTierError, ExportsHeldError):
                     raise
                 except _ExpiredAssetUrlError as exc:

@@ -19,7 +19,7 @@ from unittest.mock import patch
 from fake_cloudkit import Fault, FakeZone, _FakeClient
 from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
-from scale_harness import make_server
+from scale_harness import LiveSyncCase, make_server
 
 from chitra_sync import db as db_mod
 from chitra_sync import reading as reading_mod
@@ -104,58 +104,13 @@ class ParsingTests(unittest.TestCase):
                 self.assertTrue(0 <= got.center_x <= 1 and 0 <= got.center_y <= 1)
 
 
-class FacesTests(unittest.TestCase):
+class FacesTests(LiveSyncCase):
+    REQUESTS = "faces_requests"
+
     def setUp(self) -> None:
-        if getattr(self, "srv", None) is not None:  # a subtest starting over
-            self.srv.shutdown()
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.tmp = Path(folder.name)
-        self.zone = FakeZone(count=20, changes_page=3)
+        super().setUp()
         for key in range(2, 12, 3):
             self.zone.set_faces(key, faces(face(f"P{key}", 0.5, 0.25, 0.1)))
-        self.zones = [self.zone]
-        self.srv: Any = None
-        self.addCleanup(lambda: self.srv and self.srv.shutdown())
-
-    def restart(self) -> None:
-        if self.srv is not None:
-            self.srv.shutdown()
-        self.srv, self.sink, _ = make_server(self.tmp, self.zones)
-
-    def sync(self, on_rpc: Any = None) -> list[str | None]:
-        """One sync_start on the sync thread, until it ends. The tokens of its faces requests."""
-        if self.srv is None:
-            self.restart()
-        asked = len(self.zone.faces_requests)
-        self.zone.fault_hook = (lambda kind, _offset: on_rpc(kind)) if on_rpc else None
-        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-            self.srv.handle_command(START)
-            self.srv._sync_thread.join(timeout=30)  # a guard against a hang
-        self.assertFalse(self.srv._sync_thread.is_alive())
-        self.zone.fault_hook = None
-        return self.zone.faces_requests[asked:]
-
-    def at(self, count: int, action: Any) -> Any:
-        """An on_rpc that runs ``action`` at the ``count``-th faces request."""
-        seen = []
-
-        def on_rpc(rpc: str) -> None:
-            if rpc == "faces":
-                seen.append(rpc)
-                if len(seen) == count:
-                    action()
-        return on_rpc
-
-    @staticmethod
-    def raising(exc: Exception) -> Any:
-        def action() -> None:
-            raise exc
-        return action
-
-    def sql(self, sql: str, *args: Any) -> list[tuple]:
-        with contextlib.closing(sqlite3.connect(self.tmp / "catalog.db")) as conn, conn:
-            return conn.execute(sql, args).fetchall()
 
     def state(self) -> tuple[int, str | None]:
         return self.sql("SELECT faces_backfilled, faces_sync_token FROM sync_zones"
@@ -383,7 +338,7 @@ class FacesTests(unittest.TestCase):
             with self.subTest(label):
                 self.setUp()
                 self.zone.changes_page = 1  # a photo a page
-                asked = self.sync(self.at(3, stop))
+                asked = self.sync(self.at("faces", 3, stop))
                 self.assertEqual(asked, [None, "tok-PrimarySync-1", "tok-PrimarySync-2"])
                 stored = 2 if label == "offline" else 3  # a page that was answered is kept
                 self.assertEqual(self.state(), (0, f"tok-PrimarySync-{stored}"))
@@ -395,7 +350,7 @@ class FacesTests(unittest.TestCase):
 
     def test_a_requested_sync_runs_next_and_the_reading_goes_on_after_it(self) -> None:
         order: list[str] = []
-        interrupt = self.at(2, lambda: (self.zone.add_new(1), self.srv.handle_command(START)))
+        interrupt = self.at("faces", 2, lambda: (self.zone.add_new(1), self.srv.handle_command(START)))
         asked = self.sync(lambda rpc: (order.append(rpc), interrupt(rpc)))
         at = [i for i, rpc in enumerate(order) if rpc == "faces"][1]
         self.assertNotEqual(order[at + 1], "faces", "the requested sync comes first")
@@ -412,7 +367,7 @@ class FacesTests(unittest.TestCase):
             with self.subTest(label):
                 (new,) = self.zone.add_new(1)
                 self.zone.set_faces(new, TWO)
-                self.sync(self.at(1, self.raising(exc)))
+                self.sync(self.at("faces", 1, self.raising(exc)))
                 self.assertEqual(self.stored(), stored)
                 self.assertEqual(self.state()[0], 0)
                 self.assertEqual(self.sql("SELECT COUNT(*) FROM assets WHERE asset_id = ?",

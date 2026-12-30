@@ -5,10 +5,8 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import signal
 import sqlite3
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,7 +62,7 @@ class DownloadsOnlyTests(AccountTestCase):
         """A new server, with one client: the app, or a guest."""
         self.srv = self.make_server(**kwargs)
         self.client = None if kwargs.get("app_here", True) else "a guest"
-        self.srv._open_asset_download = lambda asset, version: SimpleNamespace(content=b"the file")
+        self.srv._open_asset_download = lambda asset, version: b"the file"
         self.out.seek(0)
         self.out.truncate()
         self.send("hello", protocol=15, icloud_writes=True)

@@ -210,8 +210,7 @@ def _run_server(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    args = build_parser().parse_args(argv)
 
     if args.command == "probe":
         from .probe import run_probe
@@ -236,11 +235,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command in ("start", "sync"):
         return _connect(args)
-    if args.command == "server":
-        return _run_server(args)
-
-    parser.print_help()
-    return 1
+    return _run_server(args)
 
 
 if __name__ == "__main__":

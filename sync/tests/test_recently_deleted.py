@@ -3,40 +3,21 @@
 from __future__ import annotations
 
 import sqlite3
-import tempfile
 import unittest
-from pathlib import Path
 
 from unittest.mock import patch
 
 from chitra_sync import db as db_mod
 from chitra_sync import records as records_mod
 from chitra_sync import reading as reading_mod
-from chitra_sync import server as server_mod
 from fake_cloudkit import FakeAsset, Fault, FakeZone
-from scale_harness import EventSink, make_server
+from scale_harness import CatalogCase, make_server
 
 EXPUNGE_MS = 1_800_000_000_000
 
 
-class RecentlyDeletedTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._td = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._td.name)
-        self.db = self.tmp / "catalog.db"
-
-    def tearDown(self) -> None:
-        self._td.cleanup()
-
-    def sync_once(self, zone: FakeZone, *, logs: list[str] | None = None) -> EventSink:
-        srv, sink, _ = make_server(self.tmp, [zone])
-        if logs is not None:
-            srv._log = logs.append  # type: ignore[method-assign]
-        try:
-            srv._run_sync("incremental")
-        finally:
-            srv.shutdown()
-        return sink
+class RecentlyDeletedTests(CatalogCase):
+    PREFETCH = reading_mod.EAGER_THUMB_PREFETCH
 
     def rows(self) -> dict[str, tuple[int, int, int]]:
         """asset_id -> (is_deleted, in_recently_deleted, expunge_epoch_ms), every row."""

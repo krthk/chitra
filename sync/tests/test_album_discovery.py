@@ -12,11 +12,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from chitra_sync import reading as reading_mod
-from chitra_sync import server as server_mod
 from chitra_sync import writing as writing_mod
 from chitra_sync.db import AlbumRow
 from chitra_sync.server import SyncServer
-from test_server import _FakeAsset, _FakeLibrary, _FakeService
+from test_server import _FakeAlbum, _FakeAsset, _FakeLibrary, _FakeService
 
 
 class AlbumDiscoveryTests(unittest.TestCase):
@@ -157,8 +156,8 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.assertEqual(calls, ["photo-delta", "shared-list"])
 
     def test_reappearing_shared_album_retries_same_tag_after_restart(self):
-        album = SimpleNamespace(id="stream", name="Friends", photos=[self.photo], _album_ctag="same-tag",
-                                sharing_type="owned")
+        album = _FakeAlbum([self.photo])
+        album.id, album.name, album._album_ctag, album.sharing_type = "stream", "Friends", "same-tag", "owned"
 
         class PhotoStreamLibrary:
             albums = [album]
@@ -207,7 +206,8 @@ class AlbumDiscoveryTests(unittest.TestCase):
                     "syncToken": "relations-done", "moreComing": False, "records": records,
                 }]})
 
-        self.primary.service = SimpleNamespace(session=RelationSession(), service_endpoint="https://ck.example.invalid")
+        self.primary.service = SimpleNamespace(session=RelationSession(), service_endpoint="https://ck.example.invalid",
+                                               params={})
         original_page = self.primary.all._get_photos_at
 
         def page(offset, direction, page_size):
@@ -272,9 +272,11 @@ class AlbumDiscoveryTests(unittest.TestCase):
                 listing_calls.append("list")
                 if fail_listing[0]:
                     raise RuntimeError("shared streams timeout")
-                return {"sa-1": FakeSharedAlbum()}
+                return [FakeSharedAlbum()]
 
         self.api.photos._shared_library = PhotoStreamLibrary()
+        # A focus reuses the libraries that the discovery setUp started may have found without this one.
+        self.srv._ensure_libraries(force_refresh=True)
         clock = [1000.0]
 
         with patch.object(reading_mod, "_boottime_sec", side_effect=lambda: clock[0]):

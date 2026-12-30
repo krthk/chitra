@@ -6,11 +6,8 @@ as pyicloud sends it is in test_libraries.py."""
 from __future__ import annotations
 
 import base64
-import contextlib
 import shutil
-import sqlite3
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -23,7 +20,7 @@ from fake_cloudkit import FakeTransport, Fault, FakeZone, real_session
 from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.exceptions import PyiCloudPCSTimeoutException
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosRateLimited
-from scale_harness import make_server
+from scale_harness import LiveSyncCase
 
 from chitra_sync import downloader as downloader_mod
 from chitra_sync import records as records_mod
@@ -55,59 +52,14 @@ class PeopleParsingTests(unittest.TestCase):
         self.assertEqual(row, PersonRow("R", verified_type=-2))
 
 
-class PeopleTests(unittest.TestCase):
+class PeopleTests(LiveSyncCase):
+    REQUESTS = "people_requests"
+
     def setUp(self) -> None:
-        if getattr(self, "srv", None) is not None:  # a subtest starting over: stop the server it replaces
-            self.srv.shutdown()
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.tmp = Path(folder.name)
-        self.zone = FakeZone(count=20, changes_page=3)
+        super().setUp()
         for n in range(1, 5):
             self.zone.set_person(f"P{n}", f"Name {n}" if n < 3 else "")
             self.zone.set_crop(f"C{n}", f"P{n}")
-        self.zones = [self.zone]
-        self.srv: Any = None
-        self.addCleanup(lambda: self.srv and self.srv.shutdown())
-
-    def restart(self) -> None:
-        if self.srv is not None:
-            self.srv.shutdown()
-        self.srv, self.sink, _ = make_server(self.tmp, self.zones)
-
-    def sync(self, on_rpc: Any = None) -> list[str | None]:
-        """One sync_start on the sync thread, until it ends. The tokens of its people requests."""
-        if self.srv is None:
-            self.restart()
-        asked = len(self.zone.people_requests)
-        self.zone.fault_hook = (lambda kind, _offset: on_rpc(kind)) if on_rpc else None
-        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-            self.srv.handle_command(START)
-            self.srv._sync_thread.join(timeout=30)  # a guard against a hang
-        self.assertFalse(self.srv._sync_thread.is_alive())
-        self.zone.fault_hook = None
-        return self.zone.people_requests[asked:]
-
-    def at(self, kind: str, count: int, action: Any) -> Any:
-        """An on_rpc that runs ``action`` at the ``count``-th request of a kind."""
-        seen = []
-
-        def on_rpc(rpc: str) -> None:
-            if rpc == kind:
-                seen.append(rpc)
-                if len(seen) == count:
-                    action()
-        return on_rpc
-
-    @staticmethod  # not named fail(): assertEqual calls that
-    def raising(exc: Exception) -> Any:
-        def action() -> None:
-            raise exc
-        return action
-
-    def sql(self, sql: str, *args: Any) -> list[tuple]:
-        with contextlib.closing(sqlite3.connect(self.tmp / "catalog.db")) as conn, conn:
-            return conn.execute(sql, args).fetchall()
 
     def state(self) -> tuple[int, str | None]:
         return self.sql("SELECT people_backfilled, people_sync_token FROM sync_zones"

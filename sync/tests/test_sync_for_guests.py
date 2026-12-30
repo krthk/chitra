@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 from unittest.mock import patch
 
@@ -732,16 +733,17 @@ class WhatASyncReadTests(unittest.TestCase):
         self.addCleanup(self.srv.shutdown)
         answers: list[Any] = []  # to the next requests; after them there is nothing new
 
-        def post(_url: str, **_: Any) -> dict[str, Any]:
+        def post(_url: str, **_: Any) -> Any:
             answer = answers.pop(0) if answers else {}
             if isinstance(answer, Exception):
                 raise answer
-            if answer is None:
-                return {}
-            return {"zones": [{"syncToken": "relations", "moreComing": False, "records": [], **answer}]}
+            zones = [] if answer is None else [
+                {"syncToken": "relations", "moreComing": False, "records": [], **answer}]
+            return SimpleNamespace(json=lambda: {"zones": zones})
 
         library = service.library("PrimarySync")
         library.service.service_endpoint, library.service.session.post = "https://ck.example.invalid", post
+        library.service.params = {}
         self.zone.add_album("AL1", [1])
         self.app_syncs()
         refused = {"serverErrorCode": "TRY_AGAIN_LATER"}
