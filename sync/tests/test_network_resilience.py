@@ -19,7 +19,8 @@ from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
 from chitra_sync.probe import _discover_libraries
 from fake_cloudkit import FakeZone
-from scale_harness import make_server
+from chitra_sync.server import SyncServer
+from scale_harness import EventSink, make_server
 from test_libraries import CloudKitHosts
 
 
@@ -33,6 +34,14 @@ class NetworkResilienceTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
+
+    def synced(self, count: int) -> tuple[FakeZone, SyncServer, EventSink]:
+        zone = FakeZone(count=count)
+        srv, sink, _ = make_server(self.root, [zone])
+        self.addCleanup(srv.shutdown)
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
+            srv._run_sync("incremental")
+        return zone, srv, sink
 
     def test_error_classification(self) -> None:
         dns = _dns_error()
@@ -55,11 +64,7 @@ class NetworkResilienceTests(unittest.TestCase):
         self.assertFalse(reading_mod._is_transient_transport_error(auth))
 
     def test_batch_lookup_propagates_network_errors_instead_of_returning_empty(self) -> None:
-        zone = FakeZone(count=5)
-        srv, _, _ = make_server(self.root, [zone])
-        self.addCleanup(srv.shutdown)
-        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-            srv._run_sync("incremental")
+        zone, srv, _ = self.synced(5)
         lib = srv._ensure_libraries()["root"]
         aid = zone.asset_name(0)
         mid = zone.master_name(0)
@@ -73,11 +78,7 @@ class NetworkResilienceTests(unittest.TestCase):
                 srv._batch_lookup_assets(lib, "PrimarySync", [(aid, mid)], strict=False)
 
     def test_failed_download_surfaces_real_network_error_not_no_data(self) -> None:
-        zone = FakeZone(count=5)
-        srv, sink, _ = make_server(self.root, [zone])
-        self.addCleanup(srv.shutdown)
-        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-            srv._run_sync("incremental")
+        zone, srv, sink = self.synced(5)
         lib = srv._ensure_libraries()["root"]
         aid = zone.asset_name(0)
         srv._live_assets.clear()
@@ -157,11 +158,7 @@ class NetworkResilienceTests(unittest.TestCase):
         self.assertEqual(srv.db.count_zone_assets("PrimarySync"), 12)
 
     def test_offline_dns_blip_pauses_queue_and_recovers_all_queued_thumbs(self) -> None:
-        zone = FakeZone(count=12)
-        srv, sink, _ = make_server(self.root, [zone])
-        self.addCleanup(srv.shutdown)
-        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-            srv._run_sync("incremental")
+        zone, srv, sink = self.synced(12)
         lib = srv._ensure_libraries()["root"]
         srv._live_assets.clear()
         srv._pinned_head_assets.clear()
@@ -202,11 +199,7 @@ class NetworkResilienceTests(unittest.TestCase):
         self.assertEqual(srv._downloader._offline_backoff_s, 0.0)
 
     def test_persistent_offline_fails_once_with_real_dns_error_and_caps_backoff(self) -> None:
-        zone = FakeZone(count=3)
-        srv, sink, _ = make_server(self.root, [zone])
-        self.addCleanup(srv.shutdown)
-        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-            srv._run_sync("incremental")
+        zone, srv, sink = self.synced(3)
         lib = srv._ensure_libraries()["root"]
         srv._live_assets.clear()
         srv._pinned_head_assets.clear()

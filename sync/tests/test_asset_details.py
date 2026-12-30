@@ -5,21 +5,17 @@ How the backfill shares the sync thread is in test_backfills.py."""
 from __future__ import annotations
 
 import base64
-import contextlib
 import datetime as dt
 import json
 import plistlib
-import sqlite3
-import tempfile
 import unittest
 from dataclasses import asdict
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 from fake_cloudkit import Fault, FakeZone
-from scale_harness import EventSink, make_server
+from scale_harness import CatalogCase, make_server
 
 from chitra_sync import records as records_mod
 from chitra_sync import reading as reading_mod
@@ -113,26 +109,7 @@ class DetailParsingTests(unittest.TestCase):
         self.assertEqual(records_mod._asset_to_row(asset, "PrimarySync").details, FULL)
 
 
-class DetailSyncTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._td = tempfile.TemporaryDirectory()
-        self.addCleanup(self._td.cleanup)
-        self.tmp = Path(self._td.name)
-        self.db = self.tmp / "catalog.db"
-
-    def sync_once(self, zone: FakeZone) -> EventSink:
-        srv, sink, _ = make_server(self.tmp, [zone])
-        try:
-            with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-                srv._run_sync("incremental")
-        finally:
-            srv.shutdown()
-        return sink
-
-    def sql(self, sql: str, *args: Any) -> list[tuple]:
-        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
-            return conn.execute(sql, args).fetchall()
-
+class DetailSyncTests(CatalogCase):
     def stored(self) -> dict[str, AssetDetails]:
         columns = ", ".join(asdict(NONE))
         return {r[0]: AssetDetails(*r[1:]) for r in self.sql(f"SELECT asset_id, {columns} FROM asset_details")}
@@ -334,13 +311,13 @@ class DetailSyncTests(unittest.TestCase):
         db.list_assets_for_details("PrimarySync", 0, 25)
         db.clear_icloud_library()
         db._conn.set_trace_callback(None)
-        listing = next(t for t in traced if "FROM assets NOT INDEXED" in t)
+        listing = next(t for t in traced if "FROM assets a NOT INDEXED" in t)
         clearing = next(t for t in traced if t.startswith("DELETE FROM asset_details"))
         for sql in (listing, clearing):
             plan = " ".join(str(r[3]) for r in db._conn.execute("EXPLAIN QUERY PLAN " + sql))
             with self.subTest(sql):
                 self.assertIn("PRIMARY KEY", plan)
-                self.assertNotIn("SCAN asset", plan)
+                self.assertNotIn("SCAN a", plan)
                 self.assertNotIn("TEMP B-TREE", plan)
         self.assertEqual(self.stored(), {})
 

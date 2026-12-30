@@ -53,24 +53,23 @@ class Uploader:
     def queue(self, msg: dict[str, Any]) -> None:
         reply = {"event": "upload_queued", "id": msg.get("id")}
         files = _files(msg.get("files"))
-        if files is None or type(msg.get("hold", False)) is not bool:
-            self._s._emit({**reply, "ok": False, "code": "invalid_request"})
-            return
         album_id, post_album_id = msg.get("album_id"), msg.get("post_album_id")
-        if (any(a is not None and (not isinstance(a, str) or not a) for a in (album_id, post_album_id))
-                or (album_id and post_album_id)):
-            self._s._emit({**reply, "ok": False, "code": "invalid_request"})
-            return
         caps = self._s.capabilities()
-        if (not caps["canUpload"] or (album_id and not caps["canAlbums"])
+        code = ""
+        if (files is None or type(msg.get("hold", False)) is not bool
+                or any(a is not None and (not isinstance(a, str) or not a) for a in (album_id, post_album_id))
+                or (album_id and post_album_id)):
+            code = "invalid_request"
+        elif (not caps["canUpload"] or (album_id and not caps["canAlbums"])
                 or (post_album_id and not caps["canSharedAlbums"])):
-            self._s._emit({**reply, "ok": False, "code": "writes_unavailable"})
-            return
-        if ((album_id and not self._s.db.upload_album(album_id))
+            code = "writes_unavailable"
+        elif ((album_id and not self._s.db.upload_album(album_id))
                 or (post_album_id and not self._s.db.takes_posts(post_album_id))):
             # Shared albums, folders and smart albums can't take uploads, nor can a deleted album; a
             # Shared Album takes posts only if the last listing said so.
-            self._s._emit({**reply, "ok": False, "code": "album_unavailable"})
+            code = "album_unavailable"
+        if code:
+            self._s._emit({**reply, "ok": False, "code": code})
             return
         rows = self._s.db.enqueue_uploads(files, hold=msg.get("hold", False), album_id=album_id,
                                           post_album_id=post_album_id)
@@ -81,12 +80,10 @@ class Uploader:
 
     def release(self, msg: dict[str, Any]) -> None:
         """The Undo window closed: the held files may go."""
-        for row in self._s.db.requeue_uploads(_ids(msg), from_state="held"):
-            self._state(row, "queued")
-        self.kick()
+        self.retry(msg, "held")
 
-    def retry(self, msg: dict[str, Any]) -> None:
-        for row in self._s.db.requeue_uploads(_ids(msg), from_state="failed"):
+    def retry(self, msg: dict[str, Any], state: str = "failed") -> None:
+        for row in self._s.db.requeue_uploads(_ids(msg), from_state=state):
             self._state(row, "queued")
         self.kick()
 

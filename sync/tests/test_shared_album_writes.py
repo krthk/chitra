@@ -8,7 +8,7 @@ import traceback
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 import requests
 from pyicloud.exceptions import (

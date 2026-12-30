@@ -220,28 +220,32 @@ class RedactTests(unittest.TestCase):
         self.assertIn('{"session_token": "<redacted>"}', out)
 
 
+def _no_saved_session(service: Any) -> Any:
+    """A service factory: no saved session works, and a sign-in gets ``service`` (or raises it)."""
+    def factory(apple_id: str, password=None, cookie_directory=None, authenticate=True):
+        if not authenticate:
+            return _FakeService(apple_id, cached_token=None, reuse_ok=False)
+        assert password == "hunter2"
+        if isinstance(service, Exception):
+            raise service
+        return service
+    return factory
+
+
 class ProbeTests(unittest.TestCase):
+    def probe(self, factory: Any, **kwargs: Any) -> Any:
+        return run_probe(**{
+            "apple_id": "alice@example.com", "session_dir": Path(self.enterContext(tempfile.TemporaryDirectory())) / "sess",
+            "service_factory": factory, "err_stream": io.StringIO(), "password_fn": lambda _: "hunter2",
+            "save_apple_id_fn": lambda _: True, "load_apple_id_fn": lambda: None, **kwargs})
+
     def test_fresh_login_with_2fa_and_shared_library(self) -> None:
         saved_ids: list[str] = []
 
-        def factory(apple_id: str, password=None, cookie_directory=None, authenticate=True):
-            if not authenticate:
-                return _FakeService(apple_id, cached_token=None, reuse_ok=False)
-            self.assertEqual(password, "hunter2")
-            return _FakeService(apple_id, require_2fa=True, valid_code="654321")
+        factory = _no_saved_session(_FakeService("alice@example.com", require_2fa=True, valid_code="654321"))
 
-        with tempfile.TemporaryDirectory() as tmp:
-            err = io.StringIO()
-            res = run_probe(
-                apple_id="Alice@Example.com",
-                session_dir=Path(tmp) / "sess",
-                service_factory=factory,
-                input_fn=lambda _: "654321",
-                password_fn=lambda _: "hunter2",
-                err_stream=err,
-                save_apple_id_fn=lambda v: saved_ids.append(v) or True,
-                load_apple_id_fn=lambda: None,
-            )
+        res = self.probe(factory, apple_id="Alice@Example.com", input_fn=lambda _: "654321",
+                         save_apple_id_fn=lambda v: saved_ids.append(v) or True)
 
         self.assertTrue(res.ok)
         self.assertFalse(res.reused_session)
@@ -266,17 +270,7 @@ class ProbeTests(unittest.TestCase):
         def fail_password(_: str) -> str:
             raise AssertionError("password_fn should not be called when cached session is valid")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            res = run_probe(
-                apple_id="alice@example.com",
-                session_dir=Path(tmp) / "sess",
-                recheck_only=True,
-                service_factory=factory,
-                password_fn=fail_password,
-                err_stream=io.StringIO(),
-                save_apple_id_fn=lambda _: True,
-                load_apple_id_fn=lambda: None,
-            )
+        res = self.probe(factory, recheck_only=True, password_fn=fail_password)
 
         self.assertTrue(res.ok)
         self.assertTrue(res.reused_session)
@@ -286,35 +280,16 @@ class ProbeTests(unittest.TestCase):
         def factory(apple_id: str, password=None, cookie_directory=None, authenticate=True):
             return _FakeService(apple_id, cached_token=None, reuse_ok=False)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            res = run_probe(
-                apple_id="alice@example.com",
-                session_dir=Path(tmp) / "sess",
-                recheck_only=True,
-                service_factory=factory,
-                err_stream=io.StringIO(),
-                load_apple_id_fn=lambda: None,
-            )
+        res = self.probe(factory, recheck_only=True)
 
         self.assertFalse(res.ok)
         self.assertIn("No valid cached", res.error or "")
         self.assertIsNotNone(res.hint)
 
     def test_adp_pcs_timeout_sets_adp_blocked_and_hint(self) -> None:
-        def factory(apple_id: str, password=None, cookie_directory=None, authenticate=True):
-            if not authenticate:
-                return _FakeService(apple_id, cached_token=None, reuse_ok=False)
-            raise PyiCloudPCSTimeoutException("Timed out waiting for PCS consent")
+        factory = _no_saved_session(PyiCloudPCSTimeoutException("Timed out waiting for PCS consent"))
 
-        with tempfile.TemporaryDirectory() as tmp:
-            res = run_probe(
-                apple_id="alice@example.com",
-                session_dir=Path(tmp) / "sess",
-                service_factory=factory,
-                password_fn=lambda _: "hunter2",
-                err_stream=io.StringIO(),
-                load_apple_id_fn=lambda: None,
-            )
+        res = self.probe(factory)
 
         self.assertFalse(res.ok)
         self.assertTrue(res.adp_blocked)
@@ -346,14 +321,7 @@ class ProbeTests(unittest.TestCase):
         fake.data = {"pcsEnabled": True, "pcsServiceIdentitiesIncluded": False}
         fake.photos = _PhotosWithSwallowedRoot()
 
-        with tempfile.TemporaryDirectory() as tmp:
-            res = run_probe(
-                apple_id="alice@example.com",
-                session_dir=Path(tmp) / "sess",
-                recheck_only=True,
-                service_factory=lambda *a, **kw: fake,
-                err_stream=io.StringIO(),
-            )
+        res = self.probe(lambda *a, **kw: fake, recheck_only=True)
 
         self.assertFalse(res.ok)
         self.assertTrue(res.pcs_enabled)
@@ -370,21 +338,9 @@ class ProbeTests(unittest.TestCase):
 
         fake.trust_session = boom_trust  # type: ignore[method-assign]
 
-        def factory(apple_id: str, password=None, cookie_directory=None, authenticate=True):
-            if not authenticate:
-                return _FakeService(apple_id, cached_token=None, reuse_ok=False)
-            return fake
+        factory = _no_saved_session(fake)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            res = run_probe(
-                apple_id="alice@example.com",
-                session_dir=Path(tmp) / "sess",
-                service_factory=factory,
-                input_fn=lambda _: "654321",
-                password_fn=lambda _: "hunter2",
-                err_stream=io.StringIO(),
-                load_apple_id_fn=lambda: None,
-            )
+        res = self.probe(factory, input_fn=lambda _: "654321")
 
         self.assertFalse(res.ok)
         self.assertNotIn("LEAK_TRUST_SECRET", res.error or "")
@@ -401,21 +357,9 @@ class ProbeTests(unittest.TestCase):
 
         fake.send_verification_code = boom_send  # type: ignore[attr-defined]
 
-        def factory(apple_id: str, password=None, cookie_directory=None, authenticate=True):
-            if not authenticate:
-                return _FakeService(apple_id, cached_token=None, reuse_ok=False)
-            return fake
+        factory = _no_saved_session(fake)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            res = run_probe(
-                apple_id="alice@example.com",
-                session_dir=Path(tmp) / "sess",
-                service_factory=factory,
-                input_fn=lambda _: "111111",
-                password_fn=lambda _: "hunter2",
-                err_stream=io.StringIO(),
-                load_apple_id_fn=lambda: None,
-            )
+        res = self.probe(factory, input_fn=lambda _: "111111")
 
         self.assertFalse(res.ok)
         self.assertNotIn("JWT_2SA_SECRET", res.error or "")

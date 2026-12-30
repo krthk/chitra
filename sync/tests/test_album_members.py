@@ -3,29 +3,22 @@ were read, across pauses, restarts, failures and upgrades."""
 
 from __future__ import annotations
 
-import contextlib
-import sqlite3
-import tempfile
 import unittest
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 from fake_cloudkit import FakeZone
-from scale_harness import make_server
+from scale_harness import CatalogCase, make_server
 
 from chitra_sync import reading as reading_mod
-from chitra_sync import server as S
 from chitra_sync.db import AlbumRow, SyncDatabase
 
 ALBUMS = ["AL1", "AL2", "AL3", "AL4", "AL5"]
 
 
-class AlbumMembersTests(unittest.TestCase):
+class AlbumMembersTests(CatalogCase):
     def setUp(self) -> None:
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.tmp = Path(folder.name)
+        super().setUp()
         patcher = patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -34,10 +27,6 @@ class AlbumMembersTests(unittest.TestCase):
             self.zone.add_album(album_id, list(range(n, n + 10)))
         self.srv: Any = None
         self.addCleanup(lambda: self.srv and self.srv.shutdown())
-
-    def sql(self, sql: str) -> list[tuple]:
-        with contextlib.closing(sqlite3.connect(self.tmp / "catalog.db")) as conn, conn:
-            return conn.execute(sql).fetchall()
 
     def restart(self) -> None:
         if self.srv:

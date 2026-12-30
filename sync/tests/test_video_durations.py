@@ -6,14 +6,11 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from fake_cloudkit import FakeZone
-from scale_harness import EventSink, make_server
+from scale_harness import CatalogCase
 
 from chitra_sync import records as records_mod
-from chitra_sync import reading as reading_mod
-from chitra_sync import server as server_mod
 from chitra_sync.db import AssetRow, SyncDatabase
 
 
@@ -94,7 +91,7 @@ class DurationStorageTests(unittest.TestCase):
                         added_epoch_ms=1_700_000_000_000, is_favorite=False, is_hidden=False,
                         is_deleted=False, is_live_photo=False, has_adjustments=False,
                         original_checksum="o", thumb_checksum="t", medium_checksum="m",
-                        edited_checksum="", resources_meta={}, duration_ms=ms,
+                        edited_checksum="", duration_ms=ms,
                     )
 
                 self.assertEqual(db.upsert_asset_batch([row(65_000)]), (1, 0))
@@ -105,24 +102,7 @@ class DurationStorageTests(unittest.TestCase):
             self.assertEqual(_video_runtimes(Path(tmp) / "catalog.db"), {"v1": 66_000})
 
 
-class DurationSyncTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._td = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._td.name)
-        self.db = self.tmp / "catalog.db"
-
-    def tearDown(self) -> None:
-        self._td.cleanup()
-
-    def sync_once(self, zone: FakeZone, sink: EventSink | None = None) -> EventSink:
-        srv, sink, _ = make_server(self.tmp, [zone], sink)
-        try:
-            with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-                srv._run_sync("incremental")
-        finally:
-            srv.shutdown()
-        return sink
-
+class DurationSyncTests(CatalogCase):
     def test_fresh_crawl_stores_runtimes_and_needs_no_lookups(self) -> None:
         zone = FakeZone(count=120, video_every=12)
         self.sync_once(zone)

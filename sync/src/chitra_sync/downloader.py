@@ -123,8 +123,8 @@ class Downloader:
     the workers wait with no timeout: whoever sets or clears either must call wake().
     """
 
-    _offline_until: float = 0.0
-    _offline_backoff_s: float = 0.0
+    _offline_until = 0.0  # no download starts before this time.monotonic(): DNS/network unreachable
+    _offline_backoff_s = 0.0
 
     def __init__(
         self,
@@ -179,8 +179,6 @@ class Downloader:
         self._commands: set[Hashable] = set()  # clients but the app that have asked for downloads
         self._exports_from = 0.0  # no export starts before this time.monotonic(): iCloud asked to wait
         self._exports_slow = False  # throttled: one at a time, until the commands that ran have left
-        self._offline_until = 0.0  # no download starts before this time.monotonic(): DNS/network unreachable
-        self._offline_backoff_s = 0.0
         self._dl_stale = 0
         self._display_wanted: set[str] = set()  # asset ids anyone asked for without make_way, ever
         self.workers: list[threading.Thread] = []
@@ -188,25 +186,13 @@ class Downloader:
         self.received = 0  # bytes downloaded so far: a long download moves too
 
     def start(self) -> None:
-        thumb_workers = max(1, min(THUMB_DOWNLOAD_WORKERS, DOWNLOAD_WORKERS))
-        for idx in range(thumb_workers):
-            t = threading.Thread(
-                target=self._download_worker_loop,
-                kwargs={"viewer_only": False},
-                name=f"chitra-dl-{idx}",
-                daemon=True,
-            )
-            t.start()
-            self.workers.append(t)
-        for idx in range(VIEWER_DOWNLOAD_WORKERS):
-            t = threading.Thread(
-                target=self._download_worker_loop,
-                kwargs={"viewer_only": True},
-                name=f"chitra-viewer-dl-{idx}",
-                daemon=True,
-            )
-            t.start()
-            self.workers.append(t)
+        for name, count, viewer_only in (("chitra-dl", min(THUMB_DOWNLOAD_WORKERS, DOWNLOAD_WORKERS), False),
+                                         ("chitra-viewer-dl", VIEWER_DOWNLOAD_WORKERS, True)):
+            for idx in range(count):
+                t = threading.Thread(target=self._download_worker_loop, kwargs={"viewer_only": viewer_only},
+                                     name=f"{name}-{idx}", daemon=True)
+                t.start()
+                self.workers.append(t)
 
     def wake(self) -> None:
         with self._cond:
@@ -403,22 +389,23 @@ class Downloader:
         if self._dl_stale < QUEUE_COMPACT_MIN_STALE or self._dl_stale < len(self._fetch_state):
             return
         for heap in (self._dl_heap, self._viewer_heap):
-            live = []
-            for entry in heap:
-                st = self._fetch_state.get((entry[3], entry[4]))
-                if st is not None and not st.active and st.gen == entry[5]:
-                    live.append(entry)
+            live = [entry for entry in heap if self._waiting_locked(entry)]
             heapq.heapify(live)
             heap[:] = live  # in place: a caller may still hold the list
         self._dl_stale = 0
+
+    def _waiting_locked(self, entry: tuple[int, int, int, str, str, int]) -> _Fetch | None:
+        """The download that waits by this heap entry; None if the entry is stale."""
+        st = self._fetch_state.get((entry[3], entry[4]))
+        return st if st is not None and not st.active and st.gen == entry[5] else None
 
     @staticmethod
     def _is_export(st: _Fetch) -> bool:
         return bool(st.wanted) and None not in st.wanted
 
     def _waits_as_export_locked(self, entry: tuple[int, int, int, str, str, int]) -> bool:
-        st = self._fetch_state.get((entry[3], entry[4]))
-        return st is not None and not st.active and st.gen == entry[5] and self._is_export(st)
+        st = self._waiting_locked(entry)
+        return st is not None and self._is_export(st)
 
     def _runs_as_export(self, st: _Fetch) -> bool:
         """Whether ``st`` runs for commands only, or did until it was cancelled or answered."""
@@ -467,31 +454,29 @@ class Downloader:
         try:
             while heap:
                 head = heap[0]
-                head_state = self._fetch_state.get((head[3], head[4]))
-                if (head[4] == "preview_source" and head_state is not None and not head_state.active
-                        and head_state.gen == head[5] and self._thumb_workers_full_locked()):
+                st = self._waiting_locked(head)
+                if st is None:
+                    heapq.heappop(heap)
+                    self._dl_stale = max(0, self._dl_stale - 1)
+                    continue
+                if head[4] == "preview_source" and self._thumb_workers_full_locked():
                     # One existing thumbnail worker remains available for a newly
                     # visible photo even when preparation CDN reads are stalled.
                     return None
-                if (viewer_only and self._app_here() and head[0] >= PRIO_EAGER_NEWEST and head_state is not None
-                        and not head_state.active and head_state.gen == head[5]
-                        and sum(tier in VIEWER_TIERS and not st.on_thumb_worker for tier, st in self._running_locked())
+                if (viewer_only and self._app_here() and head[0] >= PRIO_EAGER_NEWEST
+                        and sum(tier in VIEWER_TIERS and not other.on_thumb_worker for tier, other in self._running_locked())
                         >= max(1, VIEWER_DOWNLOAD_WORKERS - 1)):
                     # Read-ahead and `chitra export` never take the last free viewer worker: the
                     # photo the user steps to always finds one. (Without the app nobody steps.)
                     return None
-                _prio, _order, _seq, aid, tier, gen = heapq.heappop(heap)
-                st = self._fetch_state.get((aid, tier))
-                if st is None or st.active or st.gen != gen:
-                    self._dl_stale = max(0, self._dl_stale - 1)
-                    continue
+                heapq.heappop(heap)
                 if self._is_export(st):
                     if export_may_start is None:
                         export_may_start = self._export_may_start_locked(viewer_only=viewer_only)
                     if not export_may_start:
                         held.append(head)  # it waits, and what comes after it doesn't
                         continue
-                return self._start_locked(aid, tier, st, viewer_only=viewer_only)
+                return self._start_locked(*head[3:5], st, viewer_only=viewer_only)
         finally:
             for entry in held:
                 heapq.heappush(heap, entry)
@@ -517,8 +502,7 @@ class Downloader:
             look = limit + min(self._dl_stale, limit)
             while True:
                 queued = [e[3] for e in heapq.nsmallest(look, self._dl_heap)
-                          if (st := self._fetch_state.get((e[3], e[4]))) is not None
-                          and not st.active and st.gen == e[5] and not self._is_export(st)]
+                          if (st := self._waiting_locked(e)) is not None and not self._is_export(st)]
                 if len(queued) >= limit or look >= len(self._dl_heap):
                     return running + queued[:limit]
                 look *= 4  # exports took their places
@@ -630,6 +614,9 @@ class Downloader:
             while not self._stop_event.is_set() and self._onscreen_fetches_locked():
                 self._cond.wait()
 
+    def _given_up(self, asset_id: str, tier: str, gen: int) -> bool:
+        return self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen))
+
     def is_cancelled(self, asset_id: str, tier: str, gen: int) -> bool:
         with self._cond:
             st = self._fetch_state.get((asset_id, tier))
@@ -683,7 +670,7 @@ class Downloader:
 
         session = self._current_session()  # before any request
         try:
-            if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
+            if self._given_up(asset_id, tier, gen):
                 return
 
             for last_try in (False, True):
@@ -710,7 +697,7 @@ class Downloader:
                 except KeysChangedError:
                     if last_try:  # edited again meanwhile
                         raise
-            if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
+            if self._given_up(asset_id, tier, gen):
                 return
             if not written_bytes:
                 failed("Download returned no data")
@@ -721,10 +708,10 @@ class Downloader:
             self._log(f"Blocked video payload in image tier ({tier} {asset_id}): {exc}")
             failed(str(exc))
         except OfflineDeferredError:
-            if self._requeue_offline(key, gen, own=False):
+            if self._requeue_once(key, gen, "offline_retried", own=False):
                 outcome["outcome"] = "requeued"
         except ExportsHeldError as exc:
-            if self._requeue_held(key, gen, own=exc.own):
+            if self._requeue_once(key, gen, "throttled", own=exc.own):
                 outcome["outcome"] = "requeued"
             elif not self.is_cancelled(asset_id, tier, gen):
                 self._log(f"Download failed ({tier} {asset_id}): throttled twice")
@@ -736,7 +723,7 @@ class Downloader:
                 return  # a replaced session's refusal: download it again under the newer one
             if self._is_offline_error(exc):
                 self.hold_offline()
-                if self._requeue_offline(key, gen, own=True):
+                if self._requeue_once(key, gen, "offline_retried", own=True):
                     outcome["outcome"] = "requeued"
                     return
             failed(redact_text(self._error_text(exc)))
@@ -760,29 +747,19 @@ class Downloader:
                         st.requeue_prio = None
                         st.gen = next(self._dl_gen)
                         heapq.heappush(self._heap_for_tier(tier), (st.prio, 0, next(self._dl_seq), asset_id, tier, st.gen))
-                        self._cond.notify_all()
                     else:
                         del self._fetch_state[key]
                     self._cond.notify_all()
 
-    def _requeue_held(self, key: tuple[str, str], gen: int, *, own: bool) -> bool:
-        """Have a throttled export queued again; False if that was its second throttle, or it was cancelled."""
+    def _requeue_once(self, key: tuple[str, str], gen: int, met: str, *, own: bool) -> bool:
+        """Have a throttled or offline download queued again; False if it was cancelled, or if its ``own``
+        request met that before (``met``: the field of _Fetch that says so)."""
         with self._cond:
             st = self._fetch_state.get(key)
             if st is not None and own:
-                if st.throttled:
+                if getattr(st, met):
                     return False
-                st.throttled = True
-        return self.requeue_fetch(key, gen)
-
-    def _requeue_offline(self, key: tuple[str, str], gen: int, *, own: bool) -> bool:
-        """Requeue a download after a DNS/network-unreachable backoff (once per item when ``own``)."""
-        with self._cond:
-            st = self._fetch_state.get(key)
-            if st is not None and own:
-                if st.offline_retried:
-                    return False
-                st.offline_retried = True
+                setattr(st, met, True)
         return self.requeue_fetch(key, gen)
 
     def requeue_fetch(self, key: tuple[str, str], gen: int) -> bool:
@@ -808,65 +785,42 @@ class Downloader:
         tier: str,
         gen: int,
     ) -> int:
-        """Stream response chunks into a temp file and atomically replace target."""
+        """Stream a response, or bytes, into a temp file and atomically replace target."""
         guard_video = tier in ("thumb", "preview_source", "display", "edited")
         emit_progress = tier == "video"
-        expected_total = 0
-        if emit_progress:
-            headers = getattr(resp, "headers", None)
-            if headers is not None and hasattr(headers, "get"):
-                try:
-                    expected_total = max(0, int(headers.get("content-length") or 0))
-                except (TypeError, ValueError):
-                    expected_total = 0
+        length = str(getattr(resp, "headers", {}).get("content-length", ""))
         last_progress_mono = 0.0
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(prefix=PARTIAL_PREFIX, dir=str(target.parent))
         total_bytes = 0
-        replaced = False
         try:
             with os.fdopen(fd, "wb") as handle:
-                iter_content = getattr(resp, "iter_content", None)
-                if callable(iter_content):
-                    header_buf = bytearray()
-                    header_checked = False
-                    for chunk in iter_content(STREAM_CHUNK_BYTES):
-                        if not chunk:
-                            continue
-                        if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
-                            return 0
-                        if guard_video and not header_checked:
-                            header_buf.extend(chunk[: max(0, 12 - len(header_buf))])
-                            if len(header_buf) >= 12:
-                                header_checked = True
-                                if _is_video_ftyp_header(bytes(header_buf[:12])):
-                                    raise _VideoInImageTierError(
-                                        "Refused to cache video container in image tier"
-                                    )
-                        handle.write(chunk)
-                        total_bytes += len(chunk)
-                        self.received += len(chunk)  # progress, for the recording's stalls: may miss a few
-                        if emit_progress:
-                            now_mono = time.monotonic()
-                            if now_mono - last_progress_mono >= ASSET_PROGRESS_MIN_INTERVAL_SEC:
-                                last_progress_mono = now_mono
-                                self._emit({
-                                    "event": "asset_progress",
-                                    "asset_id": asset_id,
-                                    "tier": tier,
-                                    "received": total_bytes,
-                                    "total": expected_total,
-                                }, self._waiting((asset_id, tier), gen))
-                else:
-                    raw = resp.content if hasattr(resp, "content") else bytes(resp)
-                    if not raw:
+                header = b""
+                for chunk in (resp,) if isinstance(resp, bytes) else resp.iter_content(STREAM_CHUNK_BYTES):
+                    if not chunk:
+                        continue
+                    if self._given_up(asset_id, tier, gen):
                         return 0
-                    if guard_video and _is_video_ftyp_header(raw[:12]):
-                        raise _VideoInImageTierError("Refused to cache video container in image tier")
-                    handle.write(raw)
-                    total_bytes = len(raw)
+                    if guard_video and len(header) < 12:
+                        header += chunk[: 12 - len(header)]
+                        if _is_video_ftyp_header(header):
+                            raise _VideoInImageTierError("Refused to cache video container in image tier")
+                    handle.write(chunk)
+                    total_bytes += len(chunk)
+                    self.received += len(chunk)  # progress, for the recording's stalls: may miss a few
+                    if emit_progress:
+                        now_mono = time.monotonic()
+                        if now_mono - last_progress_mono >= ASSET_PROGRESS_MIN_INTERVAL_SEC:
+                            last_progress_mono = now_mono
+                            self._emit({
+                                "event": "asset_progress",
+                                "asset_id": asset_id,
+                                "tier": tier,
+                                "received": total_bytes,
+                                "total": int(length) if length.isdecimal() else 0,
+                            }, self._waiting((asset_id, tier), gen))
 
-                if total_bytes <= 0 or self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
+                if total_bytes <= 0 or self._given_up(asset_id, tier, gen):
                     return 0
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -875,17 +829,9 @@ class Downloader:
                 if self._stop_event.is_set():
                     return 0
                 os.replace(tmp_name, target)
-            replaced = True
             return total_bytes
         finally:
-            if not replaced:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-            close_fn = getattr(resp, "close", None)
-            if callable(close_fn):
-                try:
-                    close_fn()
-                except Exception:
-                    pass
+            with contextlib.suppress(OSError):  # already gone, unless this failed
+                os.unlink(tmp_name)
+            with contextlib.suppress(Exception):
+                resp.close()

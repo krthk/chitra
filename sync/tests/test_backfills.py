@@ -4,20 +4,17 @@ What each stores is tested in test_media_kinds.py and test_asset_details.py."""
 
 from __future__ import annotations
 
-import contextlib
 import itertools
 import sqlite3
-import tempfile
 import threading
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 from fake_cloudkit import FakeZone
 from pyicloud.services.photos.exceptions import PhotosAuthError
-from scale_harness import make_server
+from scale_harness import CatalogCase, make_server
 
 from chitra_sync import records as records_mod
 from chitra_sync import reading as reading_mod
@@ -32,16 +29,7 @@ ALWAYS, NEVER = 0.0, float("inf")  # for CATALOG_BATCH_MIN_INTERVAL_SEC
 START = {"cmd": "sync_start", "mode": "incremental"}
 
 
-class BackfillTests(unittest.TestCase):
-    def new_catalog(self) -> None:
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.tmp = Path(folder.name)
-
-    def sql(self, sql: str, *args: Any) -> list[tuple]:
-        with contextlib.closing(sqlite3.connect(self.tmp / "catalog.db")) as conn, conn:
-            return conn.execute(sql, args).fetchall()
-
+class BackfillTests(CatalogCase):
     def crawl(self, zone: FakeZone) -> None:
         srv, _, _ = make_server(self.tmp, [zone])
         with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
@@ -50,7 +38,7 @@ class BackfillTests(unittest.TestCase):
 
     def upgraded_catalog(self, count: int, owed: tuple[str, ...]) -> FakeZone:
         """A new catalog as migrations 008 and 017 leave one synced before them."""
-        self.new_catalog()
+        self.setUp()  # a folder of its own
         zone = FakeZone(count=count, video_every=12)
         zone.asset_details = {k: {"viewCount": k + 1} for k in range(count)}
         self.crawl(zone)
@@ -73,7 +61,7 @@ class BackfillTests(unittest.TestCase):
         """The catalog holds what a fresh crawl of the zone stores, and owes nothing."""
         self.assertEqual([self.cursor(name)[0] for name in (MEDIA, DETAILS)], [1, 1])
         got, upgraded = self.content(), self.tmp
-        self.new_catalog()
+        self.setUp()  # a folder of its own
         self.crawl(zone)
         self.assertEqual(got, self.content())
         self.tmp = upgraded

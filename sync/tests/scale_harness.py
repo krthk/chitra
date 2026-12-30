@@ -36,8 +36,10 @@ import sys
 import tempfile
 import threading
 import time
+import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -233,6 +235,86 @@ def make_server(tmp: Path, zones: list[FakeZone], sink: EventSink | None = None)
     )
     srv._do_auth_resume("scale@example.com")
     return srv, sink, service
+
+
+class CatalogCase(unittest.TestCase):
+    """A test with a catalog of its own."""
+
+    PREFETCH = 0  # thumbnails a sync queues by itself
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        self.db = self.tmp / "catalog.db"
+
+    def sync_once(self, zone: FakeZone, sink: EventSink | None = None, logs: list[str] | None = None) -> EventSink:
+        """One sync of a sidecar that starts and ends with it."""
+        srv, sink, _ = make_server(self.tmp, [zone], sink)
+        if logs is not None:
+            srv._log = logs.append  # type: ignore[method-assign]
+        try:
+            with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", self.PREFETCH):
+                srv._run_sync("incremental")
+        finally:
+            srv.shutdown()
+        return sink
+
+    def sql(self, sql: str, *args: Any) -> list[tuple]:
+        with contextlib.closing(sqlite3.connect(self.tmp / "catalog.db")) as conn, conn:
+            return conn.execute(sql, args).fetchall()
+
+
+class LiveSyncCase(CatalogCase):
+    """A sidecar that stays between the syncs of ``self.zone``."""
+
+    REQUESTS = ""  # the zone's list of the requests ``sync`` returns
+
+    def setUp(self) -> None:
+        if getattr(self, "srv", None) is not None:  # a subtest starting over
+            self.srv.shutdown()
+        super().setUp()
+        self.zone = FakeZone(count=20, changes_page=3)
+        self.zones = [self.zone]
+        self.srv: Any = None
+        self.addCleanup(lambda: self.srv and self.srv.shutdown())
+
+    def restart(self) -> None:
+        if self.srv is not None:
+            self.srv.shutdown()
+        self.srv, self.sink, _ = make_server(self.tmp, self.zones)
+
+    def sync(self, on_rpc: Any = None) -> list[str | None]:
+        """One sync_start on the sync thread, until it ends. The tokens of its REQUESTS."""
+        if self.srv is None:
+            self.restart()
+        requests = getattr(self.zone, self.REQUESTS)
+        asked = len(requests)
+        self.zone.fault_hook = (lambda kind, _offset: on_rpc(kind)) if on_rpc else None
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
+            self.srv.handle_command({"cmd": "sync_start", "mode": "incremental"})
+            self.srv._sync_thread.join(timeout=30)  # a guard against a hang
+        self.assertFalse(self.srv._sync_thread.is_alive())
+        self.zone.fault_hook = None
+        return requests[asked:]
+
+    @staticmethod
+    def at(kind: str, count: int, action: Any) -> Any:
+        """An on_rpc that runs ``action`` at the ``count``-th request of a kind."""
+        seen = []
+
+        def on_rpc(rpc: str) -> None:
+            if rpc == kind:
+                seen.append(rpc)
+                if len(seen) == count:
+                    action()
+        return on_rpc
+
+    @staticmethod  # not named fail(): assertEqual calls that
+    def raising(exc: Exception) -> Any:
+        def action() -> None:
+            raise exc
+        return action
 
 
 def db_active_names(db_path: Path, zone: str = "PrimarySync") -> set[str]:

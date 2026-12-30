@@ -73,6 +73,11 @@ class Fault(Exception):
     """Raised by fault hooks to simulate a network failure at a chosen point."""
 
 
+def file_answer(status: int, content: bytes) -> Any:
+    return SimpleNamespace(status_code=status, headers={}, content=content, close=lambda: None,
+                           iter_content=lambda _size: [content])
+
+
 class FakeTransport(BaseAdapter):
     """Answers requests in order from (status, body) pairs, or with what a function returns
     for each request; an exception is raised instead. A third item adds response headers."""
@@ -844,7 +849,7 @@ class FakeZone:
         self.crop_requests.append(crop_id)
         self.rpc("face", 0)
         status = self.crop_status.get(crop_id, 410 if int(number) <= self.crop_urls_expired_up_to else 200)
-        return SimpleNamespace(status_code=status, content=self.crop_file(crop_id) if status == 200 else b"")
+        return file_answer(status, self.crop_file(crop_id) if status == 200 else b"")
 
     def edited_file_request(self, method: str, url: str, **_: Any) -> Any:
         """A file as edited, which isn't the CPLMaster's: that is what download() gives."""
@@ -854,7 +859,7 @@ class FakeZone:
             self.downloads.append((name, file))
         status = self.edited_file_status.get(
             file.partition(".")[0], 410 if int(number) <= self.edited_urls_expired_up_to else 200)
-        return SimpleNamespace(status_code=status, headers={}, content=self.photo_file(name, file))
+        return file_answer(status, self.photo_file(name, file))
 
     @staticmethod
     def photo_file(name: str, file: str) -> bytes:

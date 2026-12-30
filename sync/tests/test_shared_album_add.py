@@ -3,10 +3,8 @@
 
 import base64
 import datetime as dt
-import io
 import json
 import sqlite3
-import tempfile
 import threading
 import time
 import unittest
@@ -24,8 +22,8 @@ from chitra_sync import server as server_mod
 from chitra_sync import writing as writing_mod
 from chitra_sync.db import sharded_rel_path
 from chitra_sync.server import SyncServer
-from test_libraries import CloudKitHosts
-from test_server import _FakeAsset, _parse_events
+from test_libraries import CloudKitHosts, HostsCase
+from test_server import _FakeAsset
 
 STREAMS = "https://streams.invalid/1/sharedstreams/"
 CDN = "https://cvws.icloud-content.com/"
@@ -128,50 +126,35 @@ class Hosts(CloudKitHosts):
                 "masterRef": {"value": {"recordName": f"SM_{name}"}}}})]}
 
 
-class SharedAlbumRig(unittest.TestCase):
+class SharedAlbumRig(HostsCase):
     """A server signed in to the fake hosts, with the Shared Album MINE that takes posts."""
 
+    HOSTS = Hosts
+
     def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.hosts = Hosts(str(self.root / "cookies"))
+        super().setUp()
         self.hosts.stream("MINE")
-        self.out, self.err = io.StringIO(), io.StringIO()
         self.srv = self.start_server()
         self.list_albums()
         for name, value in (("SHARED_POST_POLL_S", 0.0), ("SHARED_POST_WAIT_S", 120.0)):
-            patcher = patch.object(writing_mod, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(patch.object(writing_mod, name, value))
         self.forget()
 
     # --- Helpers ---------------------------------------------------------------------------
 
-    def start_server(self) -> SyncServer:
-        """A server on the catalog, signed in to the hosts, with the app connected and its libraries open."""
-        srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
-                         session_dir=self.root / "session", out_stream=self.out, err_stream=self.err)
-        self.addCleanup(srv.shutdown)
-        srv.db.claim_library("", "synthetic")
-        srv._api = SimpleNamespace(photos=self.hosts.photos)
-        srv._auth_ready.set()
-        srv.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
+    def start_server(self, **hello: Any) -> SyncServer:
+        srv = super().start_server(**hello)
         srv._ensure_libraries()
         return srv
 
     def forget(self) -> None:
+        super().forget()
         self.hosts.shared.clear()
         self.hosts.requests.clear()
-        self.out.seek(0)
-        self.out.truncate()
 
     def list_albums(self) -> None:
         """What every sync does first about Shared Albums."""
         self.srv._discover_shared_albums(self.srv._shared_stream_lib)
-
-    def events(self, *names: str) -> list[dict[str, Any]]:
-        return [e for e in _parse_events(self.out) if not names or e.get("event") in names]
 
     def sql(self, query: str, *values: Any) -> list[tuple]:
         with self.srv.db._lock:
@@ -974,9 +957,10 @@ class SharedAlbumAddTests(SharedAlbumRig):
         self.assertEqual(self.events("albums_updated"), [])
         self.assertEqual(self.sql("SELECT revision FROM catalog_revision"), revision)  # the app reads nothing again
 
-    def test_stalled_shared_album_listing_before_post_times_out_cleanly(self) -> None:
+    def stalling_host(self) -> Any:
+        """A host that takes a request and never answers, for a session with a short timeout."""
         from chitra_sync import sessionguard
-        from test_timeouts import BOUND_SEC, SHORT_TIMEOUT, StallingHost
+        from test_timeouts import SHORT_TIMEOUT, StallingHost
 
         self.photo("P1")
         host = StallingHost()
@@ -986,21 +970,26 @@ class SharedAlbumAddTests(SharedAlbumRig):
             guard = self.srv._claim_session(api)
             self.assertIsNotNone(guard)
             self.srv._api, self.srv._api_guard = api, guard
-        self.srv._shared_stream_lib = PhotoStreamLibrary(self.hosts.photos, f"{host.base_url}/webgetalbumslist")
+        return host
+
+    def add_against(self, host: Any) -> dict[str, Any]:
+        """The reply to adding P1, which must come although ``host`` stalls."""
+        from test_timeouts import BOUND_SEC
 
         self.srv.handle_command({"cmd": "shared_album_add", "id": 42, "album_id": "MINE", "asset_ids": ["P1"]})
-        done = threading.Event()
-        def wait_reply() -> None:
-            while not self.events("shared_album_added") and not done.is_set():
-                done.wait(0.02)
-        t = threading.Thread(target=wait_reply, daemon=True)
-        t.start()
-        t.join(timeout=BOUND_SEC)
-        done.set()
+        deadline = time.monotonic() + BOUND_SEC
+        while not self.events("shared_album_added") and time.monotonic() < deadline:
+            time.sleep(0.02)
         replies = self.events("shared_album_added")
         self.assertTrue(replies, "shared_album_add stalled instead of timing out")
-        reply = replies[-1]
         self.assertTrue(host.accepted.is_set())
+        return replies[-1]
+
+    def test_stalled_shared_album_listing_before_post_times_out_cleanly(self) -> None:
+        host = self.stalling_host()
+        self.srv._shared_stream_lib = PhotoStreamLibrary(self.hosts.photos, f"{host.base_url}/webgetalbumslist")
+
+        reply = self.add_against(host)
         self.assertFalse(reply["ok"])
         self.assertEqual(reply["code"], "shared_album_add_failed")
         self.assertEqual(reply["added"], [])
@@ -1009,17 +998,7 @@ class SharedAlbumAddTests(SharedAlbumRig):
         self.assertTrue(self.srv._auth_ready.is_set())
 
     def test_stalled_shared_album_readback_after_post_times_out_without_reposting(self) -> None:
-        from chitra_sync import sessionguard
-        from test_timeouts import BOUND_SEC, SHORT_TIMEOUT, StallingHost
-
-        self.photo("P1")
-        host = StallingHost()
-        self.addCleanup(host.close)
-        api = SimpleNamespace(session=self.hosts.photos.session, photos=self.hosts.photos)
-        with patch.object(sessionguard, "DEFAULT_TIMEOUT", SHORT_TIMEOUT):
-            guard = self.srv._claim_session(api)
-            self.assertIsNotNone(guard)
-            self.srv._api, self.srv._api_guard = api, guard
+        host = self.stalling_host()
 
         calls = 0
         real_list = self.srv._list_shared_albums
@@ -1033,20 +1012,7 @@ class SharedAlbumAddTests(SharedAlbumRig):
 
         with patch.object(self.srv, "_list_shared_albums", list_then_stall), \
                 patch.object(self.srv, "_sync_after_upload"):
-            self.srv.handle_command({"cmd": "shared_album_add", "id": 43, "album_id": "MINE", "asset_ids": ["P1"]})
-            done = threading.Event()
-            def wait_reply() -> None:
-                while not self.events("shared_album_added") and not done.is_set():
-                    done.wait(0.02)
-            t = threading.Thread(target=wait_reply, daemon=True)
-            t.start()
-            t.join(timeout=BOUND_SEC)
-            done.set()
-
-        replies = self.events("shared_album_added")
-        self.assertTrue(replies, "shared_album_add readback stalled instead of timing out")
-        reply = replies[-1]
-        self.assertTrue(host.accepted.is_set())
+            reply = self.add_against(host)
         self.assertTrue(reply["ok"])
         self.assertEqual(reply["added"], ["P1"])
         self.assertEqual(reply["failed"], [])

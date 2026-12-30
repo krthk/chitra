@@ -564,14 +564,14 @@ class ExportDownloadTests(unittest.TestCase):
                 return sent(get_kind, lambda: None, lambda: _answer(status, {"Retry-After": "60"}))
 
         self.cdn.answer = answer
-        requeue = downloads._requeue_held
+        requeue = downloads._requeue_once
 
-        def requeued(key: tuple[str, str], gen: int, *, own: bool) -> bool:
+        def requeued(key: tuple[str, str], gen: int, met: str, *, own: bool) -> bool:
             if own:
                 charged.append(key[0])
-            return requeue(key, gen, own=own)
+            return requeue(key, gen, met, own=own)
 
-        downloads._requeue_held = requeued
+        downloads._requeue_once = requeued
         self.fetch(ids, tier)
         self.wait(lambda: self.held() and not self.running_exports(), "the throttle")
         before = len(requests_sent)

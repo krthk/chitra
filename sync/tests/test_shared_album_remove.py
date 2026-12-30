@@ -3,30 +3,25 @@ catalog says the user may take out, with the real ``shared_album_writes`` and py
 Only the hosts are fake."""
 
 import contextlib
-import io
 import sqlite3
-import tempfile
 import threading
 import unittest
-from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import requests
 
-from chitra_sync.server import SyncServer
+from test_libraries import HostsCase
 from test_server import _parse_events
 from test_shared_album_add import Hosts
 
 
-class SharedAlbumRemoveTests(unittest.TestCase):
+class SharedAlbumRemoveTests(HostsCase):
+    HOSTS = Hosts
+
     def setUp(self) -> None:
         """MINE is the user's own album. THEIRS is someone else's, where the user (ME) posted some."""
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.hosts = Hosts(str(self.root / "cookies"))
+        super().setUp()
         self.hosts.stream("MINE")
         self.hosts.stream("THEIRS", "subscribed", "1")
         self.post("MINE", "ME", "a", "b")
@@ -40,14 +35,7 @@ class SharedAlbumRemoveTests(unittest.TestCase):
     # --- Helpers ---------------------------------------------------------------------------
 
     def start_sidecar(self) -> None:
-        self.out, self.err = io.StringIO(), io.StringIO()
-        self.srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
-                              session_dir=self.root / "session", out_stream=self.out, err_stream=self.err)
-        self.addCleanup(self.srv.shutdown)
-        self.srv.db.claim_library("", "synthetic")
-        self.srv._api = SimpleNamespace(photos=self.hosts.photos)
-        self.srv._auth_ready.set()
-        self.srv.handle_command({"cmd": "hello", "id": 1, "icloud_writes": True})
+        super().start_sidecar()
         self.srv._ensure_libraries()
 
     def post(self, album: str, who: str, *names: str) -> None:
@@ -60,9 +48,8 @@ class SharedAlbumRemoveTests(unittest.TestCase):
         self.srv._sync_shared_albums(self.srv._shared_stream_lib)
 
     def forget(self) -> None:
+        super().forget()
         self.hosts.shared.clear()
-        self.out.seek(0)
-        self.out.truncate()
 
     def events(self, *names: str) -> list[dict[str, Any]]:
         """What was said, the covers' downloads aside."""

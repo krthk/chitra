@@ -4,16 +4,11 @@ libraries and session over fake hosts: CloudKit and the Shared Albums host."""
 from __future__ import annotations
 
 import collections
-import io
-import tempfile
 import unittest
 import unittest.mock
-from pathlib import Path
-from types import SimpleNamespace
 
 from chitra_sync import reading as reading_mod
-from chitra_sync import server as server_mod
-from chitra_sync.server import SyncServer
+from test_libraries import HostsCase
 from test_server import _parse_events
 from test_shared_album_add import Hosts
 
@@ -21,34 +16,25 @@ LISTING = "webgetalbumslist"
 ALBUM_LISTING = "CPLAlbumByPositionLive"
 
 
-class AlbumRequestTests(unittest.TestCase):
+class AlbumRequestTests(HostsCase):
+    HOSTS = Hosts
+
     def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        super().setUp()
         # A Shared Library account: the personal zone, its Shared Library and one shared with it.
-        self.hosts = Hosts(str(self.root / "cookies"))
         self.hosts.photos_in = {"PrimarySync": ["P1", "P2"]}
         self.hosts.album("TRIP", "Trip")
         self.hosts.member("P1", "TRIP")
         self.hosts.stream("MINE")
         self.hosts.streams["MINE"]["posts"] = ["S1.jpg"]
-        self.out, self.err = io.StringIO(), io.StringIO()
-        self.srv = SyncServer(db_path=self.root / "catalog.db", cache_dir=self.root / "cache",
-                              session_dir=self.root / "session", out_stream=self.out, err_stream=self.err)
-        self.addCleanup(self.srv.shutdown)
-        self.srv.db.claim_library("", "synthetic")
-        self.srv._api = SimpleNamespace(photos=self.hosts.photos)
-        self.srv._auth_ready.set()
-        self.srv.handle_command({"cmd": "hello", "id": 1, "icloud_writes": False})
+        self.srv = self.start_server(icloud_writes=False)
 
     # --- Helpers ---------------------------------------------------------------------------
 
     def forget(self) -> None:
+        super().forget()
         self.hosts.shared.clear()
         self.hosts.requests.clear()
-        self.out.seek(0)
-        self.out.truncate()
 
     def sent(self) -> list[str]:
         """Each CloudKit request in order, by what it asks for."""

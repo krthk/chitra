@@ -46,6 +46,14 @@ SHARED_POST_POLL_S = 2.0
 POSTING_DIR = "posting"  # in the cache's folder: the file being posted
 
 
+def _name_ok(name: Any) -> bool:
+    return isinstance(name, str) and bool(name)
+
+
+def _names_ok(ids: Any, most: int) -> bool:
+    return isinstance(ids, list) and 0 < len(ids) <= most and all(map(_name_ok, ids))
+
+
 class CloudKitWriting:
     """iCloud write orchestration mixed into SyncServer."""
 
@@ -73,29 +81,63 @@ class CloudKitWriting:
             raise
         return thread
 
+    def _accept_write(self, reply: dict[str, Any], empty: dict[str, list[Any]], valid: bool, capability: str,
+                      flags: tuple[str, ...], name: str, write: Callable[..., None], *args: Any,
+                      ids: Any = None, takes_it: Callable[[str], Any] | None = None) -> threading.Thread | None:
+        """Start ``write`` for the photos ``ids``, or answer why not, with the ``empty`` lists that its answer
+        has. ``flags``: the one that is set while it runs, then those of the writes it takes turns with.
+        ``takes_it`` asks the catalog whether the album is there and takes such a write."""
+        if not valid:
+            code = "invalid_request"
+        elif not self.capabilities()[capability]:
+            code = "writes_unavailable"
+        else:
+            with self._favorite_lock:
+                if any(getattr(self, flag) for flag in flags) or self._stop_event.is_set():
+                    code = "write_busy"
+                elif takes_it and not takes_it(reply["album_id"]):  # asked here: a delete may have just ended
+                    code = "album_unavailable"
+                else:
+                    setattr(self, flags[0], True)
+                    photos = () if ids is None else (list(dict.fromkeys(ids)),)
+                    try:
+                        return self._start_write(name, write, reply, *photos, *args)
+                    except BaseException:
+                        setattr(self, flags[0], False)  # nothing was sent; the error goes back as command_failed
+                        raise
+        self._emit({**reply, "ok": False, "code": code, **empty})
+        return None
+
+    def _may_write(self, api: Any, capability: str) -> bool:
+        """Whether a write that began under the session ``api`` may send its next request."""
+        return self._api is api and self.capabilities()[capability] and not self._stop_event.is_set()
+
+    def _library_to_write_to(self) -> Any:
+        lib = self._uploader._personal_library()
+        if lib is None:
+            raise ValueError("iCloud library unavailable")
+        return lib
+
+    def _note_refused(self, what: str, refused: dict[str, str], failed: dict[str, str]) -> bool:
+        """Put the photos of one request that aren't confirmed in ``failed``; whether iCloud's answer left
+        one out, which ends the run."""
+        if refused:
+            self._log(f"{what}: iCloud didn't take {len(refused)} photos: {', '.join(sorted(set(refused.values())))}")
+        codes = {NOT_ACKNOWLEDGED: "not_confirmed", UNAVAILABLE: "unavailable"}
+        failed.update({i: codes.get(code, "refused") for i, code in refused.items()})
+        return NOT_ACKNOWLEDGED in refused.values()
+
     def _start_asset_write(self, msg: dict[str, Any]) -> None:
         """``set_favorite`` or ``delete_asset``, for one photo or many."""
         deletion = msg["cmd"] == "delete_asset"
         reply = {"event": "delete_result" if deletion else "favorite_result", "id": msg.get("id"),
                  "source_id": msg.get("source_id"), **({} if deletion else {"favorite": msg.get("favorite")})}
         ids = msg.get("asset_ids")
-        code = ""
-        if (msg.get("source_id") != "icloud" or not isinstance(ids, list) or not 0 < len(ids) <= ASSET_WRITE_MAX
-                or not all(isinstance(i, str) and i for i in ids)
-                or not (deletion or type(msg.get("favorite")) is bool)):
-            code = "invalid_request"
-        elif not self.capabilities()["canDelete" if deletion else "canFavorite"]:
-            code = "writes_unavailable"
-        else:
-            with self._favorite_lock:
-                if self._asset_write_busy or self._stop_event.is_set():
-                    code = "write_busy"
-                else:
-                    self._asset_write_busy = True
-                    self._asset_write_thread = self._start_write(
-                        "chitra-asset-write", self._write_assets, reply, list(dict.fromkeys(ids)))
-        if code:
-            self._emit({**reply, "ok": False, "code": code, "done": [], "failed": []})
+        valid = (msg.get("source_id") == "icloud" and _names_ok(ids, ASSET_WRITE_MAX)
+                 and (deletion or type(msg.get("favorite")) is bool))
+        self._asset_write_thread = self._accept_write(
+            reply, {"done": [], "failed": []}, valid, "canDelete" if deletion else "canFavorite",
+            ("_asset_write_busy",), "chitra-asset-write", self._write_assets, ids=ids) or self._asset_write_thread
 
     def _write_assets(self, reply: dict[str, Any], ids: list[str]) -> None:
         """Favorite, unfavorite or delete photos, a batch of one library at a time.
@@ -146,14 +188,8 @@ class CloudKitWriting:
                                      for at in range(0, len(wanted), ASSET_WRITE_BATCH)]:
                 refused = update_assets(
                     libraries[zone_name], batch, field, value, on_done=lambda got, z=zone_name: record(z, got),
-                    authorize=lambda: self._api is api and self.capabilities()[capability]
-                    and not self._stop_event.is_set())
-                if refused:
-                    self._log(f"{what} write: iCloud didn't take {len(refused)} photos: "
-                              f"{', '.join(sorted(set(refused.values())))}")
-                codes = {NOT_ACKNOWLEDGED: "not_confirmed", UNAVAILABLE: "unavailable"}
-                failed.update({i: codes.get(code, "refused") for i, code in refused.items()})
-                if NOT_ACKNOWLEDGED in refused.values():
+                    authorize=lambda: self._may_write(api, capability))
+                if self._note_refused(f"{what} write", refused, failed):
                     break
         except Exception as exc:
             refusal = exc
@@ -185,23 +221,8 @@ class CloudKitWriting:
 
     def _start_album_create(self, msg: dict[str, Any]) -> None:
         reply = {"event": "album_created", "id": msg.get("id"), "title": msg.get("title")}
-        if not album_title_ok(msg.get("title")):
-            self._emit({**reply, "ok": False, "code": "invalid_request"})
-            return
-        if not self.capabilities()["canAlbums"]:
-            self._emit({**reply, "ok": False, "code": "writes_unavailable"})
-            return
-        with self._favorite_lock:
-            if self._album_create_busy or self._stop_event.is_set():
-                self._emit({**reply, "ok": False, "code": "write_busy"})
-                return
-            self._album_create_busy = True
-        try:
-            self._start_write("chitra-album-create", self._write_album_create, reply)
-        except BaseException:
-            with self._favorite_lock:
-                self._album_create_busy = False  # nothing was sent; the error goes back as command_failed
-            raise
+        self._accept_write(reply, {}, album_title_ok(msg.get("title")), "canAlbums", ("_album_create_busy",),
+                           "chitra-album-create", self._write_album_create)
 
     def _write_album_create(self, reply: dict[str, Any]) -> None:
         result = {**reply, "ok": False, "code": "album_create_failed"}
@@ -209,13 +230,8 @@ class CloudKitWriting:
         api = session[0]
         began = recording.clock()
         try:
-            lib = self._uploader._personal_library()
-            if lib is None:
-                raise ValueError("iCloud library unavailable")
             album_id = create_album(
-                lib, reply["title"],
-                authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
-                and not self._stop_event.is_set(),
+                self._library_to_write_to(), reply["title"], authorize=lambda: self._may_write(api, "canAlbums"),
                 recovered=lambda gaps: self._log("Album create: iCloud's reply lacked or differed in "
                                                  f"{', '.join(gaps)}; found the album stored as sent"))
             if self._retired:  # signed out meanwhile: this catalog is someone else's now
@@ -236,31 +252,12 @@ class CloudKitWriting:
     def _start_album_add(self, msg: dict[str, Any]) -> None:
         reply = {"event": "album_added", "id": msg.get("id"), "album_id": msg.get("album_id")}
         album_id, ids = msg.get("album_id"), msg.get("asset_ids")
-        code = ""
-        if (not isinstance(album_id, str) or not album_id or not isinstance(ids, list)
-                or not 0 < len(ids) <= ALBUM_ADD_MAX or not all(isinstance(i, str) and i for i in ids)):
-            code = "invalid_request"
-        elif not self.capabilities()["canAlbums"]:
-            code = "writes_unavailable"
-        else:
-            with self._favorite_lock:
-                if self._album_add_busy or self._album_delete_busy or self._stop_event.is_set():
-                    code = "write_busy"
-                elif not self.db.upload_album(album_id):  # asked here: a delete may have just ended
-                    code = "album_unavailable"
-                else:
-                    self._album_add_busy = True
-        if code:
-            self._emit({**reply, "ok": False, "code": code, "added": [], "failed": []})
-            return
-        try:
-            with self._waiting_lock:  # as the add is accepted: a Cancel Adding from now on covers it
-                cancels = self._waiting_cancels
-            self._start_write("chitra-album-add", self._write_album_add, reply, list(dict.fromkeys(ids)), cancels)
-        except BaseException:
-            with self._favorite_lock:
-                self._album_add_busy = False  # nothing was sent; the error goes back as command_failed
-            raise
+        with self._waiting_lock:  # as the add is accepted: a Cancel Adding from now on covers it
+            cancels = self._waiting_cancels
+        self._accept_write(
+            reply, {"added": [], "failed": []}, _name_ok(album_id) and _names_ok(ids, ALBUM_ADD_MAX), "canAlbums",
+            ("_album_add_busy", "_album_delete_busy"), "chitra-album-add", self._write_album_add, cancels,
+            ids=ids, takes_it=self.db.upload_album)
 
     def _write_album_add(self, reply: dict[str, Any], ids: list[str], cancels: int) -> None:
         """Put photos of the Personal or the Shared Library in an album of the Personal library, a
@@ -303,21 +300,13 @@ class CloudKitWriting:
             mine = self.db.album_candidates(ids)
             failed = {i: "not_addable" for i in ids if i not in mine}
             wanted = [i for i in ids if i in mine]
-            lib = self._uploader._personal_library() if wanted else None
-            if wanted and lib is None:
-                raise ValueError("iCloud library unavailable")
+            lib = self._library_to_write_to() if wanted else None
             for start in range(0, len(wanted), ALBUM_ADD_BATCH):
                 refused = add_batch_to_album(
                     lib, wanted[start:start + ALBUM_ADD_BATCH], album_id, on_added=record,
-                    on_unavailable=leave_out,
-                    authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
-                    and not self._stop_event.is_set(),
+                    on_unavailable=leave_out, authorize=lambda: self._may_write(api, "canAlbums"),
                     on_busy=lambda code: self._log(f"Album add: iCloud was busy ({code}); sending again shortly"))
-                if refused:
-                    self._log(f"Album add: iCloud didn't take {len(refused)} photos: {', '.join(sorted(set(refused.values())))}")
-                failed.update({i: "not_confirmed" if code == NOT_ACKNOWLEDGED else "refused"
-                               for i, code in refused.items()})
-                if NOT_ACKNOWLEDGED in refused.values():
+                if self._note_refused("Album add", refused, failed):
                     break
         except Exception as exc:
             self._report_refused(session, exc)
@@ -378,8 +367,8 @@ class CloudKitWriting:
             cancels = self._waiting_cancels
 
         def authorize() -> bool:
-            return (self._api is api and self.capabilities()["canAlbums"] and not self._stop_event.is_set()
-                    and not self._sync_stopping() and self._waiting_cancels == cancels and self._may_write_waiting())
+            return (self._may_write(api, "canAlbums") and not self._sync_stopping()
+                    and self._waiting_cancels == cancels and self._may_write_waiting())
 
         changed: set[str] = set()
         try:
@@ -485,28 +474,10 @@ class CloudKitWriting:
     def _start_album_delete(self, msg: dict[str, Any]) -> None:
         album_id = msg.get("album_id")
         reply = {"event": "album_deleted", "id": msg.get("id"), "album_id": album_id}
-        code = ""
-        if not isinstance(album_id, str) or not album_id:
-            code = "invalid_request"
-        elif not self.capabilities()["canAlbums"]:
-            code = "writes_unavailable"
-        else:
-            with self._favorite_lock:
-                # Adds, removals and deletes take turns: photos may be on their way into this very album.
-                if self._album_delete_busy or self._album_add_busy or self._stop_event.is_set():
-                    code = "write_busy"
-                elif not self.db.upload_album(album_id):  # nor a folder or a Shared Album: only what takes photos
-                    code = "album_unavailable"
-                else:
-                    self._album_delete_busy = True
-                    try:
-                        self._album_delete_thread = self._start_write(  # shutdown() waits for it
-                            "chitra-album-delete", self._write_album_delete, reply)
-                    except BaseException:
-                        self._album_delete_busy = False  # nothing was sent; the error goes back as command_failed
-                        raise
-        if code:
-            self._emit({**reply, "ok": False, "code": code})
+        # Adds, removals and deletes take turns: photos may be on their way into this very album.
+        self._album_delete_thread = self._accept_write(  # shutdown() waits for it
+            reply, {}, _name_ok(album_id), "canAlbums", ("_album_delete_busy", "_album_add_busy"),
+            "chitra-album-delete", self._write_album_delete, takes_it=self.db.upload_album) or self._album_delete_thread
 
     def _write_album_delete(self, reply: dict[str, Any]) -> None:
         """Delete a user album in iCloud, then in the catalog. No photo changes."""
@@ -515,12 +486,8 @@ class CloudKitWriting:
         api = session[0]
         began = recording.clock()
         try:
-            lib = self._uploader._personal_library()
-            if lib is None:
-                raise ValueError("iCloud library unavailable")
-            delete_album(lib, reply["album_id"],
-                         authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
-                         and not self._stop_event.is_set())
+            delete_album(self._library_to_write_to(), reply["album_id"],
+                         authorize=lambda: self._may_write(api, "canAlbums"))
             result["code"] = "not_confirmed"  # gone in iCloud, whatever comes of the catalog
             if self._retired:  # signed out meanwhile: this catalog is someone else's now
                 return
@@ -546,33 +513,10 @@ class CloudKitWriting:
     def _start_album_remove(self, msg: dict[str, Any]) -> None:
         album_id, ids = msg.get("album_id"), msg.get("asset_ids")
         reply = {"event": "album_removed", "id": msg.get("id"), "album_id": album_id}
-        code = ""
-        if not self._removal_ok(album_id, ids):
-            code = "invalid_request"
-        elif not self.capabilities()["canAlbums"]:
-            code = "writes_unavailable"
-        else:
-            with self._favorite_lock:
-                if self._album_add_busy or self._album_delete_busy or self._stop_event.is_set():
-                    code = "write_busy"
-                elif not self.db.upload_album(album_id):  # asked here: a delete may have just ended
-                    code = "album_unavailable"
-                else:
-                    self._album_add_busy = True
-                    try:
-                        self._album_remove_thread = self._start_write(  # shutdown() waits for it
-                            "chitra-album-remove", self._write_album_remove, reply, list(dict.fromkeys(ids)))
-                    except BaseException:
-                        self._album_add_busy = False  # nothing was sent; the error goes back as command_failed
-                        raise
-        if code:
-            self._emit({**reply, "ok": False, "code": code, "removed": [], "failed": []})
-
-    @staticmethod
-    def _removal_ok(album_id: Any, ids: Any) -> bool:
-        """Whether an album_remove or shared_album_remove is well formed."""
-        return (isinstance(album_id, str) and bool(album_id) and isinstance(ids, list)
-                and 0 < len(ids) <= ALBUM_REMOVE_MAX and all(isinstance(i, str) and i for i in ids))
+        self._album_remove_thread = self._accept_write(  # shutdown() waits for it
+            reply, {"removed": [], "failed": []}, _name_ok(album_id) and _names_ok(ids, ALBUM_REMOVE_MAX), "canAlbums",
+            ("_album_add_busy", "_album_delete_busy"), "chitra-album-remove", self._write_album_remove,
+            ids=ids, takes_it=self.db.upload_album) or self._album_remove_thread
 
     def _write_album_remove(self, reply: dict[str, Any], ids: list[str]) -> None:
         """Take photos out of a user album in iCloud, then in the catalog, a batch at a time. The
@@ -596,21 +540,13 @@ class CloudKitWriting:
             removed.extend(confirmed)
 
         try:
-            lib = self._uploader._personal_library()
-            if lib is None:
-                raise ValueError("iCloud library unavailable")
+            lib = self._library_to_write_to()
             for start in range(0, len(ids), ALBUM_REMOVE_BATCH):
                 refused = remove_batch_from_album(
                     lib, ids[start:start + ALBUM_REMOVE_BATCH], album_id, on_removed=record,
-                    authorize=lambda: self._api is api and self.capabilities()["canAlbums"]
-                    and not self._stop_event.is_set(),
+                    authorize=lambda: self._may_write(api, "canAlbums"),
                     on_busy=lambda code: self._log(f"Album remove: iCloud was busy ({code}); sending again shortly"))
-                if refused:
-                    self._log(f"Album remove: iCloud didn't take {len(refused)} photos:"
-                              f" {', '.join(sorted(set(refused.values())))}")
-                failed.update({i: "not_confirmed" if code == NOT_ACKNOWLEDGED else "refused"
-                               for i, code in refused.items()})
-                if NOT_ACKNOWLEDGED in refused.values():
+                if self._note_refused("Album remove", refused, failed):
                     break
         except Exception as exc:
             refusal = exc
@@ -643,8 +579,7 @@ class CloudKitWriting:
         album_id, ids = msg.get("album_id"), msg.get("asset_ids")
         cancelled = threading.Event()
         code = ""
-        if (not isinstance(album_id, str) or not album_id or not isinstance(ids, list)
-                or not 0 < len(ids) <= SHARED_ALBUM_ADD_MAX or not all(isinstance(i, str) and i for i in ids)):
+        if not (_name_ok(album_id) and _names_ok(ids, SHARED_ALBUM_ADD_MAX)):
             code = "invalid_request"
         elif not self.capabilities()["canSharedAlbums"]:
             code = "writes_unavailable"
@@ -724,8 +659,7 @@ class CloudKitWriting:
             shared_lib = self._shared_stream_lib if self._api is api else None
 
         def usable() -> bool:
-            return (self._api is api and self.capabilities()["canSharedAlbums"]
-                    and not self._stop_event.is_set())
+            return self._may_write(api, "canSharedAlbums")
 
         try:
             mine = self.db.album_candidates(ids)
@@ -842,8 +776,7 @@ class CloudKitWriting:
         unended: tuple[str, list[str]] | None = None
 
         def may_go_on() -> bool:
-            return (self._api is api and self.capabilities()["canSharedAlbums"] and not self._stop_event.is_set()
-                    and self._may_write_waiting())
+            return self._may_write(api, "canSharedAlbums") and self._may_write_waiting()
 
         def entries(failed: dict[str, str]) -> list[dict[str, str]]:
             # Each with its file's name, which the app says: the user dropped files, not photos.
@@ -957,28 +890,10 @@ class CloudKitWriting:
     def _start_shared_album_remove(self, msg: dict[str, Any]) -> None:
         album_id, ids = msg.get("album_id"), msg.get("asset_ids")
         reply = {"event": "shared_album_removed", "id": msg.get("id"), "album_id": album_id}
-        code = ""
-        if not self._removal_ok(album_id, ids):
-            code = "invalid_request"
-        elif not self.capabilities()["canSharedAlbums"]:
-            code = "writes_unavailable"
-        elif not self.db.has_shared_album(album_id):
-            code = "album_unavailable"
-        else:
-            with self._favorite_lock:
-                if self._shared_album_remove_busy or self._stop_event.is_set():
-                    code = "write_busy"
-                else:
-                    self._shared_album_remove_busy = True
-                    try:
-                        self._shared_album_remove_thread = self._start_write(  # shutdown() waits for it
-                            "chitra-shared-album-remove", self._write_shared_album_remove, reply,
-                            list(dict.fromkeys(ids)))
-                    except BaseException:
-                        self._shared_album_remove_busy = False  # nothing was sent; goes back as command_failed
-                        raise
-        if code:
-            self._emit({**reply, "ok": False, "code": code, "removed": [], "failed": []})
+        self._shared_album_remove_thread = self._accept_write(  # shutdown() waits for it
+            reply, {"removed": [], "failed": []}, _name_ok(album_id) and _names_ok(ids, ALBUM_REMOVE_MAX),
+            "canSharedAlbums", ("_shared_album_remove_busy",), "chitra-shared-album-remove",
+            self._write_shared_album_remove, ids=ids, takes_it=self.db.has_shared_album) or self._shared_album_remove_thread
 
     def _write_shared_album_remove(self, reply: dict[str, Any], ids: list[str]) -> None:
         """Delete posts of a Shared Album, for everyone in it, then take them out of the catalog.
@@ -1000,8 +915,7 @@ class CloudKitWriting:
         began = recording.clock()
 
         def usable() -> bool:
-            return (self._api is api and self.capabilities()["canSharedAlbums"]
-                    and not self._stop_event.is_set())
+            return self._may_write(api, "canSharedAlbums")
 
         try:
             mine = self.db.removable_posts(album_id, ids)
@@ -1009,7 +923,7 @@ class CloudKitWriting:
             wanted = [i for i in ids if i in mine]
             album = None
             if wanted and shared_lib is not None and usable():
-                album = next((a for a in self._list_shared_albums(shared_lib) or [] if a.id == album_id), None)
+                album = next((a for a in self._list_shared_albums(shared_lib) if a.id == album_id), None)
                 gone = album is None
             for start in range(0, len(wanted), DELETE_BATCH):
                 if album is None or not usable():
@@ -1055,7 +969,7 @@ class CloudKitWriting:
 
     def _album_to_post_to(self, shared_lib: Any, album_id: str) -> Any | None:
         """The Shared Album as iCloud has it now; None if it is gone or takes no posts any more."""
-        return next((a for a in self._list_shared_albums(shared_lib) or [] if a.id == album_id and may_post(a)), None)
+        return next((a for a in self._list_shared_albums(shared_lib) if a.id == album_id and may_post(a)), None)
 
     def _post_each(self, album: Any, asset_ids: list[str], folder: Path, settle: Callable[[str, str], None],
                    usable: Callable[[], bool], cancelled: threading.Event,
@@ -1199,7 +1113,7 @@ class CloudKitWriting:
     def _show_posts(self, shared_lib: Any, album_id: str, stopping: Callable[[], bool]) -> None:
         """Read the album's members again, so that the catalog has the new posts. Stored without the
         album's ctag, so the next sync reads it once more, should iCloud's listing lag the posts."""
-        album = next((a for a in self._list_shared_albums(shared_lib) or [] if a.id == album_id), None)
+        album = next((a for a in self._list_shared_albums(shared_lib) if a.id == album_id), None)
         if album is not None:
             self._read_shared_album(album, album_id, sync_tag="", stopping=stopping)
 

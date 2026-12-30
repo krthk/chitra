@@ -4,9 +4,7 @@ for catalogs synced before their keys were stored (migration 027)."""
 
 from __future__ import annotations
 
-import contextlib
 import itertools
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,7 +15,7 @@ from pyicloud.common.cloudkit.models import CKRecord
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 
 from fake_cloudkit import FakeAsset, FakeZone
-from scale_harness import EventSink, make_server
+from scale_harness import CatalogCase, EventSink, make_server
 
 from chitra_sync import downloader as downloader_mod
 from chitra_sync import reading as reading_mod
@@ -29,11 +27,9 @@ VIDEO, PHOTO, OTHER = 12, 13, 14  # keys of the zone: one of 12 is a video
 START = {"cmd": "sync_start", "mode": "incremental"}
 
 
-class EditedPhotoTests(unittest.TestCase):
+class EditedPhotoTests(CatalogCase):
     def setUp(self) -> None:
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        super().setUp()
         self.zone = FakeZone(count=30)
         self.srv: Any = None
         self.start()
@@ -43,7 +39,7 @@ class EditedPhotoTests(unittest.TestCase):
         if self.srv is not None:
             self.srv.shutdown()
         self.zone = zone or self.zone
-        self.srv, self.sink, self.service = make_server(self.root, [self.zone])
+        self.srv, self.sink, self.service = make_server(self.tmp, [self.zone])
         self.addCleanup(self.srv.shutdown)
 
     def sync(self) -> EventSink:
@@ -53,10 +49,6 @@ class EditedPhotoTests(unittest.TestCase):
             self.srv._sync_thread.join(timeout=30)  # a guard against a hang
         self.assertFalse(self.srv._sync_running)
         return self.sink
-
-    def sql(self, sql: str, *args: Any) -> list[tuple]:
-        with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as conn, conn:
-            return conn.execute(sql, args).fetchall()
 
     def keys(self, key: int) -> tuple[str, str]:
         """What a photo's thumbnail and its medium size are cached under."""
@@ -68,7 +60,7 @@ class EditedPhotoTests(unittest.TestCase):
         name = self.zone.asset_name(key)
         self.srv._downloader.download_one(name, tier)  # can correct the photo's keys
         cache_key, ext, _ = records_mod._cache_plan_for_info(name, tier, self.srv.db.lookup_asset_zone(name))
-        path = self.root / "cache" / sharded_rel_path(tier, cache_key, ext)
+        path = self.tmp / "cache" / sharded_rel_path(tier, cache_key, ext)
         return path.read_bytes().rpartition(b":")[2].decode() if path.is_file() else None
 
     def as_before_027(self) -> None:
@@ -234,7 +226,7 @@ class EditedPhotoTests(unittest.TestCase):
         chosen = self.keys(PHOTO)[1]
         self.zone.revert([PHOTO])
         self.sync()
-        target = self.root / "cache" / "chosen.jpg"
+        target = self.tmp / "cache" / "chosen.jpg"
         with self.assertRaises(downloader_mod.KeysChangedError):
             self.srv._download_to_path_with_retry(self.zone.asset_name(PHOTO), ("medium",), cache_key=chosen,
                                                   target=target, tier="display", gen=0)
@@ -266,7 +258,7 @@ class EditedPhotoTests(unittest.TestCase):
         corrects its own key, but if it is there already the edited one shows it until the pass."""
         for order, migrated in itertools.product(((PHOTO, OTHER), (OTHER, PHOTO)), (False, True)):
             with self.subTest(order=order, migrated=migrated), tempfile.TemporaryDirectory() as folder:
-                self.root = Path(folder)
+                self.tmp = Path(folder)
                 zone = FakeZone(count=30)
                 zone.shared_masters[OTHER] = PHOTO
                 zone.edit([PHOTO])
@@ -393,7 +385,7 @@ class EditedPhotoTests(unittest.TestCase):
 
         for how in (fail, refuse, lambda: self.srv.handle_command({"cmd": "sync_stop"})):
             with self.subTest(how.__name__), tempfile.TemporaryDirectory() as folder:
-                self.root = Path(folder)
+                self.tmp = Path(folder)
                 names = self.owing(120)
                 self.watch(lambda n, how=how: how() if n == 2 else None)
                 self.sync()

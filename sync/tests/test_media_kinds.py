@@ -5,13 +5,12 @@ How the backfill shares the sync thread is in test_backfills.py."""
 from __future__ import annotations
 
 import sqlite3
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from fake_cloudkit import FakeAsset, Fault, FakeZone
-from scale_harness import EventSink, make_server
+from scale_harness import CatalogCase
 
 from chitra_sync import records as records_mod
 from chitra_sync import reading as reading_mod
@@ -114,24 +113,7 @@ class MediaKindParsingTests(unittest.TestCase):
         self.assertEqual(seen, every)
 
 
-class MediaKindSyncTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._td = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._td.name)
-        self.db = self.tmp / "catalog.db"
-
-    def tearDown(self) -> None:
-        self._td.cleanup()
-
-    def sync_once(self, zone: FakeZone, sink: EventSink | None = None) -> EventSink:
-        srv, sink, _ = make_server(self.tmp, [zone], sink)
-        try:
-            with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
-                srv._run_sync("incremental")
-        finally:
-            srv.shutdown()
-        return sink
-
+class MediaKindSyncTests(CatalogCase):
     def test_fresh_crawl_stores_media_kinds_and_needs_no_backfill(self) -> None:
         zone = FakeZone(count=300, video_every=12)
         self.sync_once(zone)
@@ -299,16 +281,14 @@ class MediaKindSyncTests(unittest.TestCase):
         self.sync_once(zone)
         db = SyncDatabase(self.db)
         try:
-            for list_batch in (db.list_assets_for_media_kinds,):
-                traced: list[str] = []
-                db._conn.set_trace_callback(traced.append)  # statements with their values bound
-                list_batch("PrimarySync", 0, 25)
-                db._conn.set_trace_callback(None)
-                sql = next(t for t in traced if "FROM assets" in t)
-                plan = " ".join(str(r[3]) for r in db._conn.execute("EXPLAIN QUERY PLAN " + sql))
-                with self.subTest(list_batch.__name__):
-                    self.assertIn("INTEGER PRIMARY KEY", plan)
-                    self.assertNotIn("TEMP B-TREE", plan)
+            traced: list[str] = []
+            db._conn.set_trace_callback(traced.append)  # statements with their values bound
+            db.list_assets_for_media_kinds("PrimarySync", 0, 25)
+            db._conn.set_trace_callback(None)
+            sql = next(t for t in traced if "FROM assets" in t)
+            plan = " ".join(str(r[3]) for r in db._conn.execute("EXPLAIN QUERY PLAN " + sql))
+            self.assertIn("INTEGER PRIMARY KEY", plan)
+            self.assertNotIn("TEMP B-TREE", plan)
             traced = []
             db._conn.set_trace_callback(traced.append)
             self.assertEqual(db.count_assets_to("PrimarySync", 0), (0, 30))
