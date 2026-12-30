@@ -31,6 +31,14 @@ FocusScope {
     property var shelf: null // SearchShelf, once the field has been used
     // The keyboard is here, on how it is read or in the shelf (win.searchFocused): what is typed goes to the field.
     property bool inUse: false
+    // A search runs, and for so long that the window says so (win.searchWait).
+    property bool waiting: false
+    onWaitingChanged: {
+        if (waiting && search && search.running)
+            input.Accessible.announce(qsTr("Searching…"), Accessible.Polite)
+    }
+    // Enter asked for what runs: when it finds nothing, the keyboard comes back for other words.
+    property bool entered: false
     // What is about to close the shelf, for the usage recording: "" until something is.
     property string shelfClosedBy: ""
     readonly property string text: input.text
@@ -75,7 +83,7 @@ FocusScope {
         font.pixelSize: 11
     }
 
-    signal answered() // they are there, or why there are none
+    signal answered(byEnter: bool) // they are there, or why there are none
     signal departed() // the user went elsewhere: the keyboard is for what is there
     signal finished() // Enter, or Down past the shelf: the keyboard is for the photos
     signal passed() // Tab past the shelf: it is for what comes next in the window
@@ -190,9 +198,13 @@ FocusScope {
     }
 
     function submit() {
-        if (!ended(0)) {
+        // Nothing to search for anew: the photos are those of what the field says.
+        const found = !edited && !search.running && backendRef.activeView === "search" && backendRef.totalCount > 0
+                      && search.problem === "" && !search.outdated
+        if (!found && !ended(0)) {
             edited = false
             search.run(input.text)
+            entered = true
         }
         shelfClosedBy = "search"
         finished() // now, not when the answer comes: that can take a while
@@ -207,6 +219,14 @@ FocusScope {
         if (!search.running)
             backendRef.revertSearch()
         input.text = search.text
+    }
+
+    // Esc over the photos: the search that runs stops, and the field says again what they are of.
+    function cancelRun() {
+        entered = false
+        if (backendRef.activeView === "search")
+            dropReading()
+        backendRef.revertSearch()
     }
 
     function removeChip(index) {
@@ -253,7 +273,7 @@ FocusScope {
         if (input.text.trim() !== "" || search.pickedChips() > going)
             return false
         clear()
-        answered()
+        answered(false)
         return true
     }
 
@@ -283,6 +303,7 @@ FocusScope {
     function clear() {
         dropReading()
         input.text = ""
+        entered = false
         clearing = true // whoever clears it says where the keyboard goes
         backendRef.endSearch()
         clearing = false
@@ -321,10 +342,6 @@ FocusScope {
     Connections {
         target: root.search
         function onQueryChanged() { root.showQuery() }
-        function onRunningChanged() {
-            if (root.search.running)
-                input.Accessible.announce(qsTr("Searching…"), Accessible.Polite)
-        }
     }
     Connections {
         target: root.backendRef
@@ -332,12 +349,14 @@ FocusScope {
             root.arriving = root.backendRef.activeView === "search"
             if (root.arriving)
                 return
+            root.entered = false
             root.dropReading()
             root.showQuery()
             if (!root.clearing)
                 root.departed()
         }
         function onSearchLeft() {
+            root.entered = false
             if (!root.clearing)
                 root.departed()
         }
@@ -345,7 +364,9 @@ FocusScope {
             if (!root.arriving)
                 return
             root.arriving = false
-            root.answered()
+            const byEnter = root.entered
+            root.entered = false
+            root.answered(byEnter)
         }
     }
 

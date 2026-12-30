@@ -149,6 +149,8 @@ ApplicationWindow {
                                    || sidebar.dropdownOpen
                                    || Boolean(activeMapView && activeMapView.searchInputFocused)
                                    || searchFocused
+    // Bare keys and shortcuts that act on the photos.
+    readonly property bool photoKeys: !win.typing && !win.photosInert
     // A field that takes typed text has the keys, in a dialog or not.
     readonly property bool textFocused: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
 
@@ -165,6 +167,40 @@ ApplicationWindow {
     readonly property bool searchFocused: Boolean(searchField && (searchField.activeFocus
                                                                   || (searchField.reading && searchField.reading.activeFocus)
                                                                   || (searchShelf && searchShelf.holdsKeyboard)))
+    // From the start of a search to its answer the photos are still those of before: they take no clicks and no keys,
+    // but scroll. When it takes longer than a moment, they step back (searchWait, 0 to 1) until the answer is there, or
+    // the search is stopped.
+    readonly property bool searchRunning: Boolean(searchField && searchField.search.running)
+    readonly property bool photosInert: searchRunning && !backend.viewerOpen && !win.inMap
+    property real searchWait: 0
+    property int searchWaitDelayMs: 200
+    onSearchRunningChanged: {
+        searchWaitRise.stop()
+        searchWait = 0
+        if (searchRunning)
+            searchWaitDelay.restart()
+        else
+            searchWaitDelay.stop()
+    }
+    Timer {
+        id: searchWaitDelay
+        interval: win.searchWaitDelayMs
+        onTriggered: {
+            if (theme.animations)
+                searchWaitRise.start()
+            else
+                win.searchWait = 1
+        }
+    }
+    NumberAnimation {
+        id: searchWaitRise
+        target: win
+        property: "searchWait"
+        to: 1
+        duration: 200
+    }
+    // The ring around the current photo says that keys go to it.
+    readonly property bool ringShown: !searchFocused && !searchShelfOpen && !searchRunning
     // The shelf under the bar (#697): loaded when the field is first used, open while it is in use.
     property bool searchShelfUsed: false
     onSearchFocusedChanged: if (searchFocused) searchShelfUsed = true
@@ -211,16 +247,19 @@ ApplicationWindow {
     // Esc, wherever the keyboard is in the search: to the photos at once, and what was typed and not searched for goes.
     function escapeSearch() {
         searchField.shelfClosedBy = "escape"
-        searchField.revert()
+        if (win.inSearch && backend.totalCount === 0 && !backend.viewLoading && !win.searchRunning)
+            backend.leaveSearch() // no photos to go to
+        else
+            searchField.revert()
         takeKeyboardFromSearch()
     }
     // Typed in, and not searched for yet: the bar says how it is read (#566).
     readonly property bool searchReading: Boolean(searchField && searchField.showsReading)
 
     // The search field takes the bar's room while it is typed in or its search is on.
-    readonly property bool searchInUse: searchFocused || searchReading || inSearch || Boolean(searchField && searchField.search.running)
-    // Selected photos turn the grid's bar into a selection bar, unless the user is typing in it.
-    readonly property bool selecting: backend.selectedCount > 0 && !searchFocused
+    readonly property bool searchInUse: searchFocused || searchReading || inSearch || searchRunning
+    // Selected photos turn the grid's bar into a selection bar, unless the user is typing in it or a search runs.
+    readonly property bool selecting: backend.selectedCount > 0 && !searchFocused && !searchRunning
 
     readonly property string searchPlaceholder: {
         const _lang = translator.language
@@ -734,7 +773,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Shift+S"
         // Off in Years and Months, which show summaries rather than the photos it would play.
-        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.totalCount > 0))
+        enabled: win.photoKeys && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.totalCount > 0))
         onActivated: backend.startSlideshow()
     }
     Loader {
@@ -753,23 +792,23 @@ ApplicationWindow {
         }
     }
     // Tap I to show or hide photo info; hold it to peek (InfoPanel sees the release).
-    Shortcut { sequence: "I"; autoRepeat: false; enabled: !win.typing && !win.inMap && !win.inPeople; onActivated: backend.info?.keyPressed() }
+    Shortcut { sequence: "I"; autoRepeat: false; enabled: win.photoKeys && !win.inMap && !win.inPeople; onActivated: backend.info?.keyPressed() }
     Shortcut {
         sequence: "F"
         autoRepeat: false
-        enabled: !win.typing && backend.favoriteTarget.enabled
+        enabled: win.photoKeys && backend.favoriteTarget.enabled
         onActivated: backend.toggleFavorite()
     }
     Shortcut {
         sequence: "A"
         autoRepeat: false
-        enabled: !win.typing && backend.albumTarget.enabled
+        enabled: win.photoKeys && backend.albumTarget.enabled
         onActivated: backend.albumPicker?.open()
     }
     Shortcut {
         sequences: ["Del", "Backspace"]
         autoRepeat: false
-        enabled: !win.typing && Boolean(win.binTarget.enabled)
+        enabled: win.photoKeys && Boolean(win.binTarget.enabled)
                  && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView))
         onActivated: win.promptDeleteCurrent()
     }
@@ -885,8 +924,8 @@ ApplicationWindow {
                 win.leaveViewer()
             else if (win.inMap && backend.mapController?.drawerOpen)
                 backend.mapController?.closeDrawer()
-            else if (!win.inSearch && win.searchField && win.searchField.search.running)
-                backend.leaveSearch() // before its photos take the place of these
+            else if (win.searchField && win.searchField.search.running && !(win.inSearch && backend.search.outdated))
+                win.searchField.cancelRun() // before its photos take the place of these
             else if (backend.selectedCount > 0)
                 backend.clearSelection()
             else if (win.searchField && win.searchField.edited && !win.inSearch)
@@ -899,13 +938,13 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Return"
-        enabled: !win.typing && !win.headerControlFocused && !zoomHudResetBtn.activeFocus
+        enabled: win.photoKeys && !win.headerControlFocused && !zoomHudResetBtn.activeFocus
                  && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.openFocused()
     }
     Shortcut {
         sequence: "Space"
-        enabled: !win.typing && !win.headerControlFocused && !zoomHudResetBtn.activeFocus
+        enabled: win.photoKeys && !win.headerControlFocused && !zoomHudResetBtn.activeFocus
                  && !viewerFavoriteButton.activeFocus
                  && !viewerMediaRetryButton.activeFocus && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: {
@@ -943,7 +982,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Left"
-        enabled: !win.typing && (win.inMap || backend.viewerOpen || backend.totalCount > 0)
+        enabled: win.photoKeys && (win.inMap || backend.viewerOpen || backend.totalCount > 0)
         onActivated: {
             if (win.inMap)
                 backend.mapController?.panByPixels(80, 0)
@@ -959,7 +998,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Right"
-        enabled: !win.typing && (win.inMap || backend.viewerOpen || backend.totalCount > 0)
+        enabled: win.photoKeys && (win.inMap || backend.viewerOpen || backend.totalCount > 0)
         onActivated: {
             if (win.inMap)
                 backend.mapController?.panByPixels(-80, 0)
@@ -975,7 +1014,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Up"
-        enabled: !win.typing && (win.inMap || (backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && backend.totalCount > 0))
+        enabled: win.photoKeys && (win.inMap || (backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && backend.totalCount > 0))
         onActivated: {
             if (win.inMap)
                 backend.mapController?.panByPixels(0, 80)
@@ -987,7 +1026,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Down"
-        enabled: !win.typing && (win.inMap || (backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && backend.totalCount > 0))
+        enabled: win.photoKeys && (win.inMap || (backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && backend.totalCount > 0))
         onActivated: {
             if (win.inMap)
                 backend.mapController?.panByPixels(0, -80)
@@ -999,22 +1038,22 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "PgDown"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusPage(1)
     }
     Shortcut {
         sequence: "PgUp"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusPage(-1)
     }
     Shortcut {
         sequence: "Home"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusHome()
     }
     Shortcut {
         sequence: "End"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && backend.totalCount > 0
         onActivated: backend.moveFocusEnd()
     }
     // g g and G go to the top and bottom, as in vim. The second g counts within a second of
@@ -1028,7 +1067,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "G"
         autoRepeat: false
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.totalCount > 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.totalCount > 0
         onActivated: {
             const now = Date.now()
             if (now - win.firstGPressMs <= 1000) {
@@ -1041,7 +1080,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Shift+G"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.totalCount > 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.totalCount > 0
         onActivated: backend.moveFocusEnd()
     }
     // [ and ] go to the month above or below the focused photo, as a timeline rail click does.
@@ -1060,17 +1099,17 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "["
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
         onActivated: win.jumpToAdjacentMonth(-1)
     }
     Shortcut {
         sequence: "]"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
         onActivated: win.jumpToAdjacentMonth(1)
     }
     Shortcut {
         sequence: "H"
-        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        enabled: win.photoKeys && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: {
             if (backend.viewerOpen && viewerZoom.userZoomed)
                 viewerZoom.panBy(-viewerZoom.panStepX, 0)
@@ -1082,7 +1121,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "L"
-        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        enabled: win.photoKeys && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: {
             if (backend.viewerOpen && viewerZoom.userZoomed)
                 viewerZoom.panBy(viewerZoom.panStepX, 0)
@@ -1094,17 +1133,17 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "K"
-        enabled: !win.typing && ((backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && !win.inMap && backend.totalCount > 0))
+        enabled: win.photoKeys && ((backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && !win.inMap && backend.totalCount > 0))
         onActivated: backend.viewerOpen ? viewerZoom.panBy(0, -viewerZoom.panStepY) : backend.moveFocusRow(-1)
     }
     Shortcut {
         sequence: "J"
-        enabled: !win.typing && ((backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && !win.inMap && backend.totalCount > 0))
+        enabled: win.photoKeys && ((backend.viewerOpen && viewerZoom.userZoomed) || (!backend.viewerOpen && !win.inMap && backend.totalCount > 0))
         onActivated: backend.viewerOpen ? viewerZoom.panBy(0, viewerZoom.panStepY) : backend.moveFocusRow(1)
     }
     Shortcut {
         sequence: "X"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.focusedIndex >= 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && backend.focusedIndex >= 0
         onActivated: {
             backend.toggleSelected(backend.focusedIndex)
             gridArea.updateActiveMonthFromFocus()
@@ -1113,42 +1152,42 @@ ApplicationWindow {
     // Select Day (Q47) without the pointer: the day of the focused photo.
     Shortcut {
         sequence: "Shift+X"
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0
         onActivated: backend.toggleDaySelected(backend.rowModel.localDayAt(backend.focusedIndex))
     }
     // Selecting everything stores nothing per photo (Backend::selectAll). Favorite and Delete take
     // at most 500 photos, and Delete always asks, so this never starts a mass change by itself.
     Shortcut {
         sequences: [StandardKey.SelectAll]
-        enabled: !win.typing && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
+        enabled: win.photoKeys && !backend.viewerOpen && !win.inMap && !gridArea.isCompressedView && !backend.viewLoading && backend.totalCount > 0
         onActivated: backend.selectAll()
     }
     Shortcut {
         sequences: [StandardKey.Copy]
-        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        enabled: win.photoKeys && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.copyAssetToClipboard(-1)
     }
     Shortcut {
         sequences: [StandardKey.Save]
-        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        enabled: win.photoKeys && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.exporter?.openForCurrentOrSelected()
     }
     Shortcut {
         sequence: "Ctrl+Shift+S"
-        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
+        enabled: win.photoKeys && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
         onActivated: backend.exportCurrentOrSelected()
     }
     // One photo at a time: each would need a chooser of its own.
     Shortcut {
         sequence: "Ctrl+O"
         autoRepeat: false
-        enabled: !win.typing && (backend.viewerOpen
+        enabled: win.photoKeys && (backend.viewerOpen
                                  || (!win.inMap && !gridArea.isCompressedView && backend.totalCount > 0 && backend.selectedCount <= 1))
         onActivated: backend.openWith(-1)
     }
     Shortcut {
         sequences: ["Menu", "Shift+F10"]
-        enabled: !win.typing && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0))
+        enabled: win.photoKeys && (backend.viewerOpen || (!win.inMap && !gridArea.isCompressedView && backend.focusedIndex >= 0))
         onActivated: win.openKeyboardContextMenu()
     }
 
@@ -2151,9 +2190,12 @@ ApplicationWindow {
                                     objectName: "photoCountLabel"
                                     visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople && !win.searchReading
                                              && !barRow.searchInTiniest && (!barRow.searching || implicitWidth <= barRow.countRoom)
-                                             && (!win.inSearch || (backend.search.problem === "" && !backend.search.outdated))
+                                             && (!win.inSearch || win.searchWait > 0
+                                                 || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
                                         const _lang = translator.language
+                                        if (win.searchWait > 0)
+                                            return qsTr("Searching…")
                                         // More photos scored as matches than are shown: say that these are the best.
                                         if (win.inSearch && backend.search.capped)
                                             return qsTr("Best %Ln matches", "", backend.totalCount)
@@ -2289,11 +2331,11 @@ ApplicationWindow {
                                         Accessible.ignored: true
                                     }
 
-                                    // A magnifying glass; it breathes while a search runs.
+                                    // A magnifying glass; it breathes while a search takes its time.
                                     Item {
                                         id: searchIcon
                                         objectName: "searchIcon"
-                                        readonly property bool running: backend.peopleOpening || Boolean(win.searchField && win.searchField.search.running)
+                                        readonly property bool running: win.searchWait > 0
                                         readonly property color tint: running ? theme.accent : (theme.colors.muted || theme.foreground)
                                         width: 14
                                         height: 14
@@ -2319,7 +2361,7 @@ ApplicationWindow {
                                             color: searchIcon.tint
                                         }
                                         SequentialAnimation on opacity {
-                                            running: searchIcon.running
+                                            running: searchIcon.running && theme.animations
                                             loops: Animation.Infinite
                                             onStopped: searchIcon.opacity = 1
                                             NumberAnimation { to: 0.3; duration: 500; easing.type: Easing.InOutQuad }
@@ -2357,13 +2399,17 @@ ApplicationWindow {
                                             languageKey: translator.language
                                             placeholder: win.searchPlaceholder
                                             inUse: win.searchFocused
+                                            waiting: win.searchWait > 0
                                             onDeparted: Qt.callLater(win.takeKeyboardFromSearch)
                                             onFinished: win.takeKeyboardFromSearch()
                                             onPassed: win.focusPastSearch()
-                                            onAnswered: {
+                                            onAnswered: byEnter => {
                                                 const state = searchStateLoader.item as SearchState
                                                 searchBox.Accessible.announce(state ? state.heading : photoCountLabel.text,
                                                                               Accessible.Polite)
+                                                if (byEnter && backend.totalCount === 0 && backend.search.problem === ""
+                                                        && gridArea.activeFocus)
+                                                    win.focusSearch()
                                             }
                                         }
                                     }
@@ -2455,7 +2501,7 @@ ApplicationWindow {
                                     glyph: win.glyphInfo
                                     tip: backend.info?.open ? qsTr("Hide Info") : qsTr("Get Info")
                                     checked: Boolean(backend.info?.open)
-                                    onClicked: backend.info?.toggle()
+                                    onClicked: if (!win.photosInert) backend.info?.toggle()
                                 }
 
                                 IconButton {
@@ -2804,6 +2850,25 @@ ApplicationWindow {
                                     }
                                 }
                             }
+                            // While a search runs, over the photos but not the timeline: takes the buttons, not the wheel.
+                            MouseArea {
+                                objectName: "searchWaitShield"
+                                anchors.fill: gridViewportClip
+                                z: 11
+                                enabled: win.photosInert && !win.inPeople
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                                Accessible.ignored: true
+                            }
+                            // What is there steps back when it takes longer: one veil over all of it.
+                            Rectangle {
+                                objectName: "searchWaitVeil"
+                                anchors.fill: parent
+                                z: 40
+                                visible: win.searchWait > 0
+                                opacity: 0.6 * win.searchWait
+                                color: theme.background
+                                Accessible.ignored: true
+                            }
                             readonly property bool showTimeline: backend.rowModel.yearBucketCount > 0
                                 && (backend.rowModel.monthBucketCount > 1 || backend.rowModel.nearbyCount > 0)
                             readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
@@ -2949,7 +3014,7 @@ ApplicationWindow {
                             // The photo a plain click just took in or out of the selection: a
                             // double-click, whose first click that was, puts it back.
                             property string clickToggledKey: ""
-                            readonly property bool takesHover: !isCompressedView && !backend.viewerOpen && !zoomBusy
+                            readonly property bool takesHover: !isCompressedView && !backend.viewerOpen && !win.photosInert && !zoomBusy
                                 && !gridList.moving && !gridWheelHandler.easing && !gridWheelHandler.coasting
                             onTakesHoverChanged: updateHover()
 
@@ -4103,7 +4168,7 @@ ApplicationWindow {
                             DragHandler {
                                 id: gridTileDrag
                                 target: null
-                                enabled: !gridArea.isCompressedView && !backend.viewerOpen
+                                enabled: !gridArea.isCompressedView && !backend.viewerOpen && !win.photosInert
                                 property bool draggingTile: false
                                 onActiveChanged: {
                                     if (active) {
@@ -4478,7 +4543,7 @@ ApplicationWindow {
                                                 readonly property string durationText: tileData ? tileData.durationText : ""
                                                 // A file waiting to upload, by its id; "" for a photo.
                                                 readonly property string uploadId: tileData ? tileData.uploadId : ""
-                                                readonly property bool isFocused: flatIdx >= 0 && backend.focusedIndex === flatIdx
+                                                readonly property bool isFocused: flatIdx >= 0 && backend.focusedIndex === flatIdx && win.ringShown
                                                 readonly property bool isTileSelected: {
                                                     if (backend.selectedCount <= 0 || flatIdx < 0)
                                                         return false
@@ -4528,7 +4593,7 @@ ApplicationWindow {
                                                 Accessible.focusable: true
                                                 Accessible.focused: tile.isFocused
                                                 Accessible.onPressAction: {
-                                                    if (tile.flatIdx >= 0)
+                                                    if (tile.flatIdx >= 0 && !win.photosInert)
                                                         backend.openViewer(tile.flatIdx)
                                                 }
                                                 // A screen reader's focus action focuses the tile item:
@@ -5053,7 +5118,7 @@ ApplicationWindow {
                                     view.surfaceScale = Qt.binding(() => win.surfaceScale)
                                     view.people = backend.people
                                     view.indexRequested.connect(() => indexDialog.ask("faces"))
-                                    view.personOpened.connect((id, name) => backend.openPerson(id, name))
+                                    view.personOpened.connect((id, name) => { if (!win.photosInert) backend.openPerson(id, name) })
                                 }
                             }
 

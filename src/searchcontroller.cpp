@@ -513,16 +513,20 @@ void SearchController::setRunning(bool running) {
 }
 
 void SearchController::stop() {
+    drop();
+    setRunning(false);
+}
+
+void SearchController::drop() {
     ++m_generation;
     m_picked.reset();
     m_again = false;
     m_found.reset();
     m_waiting.reset();
     m_helper.stop();
-    setRunning(false);
 }
 
-// Both take their own copies: what they are given may be the pick, which stop() forgets.
+// Both take their own copies: what they are given may be the pick, which drop() forgets.
 void SearchController::start(const QString &text, QVector<SearchChip> chips) {
     const QString words = text.simplified();
     m_turns.removeIf([&](const SearchTurn &turn) { return !words.contains(turn.words); });
@@ -535,19 +539,19 @@ void SearchController::start(const QString &text, QVector<SearchChip> chips) {
         start(reading->query);
         return;
     }
-    stop();
-    emit superseded();
+    drop();
     setRunning(true);
+    emit superseded();
     m_waiting = Waiting{text, std::move(chips)};
 }
 
 void SearchController::start(SearchQuery query) {
     if (hasPlace(query)) // typed after "No location", in its place: no photo is in both
         query.chips.removeIf([](const SearchChip &chip) { return chip.isNoLocation(); });
-    stop();
+    drop();
+    setRunning(true);
     emit superseded();
     const int generation = m_generation;
-    setRunning(true);
     m_pool.start([this, generation, query = std::move(query), paths = m_paths] {
         QString error;
         // Only a description needs the worker, for its vector.

@@ -91,6 +91,9 @@ VIEW_PRESETS: dict[str, dict] = {
     # without it there is no index yet.
     "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea",
                "found": (74, 65, 71, 73, 76, 5, 98, 1, 91, 18, 75, 72, 8, 100, 35)},
+    # The same while it runs: the worker keeps its answer.
+    "search-running": {"keys": "Return", "delay_ms": 2600, "info_open": False, "type": "sunset by the sea",
+                       "held": (74, 65, 71)},
     # Typed and not entered: how it is read.
     "search-typing": {"keys": "", "delay_ms": 1800, "info_open": False, "type": "eleanor garden japan 2024", "people": True},
     # The shelf under the field while it is in use (a space typed opens it), and its date picker (#697).
@@ -1052,6 +1055,9 @@ def capture_shot(
             env["CHITRA_LOOK_SEARCH"] = preset["search"]
             if not preset.get("people"):
                 env.update(stage_search(root, session, preset.get("found")))
+        if preset.get("held"):
+            env.update(stage_search(root, session, preset["held"]))
+            (session / "index-worker/hold").touch()
         if preset.get("people"):
             env.update(stage_people(root, session, preset.get("found")))
         if preset.get("covers"):

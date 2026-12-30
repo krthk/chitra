@@ -822,6 +822,43 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #911: a pick leaves the keyboard in the search, so no photo has the ring until Enter goes to them, which searches
+    // for nothing again.
+    void aPickRingsNoPhotoUntilEnter() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-ring", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        click(ui.window, named(ui.root, "searchShelfTile_person_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2019-03-0", "2019-03-1", "2020-05-0", "2025-12-0", "2026-01-0"}), kWorkerMs);
+        waitForLists(ui);
+        const auto ringed = [&] {
+            QStringList keys;
+            const QImage frame = grabScene(ui.window);
+            for (const QString &id : shownIds(ui)) {
+                auto *tile = ui.visibleTile("icloud|" + id);
+                if (!tile)
+                    continue;
+                const QPoint px = (tile->mapToScene(QPointF(1, tile->height() / 2)) * frame.devicePixelRatio()).toPoint();
+                if (frame.rect().contains(px) && frame.pixelColor(px) == ui.theme->property("accent").value<QColor>())
+                    keys << id;
+            }
+            return keys;
+        };
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-01-0"));
+        QCOMPARE(ringed(), QStringList());
+        QVERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        QSignalSpy runs(ui.backend->search(), &chitra::SearchController::runningChanged);
+        named(ui.root, "searchInput")->forceActiveFocus();
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
+        QTRY_COMPARE(ringed(), QStringList{"2026-01-0"});
+        QCOMPARE(runs.size(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // A search of two chips comes back as a recent search, which picks it again, and goes with Delete or its menu.
     void recentSearchesComeBackAndGo() {
         UiHarness ui;

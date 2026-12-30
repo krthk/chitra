@@ -12,6 +12,33 @@
 class SearchUiTests : public UiTestBase {
     Q_OBJECT
 
+    static QColor pixelAt(UiHarness &ui, QQuickItem *item, const QPointF &at) {
+        ui.window->update();
+        const QImage frame = grabScene(ui.window);
+        const QPoint px = (item->mapToScene(at) * frame.devicePixelRatio()).toPoint();
+        return frame.rect().contains(px) ? frame.pixelColor(px) : QColor();
+    }
+    static QColor middleOf(UiHarness &ui, const QString &key) {
+        auto *tile = ui.visibleTile(key);
+        return tile ? pixelAt(ui, tile, {tile->width() / 2, tile->height() / 2}) : QColor();
+    }
+    // The ring is drawn around this photo.
+    static bool ringed(UiHarness &ui, const QString &key) {
+        auto *tile = ui.visibleTile(key);
+        return tile && pixelAt(ui, tile, {1, tile->height() / 2}) == ui.theme->property("accent").value<QColor>();
+    }
+    static qreal waited(const UiHarness &ui) { return ui.window->property("searchWait").toReal(); }
+    static QStringList shownKeys(const UiHarness &ui) {
+        QStringList keys;
+        for (int i = 0; i < ui.backend->rowModel()->totalAssets(); ++i)
+            keys << ui.backend->rowModel()->compositeKeyAt(i);
+        return keys;
+    }
+    static QString textOf(UiHarness &ui, const char *name) {
+        auto *item = named(ui.root, name);
+        return item && item->isVisible() ? item->property("text").toString() : QString();
+    }
+
 private slots:
     // #573: what a search found goes into an album as any selection does.
     void searchResultsGoIntoAnAlbum() {
@@ -95,7 +122,7 @@ private slots:
         QCOMPARE(worker.asked().size(), 0); // not while typing
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
-        QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
+        QVERIFY(ui.window->property("searchRunning").toBool());
         QCOMPARE(grid->property("contentY").toReal(), before);
         QCOMPARE(ui.backend->totalCount(), 648);
         QCOMPARE(ui.backend->activeView(), QString("all"));
@@ -208,6 +235,322 @@ private slots:
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QCOMPARE(ui.backend->totalCount(), 648);
         QVERIFY(named(ui.root, "searchInput")->property("text").toString().isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #911: an answer that comes at once changes nothing before the photos.
+    void aQuickSearchNeverStepsBack() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-quick", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.window->setProperty("searchWaitDelayMs", 60 * 60 * 1000); // any answer is quick
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2"});
+        worker.hold(true);
+        QSignalSpy waits(ui.window, SIGNAL(searchWaitChanged()));
+        QVERIFY(waits.isValid());
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        QTest::qWait(50);
+        QVERIFY(ui.window->property("searchRunning").toBool());
+        QCOMPARE(textOf(ui, "photoCountLabel"), QString("648 items"));
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(shownKeys(ui), QStringList{"icloud|2019-03-2"}, kWorkerMs);
+        ui.window->setProperty("searchWaitDelayMs", 1); // nothing is still counting
+        QTest::qWait(50);
+        QCOMPARE(waits.size(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #911: the cards of Years dim and wait too, at once where the desktop has no animations.
+    void aSlowSearchDimsTheYears() {
+        UiHarness ui;
+        ui.hyprlandTouchpadScrollFactor = 0.4;
+        ui.desktopAnimations = false;
+        QVERIFY(ui.init("search-slow-years", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QTRY_VERIFY(!ui.theme->property("animations").toBool());
+        ui.window->setProperty("searchWaitDelayMs", 1);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2"});
+        pressChar(ui.window, '1');
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
+        QQuickItem *card = nullptr;
+        QTRY_VERIFY((card = named(ui.root, "yearCard_2026")) && card->isVisible());
+        worker.hold(true);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(waited(ui) > 0, kWorkerMs);
+        QCOMPARE(waited(ui), 1.);
+        QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
+        auto *veil = named(ui.root, "searchWaitVeil");
+        QVERIFY(veil->isVisible() && veil->mapRectToScene(veil->boundingRect()).contains(card->mapToScene(QPointF(card->width() / 2, 20))));
+        click(ui.window, card);
+        settle(ui.window);
+        QCOMPARE(ui.backend->gridGranularity(), QString("years"));
+        QVERIFY(ui.backend->search()->isRunning());
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(waited(ui), 0.);
+        click(ui.window, card);
+        QTRY_COMPARE(ui.backend->gridGranularity(), QString("months"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #911: while a search takes its time the photos of before are dimmed and take no clicks and no keys, but scroll;
+    // its photos, their count and the brightness come in one turn.
+    void aSlowSearchDimsThePhotosAndKeepsThemFromActing() {
+        UiHarness ui;
+        const QString script = ui.dir.filePath("favorite.py");
+        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(ui.init("search-slow", "en", false, seedMultiYearCatalog, script, true));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QTRY_VERIFY(ui.backend->canFavorite() && ui.backend->canDelete());
+        ui.window->setProperty("searchWaitDelayMs", 1);
+        ui.window->setProperty("shelfSlideMs", 0);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2", "2026-12-0", "2018-01-5"});
+        const QString photo = "icloud|2026-12-1", other = "icloud|2026-12-3";
+        click(ui.window, ui.visibleTile(photo));
+        QTest::mouseMove(ui.window, QPoint(2, 2));
+        QTRY_COMPARE(middleOf(ui, photo).name(), QString("#208050"));
+        QVERIFY(ringed(ui, photo));
+        QVERIFY(ui.backend->favoriteTarget().value("enabled").toBool() && ui.backend->deleteTarget().value("enabled").toBool());
+        const int focused = ui.backend->focusedIndex();
+
+        worker.hold(true);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(waited(ui), 1., kWorkerMs);
+        QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
+        settle(ui.window);
+        const QColor paper = ui.theme->property("background").value<QColor>(), seen = middleOf(ui, photo), was("#208050");
+        for (const auto part : {&QColor::red, &QColor::green, &QColor::blue}) {
+            const int want = qRound((was.*part)() * 0.4 + (paper.*part)() * 0.6);
+            QVERIFY2(qAbs((seen.*part)() - want) <= 3, qPrintable(seen.name()));
+        }
+        QCOMPARE(textOf(ui, "photoCountLabel"), QString("Searching\u2026"));
+        QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
+        QVERIFY(!ringed(ui, photo));
+        auto *veil = named(ui.root, "searchWaitVeil"), *rail = named(ui.root, "scrubberRail");
+        QVERIFY(rail->isVisible() && veil->mapRectToScene(veil->boundingRect()).contains(sceneRect(rail)));
+        ui.snapshot("waiting");
+
+        auto *dialog = ui.window->findChild<QObject *>("deleteDialog");
+        auto *menu = ui.window->findChild<QObject *>("photoContextMenu");
+        QVERIFY(dialog);
+        const auto untouched = [&] {
+            return ui.backend->focusedIndex() == focused && ui.backend->selectedCount() == 0 && !ui.backend->viewerOpen()
+                && !ui.backend->info()->isOpen() && !dialog->property("visible").toBool() && (!menu || !menu->property("opened").toBool())
+                && !ui.backend->slideshowRunning() && ui.backend->activeView() == "all" && ui.backend->search()->isRunning();
+        };
+        auto *tile = ui.visibleTile(other);
+        click(ui.window, tile);
+        QVERIFY(untouched());
+        click(ui.window, tile, Qt::ControlModifier);
+        QVERIFY(untouched());
+        doubleClick(ui.window, tile);
+        QVERIFY(untouched());
+        rightClick(ui.window, tile);
+        QVERIFY(untouched());
+        QVERIFY(!named(ui.root, "tileSelectTick")); // nor does one offer itself
+        for (const char key : {'F', 'I', 'X', 'A', 'L', 'J', 'G', ' '}) {
+            pressChar(ui.window, key);
+            QVERIFY2(untouched(), qPrintable(QString(QChar(key))));
+        }
+        for (const Qt::Key key : {Qt::Key_Delete, Qt::Key_Return, Qt::Key_Right, Qt::Key_Down, Qt::Key_End, Qt::Key_Menu}) {
+            pressKey(ui.window, key);
+            QVERIFY2(untouched(), qPrintable(QKeySequence(key).toString()));
+        }
+        pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+        pressChar(ui.window, 'S', Qt::ShiftModifier);
+        click(ui.window, named(ui.root, "gridInfoButton"));
+        QVERIFY(untouched());
+        QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
+        auto *grid = named(ui.root, "gridList");
+        const qreal top = grid->property("contentY").toReal();
+        wheel(ui.window, grid, -240);
+        QTRY_VERIFY(grid->property("contentY").toReal() > top + 20);
+        QVERIFY(untouched());
+
+        // Other words while it runs: the photos don't light up in between.
+        QSignalSpy waits(ui.window, SIGNAL(searchWaitChanged())), runs(ui.window, SIGNAL(searchRunningChanged()));
+        pressChar(ui.window, '/');
+        typeText(ui.window, " outside");
+        pressKey(ui.window, Qt::Key_Return);
+        QTest::qWait(50);
+        QCOMPARE(waits.size() + runs.size(), 0);
+        QCOMPARE(waited(ui), 1.);
+
+        // Whatever is drawn is one or the other.
+        QStringList mixed;
+        int after = 0;
+        const auto frames = connect(ui.window, &QQuickWindow::afterAnimating, ui.window, [&] {
+            const bool found = ui.backend->rowModel()->totalAssets() == 3, dimmed = waited(ui) > 0;
+            const bool counted = named(ui.root, "photoCountLabel")->property("text").toString() == "3 items";
+            after += found;
+            if (found == dimmed || found != counted)
+                mixed << QStringLiteral("found %1, dimmed %2, counted %3").arg(found).arg(dimmed).arg(counted);
+        });
+        worker.hold(false);
+        QTRY_VERIFY_WITH_TIMEOUT(after > 0, kWorkerMs);
+        disconnect(frames);
+        QVERIFY2(mixed.isEmpty(), qPrintable(mixed.join('\n')));
+        QCOMPARE(shownKeys(ui), (QStringList{"icloud|2019-03-2", "icloud|2026-12-0", "icloud|2018-01-5"}));
+        QTRY_COMPARE(middleOf(ui, "icloud|2019-03-2").name(), QString("#d02040"));
+        QVERIFY(ringed(ui, "icloud|2019-03-2")); // Enter took the keys to the photos
+        QCOMPARE(waited(ui), 0.);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #911: a person opened from People is a search too: the faces step back, and another one waits.
+    void openingAPersonDimsPeople() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-slow-person", "en", false, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.window->setProperty("searchWaitDelayMs", 1);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts());
+        worker.faces("p-washington", {"2018-01-5", "2026-12-0"});
+        click(ui.window, named(ui.root, "navPeople"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "person_p-washington"), kWorkerMs);
+        settle(ui.window);
+        QTRY_COMPARE(waited(ui), 0.);
+        worker.holdIndex(true);
+        QVERIFY(QMetaObject::invokeMethod(ui.window->property("activePeopleView").value<QObject *>(), "personOpened",
+                                          Q_ARG(QString, "p-washington"), Q_ARG(QString, "George Washington")));
+        QTRY_COMPARE_WITH_TIMEOUT(waited(ui), 1., kWorkerMs);
+        auto *veil = named(ui.root, "searchWaitVeil");
+        QVERIFY(veil->isVisible() && veil->size() == named(ui.root, "peopleLoader")->size());
+        click(ui.window, named(ui.root, "person_p-adams"));
+        worker.holdIndex(false);
+        QTRY_COMPARE_WITH_TIMEOUT(shownKeys(ui), (QStringList{"icloud|2026-12-0", "icloud|2018-01-5"}), kWorkerMs);
+        QCOMPARE(waited(ui), 0.);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #911: the ring says that keys go to a photo, so there is none while they go to the field.
+    void theRingShowsWhereTheKeysGo() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-ring", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.window->setProperty("shelfSlideMs", 0);
+        ui.backend->info()->setPeekHoldMs(60 * 60 * 1000);
+        const QString photo = "icloud|2026-12-2", chosen = "icloud|2026-12-4";
+        click(ui.window, ui.visibleTile(chosen), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile(photo), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile(photo), Qt::ControlModifier); // current, and not selected
+        QTest::mouseMove(ui.window, QPoint(2, 2));
+        const int focused = ui.backend->focusedIndex();
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(focused), photo);
+        QTRY_VERIFY(ringed(ui, photo) && ringed(ui, chosen));
+
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
+        settle(ui.window);
+        QVERIFY(!ringed(ui, photo));
+        QVERIFY(!QAccessible::queryAccessibleInterface(ui.visibleTile(photo))->state().focused);
+        QVERIFY(ringed(ui, chosen)); // selected photos stay so
+        QCOMPARE(ui.backend->focusedIndex(), focused);
+        pressChar(ui.window, 'i');
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("i"));
+        QVERIFY(!ui.backend->info()->isOpen());
+
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(ringed(ui, photo));
+        QCOMPARE(ui.backend->focusedIndex(), focused);
+        pressKey(ui.window, Qt::Key_Escape); // the selection
+        QCOMPARE(ui.backend->selectedCount(), 0);
+        pressChar(ui.window, 'i');
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        QTRY_COMPARE(ui.backend->info()->property("details").toMap().value("filename").toString(), QString("2026-12-2.png"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #911: Esc while a refined search runs stops that one only.
+    void escapeFromARefinementKeepsTheSearchShown() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-refine-stop", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        ui.window->setProperty("searchWaitDelayMs", 1);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2018-01-5"});
+        pressChar(ui.window, '/');
+        typeText(ui.window, "march 2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 6, kWorkerMs);
+        const QStringList shown = shownKeys(ui);
+        const QVariantList chips = ui.backend->search()->chips();
+        QCOMPARE(chips.size(), 1);
+        QCOMPARE(textOf(ui, "photoCountLabel"), QString("6 items"));
+
+        worker.hold(true);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(waited(ui), 1., kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->search()->text(), QString("dogs"), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(!ui.backend->search()->isRunning());
+        QCOMPARE(waited(ui), 0.);
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+        QCOMPARE(ui.backend->search()->chips(), chips);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString());
+        QCOMPARE(textOf(ui, "photoCountLabel"), QString("6 items"));
+        worker.hold(false);
+        QTest::qWait(50); // time enough to show what nobody waits for any more
+        QCOMPARE(shownKeys(ui), shown);
+        QTRY_VERIFY(ringed(ui, shown.first()));
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QCOMPARE(ui.backend->totalCount(), 648);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #911: with nothing found the keyboard is back in the field for other words, and one Esc leaves. Enter with nothing
+    // changed searches again only where that can help.
+    void enterSearchesAgainOnlyWithoutPhotos() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-again", "en", false, seedMultiYearCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({});
+        auto *input = [&] {
+            pressChar(ui.window, '/');
+            return named(ui.root, "searchInput");
+        }();
+        QVERIFY(input);
+        typeText(ui.window, "unicorns");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(textOf(ui, "searchStateTitle"), QString("No photos match"), kWorkerMs);
+        QTRY_VERIFY(input->hasActiveFocus());
+        QCOMPARE(input->property("selectedText").toString(), QString("unicorns"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(ui.backend->activeView(), QString("all"));
+        QVERIFY(ui.hasVisibleLibraryFocus());
+
+        worker.fail("internal", 70);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "dogs");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(textOf(ui, "searchStateTitle"), QString("Couldn\u2019t search your photos"), kWorkerMs);
+        QVERIFY(!input->hasActiveFocus()); // other words are no help
+        worker.find({"2019-03-2"});
+        pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(shownKeys(ui), QStringList{"icloud|2019-03-2"}, kWorkerMs);
+
+        QSignalSpy runs(ui.backend->search(), &chitra::SearchController::runningChanged);
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(input->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(ui.hasVisibleLibraryFocus());
+        QCOMPARE(runs.size(), 0);
+        QTRY_VERIFY(ringed(ui, "icloud|2019-03-2"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1265,7 +1608,7 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), kWorkerMs);
             pressChar(ui.window, '/');
         }
-        // Enter left the field also when nothing was found; "/" is back in it, to change the search.
+        // Enter left the field when something went wrong; "/" is back in it, to change the search.
         if (!named(ui.root, "searchInput")->hasActiveFocus())
             pressChar(ui.window, '/');
         QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
@@ -1404,7 +1747,8 @@ private slots:
         ui.window->resize(1100, 700);
         settle(ui.window);
         click(ui.window, row);
-        QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
+        QVERIFY(row->property("opening").toBool());
+        QVERIFY(!ui.window->property("searchRunning").toBool()); // it is no search: the photos stay as they are
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QVERIFY(ui.visibleTile("icloud|2026-12-0"));
         QVERIFY(!loader->property("active").toBool());
@@ -1414,17 +1758,17 @@ private slots:
         };
         const QRectF boxBefore = searchBox();
         pressKey(ui.window, Qt::Key_Escape); // not now
-        QVERIFY(!named(ui.root, "searchIcon")->property("running").toBool());
+        QVERIFY(!row->property("opening").toBool());
         row->forceActiveFocus(Qt::TabFocusReason);
         pressKey(ui.window, Qt::Key_Return); // by keyboard, too
-        QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
+        QVERIFY(row->property("opening").toBool());
         worker.holdIndex(false);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("people"), kWorkerMs);
         auto *grid = named(ui.root, "peopleGrid");
         QVERIFY(grid && grid->isVisible());
         QTRY_VERIFY_WITH_TIMEOUT(grid->hasActiveFocus(), kWorkerMs);
         settle(ui.window);
-        QVERIFY(!named(ui.root, "searchIcon")->property("running").toBool());
+        QVERIFY(!row->property("opening").toBool());
         QCOMPARE(searchBox().topRight(), boxBefore.topRight());
         QCOMPARE(named(ui.root, "viewHeading")->property("text").toString(), QString("People"));
         QVERIFY(!named(ui.root, "photoCountLabel")->isVisible());
@@ -1482,7 +1826,7 @@ private slots:
         worker.holdIndex(true);
         pressKey(ui.window, Qt::Key_Return);
         QCOMPARE(ui.backend->activeView(), QString("people"));
-        QVERIFY(named(ui.root, "searchIcon")->property("running").toBool());
+        QVERIFY(ui.window->property("searchRunning").toBool());
         worker.holdIndex(false);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2019-03-2"), kWorkerMs);
