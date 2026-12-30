@@ -373,7 +373,7 @@ handed to you by another agent):
    review pass) before the first push—and again before pushing any substantial
    review-fix batch. Check specifically for
    concurrency/cancellation races, session replacement, suspend-safe clocks
-   (`CLOCK_BOOTTIME`), Qt 6.4+ compatibility, invalidation/rollback paths,
+   (`CLOCK_BOOTTIME`), Qt 6.5+ compatibility, invalidation/rollback paths,
    migration/i18n invariants, and tests that would pass even if the change were
    broken. Catching those locally takes ~1–2 minutes and avoids 30–50 minute
    CI + Copilot round-trips. Then check the diff for private details, commit,

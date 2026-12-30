@@ -792,7 +792,8 @@ def live_photos_since(catalog: Path, only: Set[str], since: int | None) -> tuple
                t.rel_path, c.rel_path, p.rel_path, d.rel_path, e.rel_path, o.rel_path, q.rel_path
         FROM (SELECT a.source_id, a.asset_id, a.capture_epoch_ms, a.media_kinds, a.edited_checksum,
                      a.source_id || '|' || a.asset_id AS composite,
-                     COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS key,
+                     COALESCE(NULLIF(a.edited_thumb_checksum, ''), NULLIF(m.thumb_checksum, ''),
+                              a.source_id || '|' || a.asset_id) AS key,
                      COALESCE(m.item_type, 'image') = 'video' AS video,
                      -- The app, too, shows a cached original when there is no medium. NULL: not this photo's.
                      CASE WHEN a.has_adjustments = 0 AND COALESCE(m.item_type, 'image') != 'video'

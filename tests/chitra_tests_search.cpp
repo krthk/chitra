@@ -4012,6 +4012,19 @@ private slots:
         QCOMPARE(chitra::AutoIndex::waitingFor(look(), "auto"), QString("app"));
     }
 
+    // The keys of edited photos come after the sync's token (#678), and can name pictures that are here already.
+    void autoIndexSeesThatEditsWereRead() {
+        AutoIndexed lib;
+        QVERIFY(lib.init(false));
+        const QString db = QDir(lib.opts.dataDir).filePath("catalog.db");
+        const auto seen = [&] { return chitra::AutoIndex::look({lib.opts.dataDir, lib.opts.cacheDir, false}, lib.opts.powerSupplies).fingerprint; };
+        QVERIFY(execSql(db, "INSERT OR IGNORE INTO sync_zones (source_id, zone_name) VALUES ('icloud', 'PrimarySync')"));
+        const auto before = seen();
+        QCOMPARE(seen(), before);
+        QVERIFY(execSql(db, "UPDATE sync_zones SET edits_backfill_rowid = edits_backfill_rowid + 50"));
+        QVERIFY(seen() != before);
+    }
+
     // For `chitra status`: what is so now comes before what was remembered.
     void indexSaysWhyItRestsWithoutTheApp() {
         const auto why = [](bool settled, const char *remembered, bool battery, const char *mode) {

@@ -15,7 +15,7 @@ endif()
 
 option(BUILD_TESTING "Build tests and benchmarks" ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Concurrent)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Concurrent)
 find_package(SQLite3 REQUIRED)
 # config.toml is read with toml++ (Q31), compiled into config.cpp from its headers (see
 # there): a build dependency only, with no library for users to install.
@@ -121,7 +121,7 @@ add_dependencies(chitra chitra_demo)
 target_link_options(chitra PRIVATE $<$<CONFIG:Debug>:-rdynamic>)
 
 if(BUILD_TESTING)
-find_package(Qt6 6.4 REQUIRED COMPONENTS Test QuickTest)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Test QuickTest)
 enable_testing()
 # Qt suites also write per-function JUnit here, read by the unexpected-skip check in
 # scripts/qa.py; ctest itself only knows whole executables. Time limits belong to the

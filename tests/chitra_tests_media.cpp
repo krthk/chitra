@@ -274,6 +274,24 @@ private slots:
         QVERIFY(repaired.pixelColor(80, 60).red() > 240);
     }
 
+    // Qt leaves the pixel format of a JPEG without a readable header uninitialized.
+    void damagedImagesAreRefused() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("bad.jpg");
+        for (const QByteArray &bytes : {QByteArray("\xFF\xD8\xFF\xE0 not a photo"), QByteArray("\xFF\xD8\xFF\xD9", 4)}) {
+            QVERIFY(write(path, bytes));
+            for (int i = 0; i < 50; ++i) {
+                for (size_t size = 16; size <= 1024; size += 16) { // what the reader gets isn't zero
+                    void *used = malloc(size);
+                    memset(used, 0x55, size);
+                    asm volatile("" : : "r"(used) : "memory"); // or the compiler drops it
+                    free(used);
+                }
+                QVERIFY(chitra::CacheManager::decodeImage(path, {64, 64}).isNull());
+            }
+        }
+    }
+
     void previewDecodePriorityAndChecksumPathCache() {
         // Previews run ahead of cached full thumbnails and behind viewer display images.
         QVERIFY(chitra::ThumbImageProvider::decodePriority(chitra::CacheTier::Display)
@@ -890,6 +908,76 @@ private slots:
                               QString::number(catalogRows(dbPath, "masters")),
                               QString::number(catalogRows(dbPath, "sources"))}),
                  catalogBefore);
+    }
+
+    // #678: a photo and its edited duplicate share a master in iCloud, and look different.
+    void anEditedPhotoHasAThumbnailOfItsOwn() {
+        using chitra::CacheTier;
+        QTemporaryDir dir;
+        const QString dbPath = dir.filePath("catalog.db"), root = dir.filePath("cache");
+        chitra::CatalogDb db(dbPath);
+        QVERIFY(db.open());
+        QVERIFY(execSql(dbPath, "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud');"
+                                "INSERT INTO masters (source_id, master_id, filename, thumb_checksum) VALUES ('icloud', 'm', 'A.JPG', 'taken');"
+                                "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, has_adjustments, "
+                                " edited_checksum, edited_thumb_checksum) VALUES"
+                                " ('icloud', 'plain', 'PrimarySync', 'm', 1765000000000, 20261209, 0, 'taken-medium', ''),"
+                                " ('icloud', 'edit', 'PrimarySync', 'm', 1765000000000, 20261209, 1, 'edited-medium', 'edited');"));
+        QCOMPARE(db.getAsset("icloud", "plain")->thumbChecksum, QString("taken"));
+        QCOMPARE(db.getAsset("icloud", "edit")->thumbChecksum, QString("edited"));
+        QVERIFY(db.thumbnailInUse("taken") && db.thumbnailInUse("edited") && !db.thumbnailInUse("other"));
+
+        chitra::CacheManager cache(&db, root);
+        const auto store = [&](const QString &key, const QColor &color) {
+            const QString png = dir.filePath(key + ".png");
+            return writeTestImage(png, color, 320, 240) && !cache.storeBytes(key, CacheTier::Thumb, "jpg", readFile(png)).isEmpty();
+        };
+        QVERIFY(store("taken", Qt::blue));
+        chitra::PreviewPreparation prep(dbPath, root);
+        QSignalSpy finished(&prep, &chitra::PreviewPreparation::finished);
+        QStringList asked;
+        connect(&prep, &chitra::PreviewPreparation::thumbnailsNeeded, &prep, [&](const QString &source, const QStringList &ids) {
+            asked += ids;
+            for (const QString &id : ids)
+                QMetaObject::invokeMethod(&prep, [&prep, source, id] { prep.assetFailed(source, id, CacheTier::PreviewSource); }, Qt::QueuedConnection);
+        });
+        prep.setEnabled(true);
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(asked, QStringList{"edit"}); // the picture as taken isn't its preview
+        QVERIFY(db.hasCacheEntry("taken", CacheTier::Preview));
+
+        // The cap knows how new the photo of each is: none of the newest year goes.
+        QVERIFY(store("edited", Qt::red));
+        const auto capped = chitra::ThumbnailCap::enforce(dbPath, root, 1);
+        QVERIFY2(capped.ran && capped.error.isEmpty(), qPrintable(capped.error));
+        QCOMPARE(capped.evicted, 0);
+    }
+
+    // The viewer waits for the edited picture, also when the original is here.
+    void theOriginalOfAnEditedPhotoIsNotShownInItsPlace() {
+        using chitra::CacheTier;
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud');"
+                        "INSERT INTO masters (source_id, master_id, filename, original_checksum) VALUES ('icloud', 'm', 'A.JPG', 'orig');"
+                        "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, has_adjustments, edited_checksum)"
+                        " VALUES ('icloud', 'plain', 'PrimarySync', 'm', 1765000000000, 20261209, 0, 'medium'),"
+                        " ('icloud', 'edit', 'PrimarySync', 'm', 1765000000000, 20261209, 1, 'edited');"));
+        chitra::CacheManager cache(&db, dir.filePath("cache"));
+        const QString png = dir.filePath("o.png");
+        QVERIFY(writeTestImage(png, Qt::blue, 32, 24));
+        QVERIFY(!cache.storeBytes("orig", CacheTier::Original, "png", readFile(png)).isEmpty());
+        QStringList fetched;
+        chitra::ThumbImageProvider provider(&db, &cache, [&](const QString &, const QString &asset, CacheTier tier, bool) {
+            fetched << asset + ' ' + chitra::cacheTierName(tier);
+        }, {});
+        const std::unique_ptr<QQuickImageResponse> edit(provider.requestImageResponse("display/icloud%7Cedit?r=0", QSize(32, 24)));
+        QTRY_COMPARE(fetched, QStringList{"edit display"});
+        const auto plain = requestImage(&provider, "display/icloud%7Cplain?r=0", QSize(32, 24));
+        QVERIFY(plain->errorString().isEmpty());
+        QCOMPARE(fetched, QStringList{"edit display"});
     }
 
     void thumbnailCapPreservesRecognizablePreview() {

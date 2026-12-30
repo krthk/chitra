@@ -2435,7 +2435,7 @@ private slots:
                             "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'A1', 'v1');"));
 
             chitra::CacheManager cache(&db, dir.filePath("cache"));
-            QVERIFY(!cache.storeBytes("edit_p1", CacheTier::Display, "jpg", editedJpg).isEmpty());
+            QVERIFY(!cache.storeBytes("edit_p1", CacheTier::Edited, "jpg", editedJpg).isEmpty());
             QVERIFY(!cache.storeBytes("orig_p1", CacheTier::Original, "jpg", origJpg).isEmpty());
             QVERIFY(!cache.storeBytes("orig_p2", CacheTier::Original, "jpg", secondJpg).isEmpty());
             QVERIFY(!cache.storeBytes("orig_v1", CacheTier::Original, "mov", videoBytes).isEmpty());
@@ -2454,7 +2454,7 @@ private slots:
             QCOMPARE(exp->combinePdf(), true);
             QCOMPARE(exp->pdfPageSize(), QString("fit"));
 
-            // 1. Edited photo exported as PNG uses Display (red 80x60), NOT unedited Original (blue 100x70).
+            // 1. Edited photo exported as PNG uses the edited file (red 80x60), NOT unedited Original (blue 100x70).
             backend.setFocusedIndex(0);
             exp->openForCurrentOrSelected();
             QVERIFY(exp->asking());
@@ -2857,6 +2857,32 @@ private slots:
         }
     }
 
+    // #892: 70 MP, over the 256 MB that Qt reads by default. The app's other readers keep that limit.
+    void exportConvertsVeryLargePhotos() {
+        using namespace chitra::exporting;
+        QTemporaryDir dir;
+        const QString src = dir.filePath("in.jpg"), out = dir.filePath("out.jpg"), pdf = dir.filePath("out.pdf");
+        QVERIFY(solid(Qt::red, {20000, 3500}).save(src, "JPG", 60));
+        const int limit = QImageReader::allocationLimit();
+        const auto restore = qScopeGuard([&] { QImageReader::setAllocationLimit(limit); });
+        allowLargePhotos();
+        VERIFY_EXPORTED(exportSingleImage(src, out, {}, {}));
+        QImageReader reader(out);
+        QCOMPARE(reader.size(), QSize(20000, 3500));
+        reader.setScaledSize({200, 35});
+        QVERIFY(nearColor(reader.read().pixelColor(150, 20), Qt::red));
+        Options opt;
+        opt.format = Format::Pdf;
+        VERIFY_EXPORTED(exportSingleImage(src, pdf, opt, {}));
+        QVERIFY(readFile(pdf).contains("/Width 20000"));
+        QVERIFY(chitra::CacheManager::decodeImage(src).isNull());
+        QVERIFY(!chitra::CacheManager::decodeImage(src, {200, 35}).isNull());
+        // Only at 1/2, 1/4 and 1/8 does a JPEG take less memory, and Qt counts gray pixels as 32 bits.
+        QVERIFY(chitra::CacheManager::decodeImage(src, {15000, 2625}).isNull());
+        QVERIFY(solid(Qt::gray, {20000, 3500}).convertToFormat(QImage::Format_Grayscale8).save(src, "JPG", 60));
+        QVERIFY(chitra::CacheManager::decodeImage(src).isNull());
+    }
+
     void exportedPngIsCompressed() {
         using namespace chitra::exporting;
         QTemporaryDir dir;
@@ -2940,22 +2966,58 @@ private slots:
         QVERIFY(nearColor(QImage(dir.filePath("a.jpg")).pixelColor(5, 5), Qt::red));
     }
 
-    void convertedExportOfAnEditWaitsForItsDisplayDownload() {
+    // Neither the original nor the viewer's smaller copy stands in for the edit in full size (#678).
+    void convertedExportOfAnEditWaitsForItsFullSize_data() {
+        QTest::addColumn<QString>("format");
+        QTest::newRow("png") << "png";
+        QTest::newRow("jpg") << "jpg";
+        QTest::newRow("combined pdf") << "pdf";
+    }
+
+    void convertedExportOfAnEditWaitsForItsFullSize() {
+        QFETCH(QString, format);
         ConvertHarness h;
+        if (format == "pdf") {
+            QVERIFY(seedPhotos(h.dir, {"p", "q"}, {{"p", Qt::blue}, {"q", Qt::green}}));
+            QVERIFY(execSql(h.dir.filePath("data/catalog.db"),
+                            "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_p' WHERE asset_id = 'p'"));
+            QVERIFY(h.start(2));
+            QVERIFY(solid(Qt::red, {64, 48}).save(h.dir.filePath("remote/edited-p.png")));
+            const QString out = h.dir.filePath("all.pdf");
+            h.exportSelection({0, 1}, "pdf", out);
+            QVERIFY(h.fetched("edited p"));
+            QVERIFY(h.sidecar("ready p edited"));
+            QTRY_VERIFY(QFileInfo::exists(out));
+            PdfFile pdf;
+            QCOMPARE(parsePdf(readFile(out), pdf), QString());
+            QCOMPARE(pdf.pages.size(), 2);
+            QCOMPARE(checkPage(pdf.pages[0], {792, 594}, {64, 48}, Qt::red, 0), QString());
+            return;
+        }
         QVERIFY(seedPhotos(h.dir, {"p"}, {{"p", Qt::blue}}));
         QVERIFY(execSql(h.dir.filePath("data/catalog.db"),
                         "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit_p'"));
+        {
+            const QString shown = h.dir.filePath("shown.jpg");
+            QVERIFY(write(shown, makeJpegWithExif(solid(Qt::green, {20, 12}), buildTiff(cameraSpec()))));
+            chitra::CatalogDb db(h.dir.filePath("data/catalog.db"));
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, h.dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("edit_p", chitra::CacheTier::Display, "jpg", readFile(shown)).isEmpty());
+        }
         QVERIFY(h.start(1));
-        QVERIFY(solid(Qt::red, {50, 30}).save(h.dir.filePath("remote/display-p.png")));
-        const QString out = h.dir.filePath("p.png");
-        h.exportSelection({0}, "png", out);
-        QVERIFY(h.fetched("display p"));
+        QVERIFY(solid(Qt::red, {50, 30}).save(h.dir.filePath("remote/edited-p.png")));
+        const QString out = h.dir.filePath("p." + format);
+        h.exportSelection({0}, format, out);
+        QVERIFY(h.fetched("edited p"));
         QVERIFY(!QFileInfo::exists(out));
-        QVERIFY(h.sidecar("ready p display"));
-        QTRY_COMPARE(h.backend->noticeMessage(), QString("Exported p.png"));
+        QVERIFY(h.sidecar("ready p edited"));
+        QTRY_COMPARE(h.backend->noticeMessage(), QString("Exported p." + format));
         const QImage result(out);
         QCOMPARE(result.size(), QSize(50, 30));
-        QCOMPARE(result.pixelColor(25, 15), QColor(Qt::red));
+        QVERIFY(nearColor(result.pixelColor(25, 15), Qt::red));
+        if (format == "jpg") // the file has no camera, but the viewer's does
+            QCOMPARE(parseTiff(exifOf(readFile(out))).ifd0.value(0x0110), QByteArray("iPhone 16 Pro\0", 14));
     }
 
     // Pages keep the selection's order whenever they arrive, and a page already on hand survives

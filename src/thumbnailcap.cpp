@@ -148,7 +148,7 @@ ThumbnailDiskUsage ThumbnailCap::measure(const QString &dbPath) {
             usage.previewBytes += sqlite3_column_int64(sum.stmt, 1);
             usage.previewFiles += sqlite3_column_int(sum.stmt, 2);
         } else if (tier == QLatin1String("display") || tier == QLatin1String("original")
-                   || tier == QLatin1String("video")) {
+                   || tier == QLatin1String("edited") || tier == QLatin1String("video")) {
             usage.originalsBytes += sqlite3_column_int64(sum.stmt, 1);
         }
     }
@@ -179,13 +179,13 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
     }
 
     // The newest capture day of the photos using each thumbnail, under both keys
-    // a thumbnail can be cached by: the master's thumb checksum or source|asset.
+    // a thumbnail can be cached by: its checksum (as edited, or else the master's) or source|asset.
     if (!reader.exec("CREATE TEMP TABLE thumb_ages(k TEXT PRIMARY KEY, day INTEGER NOT NULL) WITHOUT ROWID;")
         || !reader.exec(
             "INSERT INTO temp.thumb_ages(k, day) SELECT k, day FROM ("
-            "  SELECT m.thumb_checksum AS k, a.local_day AS day FROM assets a"
+            "  SELECT COALESCE(NULLIF(a.edited_thumb_checksum, ''), m.thumb_checksum) AS k, a.local_day AS day FROM assets a"
             "    JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id"
-            "   WHERE m.thumb_checksum != ''"
+            "   WHERE k != ''"
             "  UNION ALL SELECT a.source_id || '|' || a.asset_id, a.local_day FROM assets a) WHERE true "
             "ON CONFLICT(k) DO UPDATE SET day = MAX(day, excluded.day);")) {
         result.error = reader.error();

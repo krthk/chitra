@@ -79,7 +79,8 @@ erDiagram
         int expunge_epoch_ms "The record's dateExpunged as sent, 0 = not sent (016)"
         int is_live_photo "0 or 1"
         int has_adjustments "1 if edited derivative preferred"
-        text edited_checksum "Checksum of adjusted JPEG derivative"
+        text edited_checksum "Key of the medium and the edited full size: the edited JPEG's, or the master's medium"
+        text edited_thumb_checksum "Key of the edited thumbnail, empty = masters.thumb_checksum (027)"
         real latitude "NULL when unknown"
         real longitude "NULL when unknown"
         int duration_ms "Video runtime, 0 = unknown"
@@ -133,7 +134,7 @@ erDiagram
 
     CACHE_ENTRIES {
         text cache_key PK "checksum or asset_id:tier"
-        text tier "preview | preview_source | thumb | display | original | video"
+        text tier "preview | preview_source | thumb | display | original | edited | video"
         text rel_path "Sharded relative path on disk"
         int size_bytes
         int last_access_epoch_ms "Used by originals LRU evictor"
@@ -383,8 +384,9 @@ The schema is defined only by the numbered SQL files in `share/migrations/NNN_na
 ├── preview-sources/            # Temporary preparation downloads; removed after preview save
 ├── thumbs/                     # Tier 1: Pinned JPEG thumbnails, about 480 px (sharded by checksum)
 │   └── a4/f9/a4f9...jpg        # Up to 75% of the cache limit; over it, oldest capture dates evicted first
-├── display/                    # Tier 2a: Edited JPEG derivatives for fast viewer/clipboard
+├── display/                    # Tier 2a: Medium JPEGs, with edits, for fast viewer/clipboard
 │   └── 8c/11/8c11...jpg        # Shares Tier 2 LRU budget (the cache limit minus thumbnails)
+├── edited/                     # Tier 2a: Edited photos in full size, for converted exports (same LRU budget)
 ├── videos/                     # Tier 2b: Playable video & Live Photo clips (lazy QtMultimedia)
 │   └── 5f/2a/5f2a...mp4        # Shares Tier 2 LRU budget; atomic write via temp + rename
 ├── export/                     # Pages of a combined PDF that waits for downloads; deleted once it is written

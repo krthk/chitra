@@ -151,6 +151,18 @@ class IndexTest(WorkerTest):
         self.assertEqual(self.index_sql("SELECT value FROM meta WHERE key = 'lacking'"), [("0",)])
         self.assertEqual(self.looks_like("edited"), vector("0 0 1 0"))
 
+    def test_a_photo_with_its_own_edited_thumbnail_keeps_its_vector_until_that_is_here(self):
+        self.library.add("edited", b"1 0 0 0")
+        self.library.add("copy", b"1 0 0 0")
+        self.library.sql("UPDATE assets SET master_id = 'm-edited' WHERE asset_id = 'copy'")
+        self.build()
+        self.library.sql("UPDATE assets SET edited_thumb_checksum = 'ed-1' WHERE asset_id = 'edited'")  # 027
+        self.assertEqual(self.build()["indexed"], 0)
+        self.assertEqual(self.looks_like("edited"), vector("1 0 0 0"))
+        self.library.cache_image("ed-1", "thumb", b"0 0 1 0")
+        self.assertEqual(self.build()["indexed"], 1)
+        self.assertEqual([self.looks_like(asset) for asset in ("edited", "copy")], [vector("0 0 1 0"), vector("1 0 0 0")])
+
     def index_sql(self, statement: str, *values) -> list[tuple]:
         with contextlib.closing(sqlite3.connect(self.library.data / "index.db")) as db, db:
             return db.execute(statement, values).fetchall()

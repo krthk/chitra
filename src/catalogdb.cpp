@@ -613,7 +613,7 @@ QVector<LightAsset> CatalogDb::loadLightAssets(const QString &sourceFilter, bool
         "SELECT a.source_id, a.asset_id, a.zone_name, COALESCE(m.filename, ''), "
         "       a.capture_epoch_ms, a.tz_offset_sec, a.local_day, a.added_epoch_ms, "
         "       COALESCE(m.width, 0), COALESCE(m.height, 0), "
-        "       COALESCE(m.thumb_checksum, ''), a.edited_checksum, COALESCE(m.original_checksum, ''), "
+        "       COALESCE(NULLIF(a.edited_thumb_checksum, ''), m.thumb_checksum, ''), a.edited_checksum, COALESCE(m.original_checksum, ''), "
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
         "       a.duration_ms "
         "FROM assets a "
@@ -758,7 +758,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         "COALESCE(m.filename LIKE 'screenshot%' OR m.filename LIKE 'screen shot%' OR m.filename LIKE 'rpreplay%', 0), "
         "COALESCE(m.filename LIKE '%.png', 0)");
     QString sql = QStringLiteral(
-        "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
+        "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(NULLIF(a.edited_thumb_checksum, ''), m.thumb_checksum, ''), "
         "       a.edited_checksum, "
         "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
@@ -776,7 +776,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
         // An album reads its memberships first and each asset by primary key; CROSS JOIN
         // keeps SQLite from walking the whole library index instead (see listAlbums).
         sql = QStringLiteral(
-            "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(m.thumb_checksum, ''), "
+            "SELECT a.source_id, a.asset_id, COALESCE(m.filename, ''), COALESCE(NULLIF(a.edited_thumb_checksum, ''), m.thumb_checksum, ''), "
             "       a.edited_checksum, "
             "       a.capture_epoch_ms, a.added_epoch_ms, a.local_day, COALESCE(m.width, 0), COALESCE(m.height, 0), "
             "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, a.zone_name, "
@@ -875,7 +875,7 @@ std::optional<LightAsset> CatalogDb::getAsset(const QString &sourceId, const QSt
         "SELECT a.source_id, a.asset_id, a.zone_name, COALESCE(m.filename, ''), "
         "       a.capture_epoch_ms, a.tz_offset_sec, a.local_day, a.added_epoch_ms, "
         "       COALESCE(m.width, 0), COALESCE(m.height, 0), "
-        "       COALESCE(m.thumb_checksum, ''), a.edited_checksum, COALESCE(m.original_checksum, ''), "
+        "       COALESCE(NULLIF(a.edited_thumb_checksum, ''), m.thumb_checksum, ''), a.edited_checksum, COALESCE(m.original_checksum, ''), "
         "       a.is_favorite, COALESCE(m.item_type, 'image'), a.is_live_photo, a.has_adjustments, "
         "       a.duration_ms "
         "FROM assets a "
@@ -1641,6 +1641,7 @@ bool CatalogDb::thumbnailInUse(const QString &cacheKey) const {
     sqlite3_stmt *stmt = nullptr;
     // A photo without a checksum goes by its source and id.
     if (!m_db || sqlite3_prepare_v2(m_db, "SELECT 1 FROM masters WHERE thumb_checksum = ?1 UNION ALL "
+                                          "SELECT 1 FROM assets WHERE edited_thumb_checksum = ?1 UNION ALL "
                                           "SELECT 1 FROM assets WHERE source_id = ?2 AND asset_id = ?3 LIMIT 1;",
                                     -1, &stmt, nullptr) != SQLITE_OK)
         return true; // unknown: callers delete what isn't

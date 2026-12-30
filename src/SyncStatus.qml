@@ -142,6 +142,7 @@ Item {
         const _lang = translator.language
         const count = n => n.toLocaleString(Qt.locale(), 'f', 0)
         switch (backend.backgroundPhase) {
+        case "edits":
         case "media_types": return qsTr("Updating photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
         case "details": return qsTr("Updating photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
         case "people":

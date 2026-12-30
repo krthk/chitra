@@ -47,6 +47,7 @@ from .db import (
 from .downloader import PRIO_EAGER_NEWEST
 from .records import (
     DETAIL_KEYS,
+    EDIT_KEYS,
     FACES_KEYS,
     FACE_CROP_FILE_KEY,
     MEDIA_ANIMATED,
@@ -68,6 +69,7 @@ from .records import (
     _master_record_kinds,
     _parse_relation_record_name,
     _person_row,
+    _rendered_key,
 )
 from . import recording
 from .redact import redact_text
@@ -1092,22 +1094,26 @@ class CloudKitReading:
                         read_since_ms=self._run_began_ms if (every_zone_read and not self._sync_failure
                                                              and self._scope_unlisted is None) else 0)
 
-            # Media types, then details, for zones crawled before they were stored
-            # (migrations 008 and 017). Media types first: the sidebar counts them.
+            # Edits, media types, then details, for zones crawled before they were stored
+            # (migrations 027, 008 and 017). Edits first: those photos show without them until then
+            # (#678). Media types next: the sidebar counts them.
             # Then the people (019), for a new library and whenever some changed. Last the faces
             # confirmed in photos (020), for a new library and whenever photos changed.
+            owe_edits = [zone for zone in crawled_zones if not zone[2].edits_backfilled]
             owe_kinds = [zone for zone in crawled_zones if not zone[2].media_kinds_backfilled]
             owe_details = [zone for zone in crawled_zones if not zone[2].details_backfilled]
             owe_people = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE
                           and (self._face_crops_lost(zone[0]) or not zone[2].people_backfilled)]
             owe_faces = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE and not zone[2].faces_backfilled]
-            if (owe_kinds or owe_details or owe_people or owe_faces) and not self._sync_stopping():
+            if (owe_edits or owe_kinds or owe_details or owe_people or owe_faces) and not self._sync_stopping():
                 with self._state_lock:
                     self._sync_backfilling = True
                 # The library is up to date: the UI must not show it syncing for this. It hears
                 # first what goes on, so that it doesn't show nothing running in between.
                 self._flush_catalog_batch()
                 passes = [
+                    ("edits", self._backfill_zone_edits, owe_edits,
+                     [(name, state.edits_backfill_rowid) for name, _, state in owe_edits]),
                     ("media_types", self._backfill_zone_media_kinds, owe_kinds,
                      [(name, state.media_kinds_backfill_rowid) for name, _, state in owe_kinds]),
                     ("details", self._backfill_zone_details, owe_details,
@@ -1246,6 +1252,7 @@ class CloudKitReading:
                 )
                 if self._sync_stopping():
                     return
+                self._forget_live_assets(ids)  # before their new keys are stored
                 rows: list[AssetRow] = []
                 for rid in ids:
                     asset = resolved.pop(rid, None)
@@ -1802,6 +1809,8 @@ class CloudKitReading:
                 # crawled asset would just churn the LRU (and evict resolved downloads).
                 if should_pin or is_eager:
                     self._cache_live_asset(row.asset_id, zone_name, asset, pin=should_pin)
+                else:
+                    self._forget_live_assets((row.asset_id,))  # it may have changed since
                 if should_pin:
                     pinned_count += 1
                 pending_rows.append(row)
@@ -1912,9 +1921,10 @@ class CloudKitReading:
                 crawl_offset=max(offset, total),
                 preserve_sync_token=preserve_token,
                 # A resumed pre-upgrade crawl holds rows the old parser stored without
-                # kinds or details. Finishing later pages must not discard their repair.
+                # kinds, details or edits. Finishing later pages must not discard their repair.
                 media_kinds_backfilled=not (existing_state and not existing_state.media_kinds_backfilled),
                 details_backfilled=not (existing_state and not existing_state.details_backfilled),
+                edits_backfilled=not (existing_state and not existing_state.edits_backfilled),
             )
             if rewinds:
                 self._log(f"Crawl of {zone_name} rewound {rewinds} time(s) over remote deletions")
@@ -2707,6 +2717,58 @@ class CloudKitReading:
                 priority=PRIO_EAGER_NEWEST,
                 order_ms=order_ms,
             )
+
+    # ------------------------------------------------------------------
+    # Resumable edits backfill for zones synced before migration 027
+    # ------------------------------------------------------------------
+    def _backfill_zone_edits(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Look up the zone's edited photos once, for the keys of their files as edited (#678): few of a
+        library's photos, and only their own records. Resumes and gives way like the media types pass below.
+
+        One whose record didn't come back, or has no such file, keeps the keys it has.
+        """
+        client = getattr(_all_photos(lib), "_client", None)
+        cursor_rowid = state.edits_backfill_rowid
+        if client is None or not hasattr(client, "lookup"):
+            self.db.store_backfilled_edits([], zone_name=zone_name, last_rowid=cursor_rowid, done=True)
+            return
+
+        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+        limit = LOOKUP_BATCH_ASSETS * 2  # as many records as the other passes ask for, whose assets bring masters
+        stored = 0
+        done = False
+        while not done and not self._sync_stopping() and self._sync_next_mode is None:
+            self._run_pages += 1
+            batch = self.db.list_assets_for_edits(zone_name, cursor_rowid, limit)
+            updates: list[tuple[str, str, str]] = []
+            if batch:
+                try:
+                    resp = client.lookup(record_names=[aid for _, aid in batch], zone_id=zone_id_req, desired_keys=EDIT_KEYS)
+                except Exception as exc:
+                    if not self._sync_lost_session(exc):
+                        self._log(f"Edits backfill lookup failed in {zone_name}: {exc}")
+                    self._ended_short()
+                    return
+                for rec in getattr(resp, "records", None) or []:
+                    code = getattr(rec, "serverErrorCode", None)
+                    if code in RETRYABLE_RECORD_ERRORS:
+                        # Before the cursor moves, so the next sync looks this batch up again.
+                        self._log(f"Edits backfill paused in {zone_name}: records/lookup {code}")
+                        self._ended_short()
+                        return
+                    if not code and not getattr(rec, "deleted", None) and (key := _rendered_key(rec, "display")):
+                        updates.append((str(getattr(rec, "recordName", "")), key, _rendered_key(rec, "thumb")))
+                cursor_rowid = batch[-1][0]
+
+            done = len(batch) < limit
+            updated = self.db.store_backfilled_edits(updates, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
+            self._note_catalog_change(0, updated, 0)  # per batch, as below: the grid shows these photos anew
+            self._step_background(len(batch))
+            self.db.pace_bulk_write()
+            stored += updated
+
+        if stored:
+            self._log(f"Backfilled the edits of {stored} item(s) in {zone_name}")
 
     # ------------------------------------------------------------------
     # Resumable media types backfill for pre-v8 synced zones

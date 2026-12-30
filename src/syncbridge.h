@@ -25,7 +25,7 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 31;
+inline constexpr int kSyncProtocolVersion = 32;
 // Photos one setFavorite(), deleteAssets(), removeFromAlbum() or removeFromSharedAlbum() takes (the sidecar
 // refuses more).
 inline constexpr int kMaxAssetWrite = 500;

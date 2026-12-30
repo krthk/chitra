@@ -130,6 +130,52 @@ def _link_expiry(url: str) -> int | None:
     return int(value) if now <= int(value) <= now + 86400 else None
 
 
+# The JPEGs of a photo as edited, and the poster of an edited video, best first for each tier. iCloud keeps
+# them on the CPLAsset, which has none of a photo without edits; pyicloud's ``versions`` are the CPLMaster's,
+# the files as taken (#678).
+_RENDERED_FILES = {
+    "thumb": ("resJPEGThumb", "resJPEGMed"),
+    "preview_source": ("resJPEGThumb", "resJPEGMed"),
+    "display": ("resJPEGMed", "resJPEGLarge", "resJPEGFull"),
+    "edited": ("resJPEGFull", "resJPEGLarge", "resJPEGMed"),
+}
+# The record fields _rendered_key() reads: all that the backfill (027) asks for.
+EDIT_KEYS = [f"{name}Fingerprint" for name in ("resJPEGThumb", *_RENDERED_FILES["edited"])]
+
+
+def _rendered_files(asset_rec: Any, tier: str) -> list[tuple[str, str, str | None]]:
+    """The (name, fingerprint, url) of each file as edited that serves ``tier``, best first."""
+    return [(name, str(fingerprint), _extract_record_download_url(asset_rec, f"{name}Res"))
+            for name in _RENDERED_FILES.get(tier, ())
+            if (fingerprint := _field_val(asset_rec, f"{name}Fingerprint"))]
+
+
+def _rendered_key(asset_rec: Any, tier: str) -> str:
+    """The cache key of the photo as edited in ``tier``; "" if iCloud has no such file."""
+    return next((fingerprint for _, fingerprint, _ in _rendered_files(asset_rec, tier)), "")
+
+
+def _version_checksum(version: Any) -> str:
+    """The checksum of one of pyicloud's ``versions``."""
+    return str(version.get("checksum") or version.get("fileChecksum") or "") if isinstance(version, dict) else ""
+
+
+def _files_to_fetch(asset: Any, tier: str, candidate_versions: tuple[str, ...]) -> list[tuple[str, str | None]]:
+    """The files of the photo as it is now, best first: the name and url of one as edited, or the name alone
+    of one of pyicloud's versions, as taken. With edits never those as taken, should the others fail: they
+    would stay under the key of the edited one."""
+    versions = getattr(asset, "versions", {}) or {}
+    if rendered := _rendered_files(getattr(asset, "asset_record", None), tier):
+        return [(name, url) for name, _, url in rendered if url]
+    return [(v, None) for v in candidate_versions if v in versions]
+
+
+def _edit_keys(asset: Any) -> tuple[str, str]:
+    """The keys the catalog should have for the photo as it is now: ``edited_checksum``, ``edited_thumb_checksum``."""
+    row = _asset_to_row(asset, "")
+    return row.edited_checksum, row.edited_thumb_checksum
+
+
 def _files_to_post(asset: Any, video: bool) -> list[tuple[str, str]]:
     """The url and the extension of each file of a photo or video that others may see, the best
     first: about screen size, or else full size. Never iCloud's thumbnail or its smallest video.
@@ -609,17 +655,19 @@ _ROW_FIELDS = {
                   "resOriginalFingerprint", "resJPEGThumbRes", "resJPEGThumbFingerprint"),
 }
 # The master's other files whose checksum goes into the row. Not every photo has them, but one that
-# comes without its fingerprint would leave the photo with the checksum of another file. (Of the rest,
-# the videos and the CPLAsset's own files, the row takes no checksum: only that they are there.)
-_ROW_FILES = ("resOriginalAlt", "resJPEGMed")
+# comes without its fingerprint would leave the photo with the checksum of another file. (Of the
+# videos the row takes no checksum: only that they are there.)
+_ROW_FILES = {"CPLMaster": ("resOriginalAlt", "resJPEGMed"), "CPLAsset": ("resJPEGThumb", *_RENDERED_FILES["edited"])}
 
 
 def _has_row_fields(rec: Any) -> bool:
     """Whether a photo can be stored from this asset or master; False for a record of another type."""
     kind = getattr(rec, "recordType", "")
     wanted = _ROW_FIELDS.get(kind, ())
-    if kind == "CPLMaster":
-        wanted += tuple(f"{file}Fingerprint" for file in _ROW_FILES if _field_val(rec, f"{file}Res") is not None)
+    wanted += tuple(f"{file}Fingerprint" for file in _ROW_FILES.get(kind, ())
+                    if _field_val(rec, f"{file}Res") is not None)
+    if kind == "CPLAsset" and _field_val(rec, "adjustmentType") and not _rendered_key(rec, "display"):
+        return False  # an edit without its files: only a lookup can tell whether iCloud has them
     return (bool(wanted) and not rec.deleted and getattr(rec, "serverErrorCode", None) is None
             and all(_field_val(rec, name) is not None for name in wanted))
 
@@ -663,11 +711,8 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
 
     def _checksum(keys: tuple[str, ...]) -> str:
         for k in keys:
-            v = versions.get(k)
-            if isinstance(v, dict):
-                cs = v.get("checksum") or v.get("fileChecksum") or ""
-                if cs:
-                    return str(cs)
+            if cs := _version_checksum(versions.get(k)):
+                return cs
         return ""
 
     # For pyicloud movies, 'thumb'/'medium' are video streams; JPEG posters live under
@@ -681,6 +726,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         medium_cs = _checksum(("medium",))
         edited_cs = _checksum(("alternative", "medium", "original"))
     orig_cs = _checksum(("original",))
+    edited_cs = _rendered_key(asset_rec, "display") or edited_cs
 
     asset_id = str(getattr(asset, "asset_id", None) or getattr(asset, "id", ""))
     master_id = str(getattr(asset, "master_id", None) or asset_id)
@@ -719,6 +765,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         thumb_checksum=thumb_cs,
         medium_checksum=medium_cs,
         edited_checksum=edited_cs,
+        edited_thumb_checksum=_rendered_key(asset_rec, "thumb"),
         original_checksum=orig_cs,
         resources_meta={},
         latitude=lat,
@@ -746,6 +793,12 @@ def _cache_plan_for_info(asset_id: str, tier: str, info: dict[str, Any]) -> tupl
         cache_key = str(info.get("edited_checksum") or f"{source_id}|{asset_id}")
         ext = "jpg"
         candidate_versions = ("medium_image", "thumb_image") if is_video else ("alternative", "medium", "original", "thumb")
+    elif tier == "edited":
+        cache_key = str(info.get("edited_checksum") or f"{source_id}|{asset_id}")
+        ext = "jpg"
+        # Should it no longer be edited: as for display, since the original may be a HEIC or RAW, which the app
+        # can't always convert.
+        candidate_versions = ("medium_image", "thumb_image") if is_video else ("alternative", "medium", "original")
     elif tier == "video":
         cache_key = f"{source_id}|{asset_id}"
         if is_video:

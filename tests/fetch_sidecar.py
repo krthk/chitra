@@ -72,7 +72,7 @@ class Server:
     def _log(self, message):
         self.hub.write(message)
 
-    def download(self, asset_id, versions, *, target, tier, gen):
+    def download(self, asset_id, versions, *, cache_key, target, tier, gen):
         wait_for_release(asset_id, lambda: self.downloads.is_cancelled(asset_id, tier, gen))
         if self.downloads.is_cancelled(asset_id, tier, gen):
             return 0

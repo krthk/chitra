@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QImage>
+#include <QImageReader>
 #include <QMutex>
 #include <QSize>
 #include <QSet>
@@ -106,6 +107,11 @@ public:
     // (4 per pixel); -1 if the header can't be read.
     static qint64 decodedBytes(const QString &filePath, const QSize &targetSize,
                                Qt::AspectRatioMode scaleMode = Qt::KeepAspectRatioByExpanding);
+
+    // Bytes that reading takes: the whole picture, or `scaled` where the format shrinks while decoding.
+    static qint64 readBytes(const QImageReader &reader, const QSize &scaled);
+    // Qt's own limit for one picture, which decodeImage() keeps when exports raise it.
+    static constexpr qint64 kMaxDecodeBytes = 256 << 20;
 
     // Derived, persistent preview; callers run decoding/writes off the GUI thread.
     // Maximum edge 192 px, JPEG quality 60. Never participates in larger-image eviction.

@@ -124,6 +124,11 @@ Library libraryFromKey(const QString &key) {
                                             : Library::Both;
 }
 
+// The files an export may wait for.
+bool isExportTier(CacheTier tier) {
+    return tier == CacheTier::Original || tier == CacheTier::Edited || tier == CacheTier::Display;
+}
+
 QStringList assetIds(const QVector<AssetLocator> &assets) {
     QStringList ids;
     for (const AssetLocator &asset : assets)
@@ -195,6 +200,7 @@ void Backend::initialize(bool autoStartICloud) {
     // starts on first use and exits when idle.
     m_viewportPool.setMaxThreadCount(1);
     m_viewportPool.setExpiryTimeout(1000);
+    exporting::allowLargePhotos();
     // Bounded conversion workers so batch HEIC/TIFF/PDF exports keep RSS flat and never starve grid work.
     m_exportPool.setMaxThreadCount(qBound(1, QThread::idealThreadCount() / 2, 2));
     m_exportPool.setExpiryTimeout(2000);
@@ -1084,7 +1090,7 @@ void Backend::attachSource(ICloudSource *source) {
                     stageOpenWith(localPath);
                 }
 
-                if (tier == CacheTier::Original || tier == CacheTier::Display) {
+                if (isExportTier(tier)) {
                     for (const WaitingExport &item : takeWaitingExports(key, tier)) {
                         if (item.run->combinedPdf) {
                             addPdfDownload(item.run, item.pdfIndex, localPath);
@@ -1221,8 +1227,12 @@ void Backend::attachSource(ICloudSource *source) {
         m_backgroundTotal = total;
         emit backgroundChanged();
         // The pictures of people, and the faces confirmed in Photos (#695), come after the sync's idle.
-        if ((before == QLatin1String("people") || before == QLatin1String("faces")) && phase != before)
+        // So do the keys of edited photos (#678), whose pictures the grid shows anew.
+        const bool editsEnded = before == QLatin1String("edits") && phase != before;
+        if (editsEnded || ((before == QLatin1String("people") || before == QLatin1String("faces")) && phase != before))
             m_autoIndex->consider();
+        if (editsEnded)
+            reloadCatalog(ReloadKind::Verify);
     });
 
     connect(source, &ICloudSource::authRequired, this, [this](const QString &state, const QString &hint) {
@@ -1295,7 +1305,7 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
         setError(!reason.isEmpty() ? reason : tr("Couldn’t copy this photo."));
     }
     onClipboardFile(key, tier, {}, reason.isEmpty() ? tr("Download failed.") : reason);
-    if (tier == CacheTier::Original || tier == CacheTier::Display) {
+    if (isExportTier(tier)) {
         for (const WaitingExport &item : takeWaitingExports(key, tier)) {
             const QString err = reason.isEmpty() ? tr("Download failed.") : reason;
             if (item.run->combinedPdf) {
@@ -1438,7 +1448,7 @@ bool Backend::downloadCanArrive(CacheTier tier) const {
 }
 
 bool Backend::transferWaitsFor(const QString &key, CacheTier tier) const {
-    if ((tier == CacheTier::Original || tier == CacheTier::Display) && m_exportLookupKeys.contains(key))
+    if (isExportTier(tier) && m_exportLookupKeys.contains(key))
         return true;
     for (auto it = m_waitingExportFiles.constFind(key); it != m_waitingExportFiles.cend() && it.key() == key; ++it) {
         if (it->tier == tier)
@@ -4000,9 +4010,9 @@ QString stagePdfPage(const QTemporaryDir &dir, int index, const QString &srcPath
 }
 
 // Picks the best source for a converted export (JPEG, PNG, TIFF, PDF):
-//  - edited photos use Display (which carries Apple Photos' edits),
-//    and so do those this computer can't read (RAW or HEIC without their plugin);
-//  - unedited photos use Original (full resolution), falling back to a cached Display if a
+//  - edited photos use Edited, their full-size picture as Apple Photos rendered it;
+//  - those this computer can't read (RAW or HEIC without their plugin) use Display;
+//  - the others use Original (full resolution), falling back to a cached Display if a
 //    Shared Album item has no original checksum;
 //  - collects all other cached renditions (Original, Display, Thumb) in priority order as
 //    EXIF fallback candidates without triggering downloads or altering Display pixels.
@@ -4016,8 +4026,8 @@ ResolvedConvertSource resolveConvertedSourceOnWorker(const CatalogDb &db, const 
     const QString &origCs = stored ? stored->originalChecksum : asset.originalChecksum;
     const QString &editCs = stored ? stored->editedChecksum : asset.editedChecksum;
     const QString &thumbCs = stored ? stored->thumbChecksum : asset.thumbChecksum;
-    const bool useDisplay = (stored ? stored->isEdited() : asset.isEdited())
-        || !exporting::canDecode(stored ? stored->filename : asset.filename);
+    const bool edited = stored ? stored->isEdited() : asset.isEdited();
+    const bool rendered = edited || !exporting::canDecode(stored ? stored->filename : asset.filename);
 
     const auto lookupTier = [&](const QString &cs, CacheTier tier) -> QString {
         if (!cs.isEmpty()) {
@@ -4027,9 +4037,9 @@ ResolvedConvertSource resolveConvertedSourceOnWorker(const CatalogDb &db, const 
         return cache.lookupPath(key, tier, true, reader);
     };
 
-    if (useDisplay) {
-        out.tier = CacheTier::Display;
-        out.path = lookupTier(editCs, CacheTier::Display);
+    if (rendered) {
+        out.tier = edited ? CacheTier::Edited : CacheTier::Display;
+        out.path = lookupTier(editCs, out.tier);
     } else {
         out.tier = CacheTier::Original;
         out.path = lookupTier(origCs, CacheTier::Original);
@@ -4046,8 +4056,9 @@ ResolvedConvertSource resolveConvertedSourceOnWorker(const CatalogDb &db, const 
             if (!p.isEmpty() && p != out.path && !out.exifFallbackPaths.contains(p))
                 out.exifFallbackPaths.push_back(p);
         };
-        if (useDisplay) {
+        if (rendered) {
             addFallback(lookupTier(origCs, CacheTier::Original));
+            addFallback(lookupTier(editCs, CacheTier::Display));
             addFallback(lookupTier(thumbCs, CacheTier::Thumb));
         } else {
             addFallback(lookupTier(editCs, CacheTier::Display));

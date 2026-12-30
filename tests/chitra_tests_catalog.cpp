@@ -934,6 +934,13 @@ private slots:
         QVERIFY(!m.editedChanged);
         QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).thumbChecksum, QString("th-2"));
         QCOMPARE(wrongRecord(), QString());
+        // An edit's own thumbnail comes before the master's (#678).
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_thumb_checksum = 'eth' WHERE asset_id = '"
+                                    + seed.at(4000).id.toUtf8() + "';"));
+        m = update(true);
+        QVERIFY(m.changed);
+        QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).thumbChecksum, QString("eth"));
+        QCOMPARE(wrongRecord(), QString());
 
         // Clearing the first-part photo's edited_checksum is also detected without a flag change.
         QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = '' WHERE asset_id = '"
@@ -1917,7 +1924,12 @@ private slots:
         QVERIFY(steps(2, {newPhoto("c", 2), pass("media_types", 0, 60'000), phase("idle"), pass("media_types", 25, 60'000),
                           pass("details", 3'000, 60'000), pass("people", 0, 0), phase("idle"), pass("", 0, 0)}));
         QVERIFY(steps(3, {newPhoto("d", 3), phase("changes"), phase("idle")}));
-        QVERIFY(steps(4, {pass("details", 3'025, 60'000), QJsonObject{{"exit", 1}}}));
+        QVERIFY(steps(5, {pass("details", 3'025, 60'000), QJsonObject{{"exit", 1}}}));
+        // The passes after the one for edits can take hours: the grid shows the edited pictures before them (#678).
+        QVERIFY(steps(4, {pass("edits", 0, 1), phase("idle"),
+                          QJsonObject{{"sql", "UPDATE assets SET edited_thumb_checksum = 'edited-thumb';"}},
+                          QJsonObject{{"event", "catalog_batch"}, {"inserted", 0}, {"updated", 9}, {"deleted", 0}},
+                          pass("edits", 1, 1), pass("details", 0, 60'000)}));
 
         chitra::Backend backend(opts);
         QStringList told;
@@ -1943,6 +1955,11 @@ private slots:
         QTRY_COMPARE(backend.totalCount(), 9);
         counts.removeAll(7);
         QCOMPARE(counts, QVector<int>{9});
+
+        backend.refreshNow();
+        QTRY_COMPARE(backend.backgroundPhase(), QString("details"));
+        QTRY_VERIFY(backend.rowModel()->assetAt(8).value("thumbUrl").toString().contains("edited-thumb"));
+        QCOMPARE(backend.backgroundPhase(), QString("details"));
 
         told.clear();
         backend.refreshNow();

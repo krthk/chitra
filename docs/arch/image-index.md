@@ -29,8 +29,9 @@ otherwise contact Microsoft. The worker is the only one that writes
 - **`index.db`:** `embeddings(source_id, asset_id, image_key, vector, rendition)`, one row per photo
   (1.7 kB each, about 510 MB at 300k), and `meta(key, value)`: format version, model,
   revision, dimension and dtype. `vector` is 768 little-endian float16 of unit length, so
-  a dot product is the cosine similarity. `image_key` is a hash of the thumbnail's cache key;
-  it changes when the photo is edited, and the photo is then embedded again. If the format
+  a dot product is the cosine similarity. `image_key` is a hash of the thumbnail's cache key
+  (`assets.edited_thumb_checksum`, else the master's); it changes when the photo is edited, and the photo is then embedded
+  again once the new thumbnail or preview is cached. Until then it keeps the vector it has. If the format
   version or dtype in `meta` differs, the next build starts over with an empty index. If only the model does, it
   first removes the vectors and names the new model, in one transaction, and keeps the text and faces: they
   don't depend on it, and took downloads and hours. It does so before it downloads the new model, because the
