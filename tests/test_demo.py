@@ -313,6 +313,19 @@ class DemoModeTests(unittest.TestCase):
         finally:
             self.stop(demo)
 
+    def test_an_unknown_word_is_reported_without_a_display(self):
+        """A mistyped command or file name (#674) opened the window, or aborted where there is no display."""
+        env = self.env(self.root / "none.png", 0)
+        for name in ("QT_QPA_PLATFORM", "OMARCHY_LOOK_SCREENSHOT"):  # and no DISPLAY or WAYLAND_DISPLAY
+            del env[name]
+        for word in ("indx", "missing.jpg"):
+            with self.subTest(word=word):
+                result = subprocess.run([BINARY, word], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"'{word}' is not a command", result.stderr)
+                self.assertIn("Usage:", result.stderr)
+                self.assertEqual(result.stdout, "")  # which a script reads as the answer
+
     def test_help_lists_demo(self):
         result = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0)

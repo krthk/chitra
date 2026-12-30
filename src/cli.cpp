@@ -5,6 +5,7 @@
 #include "climcp.h"
 #include "config.h"
 #include "indexafterclose.h"
+#include "singleinstance.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -47,8 +48,11 @@ bool isCliInvocation(int argc, char *argv[]) {
     }
     if (std::strcmp(cmd, "--demo") == 0 || std::strcmp(cmd, "--sign-in") == 0)
         return false;
-    // Reject unknown flags on stderr rather than silently ignoring them and opening the GUI.
-    return cmd[0] == '-' && !isQtGuiFlag(cmd);
+    // The window opens for its own flags, URLs and files that exist. Anything else is a mistake to report on
+    // stderr: opening the window would hide it, and abort where there is no display (#674).
+    if (cmd[0] == '-')
+        return !isQtGuiFlag(cmd);
+    return cmd[0] != '\0' && chitra::urisFromArguments({QString::fromLocal8Bit(cmd)}, QDir::currentPath()).isEmpty();
 }
 
 QString findSyncExecutable(const QString &appDir) {
@@ -83,8 +87,8 @@ QString findSyncExecutable(const QString &appDir) {
     return QStandardPaths::findExecutable("chitra-sync");
 }
 
-static void printUsage() {
-    std::printf(
+static void printUsage(std::FILE *out) {
+    std::fprintf(out,
         "chitra " CHITRA_VERSION " — Unofficial iCloud Photos client for Linux\n"
         "\n"
         "Usage:\n"
@@ -156,7 +160,7 @@ int run(int argc, char *argv[]) {
     const QString cmd = args.value(1);
 
     if (cmd == "--help" || cmd == "-h") {
-        printUsage();
+        printUsage(stdout);
         return 0;
     }
     if (cmd == "--version" || cmd == "-v") {
@@ -205,8 +209,11 @@ int run(int argc, char *argv[]) {
         return proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : 1;
     }
 
-    std::fprintf(stderr, "chitra: unknown option '%s'\n\n", qPrintable(cmd));
-    printUsage();
+    if (cmd.startsWith(u'-'))
+        std::fprintf(stderr, "chitra: unknown option '%s'\n\n", qPrintable(cmd));
+    else
+        std::fprintf(stderr, "chitra: '%s' is not a command, and there is no such file\n\n", qPrintable(cmd));
+    printUsage(stderr);
     return 2;
 }
 
