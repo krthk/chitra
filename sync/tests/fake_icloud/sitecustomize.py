@@ -159,6 +159,14 @@ if "server" in sys.orig_argv:
         really(self, *args)
         journal("guest_sync", "asked")
 
+    def start_write(self, name, change, *args, really=server.SyncServer._start_write):
+        def run(*args) -> None:
+            try:
+                change(*args)
+            finally:
+                journal("change", "ended")
+        return really(self, name, run, *args)
+
     def handle_command(self, msg, client=None, really=server.SyncServer.handle_command):
         if msg.get("cmd") != "busy":
             return really(self, msg, client)
@@ -206,6 +214,7 @@ if "server" in sys.orig_argv:
     vars(db).update(json.loads(os.environ.get("FAKE_DB", "{}")))
     server.SyncServer.shutdown = shutdown
     server.SyncServer.handle_command = handle_command
+    server.SyncServer._start_write = start_write
     _FakeClient.lookup, _FakeClient.modify = lookup, modify
     FakeLibrary._client = property(lambda self: self.all._client)
     FakeLibrary.correlated_album_creation_available = Uploads.correlated_album_creation_available = True

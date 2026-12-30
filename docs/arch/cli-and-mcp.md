@@ -153,7 +153,7 @@ ends without the window. That keeps the server for the sync only (`_guest_passes
 waiting go on only by its own setting (`_app_work_goes_on`). The hub asks it when a client has gone and
 whenever a sync, the upload queue or a write ends, so nothing polls. Paused, signed out, or with a library removal
 under way, all of that stops as the app leaves. A change to favorites, albums or deleted photos isn't part of it: the user
-made it, so it is always finished (#784, [sync.md](sync.md)). A refused session ends the work, whatever request was refused: nothing signs in or asks again
+made it, so it is finished unless the session ends (#784, [sync.md](sync.md)). A refused session ends the work, whatever request was refused: nothing signs in or asks again
 without the app. A sync without the app queues no thumbnails, and an upload doesn't seed the
 cache, because the app keeps the cache limit. The sidecar then removes a pasted image it has uploaded, and
 keeps an upload that missed its album as failed. While nobody is connected the log, and any `error` event, goes to

@@ -403,6 +403,7 @@ class AfterCloseTests(WorkCase):
 
     def test_changes_the_user_made_are_finished(self) -> None:
         """Whatever the setting and the pause say: they are for what goes on by itself."""
+        self.assertEqual({*CHANGES, "deletions_apply"}, hub.CHANGE_COMMANDS)
         self.fill()
         for cmd, (_, requests, stored, left) in CHANGES.items():
             with self.subTest(cmd):
@@ -476,20 +477,41 @@ class AfterCloseTests(WorkCase):
                 self.assert_gone(server)
                 self.assertEqual(len(self.journal("write")), 1)
 
-    def test_a_refused_session_ends_a_change(self) -> None:
-        self.fill()
+    def refused(self, cmd: str) -> tuple[Client, int]:
+        """The app has left during a change, and a guest, which stays, had iCloud refuse the session."""
+        (self.root / "refuse_downloads").unlink(missing_ok=True)
+        (self.root / "journal").unlink(missing_ok=True)
         guest = self.guest().sign_in()
-        app = self.changing("album_remove")
+        app = self.changing(cmd)
         server, = self.servers()
         app.end()
         self.wait_until(lambda: not self.ask("status")["app"], "the app's end")
         (self.root / "refuse_downloads").touch()
         guest.fetch(self.photos[0])
         guest.wait("auth_state", state="session_expired")
-        (self.root / "hold_write").unlink()
+        return guest, server
+
+    def test_a_change_of_a_refused_session_is_not_waited_for(self) -> None:
+        self.fill()
+        guest, server = self.refused("album_remove")
         guest.end()
         self.assert_gone(server)
+        self.assertTrue((self.root / "hold_write").exists())  # its request never ended
         self.assertEqual(len(self.journal("write")), 1)
+
+    def test_a_change_of_a_refused_session_asks_nothing_more(self) -> None:
+        """Of iCloud: no lookup either."""
+        self.fill()
+        for cmd in ("album_add", "album_remove", "set_favorite", "delete_asset", "shared_album_remove"):
+            with self.subTest(cmd):
+                guest, server = self.refused(cmd)
+                requests = self.journal("request")
+                (self.root / "hold_write").unlink()
+                self.wait_journal("change", "ended")
+                asked = self.journal("request"), len(self.journal("write"))
+                guest.end()
+                self.assert_gone(server)
+                self.assertEqual(asked, (requests, 1))
 
     def test_an_app_that_comes_back_during_a_change_is_served(self) -> None:
         self.fill()

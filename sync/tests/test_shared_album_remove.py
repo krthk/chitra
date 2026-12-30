@@ -155,6 +155,13 @@ class SharedAlbumRemoveTests(unittest.TestCase):
         self.forget()
         self.assertTrue(self.remove("MINE", "a")["ok"])  # the next is no write_busy
 
+    def test_a_session_refused_before_the_first_request_is_asked_nothing(self) -> None:
+        removable = self.srv.db.removable_posts
+        with patch.object(self.srv.db, "removable_posts",
+                          lambda *args: self.srv._auth_ready.clear() or removable(*args)):
+            self.assertEqual(self.remove("MINE", "a")["failed"], [{"asset_id": "S_a", "code": "not_confirmed"}])
+        self.assertEqual(self.hosts.shared, [])
+
     def test_one_runs_at_a_time_beside_a_post_and_an_album_add(self) -> None:
         asked, go_on = threading.Event(), threading.Event()
         self.addCleanup(go_on.set)

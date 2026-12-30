@@ -296,7 +296,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         app_here: bool = True,
         on_settled: Callable[[], None] = lambda: None,
     ) -> None:
-        """``on_settled`` is called when a sync, the uploads or a write have ended. ``outlet`` takes the events, by default ``out_stream``. ``app_here`` is False on a
+        """``on_settled`` is called when a sync, the uploads, a write or the session have ended. ``outlet`` takes the events, by default ``out_stream``. ``app_here`` is False on a
         server that commands may use before the app does (hub.py), until the app says hello."""
         self._app_here = previous._app_here if previous else app_here
         # The `work_after_close` setting: finish the sync, the uploads and a shared_album_add when the app
@@ -812,7 +812,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             self._close_video()
             # The writes it asked for finish (_start_write), so the writes switch stays as it left it; a
             # guest can send none.
-            if self._writes_running:
+            if self._changing():
                 self._log("Chitra has closed; the changes under way are finished first")
             if self._app_work_goes_on:
                 self._log("Chitra has closed; its sync, uploads and Shared Album posts go on")
@@ -836,8 +836,13 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         the user (a sign-in, held deletions, an upload in its Undo window), nor what only the window
         needs. Also right before client_left has run for the app.
         """
-        return (self._writes_running > 0 or self._sync_owed or (self._guest_passes_go_on and self._sync_running)
+        return (self._changing() or self._sync_owed or (self._guest_passes_go_on and self._sync_running)
                 or (self._goes_on_without_app() if self._app_here else self._app_work_goes_on and self._has_work()))
+
+    def _changing(self) -> bool:
+        """Whether a change that the user made is still to be finished. Without a usable session one to iCloud
+        sends nothing more, so its last request isn't waited for; applying held deletions needs none."""
+        return self._writes_running > 0 and (self._auth_ready.is_set() or self._applying)
 
     def _goes_on_without_app(self) -> bool:
         return self._may_go_on_without_app() and self._has_work()
@@ -1558,10 +1563,11 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                     self._emit_session_expired()
                 if self._app_work_goes_on or self._guest_passes_go_on:  # whatever was refused: nothing asks again until the user signs in
                     self._rest()
-                    self._on_settled()
+                self._on_settled()  # whatever else ran: a change isn't waited for any more (_changing)
             elif still_open and self._auth_ready.is_set():
                 self._auth_ready.clear()
                 self._emit_capabilities()
+                self._on_settled()
         return current
 
     def _do_clear_library(self) -> SyncServer | None:

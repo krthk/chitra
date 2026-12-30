@@ -374,6 +374,20 @@ class GuestSyncTests(WorkCase):
         self.all_end()
         self.assertEqual((self.count(), len(self.journal("server"))), (123, 1))
 
+    def test_a_change_the_user_made_during_a_long_command_is_made(self) -> None:
+        """#784: not dropped with the commands that nobody waits for any more."""
+        self.env["FAKE_HUB"] = json.dumps({"EXIT_SEC": 0.2})
+        self.guest().start()
+        app = self.busy(icloud_writes=True)
+        app.sendall(json.dumps({"cmd": "set_favorite", "source_id": "icloud", "asset_ids": [self.a],
+                                "favorite": True}).encode() + b"\n")
+        self.clients[0].end()
+        self.let_go(app)
+        self.hold_command.unlink()
+        self.all_end()
+        self.assertEqual((len(self.journal("write")), len(self.journal("server"))), (1, 1))
+        self.assertEqual(self.rows(f"SELECT is_favorite FROM assets WHERE asset_id = '{self.a}'"), [(1,)])
+
     def test_an_app_is_welcomed_once_the_last_ones_end_was_dealt_with(self) -> None:
         self.guest().start()
         last = self.busy(work_after_close=True)

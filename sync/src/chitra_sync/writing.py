@@ -51,8 +51,9 @@ class CloudKitWriting:
 
     def _start_write(self, name: str, write: Callable[..., None], *args: Any) -> threading.Thread:
         """Run a change that the user has confirmed on a thread of its own. The server stays until it has
-        ended, also without the app and whatever `work_after_close` and the pause say (works_alone): it is
-        the rest of what was asked for, and it ends by itself, as each request and its tries do (#784)."""
+        ended, also without the app and whatever `work_after_close` and the pause say, unless iCloud refuses
+        the session (_changing): it is the rest of what was asked for, and it ends by itself, as each
+        request and its tries do (#784). Its command is one of hub.py's CHANGE_COMMANDS."""
         def run() -> None:
             try:
                 write(*args)
@@ -997,17 +998,21 @@ class CloudKitWriting:
         with self._state_lock:
             shared_lib = self._shared_stream_lib if self._api is api else None
         began = recording.clock()
+
+        def usable() -> bool:
+            return (self._api is api and self.capabilities()["canSharedAlbums"]
+                    and not self._stop_event.is_set())
+
         try:
             mine = self.db.removable_posts(album_id, ids)
             failed = {i: "not_yours" for i in ids if i not in mine}
             wanted = [i for i in ids if i in mine]
             album = None
-            if wanted and shared_lib is not None:
+            if wanted and shared_lib is not None and usable():
                 album = next((a for a in self._list_shared_albums(shared_lib) or [] if a.id == album_id), None)
                 gone = album is None
             for start in range(0, len(wanted), DELETE_BATCH):
-                if (album is None or self._api is not api or not self.capabilities()["canSharedAlbums"]
-                        or self._stop_event.is_set()):
+                if album is None or not usable():
                     break
                 batch = wanted[start:start + DELETE_BATCH]
                 sent = True

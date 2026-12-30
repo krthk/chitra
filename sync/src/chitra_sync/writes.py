@@ -90,9 +90,11 @@ def _while_busy(write: Callable[[], _T], on_busy: Callable[[str], None]) -> _T:
         return write()
 
 
-def _lookup(client: Any, names: list[str], zone: CKZoneIDReq) -> Any:
-    """Look records up. iCloud can answer 200 and mark a record itself busy: that raises
-    as busy, to be sent again like a busy 409."""
+def _lookup(client: Any, names: list[str], zone: CKZoneIDReq, authorize: Callable[[], bool]) -> Any:
+    """Look records up, once ``authorize`` allows it. iCloud can answer 200 and mark a record itself
+    busy: that raises as busy, to be sent again like a busy 409."""
+    if not authorize():
+        raise ValueError("iCloud writes unavailable")
     response = client.lookup(record_names=names, zone_id=zone)
     for record in response.records:
         code = getattr(record, "serverErrorCode", None)
@@ -103,9 +105,10 @@ def _lookup(client: Any, names: list[str], zone: CKZoneIDReq) -> Any:
     return response
 
 
-def _photos(client: Any, asset_ids: list[str], zone: CKZoneIDReq, *, allow_deleted: bool = False) -> dict[str, Any]:
+def _photos(client: Any, asset_ids: list[str], zone: CKZoneIDReq, authorize: Callable[[], bool], *,
+            allow_deleted: bool = False) -> dict[str, Any]:
     """The photos' records as iCloud has them now, by name; without those it can't change."""
-    response = _while_busy(lambda: _lookup(client, asset_ids, zone), _ignore)
+    response = _while_busy(lambda: _lookup(client, asset_ids, zone, authorize), _ignore)
     return {record.recordName: record for record in response.records
             if getattr(record, "recordName", None) in asset_ids
             and getattr(record, "recordType", None) == "CPLAsset" and record.recordChangeTag
@@ -169,7 +172,8 @@ def update_assets(library: Any, asset_ids: list[str], field_name: str, value: in
     Each write carries the change tag of a lookup made just before. A photo that changed in
     between is looked up and sent once more; one turned down as busy is sent again. Neither is,
     once a photo is ``NOT_ACKNOWLEDGED``: they get that code too. Any other failure of a whole
-    request raises and is never sent again: iCloud may have taken it.
+    request raises and is never sent again: iCloud may have taken it. ``authorize`` is asked before
+    every request, lookups included, and one it turns down raises.
     """
     client = library._client
     zone = CKZoneIDReq(**library.zone_id)
@@ -181,7 +185,7 @@ def update_assets(library: Any, asset_ids: list[str], field_name: str, value: in
     tries, waited = 0, 0.0
     while True:
         if look_up:
-            found = _photos(client, look_up, zone)
+            found = _photos(client, look_up, zone, authorize)
             for gone in [i for i in look_up if i not in found]:
                 failed[gone] = UNAVAILABLE
                 tags.pop(gone, None)  # looked up again after a conflict: not sent with its old tag
@@ -205,7 +209,7 @@ def update_assets(library: Any, asset_ids: list[str], field_name: str, value: in
             on_done(confirmed)
         if unsaid := [i for i, saved in stored.items() if saved is None]:
             # Accepted, but the answer leaves the field out. Only read again, never sent again.
-            now = _photos(client, unsaid, zone, allow_deleted=field_name == "isDeleted")
+            now = _photos(client, unsaid, zone, authorize, allow_deleted=field_name == "isDeleted")
             stored.update({i: record_field_value(record, field_name) for i, record in now.items()})
             if confirmed := [i for i in unsaid if stored[i] == value]:
                 on_done(confirmed)
@@ -275,7 +279,7 @@ def create_album(library: Any, title: str, *, authorize: Callable[[], bool] = la
                   and getattr(r, "recordType", None) == "CPLAlbum"), None)
     gaps = _album_ack_gaps(reply, title) if reply is not None else ["recordName"]
     if gaps:
-        found = _while_busy(lambda: _lookup(library._client, [album_id], zone), _ignore)
+        found = _while_busy(lambda: _lookup(library._client, [album_id], zone, authorize), _ignore)
         stored = next((r for r in found.records if getattr(r, "recordName", None) == album_id
                        and getattr(r, "recordType", None) == "CPLAlbum"), None)
         if (stored is None or decode_encrypted_text(stored, "albumNameEnc") != title
@@ -314,7 +318,7 @@ def delete_album(library: Any, album_id: str, *, authorize: Callable[[], bool] =
 
     def current() -> Any | None:
         """The album as iCloud has it now, or None once it is gone."""
-        response = _while_busy(lambda: _lookup(client, [album_id], zone), _ignore)
+        response = _while_busy(lambda: _lookup(client, [album_id], zone, authorize), _ignore)
         record = next((r for r in response.records if getattr(r, "recordName", None) == album_id), None)
         error = getattr(record, "serverErrorCode", None)
         if record is None or (error and error != "NOT_FOUND"):
@@ -430,7 +434,7 @@ def add_batch_to_album(library: Any, asset_ids: list[str], album_id: str, *, on_
     zone = CKZoneIDReq(**library.zone_id)
     if not authorize():
         raise WritesUnavailable(list(asset_ids))
-    found = _photos(library._client, asset_ids, zone)
+    found = _photos(library._client, asset_ids, zone, authorize)
     on_unavailable([asset_id for asset_id in asset_ids if asset_id not in found])
     return _send_relations(
         library, {asset_id: album_relation(library, asset_id, album_id) for asset_id in asset_ids if asset_id in found},

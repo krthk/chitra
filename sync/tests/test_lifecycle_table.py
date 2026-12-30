@@ -35,7 +35,7 @@ from chitra_sync.server import SyncServer
 BOTH = (False, True)
 # The state works_alone() reads, as the keywords of LifecycleTables.given().
 STATE = ("app_here", "work_after_close", "user_paused", "clearing", "auth", "sync_owed", "guest_passes",
-         "sync_running", "working_on", "uploading", "posting", "changing")
+         "sync_running", "working_on", "uploading", "posting", "changing", "applying")
 
 
 def table(**axes: Any) -> Iterator[dict[str, Any]]:
@@ -61,7 +61,7 @@ def has_work_today(*, uploading: bool, posting: bool, sync_running: bool, **_: A
 
 
 def works_alone_today(**row: Any) -> bool:
-    if row["changing"]:  # a change the user made, whatever else is so (#784)
+    if row["changing"] and (row["auth"] or row["applying"]):  # a change the user made, whatever else is so (#784)
         return True
     if row["sync_owed"]:  # a guest's or a read's sync, still to read the albums
         return True
@@ -127,7 +127,8 @@ class LifecycleTables(unittest.TestCase):
     def given(self, *, app_here: bool = False, work_after_close: bool = False, user_paused: bool = False,
               sync_paused: bool | None = None, clearing: bool = False, auth: bool = False, sync_owed: bool = False,
               guest_passes: bool = False, sync_running: bool = False, working_on: bool = False,
-              uploading: bool = False, posting: bool = False, changing: bool = False) -> None:
+              uploading: bool = False, posting: bool = False, changing: bool = False,
+              applying: bool = False) -> None:
         """Set every flag of the row. ``working_on`` is _app_work_goes_on and ``guest_passes``
         _guest_passes_go_on. ``sync_paused``, the pause before #728, is the user's or _rest()'s: it is
         ``user_paused`` unless given, and given True without ``user_paused`` it sets _resting."""
@@ -138,7 +139,7 @@ class LifecycleTables(unittest.TestCase):
         srv._clearing, srv._sync_owed, srv._guest_passes_go_on = clearing, sync_owed, guest_passes
         srv._sync_running = sync_running
         srv._shared_album_add = ("post-1", threading.Event()) if posting else None
-        srv._writes_running = int(changing)
+        srv._writes_running, srv._applying = int(changing), applying
         (srv._auth_ready.set if auth else srv._auth_ready.clear)()
         self.uploading = uploading
         self.stops.clear()
@@ -195,8 +196,10 @@ class LifecycleTables(unittest.TestCase):
             ("owed, though paused and clearing", {"sync_owed": True, "user_paused": True, "clearing": True}, True),
             ("a guest's sync on to its passes", {"guest_passes": True, "sync_running": True}, True),
             ("guest passes over", {"guest_passes": True, "uploading": True}, False),
-            ("app gone, its change is finished", {"changing": True}, True),
+            ("app gone, its change is finished", {"auth": True, "changing": True}, True),
             ("a change, though paused", {"user_paused": True, "auth": True, "changing": True}, True),
+            ("a change, its session refused", {"changing": True}, False),
+            ("held deletions applied, signed out", {"changing": True, "applying": True}, True),
         ]
         for name, state, expected in cases:
             with self.subTest(name):
@@ -204,7 +207,7 @@ class LifecycleTables(unittest.TestCase):
                 self.assertIs(self.srv.works_alone(), expected)
 
     def test_works_alone_every_combination(self) -> None:
-        """works_alone() for each of the 4096 combinations of the state it reads. Rows with the app
+        """works_alone() for each of the 8192 combinations of the state it reads. Rows with the app
         here and _app_work_goes_on or _guest_passes_go_on set can't happen today (hello clears both, and neither
         is set while the app is here): they are pinned all the same, as what the code answers."""
         for row in table(**every(*STATE)):
@@ -602,8 +605,8 @@ class LifecycleTables(unittest.TestCase):
                 self.assertEqual(self.flags(), {**before, **({"working_on": False, "sync_paused": True} if rests else {}),
                                                 **({"sync_owed": False} if drops_owed else {})})
                 self.assertEqual(self.stops, [True] if rests else [])
-                self.assertEqual(self.settled, [True] * (drops_owed + rests))
                 unusable = is_open or (session == "replaced by a sign-in" and row["auth"])
+                self.assertEqual(self.settled, [True] * (drops_owed + unusable))  # a change under way may be all that is left
                 self.assertIs(self.srv._auth_ready.is_set(), row["auth"] and not unusable)
                 self.assertEqual((self.srv._auth_state or {}).get("state"), "adp_blocked" if is_open else None)
                 self.assertEqual(marker.read_text() if marker.exists() else None, "adp_blocked" if is_open else None)
