@@ -2208,7 +2208,7 @@ IndexReader::PeopleCounts Catalog::countPhotos(Library library, IndexReader &ind
     PhotoKeys photos;
     QCryptographicHash hash(QCryptographicHash::Sha256);
     Statement rows(m_db->handle(),
-                   QStringLiteral("SELECT a.source_id, a.asset_id, COALESCE(m.thumb_checksum, ''), COALESCE(a.edited_checksum, ''), "
+                   QStringLiteral("SELECT a.source_id, a.asset_id, COALESCE(NULLIF(a.edited_thumb_checksum, ''), m.thumb_checksum, ''), COALESCE(a.edited_checksum, ''), "
                                   "COALESCE(m.original_checksum, ''), COALESCE(m.item_type, 'image') = 'video', "
                                   "a.has_adjustments = 0, (a.media_kinds & %1) != 0 FROM assets a%2 "
                                   "WHERE a.source_id = 'icloud' AND a.is_deleted = 0 AND a.is_hidden = 0%3")
@@ -2301,7 +2301,7 @@ CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QSt
     file.id = id;
     Statement row(m_db->handle(),
                   QStringLiteral("SELECT a.source_id, COALESCE(m.filename, ''), a.capture_epoch_ms, a.tz_offset_sec, "
-                                 "a.edited_checksum, COALESCE(m.thumb_checksum, ''), COALESCE(m.original_checksum, ''), "
+                                 "a.edited_checksum, COALESCE(NULLIF(a.edited_thumb_checksum, ''), m.thumb_checksum, ''), COALESCE(m.original_checksum, ''), "
                                  "a.media_kinds FROM assets a%1 WHERE %2 LIMIT 1")
                       .arg(kMastersJoin, kVisibleById),
                   {id});
@@ -2362,7 +2362,7 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
     for (const QString &id : ids) {
         Statement row(db,
                       QStringLiteral("SELECT %1, a.added_epoch_ms, a.has_adjustments, a.edited_checksum, "
-                                     "COALESCE(m.thumb_checksum, ''), COALESCE(m.original_checksum, '') "
+                                     "COALESCE(NULLIF(a.edited_thumb_checksum, ''), m.thumb_checksum, ''), COALESCE(m.original_checksum, '') "
                                      "FROM assets a%2 WHERE %3 LIMIT 1")
                           .arg(kAssetColumns, kMastersJoin, kVisibleById),
                       {id});

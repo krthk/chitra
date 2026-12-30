@@ -137,10 +137,10 @@ void PreviewPreparation::advance() {
             sqlite3_busy_timeout(reader, 100);
             const char *sql =
                 "SELECT a.rowid, a.source_id, a.asset_id, "
-                "COALESCE(NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS k, "
+                "COALESCE(NULLIF(a.edited_thumb_checksum, ''), NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS k, "
                 // iCloud listed no picture to make a preview of: asking would fail after every
                 // sync. A sync that brings one fills these in. Shared Albums may list none.
-                "a.source_id='icloud' AND m.thumb_checksum='' AND m.medium_checksum='' "
+                "a.source_id='icloud' AND a.edited_thumb_checksum='' AND m.thumb_checksum='' AND m.medium_checksum='' "
                 // NOT INDEXED seeks the rowid cursor. Without ANALYZE statistics SQLite picks
                 // the source index, and reads and sorts the rest of the library for each batch.
                 "FROM assets a NOT INDEXED JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "

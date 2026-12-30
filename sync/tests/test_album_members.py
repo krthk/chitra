@@ -280,6 +280,9 @@ class AlbumMembersTests(unittest.TestCase):
                 self.srv = None
                 before = self.stored()
                 self.sql("ALTER TABLE albums DROP COLUMN members_pending")
+                self.sql("ALTER TABLE assets DROP COLUMN edited_thumb_checksum")  # 027
+                self.sql("ALTER TABLE sync_zones DROP COLUMN edits_backfilled")
+                self.sql("ALTER TABLE sync_zones DROP COLUMN edits_backfill_rowid")
                 for (trigger,) in self.sql("SELECT name FROM sqlite_master WHERE type = 'trigger'"):
                     self.sql(f"DROP TRIGGER {trigger}")  # 026
                 self.sql("DROP TABLE catalog_revision")

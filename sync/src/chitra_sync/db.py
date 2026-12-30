@@ -29,7 +29,7 @@ LAST_SYNC_KEY = "LastSync"
 
 CACHE_TIER_DIRS = {
     "thumb": "thumbs", "preview": "previews", "preview_source": "preview-sources",
-    "display": "display", "original": "originals", "video": "videos",
+    "display": "display", "original": "originals", "edited": "edited", "video": "videos",
     "face": "faces",  # not in cache_entries, so outside the cache limit: see face_crop_rel_path
 }
 
@@ -38,6 +38,10 @@ CACHE_TIER_DIRS = {
 # was cut short, which the app's start sweeps away (SyncServer._sweep_partials).
 PARTIAL_MARK = ".chitra_"
 PARTIAL_PREFIX = f"{PARTIAL_MARK}{os.urandom(4).hex()}_"
+
+
+# The key of a photo's thumbnail (assets a, masters m): the edited one's, if it has its own (027).
+_THUMB_KEY_SQL = "COALESCE(NULLIF(a.edited_thumb_checksum, ''), m.thumb_checksum) AS thumb_checksum"
 
 
 def sharded_rel_path(tier: str, cache_key: str, ext: str) -> str:
@@ -150,6 +154,7 @@ class AssetRow:
     longitude: float | None = None
     duration_ms: int = 0  # videos only; 0 = unknown
     media_kinds: int = 0  # bitmask of MEDIA_* in server.py
+    edited_thumb_checksum: str = ""  # the thumbnail as edited, on the asset (027); "" if it has none
     in_recently_deleted: bool = False  # deleted, and iCloud still holds it in Recently Deleted
     expunge_epoch_ms: int = 0  # the record's dateExpunged as sent; 0 = not sent
     details: AssetDetails | None = None  # None for Shared Albums, whose records have none
@@ -194,6 +199,8 @@ class ZoneState:
     media_kinds_backfill_rowid: int = 0
     details_backfilled: bool = False
     details_backfill_rowid: int = 0
+    edits_backfilled: bool = False
+    edits_backfill_rowid: int = 0
     people_backfilled: bool = False
     people_sync_token: str | None = None
     faces_backfilled: bool = False
@@ -244,6 +251,10 @@ class AssetFace:
 _GONE_FOR_GOOD = ("a.is_deleted = 1 AND a.in_recently_deleted = 0 AND EXISTS (SELECT 1 FROM sync_zones z"
                   " WHERE z.source_id = a.source_id AND z.zone_name = a.zone_name || ':RecentlyDeleted'"
                   " AND z.initial_crawl_done = 1)")
+
+
+# Of an assets row: the photo has edits, and can be looked at (Recently Deleted shows what is in it).
+_EDITED_SQL = "has_adjustments = 1 AND (is_deleted = 0 OR in_recently_deleted = 1)"
 
 
 def _upsert_sql(table: str, row: type, extra: str = "") -> str:
@@ -454,6 +465,7 @@ class SyncDatabase:
             "cache_entries",
             """cache_key NOT IN (SELECT thumb_checksum FROM masters UNION SELECT original_checksum FROM masters
                                  UNION SELECT edited_checksum FROM assets
+                                 UNION SELECT edited_thumb_checksum FROM assets
                                  UNION SELECT source_id || '|' || asset_id FROM assets)""",
         )
 
@@ -504,7 +516,7 @@ class SyncDatabase:
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
                        last_sync_epoch_ms, crawl_offset, media_kinds_backfilled, media_kinds_backfill_rowid,
                        details_backfilled, details_backfill_rowid, people_backfilled, people_sync_token,
-                       faces_backfilled, faces_sync_token
+                       faces_backfilled, faces_sync_token, edits_backfilled, edits_backfill_rowid
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -526,6 +538,8 @@ class SyncDatabase:
             people_sync_token=row["people_sync_token"],
             faces_backfilled=bool(row["faces_backfilled"]),
             faces_sync_token=row["faces_sync_token"],
+            edits_backfilled=bool(row["edits_backfilled"]),
+            edits_backfill_rowid=int(row["edits_backfill_rowid"] or 0),
         )
 
     def upsert_zone_state(
@@ -539,6 +553,7 @@ class SyncDatabase:
         preserve_sync_token: bool = False,
         media_kinds_backfilled: bool | None = None,
         details_backfilled: bool | None = None,
+        edits_backfilled: bool | None = None,
         source_id: str = "icloud",
     ) -> None:
         now_ms = int(time.time() * 1000)
@@ -556,15 +571,16 @@ class SyncDatabase:
         details_expr = (
             "excluded.details_backfilled" if details_backfilled is not None else "sync_zones.details_backfilled"
         )
+        edits_expr = "excluded.edits_backfilled" if edits_backfilled is not None else "sync_zones.edits_backfilled"
         with self._write() as cur:
             cur.execute(
                 f"""
                 INSERT INTO sync_zones (
                     source_id, zone_name, sync_token, total_remote_count,
                     initial_crawl_done, last_sync_epoch_ms, crawl_offset, media_kinds_backfilled,
-                    details_backfilled
+                    details_backfilled, edits_backfilled
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, zone_name) DO UPDATE SET
                     sync_token = {token_expr},
                     total_remote_count = excluded.total_remote_count,
@@ -572,7 +588,8 @@ class SyncDatabase:
                     last_sync_epoch_ms = excluded.last_sync_epoch_ms,
                     crawl_offset = {offset_expr},
                     media_kinds_backfilled = {kinds_expr},
-                    details_backfilled = {details_expr}
+                    details_backfilled = {details_expr},
+                    edits_backfilled = {edits_expr}
                 """,
                 (
                     source_id,
@@ -582,11 +599,12 @@ class SyncDatabase:
                     1 if initial_crawl_done else 0,
                     now_ms,
                     int(crawl_offset or 0),
-                    # A zone first written by this code stores every asset's kinds and
-                    # details as it crawls; only rows migrations 008 and 017 found need
-                    # the backfills.
+                    # A zone first written by this code stores every asset's kinds, details
+                    # and edits as it crawls; only rows migrations 008, 017 and 027 found
+                    # need the backfills.
                     0 if media_kinds_backfilled is False else 1,
                     0 if details_backfilled is False else 1,
+                    0 if edits_backfilled is False else 1,
                 ),
             )
 
@@ -707,6 +725,7 @@ class SyncDatabase:
                 1 if r.is_live_photo else 0,
                 1 if r.has_adjustments else 0,
                 r.edited_checksum,
+                r.edited_thumb_checksum,
                 r.latitude,
                 r.longitude,
                 max(0, int(r.duration_ms or 0)),
@@ -761,7 +780,7 @@ class SyncDatabase:
                     source_id, asset_id, zone_name, master_id,
                     capture_epoch_ms, tz_offset_sec, local_day, added_epoch_ms,
                     is_favorite, is_hidden, is_deleted, is_live_photo,
-                    has_adjustments, edited_checksum, latitude, longitude, duration_ms,
+                    has_adjustments, edited_checksum, edited_thumb_checksum, latitude, longitude, duration_ms,
                     media_kinds, in_recently_deleted, expunge_epoch_ms
                 )
                 """,
@@ -778,6 +797,7 @@ class SyncDatabase:
                     is_live_photo = excluded.is_live_photo,
                     has_adjustments = excluded.has_adjustments,
                     edited_checksum = excluded.edited_checksum,
+                    edited_thumb_checksum = excluded.edited_thumb_checksum,
                     latitude = COALESCE(excluded.latitude, assets.latitude),
                     longitude = COALESCE(excluded.longitude, assets.longitude),
                     duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE assets.duration_ms END,
@@ -796,6 +816,7 @@ class SyncDatabase:
                     OR excluded.is_live_photo IS NOT assets.is_live_photo
                     OR excluded.has_adjustments IS NOT assets.has_adjustments
                     OR excluded.edited_checksum IS NOT assets.edited_checksum
+                    OR excluded.edited_thumb_checksum IS NOT assets.edited_thumb_checksum
                     OR (excluded.latitude IS NOT NULL AND excluded.latitude IS NOT assets.latitude)
                     OR (excluded.longitude IS NOT NULL AND excluded.longitude IS NOT assets.longitude)
                     OR (excluded.duration_ms > 0 AND excluded.duration_ms IS NOT assets.duration_ms)
@@ -1029,10 +1050,10 @@ class SyncDatabase:
         with self._lock:
             if source_id:
                 row = self._conn.execute(
-                    """
+                    f"""
                     SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
                            a.is_live_photo, a.has_adjustments,
-                           m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                           m.filename, m.item_type, {_THUMB_KEY_SQL}, m.medium_checksum, m.original_checksum
                     FROM assets a
                     LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
                     WHERE a.source_id = ? AND a.asset_id = ?
@@ -1041,10 +1062,10 @@ class SyncDatabase:
                 ).fetchone()
             else:
                 row = self._conn.execute(
-                    """
+                    f"""
                     SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
                            a.is_live_photo, a.has_adjustments,
-                           m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                           m.filename, m.item_type, {_THUMB_KEY_SQL}, m.medium_checksum, m.original_checksum
                     FROM assets a
                     LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
                     WHERE a.source_id IN ('icloud', 'icloud_shared') AND a.asset_id = ?
@@ -1086,7 +1107,7 @@ class SyncDatabase:
                         f"""
                         SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
                                a.is_live_photo, a.has_adjustments,
-                               m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                               m.filename, m.item_type, {_THUMB_KEY_SQL}, m.medium_checksum, m.original_checksum
                         FROM assets a
                         LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
                         WHERE a.source_id = ? AND a.asset_id IN ({placeholders})
@@ -1098,7 +1119,7 @@ class SyncDatabase:
                         f"""
                         SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
                                a.is_live_photo, a.has_adjustments,
-                               m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                               m.filename, m.item_type, {_THUMB_KEY_SQL}, m.medium_checksum, m.original_checksum
                         FROM assets a
                         LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
                         WHERE a.source_id IN ('icloud', 'icloud_shared') AND a.asset_id IN ({placeholders})
@@ -1199,11 +1220,11 @@ class SyncDatabase:
         with self._lock:
             if source_id:
                 rows = self._conn.execute(
-                    """
+                    f"""
                     SELECT al.source_id, al.album_id, al.cover_asset_id AS asset_id,
                            a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
                            a.is_live_photo, a.has_adjustments,
-                           m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                           m.filename, m.item_type, {_THUMB_KEY_SQL}, m.medium_checksum, m.original_checksum
                     FROM albums al
                     JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id
                     LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
@@ -1214,11 +1235,11 @@ class SyncDatabase:
                 ).fetchall()
             else:
                 rows = self._conn.execute(
-                    """
+                    f"""
                     SELECT al.source_id, al.album_id, al.cover_asset_id AS asset_id,
                            a.zone_name, a.master_id, a.edited_checksum, a.capture_epoch_ms,
                            a.is_live_photo, a.has_adjustments,
-                           m.filename, m.item_type, m.thumb_checksum, m.medium_checksum, m.original_checksum
+                           m.filename, m.item_type, {_THUMB_KEY_SQL}, m.medium_checksum, m.original_checksum
                     FROM albums al
                     JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id
                     LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
@@ -1735,16 +1756,60 @@ class SyncDatabase:
             )
         return updated
 
-    def count_assets_to(self, zone_name: str, rowid: int) -> tuple[int, int]:
-        """The zone's live assets up to ``rowid``, and all of them: how far a backfill is.
+    def count_assets_to(self, zone_name: str, rowid: int, *, edited: bool = False) -> tuple[int, int]:
+        """The zone's live assets (or the ``edited`` photos) up to ``rowid``, and all of them: how far a
+        backfill is.
 
         NOT INDEXED: the index on the capture time doesn't have the zone, so it costs a lookup
         per asset, ten times a scan where rows aren't stored in that order."""
         with self._lock:
             done, total = self._conn.execute(
                 "SELECT COALESCE(SUM(rowid <= ?), 0), COUNT(*) FROM assets NOT INDEXED"
-                " WHERE source_id = 'icloud' AND zone_name = ? AND is_deleted = 0", (int(rowid), zone_name)).fetchone()
+                f" WHERE source_id = 'icloud' AND zone_name = ? AND {_EDITED_SQL if edited else 'is_deleted = 0'}",
+                (int(rowid), zone_name)).fetchone()
         return int(done), int(total)
+
+    # ------------------------------------------------------------------
+    # Edits backfill (catalogs synced before migration 027)
+    # ------------------------------------------------------------------
+    def list_assets_for_edits(self, zone_name: str, after_rowid: int, limit: int) -> list[tuple[int, str]]:
+        """``(rowid, asset_id)`` of the zone's edited photos and videos after ``after_rowid``.
+
+        NOT INDEXED for the same reason as in ``list_assets_for_media_kinds``.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT rowid AS rowid, asset_id FROM assets NOT INDEXED"
+                f" WHERE source_id = 'icloud' AND zone_name = ? AND {_EDITED_SQL} AND rowid > ? ORDER BY rowid LIMIT ?",
+                (zone_name, int(after_rowid), max(1, int(limit)))).fetchall()
+        return [(int(r["rowid"]), str(r["asset_id"])) for r in rows]
+
+    def store_backfilled_edits(
+        self, updates: Iterable[tuple[str, str, str]], *, zone_name: str, last_rowid: int, done: bool = False,
+    ) -> int:
+        """Store ``(asset_id, edited_checksum, edited_thumb_checksum)`` and advance the zone's cursor in one
+        transaction. Returns how many photos have another key now."""
+        with self._write() as cur:
+            before = _rows_written(cur)
+            cur.executemany(
+                """
+                UPDATE assets SET edited_checksum = ?2, edited_thumb_checksum = ?3
+                WHERE source_id = 'icloud' AND asset_id = ?1
+                  AND (edited_checksum != ?2 OR edited_thumb_checksum != ?3)
+                """,
+                list(updates),
+            )
+            updated = _rows_written(cur) - before
+            cur.execute(
+                """
+                UPDATE sync_zones
+                SET edits_backfill_rowid = MAX(edits_backfill_rowid, ?),
+                    edits_backfilled = CASE WHEN ? THEN 1 ELSE edits_backfilled END
+                WHERE source_id = 'icloud' AND zone_name = ?
+                """,
+                (int(last_rowid), 1 if done else 0, zone_name),
+            )
+        return updated
 
     # ------------------------------------------------------------------
     # Asset details backfill (catalogs synced before migration 017)

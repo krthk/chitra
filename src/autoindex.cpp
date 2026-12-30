@@ -136,7 +136,7 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
     catalog.rows("SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('display', 'original') GROUP BY tier;", note);
     out.fingerprint += QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex();
     catalog.rows(QByteArray("SELECT SUM(size_bytes) FILTER (WHERE tier = 'thumb'), SUM(size_bytes) FILTER (WHERE tier IN ('preview', 'preview_source')), "
-                            "SUM(size_bytes) FILTER (WHERE tier IN ('display', 'original', 'video') AND last_access_epoch_ms > "
+                            "SUM(size_bytes) FILTER (WHERE tier IN ('display', 'original', 'edited', 'video') AND last_access_epoch_ms > "
                             + QByteArray::number(kLongAgoMs) + ") FROM cache_entries;").constData(), [&](sqlite3_stmt *row) {
         out.thumbBytes = sqlite3_column_int64(row, 0);
         out.previewBytes = sqlite3_column_int64(row, 1);

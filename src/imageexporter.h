@@ -100,6 +100,10 @@ struct PhotoMeta {
     int tzOffsetSec = 0;
 };
 
+// Lets this process read photos of up to 512 MB in memory (134 MP) instead of Qt's 256 (#892). Before
+// any thread reads one: the limit is Qt's, and for all of them.
+void allowLargePhotos();
+
 // Whether this computer can read photos named like this one; HEIC and RAW take optional plugins.
 bool canDecode(const QString &filename);
 

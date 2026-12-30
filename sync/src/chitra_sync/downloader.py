@@ -42,7 +42,7 @@ PRIO_EAGER_NEWEST = 2
 PRIO_BACKGROUND = 3
 PRIO_EXPORT = 4  # `chitra export`: like the read-ahead, but behind it and never dropped
 # Tiers served by the viewer's own workers.
-VIEWER_TIERS = ("display", "original", "video")
+VIEWER_TIERS = ("display", "original", "edited", "video")
 TIERS = ("thumb", "preview_source", *VIEWER_TIERS)
 # Display downloads the viewer's read-ahead may have waiting or running at once. It never
 # cancels them, so stepping quickly past photos that aren't on disk can't pile up more.
@@ -141,7 +141,7 @@ class Downloader:
         app_here: Callable[[], bool] = lambda: True,
         is_offline_error: Callable[[Exception], bool] = lambda _exc: False,
     ) -> None:
-        """``emit(event, clients)``: None for whoever gets unsolicited events. ``download(asset_id, candidate_versions, *, target, tier, gen)`` writes the file
+        """``emit(event, clients)``: None for whoever gets unsolicited events. ``download(asset_id, candidate_versions, *, cache_key, target, tier, gen)`` writes the file
         and returns its size, 0 if there was nothing to write. ``report_refused(session, exc)``
         is False when the refused session was already replaced, so the fetch is queued again.
         ``on_queue_moved`` says the head of the thumbnail queue may have changed, ``on_cancel``
@@ -696,6 +696,7 @@ class Downloader:
             written_bytes = self._download(
                 asset_id,
                 candidate_versions,
+                cache_key=cache_key,
                 target=abs_path,
                 tier=tier,
                 gen=gen,

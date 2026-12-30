@@ -127,7 +127,9 @@ class FakeAsset(PhotoAsset):
         if asset_record is None:
             asset_record = zone.photo_record(zone.asset_name(key))
             master_record = zone.photo_record(zone.master_name(zone.master_key(key)))
-        super().__init__(None, master_record, asset_record)  # type: ignore[arg-type]  # no service: see download()
+        # Only for the files as edited, which have links: the others see download().
+        service: Any = SimpleNamespace(session=SimpleNamespace(request_raw=zone.edited_file_request))
+        super().__init__(service, master_record, asset_record)
         self._zone = zone
 
     def download(self, version: str = "original", **_: Any) -> bytes:
@@ -395,6 +397,10 @@ class FakeZone:
         self.crop_status: dict[str, int] = {}  # crop -> the HTTP error its file answers with
         self.crop_requests: list[str] = []  # crops whose file was asked for
         self.shared_masters: dict[int, int] = {}  # a duplicated photo's key -> the key whose master it uses
+        self.edits_without_files: set[int] = set()  # photos marked as edited whose files iCloud doesn't have
+        self.edited_urls = 0  # numbers the links of the files as edited, of which each record has new ones
+        self.edited_urls_expired_up_to = 0
+        self.edited_file_status: dict[str, int] = {}  # file, as resJPEGMed -> the HTTP error it answers with
         # CPLAsset records here that stand in for a Shared Library photo (isSparsePrivateRecord), or
         # did before they were purged: the delta replays their changes from before.
         self.stand_ins: set[str] = set()
@@ -514,7 +520,7 @@ class FakeZone:
             time.sleep(self.download_latency)
         with self.lock:
             self.downloads.append((asset.asset_id, version))
-        return b"\xff\xd8\xff\xe0FAKEJPEG:" + asset.asset_id.encode() + b":" + version.encode()
+        return self.photo_file(asset.asset_id, version)
 
     # --- remote mutations (each one is logged for changes/zone) ----------
     def _log_asset(self, key: int, *, with_master: bool) -> None:
@@ -595,7 +601,14 @@ class FakeZone:
         with self.lock:
             for key in keys:
                 over = self.overrides.setdefault(key, {})
-                over["rev"] = over.get("rev", 0) + 1
+                over["rev"] = over["edits"] = over.get("edits", 0) + 1
+                self._log_asset(key, with_master=False)
+
+    def revert(self, keys: list[int]) -> None:
+        """Revert to Original on the phone: the CPLAsset has no files of its own any more."""
+        with self.lock:
+            for key in keys:
+                self.overrides[key].pop("rev")
                 self._log_asset(key, with_master=False)
 
     def add_album(self, album_id: str, keys: list[int]) -> None:
@@ -691,8 +704,15 @@ class FakeZone:
                 fields["dateExpunged"] = over["expunge_ms"]
             if rev := over.get("rev"):  # the files of an edit; the CPLMaster keeps those as taken
                 fields["adjustmentType"] = "com.apple.photo"
-                for file in ("resVidFull", "resVidMed") if self.is_video(key) else ("resJPEGFull", "resJPEGMed", "resJPEGThumb"):
+                files = ["resJPEGFull", "resJPEGMed", "resJPEGThumb"]  # of a video: its poster
+                if key in self.edits_without_files:
+                    files = []
+                for file in files + (["resVidFull", "resVidMed"] if self.is_video(key) else []):
                     fields |= self._file(file, key, f".{rev}")
+                    if file in files:
+                        self.edited_urls += 1
+                        fields[f"{file}Res"]["downloadURL"] = (
+                            f"https://fake.icloud-content.com/{name}/{file}.{rev}/{self.edited_urls}")
             if self.is_video(key):
                 fields["duration"] = round(self.video_duration_sec(key) * 1000)
             fields |= self.subtype_fields(key) | self.asset_details.get(key, {})
@@ -787,6 +807,21 @@ class FakeZone:
         self.rpc("face", 0)
         status = self.crop_status.get(crop_id, 410 if int(number) <= self.crop_urls_expired_up_to else 200)
         return SimpleNamespace(status_code=status, content=self.crop_file(crop_id) if status == 200 else b"")
+
+    def edited_file_request(self, method: str, url: str, **_: Any) -> Any:
+        """A file as edited, which isn't the CPLMaster's: that is what download() gives."""
+        assert method == "GET"
+        name, file, number = url.split("/")[-3:]
+        with self.lock:
+            self.downloads.append((name, file))
+        status = self.edited_file_status.get(
+            file.partition(".")[0], 410 if int(number) <= self.edited_urls_expired_up_to else 200)
+        return SimpleNamespace(status_code=status, headers={}, content=self.photo_file(name, file))
+
+    @staticmethod
+    def photo_file(name: str, file: str) -> bytes:
+        """What download() gives of a version ("medium"), and iCloud of a file as edited ("resJPEGMed.1")."""
+        return b"\xff\xd8\xff\xe0FAKEJPEG:" + name.encode() + b":" + file.encode()
 
     def visible_members(self, album_id: str) -> list[int]:
         return sorted(self.albums[album_id]["members"] & set(self.live))

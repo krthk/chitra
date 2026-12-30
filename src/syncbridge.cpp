@@ -29,6 +29,8 @@ CacheTier parseTier(const QString &tierStr) {
         return CacheTier::Display;
     if (tierStr == QLatin1String("original"))
         return CacheTier::Original;
+    if (tierStr == QLatin1String("edited"))
+        return CacheTier::Edited;
     if (tierStr == QLatin1String("video"))
         return CacheTier::Video;
     return CacheTier::Thumb;

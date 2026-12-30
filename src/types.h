@@ -47,6 +47,7 @@ enum class CacheTier {
     PreviewSource,
     Display,
     Original,
+    Edited, // an edited photo as edited, in full resolution
     Video,
 };
 
@@ -62,6 +63,7 @@ inline QString cacheTierName(CacheTier tier) {
     case CacheTier::PreviewSource: return QStringLiteral("preview_source");
     case CacheTier::Display:  return QStringLiteral("display");
     case CacheTier::Original: return QStringLiteral("original");
+    case CacheTier::Edited:   return QStringLiteral("edited");
     case CacheTier::Video:    return QStringLiteral("video");
     }
     return QStringLiteral("thumb");

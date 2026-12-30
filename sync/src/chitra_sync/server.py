@@ -93,6 +93,7 @@ from .records import (
     _cache_plan_for_info,
     _extract_record_download_url,
     _extract_shared_asset_urls,
+    _files_to_fetch,
     _files_to_post,
     _is_safe_asset_url,
     _normalize_item_type,
@@ -118,7 +119,7 @@ SHARED_STREAM_RESOLVE_WINDOW = 50   # 100 items per targeted webgetassets window
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 31
+PROTOCOL_VERSION = 32
 # All that a guest (a command's connection, docs/sync-protocol.md) may do. No sign-in and no code: what needs the user
 # waits for the app. No write to iCloud either, and a sync only when _refuse_sync has nothing against it.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link",
@@ -620,7 +621,7 @@ class SyncServer(CloudKitReading):
         # sync's first phase all the same, or nothing would seem to run until then.
         if self._sync_stopping() or (self._sync_next_mode is not None and self._background[0]):
             return
-        counts = [self.db.count_assets_to(zone_name, rowid) for zone_name, rowid in zones]
+        counts = [self.db.count_assets_to(zone_name, rowid, edited=phase == "edits") for zone_name, rowid in zones]
         self._emit_background((phase, sum(done for done, _ in counts), sum(total for _, total in counts)))
 
     def _step_background(self, count: int) -> None:
@@ -736,6 +737,14 @@ class SyncServer(CloudKitReading):
             self._live_assets.move_to_end(asset_id)
             while len(self._live_assets) > MAX_LIVE_ASSET_CACHE:
                 self._live_assets.popitem(last=False)
+
+    def _forget_live_assets(self, asset_ids: Iterable[str]) -> None:
+        """These changed in iCloud: a download now asks for them again. One made from the record as it was
+        would store the photo before its edit under the key of the edited one."""
+        with self._state_lock:
+            for asset_id in asset_ids:
+                self._live_assets.pop(asset_id, None)
+                self._pinned_head_assets.pop(asset_id, None)
 
     def _get_cached_live_asset(self, asset_id: str) -> tuple[str, Any] | None:
         with self._state_lock:
@@ -4125,6 +4134,7 @@ class SyncServer(CloudKitReading):
         asset_id: str,
         candidate_versions: tuple[str, ...],
         *,
+        cache_key: str,
         target: Path,
         tier: str,
         gen: int,
@@ -4218,8 +4228,7 @@ class SyncServer(CloudKitReading):
                 if expired_adj and attempt == 0:
                     continue
 
-            versions = getattr(asset, "versions", {}) or {}
-            available = [v for v in candidate_versions if v in versions]
+            available = _files_to_fetch(asset, tier, cache_key, candidate_versions)
             if not available:
                 if last_error is not None and not _cancelled():
                     raise last_error
@@ -4228,12 +4237,13 @@ class SyncServer(CloudKitReading):
             # triggers a fresh CloudKit records/lookup instead of falling back to a
             # secondary/larger version. On attempt 1 (fresh URLs), try fallbacks too.
             to_try = available[:1] if attempt == 0 else available
-            for chosen in to_try:
+            for chosen, url in to_try:
                 try:
                     ctx = recording.attempt(attempt + 1, retry_backoff_ms) if retry_backoff_ms > 0 else contextlib.nullcontext()
                     with ctx:
                         resp = self._ask_for_download(
-                            asset_id, tier, lambda: self._open_asset_download(asset, chosen))
+                            asset_id, tier, lambda: self._open_url_download(asset, url) if url
+                            else self._open_asset_download(asset, chosen))
                     if resp is None:
                         continue
                     written = self._downloader.stream_to_file(

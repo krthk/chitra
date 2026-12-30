@@ -22,6 +22,9 @@ namespace {
 // Eviction gives up as quickly when chitra-sync writes, and runs again after the next download.
 constexpr int kEvictUseWaitMs = 100;
 
+// What isn't a thumbnail or a preview: these share a budget and are cleared together.
+const QVector<CacheTier> kFullSizeTiers{CacheTier::Display, CacheTier::Original, CacheTier::Edited, CacheTier::Video};
+
 QString tierDirName(CacheTier tier) {
     switch (tier) {
     case CacheTier::Thumb:    return QStringLiteral("thumbs");
@@ -29,6 +32,7 @@ QString tierDirName(CacheTier tier) {
     case CacheTier::PreviewSource: return QStringLiteral("preview-sources");
     case CacheTier::Display:  return QStringLiteral("display");
     case CacheTier::Original: return QStringLiteral("originals");
+    case CacheTier::Edited:   return QStringLiteral("edited");
     case CacheTier::Video:    return QStringLiteral("videos");
     }
     return QStringLiteral("thumbs");
@@ -94,7 +98,7 @@ QStringList CacheManager::lookupKeys(const LightAsset &asset, CacheTier tier) {
     QString checksum;
     if (tier == CacheTier::Thumb || tier == CacheTier::Preview)
         checksum = asset.thumbChecksum;
-    else if (tier == CacheTier::Display)
+    else if (tier == CacheTier::Display || tier == CacheTier::Edited)
         checksum = asset.editedChecksum;
     else if (tier == CacheTier::Original)
         checksum = asset.originalChecksum;
@@ -277,7 +281,7 @@ int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
             kept.insert(it.key());
     }
     const QStringList victims = m_db->evictTiersOverBudget(
-        {CacheTier::Display, CacheTier::Original, CacheTier::Video}, budget, excludeKey, excludeTier, kept);
+        kFullSizeTiers, budget, excludeKey, excludeTier, kept);
     for (const QString &rel : victims) {
         const QString abs = resolveContainedPath(rel);
         if (!abs.isEmpty())
@@ -289,7 +293,7 @@ int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
 int CacheManager::clearOriginalsTier() {
     if (!m_db)
         return 0;
-    const QStringList removed = m_db->clearTiers({CacheTier::Display, CacheTier::Original, CacheTier::Video});
+    const QStringList removed = m_db->clearTiers(kFullSizeTiers);
     for (const QString &rel : removed) {
         const QString abs = resolveContainedPath(rel);
         if (!abs.isEmpty())
@@ -303,7 +307,7 @@ qint64 CacheManager::thumbnailsBytes() const {
 }
 
 qint64 CacheManager::originalsTierBytes() const {
-    return m_db ? m_db->tierTotalBytes({CacheTier::Display, CacheTier::Original, CacheTier::Video}) : 0;
+    return m_db ? m_db->tierTotalBytes(kFullSizeTiers) : 0;
 }
 
 bool CacheManager::discardPreviewSource(const QString &cacheKey) {
@@ -377,10 +381,20 @@ qint64 CacheManager::decodedBytes(const QString &filePath, const QSize &targetSi
     return size.isValid() && !size.isEmpty() ? qint64(size.width()) * size.height() * 4 : -1;
 }
 
+qint64 CacheManager::readBytes(const QImageReader &reader, const QSize &scaled) {
+    const QSize size = scaled.isValid() && reader.supportsOption(QImageIOHandler::ScaledSize) ? scaled : reader.size();
+    const QImage::Format format = reader.imageFormat();
+    const int bits = format == QImage::Format_Invalid ? 32 : QImage::toPixelFormat(format).bitsPerPixel();
+    return size.isValid() ? qint64(size.width()) * size.height() * bits / 8 : 0;
+}
+
 QImage CacheManager::decodeImage(const QString &filePath, const QSize &targetSize, Qt::AspectRatioMode scaleMode) {
     QImageReader reader(filePath);
     reader.setAutoTransform(true);
-    if (const QSize scaled = scaledDecodeSize(reader, targetSize, scaleMode); scaled.isValid())
+    const QSize scaled = scaledDecodeSize(reader, targetSize, scaleMode);
+    if (readBytes(reader, scaled) > kMaxDecodeBytes)
+        return {};
+    if (scaled.isValid())
         reader.setScaledSize(scaled);
 
     QImage img = reader.read();

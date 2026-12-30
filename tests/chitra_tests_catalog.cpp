@@ -934,6 +934,13 @@ private slots:
         QVERIFY(!m.editedChanged);
         QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).thumbChecksum, QString("th-2"));
         QCOMPARE(wrongRecord(), QString());
+        // An edit's own thumbnail comes before the master's (#678).
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_thumb_checksum = 'eth' WHERE asset_id = '"
+                                    + seed.at(4000).id.toUtf8() + "';"));
+        m = update(true);
+        QVERIFY(m.changed);
+        QCOMPARE(model.assetDetail(model.indexForKey("icloud|" + seed.at(4000).id)).thumbChecksum, QString("eth"));
+        QCOMPARE(wrongRecord(), QString());
 
         // Clearing the first-part photo's edited_checksum is also detected without a flag change.
         QVERIFY(execSql(dbPath, "UPDATE assets SET edited_checksum = '' WHERE asset_id = '"

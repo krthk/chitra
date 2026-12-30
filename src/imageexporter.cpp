@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <mutex>
 
 #include "backend.h"
 #include "dragout.h"
@@ -700,14 +701,21 @@ QImage withoutText(const QImage &img) {
 
 // Decodes an image for export: auto-orients, drops the text it carries, converts Display P3
 // to sRGB, and optionally downscales to fit within maxEdgePx (never upscaling).
-QImage decodeForExport(const QString &srcPath, int maxEdgePx, Result *errorOut) {
+// A photo over the usual limit takes `turn`, to keep until its pixels are gone: with the copies
+// that converting makes, one takes 1 GB, and exports run side by side.
+QImage decodeForExport(const QString &srcPath, int maxEdgePx, std::unique_lock<QMutex> &turn, Result *errorOut) {
     QImageReader reader(srcPath);
     reader.setAutoTransform(true);
     const QByteArray format = reader.format(); // unknown once it is read
     // Smaller already while decoding, where the format can: a 48 MP photo needs 200 MB in full.
+    QSize scaled;
     if (const QSize full = reader.size(); maxEdgePx > 0 && qMax(full.width(), full.height()) > maxEdgePx) {
-        reader.setScaledSize(full.scaled(maxEdgePx, maxEdgePx, Qt::KeepAspectRatio).expandedTo({1, 1}));
+        scaled = full.scaled(maxEdgePx, maxEdgePx, Qt::KeepAspectRatio).expandedTo({1, 1});
+        reader.setScaledSize(scaled);
     }
+    static QMutex oneLargePhoto;
+    if (CacheManager::readBytes(reader, scaled) > CacheManager::kMaxDecodeBytes)
+        turn = std::unique_lock(oneLargePhoto);
     QImage img = reader.read();
     if (img.isNull()) {
         if (errorOut)
@@ -791,6 +799,10 @@ QByteArray pdfDateString(qint64 epochMs, int tzOffsetSec) {
 }
 
 } // namespace
+
+void allowLargePhotos() {
+    QImageReader::setAllocationLimit(512);
+}
 
 bool canDecode(const QString &filename) {
     static const QList<QByteArray> formats = QImageReader::supportedImageFormats();
@@ -934,7 +946,8 @@ Result exportSingleImage(const QString &srcPath, const QString &destPath, const 
     }
 
     Result decodeErr;
-    QImage img = decodeForExport(srcPath, options.maxEdgePx, &decodeErr);
+    std::unique_lock<QMutex> turn;
+    QImage img = decodeForExport(srcPath, options.maxEdgePx, turn, &decodeErr);
     if (img.isNull())
         return decodeErr;
 
@@ -1074,7 +1087,8 @@ Result PdfDocumentExporter::addImagePage(const QString &srcPath) {
         return Result::failure(ErrorCode::WriteFailed, QStringLiteral("PDF writer not open"));
 
     Result decodeErr;
-    QImage img = decodeForExport(srcPath, m_options.maxEdgePx, &decodeErr);
+    std::unique_lock<QMutex> turn;
+    QImage img = decodeForExport(srcPath, m_options.maxEdgePx, turn, &decodeErr);
     if (img.isNull())
         return decodeErr;
     img = flattenAlphaForOpaque(img);

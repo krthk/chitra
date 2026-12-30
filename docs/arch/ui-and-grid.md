@@ -206,8 +206,10 @@ One export ends in one message that counts every photo, however its files finish
 download, write error). A failed export stays on screen until it is dismissed or the next
 action; another export's success is added below it. When the iCloud session ends or the
 sidecar stops, photos still downloading count as failed, so an export never waits forever.
-A converted export reads the original, or iCloud's display file for an edited photo and for one
-this computer has no reader for (RAW or HEIC without their plugin).
+A converted export reads the original, iCloud's full-size edited JPEG for an edited photo (`edited`
+tier), or its display file for one this computer has no reader for (RAW or HEIC without their plugin).
+It reads photos of up to 512 MB in memory, twice what Qt allows by default and the app's other readers
+keep, and those over that default one at a time: a 100 MP photo takes about 1 GB while it is converted.
 A combined PDF is written once, when every page has arrived or failed; while it waits, it keeps
 its own copies of the pages under `<cache>/export/` (reflinks where the disk can), because making
 room for the downloads may evict the cached ones. The folder is emptied at startup.
