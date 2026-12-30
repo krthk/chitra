@@ -612,25 +612,32 @@ exit 1
         QCOMPARE(backend.noticeMessage(), QString());
     }
 
-    // #410: Sign Out and Remove empties the folders in the sidecar, while a copied video or a
+    // #410: Sign Out and Remove empties the folders in the sidecar, while a copied video, photo or a
     // pasted image may still be on its way into one. Those delete themselves.
     // Keeping the library deletes nothing.
     void removingTheLibraryTakesWhatIsStillBeingSaved_data() {
         QTest::addColumn<bool>("removeLibrary");
         QTest::addColumn<bool>("copyAfterwards");
-        QTest::newRow("remove") << true << false;
-        QTest::newRow("remove, copied before it began") << true << true;
-        QTest::newRow("keep") << false << false;
+        QTest::addColumn<bool>("photo");
+        for (const bool photo : {false, true}) {
+            const QByteArray kind = photo ? "photo" : "video";
+            QTest::newRow("remove, " + kind) << true << false << photo;
+            QTest::newRow("remove, copied before it began, " + kind) << true << true << photo;
+            QTest::newRow("keep, " + kind) << false << false << photo;
+        }
     }
 
     void removingTheLibraryTakesWhatIsStillBeingSaved() {
         QFETCH(bool, removeLibrary);
         QFETCH(bool, copyAfterwards);
+        QFETCH(bool, photo);
         QTemporaryDir dir;
         chitra::Backend::Options opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         QVERIFY(QDir().mkpath(dir.filePath("cache/video")));
         QVERIFY(write(dir.filePath("cache/video/clip.mov"), "video"));
+        QVERIFY(QDir().mkpath(dir.filePath("cache/display")));
+        QVERIFY(writeTestImage(dir.filePath("cache/display/clip.png"), Qt::blue, 32, 24));
         {
             chitra::CatalogDb db(dir.filePath("data/catalog.db"));
             QVERIFY(db.open());
@@ -642,12 +649,13 @@ exit 1
             chitra::LightAsset a;
             a.sourceId = "icloud";
             a.assetId = "clip";
-            a.filename = "IMG_0001.MOV";
+            a.filename = photo ? "IMG_0001.HEIC" : "IMG_0001.MOV";
             a.captureEpochMs = 1700000000000LL;
             a.localDay = 20231114;
-            a.flags = chitra::FlagVideo;
+            a.flags = photo ? chitra::FlagNone : chitra::FlagVideo;
             QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
-            QVERIFY(db.recordCacheEntry("icloud|clip", chitra::CacheTier::Video, "video/clip.mov", 5, 1));
+            QVERIFY(photo ? db.recordCacheEntry("icloud|clip", chitra::CacheTier::Display, "display/clip.png", 5, 1)
+                          : db.recordCacheEntry("icloud|clip", chitra::CacheTier::Video, "video/clip.mov", 5, 1));
         }
         const QString fakeSync = dir.filePath("fake-sync");
         QVERIFY(write(fakeSync, QByteArray(
@@ -685,7 +693,7 @@ exit 1
 
         // Without a sign-out, the copy stays.
         backend.copyAssetToClipboard(0);
-        QTRY_COMPARE(backend.noticeMessage(), QString("Copied video to clipboard"));
+        QTRY_COMPARE(backend.noticeMessage(), QString(photo ? "Copied photo to clipboard" : "Copied video to clipboard"));
         QCOMPARE(filesIn("cache/clipboard").size(), 1);
         QVERIFY(QDir(dir.filePath("cache/clipboard")).removeRecursively());
 
@@ -719,6 +727,8 @@ exit 1
         QTRY_COMPARE(backend.uploads()->pastedCount(), 0); // saved, and its answer is in
         QVERIFY(pool->waitForDone(10000));
         QCOMPARE(filesIn("cache/clipboard").size(), removeLibrary ? 0 : 1);
+        QCoreApplication::processEvents(); // a copy given up on leaves the clipboard as it was
+        QCOMPARE(QGuiApplication::clipboard()->mimeData()->data("image/png") == "png", removeLibrary);
         QCOMPARE(filesIn("data/pasted").size(), removeLibrary ? 0 : 1);
     }
 
@@ -4851,6 +4861,7 @@ exit 1
         QVERIFY(h.sidecar("ready icloud_shared sh-photo display"));
         QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
         QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(4, 4), QColor(Qt::blue));
+        QCOMPARE(readFile(copiedFile()), readFile(h.dir.filePath("pixel.png"))); // no wait for the original
 
         backend.beginDragOut(0);
         QTRY_VERIFY(h.fetches().contains("original sh-photo"));

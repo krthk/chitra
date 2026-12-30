@@ -1085,7 +1085,7 @@ void Backend::attachSource(ICloudSource *source) {
 
                 if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
                     m_waitingClipboardKey.clear();
-                    startAsyncClipboardCopy(localPath, m_clipboardCopy.load());
+                    startAsyncClipboardCopy(sourceId, assetId, localPath);
                 }
                 onClipboardFile(key, tier, localPath, {});
 
@@ -4119,6 +4119,18 @@ ClipboardStaged stageClipboardFilesOnWorker(const QVector<dragout::Source> &sour
     return out;
 }
 
+// The file that goes with a copied picture, for a file manager: the one a drag gives if it is here, else shownPath,
+// which the picture was read from, so that a copy never waits for a second download. No URL if it can't be written.
+ClipboardStaged stageClipboardPictureOnWorker(const LightAsset &asset, const QString &shownPath,
+                                              const CacheManager &cache, const QString &root, int id,
+                                              const std::atomic<int> *newest, const std::atomic<int> *removals,
+                                              int before, QMutex *staging) {
+    dragout::Source src = dragout::resolveSource(asset, cache);
+    if (src.path.isEmpty())
+        src.path = shownPath;
+    return stageClipboardFilesOnWorker({src}, root, id, newest, removals, before, staging);
+}
+
 QList<int> selectedIndicesInSnapshot(const CatalogSnapshot &snap, bool selectAll,
                                      const QHash<QString, AssetLocator> &selectedKeys,
                                      const std::function<bool()> &stop) {
@@ -5343,18 +5355,20 @@ void Backend::copyAssetToClipboard(int flatIndex) {
         QString path = cache->lookupPath(displayKey, CacheTier::Display);
         if (path.isEmpty() && displayKey != full.compositeKey())
             path = cache->lookupPath(full.compositeKey(), CacheTier::Display);
-        if (path.isEmpty() && !full.originalChecksum.isEmpty())
+        if (path.isEmpty() && !full.isEdited() && !full.originalChecksum.isEmpty()) // the original has no edits
             path = cache->lookupPath(full.originalChecksum, CacheTier::Original);
 
         if (!path.isEmpty()) {
             const QImage img = CacheManager::decodeImage(path);
-            if (!self || id != newest->load())
+            const ClipboardStaged staged = img.isNull() ? ClipboardStaged{}
+                : stageClipboardPictureOnWorker(full, path, *cache, root, id, newest, removals, before, staging);
+            if (staged.outdated || !self)
                 return;
             QMetaObject::invokeMethod(
                 self.data(),
-                [self, id, img, locker] {
+                [self, id, img, file = staged.urls.value(0), locker] {
                     if (self)
-                        self->finishClipboardImage(id, img);
+                        self->finishClipboardImage(id, img, file);
                 },
                 Qt::QueuedConnection);
             return;
@@ -5380,7 +5394,7 @@ void Backend::copyAssetToClipboard(int flatIndex) {
     });
 }
 
-void Backend::finishClipboardImage(int id, const QImage &img) {
+void Backend::finishClipboardImage(int id, const QImage &img, const QUrl &file) {
     if (id != m_clipboardCopy.load())
         return;
     m_clipboardLookupKey.clear();
@@ -5389,26 +5403,41 @@ void Backend::finishClipboardImage(int id, const QImage &img) {
         return;
     }
     if (QGuiApplication::clipboard()) {
-        QGuiApplication::clipboard()->setImage(img);
+        auto *mime = new QMimeData;
+        mime->setImageData(img);
+        // Not as text/uri-list: chats and documents would take the file, with its location, over the picture.
+        if (!file.isEmpty())
+            mime->setData(dragout::kCopiedFilesFormat, dragout::copiedFiles({file}));
+        QGuiApplication::clipboard()->setMimeData(mime);
         setNotice(tr("Copied photo to clipboard"));
     }
 }
 
-void Backend::startAsyncClipboardCopy(const QString &localPath, int id) {
+void Backend::startAsyncClipboardCopy(const QString &sourceId, const QString &assetId, const QString &localPath) {
+    const int id = m_clipboardCopy.load();
+    const QString root = QDir(m_cache.cacheRoot()).filePath(QStringLiteral("clipboard"));
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
+    const CatalogDb *db = &m_db; // ~Backend waits for m_ioPool
+    const CacheManager *cache = &m_cache;
     const std::atomic<int> *newest = &m_clipboardCopy;
-    m_ioPool.start([self, localPath, id, newest, locker] {
+    const std::atomic<int> *removals = &m_libraryRemovals;
+    m_ioPool.start([self, db, cache, sourceId, assetId, localPath, root, id, newest, removals, before = removals->load(),
+                    staging = &m_clipboardStaging, locker] {
         if (!self || id != newest->load())
             return;
         const QImage img = CacheManager::decodeImage(localPath);
-        if (!self || id != newest->load())
+        const auto asset = img.isNull() ? std::nullopt : db->getAsset(sourceId, assetId);
+        const ClipboardStaged staged = asset
+            ? stageClipboardPictureOnWorker(*asset, localPath, *cache, root, id, newest, removals, before, staging)
+            : ClipboardStaged{};
+        if (staged.outdated || !self)
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, id, img, locker] {
+            [self, id, img, file = staged.urls.value(0), locker] {
                 if (self)
-                    self->finishClipboardImage(id, img);
+                    self->finishClipboardImage(id, img, file);
             },
             Qt::QueuedConnection);
     });
@@ -5610,6 +5639,7 @@ void Backend::finishClipboardFilesUi(int id, const QList<QUrl> &urls, const QStr
     if (!urls.isEmpty() && QGuiApplication::clipboard()) {
         auto *mime = new QMimeData;
         mime->setUrls(urls);
+        mime->setData(dragout::kCopiedFilesFormat, dragout::copiedFiles(urls)); // some file managers read only this
         QGuiApplication::clipboard()->setMimeData(mime);
     }
     if (failed > 0)

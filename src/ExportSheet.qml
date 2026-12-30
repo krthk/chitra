@@ -352,6 +352,12 @@ Item {
                             chosen: root.exporter && root.exporter.maxEdgePx === 1280
                             onClicked: if (root.exporter) root.exporter.maxEdgePx = 1280
                         }
+                        OptionChip {
+                            objectName: "exportSize_640"
+                            text: qsTr("Small (640 px)")
+                            chosen: root.exporter && root.exporter.maxEdgePx === 640
+                            onClicked: if (root.exporter) root.exporter.maxEdgePx = 640
+                        }
                     }
                 }
 

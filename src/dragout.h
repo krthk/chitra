@@ -59,6 +59,11 @@ QString uniqueName(const QString &name, QSet<QString> &claimed);
 // failed copy leaves nothing there.
 bool placeFile(const QString &src, const QString &dest, QString *error = nullptr);
 
+// How a file manager hands copied files to another: "copy", then a URL per line. Apps that take pictures or
+// text ignore it.
+inline constexpr char kCopiedFilesFormat[] = "x-special/gnome-copied-files";
+QByteArray copiedFiles(const QList<QUrl> &urls);
+
 // Places a copy of every source that is there in dir (made only if there is one), under names of
 // their own, and returns the copies. The first problem goes to error; stop ends it early.
 QList<QUrl> stageFiles(const QVector<Source> &sources, const QString &dir, QString *error,

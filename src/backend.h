@@ -921,8 +921,8 @@ private:
     // The photo a copy or Open with acts on: the one at flatIndex, or for -1 the viewer's or
     // the focused one.
     std::optional<LightAsset> actionTarget(int flatIndex) const;
-    void startAsyncClipboardCopy(const QString &localPath, int id);
-    void finishClipboardImage(int id, const QImage &img);
+    void startAsyncClipboardCopy(const QString &sourceId, const QString &assetId, const QString &localPath);
+    void finishClipboardImage(int id, const QImage &img, const QUrl &file);
     // Copies files (a video, or a selection) once every missing one has arrived or failed.
     void copySelectionToClipboard(int id, SnapshotPtr snap, bool selectAll,
                                   QHash<QString, AssetLocator> selectedKeys);
