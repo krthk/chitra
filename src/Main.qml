@@ -4274,8 +4274,7 @@ ApplicationWindow {
                                                 visible: flatIdx >= 0
                                                 width: gridArea.tileSize
                                                 height: gridArea.tileSize
-                                                radius: gridArea.tileRadius
-                                                clip: true
+                                                radius: gridArea.tileRadius // no clip: with one, no two tiles share a batch (#962)
                                                 color: theme.colors.lighter_background
 
                                                 // Named only while a screen reader listens: recycled tiles
