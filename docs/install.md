@@ -120,7 +120,7 @@ Both keep your data. To delete that too, sign out in Chitra first (the cloud in 
 
 ## Build from source
 
-Chitra requires Qt 6 (6.4 or newer; 6.9+ recommended), SQLite 3, Python 3.12 or newer,
+Chitra requires Qt 6 (6.5 or newer; 6.9+ recommended), SQLite 3, Python 3.12 or newer,
 and [`uv`](https://docs.astral.sh/uv/). On Arch Linux or Omarchy:
 
 ```bash
