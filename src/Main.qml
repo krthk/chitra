@@ -7760,7 +7760,7 @@ ApplicationWindow {
         enter: null
         exit: null
         title: qsTr("Export")
-        width: Math.min(480, win.width - 48)
+        width: Math.min(500, win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
