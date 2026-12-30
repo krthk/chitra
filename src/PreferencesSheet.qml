@@ -395,7 +395,7 @@ Item {
             ListView {
                 id: sectionList
                 objectName: "preferencesSections"
-                Layout.preferredWidth: 160
+                Layout.preferredWidth: Math.min(160, Math.round(root.width * 0.3))
                 Layout.fillHeight: true
                 model: root.sections
                 currentIndex: root.sectionIndex
@@ -562,8 +562,9 @@ Item {
 
                                     GridLayout {
                                         Layout.fillWidth: true
-                                        // A choice sits beside its title when that leaves the text room.
-                                        columns: row.setting.type === "choice" && !choiceRow.beside ? 1 : 2
+                                        // A control sits beside its title when that leaves the text room.
+                                        columns: (row.setting.type === "choice" ? choiceRow.beside
+                                                  : row.width - controls.naturalWidth >= 140) ? 2 : 1
                                         columnSpacing: 16
                                         rowSpacing: 8
 
@@ -623,9 +624,15 @@ Item {
                                             }
                                         }
 
-                                        RowLayout {
+                                        GridLayout {
+                                            id: controls
+                                            readonly property real naturalWidth: row.setting.type === "bool" ? boolToggle.implicitWidth
+                                                : numberBox.implicitWidth + unitLabel.implicitWidth + columnSpacing
+                                                  + (autoToggle.visible ? autoLabel.implicitWidth + autoToggle.implicitWidth + 2 * columnSpacing : 0)
                                             visible: row.setting.type !== "choice"
-                                            spacing: 10
+                                            columns: naturalWidth > row.width ? 2 : 5 // Auto above the number it stands in for
+                                            columnSpacing: 10
+                                            rowSpacing: 8
 
                                             Toggle {
                                                 id: boolToggle
@@ -640,6 +647,7 @@ Item {
 
                                             // A number whose default is unset (Auto) gets an Auto switch.
                                             Label {
+                                                id: autoLabel
                                                 visible: autoToggle.visible
                                                 text: qsTr("Auto")
                                                 color: root.fg
@@ -688,6 +696,7 @@ Item {
                                                 }
                                             }
                                             Label {
+                                                id: unitLabel
                                                 visible: numberBox.visible && !!row.shown.unit
                                                 text: row.shown.unit || ""
                                                 color: root.muted

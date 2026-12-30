@@ -30,6 +30,7 @@ Item {
     signal cancelled()
 
     readonly property color muted: theme.colors.muted || theme.foreground
+    property int visibleRows: 8 // of the albums, before the list scrolls
     readonly property int rowHeight: 38
     readonly property int headingHeight: 28
 
@@ -171,7 +172,7 @@ Item {
             // As high as every album needs, so that filtering doesn't move the dialog.
             // Half a row more shows that there are albums below the heading of the Shared Albums.
             readonly property bool grouped: root.albums.some(a => a.shared)
-            Layout.preferredHeight: root.rowHeight * Math.min(root.albums.length, grouped ? 8.5 : 8)
+            Layout.preferredHeight: root.rowHeight * Math.min(root.albums.length, root.visibleRows + (grouped ? 0.5 : 0))
                                     + (grouped ? root.headingHeight : 0)
             clip: true
             boundsBehavior: Flickable.StopAtBounds

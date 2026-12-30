@@ -358,7 +358,7 @@ private slots:
         click(ui.window, named(ui.root, "applicationMenuButton"));
         QTRY_VERIFY(menu->property("opened").toBool());
         settle(ui.window);
-        auto *content = menu->property("contentItem").value<QQuickItem *>();
+        auto *content = named(menu->property("contentItem").value<QQuickItem *>(), "contextMenuColumn");
         const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
         QList<QQuickItem *> entries;
         for (QQuickItem *row : content->childItems()) {
@@ -525,7 +525,7 @@ private slots:
             auto *menu = ui.window->findChild<QObject *>(menuName);
             QTRY_VERIFY(menu && menu->property("opened").toBool());
             settle(ui.window);
-            auto *content = menu->property("contentItem").value<QQuickItem *>();
+            auto *content = named(menu->property("contentItem").value<QQuickItem *>(), "contextMenuColumn");
             QVERIFY(QRectF(0, 0, ui.root->width(), ui.root->height()).contains(sceneRect(content)));
             int rows = 0, seenChords = 0;
             for (QQuickItem *row : content->childItems()) {
@@ -1692,6 +1692,8 @@ private slots:
         QTest::newRow("en-large") << "en" << true << QSize(1280, 800);
         QTest::newRow("ru-minimum") << "ru" << false << QSize(720, 480);
         QTest::newRow("ar-minimum") << "ar" << true << QSize(720, 480);
+        QTest::newRow("de-tiled") << "de" << false << QSize(480, 480); // a tiling desktop ignores the minimum
+        QTest::newRow("en-largest") << "en" << false << QSize(2560, 1440);
     }
 
     void dialogsFitTheWindow() {
@@ -1798,6 +1800,10 @@ for line in sys.stdin:
                           "albumPickerCancelButton"}), QString());
         QCOMPARE(named(ui.root, "albumPickerList")->property("count").toInt(), 201);
         QVERIFY(named(ui.root, "albumPickerList")->height() >= 60);
+        if (size.width() > 1440) { // twelve and a half albums and the heading, where there is room
+            QCOMPARE(dialogRect(picker).width(), 520.0);
+            QCOMPARE(named(ui.root, "albumPickerList")->height(), 12.5 * 38 + 28);
+        }
         auto *longTitle = named(ui.root, "albumPickerRowTitle");
         QVERIFY(longTitle && longTitle->property("truncated").toBool());
         QVERIFY(sceneRect(named(ui.root, "albumPickerRow_0")).contains(sceneRect(longTitle)));
@@ -1831,7 +1837,9 @@ for line in sys.stdin:
         QTRY_VERIFY(ui.backend->thumbnailFiles() > 0);
         QTRY_VERIFY(window.adjusted(20, 20, -20, -20).contains(dialogRect(diagnostics)));
         const QRectF rect = dialogRect(diagnostics);
-        QVERIFY2(rect.width() <= 560 && rect.height() <= 440,
+        const bool large = size.width() > 1440;
+        QVERIFY2(large ? rect.width() == 760 && rect.height() > 500 && rect.height() <= 620
+                       : rect.width() <= 560 && rect.height() <= 440,
                  qPrintable(QStringLiteral("Diagnostics is %1x%2").arg(rect.width()).arg(rect.height())));
 
         // Every button is inside, whole, and clear of the others and of the log.
@@ -1920,6 +1928,176 @@ for line in sys.stdin:
         QVERIFY(close->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(!diagnostics->property("visible").toBool());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void sheetsFollowTheWindow_data() {
+        QTest::addColumn<QSize>("window");
+        QTest::addColumn<QSizeF>("preferences");
+        QTest::addColumn<qreal>("shortcuts");
+        QTest::newRow("laptop") << QSize(1440, 900) << QSizeF(720, 640) << 1232.0;
+        QTest::newRow("largest") << QSize(2560, 1440) << QSizeF(920, 760) << 1360.0;
+        QTest::newRow("wide-and-short") << QSize(3440, 800) << QSizeF(720, 640) << 1232.0;
+        QTest::newRow("tiled") << QSize(480, 480) << QSizeF(432, 432) << 432.0;
+    }
+
+    void sheetsFollowTheWindow() {
+        QFETCH(QSize, window);
+        QFETCH(QSizeF, preferences);
+        QFETCH(qreal, shortcuts);
+        UiHarness ui;
+        QVERIFY(ui.init("sheets-follow-" + QString::fromLatin1(QTest::currentDataTag()), "en", false, seedMultiYearCatalog));
+        ui.window->resize(window);
+        QTRY_COMPARE(ui.root->size().toSize(), window);
+        const auto open = [&](const char *name, Qt::Key key, Qt::KeyboardModifiers modifiers) {
+            ui.root->forceActiveFocus();
+            pressKey(ui.window, key, modifiers);
+            auto *popup = ui.window->findChild<QObject *>(name);
+            const bool opened = QTest::qWaitFor([&] { return popup->property("opened").toBool(); });
+            settle(ui.window);
+            return opened ? popup : nullptr;
+        };
+        auto *sheet = open("preferencesDialog", Qt::Key_Comma, Qt::ControlModifier);
+        QVERIFY(sheet);
+        QCOMPARE(QSizeF(sheet->property("width").toReal(), sheet->property("height").toReal()), preferences);
+        // The settings keep most of a narrow sheet.
+        auto *sections = named(ui.root, "preferencesSections");
+        auto *settings = named(ui.root, "preferencesSettings");
+        QVERIFY(sections->width() <= 160 && settings->width() > 1.5 * sections->width());
+        // And every setting's text has room for words, beside its control or above it, and every
+        // control is clear of the edge.
+        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
+        QStringList rows;
+        const std::function<void(QQuickItem *)> visit = [&](QQuickItem *item) {
+            if (!item->isVisible())
+                return;
+            const qreal text = item->property("contentWidth").toReal();
+            if (item->property("wrapMode").toInt() == 4 && item->property("lineCount").toInt() > 6)
+                rows << QStringLiteral("%1 px: %2").arg(text).arg(item->property("text").toString());
+            if (item->objectName().startsWith("setting") && sceneRect(item).right() > sceneRect(settings).right())
+                rows << item->objectName() + " is cut off";
+            for (QQuickItem *child : item->childItems())
+                visit(child);
+        };
+        visit(settings);
+        QVERIFY2(rows.isEmpty(), qPrintable(rows.join('\n')));
+        QVERIFY(ui.snapshot("preferences"));
+        QVERIFY(QMetaObject::invokeMethod(sheet, "close"));
+        QTRY_VERIFY(!sheet->property("visible").toBool());
+
+        auto *help = ui.window->findChild<QObject *>("help");
+        ui.root->forceActiveFocus();
+        pressChar(ui.window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        settle(ui.window);
+        QCOMPARE(help->property("width").toReal(), shortcuts);
+        QVERIFY(ui.snapshot("shortcuts"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A tiling desktop makes windows narrower than Chitra's minimum. No question may lose a
+    // button there, in any language.
+    void questionsFitATiledWindow() {
+        UiHarness ui;
+        QVERIFY(ui.init("questions-tiled", "en", false, seedMultiYearCatalog));
+        const QSize size(480, 480);
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
+        const QList<std::pair<QString, int>> dialogs = { // and how many buttons it has
+            {"signInDialog", 2}, {"twoFactorDialog", 2}, {"accountDialog", 2}, {"uploadConfirmDialog", 2},
+            {"deleteDialog", 3}, {"deleteAlbumDialog", 2}, {"removePostsDialog", 2}, {"goToDateDialog", 2}, {"aboutDialog", 1}};
+        ui.window->findChild<QObject *>("deleteDialog")->setProperty("albumId", "TRIP"); // offers Remove from Album
+        const QStringList catalogs = QDir(":/i18n").entryList({"*.json"});
+        QVERIFY(catalogs.size() > 10);
+        for (const QString &catalog : catalogs) {
+            const QString language = QFileInfo(catalog).completeBaseName();
+            QVERIFY(writeFile(ui.dir.filePath("language"), language.toUtf8()));
+            QTRY_COMPARE(ui.translator->language(), language);
+            ui.engine.retranslate();
+            for (const auto &[name, count] : dialogs) {
+                auto *dialog = ui.window->findChild<QObject *>(name);
+                QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+                QTRY_VERIFY(dialog->property("opened").toBool());
+                settle(ui.window);
+                const QString where = name + " in " + language;
+                const QRectF frame = sceneRect(dialog->property("background").value<QQuickItem *>());
+                QVERIFY2(QRectF(QPointF(0, 0), QSizeF(size)).contains(frame), qPrintable(where));
+                QList<QRectF> buttons;
+                const std::function<void(QQuickItem *)> visit = [&](QQuickItem *item) {
+                    if (!item->isVisible())
+                        return;
+                    if (item->inherits("QQuickAbstractButton") && item->objectName().endsWith("Button")) {
+                        const QRectF rect = sceneRect(item);
+                        const QString what = QStringLiteral("%1: %2 is %3 of %4 wide").arg(where, item->objectName())
+                                                 .arg(rect.width()).arg(item->implicitWidth());
+                        QVERIFY2(frame.contains(rect) && rect.width() >= item->implicitWidth() - 0.5, qPrintable(what));
+                        for (const QRectF &other : std::as_const(buttons))
+                            QVERIFY2(!rect.intersects(other), qPrintable(what));
+                        buttons << rect;
+                    }
+                    for (QQuickItem *child : item->childItems())
+                        visit(child);
+                };
+                visit(dialog->property("contentItem").value<QQuickItem *>());
+                if (QTest::currentTestFailed()) {
+                    ui.snapshot("failure");
+                    return;
+                }
+                QVERIFY2(buttons.size() >= count, qPrintable(QStringLiteral("%1: %2 buttons").arg(where).arg(buttons.size())));
+                if (language == "de")
+                    QVERIFY(ui.snapshot(name));
+                QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+                QTRY_VERIFY(!dialog->property("visible").toBool());
+            }
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // In a window too short for it, a menu scrolls: with the wheel, and after the focused item.
+    void menuScrollsInAShortWindow() {
+        UiHarness ui;
+        QVERIFY(ui.init("menu-short-window", "en", false, seedMultiYearCatalog));
+        const QSize size(480, 150);
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        auto *menu = ui.window->findChild<QObject *>("applicationMenu");
+        const auto open = [&] {
+            click(ui.window, named(ui.root, "applicationMenuButton"));
+            const bool opened = QTest::qWaitFor([&] {
+                return menu->property("opened").toBool() && menu->property("opacity").toDouble() == 1.0; });
+            settle(ui.window);
+            return opened;
+        };
+        QVERIFY(open());
+        auto *scroll = menu->property("contentItem").value<QQuickItem *>();
+        const auto rectOf = [&](const char *name) {
+            auto *item = named(scroll, name);
+            return item->mapRectToScene(item->boundingRect());
+        };
+        const QRectF view = scroll->mapRectToScene(scroll->boundingRect());
+        QVERIFY(QRectF(0, 0, size.width(), size.height()).adjusted(8, 8, -8, -8).contains(view));
+        QVERIFY(view.contains(rectOf("contextMenuItem_appPreferences")));
+        QVERIFY(!view.intersects(rectOf("contextMenuItem_appQuit")));
+
+        pressKey(ui.window, Qt::Key_End);
+        settle(ui.window);
+        QVERIFY(named(scroll, "contextMenuItem_appQuit")->hasActiveFocus());
+        QVERIFY(view.contains(rectOf("contextMenuItem_appQuit")));
+        pressKey(ui.window, Qt::Key_Home);
+        settle(ui.window);
+        QVERIFY(view.contains(rectOf("contextMenuItem_appPreferences")));
+
+        wheelAt(ui.window, view.center().toPoint(), -120 * 4);
+        QTRY_VERIFY(view.contains(rectOf("contextMenuItem_appQuit")));
+        settle(ui.window);
+        click(ui.window, named(scroll, "contextMenuItem_appAbout"));
+        QTRY_VERIFY(ui.window->findChild<QObject *>("aboutDialog")->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.window->findChild<QObject *>("aboutDialog")->property("visible").toBool());
+
+        QVERIFY(open()); // from the top again
+        QVERIFY(view.contains(rectOf("contextMenuItem_appPreferences")));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

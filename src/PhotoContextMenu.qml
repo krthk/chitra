@@ -66,10 +66,10 @@ Popup {
     // With an icon on any item, every row keeps the column, so that the texts line up.
     readonly property bool hasGlyphs: normalizedItems.some(entry => Boolean(entry.glyph))
     // On short windows (720x480), tighten vertical padding of tall menus so every row stays on screen.
-    readonly property bool compact: {
-        const area = root.opener ? root.opener.Window.contentItem : root.parent
-        return Boolean(area && area.height > 0 && normalizedItems.length > 10 && area.height < 560)
-    }
+    readonly property bool compact: Boolean(area && area.height > 0 && normalizedItems.length > 10 && area.height < 560)
+    // What the menu has to fit in: the window. Shorter still (a tiled window), the menu scrolls.
+    readonly property Item area: root.parent ? root.parent.Window.contentItem : null
+    readonly property int margin: 8
 
     modal: false
     focus: true
@@ -78,17 +78,17 @@ Popup {
     enter: null
     exit: null
 
-    width: Math.max(210, Math.min(400, Math.ceil(contentColumn.implicitWidth) + leftPadding + rightPadding))
+    width: Math.min(Math.max(210, Math.min(400, Math.ceil(contentColumn.implicitWidth) + leftPadding + rightPadding)),
+                    area && area.width > 0 ? area.width - 2 * margin : 400)
+    height: area && area.height > 0 ? Math.min(implicitHeight, area.height - 2 * margin) : implicitHeight
 
     function clampPosition() {
         const p = root.parent
         if (!p || p.width <= 0 || p.height <= 0)
             return
-        const margin = 8
-        const w = Math.max(root.width, root.implicitWidth)
-        const h = Math.max(root.height, root.implicitHeight)
+        const w = root.width
+        const h = root.height
         // Anchors are in window coordinates; x and y are the parent's.
-        const area = root.opener ? root.opener.Window.contentItem : p
         const origin = root.opener ? p.mapToItem(null, 0, 0) : Qt.point(0, 0)
         const desiredX = root.rightToLeft !== Boolean(root.opener) ? (root.anchorX - w) : root.anchorX
         root.x = Math.round(Math.max(margin, Math.min(desiredX, Math.max(margin, area.width - w - margin))) - origin.x)
@@ -109,6 +109,13 @@ Popup {
         root.open()
     }
 
+    function focusButton(button) {
+        button.forceActiveFocus(Qt.TabFocusReason)
+        const top = button.mapToItem(contentColumn, 0, 0).y
+        menuWheel.stop()
+        menuScroll.contentY = Math.max(top + button.height - menuScroll.height, Math.min(menuScroll.contentY, top))
+    }
+
     function restoreFocusedAction() {
         if (!root.opened)
             return
@@ -120,14 +127,14 @@ Popup {
         if (root.focusedActionId !== "") {
             for (let i = 0; i < buttons.length; ++i) {
                 if (buttons[i].objectName === "contextMenuItem_" + root.focusedActionId) {
-                    buttons[i].forceActiveFocus(Qt.TabFocusReason)
+                    root.focusButton(buttons[i])
                     return
                 }
             }
             // The previously focused action disappeared; move focus to the first enabled item.
-            buttons[0].forceActiveFocus(Qt.TabFocusReason)
+            root.focusButton(buttons[0])
         } else if (root.openedByKeyboard) {
-            buttons[0].forceActiveFocus(Qt.TabFocusReason)
+            root.focusButton(buttons[0])
         }
     }
 
@@ -151,7 +158,7 @@ Popup {
         if (buttons.length === 0)
             return
         const target = ((index % buttons.length) + buttons.length) % buttons.length
-        buttons[target].forceActiveFocus(Qt.TabFocusReason)
+        root.focusButton(buttons[target])
     }
 
     function moveFocus(step) {
@@ -170,6 +177,11 @@ Popup {
         root.actionTriggered = true
         root.close()
         root.triggered(actionId)
+    }
+
+    onAboutToShow: {
+        menuWheel.stop()
+        menuScroll.contentY = 0
     }
 
     onOpened: {
@@ -341,50 +353,70 @@ Popup {
         radius: root.cornerRadius
     }
 
-    contentItem: ColumnLayout {
-        id: contentColumn
-        focus: true
-        spacing: root.compact ? 0 : 2
-        LayoutMirroring.enabled: root.rightToLeft
-        LayoutMirroring.childrenInherit: true
-        Accessible.role: Accessible.PopupMenu
-        Accessible.name: root.menuName
+    contentItem: Flickable {
+        id: menuScroll
+        objectName: "contextMenuScroll"
+        implicitWidth: contentColumn.implicitWidth
+        implicitHeight: contentColumn.implicitHeight
+        contentHeight: contentColumn.implicitHeight
+        clip: scrolls
+        interactive: scrolls
+        boundsBehavior: Flickable.StopAtBounds
+        readonly property bool scrolls: contentHeight > height
 
-        Keys.onShortcutOverride: function(event) {
-            if (event.key === Qt.Key_Up || event.key === Qt.Key_Down
-                    || event.key === Qt.Key_Home || event.key === Qt.Key_End
-                    || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab
-                    || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
-                    || event.key === Qt.Key_Space)
-                event.accepted = true
+        WheelScroller {
+            id: menuWheel
+            flickable: menuScroll
+            enabled: menuScroll.scrolls
         }
-        Keys.onUpPressed: root.moveFocus(-1)
-        Keys.onDownPressed: root.moveFocus(1)
-        Keys.onTabPressed: root.moveFocus(1)
-        Keys.onBacktabPressed: root.moveFocus(-1)
-        Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Home) {
-                root.focusAction(0)
-                event.accepted = true
-            } else if (event.key === Qt.Key_End) {
-                root.focusAction(-1)
-                event.accepted = true
+
+        ColumnLayout {
+            id: contentColumn
+            objectName: "contextMenuColumn"
+            width: menuScroll.width
+            focus: true
+            spacing: root.compact ? 0 : 2
+            LayoutMirroring.enabled: root.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Accessible.role: Accessible.PopupMenu
+            Accessible.name: root.menuName
+
+            Keys.onShortcutOverride: function(event) {
+                if (event.key === Qt.Key_Up || event.key === Qt.Key_Down
+                        || event.key === Qt.Key_Home || event.key === Qt.Key_End
+                        || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab
+                        || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                        || event.key === Qt.Key_Space)
+                    event.accepted = true
             }
-        }
+            Keys.onUpPressed: root.moveFocus(-1)
+            Keys.onDownPressed: root.moveFocus(1)
+            Keys.onTabPressed: root.moveFocus(1)
+            Keys.onBacktabPressed: root.moveFocus(-1)
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Home) {
+                    root.focusAction(0)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_End) {
+                    root.focusAction(-1)
+                    event.accepted = true
+                }
+            }
 
-        Repeater {
-            id: itemRepeater
-            model: root.normalizedItems
-            delegate: MenuEntry {}
-            // Restore keyboard focus synchronously as delegates rebuild (e.g. when viewer info
-            // arrives while the menu is open), so a Return/Space press never falls in the gap
-            // before Qt.callLater(restoreFocusedAction) (#713).
-            onItemAdded: function(index, item) {
-                const entry = item as MenuEntry
-                if (root.opened && root.focusedActionId !== "" && entry && entry.actionButton
-                        && entry.actionButton.enabled
-                        && entry.actionButton.objectName === "contextMenuItem_" + root.focusedActionId)
-                    entry.actionButton.forceActiveFocus(Qt.TabFocusReason)
+            Repeater {
+                id: itemRepeater
+                model: root.normalizedItems
+                delegate: MenuEntry {}
+                // Restore keyboard focus synchronously as delegates rebuild (e.g. when viewer info
+                // arrives while the menu is open), so a Return/Space press never falls in the gap
+                // before Qt.callLater(restoreFocusedAction) (#713).
+                onItemAdded: function(index, item) {
+                    const entry = item as MenuEntry
+                    if (root.opened && root.focusedActionId !== "" && entry && entry.actionButton
+                            && entry.actionButton.enabled
+                            && entry.actionButton.objectName === "contextMenuItem_" + root.focusedActionId)
+                        entry.actionButton.forceActiveFocus(Qt.TabFocusReason)
+                }
             }
         }
     }

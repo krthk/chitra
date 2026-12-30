@@ -14,6 +14,7 @@ ColumnLayout {
     property bool rightToLeft: false
     // The dialog is on screen: its text is built only then.
     property bool shown: false
+    property int logHeight: 160
 
     signal closeRequested()
 
@@ -95,7 +96,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.topMargin: 6
-        Layout.preferredHeight: 160
+        Layout.preferredHeight: root.logHeight
         Layout.minimumHeight: 60
         radius: Math.min(6, theme.radius)
         color: "transparent"

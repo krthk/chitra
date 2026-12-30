@@ -74,16 +74,26 @@ ColumnLayout {
                            : qsTr("Remove from Album keeps it in your library.")
     }
 
-    RowLayout {
+    GridLayout {
+        id: buttons
+        // One below the other where a narrow window has no room for the row.
+        readonly property bool stacked: deleteConfirmButton.implicitWidth + deleteCancelButton.implicitWidth + 2 * columnSpacing
+                                        + (root.inAlbum ? deleteRemoveButton.implicitWidth + columnSpacing : 0) > root.width
         Layout.fillWidth: true
         Layout.topMargin: 4
-        spacing: 10
+        columns: stacked ? 1 : 4
+        columnSpacing: 10
+        rowSpacing: 8
 
-        Item { Layout.fillWidth: true }
+        Item {
+            visible: !buttons.stacked
+            Layout.fillWidth: true
+        }
 
         SecondaryButton {
             id: deleteConfirmButton
             objectName: "deleteConfirmButton"
+            Layout.fillWidth: buttons.stacked
             text: qsTr("Delete")
             Accessible.description: root.several ? "" : qsTr("Moves this item to iCloud Recently Deleted")
             focusPolicy: Qt.StrongFocus
@@ -102,7 +112,9 @@ ColumnLayout {
         }
 
         SecondaryButton {
+            id: deleteRemoveButton
             objectName: "deleteRemoveButton"
+            Layout.fillWidth: buttons.stacked
             visible: root.inAlbum
             enabled: root.canRemove
             text: qsTr("Remove from Album")
@@ -115,6 +127,7 @@ ColumnLayout {
         PrimaryButton {
             id: deleteCancelButton
             objectName: "deleteCancelButton"
+            Layout.fillWidth: buttons.stacked
             text: qsTr("Cancel")
             Accessible.description: root.several ? "" : qsTr("Keeps this item in your library")
             focusPolicy: Qt.StrongFocus

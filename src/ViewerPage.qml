@@ -10,6 +10,7 @@ Item {
 
     required property bool rightToLeft
     required property real surfaceScale
+    required property int barHeight // as the grid's
     required property int sidebarButtonInset
     required property string glyphFamily
     required property string glyphChevronLeft
@@ -49,7 +50,7 @@ Item {
         // Viewer top bar
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 48
+            Layout.preferredHeight: viewerPage.barHeight
             color: theme.colors.lighter_background || theme.background
 
             RowLayout {
