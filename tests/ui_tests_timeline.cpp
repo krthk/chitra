@@ -1685,6 +1685,19 @@ private slots:
         // Released, the pointer only points.
         dragTo([&] { return ui.findMonthDelegate(2026, 9); });
         QCOMPARE(active(), qMakePair(2026, 5));
+        // A drag that ends beside the rail leaves nothing of it over the photos.
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, centerOf(ui.findMonthDelegate(2026, 5)));
+        settle(ui.window);
+        for (int i = 0; i < 3; ++i) {
+            QTest::mouseMove(ui.window, sceneRect(rail).center().toPoint() - QPoint(400 + i, 0));
+            settle(ui.window);
+        }
+        QVERIFY(rail->property("calloutVisible").toBool());
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, sceneRect(rail).center().toPoint() - QPoint(402, 0));
+        QTRY_VERIFY(!rail->property("calloutVisible").toBool());
+        QTRY_COMPARE(rail->property("expandedYear").toInt(), -1);
+        ui.backend->goBack(); // from this drag, then the one before
+        QTRY_COMPARE(topOf(ui), QString("[2026-05-0]"));
         ui.backend->goBack();
         QTRY_COMPARE(topOf(ui), QString("[2026-12-0]"));
         QCOMPARE(ui.backend->activeView(), QString("search"));

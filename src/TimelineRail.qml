@@ -790,9 +790,9 @@ FocusScope {
 
         // Tracks pointer exit cleanly so the expanded year collapses when leaving the rail.
         HoverHandler {
-            id: fisheyeHover
-            onHoveredChanged: {
-                if (!hovered && !root.fisheyeDragging) {
+            readonly property bool left: !hovered && !root.fisheyeDragging // a drag can end beside the rail
+            onLeftChanged: {
+                if (left) {
                     root.expandedYear = -1
                     root.hideCallout()
                 }
@@ -1263,11 +1263,9 @@ FocusScope {
         border.color: root.themeObj.accent
 
         HoverHandler {
-            onHoveredChanged: {
-                root.heatmapPeekHovered = hovered
-                if (!hovered && !root.heatmapDragging)
-                    root.hideCallout()
-            }
+            readonly property bool left: !hovered && !root.heatmapDragging
+            onHoveredChanged: root.heatmapPeekHovered = hovered
+            onLeftChanged: if (left) root.hideCallout()
         }
 
         ColumnLayout {
