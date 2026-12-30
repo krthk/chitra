@@ -145,7 +145,7 @@ These budgets are **product requirements**, not aspirations. They are measured b
 | — | Online vector map, e.g. MapLibre + OpenFreeMap (#1) | **Dropped** | Q7, Q38: the offline basemap is the only map; no new dependency or network use |
 | — | Date-range filter on the Places map (#42) | **Dropped** | Q38 |
 | — | Configurable keyboard shortcuts (from #20) | **Dropped** | Q38 |
-| — | Quick review mode (#37) | **Dropped** | Q85: a niche workflow, which an agent can do through the command line and MCP server |
+| — | Quick review mode (#37) | **Dropped** | Q85: a niche workflow; the grid already favorites and deletes from the keyboard, one photo or many at a time |
 | — | Sharing photos as an iCloud link (#40) | **Dropped** | Q85: nobody knows whether iCloud's web API can make them. Evidence that it can reopens this |
 | — | HDR display (#45) and a panorama viewer (#46) | **Dropped** | Q85: low priority from the start |
 | F4.1 | "On this day" strip (#32) | **Dropped** | Q85: Info leads to photos from the same place in other years |
