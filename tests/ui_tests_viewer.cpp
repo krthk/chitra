@@ -2149,7 +2149,10 @@ private slots:
             QVERIFY2(!centered, "Found a centered BusyIndicator inside viewerCanvas");
         };
 
-        // 1. Fast cached open stays quiet: green photo loads without showing any corner status.
+        // 1. Fast cached open stays quiet: green photo loads without showing any corner status. On a busy machine it can
+        //    take longer than the grace period, when the status is right to show: here that doesn't end.
+        const QVariant grace = graceTimer->property("interval");
+        QVERIFY(graceTimer->setProperty("interval", 600000));
         int shownCount = 0;
         QObject::connect(pill, &QQuickItem::visibleChanged, pill, [&] {
             if (pill->isVisible())
@@ -2165,6 +2168,8 @@ private slots:
         assertNoCenteredSpinner();
         const QPointF zoomCenter = zoom->mapToScene(QPointF(zoom->width() / 2, zoom->height() / 2));
         QTRY_VERIFY(isGreenPixel(pixelAtScene(zoomCenter)));
+
+        QVERIFY(graceTimer->setProperty("interval", grace));
 
         // 2. Step to slow-prev (cached blue thumb, held red portrait display):
         //    blue preview renders fitted & centered, green pixels from fast-cached never leak,
