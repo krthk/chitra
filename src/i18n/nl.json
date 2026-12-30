@@ -239,6 +239,8 @@
     "one": "%Ln foto is toegevoegd aan “%1”.",
     "other": "%Ln foto’s zijn toegevoegd aan “%1”."
   },
+  "Added by %1": "Toegevoegd door %1",
+  "Added by you": "Toegevoegd door jou",
   "Added to “%1”; %Ln photos were left out.": {
     "one": "Toegevoegd aan “%1”; %Ln foto is overgeslagen.",
     "other": "Toegevoegd aan “%1”; %Ln foto’s zijn overgeslagen."

@@ -188,6 +188,8 @@
   "Added %Ln photos to “%1”.": {
     "other": "사진 %Ln장을 “%1” 앨범에 추가했습니다."
   },
+  "Added by %1": "%1 님이 추가함",
+  "Added by you": "내가 추가함",
   "Added to “%1”; %Ln photos were left out.": {
     "other": "“%1”에 추가했습니다. 사진 %Ln장은 제외되었습니다."
   },

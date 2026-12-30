@@ -418,6 +418,24 @@ Rectangle {
                     color: root.muted
                     font.pixelSize: 12
                 }
+                Label {
+                    objectName: "infoAddedBy"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
+                    text: {
+                        const _lang = root.languageKey
+                        const members = root.shown.addedBy || []
+                        if (members.length === 0)
+                            return ""
+                        return members.length === 1 && members[0].me ? qsTr("Added by you")
+                                                                     : qsTr("Added by %1").arg(members.map(m => m.name).join(", "))
+                    }
+                    visible: text !== ""
+                    color: root.muted
+                    font.pixelSize: 12
+                }
             }
 
             // ---- People: in the photo, or in most of those selected ----
@@ -556,9 +574,12 @@ Rectangle {
                         required property var modelData
                         objectName: "infoLink"
                         // All of an address that is cut off: its end may be what tells where it leads.
-                        ToolTip.visible: (hovered || activeFocus) && link.width < link.implicitWidth
-                        ToolTip.delay: 300
-                        ToolTip.text: text
+                        PlainToolTip {
+                            visible: (link.hovered || link.activeFocus) && link.width < link.implicitWidth
+                            delay: 300
+                            themeObj: root.themeObj
+                            text: link.text
+                        }
                         Layout.fillWidth: true
                         Layout.maximumWidth: implicitWidth
                         implicitHeight: 22

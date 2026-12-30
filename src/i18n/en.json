@@ -239,6 +239,8 @@
     "one": "Added %Ln photo to “%1”.",
     "other": "Added %Ln photos to “%1”."
   },
+  "Added by %1": "Added by %1",
+  "Added by you": "Added by you",
   "Added to “%1”; %Ln photos were left out.": {
     "one": "Added to “%1”; %Ln photo was left out.",
     "other": "Added to “%1”; %Ln photos were left out."

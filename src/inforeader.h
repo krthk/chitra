@@ -13,13 +13,12 @@
 #include <memory>
 #include <optional>
 
+#include "catalogdb.h"
 #include "catalogsnapshot.h"
 #include "exifreader.h"
 #include "types.h"
 
 namespace chitra {
-
-class CatalogDb;
 
 class InfoReader {
 public:
@@ -55,6 +54,7 @@ public:
         std::optional<double> direction; // the camera faced: degrees clockwise from north
         QString town;                    // the one photos here are found by (asset_towns), or empty
         int thatDay = 0;                 // photos of the library in that town on the same day, this one included
+        QVector<CatalogDb::Contributor> addedBy; // to a Shared Library, by those whose name is known
         QVector<Album> albums;           // by title
         QVector<Person> people;          // those with a name, from left to right
         double boxAspect = 0;            // width by height of the picture their boxes are of

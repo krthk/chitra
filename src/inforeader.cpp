@@ -201,6 +201,7 @@ InfoReader::Photo InfoReader::photo(const LightAsset &asset, Library library, bo
     }
     if (!full)
         return out;
+    out.addedBy = m_db->loadContributors(asset.sourceId, asset.assetId);
 
     struct Cover {
         QString asset, checksum;

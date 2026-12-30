@@ -29,6 +29,7 @@
 //   day           local_day (yyyymmdd), or 0
 //   place, latitude, longitude, gpsText
 //   direction     the camera faced, in degrees clockwise from north
+//   addedBy       [{name, me}] who added it to a Shared Library, nearly always one
 //   people        [{id, name, picture, box}] from left to right; box {x, y, width, height} in shares of the
 //                 picture, missing when that isn't what was looked at; boxAspect: width by height of what was
 //   text, links   what the index read in it, and [{label, url}] in that
@@ -314,6 +315,12 @@ InfoPanel::Fetched InfoPanel::fetch(const LightAsset &a, Library library, bool f
         return f;
     if (photo.direction)
         put("direction", *photo.direction);
+    if (!photo.addedBy.isEmpty()) {
+        QVariantList members;
+        for (const CatalogDb::Contributor &member : photo.addedBy)
+            members.append(QVariantMap{{QStringLiteral("name"), member.name}, {QStringLiteral("me"), member.isMe}});
+        put("addedBy", members);
+    }
     if (!photo.town.isEmpty()) {
         put("town", photo.town);
         put("thatDay", photo.thatDay);

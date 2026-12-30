@@ -944,6 +944,8 @@ def stage_details(session: Path) -> None:
         newest, latitude, longitude, day = catalog.execute(
             "SELECT asset_id, latitude, longitude, local_day FROM assets WHERE source_id = 'icloud' ORDER BY capture_epoch_ms DESC LIMIT 1").fetchone()
         catalog.execute("INSERT INTO asset_details (source_id, asset_id, direction) VALUES ('icloud', ?, 215)", (newest,))
+        catalog.execute("INSERT INTO library_members (member, user_id, given_name) VALUES (1, '_eleanor', 'Eleanor')")
+        catalog.execute("INSERT INTO asset_contributors SELECT rowid, 1 FROM assets WHERE source_id = 'icloud' AND asset_id = ?", (newest,))
         older = [asset for asset, in catalog.execute(
             "SELECT MIN(asset_id) FROM assets WHERE source_id = 'icloud' AND local_day / 10000 < ? GROUP BY local_day / 10000", (day // 10000,))]
         same_day = [asset for asset, in catalog.execute(

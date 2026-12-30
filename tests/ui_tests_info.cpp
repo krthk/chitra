@@ -316,6 +316,30 @@ private slots:
         QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
     }
 
+    // An address that is cut off is there in full, as it is, for the pointer and for the keyboard.
+    void aLongAddressIsShownInFull() {
+        Faces f;
+        QVERIFY(f.open("info-address"));
+        const QString address = "https://museum.example.tickets.and.more.words.to.fill.the.panel.example/x?a=&lt;b&amp;c";
+        f.index->writeText("f0", address);
+        QVERIFY(f.openPhoto("f0"));
+        QTRY_VERIFY(f.row("infoLink", 0));
+        QQuickItem *link = f.row("infoLink", 0);
+        waitForPlaced(f.ui.window, link);
+        QVERIFY(link->width() < link->implicitWidth());
+        const auto tip = [&] {
+            auto *text = named(f.ui.window->contentItem(), "plainToolTipText");
+            return text && text->isVisible() ? text->property("text").toString() : QString();
+        };
+        f.hover(link);
+        QTRY_COMPARE(tip(), address);
+        QTest::mouseMove(f.ui.window, QPoint(300, 20));
+        QTRY_COMPARE(tip(), QString());
+        link->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_COMPARE(tip(), address);
+        QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
+    }
+
     // From right to left a name in Latin letters is still by its picture, not at the other end of the row.
     void namesAreByTheirPicturesFromRightToLeft() {
         Faces f;
@@ -335,6 +359,23 @@ private slots:
                 inked += !sameColor(beside.pixelColor(x, y), beside.pixelColor(0, 0), 60);
         }
         QVERIFY2(inked > 20, qPrintable(QString::number(inked)));
+        QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
+    }
+
+    void theLineBelowTheDateSaysWhoAddedIt() {
+        Faces f;
+        QVERIFY(f.open("info-added-by", [](const QString &dataDir) {
+            return execCatalog(dataDir, "INSERT INTO library_members (member, user_id, given_name, is_me) VALUES (1, '_a', 'Ada <b>', 0), (2, '_b', 'Bo', 1);"
+                                        "INSERT INTO asset_contributors SELECT rowid, 1 FROM assets WHERE asset_id IN ('f0', 'f2');"
+                                        "INSERT INTO asset_contributors SELECT rowid, 2 FROM assets WHERE asset_id IN ('f1', 'f2');");
+        }));
+        for (const auto &[id, line] : {std::pair("f0", "Added by Ada <b>"), {"f1", "Added by you"}, {"f2", "Added by Ada <b>, Bo"}, {"f3", ""}}) {
+            QVERIFY(f.openPhoto(id));
+            QQuickItem *label = named(f.ui.root, "infoAddedBy");
+            QTRY_COMPARE(label->property("text").toString(), QString(line));
+            QCOMPARE(label->isVisible(), *line != 0);
+            QCOMPARE(label->property("textFormat").toInt(), int(Qt::PlainText));
+        }
         QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
     }
 
