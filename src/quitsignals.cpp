@@ -11,8 +11,8 @@
 namespace chitra {
 namespace {
 
-int g_wake = -1;
-pid_t g_app = 0;
+volatile std::sig_atomic_t g_wake = -1;
+volatile std::sig_atomic_t g_app = 0; // its process id
 
 // Only what is safe in a signal handler: the event loop does the rest.
 void wakeApp(int signal) {
@@ -45,6 +45,8 @@ void quitOnSignals() {
     action.sa_handler = wakeApp;
     action.sa_flags = SA_RESTART;
     sigemptyset(&action.sa_mask);
+    sigaddset(&action.sa_mask, SIGTERM); // the other one waits until both have their default action
+    sigaddset(&action.sa_mask, SIGINT);
     sigaction(SIGTERM, &action, nullptr);
     sigaction(SIGINT, &action, nullptr);
 }
