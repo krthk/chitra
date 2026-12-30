@@ -5973,6 +5973,13 @@ private slots:
             }
         }
 
+        click(ui.window, named(ui.root, "exportSize_640"));
+        QCOMPARE(ui.backend->exporter()->maxEdgePx(), 640);
+        QVERIFY(named(ui.root, "exportSize_640")->property("chosen").toBool());
+        QVERIFY(ui.snapshot("small"));
+        click(ui.window, named(ui.root, "exportSize_0"));
+        QCOMPARE(ui.backend->exporter()->maxEdgePx(), 0);
+
         // 2. Switch format -> TIFF (hides quality, keeps size & privacy), then PDF (shows page size, hides location).
         click(ui.window, named(ui.root, "exportFormat_tiff"));
         QTRY_VERIFY(!named(ui.root, "exportQualitySection")->isVisible());

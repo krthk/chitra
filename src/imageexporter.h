@@ -54,7 +54,7 @@ struct Result {
 struct Options {
     Format format = Format::Jpeg;
     int jpegQuality = 92; // 70 (Small), 82 (Medium), 92 (High), 98 (Maximum)
-    int maxEdgePx = 0;    // 0 = Full Size, 2048 = Large, 1280 = Medium
+    int maxEdgePx = 0;    // 0 = Full Size, 2048 = Large, 1280 = Medium, 640 = Small
     PdfPageSize pdfPageSize = PdfPageSize::Fit;
     bool combinePdf = true;
     bool includeMetadata = true; // EXIF / camera / capture date / PDF Info
