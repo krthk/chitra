@@ -3902,6 +3902,48 @@ private slots:
         QTest::qWait(50);
     }
 
+    // #910: of places as good a match, those with photos come first; groups of countries are found, and a typo.
+    void mapSearchKnowsThePhotosAndGroups() {
+        chitra::MapTileProvider tiles;
+        QTemporaryDir dir;
+        chitra::MapController map(dir.filePath("catalog.db"), nullptr);
+        map.setTileProvider(&tiles);
+        const auto first = [&](const QString &query, int most = 1) {
+            QStringList out;
+            for (const QVariant &hit : map.searchPlaces(query).mid(0, most)) {
+                const QVariantMap place = hit.toMap();
+                out << place["name"].toString() + ' ' + place["kind"].toString() + ' ' + place["detail"].toString();
+            }
+            return out.join(", ");
+        };
+        QVERIFY(!first("santa cruz").contains("California"));
+        map.setGeoAssetsForTest({{"icloud", "a", "A.JPG", 1780500000000LL, 36.98, -122.03, chitra::FlagNone},
+                                 {"icloud", "b", "B.JPG", 1780400000000LL, -16.85, 179.99, chitra::FlagNone}}, false);
+        map.preparePlaceSearch();
+        QCOMPARE(first("santa cruz"), QString("Santa Cruz city California, United States"));
+        QCOMPARE(first("santa cruz", 8).count("California, United States"), 1);
+        QCOMPARE(map.searchPlaces("santa cruz").size(), 8);
+        // Not before a better match, wherever the photos are.
+        QVERIFY(first("santa cruz de tenerife").startsWith("Santa Cruz de Tenerife "));
+        // Photos read later count too, and those that went don't.
+        map.setGeoAssetsForTest({{"icloud", "c", "C.JPG", 1780500000000LL, -49.0, -70.0, chitra::FlagNone}}, false);
+        QCOMPARE(first("santa cruz"), QString("Santa Cruz state Argentina"));
+
+        QCOMPARE(first("europe"), QString("Europe region "));
+        QCOMPARE(first("america"), QString("Americas region "));
+        const QVariantMap europe = map.searchPlaces("europe").value(0).toMap();
+        map.jumpToPlace(europe["lat"].toDouble(), europe["lon"].toDouble(), europe["zoom"].toDouble());
+        const QPointF london = map.toViewport(51.5, -0.13), warsaw = map.toViewport(52.2, 21.0);
+        for (const QPointF &at : {london, warsaw})
+            QVERIFY(QRectF(0, 0, map.viewportWidth(), map.viewportHeight()).contains(at));
+
+        QCOMPARE(first("eurpoe"), QString("Europe region "));
+        QVERIFY(first("solvng", 5).contains("Solvang"));
+        QVERIFY(map.searchPlaces("solvng").size() <= 5);
+        QVERIFY(map.searchPlaces("qwrtzpl").isEmpty());
+        map.setTileProvider(nullptr);
+    }
+
     // Places opens on the photos: where they are is read before they are, and until then nothing is
     // drawn. It used to draw the view it was left at and jump to the photos once all were read.
     void mapOpensWhereThePhotosAre() {

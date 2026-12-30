@@ -4,6 +4,7 @@
 #include "indexjob.h"
 #include "searchcontroller.h"
 #include "searchsuggestions.h"
+#include "townnames.h"
 #include "translator.h"
 
 #include <QSemaphore>
@@ -93,8 +94,11 @@ std::shared_ptr<const chitra::SearchNames> placeNames(const chitra::Backend::Opt
     if (catalog.open(&error))
         found = catalog.names(&error);
     auto names = std::make_shared<chitra::SearchNames>();
-    for (const chitra::query::Names::Place &place : found.places)
+    for (const chitra::query::Names::Place &place : found.places) {
         names->add(place.names, {chitra::SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
+        if (!place.members.isEmpty())
+            names->addGroup({place.region, place.members});
+    }
     return names;
 }
 
@@ -1925,7 +1929,7 @@ private slots:
                                {"firstDay", 0}, {"lastDay", 0}, {"id", 0}};
         QJsonArray recents;
         for (const QJsonObject &where : {place("Japan", {"Japan"}, 99999), place("Atlantis", {"Atlantis"}, 5), place("Peru", {}, 7),
-                                         place("Ontario", {"Ontario\nCanada"}, 99998)})
+                                         place("Ontario", {"Ontario\nCanada"}, 99998), place("Asia", {"Asia"}, 3)})
             recents << QJsonObject{{"chips", QJsonArray{anna, where}}, {"text", ""}, {"cover", ""}};
         {
             QSettings settings(QDir(library.opts.dataDir).filePath("settings.ini"), QSettings::IniFormat);
@@ -1937,7 +1941,7 @@ private slots:
         chitra::SearchSuggestions *shelf = search->suggestions();
         shelf->setActive(true);
         QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->places().isEmpty(), kWorkerMs);
-        QCOMPARE(ShelfLibrary::listed(shelf->recents(), {"label"}), QString("Anna and Japan, Anna and Ontario"));
+        QCOMPARE(ShelfLibrary::listed(shelf->recents(), {"label"}), QString("Anna and Japan, Anna and Ontario, Anna and Asia"));
         QVERIFY(search->pickRecent(0));
         QVERIFY(searchEnds(search));
         QCOMPARE(library.shown(backend), QString("0 1 2"));
@@ -1946,6 +1950,17 @@ private slots:
         QVERIFY(search->pickRecent(1));
         QVERIFY(searchEnds(search));
         QCOMPARE(library.shown(backend), QString("5 6"));
+        backend.leaveSearch();
+        QTRY_COMPARE(shelf->recents().size(), 3);
+        for (int i = 0; i < 3; ++i) {
+            if (shelf->recents()[i].toMap().value("label") == "Anna and Asia") {
+                QVERIFY(search->pickRecent(i));
+                break;
+            }
+        }
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString("0 1 2"));
+        QCOMPARE(ShelfLibrary::listed(search->chips(), {"label"}), QString("Anna, Asia"));
     }
 
     // A photo dated 1970 and one dated 9999 (a camera's clock) make a few bars of the timeline, not one for each of the
@@ -1994,6 +2009,99 @@ private slots:
     }
 
     // Every place with photos is offered, however many there are: one with few photos can be typed and found (#710).
+    // #910: a continent or a nation of a country is offered once it is typed, before the towns, and not at rest; its
+    // photos are those of its members, also of a state that has all of its country's.
+    void groupsAreOfferedAsTheyAreTyped() {
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("s", QDate(2026, 1, 3), 7, 1);
+        QVERIFY(QDir().mkpath(opts.dataDir) && seedICloudCatalog(dbPath, rows));
+        QByteArray sql;
+        const auto at = [&](int row, const char *lat, const char *lon) {
+            sql += QByteArray("UPDATE assets SET latitude = ") + lat + ", longitude = " + lon + " WHERE asset_id = '" + rows[row].id.toUtf8() + "';";
+        };
+        at(0, "35.68", "139.69"); at(1, "51.89", "0.90"); at(2, "51.89", "0.90"); // Tokyo; Colchester, Essex, twice
+        at(3, "48.857", "2.352"); at(4, "45.42", "-75.7");
+        QVERIFY(execSql(dbPath, sql));
+        chitra::SearchSuggestions shelf({opts.dataDir, opts.cacheDir, false});
+        shelf.setNames(placeNames(opts));
+        shelf.setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.isCounting(), kWorkerMs);
+        QVERIFY2(!ShelfLibrary::listed(shelf.places(), {"label"}).contains("Europe"), qPrintable(ShelfLibrary::listed(shelf.places(), {"label"})));
+        QCOMPARE(shelf.towns(), QVariantList());
+        const auto typed = [&](const QString &word) {
+            shelf.setTyped(word);
+            return ShelfLibrary::listed(shelf.towns(), {"label", "photos"});
+        };
+        QCOMPARE(typed("eur"), QString("Europe 3, Northern Europe 2, Western Europe 1"));
+        QCOMPARE(shelf.towns()[0].toMap().value("cover").toString(), thumb(rows[1].id));
+        QCOMPARE(typed("ENG"), QString("England 2"));
+        QCOMPARE(typed("scot"), QString());
+        QCOMPARE(typed("americas"), QString("Americas 1"));
+        QCOMPARE(typed("east"), QString("East Asia 1"));
+        // Not one that every photo of the chips is in.
+        using Chip = chitra::SearchChip;
+        QTRY_VERIFY_WITH_TIMEOUT(!shelf.isCounting(), kWorkerMs);
+        shelf.setChips({Chip{Chip::Date, "", "", {}, rows[1].localDay, rows[1].localDay}});
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.isCounting(), kWorkerMs);
+        QCOMPARE(typed("eng"), QString());
+        // Nor with a place chosen.
+        shelf.setChips({Chip{Chip::Place, "Japan", "", {"Japan"}, 0, 0, chitra::Regions().find("Japan").value(0)}});
+        QTRY_VERIFY_WITH_TIMEOUT(shelf.isReady() && !shelf.isCounting(), kWorkerMs);
+        QCOMPARE(typed("eur"), QString());
+    }
+
+    // #910: a word that begins no name offers the closest ones, and never beside one that it begins.
+    void misspelledNamesAreGuessed() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 40, kWorkerMs);
+        QVERIFY(execSql(QDir(library.opts.dataDir).filePath("catalog.db"),
+                        "UPDATE people SET full_name = 'Marianne Tokarev' WHERE person_id = 'p1';"));
+        chitra::TownNames *towns = backend.townNames();
+        QSignalSpy wereNamed(towns, &chitra::TownNames::changed);
+        towns->setDelay(0);
+        towns->consider();
+        QTRY_VERIFY_WITH_TIMEOUT(wereNamed.count() == 1 && towns->isIdle(), kWorkerMs);
+        backend.search()->catalogChanged();
+        chitra::SearchSuggestions *shelf = backend.search()->suggestions();
+        chitra::NamedPerson marianne;
+        marianne.id = "p1";
+        marianne.name = "Marianne Tokarev";
+        shelf->setNamed({marianne});
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting() && !shelf->places().isEmpty(), kWorkerMs);
+        const auto guesses = [&](const QString &word) {
+            shelf->setTyped(word);
+            // The towns, then the photos near others, each counted once the last count's answer is taken.
+            for (int i = 0; i < 3; ++i) {
+                if (!QTest::qWaitFor([&] { return !shelf->isCounting(); }, kWorkerMs))
+                    return QString("still counting");
+                QCoreApplication::processEvents();
+            }
+            return ShelfLibrary::listed(shelf->guesses(), {"kind", "label", "guess"});
+        };
+        QVERIFY2(guesses("ottwa").startsWith("place Ottawa ottawa"), qPrintable(guesses("ottwa")));
+        QCOMPARE(guesses("canda"), QString("place Canada canada"));
+        QVERIFY(guesses("mariane").startsWith("person")); // "marianne", unfinished: a letter is missing
+        QCOMPARE(guesses("marian"), QString()); // the beginning of one
+        QCOMPARE(guesses("ott"), QString());
+        QCOMPARE(guesses("ottawa"), QString());
+        QCOMPARE(guesses("otx"), QString()); // too short
+        for (const char *no : {"ottwa1", "ottwa,", "ott,"})
+            QCOMPARE(guesses(no), QString());
+        QCOMPARE(guesses("qwertz"), QString());
+        QVERIFY(shelf->guesses().size() <= chitra::SearchSuggestions::kMaxGuesses);
+        shelf->setTyped("canda");
+        QVERIFY(shelf->towns().isEmpty()); // no match: nothing is searched for by itself
+        const int canada = shelf->guesses().value(0).toMap().value("id").toInt();
+        QVERIFY(backend.search()->pickPlace(canada, ""));
+        QVERIFY(searchEnds(backend.search()));
+        QCOMPARE(library.shown(backend), QString("5 6 7 8 9"));
+    }
+
     void everyPlaceIsOffered() {
         QTemporaryDir dir;
         chitra::Backend::Options opts = backendOptions(dir);

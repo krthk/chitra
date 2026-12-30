@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <vector>
 
+#include "namefold.h"
+
 namespace chitra {
 
 constexpr double kEarthRadiusKm = 6371.0;
@@ -40,19 +42,7 @@ enum class PlaceMatch {
     Beginning, // its first word or more, the last of them perhaps unfinished: "Rio", "United Sta"
 };
 
-// A name without case and accents.
-inline QString placeKey(const QString &name) {
-    const QString decomposed = name.simplified().normalized(QString::NormalizationForm_KD);
-    QString out;
-    out.reserve(decomposed.size());
-    for (const QChar ch : decomposed) {
-        if (!ch.isMark())
-            out += ch;
-    }
-    return out.toCaseFolded();
-}
-
-// Both are keys.
+// Both are placeKey()s.
 inline bool matchesPlace(const QString &name, const QString &wanted, PlaceMatch match) {
     if (match == PlaceMatch::Whole)
         return !wanted.isEmpty() && name == wanted;

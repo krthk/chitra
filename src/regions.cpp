@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace chitra {
 
@@ -36,7 +37,7 @@ bool Regions::ensureLoaded() {
 
 bool Regions::load() {
     QFile file(m_path);
-    if (!file.open(QIODevice::ReadOnly) || file.read(4) != "CRG1")
+    if (!file.open(QIODevice::ReadOnly) || file.read(4) != "CRG2")
         return false;
     const QByteArray raw = qUncompress(file.readAll());
     PlaceReader in(raw);
@@ -52,7 +53,7 @@ bool Regions::load() {
     };
     m_countryCount = in.count();
     for (int i = 0; in.ok && i < m_countryCount; ++i)
-        addRegion(-1);
+        addRegion(Region::kNone);
     const int stateCount = in.count();
     for (int i = 0; in.ok && i < stateCount; ++i) {
         const quint32 country = in.varint();
@@ -72,6 +73,25 @@ bool Regions::load() {
         ring.end = int(total);
     }
     if (!in.points(&m_points, total) || m_rings.empty())
+        return false;
+    m_firstGroup = int(m_regions.size());
+    const int groupCount = in.count();
+    for (int i = 0; in.ok && i < groupCount; ++i) {
+        addRegion(Region::kGroup);
+        Group group;
+        group.lon = double(in.delta()) / kOutlineUnits;
+        group.lat = double(in.delta()) / kOutlineUnits;
+        group.zoom = in.varint() / 10.0;
+        int id = 0;
+        for (int members = in.count(); in.ok && members > 0; --members) {
+            id += int(in.varint() & 0xFFFF);
+            if (id >= m_firstGroup)
+                return false;
+            group.members << id;
+        }
+        m_groups.push_back(std::move(group));
+    }
+    if (!in.ok)
         return false;
 
     for (int r = 0; r < int(m_rings.size()); ++r) {
@@ -177,9 +197,19 @@ Regions::Region Regions::region(int id) {
     return id >= 0 && id < count() ? m_regions[size_t(id)] : Region();
 }
 
+QVector<int> Regions::groups() {
+    QVector<int> ids(ensureLoaded() ? qsizetype(m_groups.size()) : 0);
+    std::iota(ids.begin(), ids.end(), m_firstGroup);
+    return ids;
+}
+
+Regions::Group Regions::group(int id) {
+    return id < count() && id >= m_firstGroup ? m_groups[size_t(id - m_firstGroup)] : Group();
+}
+
 QString Regions::key(int id) {
     const Region place = region(id);
-    if (place.name.isEmpty() || place.isCountry())
+    if (place.name.isEmpty() || !place.isState())
         return place.name;
     return place.name + QLatin1Char('\n') + m_regions[size_t(place.country)].name;
 }
@@ -190,7 +220,7 @@ int Regions::byKey(const QString &key) {
         return -1;
     for (int id = 0; id < int(m_regions.size()); ++id) {
         const Region &region = m_regions[size_t(id)];
-        if (region.name == name && (region.isCountry() ? country.isEmpty() : m_regions[size_t(region.country)].name == country))
+        if (region.name == name && (region.isState() ? m_regions[size_t(region.country)].name == country : country.isEmpty()))
             return id;
     }
     return -1;
@@ -211,14 +241,20 @@ Regions::Location Regions::at(double lat, double lon) {
 
 bool Regions::contains(int id, double lat, double lon) {
     const Location location = at(lat, lon);
-    return id >= 0 && (location.country == id || location.state == id);
+    if (id < m_firstGroup || !m_valid)
+        return id >= 0 && (location.country == id || location.state == id);
+    if (location.country < 0 || id >= int(m_regions.size()))
+        return false;
+    const QVector<int> &members = m_groups[size_t(id - m_firstGroup)].members;
+    return std::binary_search(members.cbegin(), members.cend(), location.country)
+        || std::binary_search(members.cbegin(), members.cend(), location.state);
 }
 
 QVector<int> Regions::find(const QString &name) {
     const QString wanted = placeKey(name);
     if (wanted.isEmpty() || !ensureLoaded())
         return {};
-    // In file order: countries, then states by size. A display name beats another name.
+    // Countries, then groups, then states in file order, which is by size. A display name beats another name.
     const auto matches = [this](const QString &text, int begin, int end) {
         QVector<int> shown, other;
         for (int id = begin; id < end; ++id) {
@@ -228,13 +264,13 @@ QVector<int> Regions::find(const QString &name) {
         }
         return shown + other;
     };
-    const int all = int(m_regions.size());
-    const QVector<int> found = matches(wanted, 0, m_countryCount) + matches(wanted, m_countryCount, all);
+    const QVector<int> found = matches(wanted, 0, m_countryCount) + matches(wanted, m_firstGroup, int(m_regions.size()))
+        + matches(wanted, m_countryCount, m_firstGroup);
     const qsizetype comma = wanted.lastIndexOf(QLatin1Char(','));
     if (!found.isEmpty() || comma < 0)
         return found;
     const QVector<int> countries = matches(wanted.mid(comma + 1).trimmed(), 0, m_countryCount);
-    QVector<int> states = matches(wanted.left(comma).trimmed(), m_countryCount, all);
+    QVector<int> states = matches(wanted.left(comma).trimmed(), m_countryCount, m_firstGroup);
     states.removeIf([&](int id) { return !countries.contains(m_regions[size_t(id)].country); });
     return states;
 }
@@ -244,12 +280,17 @@ QVector<Regions::Box> Regions::boxes(int id) {
         return {};
     // One for each side of Greenwich, so that a country across the antimeridian (Fiji,
     // Russia, the United States) doesn't get a box around the whole world.
+    const QVector<int> members = group(id).members;
+    const auto isPart = [&](int state) {
+        const int country = m_regions[size_t(state)].country;
+        return state == id || country == id || std::binary_search(members.cbegin(), members.cend(), state)
+            || std::binary_search(members.cbegin(), members.cend(), country);
+    };
     QVector<Box> out;
     for (const bool eastern : {false, true}) {
         int west = 180 * kOutlineUnits, south = 90 * kOutlineUnits, east = -west, north = -south;
         for (const Ring &ring : m_rings) {
-            if ((ring.state != id && m_regions[size_t(ring.state)].country != id)
-                || (ring.west + ring.east >= 0) != eastern)
+            if ((ring.west + ring.east >= 0) != eastern || !isPart(ring.state))
                 continue;
             west = std::min(west, ring.west);
             south = std::min(south, ring.south);

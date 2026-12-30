@@ -85,6 +85,7 @@ struct Names {
         QString key;       // Regions::key(), which a later build of the regions file keeps
         QString label;     // with its country where another place here has that name
         QStringList names;
+        QVector<int> members{}; // of a group (Regions::Group)
     };
     struct Album {
         QString id;
@@ -104,7 +105,7 @@ struct Names {
         QString where; // its state or country, where another town or a place here has its name
     };
     QStringList people;      // without pets, which nobody finds by their face
-    QVector<Place> places;   // countries and states with photos, countries first
+    QVector<Place> places;   // groups, countries and states with photos, in this order
     QVector<Town> towns;     // the towns photos are named after (asset_towns)
     QVector<NearTown> near;  // tens of thousands in a library of many trips
     QVector<Album> albums;   // not Shared Albums, whose photos no search covers
@@ -177,6 +178,8 @@ struct Shelf {
     std::map<int, Group> days;    // by local_day, 0: no date
     QHash<int, Group> regions;    // Regions ids: countries, and states but those with all of their country's photos;
                                   // only when asked for
+    QHash<int, int> allInState;   // such a state, and the country
+    Group photosOf(const QVector<int> &regions) const; // of countries, or of states
     QHash<QString, Group> towns;  // by the name asset_towns has for them (#744); only when asked for, and then alone:
                                   // `total` and `days` are of the photos with a town
     QVector<Group> near;          // for each of Filters::around, the photos near it (#894); only when asked for
@@ -296,6 +299,9 @@ private:
         int feature = -1; // in Places
     };
     bool resolvePlace(const QString &name, ResolvedPlace *place, QJsonObject *area);
+    // What a region is in `area`, and those of `others` that are states, as "also": they can be meant with their country.
+    QJsonObject areaOf(int region, const QVector<int> &others);
+    void mentionStates(const QVector<int> &others, QJsonObject *area);
     // The towns of the library's photos of that name, as asset_towns has them (#744); none when it names none.
     bool townsCalled(const QString &name, QStringList *towns, QString *error);
     // The filters of the photos around these towns, with nothing in `around` when there are none. `own`, all the photos

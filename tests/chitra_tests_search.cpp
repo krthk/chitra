@@ -669,6 +669,68 @@ private slots:
         QCOMPARE(reading.query.chips.first().label, QString("Georgia, United States"));
     }
 
+    // #910: a continent, a part of one and a nation of a country are places too, of the photos in their countries or states
+    // and no others.
+    void groupsOfPlacesAreSearchedFor() {
+        QTemporaryDir dir;
+        chitra::Backend::Options opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 9, 1);
+        QVERIFY(QDir().mkpath(opts.dataDir) && seedICloudCatalog(dbPath, rows));
+        // Paris, London, Zürich, Istanbul, Edinburgh, New York, Toronto, Bangkok; the last nowhere.
+        const double spots[][2] = {{48.857, 2.352}, {51.507, -0.128}, {47.377, 8.541}, {41.013, 28.955}, {55.953, -3.188},
+                                   {40.713, -74.006}, {43.653, -79.383}, {13.756, 100.502}};
+        QByteArray sql;
+        for (int row = 0; row < 8; ++row)
+            sql += "UPDATE assets SET latitude = " + QByteArray::number(spots[row][0]) + ", longitude = " + QByteArray::number(spots[row][1])
+                + " WHERE asset_id = '" + rows[row].id.toUtf8() + "';";
+        QVERIFY(execSql(dbPath, sql));
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 9, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        const auto finds = [&](const QString &text) {
+            backend.leaveSearch();
+            search->run(text);
+            if (!QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs))
+                return QString("still running");
+            QStringList chips, found;
+            for (const QVariant &chip : search->chips())
+                chips << chip.toMap().value("label").toString();
+            for (int i = 0; i < backend.rowModel()->totalAssets(); ++i) {
+                const QString id = backend.rowModel()->compositeKeyAt(i).section('|', 1);
+                found << QString::number(std::find_if(rows.cbegin(), rows.cend(), [&](const SyncRow &row) { return row.id == id; }) - rows.cbegin());
+            }
+            return chips.join('+') + ": " + found.join(' ');
+        };
+        QCOMPARE(finds("europe"), QString("Europe: 0 1 2 4"));
+        QCOMPARE(finds("Western Europe"), QString("Western Europe: 0 2"));
+        QCOMPARE(finds("england"), QString("England: 1"));
+        QCOMPARE(finds("in scotland"), QString("Scotland: 4"));
+        QCOMPARE(finds("asia"), QString("Asia: 3 7"));
+        QCOMPARE(finds("southeast asia 2024"), QString("Southeast Asia+2024: 7"));
+        QCOMPARE(finds("england or france"), QString("England+France: 0 1"));
+        QCOMPARE(finds("zurich"), QString::fromUtf8("Zürich: 2")); // the canton
+        QCOMPARE(finds("the americas"), QString("Americas: 5 6"));
+        // All of the Americas first, then the United States.
+        QCOMPARE(finds("america"), QString("Americas: 5 6"));
+
+        chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        QStringList groups;
+        chitra::SearchNames names;
+        for (const auto &place : catalog.names(&error).places) {
+            names.add(place.names, {chitra::SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
+            if (!place.members.isEmpty())
+                groups << place.label;
+        }
+        QVERIFY(groups.contains("Europe") && !groups.contains("Africa") && !groups.contains("Wales"));
+        const auto america = chitra::readSearch("america", {}, names, QLocale("en"), 2025, {});
+        QCOMPARE(america.parts.size(), 1);
+        QCOMPARE(america.parts[0].meanings.size(), 2);
+        QCOMPARE(america.parts[0].meanings[1].label, QString("United States"));
+    }
+
     // #744: a photo is named after the town the info panel names it by, once, and again only when it moves or the map
     // changes; a photo that is gone, or has no location now, loses its name.
     void townNamesNamePhotosAsTheInfoPanelDoes() {
@@ -1000,9 +1062,35 @@ private slots:
             towns << town.name + '=' + town.label;
         places.sort();
         towns.sort();
-        QCOMPARE(places, (QStringList{"California", "Japan", "Tokyo", "United States"}));
+        QCOMPARE(places, (QStringList{"Americas", "Asia", "California", "East Asia", "Japan", "North America", "Tokyo", "United States"}));
         // In Tokyo, which has the name too: by its country.
         QCOMPARE(towns, (QStringList{"Santa Cruz=Santa Cruz", "Tokyo=Tokyo, Japan"}));
+    }
+
+    // #910: a hyphen in a name can be typed as a space, and the other way around.
+    void hyphensAndSpacesAreAlikeInNames() {
+        using Chip = chitra::SearchChip;
+        chitra::SearchNames names;
+        names.addPerson("Jean-Luc Moreau");
+        names.add({"Saint-Tropez"}, {Chip::Place, "Saint-Tropez", {}, {"Saint-Tropez"}, 0, 0, Chip::kTown});
+        names.add({"Hong Kong"}, {Chip::Place, "Hong Kong", {}, {"Hong Kong"}, 0, 0, 7});
+        const auto labels = [&](const QString &typed) {
+            QStringList out;
+            const auto reading = chitra::readSearch(typed, {}, names, QLocale("en"), 2025, {});
+            for (const Chip &chip : reading.query.chips)
+                out << chip.label;
+            if (!reading.query.text.isEmpty())
+                out << '"' + reading.query.text + '"';
+            return out.join(", ");
+        };
+        for (const char *typed : {"saint-tropez", "saint tropez", "Saint Tropez,"})
+            QCOMPARE(labels(typed), QString("Saint-Tropez"));
+        QCOMPARE(labels("hong-kong"), QString("Hong Kong"));
+        QCOMPARE(labels("jean luc"), QString("Jean-Luc"));
+        QCOMPARE(labels("jean-luc"), QString("Jean-Luc"));
+        QCOMPARE(labels("jean luc moreau"), QString("Jean-Luc Moreau"));
+        QCOMPARE(labels("saint"), QString("\"saint\""));
+        QVERIFY(names.anyStarts("tropez") && !names.anyStarts("ropez"));
     }
 
     // #744: a recent search with a town brings the town back, by its name; and where a state has a town's name, the

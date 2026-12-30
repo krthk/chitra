@@ -121,7 +121,7 @@ constexpr Param kFilters[] = {
     {"lens", Type::String, "Part of the lens name."},
     {"place", Type::Strings,
      "A country, state or province (English name, all of it; for example \"Japan\" or "
-     "\"Punjab, India\"), a park, island, lake or coast (for example \"Yosemite\"), or a city "
+     "\"Punjab, India\"), a continent or part of one (\"Southeast Asia\"), a nation of a country (\"England\"), a park, island, lake or coast (for example \"Yosemite\"), or a city "
      "(within radius km). A town the photos are named after finds exactly those photos, as the app's search does. "
      "With several places, a photo in any of them. A photo without a location is in no place: see no_location. "
      "Not together with near.",

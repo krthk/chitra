@@ -92,7 +92,7 @@ Item {
     function placeKindLabel(kind) {
         const _l = root.languageKey
         if (kind === "country") return qsTr("Country")
-        if (kind === "state") return qsTr("Region")
+        if (kind === "state" || kind === "region") return qsTr("Region")
         return qsTr("City")
     }
 
@@ -108,7 +108,7 @@ Item {
         root.searchIndex = 0
         searchResultsWheel.stop()
         searchResultsFlick.contentY = 0
-        root.searchPopupOpen = hits.length > 0
+        root.searchPopupOpen = true // also to say that there are none
     }
 
     onSearchIndexChanged: {
@@ -134,7 +134,7 @@ Item {
                 return
             const chosen = root.searchResults[root.searchIndex]
             const hits = root.controller.searchPlaces(placeSearchInput.text)
-            const away = hit => hit.kind === chosen.kind && hit.name === chosen.name
+            const away = hit => chosen && hit.kind === chosen.kind && hit.name === chosen.name
                 ? Math.abs(hit.lat - chosen.lat) + Math.abs(hit.lon - chosen.lon) : Infinity
             root.searchResults = hits
             root.searchIndex = hits.reduce((best, hit, i) => away(hit) < away(hits[best]) ? i : best, 0)
@@ -1528,7 +1528,7 @@ Item {
     // can skip delivering pointer events to children outside their parent's bounds.
     Rectangle {
         objectName: "mapSearchResults"
-        visible: searchContainer.visible && root.searchPopupOpen && root.searchResults.length > 0
+        visible: searchContainer.visible && root.searchPopupOpen
         x: {
             const ideal = toolbarRow.x + searchContainer.x + (LayoutMirroring.enabled ? 0 : searchContainer.width - width)
             return Math.max(12, Math.min(root.width - width - 12, ideal))
@@ -1563,6 +1563,23 @@ Item {
                 width: searchResultsFlick.width
                 spacing: 2
 
+                Label {
+                    objectName: "mapSearchEmpty"
+                    visible: root.searchResults.length === 0
+                    width: searchResultsCol.width
+                    height: 30
+                    leftPadding: 10
+                    rightPadding: 10
+                    text: {
+                        const _l = root.languageKey
+                        return qsTr("No places found")
+                    }
+                    horizontalAlignment: Text.AlignLeft
+                    verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: 12
+                    color: root.mutedColor
+                    elide: Text.ElideRight
+                }
                 Repeater {
                     model: root.searchResults
                     delegate: Rectangle {

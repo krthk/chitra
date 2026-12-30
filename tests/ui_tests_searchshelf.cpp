@@ -356,10 +356,10 @@ private slots:
         QCOMPARE(labels(suggestions(ui)->property("towns")), QString()); // and not counted
         typeText(ui.window, "TOK");
         // Counted now, without case; with its country, as the state of Tokyo has its name.
-        // After it, a town that only has them around it (#894).
-        QTRY_COMPARE(labels(suggestions(ui)->property("towns")), QString("Near Tokorozawa, Tokyo, Japan"));
+        // After it, towns that only have them around them (#894), one of them after a hyphen.
+        QTRY_COMPARE(labels(suggestions(ui)->property("towns")), QString("Near Nishi-Tokyo-shi, Near Tokorozawa, Tokyo, Japan"));
         QCOMPARE(suggestions(ui)->countsBegun(), counts); // but not the rest again
-        QTRY_COMPARE(labels(shelf->property("placeItems")), QString("Near Tokorozawa, Tokyo, Japan"));
+        QTRY_COMPARE(labels(shelf->property("placeItems")), QString("Near Nishi-Tokyo-shi, Near Tokorozawa, Tokyo, Japan"));
         QVERIFY2(accessibleName(named(ui.root, "searchShelfTile_place_0")).startsWith("Tokyo, Japan"),
                  qPrintable(accessibleName(named(ui.root, "searchShelfTile_place_0"))));
         for (int i = 0; i < 3; ++i)
@@ -380,6 +380,34 @@ private slots:
         typeText(ui.window, "tok");
         QTRY_COMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("tok"));
         QCOMPARE(labels(suggestions(ui)->property("towns")), QString()); // a place is chosen
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #910: a town typed with a letter missing is offered, and its tile takes the word and shows the town's photos.
+    void aMisspelledTownIsOffered() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-typo", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedShelfCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET latitude = 34.596, longitude = -120.138 WHERE asset_id IN ('2021-07-0', '2022-02-0');");
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        chitra::TownNames *towns = ui.backend->townNames();
+        QSignalSpy wereNamed(towns, &chitra::TownNames::changed);
+        towns->setDelay(0);
+        towns->consider();
+        QTRY_VERIFY_WITH_TIMEOUT(wereNamed.count() == 1 && towns->isIdle(), kWorkerMs);
+        QQuickItem *shelf = openShelf(ui);
+        QVERIFY(shelf);
+        typeText(ui.window, "solvng");
+        QTRY_COMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("solvng"));
+        QTRY_VERIFY(named(ui.root, "searchShelfTile_place_0"));
+        QTRY_VERIFY2(accessibleName(named(ui.root, "searchShelfTile_place_0")).startsWith("Solvang"),
+                     qPrintable(accessibleName(named(ui.root, "searchShelfTile_place_0"))));
+        QVERIFY(!ui.backend->search()->property("active").toBool()); // offered, not searched for
+        click(ui.window, named(ui.root, "searchShelfTile_place_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("place:Solvang"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2021-07-0", "2022-02-0"}), kWorkerMs);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString()); // the word is the chip now
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -982,6 +1010,24 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
         QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString());
         QCOMPARE(ui.backend->search()->text(), QString());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A name is found with a hyphen for its space, and the pick takes all that was typed for it.
+    void aHyphenFindsANameWithASpace() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-hyphen", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        QVERIFY(openShelf(ui));
+        typeText(ui.window, "snow thomas-jef");
+        QTRY_COMPARE_WITH_TIMEOUT(tilesShown(ui).value(0), QString("person"), kWorkerMs);
+        QTRY_VERIFY(accessibleName(named(ui.root, "searchShelfTile_person_0")).startsWith("Thomas Jefferson"));
+        QVERIFY(!named(ui.root, "searchShelfTile_person_1") || !named(ui.root, "searchShelfTile_person_1")->isVisible());
+        click(ui.window, named(ui.root, "searchShelfTile_person_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:Thomas Jefferson"), kWorkerMs);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("snow"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
