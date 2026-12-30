@@ -1052,7 +1052,7 @@ class SyncDatabase:
                 row = self._conn.execute(
                     f"""
                     SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
-                           a.is_live_photo, a.has_adjustments,
+                           a.edited_thumb_checksum, a.is_live_photo, a.has_adjustments,
                            m.filename, m.item_type, {_THUMB_KEY_SQL}, m.medium_checksum, m.original_checksum
                     FROM assets a
                     LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
@@ -1064,7 +1064,7 @@ class SyncDatabase:
                 row = self._conn.execute(
                     f"""
                     SELECT a.source_id, a.asset_id, a.zone_name, a.master_id, a.edited_checksum,
-                           a.is_live_photo, a.has_adjustments,
+                           a.edited_thumb_checksum, a.is_live_photo, a.has_adjustments,
                            m.filename, m.item_type, {_THUMB_KEY_SQL}, m.medium_checksum, m.original_checksum
                     FROM assets a
                     LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id
@@ -1772,43 +1772,41 @@ class SyncDatabase:
     # ------------------------------------------------------------------
     # Edits backfill (catalogs synced before migration 027)
     # ------------------------------------------------------------------
-    def list_assets_for_edits(self, zone_name: str, after_rowid: int, limit: int) -> list[tuple[int, str]]:
-        """``(rowid, asset_id)`` of the zone's edited photos and videos after ``after_rowid``.
+    def list_assets_for_edits(self, zone_name: str, after_rowid: int, limit: int) -> list[tuple[int, str, str, str]]:
+        """``(rowid, asset_id, edited_checksum, edited_thumb_checksum)`` of the zone's edited photos and videos
+        after ``after_rowid``.
 
         NOT INDEXED for the same reason as in ``list_assets_for_media_kinds``.
         """
         with self._lock:
             rows = self._conn.execute(
-                "SELECT rowid AS rowid, asset_id FROM assets NOT INDEXED"
+                "SELECT rowid AS rowid, asset_id, edited_checksum, edited_thumb_checksum FROM assets NOT INDEXED"
                 f" WHERE source_id = 'icloud' AND zone_name = ? AND {_EDITED_SQL} AND rowid > ? ORDER BY rowid LIMIT ?",
                 (zone_name, int(after_rowid), max(1, int(limit)))).fetchall()
-        return [(int(r["rowid"]), str(r["asset_id"])) for r in rows]
+        return [(int(r["rowid"]), str(r["asset_id"]), r["edited_checksum"], r["edited_thumb_checksum"]) for r in rows]
 
-    def edit_keys(self, asset_id: str) -> tuple[str, str] | None:
-        """The iCloud photo's ``edited_checksum`` and ``edited_thumb_checksum``."""
-        with self._lock:
-            row = self._conn.execute("SELECT edited_checksum, edited_thumb_checksum FROM assets"
-                                     " WHERE source_id = 'icloud' AND asset_id = ?", (asset_id,)).fetchone()
-        return (row[0], row[1]) if row is not None else None
-
-    def replace_edit_keys(self, asset_id: str, old: tuple[str, str], new: tuple[str, str]) -> bool:
-        """Store the photo's keys as a download found them, unless a sync has changed them since."""
+    def replace_edits(self, asset_id: str, old: tuple[str, str, bool], new: tuple[str, str, bool]) -> bool:
+        """Store the ``edited_checksum``, ``edited_thumb_checksum`` and ``has_adjustments`` that a download found,
+        unless a sync has changed them since."""
         with self._write() as cur:
-            cur.execute("UPDATE assets SET edited_checksum = ?, edited_thumb_checksum = ? WHERE source_id = 'icloud'"
-                        " AND asset_id = ? AND edited_checksum = ? AND edited_thumb_checksum = ?", (*new, asset_id, *old))
+            cur.execute("UPDATE assets SET edited_checksum = ?, edited_thumb_checksum = ?, has_adjustments = ?"
+                        " WHERE source_id = 'icloud' AND asset_id = ?"
+                        " AND edited_checksum = ? AND edited_thumb_checksum = ? AND has_adjustments = ?",
+                        (*new, asset_id, *old))
             return cur.rowcount > 0
 
     def store_backfilled_edits(
-        self, updates: Iterable[tuple[str, str, str]], *, zone_name: str, last_rowid: int, done: bool = False,
+        self, updates: Iterable[tuple[str, str, str, str, str]], *, zone_name: str, last_rowid: int, done: bool = False,
     ) -> int:
-        """Store ``(asset_id, edited_checksum, edited_thumb_checksum)`` and advance the zone's cursor in one
-        transaction. Returns how many photos have another key now."""
+        """Store ``(asset_id, edited_checksum, edited_thumb_checksum, and both as they were before the lookup)``
+        and advance the zone's cursor in one transaction. A photo whose keys a download has corrected since keeps
+        those. Returns how many photos have another key now."""
         with self._write() as cur:
             before = _rows_written(cur)
             cur.executemany(
                 """
                 UPDATE assets SET edited_checksum = ?2, edited_thumb_checksum = ?3
-                WHERE source_id = 'icloud' AND asset_id = ?1
+                WHERE source_id = 'icloud' AND asset_id = ?1 AND edited_checksum = ?4 AND edited_thumb_checksum = ?5
                   AND (edited_checksum != ?2 OR edited_thumb_checksum != ?3)
                 """,
                 list(updates),

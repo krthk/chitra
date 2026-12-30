@@ -4,6 +4,7 @@
 #include "mapcontroller.h"
 #include "previewpreparation.h"
 #include "searchcontroller.h"
+#include "syncbridge.h"
 
 #include <random>
 
@@ -1907,6 +1908,11 @@ private slots:
             "                db.close()\n"
             "            elif 'exit' in step: sys.exit(1)\n"
             "            else: print(json.dumps(step), flush=True)\n"
+            "    elif cmd == 'fetch_assets':\n"
+            "        ask = json.loads(line)\n"
+            "        for asset in ask['asset_ids'] if ask['tier'] == 'preview_source' else []:\n"
+            "            with open(Path(sys.argv[0]).with_name('previews'), 'a') as log: log.write(asset + '\\n')\n"
+            "            print(json.dumps({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': asset, 'tier': 'preview_source'}), flush=True)\n"
             "    elif cmd == 'shutdown': break\n"));
         QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         opts.syncExecutable = standIn(opts.syncExecutable);
@@ -1956,15 +1962,27 @@ private slots:
         counts.removeAll(7);
         QCOMPARE(counts, QVector<int>{9});
 
+        const auto previewsAsked = [&] { return readFile(dir.filePath("previews")).count('\n'); };
+        qsizetype asked = -1;
+        while (asked != previewsAsked()) { // until nothing more is asked for
+            asked = previewsAsked();
+            QTest::qWait(300);
+        }
         backend.refreshNow();
         QTRY_COMPARE(backend.backgroundPhase(), QString("details"));
         QTRY_VERIFY(backend.rowModel()->assetAt(8).value("thumbUrl").toString().contains("edited-thumb"));
+        QTRY_COMPARE(previewsAsked(), asked + 2 * 9); // for the idle, and once more for the edited pictures
         QCOMPARE(backend.backgroundPhase(), QString("details"));
 
         told.clear();
         backend.refreshNow();
         QTRY_COMPARE(told, (QStringList{"details 3025 60000", " 0 0"})); // gone with the sidecar
         QVERIFY(!busy);
+
+        // A download found another edit, and no sync follows.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_thumb_checksum = 'edited-again';"));
+        emit backend.icloudSource()->catalogChanged(false, true);
+        QTRY_VERIFY(backend.rowModel()->assetAt(8).value("thumbUrl").toString().contains("edited-again"));
     }
 
     // Video runtimes go from assets.duration_ms to the tile badge text, for videos only.

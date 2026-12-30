@@ -2740,10 +2740,11 @@ class CloudKitReading:
         while not done and not self._sync_stopping() and self._sync_next_mode is None:
             self._run_pages += 1
             batch = self.db.list_assets_for_edits(zone_name, cursor_rowid, limit)
-            updates: list[tuple[str, str, str]] = []
+            updates: list[tuple[str, str, str, str, str]] = []
+            before = {aid: keys for _, aid, *keys in batch}
             if batch:
                 try:
-                    resp = client.lookup(record_names=[aid for _, aid in batch], zone_id=zone_id_req, desired_keys=EDIT_KEYS)
+                    resp = client.lookup(record_names=list(before), zone_id=zone_id_req, desired_keys=EDIT_KEYS)
                 except Exception as exc:
                     if not self._sync_lost_session(exc):
                         self._log(f"Edits backfill lookup failed in {zone_name}: {exc}")
@@ -2756,8 +2757,10 @@ class CloudKitReading:
                         self._log(f"Edits backfill paused in {zone_name}: records/lookup {code}")
                         self._ended_short()
                         return
-                    if not code and not getattr(rec, "deleted", None) and (key := _rendered_key(rec, "display")):
-                        updates.append((str(getattr(rec, "recordName", "")), key, _rendered_key(rec, "thumb")))
+                    name = str(getattr(rec, "recordName", ""))
+                    if (not code and not getattr(rec, "deleted", None) and name in before
+                            and (key := _rendered_key(rec, "display"))):
+                        updates.append((name, key, _rendered_key(rec, "thumb"), *before[name]))
                 cursor_rowid = batch[-1][0]
 
             done = len(batch) < limit

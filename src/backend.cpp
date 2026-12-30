@@ -1040,7 +1040,7 @@ void Backend::releaseMemory() {
 }
 
 void Backend::attachSource(ICloudSource *source) {
-    connect(source, &ICloudSource::catalogChanged, this, [this](bool rowsDeleted) {
+    connect(source, &ICloudSource::catalogChanged, this, [this](bool rowsDeleted, bool rowsUpdated) {
         m_batchSinceIdle = true;
         if (m_townNames && m_opts.nameTowns && m_authState != QLatin1String("clearing_library"))
             m_townNames->consider();
@@ -1051,8 +1051,12 @@ void Backend::attachSource(ICloudSource *source) {
         // A delta read finds new rows by rowid. Once a row is gone, SQLite can give its rowid
         // to the next insert (an upload placeholder replaced by its photo, then another), so
         // the new row hides below the last rowid read: read the whole view instead.
-        if (rowsDeleted)
+        // Nor does it find changed ones: a sync's come with its idle, but a download can find an edit at any time.
+        const bool byDownload = rowsUpdated && !isBusyPhase(m_syncPhase) && m_backgroundPhase.isEmpty();
+        if (rowsDeleted || byDownload)
             m_pendingReload = std::max(m_pendingReload, ReloadKind::Verify);
+        if (byDownload && m_previews)
+            m_previews->refresh();
         // Show the very first batch immediately; coalesce rapid crawl pages to
         // eliminate UI churn.
         if (!m_hasLoadedFirstBatch || m_rowModel.totalAssets() < 200) {
@@ -1231,8 +1235,11 @@ void Backend::attachSource(ICloudSource *source) {
         const bool editsEnded = before == QLatin1String("edits") && phase != before;
         if (editsEnded || ((before == QLatin1String("people") || before == QLatin1String("faces")) && phase != before))
             m_autoIndex->consider();
-        if (editsEnded)
+        if (editsEnded) {
+            if (m_previews)
+                m_previews->refresh();
             reloadCatalog(ReloadKind::Verify);
+        }
     });
 
     connect(source, &ICloudSource::authRequired, this, [this](const QString &state, const QString &hint) {

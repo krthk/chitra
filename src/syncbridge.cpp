@@ -888,7 +888,7 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
     }
 
     if (event == QLatin1String("catalog_batch")) {
-        emit catalogChanged(obj.value(QStringLiteral("deleted")).toInt() > 0);
+        emit catalogChanged(obj.value(QStringLiteral("deleted")).toInt() > 0, obj.value(QStringLiteral("updated")).toInt() > 0);
         return;
     }
 

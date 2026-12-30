@@ -2877,8 +2877,10 @@ private slots:
         QVERIFY(readFile(pdf).contains("/Width 20000"));
         QVERIFY(chitra::CacheManager::decodeImage(src).isNull());
         QVERIFY(!chitra::CacheManager::decodeImage(src, {200, 35}).isNull());
-        // Only at 1/2, 1/4 and 1/8 does a JPEG take less memory, and Qt counts gray pixels as 32 bits.
-        QVERIFY(chitra::CacheManager::decodeImage(src, {15000, 2625}).isNull());
+        // Qt reads a JPEG at so many eighths of its size: 6/8 fits, but the smaller 18000 x 3150 needs it whole.
+        QVERIFY(!chitra::CacheManager::decodeImage(src, {15000, 2625}).isNull());
+        QVERIFY(chitra::CacheManager::decodeImage(src, {18000, 3150}).isNull());
+        // It counts gray pixels as 32 bits.
         QVERIFY(solid(Qt::gray, {20000, 3500}).convertToFormat(QImage::Format_Grayscale8).save(src, "JPG", 60));
         QVERIFY(chitra::CacheManager::decodeImage(src).isNull());
     }
