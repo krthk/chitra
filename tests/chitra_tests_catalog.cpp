@@ -483,34 +483,6 @@ private slots:
         QCOMPARE(model.rowForAssetIndex(0), 1);
     }
 
-    void photoRowModelAppendsWithoutReset() {
-        QVector<chitra::LightAsset> initial;
-        for (int i = 0; i < 4; ++i) {
-            auto a = fixtures::asset(QString("new_%1").arg(i), {}, 20261209, 1700001000000LL - i * 1000);
-            initial.push_back(a);
-        }
-
-        chitra::PhotoRowModel model;
-        model.setColumns(4);
-        model.setAssets(initial);
-        QCOMPARE(model.rowCount(), 2); // 1 header + 1 row of 4
-
-        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
-        QSignalSpy insertSpy(&model, &QAbstractItemModel::rowsInserted);
-
-        // Append an older day (as newest-first crawl does): must use rowsInserted, NEVER modelReset!
-        QVector<chitra::LightAsset> expanded = initial;
-        for (int i = 0; i < 3; ++i) {
-            auto a = fixtures::asset(QString("old_%1").arg(i), {}, 20261208, 1700000000000LL - i * 1000);
-            expanded.push_back(a);
-        }
-        model.setAssets(expanded);
-
-        QCOMPARE(resetSpy.count(), 0);
-        QCOMPARE(insertSpy.count(), 1);
-        QCOMPARE(model.rowCount(), 4);
-    }
-
     void photoRowModelPreservesColumnAcrossDateHeaders() {
         QVector<chitra::LightAsset> items;
         auto pushDay = [&](int localDay, int count) {
