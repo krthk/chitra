@@ -28,8 +28,10 @@ struct Command {
     QStringList arguments;
 };
 
-// Where share/index/chitra_index.py lives: installed beside the binary, in an ancestor
-// source checkout (at any build-tree depth), or under /usr/share/chitra. Empty if absent.
+// A file of share/ (share/chitra/ once installed): beside the binary, or in the source checkout above it, at any
+// build-tree depth. Empty if absent.
+QString findBesideApp(const QString &file, const QString &appDir);
+// share/index/chitra_index.py, there or under /usr/share/chitra. Empty if absent.
 QString findScript(const QString &appDir = {});
 
 // `arguments` (the worker's command and its options) for the library in these folders. offline: uv

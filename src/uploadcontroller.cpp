@@ -159,18 +159,12 @@ void UploadController::setSource(ICloudSource *source) {
                 any = true;
             }
         }
-        if (m_request) {
-            m_request = 0;
-            m_requestFiles.clear();
-            m_requestAlbum.clear();
-        }
+        m_request = 0;
+        m_requestFiles.clear();
+        m_requestAlbum.clear();
         dropCreate();
         // Undo can't reach a stopped sidecar, and the next one lets held files go: stop offering it.
-        if (!m_held.isEmpty()) {
-            m_undoTimer.stop();
-            m_held.clear();
-            setUndo({});
-        }
+        takeHeld();
         if (any)
             update();
     });
@@ -260,19 +254,15 @@ void UploadController::restore(const QVector<PendingUpload> &rows) {
 
 void UploadController::reset() {
     ++m_generation; // scans and pastes still running were for the old library
-    m_undoTimer.stop();
-    m_held.clear();
-    setUndo({});
+    takeHeld();
     m_confirmFiles.clear();
     m_confirmAlbum.clear();
     m_confirmAlbumName.clear();
     m_confirmPost = false;
     setConfirm({});
-    if (m_create) { // its album, if made, belongs to the old account
-        m_create = 0;
-        m_createFiles.clear();
-        m_createTitle.clear();
-    }
+    m_create = 0; // its album, if made, belongs to the old account
+    m_createFiles.clear();
+    m_createTitle.clear();
     m_request = 0;
     m_requestFiles.clear();
     m_requestAlbum.clear();
@@ -368,19 +358,11 @@ void UploadController::addPaths(const QStringList &paths, const QString &albumId
     });
 }
 
-void UploadController::importFiles(const QString &albumId) {
+void UploadController::openPicker(const std::function<bool()> &pick, const QString &albumId) {
     if (refuse(albumId))
         return;
     const QString open = std::exchange(m_pickAlbum, albumId);
-    if (!m_hooks.pickFiles())
-        m_pickAlbum = open; // a dialog already open keeps its album
-}
-
-void UploadController::importFolder(const QString &albumId) {
-    if (refuse(albumId))
-        return;
-    const QString open = std::exchange(m_pickAlbum, albumId);
-    if (!m_hooks.pickFolder())
+    if (!pick())
         m_pickAlbum = open; // a dialog already open keeps its album
 }
 
@@ -678,10 +660,15 @@ void UploadController::onState(qint64 id, const QString &state, const QString &c
     update();
 }
 
-void UploadController::releaseHeld() {
+QList<qint64> UploadController::takeHeld() {
     m_undoTimer.stop();
     const QList<qint64> ids = std::exchange(m_held, {});
-    setUndo({});
+    setUndo({}); // whoever hears of it finds none held
+    return ids;
+}
+
+void UploadController::releaseHeld() {
+    const QList<qint64> ids = takeHeld();
     if (ids.isEmpty())
         return;
     for (qint64 id : ids) {
@@ -696,11 +683,8 @@ void UploadController::releaseHeld() {
 bool UploadController::undo() {
     if (m_held.isEmpty() || !m_source || !m_source->isRunning())
         return false;
-    m_undoTimer.stop();
-    const QList<qint64> ids = std::exchange(m_held, {});
-    setUndo({});
-    if (m_source)
-        m_source->discardUploads(ids);
+    const QList<qint64> ids = takeHeld();
+    m_source->discardUploads(ids);
     forget(ids);
     m_hooks.notice(tr("Didn’t add %Ln files.", "", int(ids.size())));
     return true;

@@ -86,6 +86,29 @@ void CatalogLoader::startAlbumsRead(Library library) {
     });
 }
 
+CatalogLoader::Message CatalogLoader::message(Message::Kind kind, int generation) const {
+    Message m;
+    m.kind = kind;
+    m.generation = generation;
+    if (kind == Message::Kind::FirstPart || kind == Message::Kind::Update)
+        m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
+    return m;
+}
+
+void CatalogLoader::postDone(int generation, bool consistent) {
+    Message done = message(Message::Kind::LoadDone, generation);
+    done.consistent = consistent;
+    post(std::move(done));
+}
+
+bool CatalogLoader::ensureOpen(int generation) {
+    Message failed = message(Message::Kind::Failed, generation);
+    const bool open = ensureOpen(&failed.error);
+    if (!open)
+        post(std::move(failed));
+    return open;
+}
+
 bool CatalogLoader::ensureOpen(QString *error) {
     if (m_db && m_db->isOpen())
         return true;
@@ -127,30 +150,23 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
     c.wholeLibrary = filter.library == Library::Both ? c.all : m_db->countAssets(QString(), false);
     c.geo = m_db->countGeoAssets(filter.library);
     c.mediaKinds = m_db->countMediaKinds(filter.library);
-    CatalogFilter recent;
-    recent.library = filter.library;
-    recent.addedSinceMs = recentSinceMs;
-    c.recent = m_db->countAssetsForFilter(recent);
-    CatalogFilter edited;
-    edited.library = filter.library;
-    edited.editedOnly = true;
-    c.edited = m_db->countAssetsForFilter(edited);
-    CatalogFilter deleted;
-    deleted.library = filter.library;
-    deleted.deletedOnly = true;
-    c.deleted = m_db->countAssetsForFilter(deleted);
+    const auto count = [&](auto &&narrow) {
+        CatalogFilter some;
+        some.library = filter.library;
+        narrow(some);
+        return m_db->countAssetsForFilter(some);
+    };
+    c.recent = count([&](CatalogFilter &f) { f.addedSinceMs = recentSinceMs; });
+    c.edited = count([](CatalogFilter &f) { f.editedOnly = true; });
+    c.deleted = count([](CatalogFilter &f) { f.deletedOnly = true; });
     if (filter.deletedOnly)
         c.deletedExpiry = m_db->loadDeletedExpiry();
     c.people = m_db->loadNamedPeople();
     c.sources = m_db->listSources();
     if (filter.library != Library::Both) {
         for (SourceInfo &s : c.sources) {
-            if (s.kind != QLatin1String("icloud"))
-                continue;
-            CatalogFilter source;
-            source.library = filter.library;
-            source.sourceId = s.sourceId;
-            s.itemCount = m_db->countAssetsForFilter(source);
+            if (s.kind == QLatin1String("icloud"))
+                s.itemCount = count([&](CatalogFilter &f) { f.sourceId = s.sourceId; });
         }
     }
     if (!m_db->readFailed()) // total came from this read too
@@ -163,15 +179,8 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
     m_pool.start([this, generation, filter = filter, newCutoffMs, recentSinceMs]() mutable {
         if (cancelled(generation))
             return;
-        QString err;
-        if (!ensureOpen(&err)) {
-            Message m;
-            m.kind = Message::Kind::Failed;
-            m.generation = generation;
-            m.error = err;
-            post(std::move(m));
+        if (!ensureOpen(generation))
             return;
-        }
         m_db->beginRead();
         filter.library = m_db->effectiveLibrary(filter.library);
         SnapshotPtr snap = makeSnapshot();
@@ -182,10 +191,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             const bool read = readPhotos(*m_db, filter, snap.get(), [&] { return cancelled(generation); });
             snap->loaded = snap->size();
             snap->maxRowid = m_db->maxAssetRowid();
-            Message m;
-            m.kind = read ? Message::Kind::FirstPart : Message::Kind::Failed;
-            m.generation = generation;
-            m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
+            Message m = message(read ? Message::Kind::FirstPart : Message::Kind::Failed, generation);
             m.counts = readCounts(filter, snap->size(), newCutoffMs, recentSinceMs);
             m.snapshot = std::move(snap);
             m_db->endRead();
@@ -197,10 +203,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             if (read) {
                 if (!m_db->readFailed())
                     noteRead(complete);
-                Message done;
-                done.kind = Message::Kind::LoadDone;
-                done.generation = generation;
-                post(std::move(done));
+                postDone(generation);
             }
             return;
         }
@@ -218,10 +221,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             snap->text.startArena();
             chunk->text = snap->text;
             snap->loaded = idx;
-            Message m;
-            m.kind = Message::Kind::FirstPart;
-            m.generation = generation;
-            m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
+            Message m = message(Message::Kind::FirstPart, generation);
             m.snapshot = snap; // the GUI owns it now: never touched here again
             m.counts = counts;
             post(std::move(m));
@@ -232,9 +232,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
                 m_afterFirstPart();
         };
         auto sendChunk = [&] {
-            Message m;
-            m.kind = Message::Kind::Chunk;
-            m.generation = generation;
+            Message m = message(Message::Kind::Chunk, generation);
             m.from = chunkFrom;
             chunk->text.startArena(); // one arena per chunk, shared by the later ones
             SnapshotPtr next = makeSnapshot();
@@ -270,13 +268,10 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
             sendFirst();
         if (!chunk->isEmpty())
             sendChunk();
-        Message done;
-        done.kind = Message::Kind::LoadDone;
-        done.generation = generation;
-        done.consistent = !m_db->readFailed() && !overflow && idx == total;
-        if (done.consistent)
+        const bool consistent = !m_db->readFailed() && !overflow && idx == total;
+        if (consistent)
             noteRead(complete);
-        post(std::move(done));
+        postDone(generation, consistent);
     });
 }
 
@@ -304,10 +299,7 @@ void CatalogLoader::startSearchInMemory(int generation, const CatalogFilter &fil
             startFullLoad(generation, filter, newCutoffMs, recentSinceMs);
             return;
         }
-        Message first;
-        first.kind = Message::Kind::FirstPart;
-        first.generation = generation;
-        first.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
+        Message first = message(Message::Kind::FirstPart, generation);
         first.counts = std::move(counts);
         first.snapshot = std::move(found);
         if (cancelled(generation))
@@ -317,10 +309,7 @@ void CatalogLoader::startSearchInMemory(int generation, const CatalogFilter &fil
         read.library = m_libraryRead.filter.library; // as it was read then
         m_lastRead = {first.snapshot, read, m_libraryRead.revision};
         post(std::move(first));
-        Message done;
-        done.kind = Message::Kind::LoadDone;
-        done.generation = generation;
-        post(std::move(done));
+        postDone(generation);
     });
 }
 
@@ -329,25 +318,15 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
     m_pool.start([this, generation, filter = filter, newCutoffMs, recentSinceMs, base, verify]() mutable {
         if (cancelled(generation) || !base)
             return;
-        QString err;
-        if (!ensureOpen(&err)) {
-            Message m;
-            m.kind = Message::Kind::Failed;
-            m.generation = generation;
-            m.error = err;
-            post(std::move(m));
+        if (!ensureOpen(generation))
             return;
-        }
         m_db->beginRead();
         filter.library = m_db->effectiveLibrary(filter.library);
         const qint64 revision = m_db->revision();
         if (revision > 0 && revision == m_lastRead.revision && m_lastRead.snapshot.lock() == base
             && m_lastRead.filter == filter) {
             // Nothing was written since every row of base was read.
-            Message m;
-            m.kind = Message::Kind::Update;
-            m.generation = generation;
-            m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
+            Message m = message(Message::Kind::Update, generation);
             m.counts = readCounts(filter, base->size(), newCutoffMs, recentSinceMs);
             m.snapshot = base;
             m_db->endRead();
@@ -403,10 +382,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
         if (readAll && !m_db->readFailed())
             noteRead({next, filter, revision});
 
-        Message m;
-        m.kind = Message::Kind::Update;
-        m.generation = generation;
-        m.hasIndex = indexworker::hasIndex(QFileInfo(m_dbPath).path());
+        Message m = message(Message::Kind::Update, generation);
         m.counts = counts;
         m.changed = !touched.isEmpty();
         // A snapshot cut from another in memory doesn't know its photos' edits: any of them may have changed once

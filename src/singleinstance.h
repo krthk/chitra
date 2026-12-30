@@ -22,11 +22,8 @@ public:
     // Ends one album proposal with its outcome as JSON (see AlbumProposal). Call it exactly once.
     using ProposalAnswer = std::function<void(const QString &)>;
 
-    // The account's own catalog (~/.local/share/chitra of the login's home) gets the
-    // plain name org.chitra.Chitra, so a file manager can activate Chitra by name
-    // (#238). Any other data directory (a sandboxed XDG_DATA_HOME or HOME, a bench,
-    // a test) gets a name scoped to it, so it never reaches the installed app, and
-    // the installed app never loses its name.
+    // org.chitra.Chitra for the account's own catalog, so a file manager can activate Chitra by name (#238). Any other data
+    // directory (a sandbox, a bench, a test) gets a name of its own, so it never reaches the installed app or takes its name.
     static QString serviceName();
 
     ~SingleInstance() override;

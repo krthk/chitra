@@ -5,11 +5,13 @@
 #pragma once
 
 #include <QByteArray>
+#include <QCommandLineParser>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
 
 #include <functional>
+#include <initializer_list>
 #include <optional>
 
 #include "catalogquery.h"
@@ -83,6 +85,25 @@ Captured capture(const QStringList &args);
 bool photoIds(const QStringList &arguments, QStringList *ids);
 // Starts the Chitra window, detached.
 bool startApp(const QStringList &args);
+
+// A command's options, and what else it was given.
+class CommandLine {
+public:
+    // Every command also takes --help.
+    CommandLine(const QStringList &args, std::initializer_list<const char *> flags, std::initializer_list<const char *> options = {});
+    // What to exit with now: after the help, or for an option that isn't known.
+    std::optional<int> parse(const QString &help);
+    bool given(const char *name) const { return m_parser.isSet(QLatin1String(name)); }
+    QString value(const char *name) const { return m_parser.value(QLatin1String(name)); }
+    QStringList values(const char *name) const { return m_parser.values(QLatin1String(name)); }
+    QStringList words() const { return m_parser.positionalArguments(); }
+    // Reads a whole number into *into if it was given; false when that isn't one from least to most.
+    bool number(const char *name, int least, int most, int *into) const;
+
+private:
+    QStringList m_args;
+    QCommandLineParser m_parser;
+};
 
 void out(const QString &line);
 void note(const QString &message);                               // stderr

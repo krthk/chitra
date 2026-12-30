@@ -1,13 +1,14 @@
 #pragma once
 
 #include <QColor>
-#include <QFileSystemWatcher>
 #include <QHash>
 #include <QLocalSocket>
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
 #include <QVariantMap>
+
+#include "pathwatcher.h"
 
 // Follows the Omarchy theme live: its whole palette, whether it is light or
 // dark, and from Hyprland its window rounding as radius, whether it animates and the touchpad
@@ -66,8 +67,7 @@ private:
     QHash<QString, QColor> m_colors;
     QVariantMap m_colorMap;
     bool m_light = false;
-    QFileSystemWatcher m_watcher;
-    QTimer m_debounce;
+    PathWatcher m_watcher{[this] { reload(); }};
     QString m_hyprctl;
     int m_radius = 0;
     qreal m_touchpadScrollFactor = 1;

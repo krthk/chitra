@@ -3,7 +3,6 @@
 
 #include "clicatalog.h"
 
-#include <QCommandLineParser>
 #include <QDBusConnection>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
@@ -97,16 +96,8 @@ QJsonObject propose(const QString &title, const QStringList &ids, int timeoutSec
 
 int runPropose(const QStringList &args) {
     const QString command = QStringLiteral("propose");
-    QCommandLineParser parser;
-    parser.addOption(QCommandLineOption(QStringLiteral("json")));
-    parser.addOption(QCommandLineOption(QStringLiteral("timeout"), QString(), QStringLiteral("value")));
-    parser.addOption(QCommandLineOption(QStringLiteral("help")));
-    QStringList rest = args;
-    rest.removeAt(1);
-    if (!parser.parse(rest))
-        return usageError(command, parser.errorText());
-    if (parser.isSet(QStringLiteral("help"))) {
-        out(QStringLiteral(
+    CommandLine line(args, {"json"}, {"timeout"});
+    if (const auto ended = line.parse(QStringLiteral(
                 "Usage: chitra propose album \"<title>\" <id>... [--timeout <seconds>] [--json]\n"
                 "\n"
                 "Shows the album and its photos in the Chitra window, starting Chitra if needed, and waits\n"
@@ -119,10 +110,9 @@ int runPropose(const QStringList &args) {
                 "Only photos of the Personal Library can be added; others are skipped.\n"
                 "Exit code: 0 created, 3 cancelled, 4 no outcome in time, 1 failed or unavailable,\n"
                 "2 a mistake in the arguments.")
-                .arg(AlbumProposal::kMaxPhotos));
-        return 0;
-    }
-    const QStringList given = parser.positionalArguments();
+                .arg(AlbumProposal::kMaxPhotos)))
+        return *ended;
+    const QStringList given = line.words();
     if (given.value(0) != QLatin1String("album"))
         return usageError(command, QStringLiteral("only an album can be proposed: chitra propose album \"<title>\" <id>..."));
     const QString title = given.value(1).trimmed();
@@ -138,16 +128,12 @@ int runPropose(const QStringList &args) {
                                        .arg(ids.size()).arg(AlbumProposal::kMaxPhotos));
 
     int timeoutSec = 0;
-    if (parser.isSet(QStringLiteral("timeout"))) {
-        bool ok = false;
-        timeoutSec = parser.value(QStringLiteral("timeout")).toInt(&ok);
-        if (!ok || timeoutSec < 1 || timeoutSec > 86400)
-            return usageError(command, QStringLiteral("--timeout must be from 1 to 86400 seconds"));
-    }
+    if (!line.number("timeout", 1, 86400, &timeoutSec))
+        return usageError(command, QStringLiteral("--timeout must be from 1 to 86400 seconds"));
 
     const QJsonObject result = propose(title, ids, timeoutSec);
     const QString outcome = result.value(QStringLiteral("outcome")).toString();
-    if (parser.isSet(QStringLiteral("json"))) {
+    if (line.given("json")) {
         out(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)));
     } else {
         if (outcome == QLatin1String("created"))

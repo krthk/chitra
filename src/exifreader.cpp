@@ -1,6 +1,7 @@
 #include "exifreader.h"
 
 #include <QFile>
+#include <QtEndian>
 
 #include <cmath>
 #include <cstring>
@@ -47,19 +48,8 @@ public:
     quint32 firstIfd() const { return u32(4); }
 
     bool has(quint32 off, quint32 len) const { return quint64(off) + len <= quint64(m_d.size()); }
-    quint16 u16(quint32 off) const {
-        if (!has(off, 2))
-            return 0;
-        const auto *p = reinterpret_cast<const uchar *>(m_d.constData()) + off;
-        return m_le ? quint16(p[0] | p[1] << 8) : quint16(p[0] << 8 | p[1]);
-    }
-    quint32 u32(quint32 off) const {
-        if (!has(off, 4))
-            return 0;
-        const auto *p = reinterpret_cast<const uchar *>(m_d.constData()) + off;
-        return m_le ? quint32(p[0]) | quint32(p[1]) << 8 | quint32(p[2]) << 16 | quint32(p[3]) << 24
-                    : quint32(p[0]) << 24 | quint32(p[1]) << 16 | quint32(p[2]) << 8 | quint32(p[3]);
-    }
+    quint16 u16(quint32 off) const { return read<quint16>(off); }
+    quint32 u32(quint32 off) const { return read<quint32>(off); }
 
     // One IFD entry at `entry`.
     QString ascii(quint32 entry) const {
@@ -87,9 +77,8 @@ public:
             const quint32 off = u32(entry + 8);
             if (!has(off, 8))
                 return 0;
-            const double num = type == TypeSRational ? double(qint32(u32(off))) : double(u32(off));
-            const double den = type == TypeSRational ? double(qint32(u32(off + 4))) : double(u32(off + 4));
-            return den != 0 ? num / den : 0;
+            const auto part = [&](quint32 at) { return type == TypeSRational ? double(qint32(u32(at))) : double(u32(at)); };
+            return part(off + 4) != 0 ? part(off) / part(off + 4) : 0;
         }
         default:
             return 0;
@@ -97,6 +86,12 @@ public:
     }
 
 private:
+    template <typename T> T read(quint32 off) const {
+        if (!has(off, sizeof(T)))
+            return 0;
+        return m_le ? qFromLittleEndian<T>(m_d.constData() + off) : qFromBigEndian<T>(m_d.constData() + off);
+    }
+
     QByteArray m_d;
     bool m_le = true;
     bool m_ok = false;

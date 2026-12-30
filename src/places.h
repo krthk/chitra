@@ -56,10 +56,6 @@ private:
         int kind = 0;
         int firstRing = 0, endRing = 0;
     };
-    struct Ring {
-        int first = 0, end = 0; // into m_points
-        qint32 west = 0, south = 0, east = 0, north = 0;
-    };
 
     bool load();
 
@@ -69,7 +65,7 @@ private:
     QStringList m_kinds;
     std::vector<CityEntry> m_cities;     // best known first, as in the file
     std::vector<FeatureEntry> m_features; // the same
-    std::vector<Ring> m_rings;
+    std::vector<OutlineRing> m_rings;
     std::vector<OutlinePoint> m_points;
 };
 

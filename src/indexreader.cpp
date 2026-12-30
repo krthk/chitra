@@ -11,7 +11,6 @@
 #include <QStringList>
 #include <QtEndian>
 
-#include <sqlite3.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -21,6 +20,7 @@
 #include <utility>
 
 #include "cachemanager.h"
+#include "sqlstatement.h"
 
 namespace chitra {
 
@@ -158,50 +158,8 @@ void unpack(const void *stored, std::vector<qfloat16> *halves, std::vector<float
     qFloatFromFloat16(vector->data(), halves->data(), qsizetype(halves->size()));
 }
 
-class Statement {
-public:
-    Statement(sqlite3 *db, const char *sql) { m_rc = sqlite3_prepare_v2(db, sql, -1, &m_stmt, nullptr); }
-    ~Statement() { sqlite3_finalize(m_stmt); }
-    Statement(const Statement &) = delete;
-    Statement &operator=(const Statement &) = delete;
-
-    // The text must outlive the statement's use.
-    void bind(int at, std::string_view text) { sqlite3_bind_text(m_stmt, at, text.data(), int(text.size()), SQLITE_STATIC); }
-    void bind(int at, qint64 value) { sqlite3_bind_int64(m_stmt, at, value); }
-    void bind(int at, double value) { sqlite3_bind_double(m_stmt, at, value); }
-    void bind(int at, void *pointer, const char *type) { sqlite3_bind_pointer(m_stmt, at, pointer, type, nullptr); }
-    bool next() {
-        if (m_rc == SQLITE_OK || m_rc == SQLITE_ROW)
-            m_rc = sqlite3_step(m_stmt);
-        return m_rc == SQLITE_ROW;
-    }
-    void again() {
-        if (m_stmt)
-            m_rc = sqlite3_reset(m_stmt);
-    }
-    bool failed() const { return m_rc != SQLITE_OK && m_rc != SQLITE_ROW && m_rc != SQLITE_DONE; }
-
-    std::string_view text(int column) const {
-        const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(m_stmt, column));
-        return {text ? text : "", size_t(sqlite3_column_bytes(m_stmt, column))};
-    }
-    QString string(int column) const {
-        const std::string_view value = text(column);
-        return QString::fromUtf8(value.data(), qsizetype(value.size()));
-    }
-    qint64 integer(int column) const { return sqlite3_column_int64(m_stmt, column); }
-    double real(int column) const { return sqlite3_column_double(m_stmt, column); }
-    const void *blob(int column) const { return sqlite3_column_blob(m_stmt, column); }
-    qsizetype size(int column) const { return sqlite3_column_bytes(m_stmt, column); }
-    bool isNull(int column) const { return sqlite3_column_type(m_stmt, column) == SQLITE_NULL; }
-
-private:
-    sqlite3_stmt *m_stmt = nullptr;
-    int m_rc = SQLITE_ERROR;
-};
-
 // From IndexReader::lookColumns().
-PhotoLook lookIn(const Statement &row, int column) {
+PhotoLook lookIn(const SqlStatement &row, int column) {
     if (row.isNull(column)) // not scored, or not since the photo changed
         return {};
     constexpr qint64 kMost = 10000; // far more than any, and far from what a score holds
@@ -218,8 +176,8 @@ std::string_view view(const QByteArray &bytes) {
 // the worker does for `ocr_text`, splits and folds them, so each matches what it would with --ocr.
 bool evidenceQueries(sqlite3 *db, const QString &description, QByteArrayList *queries) {
     fts5_api *fts = nullptr;
-    Statement api(db, "SELECT fts5(?)"); // how SQLite hands it out
-    api.bind(1, &fts, "fts5_api_ptr");
+    SqlStatement api(db, "SELECT fts5(?)"); // how SQLite hands it out
+    api.setPointer(1, &fts, "fts5_api_ptr");
     api.next();
     void *context = nullptr;
     fts5_tokenizer tokenizer;
@@ -285,14 +243,14 @@ bool IndexReader::isVector(qsizetype bytes) {
 }
 
 bool IndexReader::hasMeta(const char *key, bool *has) {
-    Statement row(m_db, "SELECT 1 FROM meta WHERE key = ?");
-    row.bind(1, std::string_view(key));
+    SqlStatement row(m_db, "SELECT 1 FROM meta WHERE key = ?");
+    row.bind(std::string_view(key));
     *has = row.next();
     return row.failed() ? failRead() : true;
 }
 
 std::optional<IndexReader::Lacking> IndexReader::lacking() {
-    Statement row(m_db, "SELECT CAST(l.value AS INTEGER), CAST(n.value AS INTEGER) FROM meta l, meta n "
+    SqlStatement row(m_db, "SELECT CAST(l.value AS INTEGER), CAST(n.value AS INTEGER) FROM meta l, meta n "
                         "WHERE l.key = 'lacking' AND n.key = 'newest'");
     return row.next() ? std::optional(Lacking{row.integer(0), row.integer(1)}) : std::nullopt;
 }
@@ -334,13 +292,13 @@ bool IndexReader::open(bool needsText, bool checkEmbeddingModel) {
         {"format_version", QLatin1String(kFormatVersion)}, {"model", wanted.name}, {"revision", wanted.revision},
         {"dim", QString::number(wanted.dim)}, {"dtype", QStringLiteral("float16")},
     };
-    Statement row(m_db, "SELECT value FROM meta WHERE key = ?");
+    SqlStatement row(m_db, "SELECT value FROM meta WHERE key = ?");
     for (const auto &[key, value] : meta) {
         if (!checkEmbeddingModel && std::strcmp(key, "format_version") != 0)
             continue;
         row.again();
-        row.bind(1, std::string_view(key));
-        const bool same = row.next() && row.string(0) == value;
+        row.bind(std::string_view(key));
+        const bool same = row.next() && row.text(0) == value;
         if (row.failed() || !same) {
             // Not an index at all, or a build was killed before its first transaction.
             const int error = sqlite3_errcode(m_db) & 0xff;
@@ -361,20 +319,19 @@ bool IndexReader::findText(const QString &words, QVector<TextMatch> *matches) {
     const QByteArray query = ftsQuery(words);
     if (query.isEmpty())
         return fail("usage", QStringLiteral("--ocr needs a word to look for"));
-    Statement rows(m_db, "SELECT o.id, o.source_id, o.asset_id, bm25(ocr_text) FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid WHERE ocr_text MATCH ?");
-    rows.bind(1, view(query));
+    SqlStatement rows(m_db, "SELECT o.id, o.source_id, o.asset_id, bm25(ocr_text) FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid WHERE ocr_text MATCH ?");
+    rows.bind(query);
     while (rows.next())
-        matches->append({rows.integer(0), rows.string(1), rows.string(2), rows.real(3)});
+        matches->append({rows.integer(0), rows.text(1), rows.text(2), rows.real(3)});
     return rows.failed() ? failRead() : true;
 }
 
 bool IndexReader::textAround(const QString &words, qint64 row, QString *text) {
     const QByteArray query = ftsQuery(words);
-    Statement match(m_db, "SELECT snippet(ocr_text, 0, '', '', '…', 16) FROM ocr_text WHERE ocr_text MATCH ? AND rowid = ?");
-    match.bind(1, view(query));
-    match.bind(2, row);
+    SqlStatement match(m_db, "SELECT snippet(ocr_text, 0, '', '', '…', 16) FROM ocr_text WHERE ocr_text MATCH ? AND rowid = ?");
+    match.bind(query, row);
     if (match.next()) {
-        *text = match.string(0);
+        *text = match.text(0);
         std::replace_if(text->begin(), text->end(), isSpace, QLatin1Char(' '));
         *text = text->simplified();
     }
@@ -388,11 +345,10 @@ bool IndexReader::evidenceAround(const QString &description, qint64 row, QString
     if (queries.isEmpty())
         return true;
     const QByteArray query = queries.join(" OR ");
-    Statement match(m_db, "SELECT snippet(ocr_text, 0, '', '', '…', 16) FROM ocr_text WHERE ocr_text MATCH ? AND rowid = ?");
-    match.bind(1, view(query));
-    match.bind(2, row);
+    SqlStatement match(m_db, "SELECT snippet(ocr_text, 0, '', '', '…', 16) FROM ocr_text WHERE ocr_text MATCH ? AND rowid = ?");
+    match.bind(query, row);
     if (match.next()) {
-        *text = match.string(0);
+        *text = match.text(0);
         std::replace_if(text->begin(), text->end(), isSpace, QLatin1Char(' '));
         *text = text->simplified();
     }
@@ -402,17 +358,16 @@ bool IndexReader::evidenceAround(const QString &description, qint64 row, QString
 bool IndexReader::readText(const QString &source, const QString &id, PhotoText *out) {
     *out = {};
     const QByteArray s = source.toUtf8(), a = id.toUtf8();
-    Statement row(m_db, "SELECT o.state, o.rendition, t.text FROM ocr o LEFT JOIN ocr_text t ON t.rowid = o.id "
+    SqlStatement row(m_db, "SELECT o.state, o.rendition, t.text FROM ocr o LEFT JOIN ocr_text t ON t.rowid = o.id "
                         "WHERE o.source_id = ? AND o.asset_id = ?");
-    row.bind(1, view(s));
-    row.bind(2, view(a));
+    row.bind(s, a);
     if (row.next()) {
         if (!row.isNull(0))
-            out->state = row.string(0);
+            out->state = row.text(0);
         if (!row.isNull(1))
-            out->rendition = row.string(1);
+            out->rendition = row.text(1);
         if (!row.isNull(2)) {
-            out->text = row.string(2);
+            out->text = row.text(2);
             out->hasText = true;
         }
     }
@@ -429,8 +384,8 @@ bool IndexReader::hasText(bool *has) {
 
 bool IndexReader::hasStoredNames(bool *has) {
     const FaceModel model = faceModel();
-    Statement stored(m_db, "SELECT value FROM meta WHERE key = 'names'");
-    *has = stored.next() && stored.text(0) == view(model.name);
+    SqlStatement stored(m_db, "SELECT value FROM meta WHERE key = 'names'");
+    *has = stored.next() && stored.bytes(0) == view(model.name);
     return stored.failed() ? failRead() : true;
 }
 
@@ -457,23 +412,20 @@ bool IndexReader::readNamedFaces(const QString &source, const QString &id, Photo
     *out = {};
     const FaceModel model = faceModel();
     const QByteArray s = source.toUtf8(), a = id.toUtf8();
-    Statement photo(m_db, "SELECT id, image_key, medium_key, width, height FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?");
-    photo.bind(1, view(s));
-    photo.bind(2, view(a));
-    photo.bind(3, view(model.name));
+    SqlStatement photo(m_db, "SELECT id, image_key, medium_key, width, height FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?");
+    photo.bind(s, a, model.name);
     if (!photo.next())
         return photo.failed() ? failRead() : true;
     out->imageKey = photo.integer(1);
-    out->largerKey = photo.string(2);
+    out->largerKey = photo.text(2);
     const QSizeF size(photo.real(3), photo.real(4)); // the box's unit
     if (!size.isEmpty())
         out->aspect = size.width() / size.height();
-    Statement rows(m_db, "SELECT m.person, m.score, f.x, f.y, f.width, f.height FROM face_names m "
+    SqlStatement rows(m_db, "SELECT m.person, m.score, f.x, f.y, f.width, f.height FROM face_names m "
                          "LEFT JOIN faces f ON f.photo = m.photo AND f.n = m.n WHERE m.photo = ? AND m.score >= ?");
-    rows.bind(1, photo.integer(0));
-    rows.bind(2, model.threshold);
+    rows.bind(photo.integer(0), model.threshold);
     while (rows.next()) {
-        NamedFace face{rows.string(0), rows.real(1), {}};
+        NamedFace face{rows.text(0), rows.real(1), {}};
         if (!size.isEmpty() && rows.integer(4) > 0 && rows.integer(5) > 0)
             face.box = QRectF(rows.real(2) / size.width(), rows.real(3) / size.height(), rows.real(4) / size.width(), rows.real(5) / size.height());
         out->faces.append(face);
@@ -483,13 +435,11 @@ bool IndexReader::readNamedFaces(const QString &source, const QString &id, Photo
 
 bool IndexReader::eachNamedFace(const std::string &photos, const std::function<void(qint64 photo, const QString &person)> &found) {
     const FaceModel model = faceModel();
-    Statement rows(m_db, "SELECT p.id, m.person FROM json_each(?) k CROSS JOIN face_photos p ON p.source_id = k.value ->> 0 "
+    SqlStatement rows(m_db, "SELECT p.id, m.person FROM json_each(?) k CROSS JOIN face_photos p ON p.source_id = k.value ->> 0 "
                          "AND p.asset_id = k.value ->> 1 CROSS JOIN face_names m ON m.photo = p.id WHERE p.model = ? AND m.score >= ?");
-    rows.bind(1, photos);
-    rows.bind(2, view(model.name));
-    rows.bind(3, model.threshold);
+    rows.bind(photos, model.name, model.threshold);
     while (rows.next())
-        found(rows.integer(0), rows.string(1));
+        found(rows.integer(0), rows.text(1));
     return rows.failed() ? failRead() : true;
 }
 
@@ -532,16 +482,15 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
     std::vector<float> vector(halves.size());
     // Of whom every picture is here and shows no face, and of whom one is here that no build has looked at.
     std::vector<bool> faceless, unread;
-    Statement row(m_db, "SELECT file, vector FROM face_crops WHERE crop_id = ? AND model = ?");
+    SqlStatement row(m_db, "SELECT file, vector FROM face_crops WHERE crop_id = ? AND model = ?");
     for (const PersonFaces &person : everyone) {
         people->all.append({person.id, person.name, plainName(person.name), false});
         bool isUnread = false, isMissing = false; // isMissing: nothing is known of one of them
         for (const QString &crop : person.pet ? QStringList() : person.crops) {
             const QByteArray id = crop.toUtf8(), file = cropVersion(cacheDir, crop);
             row.again();
-            row.bind(1, view(id));
-            row.bind(2, view(model.name));
-            const bool read = row.next() && (file.isEmpty() || row.text(0) == view(file));
+            row.bind(id, model.name);
+            const bool read = row.next() && (file.isEmpty() || row.bytes(0) == view(file));
             if (row.failed())
                 return failRead();
             isMissing |= !read;
@@ -565,14 +514,14 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
     }
     // The names a build gave the faces, of those people then: whom a sync merged since is still found. Who was named
     // since has none until the next build, which a change of names starts by itself.
-    Statement stored(m_db, "SELECT value FROM meta WHERE key = 'names'");
-    people->named = stored.next() && stored.text(0) == view(model.name);
+    SqlStatement stored(m_db, "SELECT value FROM meta WHERE key = 'names'");
+    people->named = stored.next() && stored.bytes(0) == view(model.name);
     if (stored.failed())
         return failRead();
     if (people->named) {
-        Statement named(m_db, "SELECT DISTINCT person FROM face_names");
+        SqlStatement named(m_db, "SELECT DISTINCT person FROM face_names");
         while (named.next()) {
-            const std::string_view id = named.text(0);
+            const std::string_view id = named.bytes(0);
             if (const int person = people->ids.value(QByteArray::fromRawData(id.data(), qsizetype(id.size())), -1); person >= 0)
                 people->all[person].known = true;
         }
@@ -596,10 +545,10 @@ bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString
 
 bool IndexReader::namedFaces(const People &people, const std::vector<bool> &wanted, double least, const std::function<bool(qint64 photo)> &skips,
                              const std::function<void(qint64 photo, int person, float score)> &found) {
-    Statement rows(m_db, "SELECT photo, person, score FROM face_names ORDER BY photo");
+    SqlStatement rows(m_db, "SELECT photo, person, score FROM face_names ORDER BY photo");
     while (rows.next()) {
         const qint64 photo = rows.integer(0);
-        const std::string_view id = rows.text(1);
+        const std::string_view id = rows.bytes(1);
         const int person = people.ids.value(QByteArray::fromRawData(id.data(), qsizetype(id.size())), -1);
         const float score = float(rows.real(2));
         if (person >= 0 && wanted[size_t(person)] && score >= float(least) && !skips(photo))
@@ -626,7 +575,7 @@ bool IndexReader::matchFaces(const People &people, const std::vector<bool> &want
         return true;
     std::vector<qfloat16> halves(static_cast<size_t>(dim));
     std::vector<float> face(halves.size());
-    Statement rows(m_db, "SELECT photo, vector FROM faces ORDER BY photo");
+    SqlStatement rows(m_db, "SELECT photo, vector FROM faces ORDER BY photo");
     while (rows.next()) {
         const qint64 photo = rows.integer(0);
         // Of another size: from another model, whose faces mean nothing here.
@@ -665,13 +614,12 @@ bool IndexReader::findPeople(const People &people, std::optional<double> least, 
     std::vector<float> surest(size_t(people.wanted.size()), kNone); // in the whole index
     qint64 photo = -1;
     bool read = true;
-    Statement row(m_db, "SELECT source_id, asset_id FROM face_photos WHERE id = ? AND model = ?"); // another model's say nothing
+    SqlStatement row(m_db, "SELECT source_id, asset_id FROM face_photos WHERE id = ? AND model = ?"); // another model's say nothing
     const auto endPhoto = [&] {
         if (photo < 0 || !read)
             return;
         row.again();
-        row.bind(1, photo);
-        row.bind(2, view(model.name));
+        row.bind(photo, model.name);
         if (row.next()) {
             float leastSure = 2;
             for (qsizetype i = 0; i < people.wanted.size(); ++i) {
@@ -682,7 +630,7 @@ bool IndexReader::findPeople(const People &people, std::optional<double> least, 
                 leastSure = std::min(leastSure, best);
             }
             if (leastSure > kNone) { // all of them are in it
-                found->photos.add(row.text(0), row.text(1));
+                found->photos.add(row.bytes(0), row.bytes(1));
                 found->scores.push_back(double(leastSure));
             }
         }
@@ -708,30 +656,28 @@ bool IndexReader::findPeople(const People &people, std::optional<double> least, 
 }
 
 const char *IndexReader::lookColumns() {
-    Statement row(m_db, "SELECT COUNT(*) FROM pragma_table_info('face_photos') WHERE name IN ('look', 'place', 'focus_x', 'focus_y')");
+    SqlStatement row(m_db, "SELECT COUNT(*) FROM pragma_table_info('face_photos') WHERE name IN ('look', 'place', 'focus_x', 'focus_y')");
     return row.next() && row.integer(0) == 4 ? "look, place, focus_x, focus_y" : "NULL, NULL, NULL, NULL";
 }
 
 void IndexReader::readLooks(PhotoKeys &photos, std::vector<PhotoLook> *looks) {
     photos.index();
     looks->assign(size_t(photos.size()), {});
-    Statement rows(m_db, (QByteArray("SELECT source_id, asset_id, ") + lookColumns() + " FROM face_photos WHERE model = ? ORDER BY id").constData());
+    SqlStatement rows(m_db, (QByteArray("SELECT source_id, asset_id, ") + lookColumns() + " FROM face_photos WHERE model = ? ORDER BY id").constData());
     const FaceModel model = faceModel();
-    rows.bind(1, view(model.name));
+    rows.bind(model.name);
     for (qsizetype at = -1; rows.next();) {
-        const qsizetype place = photos.find(rows.text(0), rows.text(1), at + 1);
+        const qsizetype place = photos.find(rows.bytes(0), rows.bytes(1), at + 1);
         if (place >= 0)
             (*looks)[size_t(at = place)] = lookIn(rows, 2);
     }
 }
 
 PhotoLook IndexReader::look(const QString &source, const QString &id) {
-    Statement row(m_db, (QByteArray("SELECT ") + lookColumns() + " FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?").constData());
+    SqlStatement row(m_db, (QByteArray("SELECT ") + lookColumns() + " FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?").constData());
     const FaceModel model = faceModel();
     const QByteArray sourceId = source.toUtf8(), assetId = id.toUtf8();
-    row.bind(1, view(sourceId));
-    row.bind(2, view(assetId));
-    row.bind(3, view(model.name));
+    row.bind(sourceId, assetId, model.name);
     return row.next() ? lookIn(row, 0) : PhotoLook();
 }
 
@@ -744,12 +690,12 @@ bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsC
     if (looks)
         looks->assign(size_t(photos.size()), {});
     // Only the columns it is asked for: the shelf waits for this.
-    Statement rows(m_db, (QByteArray("SELECT id, source_id, asset_id, ")
+    SqlStatement rows(m_db, (QByteArray("SELECT id, source_id, asset_id, ")
                           + (current ? "state IN ('read', 'failed'), image_key, medium_key, " : "0, 0, NULL, ")
                           + (looks ? lookColumns() : "NULL") + " FROM face_photos WHERE model = ? ORDER BY id").constData());
-    rows.bind(1, view(model.name));
+    rows.bind(model.name);
     for (qsizetype at = -1; rows.next();) {
-        const qsizetype place = photos.find(rows.text(1), rows.text(2), at + 1);
+        const qsizetype place = photos.find(rows.bytes(1), rows.bytes(2), at + 1);
         if (place < 0)
             continue;
         at = place;
@@ -757,7 +703,7 @@ bool IndexReader::countPeople(const People &people, PhotoKeys &photos, const IsC
         places.push_back(at);
         if (looks)
             (*looks)[size_t(at)] = lookIn(rows, 6);
-        counts->lookedAt += current && rows.integer(3) != 0 && current(at, rows.integer(4), rows.text(5));
+        counts->lookedAt += current && rows.integer(3) != 0 && current(at, rows.integer(4), rows.bytes(5));
     }
     if (rows.failed())
         return failRead();
@@ -789,19 +735,17 @@ bool IndexReader::readPeopleOf(const People &people, const QString &source, cons
     out->clear();
     const FaceModel model = faceModel();
     const QByteArray s = source.toUtf8(), a = id.toUtf8();
-    Statement photo(m_db, "SELECT id FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?");
-    photo.bind(1, view(s));
-    photo.bind(2, view(a));
-    photo.bind(3, view(model.name));
+    SqlStatement photo(m_db, "SELECT id FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?");
+    photo.bind(s, a, model.name);
     if (!photo.next())
         return photo.failed() ? failRead() : true;
     const qint64 photoId = photo.integer(0);
     QHash<int, double> best; // person index -> best score in this photo
     if (people.named) {
-        Statement rows(m_db, "SELECT person, score FROM face_names WHERE photo = ?");
-        rows.bind(1, photoId);
+        SqlStatement rows(m_db, "SELECT person, score FROM face_names WHERE photo = ?");
+        rows.bind(photoId);
         while (rows.next()) {
-            const std::string_view pid = rows.text(0);
+            const std::string_view pid = rows.bytes(0);
             const int person = people.ids.value(QByteArray::fromRawData(pid.data(), qsizetype(pid.size())), -1);
             const double score = rows.real(1);
             if (person >= 0 && score >= model.threshold)
@@ -812,8 +756,8 @@ bool IndexReader::readPeopleOf(const People &people, const QString &source, cons
     } else if (!people.owners.empty()) {
         std::vector<qfloat16> halves(size_t(model.dim));
         std::vector<float> face(halves.size());
-        Statement rows(m_db, "SELECT vector FROM faces WHERE photo = ?");
-        rows.bind(1, photoId);
+        SqlStatement rows(m_db, "SELECT vector FROM faces WHERE photo = ?");
+        rows.bind(photoId);
         while (rows.next()) {
             if (rows.size(0) != model.dim * qsizetype(sizeof(qfloat16)))
                 continue;
@@ -844,9 +788,8 @@ bool IndexReader::readPeopleOf(const People &people, const QString &source, cons
 
 bool IndexReader::storedVector(const QString &source, const QString &id, QByteArray *vector) {
     const QByteArray sourceKey = source.toUtf8(), idKey = id.toUtf8();
-    Statement row(m_db, "SELECT vector FROM embeddings WHERE source_id = ? AND asset_id = ?");
-    row.bind(1, view(sourceKey));
-    row.bind(2, view(idKey));
+    SqlStatement row(m_db, "SELECT vector FROM embeddings WHERE source_id = ? AND asset_id = ?");
+    row.bind(sourceKey, idKey);
     if (row.next()) {
         *vector = QByteArray(static_cast<const char *>(row.blob(0)), row.size(0));
         return isVector(vector->size());
@@ -877,7 +820,7 @@ bool IndexReader::findEvidence(const QString &description, PhotoKeys *photos, st
         return failRead();
     // The photos the index knows. While the vectors are made again for another model there are few of those, and
     // the text of every photo is still here: then it is the photos whose text was decided on.
-    Statement count(m_db, "SELECT max((SELECT COUNT(*) FROM embeddings), (SELECT COUNT(*) FROM ocr))");
+    SqlStatement count(m_db, "SELECT max((SELECT COUNT(*) FROM embeddings), (SELECT COUNT(*) FROM ocr))");
     if (!count.next())
         return failRead();
     const double all = double(count.integer(0));
@@ -888,12 +831,11 @@ bool IndexReader::findEvidence(const QString &description, PhotoKeys *photos, st
 
     QHash<qint64, double> evidence; // by ocr.id
     std::vector<qint64> with;
-    Statement rows(m_db, "SELECT rowid FROM ocr_text WHERE ocr_text MATCH ? LIMIT ?");
+    SqlStatement rows(m_db, "SELECT rowid FROM ocr_text WHERE ocr_text MATCH ? LIMIT ?");
     for (const QByteArray &query : std::as_const(queries)) {
         with.clear();
         rows.again();
-        rows.bind(1, view(query));
-        rows.bind(2, atMost + 1);
+        rows.bind(query, atMost + 1);
         while (rows.next())
             with.push_back(rows.integer(0));
         if (rows.failed())
@@ -904,14 +846,14 @@ bool IndexReader::findEvidence(const QString &description, PhotoKeys *photos, st
         for (const qint64 row : with)
             evidence[row] += weight;
     }
-    Statement photo(m_db, "SELECT source_id, asset_id FROM ocr WHERE id = ?");
+    SqlStatement photo(m_db, "SELECT source_id, asset_id FROM ocr WHERE id = ?");
     for (auto it = evidence.cbegin(); it != evidence.cend(); ++it) {
         if (*it < kLeastEvidence)
             continue;
         photo.again();
-        photo.bind(1, it.key());
+        photo.bind(it.key());
         if (photo.next()) {
-            photos->add(photo.text(0), photo.text(1));
+            photos->add(photo.bytes(0), photo.bytes(1));
             more->push_back(kScorePerEvidence * (*it - kLeastEvidence) + kScoreOfEvidence);
             textRows->push_back(it.key());
         }
@@ -934,12 +876,12 @@ bool IndexReader::countBetterOfMoment(const std::vector<Taken> &photos, std::vec
     std::vector<qfloat16> halves(dim);
     std::vector<float> stored(dim), vectors(byTime.size() * dim); // in the order of byTime, only of those with a neighbour
     const auto areClose = [&](size_t a, size_t b) { return photos[byTime[b]].captureMs - photos[byTime[a]].captureMs <= kMomentMs; };
-    Statement row(m_db, "SELECT vector FROM embeddings WHERE rowid = ?");
+    SqlStatement row(m_db, "SELECT vector FROM embeddings WHERE rowid = ?");
     for (size_t i = 0; i < byTime.size(); ++i) {
         if (!(i > 0 && areClose(i - 1, i)) && !(i + 1 < byTime.size() && areClose(i, i + 1)))
             continue;
         row.again();
-        row.bind(1, photos[byTime[i]].row);
+        row.bind(photos[byTime[i]].row);
         if (!row.next())
             return failRead();
         unpack(row.blob(0), &halves, &stored); // of the right size: rank() has read it
@@ -966,7 +908,7 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
         qint64 textRow = 0;
     };
     std::vector<Scored> found;
-    const auto score = [&](const Statement &row, qsizetype at) {
+    const auto score = [&](const SqlStatement &row, qsizetype at) {
         if (!isVector(row.size(1)))
             return false;
         unpack(row.blob(1), &halves, &stored);
@@ -976,11 +918,10 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
     };
 
     if (photos.size() <= kLookUpAtMost) {
-        Statement row(m_db, "SELECT rowid, vector FROM embeddings WHERE source_id = ? AND asset_id = ?");
+        SqlStatement row(m_db, "SELECT rowid, vector FROM embeddings WHERE source_id = ? AND asset_id = ?");
         for (qsizetype at = 0; at < photos.size(); ++at) {
             row.again();
-            row.bind(1, photos.source(at));
-            row.bind(2, photos.id(at));
+            row.bind(photos.source(at), photos.id(at));
             if (row.next() && !score(row, at))
                 return false;
             if (row.failed())
@@ -988,9 +929,9 @@ bool IndexReader::rank(const QByteArray &vector, PhotoKeys &photos, std::optiona
         }
     } else {
         photos.index();
-        Statement rows(m_db, "SELECT rowid, vector, source_id, asset_id FROM embeddings");
+        SqlStatement rows(m_db, "SELECT rowid, vector, source_id, asset_id FROM embeddings");
         for (qsizetype at = -1; rows.next();) {
-            at = photos.find(rows.text(2), rows.text(3), at + 1);
+            at = photos.find(rows.bytes(2), rows.bytes(3), at + 1);
             if (at >= 0 && !score(rows, at))
                 return false;
         }

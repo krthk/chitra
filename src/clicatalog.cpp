@@ -1,11 +1,11 @@
 #include "clicatalog.h"
 
-#include <QCommandLineParser>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 
@@ -66,6 +66,33 @@ void note(const QString &message) {
 int runtimeError(const QString &message) {
     note(message);
     return 1;
+}
+
+CommandLine::CommandLine(const QStringList &args, std::initializer_list<const char *> flags,
+                         std::initializer_list<const char *> options) : m_args(args) {
+    m_parser.addOption(QCommandLineOption(QStringLiteral("help")));
+    for (const char *name : flags)
+        m_parser.addOption(QCommandLineOption(QLatin1String(name)));
+    for (const char *name : options)
+        m_parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
+}
+
+std::optional<int> CommandLine::parse(const QString &help) {
+    const QString command = m_args.takeAt(1);
+    if (!m_parser.parse(m_args))
+        return usageError(command, m_parser.errorText());
+    if (!given("help"))
+        return std::nullopt;
+    out(help);
+    return 0;
+}
+
+bool CommandLine::number(const char *name, int least, int most, int *into) const {
+    if (!given(name))
+        return true;
+    bool ok = false;
+    *into = value(name).toInt(&ok);
+    return ok && *into >= least && *into <= most;
 }
 
 namespace {
@@ -193,24 +220,18 @@ void addPhotoCounts(QJsonObject *result, query::Catalog &catalog, const QString 
     result->insert(QStringLiteral("people"), people);
 }
 
-void printHelp(const QString &command) {
-    if (command == QLatin1String("info")) {
-        out(QStringLiteral("Usage: chitra info <id>... [--with-gps] [--ocr] [--json]\n"
-                           "  --ocr  Also the text `chitra index` read in the photo"));
-        return;
-    }
-    if (command == QLatin1String("albums")) {
-        out(QStringLiteral("Usage: chitra albums [--json]"));
-        return;
-    }
-    if (command == QLatin1String("people")) {
-        out(QStringLiteral("Usage: chitra people [--all] [--photos] [--json]\n\n"
+QString helpFor(const QString &command) {
+    if (command == QLatin1String("info"))
+        return QStringLiteral("Usage: chitra info <id>... [--with-gps] [--ocr] [--json]\n"
+                           "  --ocr  Also the text `chitra index` read in the photo");
+    if (command == QLatin1String("albums"))
+        return QStringLiteral("Usage: chitra albums [--json]");
+    if (command == QLatin1String("people"))
+        return QStringLiteral("Usage: chitra people [--all] [--photos] [--json]\n\n"
                            "  --all                               Also the people without a name\n"
                            "  --photos                            Also in how many photos `chitra search --person`\n"
-                           "                                      finds each (needs `chitra index`)"));
-        return;
-    }
-    out(command == QLatin1String("stats")
+                           "                                      finds each (needs `chitra index`)");
+    const QString usage = command == QLatin1String("stats")
             ? QStringLiteral("Usage: chitra stats --by camera|lens|year|month|day|kind|country|state|place|person\n"
                              "                    [--person <name>] [filters] [--json]\n\n"
                              "Groups come with the largest first; months and days in date order, oldest first.\n"
@@ -225,31 +246,29 @@ void printHelp(const QString &command) {
                              "                     [--person <name>] [filters] [--oldest] [--limit N] [--offset N] [--with-gps]\n"
                              "                     [--json]\n\n"
                              "Newest first, or with --oldest the other way round (photos without a date then come\n"
-                             "first). --oldest can't be used with --text or --like.\n"));
-    if (command == QLatin1String("search"))
-        out(QStringLiteral(
-            "By content, best match first (run `chitra index` once before; filters apply too):\n"
-            "  --text <description>                What the photo shows, like \"a dog on a beach\".\n"
-            "                                      Several rare words that are in its text count too,\n"
-            "                                      and near-duplicates come a little later\n"
-            "  --like <id>                         Photos that look like this one\n"
-            "  --min-score <number>                Leave out weaker matches (no default). For --text, below\n"
-            "                                      about 0.09 is mostly noise, and above it is no proof of\n"
-            "                                      a match; --like ones score far higher\n"
-            "\n"
-            "By who is in photos, surest first (or with --text or --like, in their order):\n"
-            "  --person <name>                     Someone `chitra people` lists, by the full name, any case.\n"
-            "                                      Found by their face, so expect a few others among the last.\n"
-            "                                      A face counts only for whom, of all with a name, it is most like.\n"
-            "                                      Without --text and --like, --min-score is about the face:\n"
-            "                                      0.46 unless given, higher for fewer mistakes.\n"
-            "                                      Give it again for photos with all of them in\n"
-            "\n"
-            "By the text in photos, best match first (or with --oldest, oldest first):\n"
-            "  --ocr <words>                       All of them, each at the start of a word, any case.\n"
-            "                                      '\"green market\"' finds those words together\n"));
-    out(QStringLiteral(
-            "Filters (all must match):\n"
+                             "first). --oldest can't be used with --text or --like.\n\n"
+                             "By content, best match first (run `chitra index` once before; filters apply too):\n"
+                             "  --text <description>                What the photo shows, like \"a dog on a beach\".\n"
+                             "                                      Several rare words that are in its text count too,\n"
+                             "                                      and near-duplicates come a little later\n"
+                             "  --like <id>                         Photos that look like this one\n"
+                             "  --min-score <number>                Leave out weaker matches (no default). For --text, below\n"
+                             "                                      about 0.09 is mostly noise, and above it is no proof of\n"
+                             "                                      a match; --like ones score far higher\n"
+                             "\n"
+                             "By who is in photos, surest first (or with --text or --like, in their order):\n"
+                             "  --person <name>                     Someone `chitra people` lists, by the full name, any case.\n"
+                             "                                      Found by their face, so expect a few others among the last.\n"
+                             "                                      A face counts only for whom, of all with a name, it is most like.\n"
+                             "                                      Without --text and --like, --min-score is about the face:\n"
+                             "                                      0.46 unless given, higher for fewer mistakes.\n"
+                             "                                      Give it again for photos with all of them in\n"
+                             "\n"
+                             "By the text in photos, best match first (or with --oldest, oldest first):\n"
+                             "  --ocr <words>                       All of them, each at the start of a word, any case.\n"
+                             "                                      '\"green market\"' finds those words together\n");
+    return usage + QStringLiteral(
+            "\nFilters (all must match):\n"
             "  --from YYYY-MM-DD, --to YYYY-MM-DD  Capture day, local to the photo\n"
             "  --album <title or id>\n"
             "  --kind <%1>\n"
@@ -266,7 +285,7 @@ void printHelp(const QString &command) {
             "                                      (excludes it; closest in time first unless ranked or --oldest)\n"
             "  --window-minutes <N>                Minutes before and after --around (1 to 10080, default 30)\n"
             "  --library personal|shared|all       Default: all")
-            .arg(query::kindNames().join(QLatin1Char('|'))));
+            .arg(query::kindNames().join(QLatin1Char('|')));
 }
 
 bool parseDate(const QString &text, QDate *date) {
@@ -276,78 +295,51 @@ bool parseDate(const QString &text, QDate *date) {
 
 } // namespace
 
-bool isCatalogCommand(const QString &command) {
-    return command == QLatin1String("search") || command == QLatin1String("info")
-        || command == QLatin1String("albums") || command == QLatin1String("stats")
-        || command == QLatin1String("people") || command == QLatin1String("index")
-        || command == QLatin1String("export") || command == QLatin1String("show")
-        || command == QLatin1String("propose") || command == QLatin1String("status")
-        || command == QLatin1String("stop") || command == QLatin1String("sync");
+static int readCatalog(const QStringList &args);
+
+struct Command {
+    const char *name;
+    int (*run)(const QStringList &args);
+};
+constexpr Command kCommands[] = {
+    {"search", readCatalog}, {"info", readCatalog}, {"albums", readCatalog}, {"stats", readCatalog}, {"people", readCatalog},
+    {"index", runIndex},     {"export", runExport}, {"show", runShow},       {"propose", runPropose},
+    {"status", runStatus},   {"stop", runStatus},   {"sync", runSync},
+};
+
+static const Command *commandNamed(const QString &name) {
+    const auto it = std::find_if(std::begin(kCommands), std::end(kCommands),
+                                 [&](const Command &command) { return name == QLatin1String(command.name); });
+    return it == std::end(kCommands) ? nullptr : it;
 }
 
-int runCatalogCommand(const QStringList &args) {
+bool isCatalogCommand(const QString &command) { return commandNamed(command); }
+
+int runCatalogCommand(const QStringList &args) { return commandNamed(args.value(1))->run(args); }
+
+static int readCatalog(const QStringList &args) {
     const QString command = args.value(1);
-    if (command == QLatin1String("export"))
-        return runExport(args);
-    if (command == QLatin1String("show"))
-        return runShow(args);
-    if (command == QLatin1String("index"))
-        return runIndex(args);
-    if (command == QLatin1String("propose"))
-        return runPropose(args);
-    if (command == QLatin1String("status") || command == QLatin1String("stop"))
-        return runStatus(args);
-    if (command == QLatin1String("sync"))
-        return runSync(args);
     const bool isSearch = command == QLatin1String("search");
     const bool isStats = command == QLatin1String("stats");
     const bool isInfo = command == QLatin1String("info");
     const bool isPeople = command == QLatin1String("people");
 
-    QCommandLineParser parser;
-    const auto flag = [&parser](const char *name) { parser.addOption(QCommandLineOption(QLatin1String(name))); };
-    const auto option = [&parser](const char *name) {
-        parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
-    };
-    flag("json");
-    flag("help");
-    if (isSearch || isStats) {
-        for (const char *name : {"from", "to", "album", "kind", "camera", "lens", "place", "near", "radius", "library"})
-            option(name);
-        flag("favorite");
-        flag("no-location");
-    }
-    if (isSearch) {
-        for (const char *name : {"text", "like", "min-score", "around", "window-minutes"})
-            option(name);
-        option("limit");
-        option("offset");
-        flag("oldest");
-    }
-    if (isSearch)
-        option("ocr");
-    if (isSearch || isStats)
-        option("person");
-    if (isInfo)
-        flag("ocr");
-    if (isSearch || isInfo)
-        flag("with-gps");
-    if (isStats)
-        option("by");
-    if (isPeople) {
-        flag("all");
-        flag("photos");
-    }
-
-    QStringList rest = args;
-    rest.removeAt(1);
-    if (!parser.parse(rest))
-        return usageError(command, parser.errorText());
-    if (parser.isSet(QStringLiteral("help"))) {
-        printHelp(command);
-        return 0;
-    }
-    const QStringList ids = parser.positionalArguments();
+    using Names = std::initializer_list<const char *>;
+    CommandLine line(args,
+                     isSearch   ? Names{"json", "favorite", "no-location", "oldest", "with-gps"}
+                     : isStats  ? Names{"json", "favorite", "no-location"}
+                     : isInfo   ? Names{"json", "ocr", "with-gps"}
+                     : isPeople ? Names{"json", "all", "photos"}
+                                : Names{"json"},
+                     isSearch  ? Names{"from", "to", "album", "kind", "camera", "lens", "place", "near", "radius", "library", "person",
+                                       "text", "like", "min-score", "around", "window-minutes", "limit", "offset", "ocr"}
+                     : isStats ? Names{"from", "to", "album", "kind", "camera", "lens", "place", "near", "radius", "library", "person", "by"}
+                               : Names{});
+    if (const auto ended = line.parse(helpFor(command)))
+        return *ended;
+    const auto given = [&line](const char *name) { return line.given(name); };
+    const auto value = [&line](const char *name) { return line.value(name); };
+    const QStringList ids = line.words();
     if (isInfo && ids.isEmpty())
         return usageError(command, QStringLiteral("give at least one photo id"));
     if (!isInfo && !ids.isEmpty())
@@ -356,20 +348,20 @@ int runCatalogCommand(const QStringList &args) {
     query::Filters filters;
     query::Page page;
     query::StatsBy by = query::StatsBy::Kind;
-    const bool byContent = isSearch && (parser.isSet(QStringLiteral("text")) || parser.isSet(QStringLiteral("like")));
-    const bool byText = isSearch && parser.isSet(QStringLiteral("ocr"));
-    const bool byPerson = (isSearch || isStats) && parser.isSet(QStringLiteral("person"));
+    const bool byContent = isSearch && (given("text") || given("like"));
+    const bool byText = isSearch && given("ocr");
+    const bool byPerson = (isSearch || isStats) && given("person");
     std::optional<double> minScore;
-    page.withGps = (isSearch || isInfo) && parser.isSet(QStringLiteral("with-gps"));
+    page.withGps = (isSearch || isInfo) && given("with-gps");
 
     if (isSearch || isStats) {
-        const auto given = [&parser](const char *name) { return parser.isSet(QLatin1String(name)); };
-        const auto value = [&parser](const char *name) { return parser.value(QLatin1String(name)); };
-        for (const char *name : {"from", "to", "album", "kind", "camera", "lens", "place"}) {
-            for (const QString &each : parser.values(QLatin1String(name))) {
-                if (each.trimmed().isEmpty())
-                    return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
-            }
+        QVector<const char *> named{"from", "to", "album", "kind", "camera", "lens", "place", "person"};
+        if (isSearch)
+            named << "text" << "like";
+        for (const char *name : std::as_const(named)) {
+            const QStringList values = line.values(name);
+            if (std::any_of(values.cbegin(), values.cend(), [](const QString &each) { return each.trimmed().isEmpty(); }))
+                return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
         }
         if (given("from") && !parseDate(value("from"), &filters.from))
             return usageError(command, QStringLiteral("--from takes a date as YYYY-MM-DD"));
@@ -385,7 +377,7 @@ int runCatalogCommand(const QStringList &args) {
         filters.favorite = given("favorite");
         filters.camera = value("camera");
         filters.lens = value("lens");
-        filters.places = parser.values(QStringLiteral("place"));
+        filters.places = line.values("place");
         if (given("near")) {
             const QStringList parts = value("near").split(QLatin1Char(','));
             bool latOk = false, lonOk = false;
@@ -421,18 +413,8 @@ int runCatalogCommand(const QStringList &args) {
             else if (library != QLatin1String("all"))
                 return usageError(command, QStringLiteral("--library is personal, shared or all"));
         }
-        for (const QString &person : parser.values(QStringLiteral("person"))) {
-            if (person.trimmed().isEmpty())
-                return usageError(command, QStringLiteral("--person needs a value"));
-        }
         if (isSearch) {
             bool ok = false;
-            for (const char *name : {"text", "like"}) {
-                for (const QString &each : parser.values(QLatin1String(name))) {
-                    if (each.trimmed().isEmpty())
-                        return usageError(command, QStringLiteral("--%1 needs a value").arg(QLatin1String(name)));
-                }
-            }
             const QString words = value("ocr");
             const auto inWord = [](QChar c) { return c.isLetterOrNumber() || c.isSurrogate(); };
             if (byText && std::none_of(words.cbegin(), words.cend(), inWord))
@@ -450,50 +432,25 @@ int runCatalogCommand(const QStringList &args) {
                 if (!ok || !(std::abs(*minScore) <= 1))
                     return usageError(command, QStringLiteral("--min-score is from -1 to 1"));
             }
-            if (given("limit")) {
-                page.limit = value("limit").toInt(&ok);
-                if (!ok || page.limit < 1 || page.limit > query::kMaxLimit)
-                    return usageError(command, QStringLiteral("--limit is from 1 to %1").arg(query::kMaxLimit));
-            }
-            if (given("offset")) {
-                page.offset = value("offset").toInt(&ok);
-                if (!ok || page.offset < 0)
-                    return usageError(command, QStringLiteral("--offset is 0 or more"));
-            }
+            if (!line.number("limit", 1, query::kMaxLimit, &page.limit))
+                return usageError(command, QStringLiteral("--limit is from 1 to %1").arg(query::kMaxLimit));
+            if (!line.number("offset", 0, INT_MAX, &page.offset))
+                return usageError(command, QStringLiteral("--offset is 0 or more"));
             if (given("around") && value("around").trimmed().isEmpty())
                 return usageError(command, QStringLiteral("--around needs a photo id"));
-            if (given("window-minutes")) {
-                if (!given("around"))
-                    return usageError(command, QStringLiteral("--window-minutes needs --around"));
-                const int minutes = value("window-minutes").toInt(&ok);
-                if (!ok || minutes < 1 || minutes > 10080)
-                    return usageError(command, QStringLiteral("--window-minutes is from 1 to 10080"));
+            if (given("window-minutes") && !given("around"))
+                return usageError(command, QStringLiteral("--window-minutes needs --around"));
+            int minutes = 30;
+            if (!line.number("window-minutes", 1, 10080, &minutes))
+                return usageError(command, QStringLiteral("--window-minutes is from 1 to 10080"));
+            if (given("around"))
                 filters.windowMs = qint64(minutes) * 60000;
-            } else if (given("around")) {
-                filters.windowMs = qint64(30) * 60000;
-            }
         }
         if (isStats) {
-            const QString name = value("by");
-            if (name == QLatin1String("camera"))
-                by = query::StatsBy::Camera;
-            else if (name == QLatin1String("lens"))
-                by = query::StatsBy::Lens;
-            else if (name == QLatin1String("year"))
-                by = query::StatsBy::Year;
-            else if (name == QLatin1String("month"))
-                by = query::StatsBy::Month;
-            else if (name == QLatin1String("day"))
-                by = query::StatsBy::Day;
-            else if (name == QLatin1String("country"))
-                by = query::StatsBy::Country;
-            else if (name == QLatin1String("state"))
-                by = query::StatsBy::State;
-            else if (name == QLatin1String("place"))
-                by = query::StatsBy::Place;
-            else if (name == QLatin1String("person"))
-                by = query::StatsBy::Person;
-            else if (name != QLatin1String("kind"))
+            const auto named = std::find(std::begin(query::kStatsByNames), std::end(query::kStatsByNames), value("by"));
+            if (named != std::end(query::kStatsByNames))
+                by = query::StatsBy(named - std::begin(query::kStatsByNames));
+            else
                 return usageError(command, QStringLiteral("--by is camera, lens, year, month, day, kind, country, state, place or person"));
         }
     }
@@ -504,8 +461,8 @@ int runCatalogCommand(const QStringList &args) {
     if (!catalog.open(&error, query::Catalog::Upgrade::WhenAlone))
         return runtimeError(error);
 
-    if (isSearch && parser.isSet(QStringLiteral("around"))) {
-        const QString aroundId = parser.value(QStringLiteral("around"));
+    if (isSearch && given("around")) {
+        const QString aroundId = value("around");
         const query::CachedFile ref = catalog.find(aroundId, {}, &error);
         if (!error.isEmpty())
             return runtimeError(error);
@@ -517,7 +474,7 @@ int runCatalogCommand(const QStringList &args) {
         filters.excludeId = ref.id;
     }
 
-    const bool json = parser.isSet(QStringLiteral("json"));
+    const bool json = given("json");
     QJsonObject fresh = freshness(paths, catalog);
     qint64 notIndexed = -1;
     QJsonObject result;
@@ -525,15 +482,15 @@ int runCatalogCommand(const QStringList &args) {
     QJsonArray list;
     QVector<QStringList> people; // all of them have to be in a photo
     if (byPerson) {
-        for (const QString &name : parser.values(QStringLiteral("person")))
+        for (const QString &name : line.values("person"))
             people << QStringList{name};
     }
     if (isSearch && (byContent || byText || byPerson)) {
-        const QString text = parser.value(QStringLiteral("text")), words = parser.value(QStringLiteral("ocr"));
-        const bool described = parser.isSet(QStringLiteral("text"));
+        const QString text = value("text"), words = value("ocr");
+        const bool described = given("text");
         query::CachedFile like;
-        if (parser.isSet(QStringLiteral("like"))) {
-            const QString id = parser.value(QStringLiteral("like"));
+        if (given("like")) {
+            const QString id = value("like");
             // The index may still hold a photo hidden since: that one isn't to be found.
             like = catalog.find(id, {}, &error);
             if (!error.isEmpty())
@@ -585,11 +542,11 @@ int runCatalogCommand(const QStringList &args) {
                 && !catalog.addInfoPeople(&result, index, &peopleError) && !peopleError.isEmpty())
                 note(QStringLiteral("can't read people: %1").arg(peopleError));
         }
-        if (error.isEmpty() && parser.isSet(QStringLiteral("ocr")))
+        if (error.isEmpty() && given("ocr"))
             addText(&result, paths.dataDir, &error);
     } else if (isPeople) {
-        result = catalog.people(parser.isSet(QStringLiteral("all")), &error);
-        if (error.isEmpty() && parser.isSet(QStringLiteral("photos")))
+        result = catalog.people(given("all"), &error);
+        if (error.isEmpty() && given("photos"))
             addPhotoCounts(&result, catalog, paths.dataDir);
     } else
         list = catalog.albums(&error);
@@ -610,9 +567,9 @@ int runCatalogCommand(const QStringList &args) {
         const QJsonObject area = each.toObject();
         const QString areaKind = area.value(QStringLiteral("kind")).toString();
         const QString name = area.value(QStringLiteral("name")).toString();
-        if (areaKind == QLatin1String("town") && parser.isSet(QStringLiteral("radius")))
+        if (areaKind == QLatin1String("town") && given("radius"))
             note(QStringLiteral("--radius is ignored for %1: it finds the photos named after that town").arg(name));
-        else if (!areaKind.isEmpty() && areaKind != QLatin1String("place") && parser.isSet(QStringLiteral("radius")))
+        else if (!areaKind.isEmpty() && areaKind != QLatin1String("place") && given("radius"))
             note(QStringLiteral("--radius is ignored for %1: it is matched by its outline").arg(name));
         if (area.contains(QStringLiteral("also"))) {
             QStringList others;
@@ -631,14 +588,14 @@ int runCatalogCommand(const QStringList &args) {
                       total == 1 ? QStringLiteral("matches") : QStringLiteral("match"),
                       QString::number(unlocated.value(QStringLiteral("best_score")).toDouble()),
                       filters.near ? QStringLiteral("near") : QStringLiteral("place"),
-                      parser.isSet(QStringLiteral("radius")) ? QStringLiteral(" and --radius") : QString(),
+                      given("radius") ? QStringLiteral(" and --radius") : QString(),
                       total == 1 ? QStringLiteral("it") : QStringLiteral("them")));
     }
     const QJsonObject elsewhere = result.value(QStringLiteral("without_place_and_dates")).toObject();
     if (!elsewhere.isEmpty()) {
         QStringList left;
         for (const char *name : {"place", "near", "radius", "from", "to"}) {
-            if (parser.isSet(QLatin1String(name)))
+            if (given(name))
                 left << QStringLiteral("--") + QLatin1String(name);
         }
         const QString last = left.takeLast();

@@ -55,18 +55,6 @@ bool isSystemPrefersLight() {
     return false;
 }
 
-bool isSharedUserRoot(const QString &path) {
-    const QString clean = QDir::cleanPath(path);
-    const QString home = QDir::cleanPath(QDir::homePath());
-    const QString temp = QDir::cleanPath(QDir::tempPath());
-    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
-    return clean == "/" || clean == "/tmp" || clean == "/var/tmp" || clean == "/var"
-        || clean == "/home" || clean == "/run" || clean == temp
-        || (!runtime.isEmpty() && clean == QDir::cleanPath(runtime))
-        || clean == home || clean == home + "/.config"
-        || clean == home + "/.local" || clean == home + "/.local/state";
-}
-
 // Older and hand-made themes name some colors differently. Each key takes the
 // first of its other names the theme has, in the order omarchy-theme-color
 // (Omarchy's full resolver) tries them.
@@ -116,18 +104,6 @@ QColor readableMuted(const QColor &fg, const QColor &bg) {
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
     : QObject(parent),
       m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
-    m_debounce.setSingleShot(true);
-    m_debounce.setInterval(80);
-    // Don't restart an armed timer: continuous churn in a watched parent directory
-    // must not starve reload() indefinitely (#515).
-    const auto scheduleReload = [this] {
-        if (!m_debounce.isActive())
-            m_debounce.start();
-    };
-    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, scheduleReload);
-    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, scheduleReload);
-    connect(&m_debounce, &QTimer::timeout, this, &Theme::reload);
-
     // Corners follow Hyprland's effective rounding, which themes and personal
     // overrides can both set, so ask hyprctl rather than reading its config.
     // Without Hyprland the corners stay sharp, like Omarchy's default. The same
@@ -315,22 +291,10 @@ QColor Theme::accentForeground() const {
 }
 
 void Theme::reload() {
-    const auto paths = m_watcher.files() + m_watcher.directories();
-    if (!paths.isEmpty())
-        m_watcher.removePaths(paths);
-
-    // A theme switch replaces symlinks and files, so watch the parents too and
-    // re-arm after every change. Avoid watching shared roots (~/.local/state, ~/.config,
-    // $HOME) on non-Omarchy desktops so unrelated app writes never wake the app.
-    QString ancestor = m_directory;
-    while (!QFileInfo::exists(ancestor) && ancestor != "/")
-        ancestor = QFileInfo(ancestor).absolutePath();
-    QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
-                           m_directory + "/theme", m_directory + "/theme/colors.toml"};
-    candidates.removeDuplicates();
-    for (const auto &path : candidates)
-        if (QFileInfo::exists(path) && !isSharedUserRoot(path))
-            m_watcher.addPath(path);
+    // A theme switch replaces symlinks and files, so watch the parents too and re-arm after every change.
+    const QString ancestor = PathWatcher::nearestExisting(m_directory);
+    m_watcher.watch({ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
+                     m_directory + "/theme", m_directory + "/theme/colors.toml"});
 
     const Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
     const bool light = palette.colors.isEmpty() ? isSystemPrefersLight() : palette.light;

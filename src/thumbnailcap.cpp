@@ -6,46 +6,15 @@
 
 #include <climits>
 
-#include <sqlite3.h>
-
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "sqlstatement.h"
 
 namespace chitra {
 
 namespace {
 
-constexpr int kBusyTimeoutMs = 5000;
 constexpr int kDeleteBatch = 256;
-
-struct Connection {
-    sqlite3 *db = nullptr;
-    ~Connection() {
-        if (db)
-            sqlite3_close_v2(db);
-    }
-    bool open(const QString &path, int flags) {
-        const QByteArray p = QFile::encodeName(path);
-        if (sqlite3_open_v2(p.constData(), &db, flags, nullptr) != SQLITE_OK)
-            return false;
-        sqlite3_busy_timeout(db, kBusyTimeoutMs);
-        return true;
-    }
-    QString error() const { return db ? QString::fromUtf8(sqlite3_errmsg(db)) : QStringLiteral("no database"); }
-    bool exec(const char *sql) { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; }
-};
-
-struct Statement {
-    sqlite3_stmt *stmt = nullptr;
-    Statement(sqlite3 *db, const char *sql) { sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr); }
-    ~Statement() { sqlite3_finalize(stmt); }
-    explicit operator bool() const { return stmt != nullptr; }
-};
-
-QString columnText(sqlite3_stmt *stmt, int col) {
-    const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, col));
-    return text ? QString::fromUtf8(text, sqlite3_column_bytes(stmt, col)) : QString();
-}
 
 struct Victim {
     QString key;
@@ -66,7 +35,7 @@ QString thumbnailFile(const QString &cacheRoot, const QString &relPath) {
 
 // Deletes the rows that still match the scan and then their files. Returns
 // false if the database stayed busy, so the pass stops and the next one retries.
-bool removeBatch(Connection &writer, CacheManager &previews, const QString &cacheRoot, const QVector<Victim> &batch,
+bool removeBatch(SqlConnection &writer, CacheManager &previews, const QString &cacheRoot, const QVector<Victim> &batch,
                  ThumbnailCapResult *result) {
     // Decode/save before taking the eviction write lock. A failed preview write
     // must not remove the last recognizable copy of a healthy photo.
@@ -83,27 +52,17 @@ bool removeBatch(Connection &writer, CacheManager &previews, const QString &cach
         result->error = writer.error();
         return false;
     }
-    Statement del(writer.db,
-                  "DELETE FROM cache_entries WHERE cache_key = ?1 AND tier = 'thumb' "
-                  "AND rel_path = ?2 AND last_access_epoch_ms = ?3;");
-    if (!del) {
-        result->error = writer.error();
-        writer.exec("ROLLBACK;");
-        return false;
-    }
+    SqlStatement del(writer.db,
+                     "DELETE FROM cache_entries WHERE cache_key = ?1 AND tier = 'thumb' "
+                     "AND rel_path = ?2 AND last_access_epoch_ms = ?3;");
     QStringList files;
     qint64 bytes = 0;
     for (const Victim &v : batch) {
         const QString file = thumbnailFile(cacheRoot, v.relPath);
         if (file.isEmpty())
             continue;
-        const QByteArray key = v.key.toUtf8();
-        const QByteArray rel = v.relPath.toUtf8();
-        sqlite3_reset(del.stmt);
-        sqlite3_bind_text(del.stmt, 1, key.constData(), key.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_text(del.stmt, 2, rel.constData(), rel.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_int64(del.stmt, 3, v.lastAccess);
-        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+        del.again();
+        if (!del.bind(v.key, v.relPath, v.lastAccess).run()) {
             result->error = writer.error();
             writer.exec("ROLLBACK;");
             return false;
@@ -132,27 +91,24 @@ bool removeBatch(Connection &writer, CacheManager &previews, const QString &cach
 
 ThumbnailDiskUsage ThumbnailCap::measure(const QString &dbPath) {
     ThumbnailDiskUsage usage;
-    Connection reader;
-    if (!reader.open(dbPath, SQLITE_OPEN_READONLY))
+    SqlConnection reader(dbPath, SQLITE_OPEN_READONLY);
+    if (!reader.ok)
         return usage;
-    Statement sum(reader.db,
-                  "SELECT tier, COALESCE(SUM(size_bytes), 0), COUNT(*) FROM cache_entries GROUP BY tier;");
-    if (!sum)
-        return usage;
-    while (sqlite3_step(sum.stmt) == SQLITE_ROW) {
-        const QString tier = columnText(sum.stmt, 0);
+    SqlStatement sum(reader.db, "SELECT tier, SUM(size_bytes), COUNT(*) FROM cache_entries GROUP BY tier;");
+    while (sum.next()) {
+        const QString tier = sum.text(0);
         if (tier == QLatin1String("thumb")) {
-            usage.thumbBytes = sqlite3_column_int64(sum.stmt, 1);
-            usage.thumbFiles = sqlite3_column_int(sum.stmt, 2);
+            usage.thumbBytes = sum.integer(1);
+            usage.thumbFiles = sum.integer(2);
         } else if (tier == QLatin1String("preview") || tier == QLatin1String("preview_source")) {
-            usage.previewBytes += sqlite3_column_int64(sum.stmt, 1);
-            usage.previewFiles += sqlite3_column_int(sum.stmt, 2);
+            usage.previewBytes += sum.integer(1);
+            usage.previewFiles += sum.integer(2);
         } else if (tier == QLatin1String("display") || tier == QLatin1String("original")
                    || tier == QLatin1String("edited") || tier == QLatin1String("video")) {
-            usage.originalsBytes += sqlite3_column_int64(sum.stmt, 1);
+            usage.originalsBytes += sum.integer(1);
         }
     }
-    usage.ok = true;
+    usage.ok = !sum.failed();
     return usage;
 }
 
@@ -172,8 +128,8 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
 
     // The scan runs on a read-only connection; only the writer below changes
     // anything, and only cache_entries.
-    Connection reader;
-    if (!reader.open(dbPath, SQLITE_OPEN_READONLY)) {
+    SqlConnection reader(dbPath, SQLITE_OPEN_READONLY);
+    if (!reader.ok) {
         result.error = reader.error();
         return result;
     }
@@ -194,34 +150,24 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
 
     // The newest calendar year in the library is always kept.
     int protectedFromDay = INT_MAX;
-    {
-        Statement newest(reader.db, "SELECT COALESCE(MAX(local_day), 0) FROM assets WHERE is_deleted = 0;");
-        if (newest && sqlite3_step(newest.stmt) == SQLITE_ROW) {
-            const int day = sqlite3_column_int(newest.stmt, 0);
-            if (day > 0)
-                protectedFromDay = (day / 10000) * 10000 + 101;
-        }
-    }
+    const int newest = SqlStatement(reader.db, "SELECT MAX(local_day) FROM assets WHERE is_deleted = 0;").number();
+    if (newest > 0)
+        protectedFromDay = (newest / 10000) * 10000 + 101;
 
     // Newest first, a running total says what fits; read oldest first so a pass
     // that stops early has removed the oldest. Kept rows are a newest-first
     // prefix, so reading stops at the first one.
-    Statement scan(reader.db,
-                   "SELECT cache_key, rel_path, size_bytes, last_access_epoch_ms, day, cum FROM ("
-                   "  SELECT c.cache_key, c.rel_path, c.size_bytes, c.last_access_epoch_ms,"
-                   "         COALESCE(g.day, 0) AS day,"
-                   "         SUM(c.size_bytes) OVER (ORDER BY COALESCE(g.day, 0) DESC, c.last_access_epoch_ms DESC,"
-                   "                                 c.cache_key ROWS UNBOUNDED PRECEDING) AS cum"
-                   "    FROM cache_entries c LEFT JOIN temp.thumb_ages g ON g.k = c.cache_key"
-                   "   WHERE c.tier = 'thumb')"
-                   " ORDER BY day ASC, last_access_epoch_ms ASC, cache_key DESC;");
-    if (!scan) {
-        result.error = reader.error();
-        return result;
-    }
-
-    Connection writer;
-    if (!writer.open(dbPath, SQLITE_OPEN_READWRITE)) {
+    SqlStatement scan(reader.db,
+                      "SELECT cache_key, rel_path, size_bytes, last_access_epoch_ms, day, cum FROM ("
+                      "  SELECT c.cache_key, c.rel_path, c.size_bytes, c.last_access_epoch_ms,"
+                      "         COALESCE(g.day, 0) AS day,"
+                      "         SUM(c.size_bytes) OVER (ORDER BY COALESCE(g.day, 0) DESC, c.last_access_epoch_ms DESC,"
+                      "                                 c.cache_key ROWS UNBOUNDED PRECEDING) AS cum"
+                      "    FROM cache_entries c LEFT JOIN temp.thumb_ages g ON g.k = c.cache_key"
+                      "   WHERE c.tier = 'thumb')"
+                      " ORDER BY day ASC, last_access_epoch_ms ASC, cache_key DESC;");
+    SqlConnection writer(dbPath, SQLITE_OPEN_READWRITE);
+    if (!writer.ok) {
         result.error = writer.error();
         return result;
     }
@@ -234,23 +180,22 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
     QVector<Victim> batch;
     batch.reserve(kDeleteBatch);
     bool stopped = false;
-    int rc = SQLITE_ROW;
-    while ((rc = sqlite3_step(scan.stmt)) == SQLITE_ROW) {
+    while (scan.next()) {
         if (cancel && cancel->load(std::memory_order_relaxed)) {
             stopped = true;
             break;
         }
-        const int day = sqlite3_column_int(scan.stmt, 4);
-        const qint64 cum = sqlite3_column_int64(scan.stmt, 5);
+        const int day = scan.integer(4);
+        const qint64 cum = scan.integer(5);
         if (cum <= target || day >= protectedFromDay) {
             result.keptSinceDay = day;
             break;
         }
-        const QString relPath = columnText(scan.stmt, 1);
+        const QString relPath = scan.text(1);
         if (keep.contains(relPath))
             continue;
-        batch.push_back(Victim{columnText(scan.stmt, 0), relPath,
-                               sqlite3_column_int64(scan.stmt, 2), sqlite3_column_int64(scan.stmt, 3), day > 0});
+        batch.push_back(Victim{scan.text(0), relPath,
+                               scan.integer(2), scan.integer(3), day > 0});
         if (batch.size() >= kDeleteBatch) {
             if (!removeBatch(writer, previews, cacheRoot, batch, &result)) {
                 stopped = true;
@@ -259,7 +204,7 @@ ThumbnailCapResult ThumbnailCap::enforce(const QString &dbPath, const QString &c
             batch.clear();
         }
     }
-    if (rc != SQLITE_ROW && rc != SQLITE_DONE && result.error.isEmpty())
+    if (scan.failed() && result.error.isEmpty())
         result.error = reader.error();
     if (!stopped && !batch.isEmpty())
         removeBatch(writer, previews, cacheRoot, batch, &result);

@@ -21,28 +21,27 @@ constexpr int kCancelled = 130; // the worker's own exit code for it
 constexpr int kIdleNice = 19;
 }
 
-QString findScript(const QString &appDir) {
-    const QString baseDir = !appDir.isEmpty() ? appDir : QCoreApplication::applicationDirPath();
-    if (!baseDir.isEmpty()) {
-        const QDir app(baseDir);
-        for (const char *path : {"../share/chitra/index/chitra_index.py",
-                                 "../stage/share/chitra/index/chitra_index.py"}) {
-            const QFileInfo file(app, QLatin1String(path));
-            if (file.isFile())
-                return QDir::cleanPath(file.absoluteFilePath());
-        }
-        // Source checkout: works at any build-tree depth (build/, build/qa-pr/, build/container/qa-pr/, …).
-        QString dir = QDir::cleanPath(app.absolutePath());
-        while (!dir.isEmpty()) {
-            const QFileInfo file(QDir(dir), QStringLiteral("share/index/chitra_index.py"));
-            if (file.isFile())
-                return QDir::cleanPath(file.absoluteFilePath());
-            const QString parent = QFileInfo(dir).path();
-            if (parent == dir)
-                break;
-            dir = parent;
-        }
+QString findBesideApp(const QString &file, const QString &appDir) {
+    const QDir app(!appDir.isEmpty() ? appDir : QCoreApplication::applicationDirPath());
+    for (const char *share : {"../share/chitra/", "../stage/share/chitra/"}) {
+        const QFileInfo found(app, QLatin1String(share) + file);
+        if (found.isFile())
+            return QDir::cleanPath(found.absoluteFilePath());
     }
+    for (QDir dir(QDir::cleanPath(app.absolutePath()));;) {
+        const QFileInfo found(dir, QLatin1String("share/") + file);
+        if (found.isFile())
+            return QDir::cleanPath(found.absoluteFilePath());
+        const QString parent = QFileInfo(dir.path()).path();
+        if (parent == dir.path())
+            return {};
+        dir.setPath(parent);
+    }
+}
+
+QString findScript(const QString &appDir) {
+    if (const QString found = findBesideApp(QStringLiteral("index/chitra_index.py"), appDir); !found.isEmpty())
+        return found;
     const QFileInfo installed(QStringLiteral("/usr/share/chitra/index/chitra_index.py"));
     return installed.isFile() ? installed.absoluteFilePath() : QString();
 }

@@ -124,6 +124,7 @@ private:
     // (rejects absolute paths and escapes).
     static QString resolveContainedPath(const QString &canonicalRoot, const QString &relPath);
     QString resolveContainedPath(const QString &relPath) const { return resolveContainedPath(canonicalRoot(), relPath); }
+    int removeFiles(const QStringList &relPaths) const; // how many were given
     static QString findUnder(const CatalogDb &db, const QString &canonicalRoot, const QString &cacheKey,
                              CacheTier tier, QString *error = nullptr);
     // Resolved once: every lookup needs it, and it costs a system call per folder above the root.

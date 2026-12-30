@@ -1,57 +1,23 @@
 #include "townnames.h"
 
 #include <QElapsedTimer>
-#include <QFile>
-#include <QPointer>
 #include <QVector>
 
 #include <algorithm>
 #include <utility>
 
-#include <sqlite3.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
 #include "basemap.h"
+#include "sqlstatement.h"
 
 namespace chitra {
 
 namespace {
 
-constexpr int kBusyTimeoutMs = 5000;
 // Rows in one transaction: a few milliseconds of writing, so the sync's writes never wait long.
 constexpr int kChunk = 2000;
-
-struct Connection {
-    sqlite3 *db = nullptr;
-    ~Connection() {
-        if (db)
-            sqlite3_close_v2(db);
-    }
-    bool open(const QString &path) {
-        if (sqlite3_open_v2(QFile::encodeName(path).constData(), &db, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK)
-            return false;
-        sqlite3_busy_timeout(db, kBusyTimeoutMs);
-        return true;
-    }
-    QString error() const { return db ? QString::fromUtf8(sqlite3_errmsg(db)) : QStringLiteral("no database"); }
-    bool exec(const char *sql) { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; }
-};
-
-struct Statement {
-    sqlite3_stmt *stmt = nullptr;
-    Statement(sqlite3 *db, const char *sql) { sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr); }
-    ~Statement() { sqlite3_finalize(stmt); }
-    explicit operator bool() const { return stmt != nullptr; }
-};
-
-void bindText(sqlite3_stmt *stmt, int at, const QByteArray &text) {
-    sqlite3_bind_text(stmt, at, text.constData(), int(text.size()), SQLITE_TRANSIENT);
-}
-
-QByteArray columnBytes(sqlite3_stmt *stmt, int col) {
-    return QByteArray(reinterpret_cast<const char *>(sqlite3_column_text(stmt, col)), sqlite3_column_bytes(stmt, col));
-}
 
 // A photo to name: its row in assets and where it is.
 struct Photo {
@@ -61,18 +27,15 @@ struct Photo {
 };
 
 // Deletes these rows of asset_towns in one transaction.
-bool drop(Connection &db, const QVector<qint64> &rows) {
+bool drop(SqlConnection &db, const QVector<qint64> &rows) {
     if (!db.exec("BEGIN IMMEDIATE"))
         return false;
-    Statement del(db.db, "DELETE FROM asset_towns WHERE asset_row = ?1");
-    bool ok = bool(del);
-    for (const qint64 row : rows) {
-        if (!ok)
-            break;
-        sqlite3_bind_int64(del.stmt, 1, row);
-        ok = sqlite3_step(del.stmt) == SQLITE_DONE;
-        sqlite3_reset(del.stmt);
-    }
+    SqlStatement del(db.db, "DELETE FROM asset_towns WHERE asset_row = ?1");
+    const bool ok = std::all_of(rows.cbegin(), rows.cend(), [&del](qint64 row) {
+        del.again();
+        return del.bind(row).run();
+    });
+    del.again();
     return db.exec(ok ? "COMMIT" : "ROLLBACK") && ok;
 }
 
@@ -86,29 +49,25 @@ Pass fill(const QString &dbPath, Basemap &basemap, const std::function<bool()> &
         pass.error = error;
         return pass;
     };
+    const auto stop = [&] { return pass.stopped = stopped(); };
     const QByteArray digest = basemap.labelsDigest();
     if (digest.isEmpty())
         return failed(QStringLiteral("the offline map couldn't be read"));
-    Connection db;
-    if (!db.open(dbPath))
+    SqlConnection db(dbPath, SQLITE_OPEN_READWRITE);
+    if (!db.ok)
         return failed(db.error());
 
     // Names from another map are dropped, a chunk at a time, before the map they come from is noted.
-    QByteArray named;
     {
-        Statement map(db.db, "SELECT digest FROM asset_towns_map");
-        if (!map)
+        SqlStatement map(db.db, "SELECT digest FROM asset_towns_map");
+        pass.remapped = !map.next() || map.text(0).toUtf8() != digest;
+        if (map.failed())
             return failed(db.error());
-        if (sqlite3_step(map.stmt) == SQLITE_ROW)
-            named = columnBytes(map.stmt, 0);
     }
-    if (named != digest) {
-        pass.remapped = true;
+    if (pass.remapped) {
         for (int deleted = kChunk; deleted == kChunk;) {
-            if (stopped()) {
-                pass.stopped = true;
+            if (stop())
                 return pass;
-            }
             if (!db.exec("DELETE FROM asset_towns WHERE asset_row IN (SELECT asset_row FROM asset_towns LIMIT 2000)"))
                 return failed(db.error());
             deleted = sqlite3_changes(db.db);
@@ -116,12 +75,8 @@ Pass fill(const QString &dbPath, Basemap &basemap, const std::function<bool()> &
         }
         if (!db.exec("BEGIN IMMEDIATE"))
             return failed(db.error());
-        Statement note(db.db, "INSERT INTO asset_towns_map (digest) VALUES (?1)");
-        bool ok = note && db.exec("DELETE FROM asset_towns_map");
-        if (ok) {
-            bindText(note.stmt, 1, digest);
-            ok = sqlite3_step(note.stmt) == SQLITE_DONE;
-        }
+        const bool ok = db.exec("DELETE FROM asset_towns_map")
+            && SqlStatement(db.db, "INSERT INTO asset_towns_map (digest) VALUES (?1)").bind(digest).run();
         const QString error = db.error();
         if (!db.exec(ok ? "COMMIT" : "ROLLBACK") || !ok)
             return failed(error);
@@ -131,21 +86,16 @@ Pass fill(const QString &dbPath, Basemap &basemap, const std::function<bool()> &
     // as this costs a read of every name.
     QVector<qint64> gone;
     if (tidy) {
-        Statement scan(db.db, "SELECT t.asset_row FROM asset_towns t WHERE NOT EXISTS (SELECT 1 FROM assets a "
-                              "WHERE a.rowid = t.asset_row AND a.is_deleted = 0 AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL)");
-        if (!scan)
-            return failed(db.error());
-        int rc = SQLITE_ROW;
-        while ((rc = sqlite3_step(scan.stmt)) == SQLITE_ROW)
-            gone.append(sqlite3_column_int64(scan.stmt, 0));
-        if (rc != SQLITE_DONE)
+        SqlStatement scan(db.db, "SELECT t.asset_row FROM asset_towns t WHERE NOT EXISTS (SELECT 1 FROM assets a "
+                                 "WHERE a.rowid = t.asset_row AND a.is_deleted = 0 AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL)");
+        while (scan.next())
+            gone.append(scan.integer(0));
+        if (scan.failed())
             return failed(db.error());
     }
     for (qsizetype at = 0; at < gone.size(); at += kChunk) {
-        if (stopped()) {
-            pass.stopped = true;
+        if (stop())
             return pass;
-        }
         if (!drop(db, gone.mid(at, kChunk)))
             return failed(db.error());
         pass.removed += std::min<qsizetype>(kChunk, gone.size() - at);
@@ -155,62 +105,45 @@ Pass fill(const QString &dbPath, Basemap &basemap, const std::function<bool()> &
     // of locations, which has all but the source, so only a photo that needs a name has its row read.
     QVector<Photo> todo;
     {
-        Statement find(db.db, "SELECT a.rowid, a.latitude, a.longitude FROM assets a INDEXED BY idx_assets_geo "
-                              "LEFT JOIN asset_towns t ON t.asset_row = a.rowid CROSS JOIN assets s ON s.rowid = a.rowid "
-                              "WHERE a.is_deleted = 0 AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
-                              "AND (t.town IS NULL OR t.latitude != a.latitude OR t.longitude != a.longitude) "
-                              "AND s.source_id IN (SELECT source_id FROM sources WHERE kind = 'icloud')");
-        if (!find)
-            return failed(db.error());
-        int rc = SQLITE_ROW;
-        while ((rc = sqlite3_step(find.stmt)) == SQLITE_ROW) {
-            todo.append({sqlite3_column_int64(find.stmt, 0), sqlite3_column_double(find.stmt, 1),
-                         sqlite3_column_double(find.stmt, 2)});
-            if (todo.size() % kChunk == 0 && stopped()) {
-                pass.stopped = true;
+        SqlStatement find(db.db, "SELECT a.rowid, a.latitude, a.longitude FROM assets a INDEXED BY idx_assets_geo "
+                                 "LEFT JOIN asset_towns t ON t.asset_row = a.rowid CROSS JOIN assets s ON s.rowid = a.rowid "
+                                 "WHERE a.is_deleted = 0 AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL "
+                                 "AND (t.town IS NULL OR t.latitude != a.latitude OR t.longitude != a.longitude) "
+                                 "AND s.source_id IN (SELECT source_id FROM sources WHERE kind = 'icloud')");
+        while (find.next()) {
+            todo.append({find.integer(0), find.real(1), find.real(2)});
+            if (todo.size() % kChunk == 0 && stop())
                 return pass;
-            }
         }
-        if (rc != SQLITE_DONE)
+        if (find.failed())
             return failed(db.error());
     }
     std::sort(todo.begin(), todo.end(), [](const Photo &a, const Photo &b) { return a.row < b.row; });
 
     // A chunk at a time, in the order of their rows: named outside any transaction, and written while each is
     // still where it was read. One that moved, or came, meanwhile is for the pass the sync asks for.
-    Statement write(db.db, "INSERT OR REPLACE INTO asset_towns (asset_row, latitude, longitude, town) SELECT ?1, ?2, ?3, ?4 "
-                           "WHERE EXISTS (SELECT 1 FROM assets WHERE rowid = ?1 AND latitude = ?2 AND longitude = ?3)");
-    if (!write)
-        return failed(db.error());
-    QVector<QByteArray> towns;
+    SqlStatement write(db.db, "INSERT OR REPLACE INTO asset_towns (asset_row, latitude, longitude, town) SELECT ?1, ?2, ?3, ?4 "
+                              "WHERE EXISTS (SELECT 1 FROM assets WHERE rowid = ?1 AND latitude = ?2 AND longitude = ?3)");
+    QVector<QString> towns;
     towns.reserve(kChunk);
     for (qsizetype at = 0; at < todo.size(); at += kChunk) {
-        if (stopped()) {
-            pass.stopped = true;
+        if (stop())
             return pass;
-        }
         const qsizetype end = std::min<qsizetype>(at + kChunk, todo.size());
         towns.clear();
         for (qsizetype i = at; i < end; ++i)
-            towns.append(basemap.nearestTownName(todo[i].lat, todo[i].lon).toUtf8());
-        if (stopped()) {
-            pass.stopped = true;
+            towns.append(basemap.nearestTownName(todo[i].lat, todo[i].lon));
+        if (stop())
             return pass;
-        }
         if (!db.exec("BEGIN IMMEDIATE"))
             return failed(db.error());
         bool ok = true;
-        for (qsizetype i = at; i < end; ++i) {
-            sqlite3_bind_int64(write.stmt, 1, todo[i].row);
-            sqlite3_bind_double(write.stmt, 2, todo[i].lat);
-            sqlite3_bind_double(write.stmt, 3, todo[i].lon);
-            bindText(write.stmt, 4, towns[i - at]);
-            ok = sqlite3_step(write.stmt) == SQLITE_DONE;
+        for (qsizetype i = at; ok && i < end; ++i) {
+            write.again();
+            ok = write.bind(todo[i].row, todo[i].lat, todo[i].lon, towns[i - at]).run();
             pass.named += sqlite3_changes(db.db);
-            sqlite3_reset(write.stmt);
-            if (!ok)
-                break;
         }
+        write.again();
         const QString error = ok ? QString() : db.error();
         if (!db.exec(ok ? "COMMIT" : "ROLLBACK") || !ok)
             return failed(ok ? db.error() : error);

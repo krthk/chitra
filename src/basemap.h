@@ -1,9 +1,5 @@
-// Bundled offline vector + shaded-relief basemap reader and Slippy Map renderer.
-//
-// Reads the pre-compiled Natural Earth + GeoNames CBM2 bundle (embedded uncompressed
-// as :/basemap/world.cbm or loaded via CHITRA_BASEMAP_PATH / share dirs) lazily on
-// first use — zero startup cost, zero network traffic, and zero RSS when Places is
-// not open (call unload() on close).
+// Reads the offline basemap (CBM2: Natural Earth and GeoNames; :/basemap/world.cbm, or a file from
+// CHITRA_BASEMAP_PATH or a share folder) on first use, and draws Slippy Map tiles from it. unload() when Places closes.
 
 #pragma once
 
@@ -151,13 +147,19 @@ private:
     };
 
     bool loadLocked();
+    void clearLocked();
     QString nearestName(double lat, double lon, double maxKm, bool regions);
     enum class Labels { Main, Towns, All };
     // The places whose name (UTF-8) gets a score of 0 (best) or more.
     QVariantList rankedPlaces(Labels among, int limit,
                               const std::function<int(QByteArrayView)> &scoreOf, const PhotosAt &photosAt = {});
-    std::shared_ptr<const DecodedTile> loadSourceTile(int levelIdx, int srcX, int srcY);
-    std::shared_ptr<const QImage> loadReliefTile(int reliefLevelIdx, int rx, int ry);
+    template <typename Tile> using TileCache = QCache<quint64, std::shared_ptr<const Tile>>;
+    // From the cache, or read from the file and made by `decode`, which says how many bytes it takes.
+    template <typename Tile, typename Decode>
+    std::shared_ptr<const Tile> tileAt(const QVector<LevelIndex> &levels, TileCache<Tile> &cache, int level, int x, int y,
+                                       Decode decode);
+    std::shared_ptr<const DecodedTile> loadSourceTile(int level, int x, int y);
+    std::shared_ptr<const QImage> loadReliefTile(int level, int x, int y);
     static std::shared_ptr<DecodedTile> decodeTileBlob(const QByteArray &raw, bool pieces);
 
     QString m_configuredPath;
@@ -167,7 +169,6 @@ private:
     bool m_loadAttempted = false;
     bool m_valid = false;
     int m_extent = 4096;
-    int m_buffer = 128;
     QVector<LevelIndex> m_levels;
     QVector<LevelIndex> m_reliefLevels;
     // The labels stay as the file has them, and are read where they lie: a struct with a QString each
@@ -178,8 +179,8 @@ private:
     int m_mainLabels = 0;
     QByteArray m_labelsDigest;
 
-    QCache<quint64, std::shared_ptr<const DecodedTile>> m_tileCache;
-    QCache<quint64, std::shared_ptr<const QImage>> m_reliefCache;
+    TileCache<DecodedTile> m_tileCache;
+    TileCache<QImage> m_reliefCache;
 };
 
 } // namespace chitra

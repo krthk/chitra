@@ -1815,6 +1815,68 @@ serve(auth_resume=lambda msg: threading.Thread(target=send, daemon=True).start()
         QCOMPARE(assetReads.load(), 1);
     }
 
+    // Images that wait for a download fail together when nothing can bring it: the viewer's when it can't be asked
+    // for, all of them when the source goes. Only what the viewer shows whole is named, for it to say so.
+    void waitingImagesFailByTierOrAllTogether() {
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        for (const char *source : {"icloud", "icloud_shared"}) {
+            QVERIFY(db.upsertSource({source, source, source, "{}", 0, 0}));
+            QVector<chitra::LightAsset> assets(3);
+            for (int i = 0; i < 3; ++i) {
+                assets[i].sourceId = source;
+                assets[i].assetId = QStringLiteral("p%1").arg(i);
+                assets[i].filename = "p.jpg";
+                assets[i].thumbChecksum = QStringLiteral("%1-%2").arg(source).arg(i);
+                assets[i].localDay = 20260301;
+                assets[i].captureEpochMs = 1772366400000LL - i;
+            }
+            QVERIFY(fixtures::seedAssets(db, source, assets));
+        }
+        chitra::CacheManager cache(&db, dir.filePath("cache"));
+        chitra::ThumbImageProvider provider(&db, &cache, {}, {});
+        const QSize size(64, 64);
+        // Of each source a thumbnail, a photo in the viewer and a zoomed part of another.
+        std::vector<std::unique_ptr<QQuickImageResponse>> thumbs, viewers;
+        const auto ask = [&] {
+            thumbs.clear();
+            viewers.clear();
+            for (const QString source : {"icloud", "icloud_shared"}) {
+                thumbs.emplace_back(provider.requestImageResponse("thumb/" + source + "%7Cp0", size));
+                viewers.emplace_back(provider.requestImageResponse("display/" + source + "%7Cp1?r=0", size));
+                viewers.emplace_back(provider.requestImageResponse("region/" + source + "%7Cp2?x=0&y=0&w=0.5&h=0.5", size));
+            }
+        };
+        const auto errors = [](const std::vector<std::unique_ptr<QQuickImageResponse>> &responses) {
+            QStringList out;
+            for (const auto &response : responses)
+                out << response->errorString();
+            return out;
+        };
+        const auto sorted = [](QStringList list) {
+            list.sort();
+            return list;
+        };
+        const QStringList shown{"icloud_shared|p1", "icloud|p1"};
+        ask();
+        QCOMPARE(sorted(provider.failWaitersFor("no way", chitra::CacheTier::Display)), shown);
+        QTRY_COMPARE(errors(viewers), QStringList(4, "no way"));
+        QCOMPARE(errors(thumbs), QStringList(2, ""));
+        for (const char *source : {"icloud", "icloud_shared"}) {
+            QVERIFY(provider.hasLiveWaiter(source, "p0", chitra::CacheTier::Thumb));
+            QVERIFY(!provider.hasLiveWaiter(source, "p1", chitra::CacheTier::Display));
+            QVERIFY(!provider.hasLiveWaiter(source, "p2", chitra::CacheTier::Display));
+        }
+        QCOMPARE(provider.failWaitersFor("gone"), QStringList());
+        QTRY_COMPARE(errors(thumbs), QStringList(2, "gone"));
+
+        ask();
+        QCOMPARE(sorted(provider.failWaitersFor("gone")), shown);
+        QTRY_COMPARE(errors(viewers), QStringList(4, "gone"));
+        QTRY_COMPARE(errors(thumbs), QStringList(2, "gone"));
+    }
+
     // The cache folder may be a link (a cache on another disk). Files are found through it, and
     // rows that point outside it, by path or by link, are not.
     void cacheRootMayBeALink() {
@@ -3269,7 +3331,7 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
         QVERIFY(coversWidth());
         map.fitAllPhotos();
         QVERIFY(coversWidth());
-        map.setViewportWidth(3200);
+        map.setDisplayMetrics(3200, 1200, 1);
         QVERIFY(coversWidth());
         map.setDisplayMetrics(3840, 1600, 2);
         QVERIFY(coversWidth());
@@ -3307,7 +3369,7 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
         QVERIFY(worldCoversViewport());
         QVERIFY(std::abs(map.centerLat()) < 1e-8);
         QVERIFY(std::abs(map.centerLon()) > 1);
-        map.setViewportHeight(2400);
+        map.setDisplayMetrics(400, 2400, 2);
         QVERIFY(worldCoversViewport());
         map.setDisplayMetrics(2560, 1200, 1);
         map.fitAllPhotos();
@@ -3383,8 +3445,7 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
         QVERIFY(change(3, "latitude = 35.68, longitude = 139.69"));
         QThreadPool pool;
         chitra::MapController map(dbPath, &pool);
-        map.setViewportWidth(900);
-        map.setViewportHeight(600);
+        map.setDisplayMetrics(900, 600, 1);
         map.setCenterAndZoom(36.0, -170.0, 2.0);
         // Each tile as "row of its cover x count, focus", by count.
         const auto tiles = [&]() -> QString {
@@ -3477,8 +3538,7 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
 
         QTemporaryDir dir;
         chitra::MapController map(dir.filePath("catalog.db"), nullptr);
-        map.setViewportWidth(900);
-        map.setViewportHeight(600);
+        map.setDisplayMetrics(900, 600, 1);
 
         QVector<chitra::GeoAsset> pts = {
             {"icloud", "sf-1", "SF1.JPG", 1780500000000LL, 37.7749, -122.4194, chitra::FlagNone},

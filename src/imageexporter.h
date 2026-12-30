@@ -1,7 +1,5 @@
-// Headless image & PDF conversion engine for Export (JPEG, PNG, TIFF, PDF, Original).
-// Runs entirely off the GUI thread, writes atomically via QSaveFile, rebuilds clean EXIF/GPS
-// metadata (stripping embedded IFD1 thumbnails, MakerNotes, and carried QImage XMP/text),
-// and streams multi-page PDFs one photo at a time.
+// Converts photos for Export (JPEG, PNG, TIFF, PDF, Original), off the GUI thread. Files are written atomically, with
+// EXIF/GPS rebuilt clean, and a PDF of many pages holds one photo in memory at a time.
 
 #pragma once
 
@@ -82,14 +80,10 @@ QString suggestedCombinedPdfFilename(const QString &albumTitle);
 // or HEIC/AVIF (via dynamic libheif when available). Returns empty if none found.
 QByteArray extractExifTiffBlock(const QString &filePath);
 
-// Rebuilds a clean, compact, metadata-only TIFF EXIF block from `tiff`:
-//  - keeps only safe IFD0 metadata tags + ExifIFD + (when !stripLocation) GPSIFD;
-//  - drops IFD1 embedded thumbnails and their payloads completely (no pre-edit leaks);
-//  - drops un-rebasable MakerNotes/InteropIFD (keeping APP1 compact);
-//  - sets Orientation (0x0112) to 1 (pixels are already auto-rotated upright);
-//  - updates IFD0 ImageWidth/ImageLength (when present) and ExifIFD PixelXDimension/PixelYDimension;
-//  - when stripLocation is true, omits the GPS IFD and all its bytes entirely.
-// Returns empty if `tiff` is not a valid TIFF header or has no metadata to preserve.
+// A compact EXIF block from `tiff` with only the safe IFD0 tags, ExifIFD and, unless stripLocation, GPSIFD. Without the
+// embedded thumbnail (it can show the photo before the edit) and the MakerNotes and InteropIFD (they can't be rebased).
+// Orientation is 1, as the pixels are upright already, and the dimensions are the new ones where the tags exist.
+// Empty if `tiff` is no valid TIFF or has nothing to keep.
 QByteArray sanitizeExifTiff(const QByteArray &tiff, bool stripLocation, int newWidth = 0, int newHeight = 0);
 
 // Metadata context for a single photo being exported.
@@ -132,10 +126,10 @@ public:
     int pageCount() const { return m_pageObjIds.size(); }
 
 private:
-    Result writeRaw(const QByteArray &data);
+    // After one that failed nothing more is written: m_written says why.
+    void write(QByteArrayView data);
+    void writeObject(int objId, std::initializer_list<QByteArrayView> parts);
     int allocObjId() { return m_nextObjId++; }
-    Result beginObject(int objId);
-    Result endObject();
 
     QSaveFile m_file;
     Options m_options;
@@ -144,6 +138,7 @@ private:
     qint64 m_creationEpochMs = 0;
     int m_tzOffsetSec = 0;
     bool m_active = false;
+    Result m_written;
 
     int m_nextObjId = 1;
     int m_catalogId = 0;

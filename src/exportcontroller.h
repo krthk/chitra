@@ -49,7 +49,7 @@ public:
 
     struct Hooks {
         std::function<TargetBundle()> currentOrSelected;
-        std::function<TargetBundle()> viewerAsset;
+        std::function<bool()> viewerOpen; // then the above is its photo
         std::function<Library()> effectiveLibrary;
         std::function<void(const QVector<LightAsset> &assets, const exporting::Options &options,
                            const QString &albumTitle)> startWithPicker;
@@ -107,6 +107,9 @@ signals:
 
 private:
     void openWithBundle(TargetBundle bundle);
+    void close();
+    template <typename T>
+    void setOption(T &option, T value);
     void persistOptions();
 
     QThreadPool *m_pool;

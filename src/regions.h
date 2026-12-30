@@ -1,9 +1,6 @@
-// Offline country and state/province outlines: which region a point is in. And groups of them: the continents
-// and their parts, and parts of a country such as England.
-//
-// Reads share/regions/world.crg (embedded as :/regions/world.crg; format in
-// tools/regions/build_regions.py) on first use, which costs nothing until then. The names
-// are English only. Every method can be called from any thread.
+// Offline country and state outlines, and groups of them (continents and their parts, England): which region a point is
+// in. Reads share/regions/world.crg (format in tools/regions/build_regions.py) on first use. Names are English only.
+// Every method can be called from any thread.
 
 #pragma once
 
@@ -71,10 +68,8 @@ public:
     QVector<Box> boxes(int id);
 
 private:
-    struct Ring {
+    struct Ring : OutlineRing {
         int state = 0;
-        int first = 0, end = 0; // into m_points
-        int west = 0, south = 0, east = 0, north = 0;
     };
     struct CellRing {
         int cell = 0;
@@ -82,7 +77,6 @@ private:
     };
 
     bool load();
-    bool ringContains(const Ring &ring, double x, double y) const;
     int stateAt(double lat, double lon) const;
     int nearestState(double lat, double lon) const;
     template <typename Visit> void visitCell(int cell, Visit visit) const;

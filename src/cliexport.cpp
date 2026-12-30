@@ -3,7 +3,6 @@
 
 #include "clicatalog.h"
 
-#include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -311,17 +310,8 @@ bool startApp(const QStringList &args) {
 
 int runExport(const QStringList &args) {
     const QString command = QStringLiteral("export");
-    QCommandLineParser parser;
-    for (const char *name : {"json", "help", "force"})
-        parser.addOption(QCommandLineOption(QLatin1String(name)));
-    for (const char *name : {"to", "size", "timeout"})
-        parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
-    QStringList rest = args;
-    rest.removeAt(1);
-    if (!parser.parse(rest))
-        return usageError(command, parser.errorText());
-    if (parser.isSet(QStringLiteral("help"))) {
-        out(QStringLiteral(
+    CommandLine line(args, {"json", "force"}, {"to", "size", "timeout"});
+    if (const auto ended = line.parse(QStringLiteral(
             "Usage: chitra export <id>... --to <dir> [--size thumb|preview|medium|original] [--force]\n"
             "                     [--timeout <seconds>] [--json]\n"
             "\n"
@@ -336,38 +326,33 @@ int runExport(const QStringList &args) {
             "  --timeout    Give up when no download has finished for this long (default 300)\n"
             "\n"
             "What isn't cached is downloaded with the iCloud sign-in saved in Chitra, whether or not\n"
-            "its window is open. Exit code 3 means some or all photos weren't exported."));
-        return 0;
-    }
+            "its window is open. Exit code 3 means some or all photos weren't exported.")))
+        return *ended;
 
     QStringList ids;
-    if (!photoIds(parser.positionalArguments(), &ids))
+    if (!photoIds(line.words(), &ids))
         return runtimeError(QStringLiteral("could not read standard input"));
-    if (parser.positionalArguments().isEmpty())
+    if (line.words().isEmpty())
         return usageError(command, QStringLiteral("give at least one photo id, or - to read them from standard input"));
-    if (parser.value(QStringLiteral("to")).isEmpty())
+    if (line.value("to").isEmpty())
         return usageError(command, QStringLiteral("--to needs a folder"));
     QVector<CacheTier> tiers{CacheTier::Display, CacheTier::Thumb, CacheTier::Preview};
-    if (parser.isSet(QStringLiteral("size"))) {
-        const std::optional<CacheTier> size = sizeTier(parser.value(QStringLiteral("size")));
+    if (line.given("size")) {
+        const std::optional<CacheTier> size = sizeTier(line.value("size"));
         if (!size)
             return usageError(command, QStringLiteral("--size is thumb, preview, medium or original"));
         tiers = {*size};
     }
     int timeoutSec = kDefaultTimeoutSec;
-    if (parser.isSet(QStringLiteral("timeout"))) {
-        bool ok = false;
-        timeoutSec = parser.value(QStringLiteral("timeout")).toInt(&ok);
-        if (!ok || timeoutSec < 1 || timeoutSec > 86400)
-            return usageError(command, QStringLiteral("--timeout is from 1 to 86400 seconds"));
-    }
+    if (!line.number("timeout", 1, 86400, &timeoutSec))
+        return usageError(command, QStringLiteral("--timeout is from 1 to 86400 seconds"));
 
     const chitra::BackendOptions paths = chitra::defaultBackendOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
     if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone))
         return runtimeError(error);
-    const QDir dir(QFileInfo(parser.value(QStringLiteral("to"))).absoluteFilePath());
+    const QDir dir(QFileInfo(line.value("to")).absoluteFilePath());
     QStringList created; // the folders that aren't there yet, innermost first
     for (QString path = dir.path(); !QFileInfo::exists(path); path = QFileInfo(path).path())
         created << path;
@@ -380,14 +365,14 @@ int runExport(const QStringList &args) {
     });
 
     const QJsonObject fresh = freshness(paths, catalog);
-    Exporter exporter(dir, parser.isSet(QStringLiteral("force")));
+    Exporter exporter(dir, line.given("force"));
     QJsonArray notFound;
     Fetcher fetcher(paths);
     if (!fetchFiles(fetcher, catalog, ids, tiers, timeoutSec, [&](const CachedFile &file) { exporter.add(file); },
                     [&](const QString &id, const QString &reason) { exporter.miss(id, reason); }, &notFound, &error))
         return runtimeError(error);
 
-    if (parser.isSet(QStringLiteral("json"))) {
+    if (line.given("json")) {
         const QJsonObject result{{QStringLiteral("to"), dir.path()},
                                  {QStringLiteral("exported"), exporter.exported},
                                  {QStringLiteral("missing"), exporter.missing},
@@ -415,19 +400,12 @@ int runExport(const QStringList &args) {
 
 int runShow(const QStringList &args) {
     const QString command = QStringLiteral("show");
-    QCommandLineParser parser;
-    parser.addOption(QCommandLineOption(QStringLiteral("help")));
-    QStringList rest = args;
-    rest.removeAt(1);
-    if (!parser.parse(rest))
-        return usageError(command, parser.errorText());
-    if (parser.isSet(QStringLiteral("help"))) {
-        out(QStringLiteral("Usage: chitra show <id>\n\nOpens the photo in the Chitra window, starting Chitra if needed."));
-        return 0;
-    }
-    if (parser.positionalArguments().size() != 1)
+    CommandLine line(args, {});
+    if (const auto ended = line.parse(QStringLiteral("Usage: chitra show <id>\n\nOpens the photo in the Chitra window, starting Chitra if needed.")))
+        return *ended;
+    if (line.words().size() != 1)
         return usageError(command, QStringLiteral("give one photo id"));
-    const QString id = parser.positionalArguments().constFirst();
+    const QString id = line.words().constFirst();
 
     const chitra::BackendOptions paths = chitra::defaultBackendOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);

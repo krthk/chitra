@@ -61,18 +61,9 @@ bool Regions::load() {
             return false;
         addRegion(int(country));
         for (int rings = in.count(); rings > 0; --rings)
-            m_rings.push_back({int(m_regions.size()) - 1});
+            m_rings.push_back({{}, int(m_regions.size()) - 1});
     }
-    size_t total = 0;
-    for (Ring &ring : m_rings) {
-        ring.first = int(total);
-        const int points = in.count();
-        if (points < 3)
-            return false;
-        total += size_t(points);
-        ring.end = int(total);
-    }
-    if (!in.points(&m_points, total) || m_rings.empty())
+    if (!in.rings(&m_rings, &m_points))
         return false;
     m_firstGroup = int(m_regions.size());
     const int groupCount = in.count();
@@ -95,14 +86,7 @@ bool Regions::load() {
         return false;
 
     for (int r = 0; r < int(m_rings.size()); ++r) {
-        Ring &ring = m_rings[size_t(r)];
-        const auto begin = m_points.cbegin() + ring.first, end = m_points.cbegin() + ring.end;
-        const auto [west, east] = std::minmax_element(begin, end, [](OutlinePoint a, OutlinePoint b) { return a.x < b.x; });
-        const auto [south, north] = std::minmax_element(begin, end, [](OutlinePoint a, OutlinePoint b) { return a.y < b.y; });
-        ring.west = west->x;
-        ring.east = east->x;
-        ring.south = south->y;
-        ring.north = north->y;
+        const Ring &ring = m_rings[size_t(r)];
         const auto degrees = [](int units) { return double(units) / kOutlineUnits; };
         for (int row = cellRow(degrees(ring.south)); row <= cellRow(degrees(ring.north)); ++row) {
             for (int column = cellColumn(degrees(ring.west)); column <= cellColumn(degrees(ring.east)); ++column)
@@ -123,12 +107,6 @@ template <typename Visit> void Regions::visitCell(int cell, Visit visit) const {
         visit(m_rings[size_t(it->ring)]);
 }
 
-bool Regions::ringContains(const Ring &ring, double x, double y) const {
-    if (x < ring.west || x > ring.east || y < ring.south || y > ring.north)
-        return false;
-    return ringHolds(m_points, ring.first, ring.end, x, y);
-}
-
 int Regions::stateAt(double lat, double lon) const {
     const double x = lon * kOutlineUnits, y = lat * kOutlineUnits;
     int found = -1, state = -1;
@@ -142,7 +120,7 @@ int Regions::stateAt(double lat, double lon) const {
             state = ring.state;
             inside = false;
         }
-        if (ringContains(ring, x, y))
+        if (ring.holds(m_points, x, y))
             inside = !inside;
     });
     return found >= 0 ? found : inside ? state : -1;

@@ -3,20 +3,17 @@
 
 #include "clicatalog.h"
 
-#include <QCommandLineParser>
 #include <QDir>
 #include <QJsonDocument>
 #include <QSettings>
 
-#include <sqlite3.h>
-
 #include "autoindex.h"
 #include "backendoptions.h"
-#include "catalogdb.h"
 #include "catalogdb.h"
 #include "config.h"
 #include "indexafterclose.h"
 #include "singleinstance.h"
+#include "sqlstatement.h"
 #include "syncserver.h"
 
 namespace cli {
@@ -24,15 +21,6 @@ namespace cli {
 namespace {
 
 namespace syncserver = chitra::syncserver;
-
-int count(const chitra::CatalogDb &db, const char *sql) {
-    sqlite3_stmt *stmt = nullptr;
-    int found = 0;
-    if (sqlite3_prepare_v2(db.handle(), sql, -1, &stmt, nullptr) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
-        found = sqlite3_column_int(stmt, 0);
-    sqlite3_finalize(stmt);
-    return found;
-}
 
 // With every key, whatever the server said, if there is one.
 QJsonObject step(const QJsonObject &given) {
@@ -151,9 +139,10 @@ int status(bool json) {
         note(error);
     }
     const bool counted = db.isOpen();
-    const int left = counted ? count(db, "SELECT COUNT(*) FROM upload_queue WHERE state <> 'failed'") : 0;
-    const int failed = counted ? count(db, "SELECT COUNT(*) FROM upload_queue WHERE state = 'failed'") : 0;
-    const int held = counted ? count(db, "SELECT COUNT(*) FROM pending_deletions WHERE held = 1") : 0;
+    const auto count = [&db](const char *sql) { return int(chitra::SqlStatement(db.handle(), sql).number()); };
+    const int left = count("SELECT COUNT(*) FROM upload_queue WHERE state <> 'failed'");
+    const int failed = count("SELECT COUNT(*) FROM upload_queue WHERE state = 'failed'");
+    const int held = count("SELECT COUNT(*) FROM pending_deletions WHERE held = 1");
 
     const QJsonObject told = server.value(QStringLiteral("sync")).toObject();
     QJsonObject sync = step(told);
@@ -219,27 +208,18 @@ int stop() {
 int runStatus(const QStringList &args) {
     const QString command = args.value(1);
     const bool isStatus = command == QLatin1String("status");
-    QCommandLineParser parser;
-    parser.addOption(QCommandLineOption(QStringLiteral("help")));
-    if (isStatus)
-        parser.addOption(QCommandLineOption(QStringLiteral("json")));
-    QStringList rest = args;
-    rest.removeAt(1);
-    if (!parser.parse(rest))
-        return usageError(command, parser.errorText());
-    if (parser.isSet(QStringLiteral("help"))) {
-        out(isStatus ? QStringLiteral("Usage: chitra status [--json]\n\n"
+    CommandLine line(args, isStatus ? std::initializer_list<const char *>{"json"} : std::initializer_list<const char *>{});
+    if (const auto ended = line.parse(isStatus ? QStringLiteral("Usage: chitra status [--json]\n\n"
                                       "Shows whether a sync, uploads, posts to a Shared Album or indexing are still running after the window has closed,\n"
                                       "and what waits for you. Starts nothing.")
                      : QStringLiteral("Usage: chitra stop\n\n"
                                       "Stops what is still running after the Chitra window has closed. Chitra continues from there\n"
                                       "the next time it starts, except a post to a Shared Album: check the album before posting\n"
-                                      "again. Changes nothing while the window is open."));
-        return 0;
-    }
-    if (!parser.positionalArguments().isEmpty())
-        return usageError(command, QStringLiteral("unexpected argument \"%1\"").arg(parser.positionalArguments().first()));
-    return isStatus ? status(parser.isSet(QStringLiteral("json"))) : stop();
+                                      "again. Changes nothing while the window is open.")))
+        return *ended;
+    if (!line.words().isEmpty())
+        return usageError(command, QStringLiteral("unexpected argument \"%1\"").arg(line.words().first()));
+    return isStatus ? status(line.given("json")) : stop();
 }
 
 } // namespace cli

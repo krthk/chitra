@@ -1,8 +1,5 @@
-// Async Slippy Map tile provider backed by the bundled offline Natural Earth +
-// GeoNames basemap.
-//
-// Zero startup cost: the basemap is not loaded until Map view or Info panel
-// actually requests a tile or place lookup.
+// Tiles of the offline basemap for Places, drawn on threads. The basemap isn't loaded until the map or the Info panel
+// asks for a tile or a place.
 
 #pragma once
 
@@ -59,10 +56,8 @@ public:
     void setViewportPixels(int widthPx, int heightPx);
     qint64 memCacheBudget() const;
 
-    // Where the map looks, in tiles of level z (halves of the view's width and height included).
-    // Tiles asked for are drawn in the order the eye wants them: those in view first, from the
-    // middle out, then the ring kept around the view for panning, then another level's. A thread
-    // that is free takes the best tile for where the map looks by then, not when it was asked for.
+    // Where the map looks, in tiles of level z. A free thread draws the best tile for where the map looks by then: those in
+    // view first, from the middle out, then the ring kept for panning, then another level's.
     void setViewFocus(int z, double centerX, double centerY, double halfWidth, double halfHeight);
     // The higher, the sooner. Public for unit tests.
     int renderPriority(int z, int x, int y) const;

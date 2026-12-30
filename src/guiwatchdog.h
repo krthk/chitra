@@ -1,10 +1,6 @@
-// Debug-build GUI-thread watchdog (F0.2): detects GUI event-loop dispatches
-// blocked for longer than a threshold (default 16 ms) and captures a backtrace
-// of the blocked GUI thread with zero wakeups while idle.
-//
-// In Release builds (when CHITRA_GUI_WATCHDOG is not defined), every entry
-// point compiles to an inline no-op and GuiApplication aliases QGuiApplication
-// directly with zero threads, timers, or runtime cost.
+// Debug-build GUI-thread watchdog (F0.2): a backtrace of the GUI thread whenever one event-loop dispatch takes longer
+// than a threshold (16 ms by default), with zero wakeups while idle. Without CHITRA_GUI_WATCHDOG (Release) every entry
+// point is an inline no-op and GuiApplication is QGuiApplication.
 
 #pragma once
 

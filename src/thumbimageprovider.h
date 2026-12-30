@@ -38,15 +38,12 @@ public:
                        CacheTier tier, const QString &reason);
     // Whether an image that hasn't been cancelled still waits for this download.
     bool hasLiveWaiter(const QString &sourceId, const QString &assetId, CacheTier tier) const;
-    QStringList failAllWaitersForSource(const QString &sourceId);
-    QStringList failWaitersForSourceTier(const QString &sourceId, CacheTier tier,
-                                         const QString &reason);
+    // Every image that waits for a download, or those of one tier. Returns the photos ("source|asset") whose
+    // viewer image did.
+    QStringList failWaitersFor(const QString &reason, std::optional<CacheTier> tier = std::nullopt);
 
-    // Decoded images are kept in memory so scrolling back or stepping back in the
-    // viewer doesn't decode again. Grid thumbnails get a byte budget that the
-    // grid sizes from what it shows (setThumbnailBudget); viewer images get a
-    // separate 96 MiB budget (48 MiB per image, keeping full-size 4K 16:9 and
-    // 4:3 photos — Q53, #545), dropped when the viewer closes.
+    // Decoded thumbnails share a budget that the grid sizes from what it shows (setThumbnailBudget). Viewer images have
+    // their own 96 MiB (48 MiB per image, for full-size 4K photos: Q53, #545), dropped when the viewer closes.
     static constexpr qint64 kDefaultThumbBudgetBytes = 24 * 1024 * 1024;
     static constexpr qint64 kMinThumbBudgetBytes = 8 * 1024 * 1024;
     static constexpr qint64 kMaxThumbBudgetBytes = 128 * 1024 * 1024;
@@ -66,15 +63,11 @@ public:
     qint64 thumbnailCacheBytes() const;
     qint64 displayCacheBytes() const;
 
-    // Neighbour read-ahead (F1.2). Once the viewer settles on the photo at `currentUrl`, the
-    // backend names its neighbours, the one the user is stepping towards first, each with
-    // the URL the viewer will ask for it by. One at a time, behind every other image, each
-    // is decoded from the disk cache at the size the viewer last asked for, so stepping
-    // onto it shows it at once. One that isn't on disk is only fetched, at normal priority;
-    // the read-ahead never cancels anything. A decode is kept only if the viewer is still on
-    // the same photo at the same size, and only if it fits beside the photo on screen (and,
-    // for the second, beside the first), so it never evicts them. Each call replaces the
-    // pair; call with none to drop it.
+    // Neighbour read-ahead (F1.2): the photos beside the one at `currentUrl`, the one the user is stepping towards first,
+    // each with the URL the viewer will ask for it by. They are decoded from the disk cache one at a time, behind every other
+    // image, at the size the viewer last asked for. One that isn't on disk is only fetched, at normal priority. A decode is
+    // kept only if the viewer is still on the same photo at the same size and it fits beside those kept already, so it never
+    // evicts them. Each call replaces the pair; call with none to drop it.
     struct DisplayPrefetch {
         QString url;
         LightAsset asset;
@@ -95,19 +88,18 @@ private:
         QString memKey;
         CacheTier tier = CacheTier::Thumb;
         bool isVideo = false;
-        // Zoomed-viewer region: normalized displayed rect, decoded at regionOut.
-        bool region = false;
-        double regionX = 0;
-        double regionY = 0;
-        double regionW = 0;
-        double regionH = 0;
-        QSize regionOut;
+        QRectF region = {}; // of a zoomed viewer: normalized displayed rect, decoded at regionOut
+        QSize regionOut = {};
     };
 
-    QQuickImageResponse *requestRegion(const QString &key, const QString &sourceId,
-                                       const QString &assetId, const QString &query,
+    QQuickImageResponse *requestRegion(const QString &sourceId, const QString &assetId, const QString &query,
                                        const QSize &requestedSize);
+    void waitForDownload(WaiterEntry entry);
+    QList<WaiterEntry> takeWaiters(const QString &waitKey);
+    static QStringList failWaiters(const QList<WaiterEntry> &waiting, const QString &reason);
 
+    // The file kept under a checksum, from `paths` while it is there, or "".
+    QString pathOf(const QString &checksum, CacheTier tier, QCache<QString, QString> &paths);
     QString resolveDiskPath(const LightAsset &asset, CacheTier tier);
     // Where images are looked up: a read-only connection of their own, so they never wait for
     // what the GUI thread or a write does on the shared one. That one if it can't be opened.

@@ -1,11 +1,10 @@
 #include "previewpreparation.h"
 
-#include <QFile>
 #include <QMetaObject>
-#include <sqlite3.h>
 
 #include "cachemanager.h"
 #include "catalogdb.h"
+#include "sqlstatement.h"
 
 namespace chitra {
 
@@ -124,69 +123,54 @@ void PreviewPreparation::advance() {
         bool exhausted = false;
         qint64 revision = 0;
         CatalogDb db(m_dbPath);
-        sqlite3 *reader = nullptr;
-        sqlite3_stmt *scan = nullptr;
         if (!db.openExisting(&failure)) {
             exhausted = true;
         } else if (after == 0 && (revision = db.revision()) != 0 && revision == prepared) {
             exhausted = true; // nothing was added or changed since, and no preview removed
-        } else if (sqlite3_open_v2(QFile::encodeName(m_dbPath).constData(), &reader, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        } else if (SqlConnection reader(m_dbPath, SQLITE_OPEN_READONLY, 100); !reader.ok) {
             failure = QStringLiteral("Could not read preview preparation catalog");
             exhausted = true;
         } else {
-            sqlite3_busy_timeout(reader, 100);
-            const char *sql =
-                "SELECT a.rowid, a.source_id, a.asset_id, "
-                "COALESCE(NULLIF(a.edited_thumb_checksum, ''), NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS k, "
-                // iCloud listed no picture to make a preview of: asking would fail after every
-                // sync. A sync that brings one fills these in. Shared Albums may list none.
-                "a.source_id='icloud' AND a.edited_thumb_checksum='' AND m.thumb_checksum='' AND m.medium_checksum='' "
-                // NOT INDEXED seeks the rowid cursor. Without ANALYZE statistics SQLite picks
-                // the source index, and reads and sorts the rest of the library for each batch.
-                "FROM assets a NOT INDEXED JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "
-                "WHERE a.rowid > ?1 AND a.is_deleted=0 AND a.source_id IN ('icloud','icloud_shared') "
-                "AND NOT EXISTS (SELECT 1 FROM cache_entries p WHERE p.cache_key=k AND p.tier='preview') "
-                "ORDER BY a.rowid LIMIT 64;";
-            if (sqlite3_prepare_v2(reader, sql, -1, &scan, nullptr) != SQLITE_OK) {
-                failure = QString::fromUtf8(sqlite3_errmsg(reader));
-                exhausted = true;
-            } else {
-                sqlite3_bind_int64(scan, 1, after);
-                CacheManager cache(&db, m_cacheRoot);
-                int rc = SQLITE_ROW;
-                while (!m_stopping.load() && requests.size() < 16 && (rc = sqlite3_step(scan)) == SQLITE_ROW) {
-                    cursor = sqlite3_column_int64(scan, 0);
-                    const auto text = [scan](int col) {
-                        return QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(scan, col)));
-                    };
-                    const Item item{text(1), text(2), text(3)};
-                    QString thumbnail = cache.lookupPath(item.cacheKey, CacheTier::Thumb, false);
-                    if (thumbnail.isEmpty())
-                        thumbnail = cache.lookupPath(item.sourceId + QLatin1Char('|') + item.assetId, CacheTier::Thumb, false);
-                    if (thumbnail.isEmpty())
-                        thumbnail = cache.lookupPath(item.cacheKey, CacheTier::PreviewSource, false);
-                    if (!thumbnail.isEmpty() && !cache.ensurePreview(item.cacheKey, thumbnail).isEmpty()) {
-                        cache.discardPreviewSource(item.cacheKey);
-                        ready << item.sourceId + QLatin1Char('|') + item.assetId;
-                    } else if (!thumbnail.isEmpty()
-                               && !CacheManager::decodeImage(thumbnail, QSize(192, 192), Qt::KeepAspectRatio).isNull()) {
-                        failure = QStringLiteral("Could not save photo previews; preparation stopped");
-                        exhausted = true;
-                        requests.clear();
-                        break;
-                    } else if (!sqlite3_column_int(scan, 4))
-                        requests << item;
-                }
-                exhausted = exhausted || (rc == SQLITE_DONE && cursor == after);
-                if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
-                    failure = QString::fromUtf8(sqlite3_errmsg(reader));
+            SqlStatement scan(reader.db,
+                              "SELECT a.rowid, a.source_id, a.asset_id, "
+                              "COALESCE(NULLIF(a.edited_thumb_checksum, ''), NULLIF(m.thumb_checksum, ''), a.source_id || '|' || a.asset_id) AS k, "
+                              // iCloud listed no picture to make a preview of: asking would fail after every
+                              // sync. A sync that brings one fills these in. Shared Albums may list none.
+                              "a.source_id='icloud' AND a.edited_thumb_checksum='' AND m.thumb_checksum='' AND m.medium_checksum='' "
+                              // NOT INDEXED seeks the rowid cursor. Without ANALYZE statistics SQLite picks
+                              // the source index, and reads and sorts the rest of the library for each batch.
+                              "FROM assets a NOT INDEXED JOIN masters m ON m.source_id=a.source_id AND m.master_id=a.master_id "
+                              "WHERE a.rowid > ?1 AND a.is_deleted=0 AND a.source_id IN ('icloud','icloud_shared') "
+                              "AND NOT EXISTS (SELECT 1 FROM cache_entries p WHERE p.cache_key=k AND p.tier='preview') "
+                              "ORDER BY a.rowid LIMIT 64;");
+            scan.bind(after);
+            CacheManager cache(&db, m_cacheRoot);
+            while (!m_stopping.load() && requests.size() < 16 && scan.next()) {
+                cursor = scan.integer(0);
+                const Item item{scan.text(1), scan.text(2), scan.text(3)};
+                QString thumbnail = cache.lookupPath(item.cacheKey, CacheTier::Thumb, false);
+                if (thumbnail.isEmpty())
+                    thumbnail = cache.lookupPath(item.sourceId + QLatin1Char('|') + item.assetId, CacheTier::Thumb, false);
+                if (thumbnail.isEmpty())
+                    thumbnail = cache.lookupPath(item.cacheKey, CacheTier::PreviewSource, false);
+                if (!thumbnail.isEmpty() && !cache.ensurePreview(item.cacheKey, thumbnail).isEmpty()) {
+                    cache.discardPreviewSource(item.cacheKey);
+                    ready << item.sourceId + QLatin1Char('|') + item.assetId;
+                } else if (!thumbnail.isEmpty()
+                           && !CacheManager::decodeImage(thumbnail, QSize(192, 192), Qt::KeepAspectRatio).isNull()) {
+                    failure = QStringLiteral("Could not save photo previews; preparation stopped");
                     exhausted = true;
-                }
+                    requests.clear();
+                    break;
+                } else if (!scan.integer(4))
+                    requests << item;
+            }
+            exhausted = exhausted || (scan.done() && cursor == after);
+            if (scan.failed()) {
+                failure = scan.error();
+                exhausted = true;
             }
         }
-        sqlite3_finalize(scan);
-        if (reader)
-            sqlite3_close(reader);
         QMetaObject::invokeMethod(this, [this, after, revision, cursor, requests, ready, exhausted, failure] {
             m_scanBusy = false;
             if (after == 0)

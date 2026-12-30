@@ -15,6 +15,10 @@ constexpr qint64 kMaxWholeDecodePixels = 24'000'000;
 
 using CancelCheck = std::function<bool()>;
 
+// Whether a file that starts so (64 bytes) is one libheif decodes: ISO-BMFF `ftyp` brands. Sniffed here, not with
+// heif_check_filetype(), so a JPEG never loads libheif.
+bool looksLikeHeif(const QByteArray &head);
+
 // Pixel size of the image as displayed (after EXIF orientation / HEIF irot+imir),
 // read from the header only. Invalid when the file can't be read.
 QSize orientedSize(const QString &path);

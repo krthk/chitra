@@ -1,10 +1,6 @@
-// Flattened virtualized row model for 300,000+ photos grouped by capture-local date.
-//
-// Rows are not stored. The model holds a CatalogSnapshot (photos + day groups) and, for the
-// current column count, the first row of every day; a row maps to (day, header or tile row)
-// by binary search. Changing the column count recomputes one offset per day and emits
-// insert/remove at the tail plus dataChanged, never a reset. Catalog updates arrive as day
-// runs and become row inserts/removes at the exact place they happen.
+// Row model for 300,000+ photos by capture-local date. Rows are not stored: a row maps to (day, header or tile row) by
+// binary search over the first row of every day. Changing the column count emits insert/remove at the tail plus
+// dataChanged, never a reset, and catalog updates become row inserts/removes at the exact place they happen.
 
 #pragma once
 
@@ -87,11 +83,8 @@ class PhotoRowModel : public QAbstractListModel {
     // must not rebuild every timeline rail delegate.
     Q_PROPERTY(QVariantList yearBuckets READ yearBuckets NOTIFY yearBucketsChanged)
     Q_PROPERTY(qint64 newCutoffEpochMs READ newCutoffEpochMs WRITE setNewCutoffEpochMs NOTIFY assetsChanged)
-    // Month and year counts change only with the photos, never with the column count
-    // (dateBuckets carries rows, so it does). Layout bindings that decide whether
-    // the timeline shows read these: reading the buckets made the scrubber's width
-    // feed back into itself through the column count (a binding loop on every resize
-    // or view switch that moved the month count across one).
+    // These change only with the photos, never with the column count, unlike dateBuckets: bindings that decide whether the
+    // timeline shows read them, as the buckets made its width feed back into itself through the column count.
     Q_PROPERTY(int monthBucketCount READ monthBucketCount NOTIFY bucketCountsChanged)
     Q_PROPERTY(int yearBucketCount READ yearBucketCount NOTIFY bucketCountsChanged)
     // The nearby photos below a town's own, for the timeline's last stop: their heading and how many.
@@ -114,6 +107,7 @@ public:
         int localDay = 0;
         int startIndex = 0;
         int count = 0;
+        const CatalogSnapshot *snap = nullptr; // whose photos those are; null: no such row
     };
 
     explicit PhotoRowModel(QObject *parent = nullptr);
@@ -265,10 +259,12 @@ private:
     // The day the month's (or year's) first row starts with, else the nearest one's; -1 when empty.
     int dayForYearMonth(int year, int month) const;
     int dayForYear(int year) const;
+    template <typename Distance> int closestDay(Distance distance) const;
+    template <typename Change> void changeRows(int at, int oldRows, int newRows, Change change);
     int firstRowOfDay(int day) const;
     // How many days there are, without the group of the nearby photos.
     int dayCount() const;
-    QString sectionLabel(const CatalogSnapshot &snap, const DayGroup &day) const;
+    QString sectionLabel(const CatalogSnapshot &snap, int localDay) const;
     void applyDenseUpdate(SnapshotPtr next, int firstChangedDay);
     void rebuildBuckets();
     QString formatDayLabel(int localDay) const;

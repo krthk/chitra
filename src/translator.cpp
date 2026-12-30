@@ -12,18 +12,6 @@
 
 namespace {
 
-bool isSharedUserRoot(const QString &path) {
-    const QString clean = QDir::cleanPath(path);
-    const QString home = QDir::cleanPath(QDir::homePath());
-    const QString temp = QDir::cleanPath(QDir::tempPath());
-    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
-    return clean == "/" || clean == "/tmp" || clean == "/var/tmp" || clean == "/var"
-        || clean == "/home" || clean == "/run" || clean == temp
-        || (!runtime.isEmpty() && clean == QDir::cleanPath(runtime))
-        || clean == home || clean == home + "/.config"
-        || clean == home + "/.local" || clean == home + "/.local/state";
-}
-
 bool hasCatalog(const QString &catalogDirectory, const QString &code) {
     return !code.isEmpty() && QFileInfo::exists(catalogDirectory + "/" + code + ".json");
 }
@@ -140,17 +128,6 @@ Translator::Translator(const QString &languageFile, const QString &catalogDirect
     : QTranslator(parent),
       m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),
       m_catalogDirectory(catalogDirectory) {
-    m_debounce.setSingleShot(true);
-    m_debounce.setInterval(80);
-    // Don't restart an armed timer: continuous churn in a watched parent directory
-    // must not starve reload() indefinitely (#515).
-    const auto scheduleReload = [this] {
-        if (!m_debounce.isActive())
-            m_debounce.start();
-    };
-    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, scheduleReload);
-    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, scheduleReload);
-    connect(&m_debounce, &QTimer::timeout, this, &Translator::reload);
     reload();
 }
 
@@ -246,20 +223,9 @@ QString Translator::translate(const char *, const char *sourceText, const char *
 }
 
 void Translator::reload() {
-    const auto paths = m_watcher.files() + m_watcher.directories();
-    if (!paths.isEmpty())
-        m_watcher.removePaths(paths);
-
     // omarchy-language replaces the file, which drops it from the watch, and a
-    // first pick creates it, and maybe its directory; watch the nearest
-    // existing directory too unless it is a shared user root (~/.config, $HOME).
-    QString directory = QFileInfo(m_languageFile).absolutePath();
-    while (!QFileInfo::exists(directory) && directory != "/")
-        directory = QFileInfo(directory).absolutePath();
-    if (QFileInfo::exists(directory) && !isSharedUserRoot(directory))
-        m_watcher.addPath(directory);
-    if (QFileInfo::exists(m_languageFile))
-        m_watcher.addPath(m_languageFile);
+    // first pick creates it, and maybe its directory: watch the nearest existing one too.
+    m_watcher.watch({PathWatcher::nearestExisting(QFileInfo(m_languageFile).absolutePath()), m_languageFile});
 
     // Catalogs are compiled in, so only a different language needs a reload.
     const bool hasLanguageFile = QFileInfo::exists(m_languageFile);

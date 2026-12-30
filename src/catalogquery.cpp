@@ -11,8 +11,6 @@
 #include <QVariant>
 #include <QtEndian>
 
-#include <sqlite3.h>
-
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -27,6 +25,7 @@
 #include "indexreader.h"
 #include "places.h"
 #include "regions.h"
+#include "sqlstatement.h"
 
 namespace chitra::query {
 
@@ -132,69 +131,34 @@ qsizetype closestOf(const QVector<MapTown> &towns, double lat, double lon) {
 }
 
 // A prepared statement with its values bound in order to the '?' placeholders.
-class Statement {
+class Statement : public SqlStatement {
 public:
-    Statement(sqlite3 *db, const QString &sql, const QVariantList &values = {}) : m_db(db) {
-        const QByteArray utf8 = sql.toUtf8();
-        m_rc = sqlite3_prepare_v2(db, utf8.constData(), int(utf8.size()), &m_stmt, nullptr);
-        bind(values);
-    }
-    ~Statement() { sqlite3_finalize(m_stmt); }
-    Statement(const Statement &) = delete;
-    Statement &operator=(const Statement &) = delete;
+    Statement(sqlite3 *db, const QString &sql, const QVariantList &values = {}) : SqlStatement(db, sql) { bind(values); }
 
     // From the start, with other values.
     void again(const QVariantList &values) {
-        m_rc = sqlite3_reset(m_stmt);
+        SqlStatement::again();
         bind(values);
     }
-
-    bool next() {
-        if (m_rc != SQLITE_OK && m_rc != SQLITE_ROW)
-            return false;
-        m_rc = sqlite3_step(m_stmt);
-        return m_rc == SQLITE_ROW;
-    }
     // After the last next(): false (with a message) if the statement failed.
-    bool check(QString *error) const {
-        if (m_rc == SQLITE_DONE)
-            return true;
-        if (error)
-            *error = readError(QString::fromUtf8(sqlite3_errmsg(m_db)));
-        return false;
+    bool check(QString *message) const {
+        if (!done() && message)
+            *message = readError(error());
+        return done();
     }
-
-    QString text(int col) const {
-        const unsigned char *value = sqlite3_column_text(m_stmt, col);
-        return value ? QString::fromUtf8(reinterpret_cast<const char *>(value), sqlite3_column_bytes(m_stmt, col))
-                     : QString();
-    }
-    std::string_view bytes(int col) const { // until the next next()
-        const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(m_stmt, col));
-        return {value ? value : "", size_t(sqlite3_column_bytes(m_stmt, col))};
-    }
-    qint64 integer(int col) const { return sqlite3_column_int64(m_stmt, col); }
-    double real(int col) const { return sqlite3_column_double(m_stmt, col); }
-    bool isNull(int col) const { return sqlite3_column_type(m_stmt, col) == SQLITE_NULL; }
 
 private:
     void bind(const QVariantList &values) {
-        for (int i = 0; m_rc == SQLITE_OK && i < values.size(); ++i) {
+        for (int i = 0; i < values.size(); ++i) {
             const QVariant &value = values.at(i);
-            if (value.typeId() == QMetaType::Double) {
-                m_rc = sqlite3_bind_double(m_stmt, i + 1, value.toDouble());
-            } else if (value.typeId() == QMetaType::QString) {
-                const QByteArray text = value.toString().toUtf8();
-                m_rc = sqlite3_bind_text(m_stmt, i + 1, text.constData(), int(text.size()), SQLITE_TRANSIENT);
-            } else {
-                m_rc = sqlite3_bind_int64(m_stmt, i + 1, value.toLongLong());
-            }
+            if (value.typeId() == QMetaType::Double)
+                set(i + 1, value.toDouble());
+            else if (value.typeId() == QMetaType::QString)
+                set(i + 1, value.toString());
+            else
+                set(i + 1, value.toLongLong());
         }
     }
-
-    sqlite3 *m_db;
-    sqlite3_stmt *m_stmt = nullptr;
-    int m_rc = SQLITE_ERROR;
 };
 
 QString toString(std::string_view text) {
@@ -357,23 +321,20 @@ bool Catalog::open(QString *error, Upgrade upgrade) {
     if (upgrade == Upgrade::WhenAlone ? !m_db->upgradeAndOpenReadOnly(error, [&] { return whatElseUsesTheLibrary(dataDir); })
                                       : !m_db->openReadOnly(error))
         return false;
-    sqlite3_create_function(m_db->handle(), "chitra_km", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nullptr,
-                            sqlDistanceKm, nullptr, nullptr);
-    sqlite3_create_function(m_db->handle(), "chitra_in_region", 3, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
-                            m_regions.get(), sqlInRegion, nullptr, nullptr);
-    sqlite3_create_function(m_db->handle(), "chitra_in_feature", 3, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
-                            m_places.get(), sqlInFeature, nullptr, nullptr);
-    sqlite3_create_function(m_db->handle(), "chitra_country", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
-                            m_regions.get(), sqlCountry, nullptr, nullptr);
-    sqlite3_create_function(m_db->handle(), "chitra_state", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
-                            m_regions.get(), sqlState, nullptr, nullptr);
+    const auto add = [this](const char *name, int arguments, void *data, void (*function)(sqlite3_context *, int, sqlite3_value **)) {
+        sqlite3_create_function(m_db->handle(), name, arguments, SQLITE_UTF8 | SQLITE_DETERMINISTIC, data, function, nullptr, nullptr);
+    };
+    add("chitra_km", 4, nullptr, sqlDistanceKm);
+    add("chitra_in_region", 3, m_regions.get(), sqlInRegion);
+    add("chitra_in_feature", 3, m_places.get(), sqlInFeature);
+    add("chitra_country", 2, m_regions.get(), sqlCountry);
+    add("chitra_state", 2, m_regions.get(), sqlState);
     // chitra_place(latitude, longitude): the "place" of search(). The map is loaded for the first one.
-    sqlite3_create_function(m_db->handle(), "chitra_place", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, this,
-                            [](sqlite3_context *context, int, sqlite3_value **v) {
-                                if (hasLocation(v))
-                                    resultName(context, static_cast<Catalog *>(sqlite3_user_data(context))->basemap()
-                                                            .nearestPlaceName(sqlite3_value_double(v[0]), sqlite3_value_double(v[1])));
-                            }, nullptr, nullptr);
+    add("chitra_place", 2, this, [](sqlite3_context *context, int, sqlite3_value **v) {
+        if (hasLocation(v))
+            resultName(context, static_cast<Catalog *>(sqlite3_user_data(context))->basemap()
+                                    .nearestPlaceName(sqlite3_value_double(v[0]), sqlite3_value_double(v[1])));
+    });
     return true;
 }
 
@@ -582,23 +543,21 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
     view.mediaKinds = bit > 0 ? bit : 0;
 
     QStringList where{QStringLiteral("a.is_deleted = 0 AND a.is_hidden = 0")};
+    const auto narrow = [&](const QString &sql, const QVariantList &values) {
+        where << sql;
+        scope->values << values;
+    };
 
     if (!f.album.isEmpty()) {
         QVector<AlbumInfo> all;
         if (!listAlbums(&all, error))
             return false;
         QVector<AlbumInfo> matches;
-        for (const AlbumInfo &album : std::as_const(all)) {
-            if (album.kind != QLatin1String("folder") && album.albumId == f.album)
-                matches << album;
-        }
-        if (matches.isEmpty()) {
-            for (const AlbumInfo &album : std::as_const(all)) {
-                if (album.kind != QLatin1String("folder")
-                    && album.title.compare(f.album, Qt::CaseInsensitive) == 0)
-                    matches << album;
-            }
-        }
+        all.removeIf([](const AlbumInfo &album) { return album.kind == QLatin1String("folder"); });
+        std::copy_if(all.cbegin(), all.cend(), std::back_inserter(matches), [&](const AlbumInfo &album) { return album.albumId == f.album; });
+        if (matches.isEmpty())
+            std::copy_if(all.cbegin(), all.cend(), std::back_inserter(matches),
+                         [&](const AlbumInfo &album) { return album.title.compare(f.album, Qt::CaseInsensitive) == 0; });
         if (matches.isEmpty()) {
             *error = QStringLiteral("no album with the title or id \"%1\" (see `chitra albums`)").arg(f.album);
             return false;
@@ -621,8 +580,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         // CROSS JOIN: read the memberships, then each asset by primary key (see listAlbums).
         scope->from = QStringLiteral("album_assets aa CROSS JOIN assets a "
                                      "ON a.source_id = aa.source_id AND a.asset_id = aa.asset_id");
-        where << QStringLiteral("aa.source_id = ? AND aa.album_id = ?");
-        scope->values << view.albumSourceId << view.albumId;
+        narrow(QStringLiteral("aa.source_id = ? AND aa.album_id = ?"), {view.albumSourceId, view.albumId});
     } else {
         scope->from = QStringLiteral("assets a");
         // The unary + keeps SQLite on the date-order index. An index that starts with the source
@@ -644,10 +602,8 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         scope->values.prepend(jsonList(f.albums.first()));
         joined = 1;
     }
-    for (const QStringList &ids : f.albums.mid(joined)) {
-        where << QStringLiteral("(a.source_id, a.asset_id) IN (%1)").arg(kAnyAlbum);
-        scope->values << jsonList(ids);
-    }
+    for (const QStringList &ids : f.albums.mid(joined))
+        narrow(QStringLiteral("(a.source_id, a.asset_id) IN (%1)").arg(kAnyAlbum), {jsonList(ids)});
     if (ranked) {
         // Each ranked photo by primary key, then its membership.
         scope->from = QStringLiteral("ranked r CROSS JOIN assets a ON a.source_id = r.source_id AND a.asset_id = r.asset_id");
@@ -660,25 +616,18 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         where << QStringLiteral("(a.media_kinds & %1) = 0").arg(int(MediaVideo));
     for (const int kind : f.mediaKinds)
         where << QStringLiteral("(a.media_kinds & %1) != 0").arg(kind);
-    if (f.from.isValid()) {
-        where << QStringLiteral("a.local_day >= ?");
-        scope->values << f.from.year() * 10000 + f.from.month() * 100 + f.from.day();
-    }
-    if (f.to.isValid()) {
-        where << QStringLiteral("a.local_day > 0 AND a.local_day <= ?"); // 0: no date
-        scope->values << f.to.year() * 10000 + f.to.month() * 100 + f.to.day();
-    }
+    if (f.from.isValid())
+        narrow(QStringLiteral("a.local_day >= ?"), {f.from.year() * 10000 + f.from.month() * 100 + f.from.day()});
+    if (f.to.isValid())
+        narrow(QStringLiteral("a.local_day > 0 AND a.local_day <= ?"), {f.to.year() * 10000 + f.to.month() * 100 + f.to.day()}); // 0: no date
 
     if (f.noLocation)
         where << QStringLiteral("(a.latitude IS NULL OR a.longitude IS NULL)");
-    if (f.windowMs > 0 && f.aroundMs != 0) {
-        where << QStringLiteral("a.capture_epoch_ms != 0 AND a.capture_epoch_ms BETWEEN ? AND ?");
-        scope->values << (f.aroundMs - f.windowMs) << (f.aroundMs + f.windowMs);
-    }
-    if (!f.excludeId.isEmpty()) {
-        where << QStringLiteral("a.asset_id != ?");
-        scope->values << f.excludeId;
-    }
+    if (f.windowMs > 0 && f.aroundMs != 0)
+        narrow(QStringLiteral("a.capture_epoch_ms != 0 AND a.capture_epoch_ms BETWEEN ? AND ?"), 
+               {f.aroundMs - f.windowMs, f.aroundMs + f.windowMs});
+    if (!f.excludeId.isEmpty())
+        narrow(QStringLiteral("a.asset_id != ?"), {f.excludeId});
 
     // Places named together mean either one, as in the search field (#697, #788): a country or state by its
     // outline, a town by the photos named after it, a park or another feature by its outline, a city by a circle.
@@ -814,11 +763,9 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
             scope->values << south << north;
         }
     }
-    if (!f.notTowns.isEmpty()) { // as a town's photos are found, by the row of each
-        where << QStringLiteral("NOT EXISTS (SELECT 1 FROM asset_towns o WHERE o.asset_row = a.rowid AND o.latitude = a.latitude "
-                                "AND o.longitude = a.longitude AND o.town IN (SELECT value FROM json_each(?)))");
-        scope->values << jsonList(f.notTowns);
-    }
+    if (!f.notTowns.isEmpty()) // as a town's photos are found, by the row of each
+        narrow(QStringLiteral("NOT EXISTS (SELECT 1 FROM asset_towns o WHERE o.asset_row = a.rowid AND o.latitude = a.latitude "
+                                "AND o.longitude = a.longitude AND o.town IN (SELECT value FROM json_each(?)))"), {jsonList(f.notTowns)});
     if (byPlace && located)
         scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
 
@@ -829,18 +776,12 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         else
             scope->from += QStringLiteral(" JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id");
         scope->detailsJoined = true;
-        if (!f.camera.isEmpty()) {
-            where << QStringLiteral("instr(lower(d.camera_make || ' ' || d.camera_model), lower(?)) > 0");
-            scope->values << f.camera;
-        }
-        for (const QString &camera : f.cameras) {
-            where << QStringLiteral("d.camera_make || ' ' || d.camera_model = ?");
-            scope->values << camera;
-        }
-        if (!f.lens.isEmpty()) {
-            where << QStringLiteral("instr(lower(d.lens_model), lower(?)) > 0");
-            scope->values << f.lens;
-        }
+        if (!f.camera.isEmpty())
+            narrow(QStringLiteral("instr(lower(d.camera_make || ' ' || d.camera_model), lower(?)) > 0"), {f.camera});
+        for (const QString &camera : f.cameras)
+            narrow(QStringLiteral("d.camera_make || ' ' || d.camera_model = ?"), {camera});
+        if (!f.lens.isEmpty())
+            narrow(QStringLiteral("instr(lower(d.lens_model), lower(?)) > 0"), {f.lens});
     }
 
     scope->where = where.join(QStringLiteral(" AND "))
@@ -1519,27 +1460,19 @@ Matches Catalog::matchInRead(const Filters &filters, IndexReader &index, const I
 QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error) {
     const ReadTransaction transaction(*m_db);
     Matches matches = matchInRead(filters, index, wanted, page, error);
-    if (!wanted.words.isEmpty()) { // only for this page: with a common word it takes longer than the search
-        for (Matches::Match &photo : matches.photos) {
-            QString text;
-            if (!index.textAround(wanted.words, photo.textRow, &text)) {
-                *error = index.failure().message;
-                return {};
-            }
+    // Only for this page: with a common word it takes longer than the search. Without words, what is written in the
+    // photo is shown when it raised its score (#594).
+    const bool byWords = !wanted.words.isEmpty();
+    for (Matches::Match &photo : matches.photos) {
+        if (!byWords && (wanted.description.isEmpty() || photo.textRow <= 0))
+            continue;
+        QString text;
+        if (!(byWords ? index.textAround(wanted.words, photo.textRow, &text) : index.evidenceAround(wanted.description, photo.textRow, &text))) {
+            *error = index.failure().message;
+            return {};
+        }
+        if (byWords || !text.isEmpty())
             photo.ocr = text;
-        }
-    } else if (!wanted.description.isEmpty()) { // surface OCR snippets when #594 implicit text evidence boosted a hit
-        for (Matches::Match &photo : matches.photos) {
-            if (photo.textRow <= 0)
-                continue;
-            QString text;
-            if (!index.evidenceAround(wanted.description, photo.textRow, &text)) {
-                *error = index.failure().message;
-                return {};
-            }
-            if (!text.isEmpty())
-                photo.ocr = text;
-        }
     }
     if (!error->isEmpty())
         return {};
@@ -1644,47 +1577,19 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
         scope.values.prepend(QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact)));
     }
 
-    QString key, byName;
-    switch (by) {
-    case StatsBy::Camera:
-        byName = QStringLiteral("camera");
-        key = QStringLiteral("COALESCE(d.camera_make, ''), COALESCE(d.camera_model, '')");
-        break;
-    case StatsBy::Lens:
-        byName = QStringLiteral("lens");
-        key = QStringLiteral("'', COALESCE(d.lens_model, '')");
-        break;
-    case StatsBy::Year:
-        byName = QStringLiteral("year");
-        key = QStringLiteral("'', NULLIF(a.local_day / 10000, 0)");
-        break;
-    case StatsBy::Month:
-        byName = QStringLiteral("month");
-        key = QStringLiteral("'', NULLIF(a.local_day / 100, 0)");
-        break;
-    case StatsBy::Day:
-        byName = QStringLiteral("day");
-        key = QStringLiteral("'', NULLIF(a.local_day, 0)");
-        break;
-    case StatsBy::Kind:
-        byName = QStringLiteral("kind");
-        key = QStringLiteral("'', a.media_kinds");
-        break;
-    case StatsBy::Country:
-        byName = QStringLiteral("country");
-        key = QStringLiteral("'', chitra_country(a.latitude, a.longitude)");
-        break;
-    case StatsBy::State:
-        byName = QStringLiteral("state");
-        key = QStringLiteral("'', chitra_state(a.latitude, a.longitude)");
-        break;
-    case StatsBy::Place:
-        byName = QStringLiteral("place");
-        break;
-    case StatsBy::Person: // no column: each photo, to be looked up in the index
-        byName = QStringLiteral("person");
-        break;
-    }
+    static constexpr const char *kKeys[] = {
+        "COALESCE(d.camera_make, ''), COALESCE(d.camera_model, '')",
+        "'', COALESCE(d.lens_model, '')",
+        "'', NULLIF(a.local_day / 10000, 0)",
+        "'', NULLIF(a.local_day / 100, 0)",
+        "'', NULLIF(a.local_day, 0)",
+        "'', a.media_kinds",
+        "'', chitra_country(a.latitude, a.longitude)",
+        "'', chitra_state(a.latitude, a.longitude)",
+        "", // place: below
+        "", // person, no column: each photo, to be looked up in the index
+    };
+    QString key = QLatin1String(kKeys[int(by)]);
     if ((by == StatsBy::Camera || by == StatsBy::Lens) && !scope.detailsJoined)
         scope.from += QStringLiteral(" LEFT JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id");
     if (by == StatsBy::Place) {
@@ -1806,7 +1711,7 @@ QJsonObject Catalog::stats(StatsBy by, const Filters &filters, QString *error, I
         };
     }
     QJsonObject result{
-        {QStringLiteral("by"), byName}, {QStringLiteral("total"), total}, {QStringLiteral("groups"), out}};
+        {QStringLiteral("by"), QLatin1String(kStatsByNames[int(by)])}, {QStringLiteral("total"), total}, {QStringLiteral("groups"), out}};
     if (!scope.area.isEmpty())
         result.insert(QStringLiteral("area"), scope.area);
     if (!weakPeople.isEmpty() && total > 0)
@@ -2171,7 +2076,7 @@ struct Catalog::Person {
     QStringList others; // who was merged into them
 };
 
-bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
+bool Catalog::readPeople(QHash<QString, Person> *people, Crops withCrops, QString *error) {
     QHash<QString, QString> targets;
     Statement rows(m_db->handle(),
                    QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
@@ -2190,6 +2095,8 @@ bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
         if (const auto root = people->find(into); person->merged && root != people->end())
             root->others << person.key();
     }
+    if (withCrops == Crops::No)
+        return true;
     Statement crops(m_db->handle(), QStringLiteral("SELECT person_id, crop_id, cached FROM face_crops WHERE source_id = 'icloud'"));
     while (crops.next()) {
         const auto person = people->find(resolved(crops.text(0)));
@@ -2204,7 +2111,7 @@ bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
 
 bool Catalog::readFaces(const QVector<QStringList> &names, IndexReader &index, IndexReader::People *people, QString *error) {
     QHash<QString, Person> all;
-    if (!readPeople(&all, error))
+    if (!readPeople(&all, Crops::Yes, error))
         return false;
     QVector<PersonFaces> named;
     for (auto person = all.cbegin(); person != all.cend(); ++person) {
@@ -2294,7 +2201,7 @@ IndexReader::PeopleCounts Catalog::countPhotos(Library library, IndexReader &ind
 QJsonObject Catalog::people(bool unnamed, QString *error) {
     const ReadTransaction transaction(*m_db);
     QHash<QString, Person> all;
-    if (!readPeople(&all, error))
+    if (!readPeople(&all, Crops::Yes, error))
         return {};
 
     QStringList ids;
@@ -2325,7 +2232,22 @@ QJsonObject Catalog::people(bool unnamed, QString *error) {
     return {{QStringLiteral("people"), list}};
 }
 
+// What cachedPath() asks of a photo: three checksums from that column on.
+static LightAsset cacheKeysOf(const QString &source, const QString &id, const Statement &row, int column) {
+    LightAsset asset;
+    asset.sourceId = source;
+    asset.assetId = id;
+    asset.editedChecksum = row.text(column);
+    asset.thumbChecksum = row.text(column + 1);
+    asset.originalChecksum = row.text(column + 2);
+    return asset;
+}
+
 QString Catalog::cachedPath(const LightAsset &asset, CacheTier tier, QString *error) const {
+    // Without an original in iCloud, sync caches the next best version in its place, under
+    // the photo's own key. Only an entry under the original's checksum is the original.
+    if (tier == CacheTier::Original)
+        return CacheManager::findPath(*m_db, m_cacheDir, asset.originalChecksum, tier, error);
     for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
         const QString path = CacheManager::findPath(*m_db, m_cacheDir, key, tier, error);
         if (!path.isEmpty())
@@ -2354,21 +2276,12 @@ CachedFile Catalog::find(const QString &id, const QVector<CacheTier> &tiers, QSt
     file.filename = row.text(1);
     file.captureEpochMs = row.integer(2);
     file.tzOffsetSec = int(row.integer(3));
-    LightAsset asset;
-    asset.sourceId = file.source;
-    asset.assetId = id;
-    asset.editedChecksum = row.text(4);
-    asset.thumbChecksum = row.text(5);
-    asset.originalChecksum = row.text(6);
+    const LightAsset asset = cacheKeysOf(file.source, id, row, 4);
     file.hasOriginal = !asset.originalChecksum.isEmpty();
     file.isVideo = (row.integer(7) & MediaVideo) != 0;
     QString cacheError;
     for (const CacheTier tier : tiers) {
-        // Without an original in iCloud, sync caches the next best version in its place, under
-        // the photo's own key. Only an entry under the original's checksum is the original.
-        file.path = tier == CacheTier::Original
-            ? CacheManager::findPath(*m_db, m_cacheDir, asset.originalChecksum, tier, &cacheError)
-            : cachedPath(asset, tier, &cacheError);
+        file.path = cachedPath(asset, tier, &cacheError);
         file.tier = tier;
         if (!file.path.isEmpty() || !cacheError.isEmpty())
             break;
@@ -2419,19 +2332,11 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
         out.insert(QStringLiteral("added"), isoTime(row.integer(c), tz));
         out.insert(QStringLiteral("edited"), row.integer(c + 1) != 0);
 
-        LightAsset asset;
-        asset.sourceId = source;
-        asset.assetId = id;
-        asset.editedChecksum = row.text(c + 2);
-        asset.thumbChecksum = row.text(c + 3);
-        asset.originalChecksum = row.text(c + 4);
+        const LightAsset asset = cacheKeysOf(source, id, row, c + 2);
         QJsonObject files;
         QString cacheError;
         const auto addFile = [&](const char *name, CacheTier tier) {
-            // As in find(): only an entry under the original's checksum is the original.
-            const QString path = tier == CacheTier::Original
-                ? CacheManager::findPath(*m_db, m_cacheDir, asset.originalChecksum, tier, &cacheError)
-                : cachedPath(asset, tier, &cacheError);
+            const QString path = cachedPath(asset, tier, &cacheError);
             files.insert(QLatin1String(name), path.isEmpty() ? QJsonValue() : QJsonValue(path));
         };
         addFile("preview", CacheTier::Preview);
@@ -2500,41 +2405,29 @@ QJsonObject Catalog::info(const QStringList &ids, bool withGps, QString *error) 
 }
 
 bool Catalog::addInfoPeople(QJsonObject *result, IndexReader &index, QString *error) {
-    bool has = false;
-    if (!index.hasFaces(&has)) {
+    const auto indexFailed = [&] {
         *error = index.failure().message;
         return false;
-    }
+    };
+    bool has = false, named = false;
+    if (!index.hasFaces(&has))
+        return indexFailed();
     if (!has)
         return true;
-    bool named = false;
-    if (!index.hasStoredNames(&named)) {
-        *error = index.failure().message;
-        return false;
-    }
+    if (!index.hasStoredNames(&named))
+        return indexFailed();
     const ReadTransaction transaction(*m_db);
     QHash<QByteArray, QString> personNames;
     IndexReader::People everyone;
     if (named) {
-        struct Entry {
-            QString name;
-            bool pet = false;
-        };
-        QHash<QString, Entry> entries;
-        QHash<QString, QString> targets;
-        Statement rows(m_db->handle(),
-                       QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
-                                      "merge_target, detection_type FROM people WHERE source_id = 'icloud'"));
-        while (rows.next()) {
-            entries.insert(rows.text(0), {rows.text(1), rows.integer(3) == 3});
-            targets.insert(rows.text(0), rows.text(2));
-        }
-        if (!rows.check(error))
+        QHash<QString, Person> all;
+        if (!readPeople(&all, Crops::No, error))
             return false;
-        for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
-            const Entry &root = entries.value(CatalogDb::mergedInto(targets, it.key()));
-            if (!root.pet && !root.name.isEmpty())
-                personNames.insert(it.key().toUtf8(), root.name);
+        for (auto person = all.cbegin(); person != all.cend(); ++person) {
+            if (person->merged || person->pet || person->name.isEmpty())
+                continue;
+            for (const QString &id : QStringList{person.key()} + person->others)
+                personNames.insert(id.toUtf8(), person->name);
         }
     } else if (!readFaces({}, index, &everyone, error)) {
         return false;
@@ -2549,10 +2442,8 @@ bool Catalog::addInfoPeople(QJsonObject *result, IndexReader &index, QString *er
         QVector<IndexReader::PhotoPerson> found;
         const bool ok = named ? index.readNamedPeopleOf(personNames, source, id, &found)
                               : index.readPeopleOf(everyone, source, id, &found);
-        if (!ok) {
-            *error = index.failure().message;
-            return false;
-        }
+        if (!ok)
+            return indexFailed();
         QJsonArray list;
         for (const IndexReader::PhotoPerson &person : std::as_const(found))
             list << QJsonObject{{QStringLiteral("name"), person.name}, {QStringLiteral("score"), person.score}};

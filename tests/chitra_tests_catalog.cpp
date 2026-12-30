@@ -2591,6 +2591,9 @@ serve(auth_resume=lambda msg: auth(apple_id='qa@example.com'), sync_start=sync_s
 
             QVERIFY(db.upsertAlbum({"icloud_shared", "sh-hike", "SharedStream:sh-hike", "shared", "Weekend Hike", "", 0, true, "sh-1", 2}));
             QVERIFY(db.replaceAlbumAssets("icloud_shared", "sh-hike", {"sh-1", "sh-2"}));
+            // An ID is one album's only within its source.
+            QVERIFY(db.upsertAlbum({"icloud_shared", "alb-kyoto", "SharedStream:alb-kyoto", "shared", "Kyoto Friends", "", 1, true, "sh-1", 1}));
+            QVERIFY(db.replaceAlbumAssets("icloud_shared", "alb-kyoto", {"sh-1"}));
         }
 
         chitra::Backend backend(opts, new FakeFilePicker);
@@ -2607,7 +2610,7 @@ serve(auth_resume=lambda msg: auth(apple_id='qa@example.com'), sync_start=sync_s
         QCOMPARE(backend.userAlbums().at(1).toMap().value("depth").toInt(), 1);
         QCOMPARE(backend.userAlbums().at(1).toMap().value("itemCount").toInt(), 2);
 
-        QCOMPARE(backend.sharedAlbums().size(), 1);
+        QCOMPARE(backend.sharedAlbums().size(), 2);
         QCOMPARE(backend.sharedAlbums().at(0).toMap().value("albumId").toString(), QString("sh-hike"));
         QCOMPARE(backend.sharedAlbums().at(0).toMap().value("itemCount").toInt(), 2);
 
@@ -2629,6 +2632,16 @@ serve(auth_resume=lambda msg: auth(apple_id='qa@example.com'), sync_start=sync_s
         QTRY_COMPARE(backend.rowModel()->assetAt(0).value("sourceId").toString(), QString("icloud_shared"));
         QCOMPARE(backend.totalCount(), 2);
         QCOMPARE(backend.allCount(), 3);
+
+        backend.openAlbum("icloud_shared", "alb-kyoto");
+        QCOMPARE(backend.activeAlbumTitle(), QString("Kyoto Friends"));
+        backend.goBack();
+        QCOMPARE(backend.activeAlbumTitle(), QString("Weekend Hike"));
+        backend.goBack();
+        QCOMPARE(backend.activeAlbumTitle(), QString("Kyoto"));
+        backend.goForward();
+        backend.goForward();
+        QCOMPARE(backend.activeAlbumTitle(), QString("Kyoto Friends"));
     }
 
     // Q28: a media-type row shows exactly the library photos with that media_kinds bit,

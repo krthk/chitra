@@ -1724,6 +1724,18 @@ private slots:
         for (const QJsonValue &person : catalog.people(false, &error).value("people").toArray())
             listed << person["id"].toString();
         QCOMPARE(listed, QStringList({"a", "b", "rex", "r1", "z"}));
+
+        // One whose pictures can't be read is told of, and costs those after them nothing.
+        QVERIFY(execSql(dbPath, "UPDATE face_crops SET cached = 1 WHERE crop_id = 'c8'; ALTER TABLE face_crops RENAME TO crops;"
+                                "CREATE VIEW face_crops AS SELECT source_id, person_id, crop_id, checksum, "
+                                "abs(CASE person_id WHEN 'b' THEN -9223372036854775807 - 1 ELSE cached END) AS cached FROM crops;"));
+        QVERIFY(db.beginRead());
+        QStringList pictures;
+        for (const chitra::NamedPerson &person : db.loadNamedPeople())
+            pictures << person.crop;
+        QCOMPARE(pictures, QStringList({"c0", "", "", "", "c8"}));
+        QVERIFY(db.readFailed());
+        db.endRead();
     }
 
     void faceImageIsCutToACircle() {

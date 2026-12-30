@@ -1,14 +1,10 @@
-// One disk limit for every cached photo file: thumbnails plus Tier 2 (display,
-// video and original). Auto by default, sized from the cache disk, and lowered
-// when that disk fills up.
+// One disk limit for every cached photo file: thumbnails plus Tier 2 (display, video and original).
 //
 // The limit is min(ceiling, cache + free - reserve), never below kFloorBytes:
 // - ceiling: the user's fixed cache.limit_gb, or Auto = kAutoDiskShare of the disk;
-// - cache + free - reserve: how big the cache could be while kReserveDiskShare of
-//   the disk stays free. The cache's own size is part of it, so growing the cache
-//   doesn't move the limit; only other files filling the disk do.
-// Thumbnails may take up to kThumbShare of the limit (ThumbnailCap keeps the
-// newest); Tier 2 gets the rest.
+// - cache + free - reserve: how big the cache could be while kReserveDiskShare of the disk stays free. The cache's own
+//   size is part of it, so growing the cache doesn't move the limit; only other files filling the disk do.
+// Thumbnails may take up to kThumbShare of the limit (ThumbnailCap keeps the newest); Tier 2 gets the rest.
 
 #pragma once
 
@@ -46,10 +42,8 @@ std::optional<qint64> fixedBytes(const QVariant &limitGb);
 // bench measures browsing, not eviction.
 bool diskGuardEnabled();
 
-// diskTotal <= 0 means the disk size is unknown (Auto falls back to kUnknownDiskBytes);
-// diskFree < 0 means free space is unknown, and the low-disk guard is skipped.
-// Existing previews/working copies count toward disk use and are reserved before
-// assigning evictable thumbnail and Tier 2 room. Existing previews are never evicted.
+// diskTotal <= 0: unknown (Auto takes kUnknownDiskBytes). diskFree < 0: unknown, so no low-disk guard. Existing
+// previews are never evicted, so their room is reserved first.
 CacheLimit compute(std::optional<qint64> fixedBytes, qint64 diskTotal, qint64 diskFree, qint64 thumbBytes,
                    qint64 tier2Bytes, qint64 previewBytes = 0);
 

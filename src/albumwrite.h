@@ -1,7 +1,6 @@
-// Puts photos in an iCloud album: one that exists, one it creates first, or a Shared Album. At most
-// one album_create and then one album_add, or one shared_album_add, each sent once: whatever happens
-// to the answer, nothing is sent again. Shared by AlbumProposal and AlbumPicker, which ask the user first and say how
-// it went. See docs/architecture.md, "Adding to albums".
+// Puts photos in an iCloud album: one that exists, one it creates first, or a Shared Album. Each command is sent
+// once, whatever happens to the answer. AlbumProposal and AlbumPicker ask the user first and say how it went. See
+// docs/architecture.md, "Adding to albums".
 
 #pragma once
 

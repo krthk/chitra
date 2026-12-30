@@ -1,6 +1,7 @@
 #include "recorder.h"
 
 #include "config.h"
+#include "processfd.h"
 
 #include <QDate>
 #include <QDateTime>
@@ -121,8 +122,8 @@ struct Copy {
 struct State {
     QString dir;
     QString ringDir; // ringDirectory(dir), when the ring is a file there
-    int lockFd = -1; // <ringDir>/lock, held while recording into the ring file
-    int fd = -1;
+    Fd lock; // <ringDir>/lock, held while recording into the ring file
+    Fd file;
     bool fileBacked = false;
     char *map = nullptr;
     Header *hdr = nullptr;
@@ -174,12 +175,18 @@ int64_t g_mainNs = 0;
 // Holds the state for one producer: stop() waits until none holds it.
 struct Use {
     State *s = nullptr;
+    const bool counted = on(); // off, as mostly, it costs one relaxed load
     Use() {
+        if (!counted)
+            return;
         g_users.fetch_add(1, std::memory_order_seq_cst);
         if (detail::g_on.load(std::memory_order_seq_cst))
             s = g_state;
     }
-    ~Use() { g_users.fetch_sub(1, std::memory_order_release); }
+    ~Use() {
+        if (counted)
+            g_users.fetch_sub(1, std::memory_order_release);
+    }
     explicit operator bool() const { return s != nullptr; }
 };
 
@@ -318,53 +325,9 @@ void appendEscaped(QByteArray &out, const char *data, size_t len) {
     }
 }
 
-const char *milestoneName(uint8_t m) {
-    switch (Milestone(m)) {
-    case Milestone::Main: return "main";
-    case Milestone::QmlLoaded: return "qml_loaded";
-    case Milestone::FirstFrame: return "first_frame";
-    case Milestone::CatalogReady: return "catalog_ready";
-    }
-    return "unknown";
-}
-
-const char *inputName(uint8_t k) {
-    switch (InputKind(k)) {
-    case InputKind::Click: return "click";
-    case InputKind::DoubleClick: return "dblclick";
-    case InputKind::Key: return "key";
-    case InputKind::Wheel: return "wheel";
-    }
-    return "unknown";
-}
-
-const char *tierName(uint8_t t) {
-    switch (ImageTier(t)) {
-    case ImageTier::Thumb: return "thumb";
-    case ImageTier::Preview: return "preview";
-    case ImageTier::Display: return "display";
-    case ImageTier::Region: return "region";
-    }
-    return "unknown";
-}
-
-const char *fromName(uint8_t f) {
-    switch (ImageFrom(f)) {
-    case ImageFrom::Memory: return "memory";
-    case ImageFrom::Disk: return "disk";
-    case ImageFrom::Download: return "download";
-    }
-    return "unknown";
-}
-
-const char *focusName(uint8_t f) {
-    switch (Focus(f)) {
-    case Focus::Active: return "active";
-    case Focus::Inactive: return "inactive";
-    case Focus::Hidden: return "hidden";
-    case Focus::Shown: return "shown";
-    }
-    return "unknown";
+// The name of an enum's value, of those it has in order.
+const char *nameOf(uint8_t value, std::initializer_list<const char *> names) {
+    return value < names.size() ? names.begin()[value] : "unknown";
 }
 
 const char *levelName(uint8_t l) {
@@ -434,7 +397,7 @@ struct Converter {
 
     void inputLine(const Copy &c, int64_t frameAt) const {
         begin("input", c.t);
-        word("kind", inputName(c.a));
+        word("kind", nameOf(c.a, {"click", "dblclick", "key", "wheel"}));
         str("target", c.s0);
         if (InputKind(c.a) == InputKind::Key) {
             if (c.s1)
@@ -457,12 +420,17 @@ struct Converter {
     // Inputs that began at or before cutoff and still have no frame: null frame_ms. A press
     // still waiting for its release goes only when all is set (the end, or no room left).
     void expire(int64_t cutoff, bool all = false) const {
+        settle(cutoff, all, -1);
+    }
+
+    // Lines for the inputs that wait since then, with the frame each got (-1: none).
+    void settle(int64_t cutoff, bool heldToo, int64_t frameAt) const {
         auto keep = pending->begin();
-        for (auto it = pending->begin(); it != pending->end(); ++it) {
-            if (it->t <= cutoff && (all || it->n1 != kHeldPress))
-                inputLine(*it, -1);
+        for (const Copy &c : *pending) {
+            if (c.t <= cutoff && (heldToo || c.n1 != kHeldPress))
+                inputLine(c, frameAt);
             else
-                *keep++ = *it;
+                *keep++ = c;
         }
         pending->erase(keep, pending->end());
     }
@@ -484,17 +452,9 @@ struct Converter {
             else
                 pending->push_back(c);
             return;
-        case kInputFrame: {
-            auto keep = pending->begin();
-            for (auto it = pending->begin(); it != pending->end(); ++it) {
-                if (it->t <= c.t && it->n1 != kHeldPress)
-                    inputLine(*it, c.t);
-                else
-                    *keep++ = *it;
-            }
-            pending->erase(keep, pending->end());
+        case kInputFrame:
+            settle(c.t, false, c.t);
             return;
-        }
         default:
             break;
         }
@@ -503,7 +463,7 @@ struct Converter {
         switch (c.kind) {
         case kMilestone:
             begin("milestone", c.t);
-            word("name", milestoneName(c.a));
+            word("name", nameOf(c.a, {"main", "qml_loaded", "first_frame", "catalog_ready"}));
             break;
         case kFrames:
             begin("frames", c.t);
@@ -527,9 +487,9 @@ struct Converter {
             break;
         case kImage:
             begin("image", c.t);
-            word("tier", tierName(c.a));
+            word("tier", nameOf(c.a, {"thumb", "preview", "display", "region"}));
             str("asset", c.s0);
-            word("from", fromName(c.b & 15));
+            word("from", nameOf(c.b & 15, {"memory", "disk", "download"}));
             ms("ms", c.n0);
             ms("decode_ms", c.n1);
             num("w", c.n2);
@@ -563,7 +523,7 @@ struct Converter {
             break;
         case kFocus:
             begin("focus", c.t);
-            word("state", focusName(c.a));
+            word("state", nameOf(c.a, {"active", "inactive", "hidden", "shown"}));
             break;
         case kShelf:
             begin("shelf", c.t);
@@ -592,24 +552,22 @@ struct Converter {
     }
 };
 
-// Appends bytes to today's file. False when they couldn't all be written.
 // Appends bytes to today's file, all of them or none: a write that fails part way is cut
 // back off, so writing them again later doesn't repeat lines. False when they weren't written.
 bool appendToFile(const QString &dir, const QByteArray &bytes) {
     if (bytes.isEmpty())
         return true;
     const QString path = QDir(dir).filePath(QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")) + ".jsonl");
-    const int fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    const Fd file(::open(QFile::encodeName(path).constData(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600));
+    const int fd = file.fd;
     if (fd < 0)
         return false;
     // A Chitra recording in memory beside this one appends to the same file: one at a time.
     while (::flock(fd, LOCK_EX) != 0 && errno == EINTR) {
     }
     struct stat st{};
-    if (::fstat(fd, &st) != 0) {
-        ::close(fd);
+    if (::fstat(fd, &st) != 0)
         return false;
-    }
     // A crash mid-write leaves a torn line: end it, so the next line stays whole.
     QByteArray buffer;
     char last = '\n';
@@ -633,7 +591,6 @@ bool appendToFile(const QString &dir, const QByteArray &bytes) {
         if (::write(fd, "\n", 1) != 1) {
         }
     }
-    ::close(fd);
     return left == 0;
 }
 
@@ -754,29 +711,25 @@ void recoverRing(const char *map, QByteArray &out) {
     c.end();
 }
 
-// Lines for a ring an earlier start left to recover; false when it isn't one.
 enum class Recovered { Read, NotARing, Unreadable };
 
 // Lines for a ring an earlier start left to recover. Unreadable: try again at a later start.
 Recovered recoverFile(const QString &path, QByteArray &out) {
-    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return Recovered::Unreadable;
+    const Fd file(::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC));
     struct stat st{};
-    Recovered result = Recovered::Unreadable;
-    if (::fstat(fd, &st) == 0) {
-        if (size_t(st.st_size) != kTotalBytes) {
-            result = Recovered::NotARing;
-        } else if (void *m = mmap(nullptr, kTotalBytes, PROT_READ, MAP_SHARED, fd, 0); m != MAP_FAILED) {
-            const char *map = static_cast<const char *>(m);
-            result = validHeader(reinterpret_cast<const Header *>(map)) ? Recovered::Read : Recovered::NotARing;
-            if (result == Recovered::Read)
-                recoverRing(map, out);
-            munmap(m, kTotalBytes);
-        }
-    }
-    ::close(fd);
-    return result;
+    if (file.fd < 0 || ::fstat(file.fd, &st) != 0)
+        return Recovered::Unreadable;
+    if (size_t(st.st_size) != kTotalBytes)
+        return Recovered::NotARing;
+    void *m = mmap(nullptr, kTotalBytes, PROT_READ, MAP_SHARED, file.fd, 0);
+    if (m == MAP_FAILED)
+        return Recovered::Unreadable;
+    const char *map = static_cast<const char *>(m);
+    const bool ring = validHeader(reinterpret_cast<const Header *>(map));
+    if (ring)
+        recoverRing(map, out);
+    munmap(m, kTotalBytes);
+    return ring ? Recovered::Read : Recovered::NotARing;
 }
 
 // Moves the strings to the other half, clearing it, once this one is three quarters full.
@@ -803,9 +756,6 @@ void maybeSwitchHalves(State *s, uint64_t processedTo) {
     s->stringsWakeSent = false;
 }
 
-// Writes out s->unwritten plus out; on success the ring's header says so, and recovered rings
-// go. On failure the lines wait in memory for the next write, and the header keeps what was
-// last written, so a crash recovers them from the ring.
 // Writes out s->unwritten plus out; on success the ring's header says so, and recovered rings
 // go. On failure the lines wait in memory for the next write, and the header keeps what was
 // last written, so a crash recovers them from the ring. Past kUnwrittenMax they are given up
@@ -952,42 +902,32 @@ bool openRing(State *s) {
         return false; // no runtime directory
     const QDir dir(ringDir);
     s->ringDir = ringDir;
-    s->lockFd = ::open(QFile::encodeName(dir.filePath(QStringLiteral("lock"))).constData(),
-                       O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (s->lockFd < 0)
-        return false;
-    if (::flock(s->lockFd, LOCK_EX | LOCK_NB) != 0) {
-        ::close(s->lockFd);
-        s->lockFd = -1;
+    Fd lock(::open(QFile::encodeName(dir.filePath(QStringLiteral("lock"))).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600));
+    if (lock.fd < 0 || ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0)
         return false; // another Chitra records here
-    }
     for (const QString &stale : dir.entryList({QStringLiteral("ring.new.*")}, QDir::Files))
         QFile::remove(dir.filePath(stale)); // a start that died before its ring was in place
     const QByteArray path = QFile::encodeName(dir.filePath(QStringLiteral("ring")));
     const QByteArray fresh = QFile::encodeName(dir.filePath(QStringLiteral("ring.new")));
-    const int fd = ::open(fresh.constData(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    Fd file(::open(fresh.constData(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
     void *m = MAP_FAILED;
-    if (fd >= 0 && ::posix_fallocate(fd, 0, off_t(kTotalBytes)) == 0)
-        m = mmap(nullptr, kTotalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (file.fd >= 0 && ::posix_fallocate(file.fd, 0, off_t(kTotalBytes)) == 0)
+        m = mmap(nullptr, kTotalBytes, PROT_READ | PROT_WRITE, MAP_SHARED, file.fd, 0);
     if (m == MAP_FAILED) {
         ::unlink(fresh.constData());
-        if (fd >= 0)
-            ::close(fd);
-        ::close(s->lockFd); // a full tmpfs: the ring there, if any, waits for a later start
-        s->lockFd = -1;
-        return false;
+        return false; // a full tmpfs: the ring there, if any, waits for a later start
     }
     // An unfinished ring moves aside, and the new one takes its place. If either fails, the old
     // ring stays where it is for a later start, and this one records in memory.
     Header h{};
     bool moved = true;
     // Only a ring that isn't there, or isn't a ring, may be replaced unread.
-    if (const int old = ::open(path.constData(), O_RDONLY | O_CLOEXEC); old >= 0) {
+    if (const Fd old(::open(path.constData(), O_RDONLY | O_CLOEXEC)); old.fd >= 0) {
         struct stat st{};
-        if (::fstat(old, &st) != 0) {
+        if (::fstat(old.fd, &st) != 0) {
             moved = false;
         } else if (size_t(st.st_size) == kTotalBytes) {
-            const ssize_t got = ::pread(old, &h, sizeof h, 0);
+            const ssize_t got = ::pread(old.fd, &h, sizeof h, 0);
             if (got < 0) {
                 moved = false;
             } else if (got == ssize_t(sizeof h) && validHeader(&h) && !h.clean) {
@@ -995,23 +935,20 @@ bool openRing(State *s) {
                 moved = ::rename(path.constData(), QFile::encodeName(dir.filePath(name)).constData()) == 0;
             }
         }
-        ::close(old);
     } else if (errno != ENOENT) {
         moved = false;
     }
     if (!moved || ::rename(fresh.constData(), path.constData()) != 0) {
         munmap(m, kTotalBytes);
-        ::close(fd);
         ::unlink(fresh.constData());
-        ::close(s->lockFd);
-        s->lockFd = -1;
         return false;
     }
     const QFileInfoList recover =
         dir.entryInfoList({QStringLiteral("ring.recover.*")}, QDir::Files, QDir::Time | QDir::Reversed);
     for (const QFileInfo &info : recover)
         s->recoverFiles << info.filePath();
-    s->fd = fd;
+    s->lock = std::move(lock);
+    s->file = std::move(file);
     s->map = static_cast<char *>(m);
     return true;
 }
@@ -1033,15 +970,11 @@ void end(bool abandon) {
         s->writer.join();
     // A ring written out in full has nothing left to recover: its memory (tmpfs) goes now
     // rather than at the next start. Still under the lock.
-    if (s->fd >= 0 && s->hdr->clean)
+    if (s->file.fd >= 0 && s->hdr->clean)
         QFile::remove(QDir(s->ringDir).filePath(QStringLiteral("ring")));
     munmap(s->map, kTotalBytes);
-    if (s->fd >= 0)
-        ::close(s->fd);
-    if (s->lockFd >= 0)
-        ::close(s->lockFd); // and the lock with it
     g_state = nullptr;
-    delete s;
+    delete s; // and lets go of the lock
 }
 
 } // namespace
@@ -1133,89 +1066,65 @@ void skipRecoveryForTest(bool skip) { g_skipRecovery.store(skip); }
 uint64_t flushesForTest() { return g_flushes.load(); }
 
 void flushSoon(const char *reason) {
-    if (!on())
-        return;
     if (Use u; u)
         wakeWriter(u.s, reason);
 }
 
 uint32_t intern(QStringView text) {
-    if (!on())
-        return 0;
     Use u;
     return u ? internLocked(u.s, text) : 0;
 }
 
 void milestone(Milestone name, int64_t t) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kMilestone, t, uint8_t(name));
 }
 
 void input(InputKind kind, uint32_t target, uint32_t key, uint32_t text, bool repeat, int64_t t,
            uint32_t pressMicros, bool released, uint32_t holdMicros) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kInput, t, uint8_t(kind), repeat ? 1 : 0, target, key, text, pressMicros,
             released ? kReleased : kUnreleased, holdMicros);
 }
 
 void inputPress(InputKind kind, uint32_t target, int64_t t) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kInput, t, uint8_t(kind), 0, target, 0, 0, 0, kHeldPress);
 }
 
 void inputFrame(int64_t t) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kInputFrame, t);
 }
 
 void frames(int64_t start, uint32_t n, int64_t duration, uint32_t late, int64_t worst, uint32_t refreshMilliHz) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kFrames, start, 0, 0, refreshMilliHz, 0, 0, n, us(duration), late, us(worst));
 }
 
 void busy(int64_t start, int64_t duration) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kBusy, start, 0, 0, 0, 0, 0, us(duration));
 }
 
 void view(uint32_t view, uint32_t album, bool viewer, int index, uint32_t search) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kView, now(), viewer ? 1 : 0, 0, view, album, search, uint32_t(index));
 }
 
 void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_t decode, int w, int h, bool ok,
            bool placeholder) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kImage, asked, uint8_t(tier), uint8_t(uint8_t(from) | (ok ? 16 : 0) | (placeholder ? 32 : 0)), asset, 0,
             0, us(now() - asked), us(decode), uint32_t(std::max(0, w)), uint32_t(std::max(0, h)));
 }
 
 void notice(const QString &text) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kNotice, now(), 0, 0, internLocked(u.s, text), 0, 0, uint32_t(text.size()));
 }
 
 void error(const QString &text) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kError, now(), 0, 0, internLocked(u.s, text), 0, 0, uint32_t(text.size()));
 }
@@ -1232,8 +1141,6 @@ void log(const QString &text) {
 }
 
 void qtMessage(QtMsgType type, const char *category, const QString &text) {
-    if (!on())
-        return;
     Use u;
     if (!u)
         return;
@@ -1246,36 +1153,26 @@ void qtMessage(QtMsgType type, const char *category, const QString &text) {
 }
 
 void sync(const QString &phase) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kSync, now(), 0, 0, internLocked(u.s, phase));
 }
 
 void shelf(const QString &action, const QString &detail) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kShelf, now(), action == QLatin1String("pick"), 0, internLocked(u.s, action), internLocked(u.s, detail));
 }
 
 void focus(Focus state) {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kFocus, now(), uint8_t(state));
 }
 
 void mark() {
-    if (!on())
-        return;
     if (Use u; u)
         put(u.s, kMark, now());
 }
 
 void indexRun(int64_t began, const char *why) {
-    if (!on())
-        return;
     if (Use u; u) {
         if (began == 0)
             put(u.s, kIndex, now());

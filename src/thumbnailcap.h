@@ -1,10 +1,5 @@
-// Cap on Tier 1 thumbnail disk use (F0.8c, owner decision Q14 in docs/product.md).
-//
-// The cache limit (cachelimit.h) gives thumbnails most of its room, so on most
-// disks every grid thumbnail stays and scrolling is instant even offline. Over
-// their share, the newest photos' thumbnails stay and the oldest are removed
-// from the cache; ThumbImageProvider then finds no file and asks the sidecar
-// again (fetch_assets) when one scrolls into view.
+// Cap on Tier 1 thumbnail disk use (F0.8c, Q14). Over their share of the cache limit (cachelimit.h) the oldest photos'
+// thumbnails are removed; ThumbImageProvider then asks the sidecar again when one scrolls into view.
 
 #pragma once
 
@@ -48,17 +43,12 @@ public:
     // CatalogDb is never held for it. Call off the GUI thread.
     static ThumbnailDiskUsage measure(const QString &dbPath);
 
-    // Keeps thumbnails newest-first (by the capture day of the photos that use
-    // them) while they fit in capBytes * kLowWatermark, and removes the rest,
-    // oldest first. Thumbnails of the newest calendar year in the library are
-    // always kept, whatever the cap. Thumbnails no photo refers to go first.
+    // Keeps the thumbnails of the newest photos while they fit in capBytes * kLowWatermark, and removes those no photo
+    // refers to, then the oldest. The newest calendar year's always stay, whatever the cap, and so do files whose path under
+    // cacheRoot is in `keep`. Does nothing when all fit in capBytes.
     //
-    // Only Tier 1 rows (tier = 'thumb') whose file is under <cacheRoot>/thumbs/
-    // are touched: never display images, originals, or any catalog table, and a
-    // row rewritten since the scan (by chitra-sync refetching it) is left alone.
-    // Does nothing when the thumbnails already fit in capBytes. Call off the GUI
-    // thread; it reads the whole cache_entries table (~1.3 s at 300k). Files whose path under
-    // cacheRoot is in `keep` stay.
+    // Only rows of tier 'thumb' whose file is under <cacheRoot>/thumbs/ are touched, and none rewritten since the scan (by
+    // chitra-sync refetching it). Call off the GUI thread; it reads the whole cache_entries table (~1.3 s at 300k).
     static ThumbnailCapResult enforce(const QString &dbPath, const QString &cacheRoot, qint64 capBytes,
                                       const std::atomic<bool> *cancel = nullptr, const QSet<QString> &keep = {});
 };

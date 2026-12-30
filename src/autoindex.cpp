@@ -9,12 +9,11 @@
 #include <algorithm>
 #include <utility>
 
-#include <sqlite3.h>
-
 #include "buildinfo.h"
 #include "indexjob.h"
 #include "indexreader.h"
 #include "indexworker.h"
+#include "sqlstatement.h"
 
 namespace chitra {
 
@@ -38,29 +37,13 @@ const QString kIntroducedKey = QStringLiteral("index/introduced");
 
 QString settingsPath(const QString &dataDir) { return QDir(dataDir).filePath(QStringLiteral("settings.ini")); }
 
-struct Reader {
-    sqlite3 *db = nullptr;
-    explicit Reader(const QString &path, int flags = SQLITE_OPEN_READONLY) {
-        if (sqlite3_open_v2(QFile::encodeName(path).constData(), &db, flags, nullptr) != SQLITE_OK) {
-            sqlite3_close_v2(db);
-            db = nullptr;
-            return;
-        }
-        sqlite3_busy_timeout(db, 5000);
-    }
-    ~Reader() { sqlite3_close_v2(db); }
-    // False when it can't be read.
-    bool rows(const char *sql, const std::function<void(sqlite3_stmt *)> &row) const {
-        sqlite3_stmt *stmt = nullptr;
-        if (!db || sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
-            return false;
-        int code;
-        while ((code = sqlite3_step(stmt)) == SQLITE_ROW)
-            row(stmt);
-        sqlite3_finalize(stmt);
-        return code == SQLITE_DONE;
-    }
-};
+// False when it can't be read.
+bool forEach(const SqlConnection &catalog, const char *sql, const std::function<void(const SqlStatement &)> &row) {
+    SqlStatement rows(catalog.db, sql);
+    while (rows.next())
+        row(rows);
+    return rows.done();
+}
 
 } // namespace
 
@@ -102,49 +85,48 @@ AutoIndex::Power AutoIndex::power(const QString &powerSupplies) {
 AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString &powerSupplies) {
     Look out;
     out.power = power(powerSupplies);
-    const Reader catalog(QDir(paths.dataDir).filePath(QStringLiteral("catalog.db")));
+    const SqlConnection catalog(QDir(paths.dataDir).filePath(QStringLiteral("catalog.db")), SQLITE_OPEN_READONLY);
     // Another build may have other models, or look at the photos here in another way.
     QByteArray seen = buildVersion().toUtf8();
     seen += indexworker::hasIndex(paths.dataDir) ? "|index" : "|none";
-    const auto note = [&](sqlite3_stmt *row) {
-        for (int i = 0; i < sqlite3_column_count(row); ++i) {
+    const auto note = [&](const SqlStatement &row) {
+        for (int i = 0; i < row.columns(); ++i) {
             seen += '|';
-            if (const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(row, i)))
-                seen += text;
+            seen += row.bytes(i);
         }
     };
     bool images = false;
     // New and changed photos: the sidecar saves the token of the changes it has applied.
-    const bool read = catalog.rows("SELECT MAX(rowid) FROM assets;", note)
-        && catalog.rows("SELECT zone_name, sync_token, media_kinds_backfilled, media_kinds_backfill_rowid, edits_backfill_rowid "
-                        "FROM sync_zones ORDER BY source_id, zone_name;", note)
-        && catalog.rows("SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('thumb', 'preview') "
-                        "GROUP BY tier;", [&](sqlite3_stmt *row) { images = true; note(row); });
+    const bool read = forEach(catalog, "SELECT MAX(rowid) FROM assets;", note)
+        && forEach(catalog, "SELECT zone_name, sync_token, media_kinds_backfilled, media_kinds_backfill_rowid, edits_backfill_rowid "
+                            "FROM sync_zones ORDER BY source_id, zone_name;", note)
+        && forEach(catalog, "SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('thumb', 'preview') "
+                            "GROUP BY tier;", [&](const SqlStatement &row) { images = true; note(row); });
     // Whose reference pictures the worker looks at (its reference_crops), and which: they come after the photos of a sync.
-    catalog.rows("SELECT person_id, merge_target, detection_type, full_name <> '' OR display_name <> '' FROM people "
-                 "WHERE source_id = 'icloud' ORDER BY person_id;", note);
-    catalog.rows("SELECT crop_id, person_id FROM face_crops WHERE source_id = 'icloud' AND cached ORDER BY crop_id;", [&](sqlite3_stmt *row) {
+    forEach(catalog, "SELECT person_id, merge_target, detection_type, full_name <> '' OR display_name <> '' FROM people "
+                     "WHERE source_id = 'icloud' ORDER BY person_id;", note);
+    forEach(catalog, "SELECT crop_id, person_id FROM face_crops WHERE source_id = 'icloud' AND cached ORDER BY crop_id;", [&](const SqlStatement &row) {
         note(row);
-        seen += '|' + IndexReader::cropVersion(paths.cacheDir, QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(row, 0))));
+        seen += '|' + IndexReader::cropVersion(paths.cacheDir, row.text(0));
     });
     // And the faces confirmed in Apple Photos (asset_faces): few, and only names are made of them.
-    catalog.rows("SELECT asset_id, n, person_id, not_person_id, center_x, center_y FROM asset_faces WHERE source_id = 'icloud' "
-                 "ORDER BY asset_id, n;", note);
+    forEach(catalog, "SELECT asset_id, n, person_id, not_person_id, center_x, center_y FROM asset_faces WHERE source_id = 'icloud' "
+                     "ORDER BY asset_id, n;", note);
     out.fingerprint = QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex() + '/';
     seen.clear();
     // Larger ones, also those the user opened, apart: they only matter while photos wait for one.
-    catalog.rows("SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('display', 'original') GROUP BY tier;", note);
+    forEach(catalog, "SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('display', 'original') GROUP BY tier;", note);
     out.fingerprint += QCryptographicHash::hash(seen, QCryptographicHash::Sha1).toHex();
-    catalog.rows(QByteArray("SELECT SUM(size_bytes) FILTER (WHERE tier = 'thumb'), SUM(size_bytes) FILTER (WHERE tier IN ('preview', 'preview_source')), "
-                            "SUM(size_bytes) FILTER (WHERE tier IN ('display', 'original', 'edited', 'video') AND last_access_epoch_ms > "
-                            + QByteArray::number(kLongAgoMs) + ") FROM cache_entries;").constData(), [&](sqlite3_stmt *row) {
-        out.thumbBytes = sqlite3_column_int64(row, 0);
-        out.previewBytes = sqlite3_column_int64(row, 1);
-        out.ownLargeBytes = sqlite3_column_int64(row, 2);
+    forEach(catalog, QByteArray("SELECT SUM(size_bytes) FILTER (WHERE tier = 'thumb'), SUM(size_bytes) FILTER (WHERE tier IN ('preview', 'preview_source')), "
+                                "SUM(size_bytes) FILTER (WHERE tier IN ('display', 'original', 'edited', 'video') AND last_access_epoch_ms > "
+                                + QByteArray::number(kLongAgoMs) + ") FROM cache_entries;").constData(), [&](const SqlStatement &row) {
+        out.thumbBytes = row.integer(0);
+        out.previewBytes = row.integer(1);
+        out.ownLargeBytes = row.integer(2);
     });
     out.photos = read && images
-        && catalog.rows("SELECT 1 FROM assets WHERE source_id = 'icloud' AND is_deleted = 0 AND is_hidden = 0 LIMIT 1;",
-                        [&](sqlite3_stmt *) { images = false; }) && !images;
+        && forEach(catalog, "SELECT 1 FROM assets WHERE source_id = 'icloud' AND is_deleted = 0 AND is_hidden = 0 LIMIT 1;",
+                        [&](const SqlStatement &) { images = false; }) && !images;
     const QSettings settings(settingsPath(paths.dataDir), QSettings::IniFormat);
     out.settledLevel = settings.value(kSettledLevelKey, -1).toInt();
     out.waitingFor = settings.value(kWaitingKey).toString();

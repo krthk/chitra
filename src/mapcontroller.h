@@ -1,10 +1,8 @@
-// Interactive geospatial clustering and Slippy Map projection controller for MapView.qml.
+// Map view's controller: the projection, the pins (clusters), and the search for places.
 //
-// Keeps zero geospatial data in RAM until Map view is opened, loads coordinates off the
-// GUI thread via QThreadPool, maintains stable QAbstractListModels of visible tiles, labels
-// and pins (preventing delegate destroy/recreate flicker during pan/zoom), anchors clusters to
-// world coordinates so panning never jitters, and exposes offline place search + reverse
-// geocoding backed by the shared Basemap.
+// No location is in RAM until Places is opened. The models of the tiles, labels and pins in view keep
+// their rows, and so QML its delegates, while the map moves. Clusters are anchored to the world, so a
+// pan never regroups them.
 
 #pragma once
 
@@ -39,14 +37,28 @@ struct MapTileEntry {
     double screenX = 0.0;
     double screenY = 0.0;
     double tileSize = 256.0;
-    QString tileKey;
+    QString key;
     bool retained = false;
 };
 
-// Stable tile list model: keeps existing tile delegates alive across pan/zoom frames
-// and updates only their screen coordinates via dataChanged (zero reload flicker).
-class MapTileModel : public QAbstractListModel {
-    Q_OBJECT
+// Rows told apart by their key: what stays on the map keeps its delegate, and with it its picture.
+template <typename Entry>
+class MapListModel : public QAbstractListModel {
+public:
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : int(m_rows.size());
+    }
+    void clear();
+
+protected:
+    // update(row, next) brings a row that stays up to date in the roles `changing`, and says whether it had to.
+    template <typename Update>
+    void sync(QVector<Entry> next, const QList<int> &changing, Update update);
+
+    QVector<Entry> m_rows;
+};
+
+class MapTileModel : public MapListModel<MapTileEntry> {
 public:
     enum Roles {
         ZRole = Qt::UserRole + 1,
@@ -59,17 +71,10 @@ public:
         RetainedRole,
     };
 
-    explicit MapTileModel(QObject *parent = nullptr);
-
-    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
     void syncTiles(QVector<MapTileEntry> nextTiles);
-    void clear();
-
-private:
-    QVector<MapTileEntry> m_tiles;
 };
 
 struct MapLabelEntry {
@@ -81,10 +86,7 @@ struct MapLabelEntry {
     QString text;
 };
 
-// Stable screen-space label list model: keeps Qt Quick Text delegates alive across
-// pan frames and updates only screenX/screenY via dataChanged.
-class MapLabelModel : public QAbstractListModel {
-    Q_OBJECT
+class MapLabelModel : public MapListModel<MapLabelEntry> {
 public:
     enum Roles {
         KindRole = Qt::UserRole + 1,
@@ -94,17 +96,10 @@ public:
         TextRole,
     };
 
-    explicit MapLabelModel(QObject *parent = nullptr);
-
-    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
     void syncLabels(QVector<MapLabelEntry> nextLabels);
-    void clear();
-
-private:
-    QVector<MapLabelEntry> m_labels;
 };
 
 struct MapPinEntry {
@@ -121,10 +116,7 @@ struct MapPinEntry {
     bool selected = false;
 };
 
-// Stable pin list model: a pin keeps its delegate, and so its loaded thumbnail, for as long
-// as its cover photo stays on the map.
-class MapPinModel : public QAbstractListModel {
-    Q_OBJECT
+class MapPinModel : public MapListModel<MapPinEntry> {
 public:
     enum Roles {
         KeyRole = Qt::UserRole + 1,
@@ -140,17 +132,10 @@ public:
         SelectedRole,
     };
 
-    explicit MapPinModel(QObject *parent = nullptr);
-
-    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
     void syncPins(QVector<MapPinEntry> nextPins);
-    void clear();
-
-private:
-    QVector<MapPinEntry> m_pins;
 };
 
 class MapController : public QObject {
@@ -158,8 +143,8 @@ class MapController : public QObject {
     Q_PROPERTY(double centerLat READ centerLat NOTIFY viewportChanged)
     Q_PROPERTY(double centerLon READ centerLon NOTIFY viewportChanged)
     Q_PROPERTY(double zoom READ zoom NOTIFY viewportChanged)
-    Q_PROPERTY(double viewportWidth READ viewportWidth WRITE setViewportWidth NOTIFY viewportChanged)
-    Q_PROPERTY(double viewportHeight READ viewportHeight WRITE setViewportHeight NOTIFY viewportChanged)
+    Q_PROPERTY(double viewportWidth READ viewportWidth NOTIFY viewportChanged)
+    Q_PROPERTY(double viewportHeight READ viewportHeight NOTIFY viewportChanged)
     Q_PROPERTY(double bottomInset READ bottomInset WRITE setBottomInset NOTIFY bottomInsetChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY dataChanged)
     Q_PROPERTY(int totalGeoCount READ totalGeoCount NOTIFY dataChanged)
@@ -216,8 +201,6 @@ public:
     QString scaleBarText() const;
     double scaleBarPixels() const { return m_scaleBarPixels; }
 
-    void setViewportWidth(double w);
-    void setViewportHeight(double h);
     void setBottomInset(double inset);
 
     Q_INVOKABLE void setDisplayMetrics(double viewportWidth, double viewportHeight, double devicePixelRatio);
@@ -293,8 +276,8 @@ private:
 
     // The photos in one square of the world-anchored grid.
     struct Cell {
-        double sumWX = 0.0;
-        double sumWY = 0.0;
+        double sumX = 0.0; // of where they are in the world; a cluster's are of the screen
+        double sumY = 0.0;
         double sumLat = 0.0;
         double sumLon = 0.0;
         double minLat = 90.0;
@@ -302,24 +285,17 @@ private:
         double minLon = 180.0;
         double maxLon = -180.0;
         int count = 0;
-        int cover = -1; // the best cover of its photos (betterCover)
+        int cover = -1; // the best cover of its photos (betterCover): the picture that stands for them (#843)
+
+        QPointF middle() const { return {sumX / count, sumY / count}; }
     };
 
-    struct Cluster {
-        double lat = 0.0;
-        double lon = 0.0;
-        double screenX = 0.0;
-        double screenY = 0.0;
-        double minLat = 0.0;
-        double maxLat = 0.0;
-        double minLon = 0.0;
-        double maxLon = 0.0;
-        int count = 0;
-        int cover = -1;     // the point whose picture stands for them (#843)
+    struct Cluster : Cell {
         QVector<int> cells; // indices into m_cells
     };
 
     void applyLoadedAssets(QVector<GeoAsset> assets, bool autoFit);
+    void tellViewportPixels();
     void openOn(const std::optional<GeoBounds> &bounds);
     void wasSentElsewhere();
     void fitView(GeoBounds bounds);

@@ -9,6 +9,7 @@
 #include <climits>
 #include <iterator>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 namespace chitra {
@@ -390,13 +391,23 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
     return next;
 }
 
+// With 0 for no such day.
+static std::pair<int, int> dayRange(int firstDay, int lastDay) {
+    return {firstDay > 0 ? firstDay : (lastDay > 0 ? 1 : INT_MIN), lastDay > 0 ? lastDay : INT_MAX};
+}
+
+// For photos taken from another snapshot: which of them are edited is known only for all of them.
+static void noteCutFrom(const CatalogSnapshot &source, CatalogSnapshot *out) {
+    out->editedHashValid = source.editedHashValid && out->size() == source.size();
+    out->editedHash = out->size() == source.size() ? source.editedHash : 0;
+}
+
 SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay) {
     SnapshotPtr out = makeSnapshot();
     out->maxRowid = source.maxRowid;
     if (!source.fullyLoaded() || !source.daysMonotonic() || source.days.isEmpty())
         return out;
-    const int minDay = firstDay > 0 ? firstDay : (lastDay > 0 ? 1 : INT_MIN);
-    const int maxDay = lastDay > 0 ? lastDay : INT_MAX;
+    const auto [minDay, maxDay] = dayRange(firstDay, lastDay);
     if (minDay > maxDay)
         return out;
     const auto begin = std::lower_bound(source.days.cbegin(), source.days.cend(), maxDay,
@@ -415,13 +426,7 @@ SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay) 
         out->days.push_back({it->localDay, it->first - firstAsset, it->count});
     out->loaded = out->size();
     out->revision = source.revision;
-    if (out->size() == source.size()) {
-        out->editedHash = source.editedHash;
-        out->editedHashValid = source.editedHashValid;
-    } else {
-        out->editedHash = 0;
-        out->editedHashValid = false;
-    }
+    noteCutFrom(source, out.get());
     return out;
 }
 
@@ -431,8 +436,7 @@ SnapshotPtr pickHits(const CatalogSnapshot &library, const SearchHits &hits, int
     SnapshotPtr out = makeSnapshot();
     out->text = library.text;
     out->maxRowid = library.maxRowid;
-    const int minDay = firstDay > 0 ? firstDay : (lastDay > 0 ? 1 : INT_MIN);
-    const int maxDay = lastDay > 0 ? lastDay : INT_MAX;
+    const auto [minDay, maxDay] = dayRange(firstDay, lastDay);
     static const PhotoKeys kNone;
     const PhotoKeys &own = hits.keys, &around = hits.nearby ? hits.nearby->keys : kNone;
     const PhotoKeys::Lookup lookup(own), lookupAround(around);
@@ -466,13 +470,7 @@ SnapshotPtr pickHits(const CatalogSnapshot &library, const SearchHits &hits, int
     out->rebuildDays();
     out->loaded = out->size();
     out->revision = library.revision;
-    if (out->size() == library.size()) {
-        out->editedHash = library.editedHash;
-        out->editedHashValid = library.editedHashValid;
-    } else {
-        out->editedHash = 0;
-        out->editedHashValid = false;
-    }
+    noteCutFrom(library, out.get());
     return out;
 }
 

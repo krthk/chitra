@@ -227,13 +227,9 @@ QString serialize(const Setting &setting, const QVariant &value) {
 }
 
 bool isDefault(const Setting &setting, const QVariant &value) {
-    if (value.isNull())
-        return true;
-    return value == setting.defaultValue;
+    return value.isNull() || value == setting.defaultValue;
 }
 
-// Whether text, read back, gives id the value (null: the default). Every edit is checked
-// this way before it is saved, so an edit that wouldn't count is never saved or trusted.
 // What the file sets a setting to, before the environment. iCloud writes fail closed: a
 // file Chitra can't read, or a writes line it can't use, may have meant false. Only a
 // missing line means the default.
@@ -242,6 +238,8 @@ QVariant fileValue(const FileValues &file, const Setting &setting) {
     return file.valid.value(setting.id, unsure ? QVariant(false) : setting.defaultValue);
 }
 
+// Whether text, read back, gives id the value (null: the default). Every edit is checked
+// this way before it is saved, so an edit that wouldn't count is never saved or trusted.
 bool holds(const QString &text, const QString &id, const QVariant &value) {
     const Setting *setting = find(id);
     const FileValues file = parseFile(text);
@@ -283,6 +281,15 @@ bool saveText(const QString &path, const QString &text, QString *error) {
         return false;
     }
     return true;
+}
+
+// Settings changed in the app or kept in settings.ini, that config.toml doesn't have yet.
+void apply(const QHash<QString, QVariant> &changes, Values *out) {
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        const Setting *setting = find(it.key());
+        if (!setByEnvironment(*setting))
+            out->values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
+    }
 }
 
 } // namespace
@@ -547,13 +554,8 @@ Values load(const QString &path, const QString &iniPath) {
     // file that can't be read decides nothing, and neither does settings.ini meanwhile: it
     // could say what config.toml since changed (writes = true turned off), so the defaults
     // apply and the old keys wait. The environment still wins.
-    if (!movedOk && canSave) {
-        for (auto it = fromOld.cbegin(); it != fromOld.cend(); ++it) {
-            const Setting *setting = find(it.key());
-            if (!setByEnvironment(*setting))
-                out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
-        }
-    }
+    if (!movedOk && canSave)
+        apply(fromOld, &out);
     if (!readError.isEmpty() && !setByEnvironment(*find(kWrites)))
         out.values.insert(kWrites, false); // writes fail closed, as in fileValue()
     out.readFailed = !canSave;
@@ -586,11 +588,7 @@ Values Writer::reload() {
     Values out = load(m_path, m_iniPath);
     // A choice made in the app that couldn't be saved yet still stands.
     QMutexLocker lock(&m_pendingMutex);
-    for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it) {
-        const Setting *setting = find(it.key());
-        if (!setByEnvironment(*setting))
-            out.values.insert(it.key(), isDefault(*setting, it.value()) ? setting->defaultValue : it.value());
-    }
+    apply(m_pending, &out);
     return out;
 }
 

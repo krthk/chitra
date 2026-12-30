@@ -1,12 +1,12 @@
 #include "schemamigrations.h"
 
+#include "sqlstatement.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
-
-#include <sqlite3.h>
 
 #include <algorithm>
 #include <chrono>
@@ -48,18 +48,12 @@ QString switchToWal(sqlite3 *db, int timeoutMs) {
 }
 
 // Runs a query and reports whether it returned a row.
-bool returnsRow(sqlite3 *db, const QByteArray &sql, QString *errorOut) {
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.constData(), -1, &stmt, nullptr) != SQLITE_OK) {
-        *errorOut = QString::fromUtf8(sqlite3_errmsg(db));
-        sqlite3_finalize(stmt);
-        return false;
-    }
-    const int rc = sqlite3_step(stmt);
-    if (rc != SQLITE_ROW && rc != SQLITE_DONE)
-        *errorOut = QString::fromUtf8(sqlite3_errmsg(db));
-    sqlite3_finalize(stmt);
-    return rc == SQLITE_ROW;
+bool returnsRow(sqlite3 *db, const char *sql, QString *errorOut) {
+    SqlStatement row(db, sql);
+    const bool found = row.next();
+    if (row.failed())
+        *errorOut = row.error();
+    return found;
 }
 
 QString writeBackup(const QString &dbPath, int fromVersion, int maxBackups, QString *errorOut) {
@@ -82,25 +76,13 @@ QString writeBackup(const QString &dbPath, int fromVersion, int maxBackups, QStr
 
     // A second connection reads the last committed snapshot (WAL included); the
     // migrating connection holds the write lock, so nothing can commit meanwhile.
-    sqlite3 *reader = nullptr;
-    if (sqlite3_open_v2(dbPath.toUtf8().constData(), &reader, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nullptr)
-        != SQLITE_OK) {
-        *errorOut = QString::fromUtf8(reader ? sqlite3_errmsg(reader) : "cannot open database");
-        sqlite3_close(reader);
-        return QString();
+    bool ok = false;
+    {
+        SqlConnection reader(dbPath, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, SchemaMigrations::kLockTimeoutMs);
+        ok = reader.ok && SqlStatement(reader.db, "VACUUM INTO ?1;").bind(target).run();
+        if (!ok)
+            *errorOut = reader.error();
     }
-    sqlite3_busy_timeout(reader, SchemaMigrations::kLockTimeoutMs);
-    sqlite3_stmt *stmt = nullptr;
-    const QByteArray targetUtf8 = target.toUtf8();
-    bool ok = sqlite3_prepare_v2(reader, "VACUUM INTO ?1;", -1, &stmt, nullptr) == SQLITE_OK;
-    if (ok) {
-        sqlite3_bind_text(stmt, 1, targetUtf8.constData(), targetUtf8.size(), SQLITE_TRANSIENT);
-        ok = sqlite3_step(stmt) == SQLITE_DONE;
-    }
-    if (!ok)
-        *errorOut = QString::fromUtf8(sqlite3_errmsg(reader));
-    sqlite3_finalize(stmt);
-    sqlite3_close(reader);
     if (!ok) {
         QFile::remove(target);
         return QString();
@@ -171,16 +153,11 @@ QStringList SchemaMigrations::listBackups(const QString &dbPath) {
 }
 
 int SchemaMigrations::userVersion(sqlite3 *db, bool *ok) {
-    sqlite3_stmt *stmt = nullptr;
-    int version = 0;
-    bool good = sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &stmt, nullptr) == SQLITE_OK
-        && sqlite3_step(stmt) == SQLITE_ROW;
-    if (good)
-        version = sqlite3_column_int(stmt, 0);
-    sqlite3_finalize(stmt);
+    SqlStatement row(db, "PRAGMA user_version;");
+    const bool good = row.next();
     if (ok)
         *ok = good;
-    return version;
+    return good ? row.integer(0) : 0;
 }
 
 MigrationOutcome SchemaMigrations::migrate(sqlite3 *db, const QString &dbPath, const QVector<MigrationStep> &steps,

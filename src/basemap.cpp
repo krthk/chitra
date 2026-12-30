@@ -17,6 +17,8 @@
 #include <cstring>
 #include <tuple>
 
+#include "indexworker.h"
+
 namespace chitra {
 
 namespace {
@@ -50,42 +52,42 @@ struct Palette {
 Palette paletteForStyle(const QString &style) {
     if (style == QLatin1String("light")) {
         return Palette{
-            QColor(QStringLiteral("#D4E3F0")), // ocean shelf
-            QColor(QStringLiteral("#CBDCED")), // 200 m
-            QColor(QStringLiteral("#C2D6E8")), // 2000 m
-            QColor(QStringLiteral("#B9CFE3")), // 4000 m
-            QColor(QStringLiteral("#F2F0EB")), // land
-            QColor(QStringLiteral("#F9FBFD")), // glacier
-            QColor(QStringLiteral("#AEC0D1")), // coastline
-            QColor(QStringLiteral("#E5E2DA")), // urban
-            QColor(QStringLiteral("#CCDCEA")), // lake
-            QColor(QStringLiteral("#AEC0D1")), // lakeStroke
-            QColor(QStringLiteral("#AECBE3")), // river
-            QColor(QStringLiteral("#D2C9BB")), // roadMajor
-            QColor(QStringLiteral("#E0DACE")), // roadMinor
-            QColor(QStringLiteral("#C5CDD6")), // stateBorder
-            QColor(QStringLiteral("#92A0AF")), // countryBorder
+            QColor("#D4E3F0"), // ocean shelf
+            QColor("#CBDCED"), // 200 m
+            QColor("#C2D6E8"), // 2000 m
+            QColor("#B9CFE3"), // 4000 m
+            QColor("#F2F0EB"), // land
+            QColor("#F9FBFD"), // glacier
+            QColor("#AEC0D1"), // coastline
+            QColor("#E5E2DA"), // urban
+            QColor("#CCDCEA"), // lake
+            QColor("#AEC0D1"), // lakeStroke
+            QColor("#AECBE3"), // river
+            QColor("#D2C9BB"), // roadMajor
+            QColor("#E0DACE"), // roadMinor
+            QColor("#C5CDD6"), // stateBorder
+            QColor("#92A0AF"), // countryBorder
             0.30,                              // reliefStrength
         };
     }
     // Refined dark cartography: clear continent-vs-ocean separation (dL* ~9)
     // with subtle bathymetry depth and subdued state lines.
     return Palette{
-        QColor(QStringLiteral("#132030")), // ocean shelf
-        QColor(QStringLiteral("#101B29")), // 200 m
-        QColor(QStringLiteral("#0D1622")), // 2000 m
-        QColor(QStringLiteral("#0A121C")), // 4000 m
-        QColor(QStringLiteral("#232A32")), // land
-        QColor(QStringLiteral("#2E3742")), // glacier
-        QColor(QStringLiteral("#3B4A5B")), // coastline
-        QColor(QStringLiteral("#2C3540")), // urban
-        QColor(QStringLiteral("#111D2B")), // lake
-        QColor(QStringLiteral("#303F50")), // lakeStroke
-        QColor(QStringLiteral("#1D354C")), // river
-        QColor(QStringLiteral("#425162")), // roadMajor
-        QColor(QStringLiteral("#33404F")), // roadMinor
-        QColor(QStringLiteral("#374555")), // stateBorder
-        QColor(QStringLiteral("#596E84")), // countryBorder
+        QColor("#132030"), // ocean shelf
+        QColor("#101B29"), // 200 m
+        QColor("#0D1622"), // 2000 m
+        QColor("#0A121C"), // 4000 m
+        QColor("#232A32"), // land
+        QColor("#2E3742"), // glacier
+        QColor("#3B4A5B"), // coastline
+        QColor("#2C3540"), // urban
+        QColor("#111D2B"), // lake
+        QColor("#303F50"), // lakeStroke
+        QColor("#1D354C"), // river
+        QColor("#425162"), // roadMajor
+        QColor("#33404F"), // roadMinor
+        QColor("#374555"), // stateBorder
+        QColor("#596E84"), // countryBorder
         0.24,                              // reliefStrength
     };
 }
@@ -280,26 +282,8 @@ QString Basemap::findBasemapFile(const QString &appDir) {
         return info.isFile() ? info.absoluteFilePath() : QString();
     }
 
-    const QString baseDir = !appDir.isEmpty() ? appDir : QCoreApplication::applicationDirPath();
-    if (!baseDir.isEmpty()) {
-        const QDir app(baseDir);
-        for (const char *path : {"../share/chitra/basemap/world.cbm",
-                                 "../stage/share/chitra/basemap/world.cbm"}) {
-            const QFileInfo info(app, QLatin1String(path));
-            if (info.isFile())
-                return QDir::cleanPath(info.absoluteFilePath());
-        }
-        QString dir = QDir::cleanPath(app.absolutePath());
-        while (!dir.isEmpty()) {
-            const QFileInfo info(QDir(dir), QStringLiteral("share/basemap/world.cbm"));
-            if (info.isFile())
-                return QDir::cleanPath(info.absoluteFilePath());
-            const QString parent = QFileInfo(dir).path();
-            if (parent == dir)
-                break;
-            dir = parent;
-        }
-    }
+    if (const QString found = indexworker::findBesideApp(QStringLiteral("basemap/world.cbm"), appDir); !found.isEmpty())
+        return found;
 
     const QString stdPath = QStandardPaths::locate(
         QStandardPaths::GenericDataLocation, QStringLiteral("chitra/basemap/world.cbm"));
@@ -328,12 +312,8 @@ bool Basemap::ensureLoaded() {
         return m_valid;
     m_loadAttempted = true;
     m_valid = loadLocked();
-    if (!m_valid) {
-        m_levels.clear();
-        m_reliefLevels.clear();
-        m_labelData.clear();
-        m_labelOffsets.clear();
-    }
+    if (!m_valid)
+        clearLocked();
     return m_valid;
 }
 
@@ -347,19 +327,21 @@ void Basemap::unload() {
     QMutexLocker locker(&m_mutex);
     m_tileCache.clear();
     m_reliefCache.clear();
-    m_levels.clear();
-    m_levels.squeeze();
-    m_reliefLevels.clear();
-    m_reliefLevels.squeeze();
-    m_labelData.clear();
-    m_labelOffsets.clear();
-    m_labelOffsets.squeeze();
-    m_labelsDigest.clear();
-    m_mainLabels = 0;
+    clearLocked();
     m_loadAttempted = false;
     m_valid = false;
 }
 
+void Basemap::clearLocked() {
+    m_levels = {};
+    m_reliefLevels = {};
+    m_labelData = {};
+    m_labelOffsets = {};
+    m_labelsDigest = {};
+    m_mainLabels = 0;
+}
+
+// Into what clearLocked() left.
 bool Basemap::loadLocked() {
     m_filePath = !m_configuredPath.isEmpty() ? m_configuredPath : findBasemapFile();
     if (m_filePath.isEmpty())
@@ -388,14 +370,12 @@ bool Basemap::loadLocked() {
         return false;
 
     m_extent = 1 << extentShift;
-    m_buffer = 1 << bufferShift;
 
     const QByteArray levelsAndLabels = f.read(qint64(levelCount) + 9);
     if (levelsAndLabels.size() != qint64(levelCount) + 9)
         return false;
 
     const auto *lp = reinterpret_cast<const uchar *>(levelsAndLabels.constData());
-    m_levels.clear();
     m_levels.resize(levelCount);
     int prevZoom = -1;
     for (int i = 0; i < levelCount; ++i) {
@@ -415,7 +395,6 @@ bool Basemap::loadLocked() {
     if (reliefLevelCount > 12)
         return false;
 
-    m_reliefLevels.clear();
     if (reliefLevelCount > 0) {
         const QByteArray rLevels = f.read(reliefLevelCount);
         if (rLevels.size() != reliefLevelCount)
@@ -466,10 +445,6 @@ bool Basemap::loadLocked() {
     if (!readIndexList(m_levels) || !readIndexList(m_reliefLevels))
         return false;
 
-    m_labelData.clear();
-    m_labelOffsets.clear();
-    m_mainLabels = 0;
-    m_labelsDigest.clear();
     if (labelLength > 0) {
         if (!f.seek(labelOffset))
             return false;
@@ -592,20 +567,22 @@ std::shared_ptr<Basemap::DecodedTile> Basemap::decodeTileBlob(const QByteArray &
     return tile;
 }
 
-std::shared_ptr<const Basemap::DecodedTile> Basemap::loadSourceTile(int levelIdx, int srcX, int srcY) {
-    const quint32 tileKey = quint32(srcX) | (quint32(srcY) << 16);
-    const quint64 cacheKey = (quint64(levelIdx) << 32) | quint64(tileKey);
+template <typename Tile, typename Decode>
+std::shared_ptr<const Tile> Basemap::tileAt(const QVector<LevelIndex> &levels, TileCache<Tile> &cache, int level, int x, int y,
+                                            Decode decode) {
+    const quint32 tileKey = quint32(x) | (quint32(y) << 16);
+    const quint64 cacheKey = (quint64(level) << 32) | quint64(tileKey);
 
     TileEntry entry{};
     QString path;
     {
         QMutexLocker locker(&m_mutex);
-        if (!m_valid || levelIdx < 0 || levelIdx >= m_levels.size())
+        if (!m_valid || level < 0 || level >= levels.size())
             return nullptr;
-        if (const auto *cached = m_tileCache.object(cacheKey))
+        if (const auto *cached = cache.object(cacheKey))
             return *cached;
 
-        const auto &tiles = m_levels.at(levelIdx).tiles;
+        const auto &tiles = levels.at(level).tiles;
         auto it = std::lower_bound(tiles.begin(), tiles.end(), tileKey,
                                    [](const TileEntry &e, quint32 k) { return e.key < k; });
         if (it == tiles.end() || it->key != tileKey)
@@ -617,79 +594,42 @@ std::shared_ptr<const Basemap::DecodedTile> Basemap::loadSourceTile(int levelIdx
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly) || !f.seek(entry.offset))
         return nullptr;
-    const QByteArray compressed = f.read(entry.length);
-    if (compressed.size() != qint64(entry.length))
+    const QByteArray stored = f.read(entry.length);
+    if (stored.size() != qint64(entry.length))
         return nullptr;
 
-    const QByteArray raw = qUncompress(compressed);
-    if (raw.isEmpty())
-        return nullptr;
-
-    std::shared_ptr<const DecodedTile> decoded = decodeTileBlob(raw, !m_wholeFills.load());
-    if (!decoded)
-        return nullptr;
-
-    {
+    qint64 bytes = 0;
+    const std::shared_ptr<const Tile> tile = decode(stored, &bytes);
+    if (tile) {
         QMutexLocker locker(&m_mutex);
-        if (m_valid) {
-            const int cost = int(std::min<qint64>(decoded->approxBytes, kDecodedTileCacheBytes));
-            m_tileCache.insert(cacheKey, new std::shared_ptr<const DecodedTile>(decoded), cost);
-        }
+        if (m_valid)
+            cache.insert(cacheKey, new std::shared_ptr<const Tile>(tile), std::clamp<qint64>(bytes, 1, cache.maxCost()));
     }
-    return decoded;
+    return tile;
 }
 
-std::shared_ptr<const QImage> Basemap::loadReliefTile(int reliefLevelIdx, int rx, int ry) {
-    const quint32 tileKey = quint32(rx) | (quint32(ry) << 16);
-    const quint64 cacheKey = (quint64(reliefLevelIdx) << 32) | quint64(tileKey);
+std::shared_ptr<const Basemap::DecodedTile> Basemap::loadSourceTile(int level, int x, int y) {
+    return tileAt(m_levels, m_tileCache, level, x, y, [this](const QByteArray &stored, qint64 *bytes) {
+        const QByteArray raw = qUncompress(stored);
+        const auto tile = raw.isEmpty() ? nullptr : decodeTileBlob(raw, !m_wholeFills.load());
+        *bytes = tile ? tile->approxBytes : 0;
+        return tile;
+    });
+}
 
-    TileEntry entry{};
-    QString path;
-    {
-        QMutexLocker locker(&m_mutex);
-        if (!m_valid || reliefLevelIdx < 0 || reliefLevelIdx >= m_reliefLevels.size())
-            return nullptr;
-        if (const auto *cached = m_reliefCache.object(cacheKey))
-            return *cached;
-
-        const auto &tiles = m_reliefLevels.at(reliefLevelIdx).tiles;
-        auto it = std::lower_bound(tiles.begin(), tiles.end(), tileKey,
-                                   [](const TileEntry &e, quint32 k) { return e.key < k; });
-        if (it == tiles.end() || it->key != tileKey)
-            return nullptr;
-        entry = *it;
-        path = m_filePath;
-    }
-
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly) || !f.seek(entry.offset))
-        return nullptr;
-    const QByteArray jpegBytes = f.read(entry.length);
-    if (jpegBytes.size() != qint64(entry.length))
-        return nullptr;
-
-    QImage gray;
-    if (!gray.loadFromData(jpegBytes, "JPG") || gray.isNull())
-        return nullptr;
-
-    auto overlay = std::make_shared<const QImage>(reliefToShadingOverlay(gray));
-    {
-        QMutexLocker locker(&m_mutex);
-        if (m_valid) {
-            const int cost = int(std::min<qint64>(overlay->sizeInBytes(), kReliefTileCacheBytes));
-            m_reliefCache.insert(cacheKey, new std::shared_ptr<const QImage>(overlay), std::max(1, cost));
-        }
-    }
-    return overlay;
+std::shared_ptr<const QImage> Basemap::loadReliefTile(int level, int x, int y) {
+    return tileAt(m_reliefLevels, m_reliefCache, level, x, y, [](const QByteArray &jpeg, qint64 *bytes) {
+        QImage gray;
+        if (!gray.loadFromData(jpeg, "JPG"))
+            return std::shared_ptr<const QImage>();
+        const auto overlay = std::make_shared<const QImage>(reliefToShadingOverlay(gray));
+        *bytes = overlay->sizeInBytes();
+        return overlay;
+    });
 }
 
 QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelSize) {
-    if (pixelSize <= 0 || z < 0 || z > 19)
-        return QImage();
-    const int numTiles = 1 << z;
-    if (x < 0 || x >= numTiles || y < 0 || y >= numTiles)
-        return QImage();
-    if (!ensureLoaded())
+    if (pixelSize <= 0 || z < 0 || z > 19 || x < 0 || x >= 1 << z || y < 0 || y >= 1 << z || !ensureLoaded())
         return QImage();
 
     int levelIdx = 0;
@@ -726,21 +666,13 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
     const int srcY = y >> dz;
     const std::shared_ptr<const DecodedTile> srcTile = loadSourceTile(levelIdx, srcX, srcY);
 
-    std::shared_ptr<const QImage> reliefTile;
-    int rdz = 0;
-    int rx = 0;
-    int ry = 0;
-    if (reliefIdx >= 0) {
-        rdz = std::max(0, z - reliefZ);
-        rx = x >> rdz;
-        ry = y >> rdz;
-        reliefTile = loadReliefTile(reliefIdx, rx, ry);
-    }
+    const int rdz = std::max(0, z - reliefZ);
+    const int rx = x >> rdz;
+    const int ry = y >> rdz;
+    const std::shared_ptr<const QImage> reliefTile = loadReliefTile(reliefIdx, rx, ry); // -1: none
 
     const Palette pal = paletteForStyle(style);
-    double reliefOpacity = 0.0;
-    if (reliefTile && !reliefTile->isNull())
-        reliefOpacity = pal.reliefStrength * (z == 6 ? 0.65 : (z == 7 ? 0.30 : 1.0));
+    const double reliefOpacity = pal.reliefStrength * (z == 6 ? 0.65 : (z == 7 ? 0.30 : 1.0));
     QImage img(pixelSize, pixelSize, QImage::Format_RGB32);
     img.fill(pal.ocean);
 
@@ -756,10 +688,10 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
         const double subY0 = double(y - (srcY << dz)) * subSpan;
         const double scale = double(pixelSize) / subSpan;
         const double cullPad = subSpan * 0.08;
-        const double cullMinX = subX0 - cullPad;
-        const double cullMaxX = subX0 + subSpan + cullPad;
-        const double cullMinY = subY0 - cullPad;
-        const double cullMaxY = subY0 + subSpan + cullPad;
+        const auto outside = [&](const Feature &feat) {
+            return feat.maxX < subX0 - cullPad || feat.minX > subX0 + subSpan + cullPad
+                || feat.maxY < subY0 - cullPad || feat.minY > subY0 + subSpan + cullPad;
+        };
 
         QTransform xf;
         xf.scale(scale, scale);
@@ -792,17 +724,19 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
         QPen countryDisputedPen = makePen(pal.countryBorder, z >= 5 ? 1.05 : 0.8);
         countryDisputedPen.setDashPattern({4.0, 3.0});
 
-        auto buildPath = [](const Feature &feat, bool isPolygon) {
+        const auto addRing = [](QPainterPath &path, const QVector<QPointF> &pts, bool isPolygon) {
+            path.moveTo(pts.at(0));
+            for (int i = 1; i < pts.size(); ++i)
+                path.lineTo(pts.at(i));
+            if (isPolygon)
+                path.closeSubpath();
+        };
+        auto buildPath = [&](const Feature &feat, bool isPolygon) {
             QPainterPath path;
             path.setFillRule(Qt::OddEvenFill);
             for (const auto &pts : feat.parts) {
-                if (pts.size() < 2)
-                    continue;
-                path.moveTo(pts.at(0));
-                for (int i = 1; i < pts.size(); ++i)
-                    path.lineTo(pts.at(i));
-                if (isPolygon)
-                    path.closeSubpath();
+                if (pts.size() >= 2)
+                    addRing(path, pts, isPolygon);
             }
             return path;
         };
@@ -853,14 +787,9 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
                     prev = pt;
                 }
                 for (int b = 0; b < bandCount; ++b) {
-                    QVector<QPointF> &ring = bandPts[b];
-                    if (ring.size() >= 3) {
-                        paths[b].moveTo(ring.at(0));
-                        for (int i = 1; i < ring.size(); ++i)
-                            paths[b].lineTo(ring.at(i));
-                        paths[b].closeSubpath();
-                    }
-                    ring.clear();
+                    if (bandPts[b].size() >= 3)
+                        addRing(paths[b], bandPts[b], true);
+                    bandPts[b].clear();
                 }
             }
             for (QPainterPath &path : paths) {
@@ -878,19 +807,12 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
         for (const Feature &feat : srcTile->features) {
             if (feat.layer > LayerBathy4000)
                 break;
-            if (feat.maxX < cullMinX || feat.minX > cullMaxX
-                || feat.maxY < cullMinY || feat.minY > cullMaxY)
+            if (outside(feat))
                 continue;
             const QPainterPath path = buildPath(feat, true);
-            if (path.isEmpty())
-                continue;
             painter.setPen(Qt::NoPen);
-            if (feat.layer == LayerBathy200)
-                painter.setBrush(pal.bathy200);
-            else if (feat.layer == LayerBathy2000)
-                painter.setBrush(pal.bathy2000);
-            else
-                painter.setBrush(pal.bathy4000);
+            painter.setBrush(feat.layer == LayerBathy200 ? pal.bathy200
+                             : feat.layer == LayerBathy2000 ? pal.bathy2000 : pal.bathy4000);
             painter.drawPath(path);
         }
         painter.setRenderHint(QPainter::Antialiasing, true);
@@ -901,12 +823,7 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
         painter.setPen(Qt::NoPen);
         painter.setBrush(pal.land);
         for (const Feature &feat : srcTile->features) {
-            if (feat.layer != LayerLand)
-                continue;
-            if (int(feat.minZoomTenths) > maxMzTenths)
-                continue;
-            if (feat.maxX < cullMinX || feat.minX > cullMaxX
-                || feat.maxY < cullMinY || feat.minY > cullMaxY)
+            if (feat.layer != LayerLand || int(feat.minZoomTenths) > maxMzTenths || outside(feat))
                 continue;
             const int first = int(landPaths.size());
             const bool banded = bandPaths(feat, landPaths);
@@ -921,7 +838,7 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
 
         // Pass 2a: Subtle shaded relief, clipped strictly inside the land. One clip per path the
         // land was filled with: a clip of all of it at once is the whole coast as one path again.
-        if (reliefOpacity > 0.01) {
+        if (reliefTile) {
             const double rSpan = double(reliefTile->width()) / double(1 << rdz);
             const QRectF srcRect(double(x - (rx << rdz)) * rSpan, double(y - (ry << rdz)) * rSpan, rSpan, rSpan);
             for (const QPainterPath &path : std::as_const(landPaths)) {
@@ -942,54 +859,39 @@ QImage Basemap::renderTile(const QString &style, int z, int x, int y, int pixelS
 
         // Pass 3: Glaciers, urban areas, lakes, rivers, roads, state & country borders
         for (const Feature &feat : srcTile->features) {
-            if (feat.layer <= LayerLand)
-                continue;
-            if (int(feat.minZoomTenths) > maxMzTenths)
-                continue;
-            if (feat.maxX < cullMinX || feat.minX > cullMaxX
-                || feat.maxY < cullMinY || feat.minY > cullMaxY)
+            if (feat.layer <= LayerLand || int(feat.minZoomTenths) > maxMzTenths || outside(feat))
                 continue;
 
-            const bool isPolygon = (feat.layer == LayerGlacier || feat.layer == LayerUrban || feat.layer == LayerLake);
-            const QPainterPath path = buildPath(feat, isPolygon);
+            const QPainterPath path = buildPath(feat, feat.layer <= LayerLake);
             if (path.isEmpty())
                 continue;
 
+            const auto draw = [&](const QPen &pen, const QBrush &brush = Qt::NoBrush) {
+                painter.setPen(pen);
+                painter.setBrush(brush);
+                painter.drawPath(path);
+            };
             switch (feat.layer) {
             case LayerGlacier:
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(pal.glacier);
-                painter.drawPath(path);
+                draw(Qt::NoPen, pal.glacier);
                 break;
             case LayerUrban:
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(pal.urban);
-                painter.drawPath(path);
+                draw(Qt::NoPen, pal.urban);
                 break;
             case LayerLake:
-                painter.setPen(lakePen);
-                painter.setBrush(pal.lake);
-                painter.drawPath(path);
+                draw(lakePen, pal.lake);
                 break;
             case LayerRiver:
-                painter.setBrush(Qt::NoBrush);
-                painter.setPen(riverPen);
-                painter.drawPath(path);
+                draw(riverPen);
                 break;
             case LayerRoad:
-                painter.setBrush(Qt::NoBrush);
-                painter.setPen(feat.kind == 0 ? roadMajorPen : roadMinorPen);
-                painter.drawPath(path);
+                draw(feat.kind == 0 ? roadMajorPen : roadMinorPen);
                 break;
             case LayerState:
-                painter.setBrush(Qt::NoBrush);
-                painter.setPen(statePen);
-                painter.drawPath(path);
+                draw(statePen);
                 break;
             case LayerCountry:
-                painter.setBrush(Qt::NoBrush);
-                painter.setPen(feat.kind == 0 ? countryPen : countryDisputedPen);
-                painter.drawPath(path);
+                draw(feat.kind == 0 ? countryPen : countryDisputedPen);
                 break;
             default:
                 break;
@@ -1016,8 +918,8 @@ QVector<Basemap::LabelItem> Basemap::visibleLabels(double centerWorldX, double c
 
     const double wyMin = std::max(0.0, centerWorldY - halfH);
     const double wyMax = std::min(1.0, centerWorldY + halfH);
-    const quint32 yLo = quint32(std::clamp(std::floor(wyMin * kWorldScale), 0.0, kWorldScale - 1.0));
-    const quint32 yHi = quint32(std::clamp(std::ceil(wyMax * kWorldScale), 0.0, kWorldScale - 1.0));
+    const quint32 yLo = worldUnits(std::floor(wyMin * kWorldScale));
+    const quint32 yHi = worldUnits(std::ceil(wyMax * kWorldScale));
 
     QMutexLocker locker(&m_mutex);
     if (!m_valid || m_labelOffsets.isEmpty())
@@ -1263,15 +1165,9 @@ QVariantList Basemap::rankedPlaces(Labels among, int limit,
         if (score < 0)
             continue;
         // Prefer countries & major cities over tiny towns
-        int kindRank = 0;
-        if (lbl.kind() == LabelCountry)
-            kindRank = 0;
-        else if (lbl.kind() == LabelCity && lbl.sizeClass() <= 1)
-            kindRank = 1;
-        else if (lbl.kind() == LabelState)
-            kindRank = 2;
-        else
-            kindRank = 3 + lbl.sizeClass();
+        const int kindRank = lbl.kind() == LabelCountry ? 0
+            : lbl.kind() == LabelState ? 2
+            : lbl.sizeClass() <= 1 ? 1 : 3 + lbl.sizeClass();
         // Reach orders only the small towns, which are otherwise alike.
         const int reach = i >= m_mainLabels ? lbl.reach() : 0;
         matches.push_back(Match{score, false, kindRank, lbl.sizeClass(), reach, utf16Length(lbl.name()), offset});
@@ -1297,7 +1193,6 @@ QVariantList Basemap::rankedPlaces(Labels among, int limit,
     results.reserve(n);
     for (int i = 0; i < n; ++i) {
         const LabelRecord lbl{data + matches.at(i).offset};
-        const double lat = lbl.lat(), lon = lbl.lon();
         double suggestedZoom = 8.0;
         QString kindTag = QStringLiteral("city");
         if (lbl.kind() == LabelCountry) {
@@ -1314,8 +1209,8 @@ QVariantList Basemap::rankedPlaces(Labels among, int limit,
         results.push_back(QVariantMap{
             {QStringLiteral("name"), lbl.text()},
             {QStringLiteral("kind"), kindTag},
-            {QStringLiteral("lat"), lat},
-            {QStringLiteral("lon"), lon},
+            {QStringLiteral("lat"), lbl.lat()},
+            {QStringLiteral("lon"), lbl.lon()},
             {QStringLiteral("zoom"), suggestedZoom},
             {QStringLiteral("score"), matches.at(i).score},
             {QStringLiteral("photos"), !matches.at(i).empty},
