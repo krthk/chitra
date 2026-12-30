@@ -165,7 +165,7 @@ on this computer first, then downloads what it still needs from iCloud: thumbnai
 each), then larger images to read text in (a few MB each). The first time, it also downloads the models and the
 software, about 1.2 GB and with an NVIDIA graphics card up to 2.4 GB more. A notice above your photos says how
 much, once; the details are in **Preferences → Search**. It needs
-[uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). It does what
+[uv](https://docs.astral.sh/uv/), which the Arch package and the installer bring. It does what
 [`chitra index`](#search-by-what-a-photo-shows) does in a terminal.
 
 - **The [iCloud menu](icloud.md#syncing-with-icloud) says how far it is** while it runs, about how long it still takes, and lets you **Stop Indexing**.
@@ -204,7 +204,7 @@ $ chitra search --text "cherry blossoms" --place Japan --from 2023-01-01
 $ chitra search --like AbC123 --kind photo
 ```
 
-It needs [uv](https://docs.astral.sh/uv/) (on Arch: `sudo pacman -S uv`). The first run
+It needs [uv](https://docs.astral.sh/uv/), which the Arch package and the installer bring. The first run
 downloads the models (795 MB) and the software that runs it: 380 MB, and with an NVIDIA GPU
 (driver 580 or newer) another 2.4 GB. **Your photos and what you search for never leave
 this computer**. The app does [the same by itself](#getting-search-ready) while it is open, unless you turn that off.
