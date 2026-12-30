@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "source_dir.h"
+
 #include <QFile>
 #include <QString>
 
@@ -13,7 +15,7 @@ inline QString standIn(const QString &script) {
     const QString launcher = script + QStringLiteral(".standin");
     QFile file(launcher);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
-        || file.write("#!/bin/sh\nexec python3 -I -S '" CHITRA_SOURCE_DIR "/tests/standin_server.py' '" + QFile::encodeName(script)
+        || file.write("#!/bin/sh\nexec python3 -I -S '" + sourcePath("tests/standin_server.py").toUtf8() + "' '" + QFile::encodeName(script)
                       + "' \"$@\"\n") < 0)
         return {};
     file.close();

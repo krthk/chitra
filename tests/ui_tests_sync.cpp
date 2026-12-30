@@ -686,7 +686,7 @@ private slots:
         };
         QTemporaryDir scripts;
         const QString script = QDir(scripts.path()).filePath("deletions.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/deletions_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const auto applied = [&] {
             QList<int> counts;
@@ -792,7 +792,7 @@ private slots:
         };
         QTemporaryDir scripts;
         const QString script = QDir(scripts.path()).filePath("deletions.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/deletions_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         UiHarness ui;
         QVERIFY(ui.init("deletions-libraries", "en", false, seed, script, true));

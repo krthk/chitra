@@ -64,6 +64,7 @@
 #include <thread>
 
 #include "albumpicker.h"
+#include "source_dir.h"
 #include "albumremoval.h"
 #include "backend.h"
 #include "exifreader.h"
@@ -1532,7 +1533,7 @@ struct PrivateBus {
     bool start(const QString &runtimeDir) {
         if (!QDir().mkpath(runtimeDir)) // first: the daemon binds its socket there
             return false;
-        daemon.start("dbus-daemon", {"--config-file=" CHITRA_SOURCE_DIR "/tests/session-bus.conf", "--nofork",
+        daemon.start("dbus-daemon", {"--config-file=" + sourcePath("tests/session-bus.conf"), "--nofork",
                                      "--address=unix:path=" + runtimeDir + "/bus", "--print-address=1"});
         return daemon.waitForStarted() && daemon.waitForReadyRead(10000) && daemon.readLine().startsWith("unix:");
     }
@@ -1621,14 +1622,14 @@ struct ProposalRig {
                 return false;
         }
         qputenv("CHITRA_TEST_SYNC_SRC",
-                QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+                QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         if (!execSql(dbPath, "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
                              "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
                              " VALUES ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912),"
                              " ('icloud', 'P2', 'P2', 'PrimarySync', 1757678300000, 20250912);")
-            || !QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script)
+            || !QFile::copy(sourcePath("tests/upload_sidecar.py"), script)
             || !QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
             || !writeConfig(opts, "[icloud]\nwrites = true\n") || !setMode(mode))
             return false;
@@ -1664,7 +1665,7 @@ struct AlbumRig {
                 return false;
         }
         qputenv("CHITRA_TEST_SYNC_SRC",
-                QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+                QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         const QByteArray sql =
@@ -1691,7 +1692,7 @@ struct AlbumRig {
             "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES"
             " ('icloud', 'TRIP', 'P4'), ('icloud_shared', 'SH1', 'SALB');";
         if (!execSql(dbPath(), sql + extraSql)
-            || !QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script)
+            || !QFile::copy(sourcePath("tests/upload_sidecar.py"), script)
             || !QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
             || !writeConfig(opts, writes ? "[icloud]\nwrites = true\n" : "[icloud]\nwrites = false\n") || !setMode(mode))
             return false;

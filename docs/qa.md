@@ -170,6 +170,29 @@ Qt suites mostly wait for timers, animations and worker threads, so four at once
 A failed step prints the lines that name the failure and the end of its log, both
 locally and in the CI job log, so a failure can be read without downloading evidence.
 
+### Sharing one machine
+
+Several checkouts often build and test at once on one machine. Each kept to its own `-j`, and
+together they used up its memory until the kernel ended browsers and other apps. So all of
+them share the slots of `scripts/machine_slot.py`, locked files in `/run/user/<uid>/chitra-slots`
+that the kernel frees however a process ends:
+
+- **Compilers:** as many as fit in free memory at 1.6 GB each (what the largest test files take)
+  with 4 GB left over, at most half the CPUs, and always at least one. The slot is part of the
+  compiler launcher that `bin/build` and `bin/qa` configure, so `cmake --build` in those
+  directories waits too, whatever its `-j`. A cache hit that needs no preprocessing doesn't wait. If memory runs out anyway,
+  the kernel ends a compiler first.
+- **Test runs:** two `ctest` runs from `bin/test` or `bin/qa` at once.
+
+`bin/qa` allows its build and test steps six times as long there, as that includes the
+waiting. CI has its machines to itself and never waits. `fuser /run/user/$UID/chitra-slots/*`
+shows who holds or waits for a slot.
+
+Host builds share the user's own ccache. Nothing on a test's command line may name the
+checkout, or ccache can't share its object with other worktrees: paths go in
+`tests/source_dir.cpp`. The test files compile without optimization, which takes a fraction of
+the time; the app's code that they test stays optimized.
+
 ### Unexpected skips & required metrics
 
 In the pinned CI environment (`pr`, `release`, `sanitizer`), `scripts/qa.py` checks every
@@ -382,6 +405,7 @@ To reproduce a flake, build with the sanitizer's flags and name the function:
 
 ```sh
 cmake -S . -B build/asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_COMPILER_LAUNCHER="$PWD/scripts/machine_slot.py" \
   -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
   -DCMAKE_CXX_FLAGS="-O1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
   -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined

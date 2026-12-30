@@ -1,4 +1,5 @@
 #!/bin/bash
+# bin/build [TARGET...]: configure build/ and build everything, or only these targets.
 set -euo pipefail
 
 root="$(cd -P "$(dirname "$0")/.." && pwd -P)"
@@ -21,24 +22,27 @@ fi
 
 cmake_args=(-S "$root" -B "$build" -G "$generator" -DCMAKE_BUILD_TYPE=Release)
 ccache_bin=$(command -v ccache || true)
+# Every compile waits for one of the machine's slots, so builds in several worktrees can't use
+# up its memory together. It is part of the launcher, so `cmake --build build` waits too.
+slot="$root/scripts/machine_slot.py"
 if [[ -n "$ccache_bin" && "$root" != *";"* ]]; then
+    # Behind ccache, so a direct cache hit doesn't wait. ccache splits its prefix at spaces: there
+    # the slot goes in front.
+    gate="CCACHE_PREFIX=$slot;CCACHE_PREFIX_CPP=$slot"
+    [[ "$root" == *" "* ]] && gate="$slot"
     # Embed CCACHE_BASEDIR/CCACHE_NOHASHDIR in the launcher so direct `cmake --build`
     # calls also share chitra_core objects across git worktrees in the user's ccache.
-    cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=env;CCACHE_BASEDIR=$root;CCACHE_NOHASHDIR=1;$ccache_bin")
+    cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=env;CCACHE_BASEDIR=$root;CCACHE_NOHASHDIR=1;$gate;$ccache_bin")
 elif [[ -n "$ccache_bin" ]]; then
     cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=$ccache_bin")
 else
-    cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=")
+    cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=$slot")
 fi
 
 cmake "${cmake_args[@]}" >/dev/null
 
-# Budget 2 GB of available memory per compile job, and cap by CPU count load average
-# so parallel worktree builds can't exhaust RAM or oversubscribe all cores.
-cpus=$(nproc)
-jobs=$(awk '/^MemAvailable:/ { print int($2 / (2 * 1024 * 1024)) }' /proc/meminfo 2>/dev/null || echo "$cpus")
-[[ -n "$jobs" ]] || jobs=$cpus
-(( jobs > cpus )) && jobs=$cpus
-(( jobs < 1 )) && jobs=1
-
-cmake --build "$build" -j"$jobs" -- -l"$cpus"
+# The slots limit the compilers; this only keeps the queue of waiting ones short.
+jobs=$(( ($(nproc) + 1) / 2 ))
+targets=()
+(( $# )) && targets=(--target "$@")
+cmake --build "$build" -j"$jobs" "${targets[@]}"

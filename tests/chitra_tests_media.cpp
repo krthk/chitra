@@ -592,7 +592,7 @@ private slots:
         QJSEngine engine;
         const QJSValue logic = engine.importModule(QStringLiteral(":/slideshow.mjs"));
         QVERIFY2(!logic.isError(), qPrintable(logic.toString()));
-        const QJSValue scenarios = engine.importModule(QFINDTESTDATA("../tests/slideshow_scenarios.mjs"));
+        const QJSValue scenarios = engine.importModule(sourcePath("tests/slideshow_scenarios.mjs"));
         QVERIFY2(!scenarios.isError(), qPrintable(scenarios.toString()));
         const QJSValue run = scenarios.property("run");
         QVERIFY(run.isCallable());

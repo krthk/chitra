@@ -457,7 +457,7 @@ private slots:
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const bool lastOfDay = change == "delete-last-of-day";
         auto seed = [lastOfDay](const QString &data, const QString &root) {
@@ -3814,7 +3814,7 @@ private slots:
     // The sidecar of the write tests, for a window that then shows `count` seedSelectable photos.
     static void openSelectable(UiHarness &ui, const QString &name, const QString &language, bool light, int count) {
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         QVERIFY(writeFile(ui.dir.filePath("favorite.albums"), {})); // it allows albums too
         QVERIFY(ui.init(name, language, light,

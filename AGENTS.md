@@ -174,7 +174,7 @@ PR pass. Invariants:
 
 ```bash
 cd sync && uv sync --frozen && cd ..   # once per checkout or worktree, before the first build
-./bin/build                            # Release build into build/
+./bin/build [TARGET...]                # Release build into build/ (configures it too)
 ./bin/test                             # full ctest suite (C++, QML UI, sidecar, migrations, runner)
 ./bin/qa --container pr                # optional: CI's `pr` job in its pinned container, to debug a CI failure
 ```
@@ -193,7 +193,7 @@ owner's machine with a warm build; a profile's first run builds from scratch.
 
 | Tier | When | Run | Typical time |
 |---|---|---|---|
-| **1. Compile & lint** | After every meaningful edit | Build only what you touched: `cmake --build build --target chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `python scripts/qa_lint.py /usr/lib/qt6/bin/qmllint src/<File>.qml` (the gate's check; bare `qmllint` exits 0 on warnings the gate fails). For Python: `python -m py_compile` on the file | seconds |
+| **1. Compile & lint** | After every meaningful edit | Build only what you touched: `./bin/build chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `python scripts/qa_lint.py /usr/lib/qt6/bin/qmllint src/<File>.qml` (the gate's check; bare `qmllint` exits 0 on warnings the gate fails). For Python: `python -m py_compile` on the file | seconds |
 | **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>`, or a whole domain with `build/chitra_tests <ClassName>` (list functions with `-functions`, classes with `-help`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
 | **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~1.5 min |
 | **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. A job whose inputs the PR doesn't change passes without running its gate ([which](docs/qa.md#landing-changes)). Push once tier 3 and the extras below pass, then babysit CI (`gh pr checks --watch`) and PR comments, fixing failures and addressing feedback before landing. Avoid redundant runs: CI resources are finite, and local gates compete with other agents on the owner's machine | ~12–18 min, on CI |
@@ -248,6 +248,11 @@ Rules that keep this cheap and honest:
 - **Keep output out of the context window.** Redirect builds and test runs to a
   file and read the summary (`tail`, `grep -E 'FAIL|Error|error:'`). Use
   `-V`/verbose output only for the one test you are debugging.
+- **Builds and tests in all worktrees share this machine.** Compilers wait for a slot, as many
+  as free memory allows, and a third `ctest` run waits for one of two before it
+  ([how](docs/qa.md#sharing-one-machine)). So a build that seems stuck is usually waiting:
+  leave it. Build with `./bin/build` or `bin/qa`, which set this up; a build directory you
+  configure yourself doesn't have it. Don't wrap builds in a memory limit of your own.
 - Don't run two heavy profiles at once on the same machine (they compete for
   CPU, and bench numbers become meaningless). `release` already includes everything in
   `pr`, so if you need `release`, you don't need a separate `pr` run.

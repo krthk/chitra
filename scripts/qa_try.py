@@ -33,11 +33,7 @@ def build(root: Path, *, targets: tuple[str, ...] = ('chitra', 'chitra_bench_fix
     log = directory / 'qa-try-build.log'
     print(f'Building this checkout (log: {log})', flush=True)
     with log.open('w') as output:
-        subprocess.run(['cmake', '-S', str(root), '-B', str(directory), '-DCMAKE_BUILD_TYPE=Release'],
-                       stdout=output, stderr=subprocess.STDOUT, check=True)
-        subprocess.run(['cmake', '--build', str(directory), '--target', *targets,
-                        '-j', str(min(os.cpu_count() or 2, 8))],
-                       stdout=output, stderr=subprocess.STDOUT, check=True)
+        subprocess.run([str(root / 'bin/build'), *targets], stdout=output, stderr=subprocess.STDOUT, check=True)
 
 
 def source_identity(root: Path) -> dict:

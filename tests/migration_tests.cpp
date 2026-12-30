@@ -10,6 +10,7 @@
 #include <sqlite3.h>
 
 #include "catalogdb.h"
+#include "source_dir.h"
 #include "schemamigrations.h"
 
 using chitra::CatalogDb;
@@ -90,7 +91,7 @@ int latestVersion() {
 }
 
 QString shareMigrations() {
-    return QStringLiteral(CHITRA_SOURCE_DIR "/share/migrations");
+    return sourcePath("share/migrations");
 }
 
 // Copies the shipped migrations up to version `upTo` (all when -1) into dir, plus any extra files.
@@ -126,10 +127,10 @@ bool makePopulatedDatabase(const QString &path) {
 int runPythonMigrate(const QString &dbPath, QString *output = nullptr) {
     QProcess proc;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert("PYTHONPATH", QStringLiteral(CHITRA_SOURCE_DIR "/sync/src"));
+    env.insert("PYTHONPATH", sourcePath("sync/src"));
     proc.setProcessEnvironment(env);
     proc.setProcessChannelMode(QProcess::MergedChannels);
-    proc.start(QStringLiteral(CHITRA_SYNC_PYTHON),
+    proc.start(QString::fromUtf8(kSyncPython),
                {"-c", "import sys; from chitra_sync.schema import migrate; print(migrate(sys.argv[1]))", dbPath});
     if (!proc.waitForStarted(10000))
         return -2;

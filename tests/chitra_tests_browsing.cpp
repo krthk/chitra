@@ -829,7 +829,7 @@ private slots:
             {"zh-TW", {iso[0], iso[1], iso[2]}},
         };
         const QString key = QStringLiteral("A year, month or day, like 2019, Jul 2019 or 14 July 2019");
-        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QString folder = QFileInfo(sourcePath("src/i18n/en.json")).absolutePath();
         const QFileInfoList catalogs = QDir(folder).entryInfoList({"*.json"}, QDir::Files);
         QCOMPARE(examples.size(), catalogs.size());
         for (const QFileInfo &file : catalogs) {

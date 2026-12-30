@@ -166,16 +166,23 @@ function(chitra_add_class_tests name report class parts)
     set_tests_properties(${name}${suffix} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
   endforeach()
 endfunction()
+# The test files are the longest compiles. Optimizing them took most of that time, and what they
+# test is optimized anyway, in chitra_core. Without Qt's definitions for QFINDTESTDATA, which name
+# the checkout, ccache shares them between worktrees: use sourcePath() (tests/source_dir.h).
+function(chitra_cheap_compile target)
+  target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:-O0>)
+  set_target_properties(${target} PROPERTIES QT_SKIP_DEFAULT_TESTCASE_DIRS ON)
+endfunction()
 function(chitra_test_suite name prefix support)
   file(GLOB domain_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/${prefix}_*.cpp")
   list(REMOVE_ITEM domain_files "${CMAKE_SOURCE_DIR}/tests/${prefix}_main.cpp")
   set(support_files tests/${support}.h tests/${support}.cpp tests/test_runner.cpp tests/test_runner.h
-      tests/throw_trace.cpp)
+      tests/source_dir.cpp tests/source_dir.h tests/throw_trace.cpp)
   add_executable(${name} tests/${prefix}_main.cpp ${support_files} ${domain_files})
   # -rdynamic names our own frames in backtraces (tests/throw_trace.cpp prints one when an
   # allocation fails, #345), in every build type: CI runs Release.
   target_link_options(${name} PRIVATE -rdynamic)
-  target_compile_definitions(${name} PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+  chitra_cheap_compile(${name})
   # These are the longest compiles. By default their moc step, and so the compile, waits until
   # chitra_core is fully built; nothing here needs anything it generates.
   set_target_properties(${name} PROPERTIES AUTOGEN_ORIGIN_DEPENDS OFF)
@@ -227,9 +234,9 @@ chitra_qt_test(chitra_test_runner_tests)
 
 # Single instance (F0.5): real second processes on a private session bus.
 add_executable(chitra_single_instance_tests tests/single_instance_tests.cpp tests/test_runner.cpp
-               tests/test_runner.h)
+               tests/test_runner.h tests/source_dir.cpp tests/source_dir.h)
 target_link_libraries(chitra_single_instance_tests PRIVATE chitra_core Qt6::Test)
-target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+chitra_cheap_compile(chitra_single_instance_tests)
 add_dependencies(chitra_single_instance_tests chitra) # `chitra export`, `show`, `propose` and `index --fetch` against a running app
 find_program(DBUS_RUN_SESSION dbus-run-session)
 set(chitra_single_instance_command chitra_single_instance_tests)
@@ -257,6 +264,7 @@ add_executable(chitra_bench_hotpaths bench/hotpaths_main.cpp)
 target_link_libraries(chitra_bench_hotpaths PRIVATE chitra_core)
 add_executable(chitra_bench_tests bench/tests/bench_tests.cpp)
 target_link_libraries(chitra_bench_tests PRIVATE chitra_bench_fixture_lib Qt6::Test)
+chitra_cheap_compile(chitra_bench_tests)
 chitra_qt_test(chitra_bench_tests)
 set_tests_properties(chitra_bench_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
@@ -268,8 +276,6 @@ if(NOT CHITRA_SYNC_PYTHON)
     set(CHITRA_SYNC_PYTHON "python3")
   endif()
 endif()
-# tests/fetch_sidecar.py uses the real sidecar's hub and download queue.
-target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_SYNC_PYTHON="${CHITRA_SYNC_PYTHON}")
 # In parts that run side by side, so that none nears the caller's hang guard (docs/qa.md). The tests
 # that run real servers take the longest, and are in three of them: test_after_close.py in the first,
 # test_shared_server.py in the second, test_sync_for_guests.py in the third. A part that grows past
@@ -341,8 +347,10 @@ foreach(candidate IN ITEMS "${CHITRA_NAMING_PYTHON}" "${Python3_EXECUTABLE}" "${
     endif()
   endif()
 endforeach()
-# Also for single_instance_tests: `chitra index --fetch-thumbnails`, then a search by name.
-target_compile_definitions(chitra_single_instance_tests PRIVATE CHITRA_NAMING_PYTHON="${chitra_naming_python}")
+# One file only: these differ in each worktree, and on every command line they kept ccache from
+# sharing the test files between them.
+set_source_files_properties(tests/source_dir.cpp PROPERTIES COMPILE_DEFINITIONS
+  "CHITRA_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\";CHITRA_SYNC_PYTHON=\"${CHITRA_SYNC_PYTHON}\";CHITRA_NAMING_PYTHON=\"${chitra_naming_python}\"")
 if(chitra_naming_python)
   add_test(NAME chitra_index_names_tests
     COMMAND "${chitra_naming_python}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_names.py" -v)
@@ -379,10 +387,9 @@ add_test(NAME chitra_land_tests
 set_tests_properties(chitra_land_tests PROPERTIES LABELS "pure-python")
 
 # Migration runner tests, including checks that C++ and chitra-sync agree.
-add_executable(chitra_migration_tests tests/migration_tests.cpp)
+add_executable(chitra_migration_tests tests/migration_tests.cpp tests/source_dir.cpp tests/source_dir.h)
 target_link_libraries(chitra_migration_tests PRIVATE chitra_core Qt6::Test)
-target_compile_definitions(chitra_migration_tests PRIVATE
-  CHITRA_SOURCE_DIR="${CMAKE_SOURCE_DIR}" CHITRA_SYNC_PYTHON="${CHITRA_SYNC_PYTHON}")
+chitra_cheap_compile(chitra_migration_tests)
 chitra_qt_test(chitra_migration_tests)
 endif()
 

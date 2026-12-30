@@ -55,6 +55,7 @@
 #include <sqlite3.h>
 
 #include "backend.h"
+#include "source_dir.h"
 #include "cachemanager.h"
 #include "catalogdb.h"
 #include "config.h"
@@ -820,7 +821,7 @@ inline bool seedPeopleCatalog(const QString &dataDir, const QString &rootDir) {
             QCryptographicHash::hash("icloud|crop-" + name.toUtf8(), QCryptographicHash::Sha256).toHex());
         const QString folder = QStringLiteral("%1/cache/faces/%2/%3").arg(rootDir, hash.mid(0, 2), hash.mid(2, 2));
         if (!QDir().mkpath(folder)
-            || !QFile::copy(QStringLiteral(CHITRA_SOURCE_DIR "/fixtures/portraits/crop-%1.jpg").arg(name), folder + '/' + hash + ".jpg"))
+            || !QFile::copy(sourcePath("fixtures/portraits/crop-") + name + ".jpg", folder + '/' + hash + ".jpg"))
             return false;
     }
     sqlite3 *db = nullptr;

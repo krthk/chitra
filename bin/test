@@ -12,4 +12,5 @@ unset $(compgen -e | grep '^CHITRA_' || true)
 # concurrent worktree test runs don't oversubscribe the host.
 cpus=$(nproc)
 jobs=$(( cpus < 8 ? cpus : 8 ))
-CHITRA_OFFLINE=1 QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error --timeout 180 --parallel "$jobs" --test-load "$cpus" "$@"
+# At most two whole runs at once on this machine: a third waits instead of slowing both.
+CHITRA_OFFLINE=1 QT_QPA_PLATFORM=offscreen "$root/scripts/machine_slot.py" --tests ctest --test-dir "$root/build" --output-on-failure --no-tests=error --timeout 180 --parallel "$jobs" --test-load "$cpus" "$@"

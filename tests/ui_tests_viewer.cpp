@@ -63,7 +63,7 @@ private slots:
         const QString finish = ui.dir.filePath("finish");
         const QString counter = ui.dir.filePath("bytes");
         const QString mock = ui.dir.filePath("stream-sync");
-        const QString helper = QFINDTESTDATA("../tests/stream_sidecar.py");
+        const QString helper = sourcePath("tests/stream_sidecar.py");
         QVERIFY(!helper.isEmpty());
         const QByteArray script = QStringLiteral(
             "#!/usr/bin/env python3\nimport runpy, sys\n"
