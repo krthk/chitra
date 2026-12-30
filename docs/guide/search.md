@@ -4,7 +4,7 @@ Part of the [Chitra user guide](../guide.md).
 
 Press `/` or `Ctrl+F`, or click the search field. Type what you are looking for and press `Enter`.
 
-![Nine photos of canals and harbors, found by searching for “boats on a canal”](../screenshot-search.png)
+![Photos of canals and harbors, found by searching for “boats on a canal”](../screenshot-search.png)
 
 Descriptions, quoted words and people need Chitra to index your photos first. It does that
 [by itself](cli.md#getting-search-ready), on this computer. Places, dates, albums, media

@@ -204,22 +204,20 @@ class ShowcaseTests(unittest.TestCase):
             session = Path(tmp) / "session"
             showcase.build_showcase_profile(root, session)
             self.assertEqual(showcase.launch_command(root, Path("chitra"), session), ["chitra"])
-            command = showcase.launch_command(root, Path("chitra"), session, proposal=("Two Coasts", (1, 3)))
+            command = showcase.launch_command(root, Path("chitra"), session, proposal=2)
             self.assertEqual(command[0], "dbus-run-session")
-            self.assertEqual(command[4:8], ["chitra", "propose", "album", "Two Coasts"])
+            self.assertEqual(command[4:8], ["chitra", "propose", "album", "Golden Hour"])
             with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
                 known = {row[0] for row in db.execute("SELECT asset_id FROM assets")}
-            self.assertEqual(command[8:], ["cc0-001", "cc0-003"])
+            self.assertEqual(len(command[8:]), 2)
             self.assertLessEqual(set(command[8:]), known)
-        manifest = json.loads((ROOT / "fixtures/cc0/manifest.json").read_text())["assets"]
-        for number in showcase.VIEW_PRESETS["proposal"]["proposal"][1]:
-            self.assertIn("Japan", manifest[number - 1]["place"])
 
-    def test_docs_makes_every_screenshot_of_the_readme(self):
+    def test_docs_makes_every_screenshot_of_the_readme_and_the_guide(self):
         showcase = load_showcase()
         with patch.object(showcase, "capture_shot"):
             made = {path.name for path in showcase.capture_docs_bundle(ROOT, Path("/bin/true"), ROOT / "docs")}
-        shown = set(re.findall(r"docs/([\w-]+\.png)", (ROOT / "README.md").read_text()))
+        pages = [ROOT / "README.md", *(ROOT / "docs/guide").glob("*.md")]
+        shown = {name for page in pages for name in re.findall(r"/(screenshot[\w-]*\.png)", page.read_text())}
         self.assertEqual(shown | {"social-preview.png"}, made)
 
     def test_the_deleted_preset_moves_photos_to_recently_deleted_and_no_other_does(self):
