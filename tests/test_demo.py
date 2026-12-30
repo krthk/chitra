@@ -1,8 +1,10 @@
 """`chitra --demo` as a user runs it (#178): the real binary, offscreen, with its real data,
 cache and temporary folders pointed at disposable ones the test can inspect."""
+import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -325,6 +327,33 @@ class DemoModeTests(unittest.TestCase):
                 self.assertIn(f"'{word}' is not a command", result.stderr)
                 self.assertIn("Usage:", result.stderr)
                 self.assertEqual(result.stdout, "")  # which a script reads as the answer
+
+    def test_a_signal_quits_as_closing_the_window_does(self):
+        """An update, a logout and Ctrl+C (#774): the demo takes its folder with it, and the recording of
+        normal Chitra ends as after any quit, not as after a crash."""
+        for sent in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(sent=sent.name, run="demo"):
+                demo = subprocess.Popen([BINARY, "--demo"], env=self.env(self.root / "demo.png", 600000),
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                self.addCleanup(self.stop, demo)
+                wait_for(lambda: list((self.root / "tmp").glob("chitra-demo-*/data/chitra/catalog.db")),
+                         "the demo is up", demo)
+                demo.send_signal(sent)
+                output = demo.communicate(timeout=60)[0]
+                self.assertEqual(demo.returncode, 0, output)
+                self.assertEqual(list((self.root / "tmp").iterdir()), [], "the demo left its temporary folder behind")
+            with self.subTest(sent=sent.name, run="recorded"):
+                records = self.root / f"recording-{sent.name}"
+                app = subprocess.Popen([BINARY], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                       env={**self.env(self.root / "normal.png", 600000), "CHITRA_RECORD": "1",
+                                            "CHITRA_RECORD_DIR": str(records)})
+                self.addCleanup(self.stop, app)
+                wait_for(lambda: list(records.glob("*.jsonl")), "the recording has begun", app)
+                app.send_signal(sent)
+                output = app.communicate(timeout=60)[0]
+                self.assertEqual(app.returncode, 0, output)
+                events = [json.loads(line) for file in records.glob("*.jsonl") for line in file.read_text().splitlines()]
+                self.assertEqual([e["ev"] for e in events if e["ev"] == "quit"], ["quit"])
 
     def test_help_lists_demo(self):
         result = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=30)

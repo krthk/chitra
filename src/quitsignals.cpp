@@ -1,0 +1,50 @@
+#include "quitsignals.h"
+
+#include <QCoreApplication>
+#include <QSocketNotifier>
+
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+
+namespace chitra {
+namespace {
+
+int g_wake = -1;
+pid_t g_app = 0;
+
+// Only what is safe in a signal handler: the event loop does the rest.
+void wakeApp(int signal) {
+    const int error = errno;
+    if (getpid() != g_app) {
+        raise(signal); // a child that is still a copy of the app; by default again, so it ends
+    } else {
+        const char byte = 0;
+        [[maybe_unused]] const ssize_t written = write(g_wake, &byte, 1);
+    }
+    errno = error;
+}
+
+} // namespace
+
+void quitOnSignals() {
+    int ends[2];
+    if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) != 0)
+        return; // the signals end the app at once, as they do by default
+    g_wake = ends[1];
+    g_app = getpid();
+    auto *woken = new QSocketNotifier(ends[0], QSocketNotifier::Read, qApp);
+    QObject::connect(woken, &QSocketNotifier::activated, qApp, [woken] {
+        woken->setEnabled(false);
+        QCoreApplication::quit();
+    });
+    struct sigaction action = {};
+    action.sa_handler = wakeApp;
+    action.sa_flags = SA_RESTART | SA_RESETHAND; // the next one has its default action
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, nullptr);
+    sigaction(SIGINT, &action, nullptr);
+}
+
+} // namespace chitra
