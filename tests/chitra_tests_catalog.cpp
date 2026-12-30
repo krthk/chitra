@@ -4,6 +4,7 @@
 #include "mapcontroller.h"
 #include "previewpreparation.h"
 #include "searchcontroller.h"
+#include "syncbridge.h"
 
 #include <random>
 
@@ -1907,6 +1908,11 @@ private slots:
             "                db.close()\n"
             "            elif 'exit' in step: sys.exit(1)\n"
             "            else: print(json.dumps(step), flush=True)\n"
+            "    elif cmd == 'fetch_assets':\n"
+            "        ask = json.loads(line)\n"
+            "        for asset in ask['asset_ids'] if ask['tier'] == 'preview_source' else []:\n"
+            "            with open(Path(sys.argv[0]).with_name('previews'), 'a') as log: log.write(asset + '\\n')\n"
+            "            print(json.dumps({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': asset, 'tier': 'preview_source'}), flush=True)\n"
             "    elif cmd == 'shutdown': break\n"));
         QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         opts.syncExecutable = standIn(opts.syncExecutable);
@@ -1926,10 +1932,23 @@ private slots:
         QVERIFY(steps(3, {newPhoto("d", 3), phase("changes"), phase("idle")}));
         QVERIFY(steps(5, {pass("details", 3'025, 60'000), QJsonObject{{"exit", 1}}}));
         // The passes after the one for edits can take hours: the grid shows the edited pictures before them (#678).
-        QVERIFY(steps(4, {pass("edits", 0, 1), phase("idle"),
+        QVERIFY(steps(4, {pass("edits", 0, 1),
                           QJsonObject{{"sql", "UPDATE assets SET edited_thumb_checksum = 'edited-thumb';"}},
                           QJsonObject{{"event", "catalog_batch"}, {"inserted", 0}, {"updated", 9}, {"deleted", 0}},
                           pass("edits", 1, 1), pass("details", 0, 60'000)}));
+
+        // All have a preview as they were taken, so the only ones asked for are those of the edited pictures.
+        QStringList ids{"b-0000-000", "c-0000-000", "d-0000-000"};
+        for (const SyncRow &row : syncRows("a", QDate(2026, 11, 30), 3, 2))
+            ids << row.id;
+        for (const QString &id : std::as_const(ids))
+            QVERIFY(execSql(dbPath, "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('t-" + id.toUtf8() + "', 'preview', 'x');"));
+        const auto previewsAsked = [&] {
+            QStringList asked = QString::fromUtf8(readFile(dir.filePath("previews"))).split('\n', Qt::SkipEmptyParts);
+            asked.sort();
+            return asked;
+        };
+        ids.sort();
 
         chitra::Backend backend(opts);
         QStringList told;
@@ -1956,15 +1975,22 @@ private slots:
         counts.removeAll(7);
         QCOMPARE(counts, QVector<int>{9});
 
+        QCOMPARE(previewsAsked(), QStringList());
         backend.refreshNow();
         QTRY_COMPARE(backend.backgroundPhase(), QString("details"));
         QTRY_VERIFY(backend.rowModel()->assetAt(8).value("thumbUrl").toString().contains("edited-thumb"));
+        QTRY_COMPARE(previewsAsked(), ids);
         QCOMPARE(backend.backgroundPhase(), QString("details"));
 
         told.clear();
         backend.refreshNow();
         QTRY_COMPARE(told, (QStringList{"details 3025 60000", " 0 0"})); // gone with the sidecar
         QVERIFY(!busy);
+
+        // A download found another edit, and no sync follows.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET edited_thumb_checksum = 'edited-again';"));
+        emit backend.icloudSource()->catalogChanged(false, true);
+        QTRY_VERIFY(backend.rowModel()->assetAt(8).value("thumbUrl").toString().contains("edited-again"));
     }
 
     // Video runtimes go from assets.duration_ms to the tile badge text, for videos only.

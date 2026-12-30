@@ -170,10 +170,11 @@ def _files_to_fetch(asset: Any, tier: str, candidate_versions: tuple[str, ...]) 
     return [(v, None) for v in candidate_versions if v in versions]
 
 
-def _edit_keys(asset: Any) -> tuple[str, str]:
-    """The keys the catalog should have for the photo as it is now: ``edited_checksum``, ``edited_thumb_checksum``."""
+def _edits(asset: Any) -> tuple[str, str, bool]:
+    """What the catalog should have for the photo as it is now: ``edited_checksum``, ``edited_thumb_checksum``
+    and ``has_adjustments``."""
     row = _asset_to_row(asset, "")
-    return row.edited_checksum, row.edited_thumb_checksum
+    return row.edited_checksum, row.edited_thumb_checksum, bool(row.has_adjustments)
 
 
 def _files_to_post(asset: Any, video: bool) -> list[tuple[str, str]]:

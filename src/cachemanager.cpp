@@ -386,10 +386,10 @@ qint64 CacheManager::readBytes(const QImageReader &reader, const QSize &scaled) 
     if (!size.isValid())
         return 0; // Qt's JPEG reader gives no format then, but whatever was in memory
     if (scaled.isValid() && !scaled.isEmpty() && reader.supportsOption(QImageIOHandler::ScaledSize)) {
-        if (reader.format() == "jpeg") { // decodes at 1/1, 1/2, 1/4 or 1/8, then scales
-            const int by = qMin(size.width() / scaled.width(), size.height() / scaled.height());
-            const int denom = by >= 8 ? 8 : by >= 4 ? 4 : by >= 2 ? 2 : 1;
-            size = QSize((size.width() + denom - 1) / denom, (size.height() + denom - 1) / denom);
+        if (reader.format() == "jpeg") { // Qt decodes at so many eighths, then scales
+            const double by = qMin(double(size.width()) / scaled.width(), double(size.height()) / scaled.height());
+            const int eighths = qBound(1, qCeil(8 / by), 8);
+            size = QSize((size.width() * eighths + 7) / 8, (size.height() * eighths + 7) / 8);
         } else {
             size = scaled;
         }

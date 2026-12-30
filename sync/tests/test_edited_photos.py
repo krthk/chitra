@@ -211,9 +211,46 @@ class EditedPhotoTests(unittest.TestCase):
         self.zone.edit([PHOTO])
         self.sync()
         name = self.zone.asset_name(PHOTO)
-        now = self.srv.db.edit_keys(name)
-        self.assertFalse(self.srv.db.replace_edit_keys(name, ("before", ""), ("older", "older")))
-        self.assertEqual(self.srv.db.edit_keys(name), now)
+        now = self.keys(PHOTO)
+        self.assertFalse(self.srv.db.replace_edits(name, ("before", "", True), ("older", "older", True)))
+        self.assertEqual(self.keys(PHOTO), now)
+
+    def test_a_download_that_finds_an_edit_tells_the_app_and_marks_the_photo(self) -> None:
+        """What it is marked as decides which file a converted export takes."""
+        self.zone.edit([OTHER])
+        self.sync()
+        self.start()
+        self.zone.edit([PHOTO])
+        self.zone.revert([OTHER])
+        for key, marked in ((PHOTO, 1), (OTHER, 0)):
+            self.sink.batches.clear()
+            self.fetched(key, "thumb")
+            self.assertEqual(self.sql("SELECT has_adjustments FROM assets WHERE asset_id = ?", self.zone.asset_name(key)), [(marked,)])
+            self.assertEqual([(b["updated"], b["edited"]) for b in self.sink.batches], [(1, True)])
+
+    def test_a_sync_that_changes_the_key_a_download_has_chosen_makes_it_choose_again(self) -> None:
+        self.zone.edit([PHOTO])
+        self.sync()
+        chosen = self.keys(PHOTO)[1]
+        self.zone.revert([PHOTO])
+        self.sync()
+        target = self.root / "cache" / "chosen.jpg"
+        with self.assertRaises(downloader_mod.KeysChangedError):
+            self.srv._download_to_path_with_retry(self.zone.asset_name(PHOTO), ("medium",), cache_key=chosen,
+                                                  target=target, tier="display", gen=0)
+        self.assertFalse(target.exists())
+
+    def test_the_pass_leaves_alone_what_a_download_corrected_during_its_lookup(self) -> None:
+        names = self.owing(3)
+        batch = self.srv.db.list_assets_for_edits("PrimarySync", 0, 50)
+        self.assertEqual([name for _, name, *_ in batch], names)
+        self.sql("UPDATE assets SET edited_checksum = 'newer' WHERE asset_id = ?", names[0])
+        self.sql("UPDATE assets SET has_adjustments = 0 WHERE asset_id = ?", names[1])  # reverted: the keys are the same
+        updated = self.srv.db.store_backfilled_edits([(name, "older", "older", *keys) for _, name, *keys in batch],
+                                                     zone_name="PrimarySync", last_rowid=batch[-1][0], done=True)
+        self.assertEqual(updated, 1)
+        self.assertEqual([self.sql("SELECT edited_checksum = 'older' FROM assets WHERE asset_id = ?", name) for name in names],
+                         [[(0,)], [(0,)], [(1,)]])
 
     def test_two_edits_of_one_master_do_not_share_a_file_before_the_pass_either(self) -> None:
         self.zone.shared_masters[OTHER] = PHOTO

@@ -93,7 +93,7 @@ from .reading import (
 from .records import (
     _RENDERED_FILES,
     _cache_plan_for_info,
-    _edit_keys,
+    _edits,
     _extract_record_download_url,
     _extract_shared_asset_urls,
     _files_to_fetch,
@@ -101,7 +101,6 @@ from .records import (
     _is_safe_asset_url,
     _normalize_item_type,
     _original_link,
-    _rendered_key,
 )
 from . import recording
 from .redact import redact_email, redact_text
@@ -4166,7 +4165,12 @@ class SyncServer(CloudKitReading):
                 if should_retry:
                     continue
 
-            stored = self.db.edit_keys(asset_id) if tier in _RENDERED_FILES else None  # before the lookup
+            stored = None
+            info = self.db.lookup_asset_zone(asset_id) if tier in _RENDERED_FILES else None  # before the lookup
+            if info is not None and info["source_id"] == "icloud":
+                if _cache_plan_for_info(asset_id, tier, info)[0] != cache_key:
+                    raise KeysChangedError("A sync changed the photo's keys")
+                stored = (info["edited_checksum"], info["edited_thumb_checksum"], bool(info["has_adjustments"]))
             if self._downloader.admit_request(asset_id, tier):
                 found = self._lookup_for_export(asset_id, force_refresh=(attempt == 1), tier=tier, gen=gen)
             else:
@@ -4194,15 +4198,12 @@ class SyncServer(CloudKitReading):
 
             # The photo's edits may have changed since the keys were stored, or the record in memory is
             # older than they are. Another copy can have the same key: no file goes under one that isn't its own.
-            if stored is not None:
-                if (keys := _edit_keys(asset)) != stored:
-                    if attempt == 0:
-                        continue
-                    if self.db.replace_edit_keys(asset_id, stored, keys):
-                        self._note_catalog_change(0, 1, 0, counted=False)
-                    raise KeysChangedError("The photo was edited meanwhile")
-                if (key := _rendered_key(asset.asset_record, "display" if tier == "edited" else tier)) and key != cache_key:
-                    raise KeysChangedError("The photo was edited meanwhile")
+            if stored is not None and (edits := _edits(asset)) != stored:
+                if attempt == 0:
+                    continue
+                if self.db.replace_edits(asset_id, stored, edits):
+                    self._emit({"event": "catalog_batch", "inserted": 0, "updated": 1, "deleted": 0, "edited": True})
+                raise KeysChangedError("The photo was edited meanwhile")
 
             # For rendered/adjusted videos (including slo-mo and trimmed clips), prefer
             # CPLAsset's rendered video derivatives before falling back to CPLMaster.
