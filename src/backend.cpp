@@ -4120,14 +4120,15 @@ ClipboardStaged stageClipboardFilesOnWorker(const QVector<dragout::Source> &sour
 }
 
 // The file that goes with a copied picture, for a file manager: the one a drag gives if it is here, else shownPath,
-// which the picture was read from, so that a copy never waits for a second download. Empty if it can't be written.
-QUrl stageClipboardPictureOnWorker(const LightAsset &asset, const QString &shownPath, const CacheManager &cache,
-                                   const QString &root, int id, const std::atomic<int> *newest,
-                                   const std::atomic<int> *removals, int before, QMutex *staging) {
+// which the picture was read from, so that a copy never waits for a second download. No URL if it can't be written.
+ClipboardStaged stageClipboardPictureOnWorker(const LightAsset &asset, const QString &shownPath,
+                                              const CacheManager &cache, const QString &root, int id,
+                                              const std::atomic<int> *newest, const std::atomic<int> *removals,
+                                              int before, QMutex *staging) {
     dragout::Source src = dragout::resolveSource(asset, cache);
     if (src.path.isEmpty())
         src.path = shownPath;
-    return stageClipboardFilesOnWorker({src}, root, id, newest, removals, before, staging).urls.value(0);
+    return stageClipboardFilesOnWorker({src}, root, id, newest, removals, before, staging);
 }
 
 QList<int> selectedIndicesInSnapshot(const CatalogSnapshot &snap, bool selectAll,
@@ -5359,13 +5360,13 @@ void Backend::copyAssetToClipboard(int flatIndex) {
 
         if (!path.isEmpty()) {
             const QImage img = CacheManager::decodeImage(path);
-            const QUrl file = img.isNull() ? QUrl()
+            const ClipboardStaged staged = img.isNull() ? ClipboardStaged{}
                 : stageClipboardPictureOnWorker(full, path, *cache, root, id, newest, removals, before, staging);
-            if (!self || id != newest->load())
+            if (staged.outdated || !self)
                 return;
             QMetaObject::invokeMethod(
                 self.data(),
-                [self, id, img, file, locker] {
+                [self, id, img, file = staged.urls.value(0), locker] {
                     if (self)
                         self->finishClipboardImage(id, img, file);
                 },
@@ -5427,13 +5428,14 @@ void Backend::startAsyncClipboardCopy(const QString &sourceId, const QString &as
             return;
         const QImage img = CacheManager::decodeImage(localPath);
         const auto asset = img.isNull() ? std::nullopt : db->getAsset(sourceId, assetId);
-        const QUrl file = asset
-            ? stageClipboardPictureOnWorker(*asset, localPath, *cache, root, id, newest, removals, before, staging) : QUrl();
-        if (!self || id != newest->load())
+        const ClipboardStaged staged = asset
+            ? stageClipboardPictureOnWorker(*asset, localPath, *cache, root, id, newest, removals, before, staging)
+            : ClipboardStaged{};
+        if (staged.outdated || !self)
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, id, img, file, locker] {
+            [self, id, img, file = staged.urls.value(0), locker] {
                 if (self)
                     self->finishClipboardImage(id, img, file);
             },
