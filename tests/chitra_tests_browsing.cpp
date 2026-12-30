@@ -1590,6 +1590,16 @@ private slots:
             }
         }
 
+        // Between the sidebar and the Info panel of a narrow window, the tiles still fit the pane
+        // rather than running under the timeline.
+        for (const bool dense : {false, true}) {
+            for (int usable = 96; usable <= 260; ++usable) {
+                const Metrics m = computeMetrics(dense, usable, 1920, 1.0, 1.0);
+                QVERIFY2(m.columns >= 2 && m.columns * m.tileSize + (m.columns - 1) * m.tileGap <= usable,
+                         qPrintable(QStringLiteral("%1 x %2 in %3").arg(m.columns).arg(m.tileSize).arg(usable)));
+            }
+        }
+
         // Stepped column navigation has no dead steps from minColumns to maxColumns and back,
         // and opposite steps (+ / -) are exact inverses across the canonical column ladder.
         {

@@ -81,6 +81,7 @@ ColumnLayout {
         spacing: 10
         Item { Layout.fillWidth: true }
         SecondaryButton {
+            objectName: "twoFactorCancelButton"
             text: qsTr("Cancel")
             focusPolicy: Qt.StrongFocus
             onClicked: root.cancelled()

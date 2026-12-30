@@ -5859,6 +5859,111 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void widenedSidebarGivesWayToInfo_data() {
+        QTest::addColumn<QString>("language");
+        QTest::newRow("en") << "en";
+        QTest::newRow("ar") << "ar";
+    }
+
+    // With the Info panel open in a narrow window, a widened sidebar leaves the photos their
+    // room, and is as wide as it was once the panel closes.
+    void widenedSidebarGivesWayToInfo() {
+        QFETCH(QString, language);
+        UiHarness ui;
+        QVERIFY(ui.init("sidebar-info-" + language, language, false, seedMultiYearCatalog));
+        ui.backend->setSidebarWidth(360);
+        auto *sidebar = named(ui.root, "sidebar");
+        auto *area = named(ui.root, "gridArea");
+        auto *handle = named(ui.root, "sidebarResizeHandle");
+        QTRY_COMPARE(sidebar->width(), 360.0);
+        const auto tilesFit = [&] {
+            const int columns = area->property("computedColumns").toInt();
+            const int tiles = columns * area->property("tileSize").toInt() + (columns - 1) * area->property("tileGap").toInt();
+            const qreal room = area->width() - area->property("scrubberWidth").toReal() - 24;
+            return columns >= 2 && tiles > 0 && tiles <= room;
+        };
+        for (const int width : {720, 680}) { // the narrowest with room for all three
+            ui.window->resize(width, 480);
+            QTRY_COMPARE(ui.root->width(), qreal(width));
+            QTRY_COMPARE(sidebar->width(), qreal(qRound(width * 0.4)));
+            ui.backend->info()->setOpen(true);
+            QTRY_COMPARE(sidebar->width(), width == 720 ? 220.0 : 180.0);
+            settle(ui.window);
+            QVERIFY(area->property("scrubberWidth").toInt() > 0);
+            // The buttons of the bar keep clear of its end.
+            auto *bar = named(ui.root, "gridBar");
+            const QRectF info = sceneRect(named(ui.root, "gridInfoButton"));
+            QVERIFY(sceneRect(bar).adjusted(15, 0, -15, 0).contains(info));
+            QVERIFY2(tilesFit(), qPrintable(QStringLiteral("%1 wide in %2").arg(area->width()).arg(width)));
+            QVERIFY(ui.snapshot(QString::number(width)));
+            // Neither the slider following its limit nor a key at the limit saves the narrower width.
+            handle->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, language == "ar" ? Qt::Key_Left : Qt::Key_Right);
+            pressKey(ui.window, Qt::Key_End);
+            const QPoint grip = handle->mapToScene(QPointF(handle->width() / 2, handle->height() / 2)).toPoint();
+            const QPoint wider = grip + QPoint(language == "ar" ? -40 : 40, 0);
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, grip);
+            QTest::mouseMove(ui.window, wider);
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, wider);
+            settle(ui.window);
+            QCOMPARE(ui.backend->sidebarWidth(), 360);
+            ui.backend->info()->setOpen(false);
+            QTRY_COMPARE(sidebar->width(), qreal(qRound(width * 0.4)));
+        }
+
+        // A pinned Heatmap takes more of the photos' room.
+        ui.backend->setTimelineStyle("heatmap");
+        ui.backend->setHeatmapPinned(true);
+        QTRY_VERIFY(area->property("scrubberWidth").toInt() > 150);
+        ui.backend->info()->setOpen(true);
+        for (const int width : {720, 700}) {
+            ui.window->resize(width, 480);
+            QTRY_COMPARE(ui.root->width(), qreal(width));
+            settle(ui.window);
+            QCOMPARE(sidebar->isVisible(), width == 720);
+            QVERIFY2(tilesFit(), qPrintable(QStringLiteral("%1 wide in %2").arg(area->width()).arg(width)));
+        }
+        ui.backend->info()->setOpen(false);
+        ui.backend->setHeatmapPinned(false);
+        ui.backend->setTimelineStyle("ribbon");
+
+        // Narrower still, the sidebar and the panel take turns.
+        ui.window->resize(620, 480);
+        QTRY_COMPARE(ui.root->width(), 620.0);
+        auto *row = findItem(sidebar, [](QQuickItem *i) { return i->isVisible() && i->activeFocusOnTab(); });
+        QVERIFY(row);
+        row->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(row->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_I);
+        QTRY_VERIFY(ui.backend->info()->isOpen() && !sidebar->isVisible());
+        settle(ui.window);
+        QVERIFY(!sidebar->isAncestorOf(ui.window->activeFocusItem())); // the keys are not with what is hidden
+        QTRY_VERIFY(ui.hasVisibleLibraryFocus());
+        QVERIFY(tilesFit() && named(ui.root, "showSidebarButton")->isVisible());
+        QVERIFY(ui.snapshot("info-only"));
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(!ui.backend->info()->isOpen() && sidebar->isVisible());
+        pressKey(ui.window, Qt::Key_I);
+        QTRY_VERIFY(ui.backend->info()->isOpen() && !sidebar->isVisible());
+        click(ui.window, named(ui.root, "showSidebarButton"));
+        QTRY_VERIFY(!ui.backend->info()->isOpen() && sidebar->isVisible());
+        pressChar(ui.window, 'S'); // closed before the panel opens, S still takes one press
+        QTRY_VERIFY(!sidebar->isVisible());
+        pressKey(ui.window, Qt::Key_I);
+        QTRY_VERIFY(ui.backend->info()->isOpen());
+        pressChar(ui.window, 'S');
+        QTRY_VERIFY(!ui.backend->info()->isOpen() && sidebar->isVisible());
+        pressKey(ui.window, Qt::Key_I);
+        QTRY_VERIFY(!sidebar->isVisible());
+
+        ui.window->resize(1280, 800); // room for all three
+        QTRY_COMPARE(sidebar->width(), 360.0);
+        QVERIFY(sidebar->isVisible() && ui.backend->info()->isOpen());
+        settle(ui.window);
+        QCOMPARE(sidebar->width(), 360.0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void exportDialogAndAlbumRightClick_data() {
         QTest::addColumn<QString>("language");
         QTest::addColumn<bool>("light");

@@ -28,6 +28,8 @@ opens Chitra's sign-in.
   Photos, Name (A–Z or Z–A) or Apple Order. Drag the sidebar’s divider to resize it, or
   `Tab` to the divider and use `Left`/`Right` (`Shift` for larger steps) and `Home`/`End`;
   double-click or press `0`/`Enter` on it to return to automatic sizing.
+  In a window too narrow for the sidebar, the photos and the Info panel, opening the panel
+  hides the sidebar, and `S` swaps them back.
 - The sidebar's **Media Types** and **Utilities** (Edited, Recently Deleted) are folded to
   one row each. A click, or `Enter` with the row focused, opens one in place and Chitra
   remembers it; the row of the view you are in shows even while its section is folded.

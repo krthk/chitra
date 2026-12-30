@@ -24,6 +24,7 @@ Item {
     readonly property color badgeFill: "#8C000000" // as Main.qml's
     property string languageKey: "en"
     property real surfaceScale: 1.0
+    property int barHeight: 48
     // Shown after a link out of a photo's context (Show on map) lands here.
     property string backText: ""
     // Extra room at the start of the header for the window's "Show sidebar" button.
@@ -158,10 +159,10 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        // Top toolbar matching Grid view header height (48px at baseline, scales with surfaceScale)
+        // Top toolbar, as high as the grid's
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.round(48 + (root.surfaceScale - 1.0) * 16)
+            Layout.preferredHeight: root.barHeight
             color: root.backgroundColor
             z: 60
 

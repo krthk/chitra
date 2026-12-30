@@ -36,15 +36,38 @@ ApplicationWindow {
                                            && backend.authState !== "already_open"
                                            && !backend.syncStopped // Retry recovers: the session is as it was
                                            && !backend.demoMode
-    property bool sidebarOpen: true
+    property bool sidebarOpen: true // as the user left it
+    // A tiled window can be too narrow for the photos between the sidebar and the Info panel:
+    // the sidebar is then away for as long as the panel is open.
+    readonly property bool sidebarShown: sidebarOpen
+        && !(infoDrawer.active && width < sidebarMinWidth + infoDrawerWidth + photosMinWidth)
+    function toggleSidebar() {
+        const show = !sidebarShown
+        sidebarOpen = show
+        if (show && !sidebarShown) // no room beside the Info panel: they change places
+            backend.info?.toggle()
+    }
     // Smooth scale factor for media cards and chrome on monitors larger than 1440x900.
     // Height caps vertical growth on short ultrawides; stays exact 1.0 at <= 1440x900.
     readonly property real surfaceScale: {
         const ratio = Math.min(width / 1440, height / 900)
         return Math.max(1.0, Math.min(1.35, 1.0 + Math.max(0, ratio - 1.0) * 0.6))
     }
+    // A sheet that gains from more room: its size up to 1440x900, and on the largest monitors.
+    function sheetSize(base: real, largest: real): int {
+        return Math.round(base + (largest - base) * (surfaceScale - 1) / 0.35)
+    }
+    readonly property int infoDrawerWidth: Math.round(surfaceScale <= 1.0
+        ? Math.max(240, Math.min(300, width * 0.24))
+        : Math.min(360, 300 + (surfaceScale - 1.0) * 180))
     readonly property int sidebarMinWidth: 180
-    readonly property int sidebarMaxWidth: Math.min(400, Math.round(width * 0.4))
+    // What the photos keep between the sidebar and the Info panel: the bar above them, or two
+    // of the smallest tiles beside a pinned Heatmap. Includes the sidebar's divider.
+    readonly property int photosMinWidth: Math.max(260, gridArea.scrubberWidth + 121)
+    // Beside the Info panel in a narrow window, a widened sidebar gives way to the photos. The
+    // width the user chose stays saved, and comes back with the room.
+    readonly property int sidebarMaxWidth: Math.min(400, Math.round(width * 0.4),
+        infoDrawer.active ? Math.max(sidebarMinWidth, width - infoDrawerWidth - photosMinWidth) : 400)
     readonly property int autoSidebarWidth: Math.round(Math.max(220, Math.min(296, width * 0.135)))
     property int sidebarDragWidth: 0
     readonly property int effectiveSidebarWidth: {
@@ -54,7 +77,7 @@ ApplicationWindow {
     }
     readonly property int gridBarHeight: Math.round(48 * (1 + (surfaceScale - 1) * 0.45))
     // Room the page headers leave for showSidebarButton while the sidebar is hidden.
-    readonly property int sidebarButtonInset: sidebarOpen ? 0 : 44
+    readonly property int sidebarButtonInset: sidebarShown ? 0 : 44
     // Mute of the video or Live Photo in the viewer. A new clip starts with the "start videos
     // muted" setting, unless the user has muted or unmuted in the viewer: that choice holds for
     // the session. The setting is sampled as a clip starts, so changing it never alters
@@ -307,8 +330,8 @@ ApplicationWindow {
 
     property bool applicationDialogFromMenu: false
     property bool applicationMenuFromKeyboard: false
-    onSidebarOpenChanged: {
-        if (!sidebarOpen) {
+    onSidebarShownChanged: {
+        if (!sidebarShown) {
             // Hidden QML items keep focus. Preserve focus outside the sidebar, but hand
             // its own controls back to the grid before they can swallow Return/Space.
             const headerFocused = sidebar.headerFocused
@@ -339,7 +362,7 @@ ApplicationWindow {
             return
         applicationDialogFromMenu = false
         // Only a keyboard user gets the focus ring back; after a mouse click it would linger.
-        if (sidebarOpen && applicationMenuFromKeyboard)
+        if (sidebarShown && applicationMenuFromKeyboard)
             sidebar.applicationMenuButton.forceActiveFocus(Qt.PopupFocusReason)
         else
             win.focusVisibleContent()
@@ -733,7 +756,7 @@ ApplicationWindow {
     // Keyboard-first shortcuts (all bare keys disabled while typing in dialogs or viewing help).
     Shortcut { sequence: "?"; enabled: !win.dialogTyping && !applicationMenu.opened; onActivated: help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
-    Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.sidebarOpen = !win.sidebarOpen }
+    Shortcut { sequence: "S"; enabled: !win.typing; onActivated: win.toggleSidebar() }
     // Slideshow (F1.18), loaded only while it runs; it takes the keys until it ends.
     Shortcut {
         sequence: "Shift+S"
@@ -780,7 +803,7 @@ ApplicationWindow {
     // The demo (#178) has no iCloud library to refresh or pause.
     Shortcut { sequence: "R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.refreshNow() }
     // With the sidebar closed, nothing in Places or the review of deletions names the library.
-    Shortcut { sequence: "Shift+L"; enabled: !win.typing && backend.hasSharedLibrary && !backend.slideshowRunning; onActivated: backend.cycleLibrary((win.inMap || backend.activeView === "deletions") && !win.sidebarOpen) }
+    Shortcut { sequence: "Shift+L"; enabled: !win.typing && backend.hasSharedLibrary && !backend.slideshowRunning; onActivated: backend.cycleLibrary((win.inMap || backend.activeView === "deletions") && !win.sidebarShown) }
     Shortcut { sequence: "Shift+R"; enabled: !win.typing && !backend.demoMode; onActivated: backend.toggleSyncPaused() }
     // Adding photos to iCloud (F3.7, Q29). Each way in refuses with the reason when uploads are off.
     // Uploads go to the open album, otherwise the Library (Q29).
@@ -1877,7 +1900,7 @@ ApplicationWindow {
             // Left collapsible sidebar: Library views + Sources.
             Sidebar {
                 id: sidebar
-                visible: win.sidebarOpen
+                visible: win.sidebarShown
                 Layout.preferredWidth: win.effectiveSidebarWidth
                 Layout.fillHeight: true
                 surfaceScale: win.surfaceScale
@@ -1914,7 +1937,7 @@ ApplicationWindow {
             // so its full 9px hit rect stays inside its parent bounds (Qt 6.12 containment caching).
             Rectangle {
                 id: sidebarDivider
-                visible: win.sidebarOpen
+                visible: win.sidebarShown
                 Layout.preferredWidth: 1
                 Layout.fillHeight: true
                 color: sidebarResizeHandle.gripActive ? theme.accent : (theme.colors.selection || theme.background)
@@ -2155,7 +2178,7 @@ ApplicationWindow {
                                     id: photoCountLabel
                                     objectName: "photoCountLabel"
                                     visible: !win.selecting && !barRow.typingInNarrow && !win.inPeople && !win.searchReading
-                                             && !barRow.searchInTiniest && (!barRow.searching || implicitWidth <= barRow.countRoom)
+                                             && !barRow.searchInTiniest && ((!barRow.searching && gridPage.width >= 300) || implicitWidth <= barRow.countRoom)
                                              && (!win.inSearch || win.searchWait > 0
                                                  || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
@@ -2177,9 +2200,12 @@ ApplicationWindow {
                                 Label {
                                     id: viewLibraryLabel
                                     objectName: "viewLibraryLabel"
-                                    // The sidebar, always open where a search has so little room, says it too.
-                                    visible: !win.selecting && !barRow.typingInNarrow && !barRow.searchInTiny && win.viewLibrary !== "both"
+                                    // Where a search has so little room, the sidebar says it too, if it is there.
+                                    visible: !win.selecting && !barRow.typingInNarrow && !(barRow.searchInTiny && win.sidebarShown) && win.viewLibrary !== "both"
+                                    Layout.fillWidth: barRow.searchInTiny
+                                    Layout.maximumWidth: Math.ceil(implicitWidth)
                                     text: win.libraryName(win.viewLibrary)
+                                    elide: Text.ElideRight
                                     font.pixelSize: 13
                                     color: theme.colors.muted || theme.foreground
                                 }
@@ -2566,7 +2592,7 @@ ApplicationWindow {
                         Rectangle {
                             objectName: "banner"
                             transform: shelfSlide
-                            visible: !win.sidebarOpen && win.authBannerText() !== ""
+                            visible: !win.sidebarShown && win.authBannerText() !== ""
                             Layout.fillWidth: true
                             Layout.preferredHeight: bannerRow.implicitHeight + 16
                             color: theme.colors.lighter_background || theme.colors.selection
@@ -2869,7 +2895,7 @@ ApplicationWindow {
                                 && (backend.rowModel.monthBucketCount > 1 || backend.rowModel.nearbyCount > 0)
                             readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
                             readonly property int dayHeaderHeight: Math.round(42 * (1 + (win.surfaceScale - 1) * 0.5))
-                            readonly property int usableWidth: Math.max(200, width - scrubberWidth - 24)
+                            readonly property int usableWidth: Math.max(96, width - scrubberWidth - 24)
                             readonly property real currentTileZoom: isDenseMode ? backend.allTileZoom : backend.daysTileZoom
                             readonly property var gridMetrics: backend.computeGridLayout(
                                 isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, currentTileZoom)
@@ -5226,6 +5252,7 @@ ApplicationWindow {
                     id: viewerPage
                     rightToLeft: win.rightToLeft
                     surfaceScale: win.surfaceScale
+                    barHeight: win.gridBarHeight
                     sidebarButtonInset: win.sidebarButtonInset
                     glyphFamily: mediaGlyphFont.name
                     glyphChevronLeft: win.glyphChevronLeft
@@ -5280,6 +5307,7 @@ ApplicationWindow {
                             m.cornerRadius = Qt.binding(() => theme.radius)
                             m.languageKey = Qt.binding(() => translator.language)
                             m.surfaceScale = Qt.binding(() => win.surfaceScale)
+                            m.barHeight = Qt.binding(() => win.gridBarHeight)
                             m.backText = Qt.binding(() => win.backText(backend.backTarget))
                             m.headerInset = Qt.binding(() => win.sidebarButtonInset)
                         }
@@ -5296,9 +5324,7 @@ ApplicationWindow {
                 active: Boolean(backend.info?.open) && !win.inMap && !win.inPeople
                 visible: active
                 Layout.fillHeight: true
-                Layout.preferredWidth: Math.round(win.surfaceScale <= 1.0
-                    ? Math.max(240, Math.min(300, win.width * 0.24))
-                    : Math.min(360, 300 + (win.surfaceScale - 1.0) * 180))
+                Layout.preferredWidth: win.infoDrawerWidth
                 sourceComponent: InfoPanel {
                     details: backend.info?.details
                     themeObj: theme
@@ -5316,7 +5342,7 @@ ApplicationWindow {
         T.Slider {
             id: sidebarResizeHandle
             objectName: "sidebarResizeHandle"
-            visible: win.sidebarOpen
+            visible: win.sidebarShown
             onVisibleChanged: if (!visible && activeFocus) win.focusVisibleContent()
             x: win.rightToLeft ? (mainSplit.width - win.effectiveSidebarWidth - 5) : (win.effectiveSidebarWidth - 4)
             y: demoBanner.visible ? demoBanner.height : 0
@@ -5333,7 +5359,8 @@ ApplicationWindow {
             readonly property bool gripActive: sidebarResizeMouse.containsMouse || sidebarResizeMouse.pressed || activeFocus
             function stepSidebarWidth(delta) {
                 const next = Math.max(win.sidebarMinWidth, Math.min(win.sidebarMaxWidth, win.effectiveSidebarWidth + delta))
-                backend.sidebarWidth = next
+                if (next !== win.effectiveSidebarWidth) // at the limit, keep a wider saved width
+                    backend.sidebarWidth = next
             }
             Binding on value { value: win.effectiveSidebarWidth }
             onValueChanged: {
@@ -5370,7 +5397,7 @@ ApplicationWindow {
                     backend.sidebarWidth = win.sidebarMinWidth
                     event.accepted = true
                 } else if (event.key === Qt.Key_End) {
-                    backend.sidebarWidth = win.sidebarMaxWidth
+                    stepSidebarWidth(win.sidebarMaxWidth)
                     event.accepted = true
                 } else if (event.key === Qt.Key_0 || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                     backend.resetSidebarWidth()
@@ -5433,7 +5460,7 @@ ApplicationWindow {
                                                         Math.min(win.sidebarMaxWidth, Math.round(startWidth + delta)))
                 }
                 onReleased: {
-                    if (dragged && win.sidebarDragWidth > 0)
+                    if (dragged && win.sidebarDragWidth > 0 && win.sidebarDragWidth !== startWidth)
                         backend.sidebarWidth = win.sidebarDragWidth
                     win.sidebarDragWidth = 0
                     dragged = false
@@ -5454,7 +5481,7 @@ ApplicationWindow {
         SecondaryButton {
             id: showSidebarButton
             objectName: "showSidebarButton"
-            visible: !win.sidebarOpen
+            visible: !win.sidebarShown
             anchors.left: parent.left
             anchors.leftMargin: 12
             // Level with the page headers, which the demo banner pushes down.
@@ -5464,7 +5491,7 @@ ApplicationWindow {
             ToolTip.visible: hovered
             ToolTip.delay: 400
             ToolTip.text: qsTr("Show sidebar") + " (S)"
-            onClicked: win.sidebarOpen = true
+            onClicked: win.toggleSidebar()
             contentItem: Item {
                 Rectangle {
                     anchors.centerIn: parent
@@ -5764,7 +5791,7 @@ ApplicationWindow {
         id: accountDialog
         objectName: "accountDialog"
         anchors.centerIn: Overlay.overlay
-        contentWidth: 440
+        width: Math.min(488, win.width - 48)
         modal: true
         closePolicy: Popup.CloseOnEscape
         title: qsTr("Different Apple Account")
@@ -5805,7 +5832,7 @@ ApplicationWindow {
         id: uploadConfirmDialog
         objectName: "uploadConfirmDialog"
         anchors.centerIn: Overlay.overlay
-        contentWidth: 420
+        width: Math.min(468, win.width - 48)
         modal: true
         closePolicy: Popup.CloseOnEscape
         enter: null
@@ -5851,7 +5878,7 @@ ApplicationWindow {
         id: deleteDialog
         objectName: "deleteDialog"
         anchors.centerIn: Overlay.overlay
-        contentWidth: 420
+        width: Math.min(468, win.width - 48)
         modal: true
         closePolicy: Popup.CloseOnEscape
         enter: null
@@ -5913,7 +5940,7 @@ ApplicationWindow {
         id: deleteAlbumDialog
         objectName: "deleteAlbumDialog"
         anchors.centerIn: Overlay.overlay
-        contentWidth: 420
+        width: Math.min(468, win.width - 48)
         modal: true
         closePolicy: Popup.CloseOnEscape
         enter: null
@@ -5970,7 +5997,7 @@ ApplicationWindow {
         id: removePostsDialog
         objectName: "removePostsDialog"
         anchors.centerIn: Overlay.overlay
-        contentWidth: 420
+        width: Math.min(468, win.width - 48)
         modal: true
         closePolicy: Popup.CloseOnEscape
         enter: null
@@ -6024,7 +6051,7 @@ ApplicationWindow {
         modal: true
         title: qsTr("Diagnostics & Cache")
         // A fixed width and a log that scrolls: the log, up to 200 entries, never sizes it.
-        width: Math.min(560, win.width - 48)
+        width: Math.min(win.sheetSize(560, 760), win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
@@ -6048,6 +6075,7 @@ ApplicationWindow {
                 const sheet = win.debugSheet
                 sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
                 sheet.shown = Qt.binding(() => debugDialog.visible)
+                sheet.logHeight = Qt.binding(() => win.sheetSize(160, 340))
                 sheet.closeRequested.connect(debugDialog.close)
             }
         }
@@ -6062,8 +6090,8 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         modal: true
         title: qsTr("Preferences")
-        width: Math.min(720, win.width - 48)
-        height: Math.min(640, win.height - 48) // tall enough to show most of the one page
+        width: Math.min(win.sheetSize(720, 920), win.width - 48)
+        height: Math.min(win.sheetSize(640, 760), win.height - 48) // tall enough to show most of the one page
         property bool everOpened: false
         function openSection(id) {
             everOpened = true // loads the sheet
@@ -6210,7 +6238,7 @@ ApplicationWindow {
         enter: null
         exit: null
         title: qsTr("New Album")
-        width: Math.min(580, win.width - 48)
+        width: Math.min(win.sheetSize(580, 780), win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
@@ -6268,7 +6296,7 @@ ApplicationWindow {
         Binding { target: albumPickerDialog.header; property: "textFormat"; value: Text.PlainText }
         Binding { target: albumPickerDialog.header; property: "wrapMode"; value: Text.Wrap }
         Binding { target: albumPickerDialog.header; property: "maximumLineCount"; value: 3 }
-        width: Math.min(440, win.width - 48)
+        width: Math.min(win.sheetSize(440, 520), win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
         Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
         background: Rectangle {
@@ -6306,6 +6334,7 @@ ApplicationWindow {
                 sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
                 sheet.glyphFont = Qt.binding(() => mediaGlyphFont.name)
                 sheet.glyphPlus = win.glyphPlus
+                sheet.visibleRows = Qt.binding(() => win.sheetSize(8, 12))
                 sheet.picker = backend.albumPicker
                 sheet.cancelled.connect(albumPickerDialog.close)
                 if (albumPickerDialog.opened)
@@ -6321,6 +6350,7 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         modal: true
         title: qsTr("Go to Date")
+        width: Math.min(428, win.width - 48)
         // No transitions: keys typed straight after Ctrl+G, or after Return, must not reach
         // the grid's shortcuts (or the box) while it fades.
         enter: null
@@ -6338,6 +6368,7 @@ ApplicationWindow {
         Loader {
             id: goToDateLoader
             objectName: "goToDateLoader"
+            anchors.fill: parent
             active: goToDateDialog.everOpened
             source: "qrc:/GoToDateSheet.qml"
             onLoaded: {
@@ -6420,7 +6451,7 @@ ApplicationWindow {
         bottomPadding: 20
         property bool everOpened: false
         readonly property real maxHeight: win.height - 32
-        width: Math.min(1232, win.width - 48)
+        width: Math.min(win.sheetSize(1232, 1360), win.width - 48)
         height: Math.min(implicitHeight, maxHeight)
         x: Math.round((win.width - width) / 2)
         // Centered as it is unfiltered: a filter shortens it from the bottom. (Taller than that
@@ -6695,7 +6726,8 @@ ApplicationWindow {
         anchorY: parent.height + 6
         function clampPosition() {
             x = win.rightToLeft ? anchorX - width : anchorX
-            y = anchorY
+            // Under its button, unless the window is too short for that.
+            y = Math.min(anchorY, win.height - margin - height - parent.mapToItem(null, 0, 0).y)
         }
         themeObj: theme
         rightToLeft: win.rightToLeft

@@ -89,6 +89,7 @@ ColumnLayout {
         spacing: 10
         Item { Layout.fillWidth: true }
         SecondaryButton {
+            objectName: "signInCancelButton"
             text: qsTr("Cancel")
             focusPolicy: Qt.StrongFocus
             onClicked: root.cancelled()

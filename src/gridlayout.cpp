@@ -21,8 +21,11 @@ double safeDpr(double dpr) {
     return (std::isfinite(dpr) && dpr > 0.0) ? dpr : 1.0;
 }
 
+// Two of the smallest tiles. Any wider, and the tiles of a narrow pane run under the timeline.
+constexpr double kMinUsableWidth = 96.0;
+
 double safeUsableWidth(double usableWidth) {
-    return (std::isfinite(usableWidth) && usableWidth > 0.0) ? std::max(200.0, usableWidth) : 200.0;
+    return std::isfinite(usableWidth) ? std::max(kMinUsableWidth, usableWidth) : kMinUsableWidth;
 }
 
 } // namespace
