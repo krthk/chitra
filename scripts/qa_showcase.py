@@ -122,6 +122,8 @@ VIEW_PRESETS: dict[str, dict] = {
                        "index": {"index": "missing", "provider": "cuda"}, "activity": True},
     # People, and the photos of one of them (stage_people).
     "people": {"keys": "", "delay_ms": 1800, "info_open": False, "view": "people", "people": True},
+    "people-indexing": {"keys": "", "delay_ms": 2600, "info_open": False, "view": "people", "people": True,
+                        "index_runs": True, "index": {"index": "ok", "provider": "cuda", "pending": 12800}},
     "person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Eleanor", "people": True,
                "found": (32, 83, 4, 97, 96)},
     # The sheet `chitra propose album` opens, for this many of the newest photos.

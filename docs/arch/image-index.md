@@ -518,6 +518,8 @@ user leaves for anything but one of the people.
   the last answer opens People at once, and it is asked for again: on opening, when the catalog's
   people change, and on window focus if there was a problem. No answer (no index yet)
   leaves the names without numbers, in the order of the alphabet, and a line that says what to run.
+  While a run goes on, its own progress is the only line: People's count is of photos without videos, and two counts
+  side by side don't add up. How many were looked at for faces shows only when nothing runs.
 - **Opening someone** is a search with that person's chip, matched by id, so two people of one name
   stay apart. It says that the photos were found by likeness, or that the matches are unsure
   (`Matches::weakPeople`). `Esc` returns to People with the same person focused, from memory, and counts again

@@ -28,12 +28,15 @@ Item {
     readonly property bool needsIndex: ["no-index", "other-version", "no-faces", "no-runtime"].includes(problem)
     // As in SearchState.
     readonly property string autoState: !backendRef || backendRef.autoIndex.state === "off" ? "" : backendRef.autoIndex.state
+    readonly property bool counted: Boolean(people) && problem === "" && people.lookedAt >= people.lookedAtOf
+    // The run's own count says it all: this view's is of photos without videos, and beside it the two don't add up.
+    readonly property bool showsProgress: action.running && (needsIndex || (problem === "" && !counted))
     readonly property string note: {
         const _lang = root.languageKey
+        if (root.showsProgress)
+            return ""
         if (root.needsIndex && action.why !== "")
             return action.why
-        if (root.needsIndex && root.autoState !== "" && (root.autoState !== "idle" || action.waitingFor !== ""))
-            return qsTr("Finding faces…")
         switch (root.problem) {
         case "": break
         case "no-index":
@@ -44,7 +47,7 @@ Item {
         case "sample-library": return ""
         default: return qsTr("Couldn’t count each person’s photos")
         }
-        if (!root.people || root.people.lookedAt >= root.people.lookedAtOf)
+        if (!root.people || root.counted)
             return ""
         if (action.why !== "") // it doesn't go on
             return qsTr("Indexed %1 of %2 photos for faces.").arg(root.number(root.people.lookedAt)).arg(root.number(root.people.lookedAtOf)) + " " + action.why
@@ -101,7 +104,7 @@ Item {
         GridLayout {
             id: noteBanner
             readonly property bool stacked: root.width < 580 && command.visible && action.visible
-            visible: root.note !== "" && grid.count > 0
+            visible: (root.note !== "" || root.showsProgress) && grid.count > 0
             columns: stacked ? 3 : 4
             columnSpacing: 12
             rowSpacing: 6
@@ -113,6 +116,7 @@ Item {
 
             Label {
                 objectName: "peopleNote"
+                visible: root.note !== ""
                 Layout.columnSpan: noteBanner.stacked ? 3 : 1
                 Layout.fillWidth: true
                 Layout.maximumWidth: noteBanner.stacked ? Number.POSITIVE_INFINITY : implicitWidth + 1
