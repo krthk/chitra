@@ -29,7 +29,7 @@ Item {
         : indexText !== "" || backgroundText !== "" ? "background" : "connected"
     // Still, whatever goes on: most syncs are short (#789).
     readonly property color stateColor: coreState === "attention"
-        ? (theme.light ? Qt.darker(theme.colors.yellow || theme.accent, 1.7) : theme.colors.yellow || theme.accent)
+        ? (theme.light ? Qt.darker(theme.colors.yellow, 1.7) : theme.colors.yellow)
         : theme.foreground
     // A sync that lasts this long shows the dot.
     property int dotDelay: 3000
@@ -78,10 +78,7 @@ Item {
     }
     // The last sync couldn't read everything, and the next one tries again: said here, and nowhere else (#335).
     readonly property bool syncFailed: backend.syncOutcome === "failed" && backend.authState === "authenticated"
-    readonly property string connectedText: {
-        const _lang = translator.language
-        return backend.syncOutcome === "ok" ? qsTr("Up to date") : qsTr("iCloud connected")
-    }
+    readonly property string connectedText: backend.syncOutcome === "ok" ? qsTr("Up to date") : qsTr("iCloud connected")
     // As the menu opens: nothing keeps it current, and it is only a glance.
     function checkedAgo(): string {
         if (isNaN(backend.syncedAt.getTime()))
@@ -94,7 +91,6 @@ Item {
     }
     // Photos on their way to a Shared Album (#632).
     readonly property string postText: {
-        const _lang = translator.language
         if (!posting) return ""
         const picker = backend.albumPicker
         const count = n => n.toLocaleString(Qt.locale(), 'f', 0)
@@ -104,7 +100,6 @@ Item {
     }
     // Shared Library photos that a later sync adds to albums (#686).
     readonly property string waitingText: {
-        const _lang = translator.language
         const count = backend.waitingAlbumAdds
         if (count <= 0) return ""
         return backend.waitingAlbumTitle !== ""
@@ -116,11 +111,8 @@ Item {
         return backend.indexRunning ? backend.indexJob.statusText
             : backend.autoIndex.state === "working" ? qsTr("Indexing…") : "" // between two steps
     }
-    readonly property string indexLeft: {
-        const _lang = translator.language
-        return indexText !== "" && backend.autoIndex.left > 0
-            ? qsTr("%Ln photos to download", "", backend.autoIndex.left) : ""
-    }
+    readonly property string indexLeft: indexText !== "" && backend.autoIndex.left > 0
+        ? qsTr("%Ln photos to download", "", backend.autoIndex.left) : ""
     // Why search doesn't get ready by itself.
     readonly property string indexHeld: {
         const _lang = translator.language
@@ -139,11 +131,10 @@ Item {
     }
     readonly property string indexTime: backend.indexRunning ? backend.indexJob.timeLeft : ""
     readonly property string backgroundText: {
-        const _lang = translator.language
         const count = n => n.toLocaleString(Qt.locale(), 'f', 0)
         switch (backend.backgroundPhase) {
         case "edits":
-        case "media_types": return qsTr("Updating photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
+        case "media_types":
         case "details": return qsTr("Updating photo details: %1 of %2").arg(count(backend.backgroundDone)).arg(count(backend.backgroundTotal))
         case "people":
         case "faces": return qsTr("Syncing people…") // the faces somebody confirmed in photos
@@ -174,7 +165,6 @@ Item {
     readonly property bool canSignOut: backend.authState === "authenticated"
         || (backend.appleId !== "" && ["session_expired", "offline", "needs_2fa", "adp_blocked"].includes(backend.authState))
     function coreLabel(state) {
-        const _lang = translator.language
         switch (state) {
         case "attention": return qsTr("iCloud needs attention")
         case "unreachable": return qsTr("Can’t reach iCloud")
@@ -382,18 +372,23 @@ Item {
                         radius: width / 2
                         color: theme.accent
                         border.width: 2
-                        border.color: theme.colors.lighter_background || theme.background
+                        border.color: theme.colors.lighter_background
                     }
                 }
             }
         }
-
     }
 
     component MenuAction: ActionButton {
         id: action
         property string shortcut: ""
         property bool prominent: false
+        property var thenOpen: null // what to open or do once the menu is out of the way
+        signal chosen()
+        onClicked: {
+            details.closeThen(thenOpen)
+            chosen()
+        }
         Layout.fillWidth: true
         // The background reaches past the text, so labels and lines start at the same edge.
         Layout.leftMargin: -leftPadding
@@ -433,6 +428,19 @@ Item {
                 font.pixelSize: 11
             }
         }
+    }
+
+    component MenuLine: Label {
+        visible: text !== ""
+        textFormat: Text.PlainText
+        Layout.fillWidth: true
+        color: theme.foreground
+        font.pixelSize: 12
+        wrapMode: Text.Wrap
+    }
+
+    component MutedMenuLine: MenuLine {
+        color: theme.colors.muted
     }
 
     component MenuRule: Rectangle {
@@ -507,6 +515,9 @@ Item {
             else
                 focusAction(index)
         }
+        function isRefreshKey(event): bool {
+            return event.key === Qt.Key_R && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+        }
         function closeToStatus() {
             fromKeyboard = true
             close()
@@ -555,15 +566,13 @@ Item {
             Keys.onDownPressed: details.moveFocus(1, true)
             Keys.onUpPressed: details.moveFocus(-1, true)
             Keys.onShortcutOverride: event => {
-                if (event.key === Qt.Key_Home || event.key === Qt.Key_End
-                    || (event.key === Qt.Key_R && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))))
-                    event.accepted = true
+                event.accepted = event.key === Qt.Key_Home || event.key === Qt.Key_End || details.isRefreshKey(event)
             }
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                     details.focusAction(event.key === Qt.Key_Home ? 0 : -1)
                     event.accepted = true
-                } else if (event.key === Qt.Key_R && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                } else if (details.isRefreshKey(event)) {
                     details.close()
                     if (event.modifiers & Qt.ShiftModifier)
                         backend.toggleSyncPaused()
@@ -587,15 +596,11 @@ Item {
                 LayoutMirroring.enabled: status.LayoutMirroring.enabled
                 LayoutMirroring.childrenInherit: true
                 spacing: 4
-            Label {
+            MenuLine {
                 objectName: "syncStatusLabel"
-                textFormat: Text.PlainText
                 text: status.statusText
-                Layout.fillWidth: true
-                color: theme.foreground
                 font.pixelSize: 13
                 font.bold: true
-                wrapMode: Text.Wrap
             }
             Rectangle {
                 objectName: "syncMenuBar"
@@ -616,28 +621,14 @@ Item {
                     color: theme.accent
                 }
             }
-            Label {
+            MutedMenuLine {
                 objectName: "syncCheckedLabel"
                 visible: text !== "" && backend.syncOutcome === "ok" && status.statusText === status.connectedText
-                textFormat: Text.PlainText
-                text: {
-                    const _lang = translator.language
-                    return details.opened || details.visible ? status.checkedAgo() : ""
-                }
-                Layout.fillWidth: true
-                color: theme.colors.muted || theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
+                text: details.opened || details.visible ? status.checkedAgo() : ""
             }
-            Label {
+            MutedMenuLine {
                 objectName: "syncDetailLabel"
-                textFormat: Text.PlainText
-                visible: text !== ""
                 text: status.detailText
-                Layout.fillWidth: true
-                color: theme.colors.muted || theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
             MenuAction {
                 id: attentionAction
@@ -645,14 +636,7 @@ Item {
                 visible: status.needsAttention || status.coreState === "unreachable"
                 prominent: true
                 text: status.coreState === "unreachable" ? qsTr("Retry") : status.attentionActionText
-                onClicked: {
-                    if (status.needsAttention) {
-                        details.closeThen(status.authenticationRequested)
-                    } else {
-                        details.close()
-                        backend.retryAuth()
-                    }
-                }
+                thenOpen: status.needsAttention ? status.authenticationRequested : () => backend.retryAuth()
             }
             MenuRule {
                 objectName: "syncWorkRule"
@@ -662,15 +646,10 @@ Item {
                              || status.backgroundText !== "" || (backend.uploads?.failedCount ?? 0) > 0
                              || Boolean(backend.uploads?.statusText && backend.uploads.statusText !== status.statusText))
             }
-            Label {
+            MenuLine {
                 objectName: "postStatusLabel"
                 visible: text !== "" && text !== status.statusText
-                textFormat: Text.PlainText
                 text: status.postText
-                Layout.fillWidth: true
-                color: theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
             MenuAction {
                 id: stopPostingAction
@@ -679,20 +658,11 @@ Item {
                 visible: status.posting && !backend.albumPicker?.postingUploads
                 enabled: status.posting && !backend.albumPicker?.postingUploads && !backend.albumPicker?.stopping
                 text: status.posting && backend.albumPicker?.stopping ? qsTr("Stopping…") : qsTr("Stop Posting")
-                onClicked: {
-                    details.close()
-                    backend.albumPicker?.stopPosting()
-                }
+                onChosen: backend.albumPicker?.stopPosting()
             }
-            Label {
+            MenuLine {
                 objectName: "waitingAddsLabel"
-                visible: text !== ""
-                textFormat: Text.PlainText
                 text: status.waitingText
-                Layout.fillWidth: true
-                color: theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
             MenuAction {
                 id: cancelWaitingAddsAction
@@ -700,32 +670,20 @@ Item {
                 visible: status.waitingText !== ""
                 text: qsTr("Cancel Adding")
                 Accessible.description: status.waitingText
-                onClicked: {
-                    details.close()
-                    backend.cancelWaitingAlbumAdds()
-                }
+                onChosen: backend.cancelWaitingAlbumAdds()
             }
             // Files on their way to iCloud (F3.7): why they wait, and what failed (Q29).
-            Label {
+            MenuLine {
                 objectName: "uploadStatusLabel"
                 visible: text !== "" && text !== status.statusText
-                textFormat: Text.PlainText
                 text: backend.uploads?.statusText ?? ""
-                Layout.fillWidth: true
-                color: theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
-            Label {
+            MenuLine {
                 objectName: "uploadFailedLabel"
                 visible: backend.uploads?.failedCount > 0
-                textFormat: Text.PlainText
                 text: qsTr("%Ln files couldn’t be uploaded", "", backend.uploads?.failedCount ?? 0)
-                Layout.fillWidth: true
-                color: theme.colors.red || theme.foreground
-                font.pixelSize: 12
+                color: theme.colors.red
                 font.bold: true
-                wrapMode: Text.Wrap
             }
             Repeater {
                 model: backend.uploads?.failed.slice(0, 5)
@@ -746,50 +704,28 @@ Item {
                 visible: backend.uploads?.failedCount > 0
                 enabled: backend.canUpload
                 text: qsTr("Retry Failed Uploads")
-                onClicked: {
-                    details.close()
-                    backend.uploads?.retry([])
-                }
+                onChosen: backend.uploads?.retry([])
             }
             MenuAction {
                 id: uploadDiscardAction
                 objectName: "uploadDiscardAction"
                 visible: backend.uploads?.failedCount > 0
                 text: qsTr("Discard Failed Uploads")
-                onClicked: {
-                    details.close()
-                    backend.uploads?.discard([])
-                }
+                onChosen: backend.uploads?.discard([])
             }
-            Label {
+            MenuLine {
                 objectName: "indexStatusLabel"
-                visible: text !== ""
-                textFormat: Text.PlainText
                 text: status.indexText
-                Layout.fillWidth: true
-                color: theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
-            Label {
+            MutedMenuLine {
                 objectName: "indexTimeLabel"
-                visible: text !== ""
-                textFormat: Text.PlainText
                 text: status.indexTime
-                Layout.fillWidth: true
-                color: theme.colors.muted || theme.foreground
                 font.pixelSize: 11
-                wrapMode: Text.Wrap
             }
-            Label {
+            MutedMenuLine {
                 objectName: "indexLeftLabel"
-                visible: text !== ""
-                textFormat: Text.PlainText
                 text: status.indexLeft
-                Layout.fillWidth: true
-                color: theme.colors.muted || theme.foreground
                 font.pixelSize: 11
-                wrapMode: Text.Wrap
             }
             MenuAction {
                 id: indexStopAction
@@ -797,23 +733,16 @@ Item {
                 visible: status.indexText !== ""
                 enabled: status.indexText !== "" && !(backend.indexRunning && backend.indexJob.stopping)
                 text: qsTr("Stop Indexing")
-                onClicked: {
-                    details.close()
+                onChosen: {
                     if (backend.autoIndex.state === "working")
                         backend.autoIndex.stop()
                     else
                         backend.indexJob.stop()
                 }
             }
-            Label {
+            MenuLine {
                 objectName: "indexHeldLabel"
-                visible: text !== ""
-                textFormat: Text.PlainText
                 text: status.indexHeld
-                Layout.fillWidth: true
-                color: theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
             MenuAction {
                 id: indexResumeAction
@@ -821,27 +750,18 @@ Item {
                 readonly property bool goesOn: ["stopped", "battery"].includes(backend.autoIndex.state)
                 visible: status.indexHeld !== "" && (backend.autoIndex.state !== "idle" || backend.autoIndex.waitingFor === "downloads")
                 text: goesOn ? qsTr("Resume Indexing") : qsTr("Retry Indexing")
-                onClicked: {
-                    details.close()
-                    backend.autoIndex.resume()
-                }
+                onChosen: backend.autoIndex.resume()
             }
             MenuAction {
                 id: raiseCacheAction
                 objectName: "indexRaiseCacheAction"
                 visible: status.indexHeld !== "" && backend.autoIndex.state === "idle" && backend.autoIndex.waitingFor === "room"
                 text: qsTr("Raise Cache Limit…")
-                onClicked: details.closeThen(status.preferencesRequested)
+                thenOpen: status.preferencesRequested
             }
-            Label {
+            MenuLine {
                 objectName: "backgroundStatusLabel"
-                visible: text !== ""
-                textFormat: Text.PlainText
                 text: status.backgroundText
-                Layout.fillWidth: true
-                color: theme.foreground
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
             MenuRule { visible: refreshAction.visible || updatesAction.visible }
             MenuAction {
@@ -851,10 +771,7 @@ Item {
                 enabled: backend.authState === "authenticated"
                 text: qsTr("Sync Now")
                 shortcut: "R"
-                onClicked: {
-                    details.close()
-                    backend.refreshNow()
-                }
+                onChosen: backend.refreshNow()
             }
             MenuAction {
                 id: updatesAction
@@ -863,20 +780,13 @@ Item {
                 enabled: backend.authState !== "clearing_library"
                 text: backend.syncPaused ? qsTr("Resume Sync") : qsTr("Pause Sync")
                 shortcut: "Shift+R"
-                onClicked: {
-                    details.close()
-                    backend.toggleSyncPaused()
-                }
+                onChosen: backend.toggleSyncPaused()
             }
             MenuRule { visible: signOutAction.visible || removeLibraryAction.visible }
-            Label {
+            MutedMenuLine {
                 objectName: "syncAccountLabel"
                 visible: status.canSignOut && text !== ""
-                textFormat: Text.PlainText
                 text: backend.appleId
-                Layout.fillWidth: true
-                color: theme.colors.muted || theme.foreground
-                font.pixelSize: 12
                 wrapMode: Text.WrapAnywhere
             }
             MenuAction {
@@ -884,7 +794,7 @@ Item {
                 objectName: "signOutAction"
                 visible: status.canSignOut
                 text: qsTr("Sign Out…")
-                onClicked: details.closeThen(status.signOutRequested)
+                thenOpen: status.signOutRequested
             }
             // For a library an earlier sign-out kept.
             MenuAction {
@@ -892,7 +802,7 @@ Item {
                 objectName: "removeLibraryAction"
                 visible: backend.authState === "needs_login" && backend.wholeLibraryCount > 0
                 text: qsTr("Remove Library from This Computer…")
-                onClicked: details.closeThen(status.libraryRemovalRequested)
+                thenOpen: status.libraryRemovalRequested
             }
             }
         }

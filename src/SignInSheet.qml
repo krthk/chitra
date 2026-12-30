@@ -10,7 +10,6 @@ ColumnLayout {
     id: root
     objectName: "signInSheet"
 
-    property bool rightToLeft: false
     property string validationError: ""
 
     signal submitted()
@@ -43,14 +42,10 @@ ColumnLayout {
     }
 
     spacing: 12
-    LayoutMirroring.enabled: root.rightToLeft
-    LayoutMirroring.childrenInherit: true
 
-    Label {
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
+    SheetText {
         font.pixelSize: 12
-        color: theme.colors.muted || theme.foreground
+        color: theme.colors.muted
         text: qsTr("Your sign-in goes directly to Apple. Chitra never saves your password or collects usage data.")
     }
 
@@ -73,31 +68,22 @@ ColumnLayout {
         onAccepted: root.submitIfValid()
     }
 
-    Label {
+    SheetText {
         visible: root.validationError !== ""
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
         font.pixelSize: 12
-        color: theme.colors.red || theme.accent
-        textFormat: Text.PlainText
+        color: theme.colors.red
         text: root.validationError
     }
 
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.topMargin: 4
-        spacing: 10
-        Item { Layout.fillWidth: true }
+    SheetButtonRow {
         SecondaryButton {
             objectName: "signInCancelButton"
             text: qsTr("Cancel")
-            focusPolicy: Qt.StrongFocus
             onClicked: root.cancelled()
         }
         PrimaryButton {
             objectName: "signInSubmitButton"
             text: qsTr("Sign In")
-            focusPolicy: Qt.StrongFocus
             onClicked: root.submitIfValid()
         }
     }

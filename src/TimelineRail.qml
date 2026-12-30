@@ -19,8 +19,7 @@ FocusScope {
     required property bool heatmapPinned
     required property string granularity
     required property bool rightToLeft
-    required property var themeObj
-    required property string languageKey
+    readonly property var themeObj: theme // for the tests
     property bool photosOnly: false
     property real surfaceScale: 1.0
     // The photos near a searched town, which aren't by date: a last stop below the years (#915). 0: no such stop.
@@ -51,8 +50,7 @@ FocusScope {
     // Set while a catalog or layout refresh re-reads the viewport date: only navigation releases a selection.
     property bool passiveRefresh: false
     property int focusGeneration: 0
-    property bool fisheyeDragging: false
-    property bool heatmapDragging: false
+    property bool dragging: false
     property bool heatmapPeekHovered: false
 
     // Floating callout state (shown on hover/scrub beside the rail)
@@ -144,23 +142,24 @@ FocusScope {
         const buckets = root.decadeBuckets
         if (buckets.length === 0)
             return -1
-        if (root.selectedDecade >= 0) {
-            for (let i = 0; i < buckets.length; ++i) {
-                if (buckets[i].decade === root.selectedDecade)
-                    return root.selectedDecade
-            }
-        }
+        if (root.selectedDecade >= 0 && buckets.some(bucket => bucket.decade === root.selectedDecade))
+            return root.selectedDecade
         if (root.nearbyActive)
             return buckets[buckets.length - 1].decade // the one next to it
         if (root.activeYear > 0) {
             const target = Math.floor(root.activeYear / 10) * 10
-            for (let i = 0; i < buckets.length; ++i) {
-                if (buckets[i].decade === target)
-                    return target
-            }
+            if (buckets.some(bucket => bucket.decade === target))
+                return target
         }
         return buckets[0].decade
     }
+
+    readonly property int decadeCount: decadeBuckets.length
+    readonly property int otherDecadeCount: Math.max(1, decadeCount - 1)
+    readonly property int activeDecadeYears: decadeBuckets.find(bucket => bucket.decade === activeDecade)?.years.length ?? 1
+    readonly property int collapsedDecadeMinH: decadeCount > 10 ? 11 : (decadeCount > 6 ? 12 : 16)
+    readonly property int decadeSpacing: decadeCount > 6 ? 1 : 2
+    readonly property int totalDecadeSpacing: Math.max(0, decadeCount - 1) * decadeSpacing
 
     function revealFocusedControl(item) {
         const viewport = root.isHeatmap ? hmDecadesViewport : ribbonDecadesViewport
@@ -243,8 +242,7 @@ FocusScope {
         queueActiveGroupReveal()
         expandedYear = -1
         calloutVisible = false
-        fisheyeDragging = false
-        heatmapDragging = false
+        dragging = false
         cancelFocusHandoffs()
     }
     onGranularityChanged: {
@@ -252,30 +250,26 @@ FocusScope {
         if (granularity === "years")
             expandedYear = -1
     }
+    function foldInactiveYear() {
+        if (decadeCollapsed && expandedYear > 0 && Math.floor(expandedYear / 10) * 10 !== activeDecade)
+            expandedYear = -1
+    }
     onDecadeCollapsedChanged: {
         queueActiveGroupReveal()
         cancelFocusHandoffs()
-        if (decadeCollapsed && expandedYear > 0
-                && Math.floor(expandedYear / 10) * 10 !== activeDecade) {
-            expandedYear = -1
-        }
+        foldInactiveYear()
         hideCallout()
     }
     onActiveDecadeChanged: {
         queueActiveGroupReveal()
-        if (decadeCollapsed && expandedYear > 0
-                && Math.floor(expandedYear / 10) * 10 !== activeDecade) {
-            expandedYear = -1
-        }
+        foldInactiveYear()
     }
 
     function formatDecade(decade) {
-        const _lang = root.languageKey
         return qsTr("%1s").arg(decade)
     }
 
     function showCallout(item, dateText, count) {
-        const _lang = root.languageKey
         const mapped = item.mapToItem(root, 0, item.height / 2)
         calloutY = Math.max(26, Math.min(root.height - 26, mapped.y))
         calloutDate = dateText
@@ -284,7 +278,6 @@ FocusScope {
     }
 
     function countText(count) {
-        const _lang = root.languageKey
         return count <= 0 ? qsTr("No photos")
             : root.photosOnly ? qsTr("%Ln photos", "", count) : qsTr("%Ln items", "", count)
     }
@@ -296,6 +289,25 @@ FocusScope {
     // The month or stop a drag last went to.
     property Item scrubbed: null
 
+    function jumpToMonth(month) {
+        jumpToYearMonthRequested(Number(month.year), Number(month.month), String(month.label))
+    }
+    // Emitted before dragging starts: the press is the jump, the drag scrubs.
+    function pressMonth(item, month) {
+        selectDecadeForJump(Math.floor(Number(month.year) / 10) * 10)
+        jumpToMonth(month)
+        scrubbed = item
+        dragging = true
+    }
+
+    function openDecade(bucket, transferFocus) {
+        expandedYear = -1
+        selectDecadeForJump(Number(bucket.decade))
+        if (transferFocus)
+            pendingFocusDecade = Number(bucket.decade)
+        jumpToYearRequested(Number(bucket.maxYear))
+    }
+
     // A press on one of them goes on as a drag along the rail. Its own area keeps the pointer, so the others don't
     // see it pass, and goes away when the year it is in folds up: the drag is followed here, over them.
     Item {
@@ -305,14 +317,13 @@ FocusScope {
             target: null
             acceptedButtons: Qt.LeftButton
             onPointChanged: {
-                if (active && (root.fisheyeDragging || root.heatmapDragging))
+                if (active && root.dragging)
                     root.scrubTo(point.scenePosition)
             }
             onActiveChanged: {
                 if (active)
                     return
-                root.fisheyeDragging = false
-                root.heatmapDragging = false
+                root.dragging = false
                 root.scrubbed = null
                 // Where the pointer is now is only looked up as a frame is drawn, and with all at rest none is due.
                 root.Window.window?.update()
@@ -339,8 +350,23 @@ FocusScope {
         }
     }
 
+    // A stop on the rail that the keyboard reaches too.
+    component RailStop: Rectangle {
+        property string name: ""
+        signal activated() // by a key or a screen reader
+        color: "transparent"
+        activeFocusOnTab: true
+        onActiveFocusChanged: if (activeFocus) root.revealKeyboardFocus(this)
+        Accessible.role: Accessible.Button
+        Accessible.name: name
+        Accessible.onPressAction: activated()
+        Keys.onReturnPressed: activated()
+        Keys.onEnterPressed: activated()
+        Keys.onSpacePressed: activated()
+    }
+
     // Shared Ribbon year band (used both in flat mode and inside the unpacked active decade).
-    component RibbonYearBand: Rectangle {
+    component RibbonYearBand: RailStop {
         id: yearBand
         required property var yearData
         required property real restingBandHeight
@@ -366,6 +392,13 @@ FocusScope {
             root.jumpToYearRequested(yearValue)
         }
 
+        function pointedAt() {
+            if (root.granularity === "years" || !allowInlineExpand)
+                root.showCallout(yearBand, String(yearData.yearLabel), Number(yearData.count || 0))
+            else
+                root.expandedYear = yearValue
+        }
+
         function scrub() {
             if (root.granularity === "years" || !allowInlineExpand)
                 activateYear()
@@ -374,39 +407,24 @@ FocusScope {
         }
 
         objectName: "timelineYear_" + yearValue
-        activeFocusOnTab: true
-        onActiveFocusChanged: if (activeFocus) root.revealKeyboardFocus(this)
         Layout.fillWidth: true
         Layout.fillHeight: !isExpanded
         Layout.minimumHeight: isExpanded ? expandedHeight : minCollapsedHeight
         Layout.preferredHeight: isExpanded ? expandedHeight : -1
-        radius: Math.min(5, root.themeObj.radius)
+        radius: Math.min(5, theme.radius)
         clip: true
         color: isExpanded
-               ? (root.themeObj.colors.lighter_background || root.themeObj.colors.selection)
-               : (isActiveYear ? root.themeObj.colors.selection : "transparent")
+               ? theme.colors.lighter_background
+               : (isActiveYear ? theme.colors.selection : "transparent")
         border.width: (isExpanded || activeFocus) ? 1 : 0
-        border.color: root.themeObj.accent
+        border.color: theme.accent
 
-        Accessible.role: Accessible.Button
-        Accessible.name: String(yearData.yearLabel || "")
-        Accessible.onPressAction: activateYear()
-
-        Keys.onReturnPressed: (event) => { event.accepted = true; activateYear() }
-        Keys.onEnterPressed: (event) => { event.accepted = true; activateYear() }
-        Keys.onSpacePressed: (event) => { event.accepted = true; activateYear() }
+        name: String(yearData.yearLabel || "")
+        onActivated: activateYear()
 
         // Hovering anywhere on the year band locks expansion with hysteresis
         HoverHandler {
-            onHoveredChanged: {
-                if (hovered) {
-                    if (root.granularity === "years" || !yearBand.allowInlineExpand) {
-                        root.showCallout(yearBand, String(yearBand.yearData.yearLabel), Number(yearBand.yearData.count || 0))
-                    } else {
-                        root.expandedYear = yearBand.yearValue
-                    }
-                }
-            }
+            onHoveredChanged: if (hovered) yearBand.pointedAt()
         }
 
         ColumnLayout {
@@ -432,8 +450,8 @@ FocusScope {
                         font.pixelSize: root.yearLabelPx
                         font.bold: yearBand.isActiveYear || yearBand.isExpanded
                         color: (yearBand.isActiveYear || yearBand.isExpanded)
-                               ? root.themeObj.accent
-                               : (root.themeObj.colors.muted || root.themeObj.foreground)
+                               ? theme.accent
+                               : theme.colors.muted
                         Layout.fillWidth: true
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -442,7 +460,7 @@ FocusScope {
                         Layout.preferredWidth: yearBand.barW
                         Layout.preferredHeight: 4
                         radius: 2
-                        color: root.themeObj.accent
+                        color: theme.accent
                         opacity: (yearBand.isActiveYear || yearBand.isExpanded) ? 0.95 : 0.42
                     }
                 }
@@ -450,13 +468,7 @@ FocusScope {
                 MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
-                    onEntered: {
-                        if (root.granularity === "years" || !yearBand.allowInlineExpand) {
-                            root.showCallout(yearBand, String(yearBand.yearData.yearLabel), Number(yearBand.yearData.count || 0))
-                        } else {
-                            root.expandedYear = yearBand.yearValue
-                        }
-                    }
+                    onEntered: yearBand.pointedAt()
                     onClicked: yearBand.activateYear()
                 }
             }
@@ -484,17 +496,17 @@ FocusScope {
 
                         function scrub() {
                             root.showCallout(feMonthRow, String(mData.fullLabel || mData.label), Number(mData.count || 0))
-                            root.jumpToYearMonthRequested(Number(mData.year), Number(mData.month), String(mData.label))
+                            root.jumpToMonth(mData)
                         }
 
                         objectName: "timelineMonth_" + mData.year + "_" + mData.month
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.minimumHeight: root.monthRowMinHeight
-                        radius: Math.min(3, root.themeObj.radius)
+                        radius: Math.min(3, theme.radius)
                         color: feMonthMouse.containsMouse
-                               ? root.themeObj.accent
-                               : (isActiveMonth ? root.themeObj.colors.selection : "transparent")
+                               ? theme.accent
+                               : (isActiveMonth ? theme.colors.selection : "transparent")
                         opacity: hasPhotos ? 1.0 : 0.36
 
                         Accessible.role: Accessible.Button
@@ -511,8 +523,8 @@ FocusScope {
                                 font.pixelSize: 9
                                 font.bold: feMonthMouse.containsMouse || feMonthRow.isActiveMonth
                                 color: feMonthMouse.containsMouse
-                                       ? root.themeObj.accentForeground
-                                       : (feMonthRow.isActiveMonth ? root.themeObj.accent : root.themeObj.foreground)
+                                       ? theme.accentForeground
+                                       : (feMonthRow.isActiveMonth ? theme.accent : theme.foreground)
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
                             }
@@ -523,8 +535,8 @@ FocusScope {
                                 Layout.preferredHeight: 3
                                 radius: 1.5
                                 color: feMonthMouse.containsMouse
-                                       ? root.themeObj.accentForeground
-                                       : root.themeObj.accent
+                                       ? theme.accentForeground
+                                       : theme.accent
                                 opacity: feMonthMouse.containsMouse ? 0.9 : 0.65
                             }
                         }
@@ -534,13 +546,7 @@ FocusScope {
                             anchors.fill: parent
                             hoverEnabled: true
                             onEntered: root.showCallout(feMonthRow, String(feMonthRow.mData.fullLabel || feMonthRow.mData.label), Number(feMonthRow.mData.count || 0))
-                            onPressed: {
-                                // Emitted before dragging starts: the press is the jump, the drag scrubs.
-                                root.selectDecadeForJump(Math.floor(Number(feMonthRow.mData.year) / 10) * 10)
-                                root.jumpToYearMonthRequested(Number(feMonthRow.mData.year), Number(feMonthRow.mData.month), String(feMonthRow.mData.label))
-                                root.scrubbed = feMonthRow
-                                root.fisheyeDragging = true
-                            }
+                            onPressed: root.pressMonth(feMonthRow, feMonthRow.mData)
                         }
                     }
                 }
@@ -561,8 +567,8 @@ FocusScope {
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.minimumHeight: minRowHeight
-        radius: Math.min(3, root.themeObj.radius)
-        color: isActiveYear ? Qt.rgba(root.themeObj.accent.r, root.themeObj.accent.g, root.themeObj.accent.b, 0.12) : "transparent"
+        radius: Math.min(3, theme.radius)
+        color: isActiveYear ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.12) : "transparent"
 
         RowLayout {
             anchors.fill: parent
@@ -571,11 +577,9 @@ FocusScope {
             spacing: 4
 
             // Year button
-            Item {
+            RailStop {
                 id: hmYearBtn
                 objectName: "heatmapYear_" + hmYearRow.yearValue
-                activeFocusOnTab: true
-                onActiveFocusChanged: if (activeFocus) root.revealKeyboardFocus(this)
                 Layout.preferredWidth: root.hmYearColW
                 Layout.fillHeight: true
 
@@ -585,13 +589,8 @@ FocusScope {
                 }
                 function scrub() { activateYear() }
 
-                Accessible.role: Accessible.Button
-                Accessible.name: String(hmYearRow.yearData.yearLabel || "")
-                Accessible.onPressAction: activateYear()
-
-                Keys.onReturnPressed: (event) => { event.accepted = true; activateYear() }
-                Keys.onEnterPressed: (event) => { event.accepted = true; activateYear() }
-                Keys.onSpacePressed: (event) => { event.accepted = true; activateYear() }
+                name: String(hmYearRow.yearData.yearLabel || "")
+                onActivated: activateYear()
 
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
@@ -604,8 +603,8 @@ FocusScope {
                     font.pixelSize: root.yearLabelPx
                     font.bold: hmYearRow.isActiveYear || hmYearBtn.activeFocus
                     color: (hmYearMouse.containsMouse || hmYearRow.isActiveYear || hmYearBtn.activeFocus)
-                           ? root.themeObj.accent
-                           : (root.themeObj.colors.muted || root.themeObj.foreground)
+                           ? theme.accent
+                           : theme.colors.muted
                 }
 
                 MouseArea {
@@ -623,7 +622,7 @@ FocusScope {
                 Layout.preferredWidth: Math.max(4, Math.round((Number(hmYearRow.yearData.count || 0) / Math.max(1, Number(hmYearRow.yearData.maxYearCount || 1))) * 14))
                 Layout.preferredHeight: 4
                 radius: 2
-                color: root.themeObj.accent
+                color: theme.accent
                 opacity: hmYearRow.isActiveYear ? 1.0 : 0.55
             }
 
@@ -650,7 +649,7 @@ FocusScope {
                         function scrub() {
                             root.showCallout(hmCell, String(modelData.fullLabel || modelData.label), Number(modelData.count || 0))
                             if (hasPhotos)
-                                root.jumpToYearMonthRequested(Number(modelData.year), Number(modelData.month), String(modelData.label))
+                                root.jumpToMonth(modelData)
                         }
 
                         objectName: "heatmapMonth_" + modelData.year + "_" + modelData.month
@@ -660,11 +659,11 @@ FocusScope {
                         Layout.alignment: Qt.AlignVCenter
                         radius: 2
                         color: hasPhotos
-                               ? Qt.rgba(root.themeObj.accent.r, root.themeObj.accent.g, root.themeObj.accent.b, intensity)
-                               : (root.themeObj.colors.selection || root.themeObj.background)
+                               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, intensity)
+                               : theme.colors.selection
                         opacity: hasPhotos ? 1.0 : 0.28
                         border.width: (isActiveMonth || hmCellMouse.containsMouse) ? 1.5 : 0
-                        border.color: root.themeObj.foreground
+                        border.color: theme.foreground
 
                         Accessible.role: Accessible.Button
                         Accessible.name: String(modelData.fullLabel || modelData.label || "")
@@ -674,12 +673,7 @@ FocusScope {
                             anchors.fill: parent
                             hoverEnabled: true
                             onEntered: root.showCallout(hmCell, String(hmCell.modelData.fullLabel || hmCell.modelData.label), Number(hmCell.modelData.count || 0))
-                            onPressed: {
-                                root.selectDecadeForJump(Math.floor(Number(hmCell.modelData.year) / 10) * 10)
-                                root.jumpToYearMonthRequested(Number(hmCell.modelData.year), Number(hmCell.modelData.month), String(hmCell.modelData.label))
-                                root.scrubbed = hmCell
-                                root.heatmapDragging = true
-                            }
+                            onPressed: root.pressMonth(hmCell, hmCell.modelData)
                         }
                     }
                 }
@@ -698,7 +692,7 @@ FocusScope {
                 objectName: "timelineNearbyDivider"
                 width: parent.width
                 height: 1
-                color: root.themeObj.colors.selection || root.themeObj.background
+                color: theme.colors.selection
             }
             Rectangle {
                 id: nearbyBand
@@ -718,12 +712,12 @@ FocusScope {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 height: root.nearbyBandHeight
-                radius: Math.min(5, root.themeObj.radius)
-                color: root.nearbyActive ? root.themeObj.colors.selection
-                    : nearbyMouse.containsMouse ? (root.themeObj.colors.lighter_background || root.themeObj.colors.selection)
+                radius: Math.min(5, theme.radius)
+                color: root.nearbyActive ? theme.colors.selection
+                    : nearbyMouse.containsMouse ? theme.colors.lighter_background
                     : "transparent"
                 border.width: activeFocus ? 1 : 0
-                border.color: root.themeObj.accent
+                border.color: theme.accent
                 activeFocusOnTab: true
 
                 Accessible.role: Accessible.Button
@@ -743,13 +737,10 @@ FocusScope {
                     elide: Text.ElideRight
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 8
-                    text: {
-                        const _lang = root.languageKey
-                        return qsTr("Nearby")
-                    }
+                    text: qsTr("Nearby")
                     font.pixelSize: root.yearLabelPx
                     font.bold: nearbyBand.lit
-                    color: nearbyBand.lit ? root.themeObj.accent : (root.themeObj.colors.muted || root.themeObj.foreground)
+                    color: nearbyBand.lit ? theme.accent : theme.colors.muted
                 }
 
                 MouseArea {
@@ -760,13 +751,177 @@ FocusScope {
                     onPressed: {
                         nearbyBand.activate()
                         root.scrubbed = nearbyBand
-                        if (root.isHeatmap)
-                            root.heatmapDragging = true
-                        else
-                            root.fisheyeDragging = true
+                        root.dragging = true
                     }
                 }
             }
+        }
+    }
+
+    // The heading of the unpacked decade; `band` is what stands for the decade while it is packed.
+    component DecadeHeader: RailStop {
+        id: decadeHeader
+        required property Item slot
+        required property Item band
+        Layout.fillWidth: true
+        Layout.preferredHeight: 13
+        Layout.maximumHeight: 13
+        radius: Math.min(3, theme.radius)
+        color: activeFocus ? theme.colors.selection : "transparent"
+        name: root.formatDecade(slot.decadeValue)
+        onActivated: {
+            if (!root.isHeatmap)
+                root.hideCallout()
+            root.openDecade(slot.modelData, false)
+        }
+
+        function claimPendingFocus() {
+            if (slot.isActiveDecade && root.pendingFocusDecade === slot.decadeValue) {
+                const generation = root.focusGeneration
+                Qt.callLater(() => {
+                    if (generation === root.focusGeneration && decadeHeader.visible
+                            && slot.isActiveDecade && root.pendingFocusDecade === slot.decadeValue) {
+                        decadeHeader.forceActiveFocus(Qt.TabFocusReason)
+                        root.pendingFocusDecade = -1
+                    }
+                })
+            }
+        }
+
+        Connections {
+            target: root
+            function onPendingFocusDecadeChanged() { decadeHeader.claimPendingFocus() }
+            function onActiveDecadeChanged() { decadeHeader.claimPendingFocus() }
+        }
+
+        // A hidden header keeps Qt focus unless we move it to its visible band.
+        Connections {
+            target: decadeHeader.slot
+            function onIsActiveDecadeChanged() {
+                const slot = decadeHeader.slot, band = decadeHeader.band
+                if (slot.isActiveDecade && band.activeFocus) {
+                    root.pendingFocusDecade = slot.decadeValue
+                    decadeHeader.claimPendingFocus()
+                }
+                if (!slot.isActiveDecade && decadeHeader.activeFocus) {
+                    const generation = root.focusGeneration
+                    Qt.callLater(() => {
+                        if (generation === root.focusGeneration && !slot.isActiveDecade && band.visible)
+                            band.forceActiveFocus(Qt.OtherFocusReason)
+                    })
+                }
+            }
+        }
+
+        Label {
+            anchors.fill: parent
+            anchors.leftMargin: 3
+            anchors.rightMargin: 3
+            text: decadeHeader.name
+            font.pixelSize: 9
+            font.bold: true
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 7
+            color: theme.accent
+            verticalAlignment: Text.AlignVCenter
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            onEntered: root.showCallout(decadeHeader.slot.activeGroup, decadeHeader.name, Number(decadeHeader.slot.modelData.count))
+            onClicked: decadeHeader.activated()
+        }
+    }
+
+    // A packed decade.
+    component DecadeBand: RailStop {
+        id: decadeBand
+        required property Item slot
+        readonly property bool hovered: bandMouse.containsMouse
+        readonly property bool lit: hovered || activeFocus
+        readonly property real share: Number(slot.modelData.count) / Math.max(1, Number(slot.modelData.maxDecadeCount))
+        visible: !slot.isActiveDecade
+        anchors.fill: parent
+        border.width: activeFocus ? 1.5 : hovered ? 1 : 0
+        name: root.formatDecade(slot.decadeValue)
+        onActivated: open(true)
+        function open(transferFocus) {
+            root.hideCallout()
+            root.openDecade(slot.modelData, transferFocus)
+        }
+        function scrub() { open(false) }
+
+        MouseArea {
+            id: bandMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            // Any expanded year above stays as it is, so this decade never shifts away from the pointer before the click.
+            onEntered: root.showCallout(decadeBand, decadeBand.name, Number(decadeBand.slot.modelData.count))
+            onClicked: decadeBand.open(false)
+        }
+    }
+
+    // It shrinks to fit, but never below what its smallest size needs.
+    component DecadeLabel: Label {
+        id: decadeLabel
+        required property DecadeBand band
+        Layout.minimumWidth: Math.ceil(minimumText.width)
+        text: band.name
+        font.bold: true
+        fontSizeMode: Text.HorizontalFit
+        color: band.lit ? theme.accent : theme.colors.muted
+        verticalAlignment: Text.AlignVCenter
+        TextMetrics {
+            id: minimumText
+            text: decadeLabel.text
+            font.family: decadeLabel.font.family
+            font.pixelSize: decadeLabel.minimumPixelSize
+            font.weight: decadeLabel.font.weight
+            font.italic: decadeLabel.font.italic
+            font.letterSpacing: decadeLabel.font.letterSpacing
+            font.kerning: decadeLabel.font.kerning
+        }
+    }
+
+    component RailToggle: Rectangle {
+        id: toggle
+        property string name: ""
+        property string tip: ""
+        property alias text: toggleLabel.text
+        property bool lit: hovered
+        property bool bold: true
+        readonly property bool hovered: toggleMouse.containsMouse
+        signal clicked()
+        Layout.fillHeight: true
+        radius: Math.min(4, theme.radius)
+        color: hovered ? theme.colors.selection : theme.colors.lighter_background
+        border.width: 1
+        border.color: theme.colors.selection
+        Accessible.role: Accessible.Button
+        Accessible.name: name
+        ToolTip.visible: hovered
+        ToolTip.delay: 350
+        ToolTip.text: tip
+
+        Label {
+            id: toggleLabel
+            anchors.centerIn: parent
+            width: parent.width - 6
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 8
+            font.pixelSize: root.yearLabelPx
+            font.bold: toggle.bold
+            color: toggle.lit ? theme.accent : theme.colors.muted
+        }
+
+        MouseArea {
+            id: toggleMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: toggle.clicked()
         }
     }
 
@@ -776,7 +931,7 @@ FocusScope {
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         width: 1
-        color: root.themeObj.colors.selection || root.themeObj.background
+        color: theme.colors.selection
     }
 
     // =========================================================================
@@ -788,11 +943,11 @@ FocusScope {
         visible: !root.isHeatmap
         anchors.fill: parent
         anchors.leftMargin: 1
-        color: root.themeObj.background
+        color: theme.background
 
         // Tracks pointer exit cleanly so the expanded year collapses when leaving the rail.
         HoverHandler {
-            readonly property bool left: !hovered && !root.fisheyeDragging // a drag can end beside the rail
+            readonly property bool left: !hovered && !root.dragging // a drag can end beside the rail
             onLeftChanged: {
                 if (left) {
                     root.expandedYear = -1
@@ -810,57 +965,16 @@ FocusScope {
             spacing: 4
 
             // Compact top style toggle button (Fisheye -> Heatmap)
-            Rectangle {
-                id: fisheyeToggleBtn
+            RailToggle {
                 objectName: "timelineStyleToggle"
                 Layout.fillWidth: true
                 Layout.fillHeight: false
                 Layout.preferredHeight: 22
                 Layout.maximumHeight: 22
-                radius: Math.min(4, root.themeObj.radius)
-                color: fisheyeToggleMouse.containsMouse
-                       ? root.themeObj.colors.selection
-                       : (root.themeObj.colors.lighter_background || root.themeObj.background)
-                border.width: 1
-                border.color: root.themeObj.colors.selection || root.themeObj.background
-
-                Accessible.role: Accessible.Button
-                Accessible.name: {
-                    const _lang = root.languageKey
-                    return qsTr("Show timeline as a grid")
-                }
-
-                Label {
-                    anchors.centerIn: parent
-                    width: parent.width - 6
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                    fontSizeMode: Text.HorizontalFit
-                    minimumPixelSize: 8
-                    text: {
-                        const _lang = root.languageKey
-                        return qsTr("Grid")
-                    }
-                    font.pixelSize: root.yearLabelPx
-                    font.bold: true
-                    color: fisheyeToggleMouse.containsMouse
-                           ? root.themeObj.accent
-                           : (root.themeObj.colors.muted || root.themeObj.foreground)
-                }
-
-                MouseArea {
-                    id: fisheyeToggleMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: root.toggleStyleRequested()
-                }
-
-                ToolTip.visible: fisheyeToggleMouse.containsMouse
-                ToolTip.delay: 350
-                ToolTip.text: {
-                    const _lang = root.languageKey
-                    return qsTr("Show timeline as a grid (T)")
-                }
+                name: qsTr("Show timeline as a grid")
+                tip: qsTr("Show timeline as a grid (T)")
+                text: qsTr("Grid")
+                onClicked: root.toggleStyleRequested()
             }
 
             // Flat years view when all populated years fit comfortably in the rail.
@@ -918,24 +1032,13 @@ FocusScope {
                     width: ribbonDecadesViewport.width
                     height: Math.max(ribbonDecadesViewport.height, minimumRestingHeight)
                     readonly property real minimumRestingHeight: activeRestMinH + otherDecadesFloor
-                    spacing: root.decadeBuckets.length > 6 ? 1 : 2
+                    spacing: root.decadeSpacing
 
-                    readonly property int decadeCount: root.decadeBuckets.length
-                    readonly property int otherDecadeCount: Math.max(1, decadeCount - 1)
-                    readonly property int collapsedDecadeMinH: decadeCount > 10 ? 11 : (decadeCount > 6 ? 12 : 16)
-                    readonly property int activeYearMinH: decadeCount > 6 ? 10 : 13
-                    readonly property int activeDecadeYears: {
-                        for (let i = 0; i < root.decadeBuckets.length; ++i) {
-                            if (root.decadeBuckets[i].decade === root.activeDecade)
-                                return root.decadeBuckets[i].years.length
-                        }
-                        return 1
-                    }
+                    readonly property int activeYearMinH: root.decadeCount > 6 ? 10 : 13
                     // Active box chrome: top+bottom padding (4) + header (13) + header-to-years gap (1) = 18 px.
                     readonly property real activeBoxChrome: 18
-                    readonly property real totalSpacing: Math.max(0, decadeCount - 1) * spacing
-                    readonly property real otherDecadesFloor: Math.max(0, decadeCount - 1) * collapsedDecadeMinH + totalSpacing
-                    readonly property real activeOtherYearsFloor: Math.max(0, activeDecadeYears - 1) * (activeYearMinH + 1)
+                    readonly property real otherDecadesFloor: Math.max(0, root.decadeCount - 1) * root.collapsedDecadeMinH + root.totalDecadeSpacing
+                    readonly property real activeOtherYearsFloor: Math.max(0, root.activeDecadeYears - 1) * (activeYearMinH + 1)
                     readonly property real availableForExpandedYear: Math.floor(height - otherDecadesFloor - activeOtherYearsFloor - activeBoxChrome)
                     readonly property bool canExpandYearInline: availableForExpandedYear >= root.minimumExpandedYearHeight
                     readonly property bool activeHasExpandedYear: canExpandYearInline
@@ -943,14 +1046,14 @@ FocusScope {
                                                                   && root.granularity !== "years"
                                                                   && Math.floor(root.expandedYear / 10) * 10 === root.activeDecade
                     readonly property real activeExpandedMonthH: Math.max(root.minimumExpandedYearHeight, Math.min(184, availableForExpandedYear))
-                    readonly property real activeRestMinH: activeBoxChrome + activeDecadeYears * activeYearMinH + Math.max(0, activeDecadeYears - 1)
+                    readonly property real activeRestMinH: activeBoxChrome + root.activeDecadeYears * activeYearMinH + Math.max(0, root.activeDecadeYears - 1)
                     readonly property real activeExpandedTotalH: activeBoxChrome + activeOtherYearsFloor + activeExpandedMonthH
                     readonly property real activeTargetH: activeHasExpandedYear
                         ? activeExpandedTotalH
-                        : Math.max(activeRestMinH, Math.min(Math.floor((height - otherDecadesFloor) * 0.85), Math.floor(height * 0.50), activeBoxChrome + activeDecadeYears * 24))
+                        : Math.max(activeRestMinH, Math.min(Math.floor((height - otherDecadesFloor) * 0.85), Math.floor(height * 0.50), activeBoxChrome + root.activeDecadeYears * 24))
                     readonly property real collapsedTargetH: Math.max(
-                        collapsedDecadeMinH,
-                        Math.floor((height - activeTargetH - totalSpacing) / otherDecadeCount)
+                        root.collapsedDecadeMinH,
+                        Math.floor((height - activeTargetH - root.totalDecadeSpacing) / root.otherDecadeCount)
                     )
 
                     Repeater {
@@ -969,7 +1072,7 @@ FocusScope {
                             Layout.fillHeight: !isActiveDecade || !fisheyeDecadesCol.activeHasExpandedYear
                             Layout.minimumHeight: isActiveDecade
                                 ? (fisheyeDecadesCol.activeHasExpandedYear ? fisheyeDecadesCol.activeExpandedTotalH : fisheyeDecadesCol.activeRestMinH)
-                                : fisheyeDecadesCol.collapsedDecadeMinH
+                                : root.collapsedDecadeMinH
                             Layout.preferredHeight: isActiveDecade
                                 ? fisheyeDecadesCol.activeTargetH
                                 : fisheyeDecadesCol.collapsedTargetH
@@ -979,10 +1082,10 @@ FocusScope {
                                 id: activeDecadeBox
                                 visible: decadeSlot.isActiveDecade
                                 anchors.fill: parent
-                                radius: Math.min(6, root.themeObj.radius + 1)
-                                color: root.themeObj.colors.lighter_background || root.themeObj.background
+                                radius: Math.min(6, theme.radius + 1)
+                                color: theme.colors.lighter_background
                                 border.width: 1
-                                border.color: Qt.rgba(root.themeObj.accent.r, root.themeObj.accent.g, root.themeObj.accent.b, 0.5)
+                                border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.5)
                                 clip: true
 
                                 ColumnLayout {
@@ -991,100 +1094,17 @@ FocusScope {
                                     spacing: 1
 
                                     // Decade group header (clicking or keyboard activates top of decade)
-                                    Rectangle {
-                                        id: activeDecadeHeader
+                                    DecadeHeader {
                                         objectName: "timelineDecadeHeader_" + decadeSlot.decadeValue
-                                        activeFocusOnTab: true
-                                        onActiveFocusChanged: if (activeFocus) root.revealKeyboardFocus(this)
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 13
-                                        Layout.maximumHeight: 13
-                                        radius: Math.min(3, root.themeObj.radius)
-                                        color: activeFocus ? root.themeObj.colors.selection : "transparent"
-
-                                        function activateHeader() {
-                                            root.expandedYear = -1
-                                            root.hideCallout()
-                                            root.selectDecadeForJump(decadeSlot.decadeValue)
-                                            root.jumpToYearRequested(Number(decadeSlot.modelData.maxYear || 0))
-                                        }
-
-                                        function claimPendingFocus() {
-                                            if (decadeSlot.isActiveDecade && root.pendingFocusDecade === decadeSlot.decadeValue) {
-                                                const generation = root.focusGeneration
-                                                Qt.callLater(() => {
-                                                    if (generation === root.focusGeneration && activeDecadeHeader.visible
-                                                            && decadeSlot.isActiveDecade && root.pendingFocusDecade === decadeSlot.decadeValue) {
-                                                        activeDecadeHeader.forceActiveFocus(Qt.TabFocusReason)
-                                                        root.pendingFocusDecade = -1
-                                                    }
-                                                })
-                                            }
-                                        }
-
-                                        Connections {
-                                            target: root
-                                            function onPendingFocusDecadeChanged() { activeDecadeHeader.claimPendingFocus() }
-                                            function onActiveDecadeChanged() { activeDecadeHeader.claimPendingFocus() }
-                                        }
-
-                                        // A hidden header keeps Qt focus unless we move it to its visible band.
-                                        Connections {
-                                            target: decadeSlot
-                                            function onIsActiveDecadeChanged() {
-                                                if (decadeSlot.isActiveDecade && collapsedDecadeBand.activeFocus) {
-                                                    root.pendingFocusDecade = decadeSlot.decadeValue
-                                                    activeDecadeHeader.claimPendingFocus()
-                                                }
-                                                if (!decadeSlot.isActiveDecade && activeDecadeHeader.activeFocus) {
-                                                    const generation = root.focusGeneration
-                                                    Qt.callLater(() => {
-                                                        if (generation === root.focusGeneration && !decadeSlot.isActiveDecade && collapsedDecadeBand.visible)
-                                                            collapsedDecadeBand.forceActiveFocus(Qt.OtherFocusReason)
-                                                    })
-                                                }
-                                            }
-                                        }
-
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: root.formatDecade(decadeSlot.decadeValue)
-                                        Accessible.onPressAction: activateHeader()
-
-                                        Keys.onReturnPressed: (event) => { event.accepted = true; activateHeader() }
-                                        Keys.onEnterPressed: (event) => { event.accepted = true; activateHeader() }
-                                        Keys.onSpacePressed: (event) => { event.accepted = true; activateHeader() }
-
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 3
-                                            anchors.rightMargin: 3
-                                            spacing: 2
-
-                                            Label {
-                                                text: root.formatDecade(decadeSlot.decadeValue)
-                                                font.pixelSize: 9
-                                                font.bold: true
-                                                fontSizeMode: Text.HorizontalFit
-                                                minimumPixelSize: 7
-                                                color: root.themeObj.accent
-                                                Layout.fillWidth: true
-                                                verticalAlignment: Text.AlignVCenter
-                                            }
-                                        }
+                                        slot: decadeSlot
+                                        band: collapsedDecadeBand
 
                                         Rectangle {
                                             anchors.left: parent.left
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
                                             height: 1
-                                            color: root.themeObj.colors.selection || root.themeObj.background
-                                        }
-
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            onEntered: root.showCallout(activeDecadeBox, root.formatDecade(decadeSlot.decadeValue), Number(decadeSlot.modelData.count || 0))
-                                            onClicked: activeDecadeHeader.activateHeader()
+                                            color: theme.colors.selection
                                         }
                                     }
 
@@ -1117,40 +1137,14 @@ FocusScope {
                             }
 
                             // Inactive decade: collapsed compact band with decade bar + 10-year micro-ticks
-                            Rectangle {
+                            DecadeBand {
                                 id: collapsedDecadeBand
-                                visible: !decadeSlot.isActiveDecade
                                 objectName: "timelineDecade_" + decadeSlot.decadeValue
-                                activeFocusOnTab: true
-                                onActiveFocusChanged: if (activeFocus) root.revealKeyboardFocus(this)
-                                anchors.fill: parent
-                                radius: Math.min(5, root.themeObj.radius)
+                                slot: decadeSlot
+                                radius: Math.min(5, theme.radius)
                                 clip: true
-                                color: (collapsedDecadeMouse.containsMouse || activeFocus)
-                                       ? (root.themeObj.colors.lighter_background || root.themeObj.colors.selection)
-                                       : "transparent"
-                                border.width: activeFocus ? 1.5 : (collapsedDecadeMouse.containsMouse ? 1 : 0)
-                                border.color: activeFocus ? root.themeObj.accent : (root.themeObj.colors.selection || root.themeObj.accent)
-
-                                readonly property int barW: Math.max(4, Math.round((Number(decadeSlot.modelData.count || 0) / Math.max(1, Number(decadeSlot.modelData.maxDecadeCount || 1))) * 16))
-
-                                function activateDecade(transferFocus) {
-                                    root.expandedYear = -1
-                                    root.hideCallout()
-                                    root.selectDecadeForJump(decadeSlot.decadeValue)
-                                    if (transferFocus)
-                                        root.pendingFocusDecade = decadeSlot.decadeValue
-                                    root.jumpToYearRequested(Number(decadeSlot.modelData.maxYear || 0))
-                                }
-                                function scrub() { activateDecade(false) }
-
-                                Accessible.role: Accessible.Button
-                                Accessible.name: root.formatDecade(decadeSlot.decadeValue)
-                                Accessible.onPressAction: activateDecade(true)
-
-                                Keys.onReturnPressed: (event) => { event.accepted = true; activateDecade(true) }
-                                Keys.onEnterPressed: (event) => { event.accepted = true; activateDecade(true) }
-                                Keys.onSpacePressed: (event) => { event.accepted = true; activateDecade(true) }
+                                color: lit ? theme.colors.lighter_background : "transparent"
+                                border.color: activeFocus ? theme.accent : theme.colors.selection
 
                                 ColumnLayout {
                                     anchors.verticalCenter: parent.verticalCenter
@@ -1165,38 +1159,19 @@ FocusScope {
                                         Layout.preferredHeight: Math.min(13, collapsedDecadeBand.height)
                                         spacing: 3
 
-                                        Label {
-                                            id: ribbonDecadeLabel
-                                            Layout.minimumWidth: Math.ceil(ribbonDecadeMinimumText.width)
-                                            text: root.formatDecade(decadeSlot.decadeValue)
+                                        DecadeLabel {
+                                            band: collapsedDecadeBand
                                             font.pixelSize: 10
-                                            font.bold: true
-                                            fontSizeMode: Text.HorizontalFit
                                             minimumPixelSize: 8
-                                            color: (collapsedDecadeMouse.containsMouse || collapsedDecadeBand.activeFocus)
-                                                   ? root.themeObj.accent
-                                                   : (root.themeObj.colors.muted || root.themeObj.foreground)
                                             Layout.fillWidth: true
-                                            verticalAlignment: Text.AlignVCenter
-
-                                            TextMetrics {
-                                                id: ribbonDecadeMinimumText
-                                                text: ribbonDecadeLabel.text
-                                                font.family: ribbonDecadeLabel.font.family
-                                                font.pixelSize: ribbonDecadeLabel.minimumPixelSize
-                                                font.weight: ribbonDecadeLabel.font.weight
-                                                font.italic: ribbonDecadeLabel.font.italic
-                                                font.letterSpacing: ribbonDecadeLabel.font.letterSpacing
-                                                font.kerning: ribbonDecadeLabel.font.kerning
-                                            }
                                         }
 
                                         Rectangle {
-                                            Layout.preferredWidth: collapsedDecadeBand.barW
+                                            Layout.preferredWidth: Math.max(4, Math.round(collapsedDecadeBand.share * 16))
                                             Layout.preferredHeight: 4
                                             radius: 2
-                                            color: root.themeObj.accent
-                                            opacity: (collapsedDecadeMouse.containsMouse || collapsedDecadeBand.activeFocus) ? 0.9 : 0.45
+                                            color: theme.accent
+                                            opacity: collapsedDecadeBand.lit ? 0.9 : 0.45
                                         }
                                     }
 
@@ -1217,23 +1192,11 @@ FocusScope {
                                                 Layout.fillWidth: true
                                                 Layout.fillHeight: true
                                                 radius: 1
-                                                color: populated ? root.themeObj.accent : (root.themeObj.colors.selection || root.themeObj.background)
+                                                color: populated ? theme.accent : theme.colors.selection
                                                 opacity: populated ? 0.6 : 0.35
                                             }
                                         }
                                     }
-                                }
-
-                                MouseArea {
-                                    id: collapsedDecadeMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    onEntered: {
-                                        // Keep any expanded year above stationary so this decade target never shifts
-                                        // away from the pointer before the user clicks.
-                                        root.showCallout(collapsedDecadeBand, root.formatDecade(decadeSlot.decadeValue), Number(decadeSlot.modelData.count || 0))
-                                    }
-                                    onClicked: collapsedDecadeBand.activateDecade(false)
                                 }
                             }
                         }
@@ -1260,12 +1223,12 @@ FocusScope {
         width: expanded ? (root.heatmapPinned ? root.heatmapExpandedWidth - 1 : root.heatmapExpandedWidth + 6)
                         : root.heatmapCompactWidth - 1
         z: expanded && !root.heatmapPinned ? 15 : 1
-        color: root.themeObj.background
+        color: theme.background
         border.width: (!root.heatmapPinned && expanded) ? 1 : 0
-        border.color: root.themeObj.accent
+        border.color: theme.accent
 
         HoverHandler {
-            readonly property bool left: !hovered && !root.heatmapDragging
+            readonly property bool left: !hovered && !root.dragging
             onHoveredChanged: root.heatmapPeekHovered = hovered
             onLeftChanged: if (left) root.hideCallout()
         }
@@ -1286,104 +1249,26 @@ FocusScope {
                 Layout.maximumHeight: 22
                 spacing: 4
 
-                Rectangle {
-                    id: hmStyleToggle
+                RailToggle {
                     objectName: "heatmapStyleToggle"
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    radius: Math.min(4, root.themeObj.radius)
-                    color: hmStyleMouse.containsMouse
-                           ? root.themeObj.colors.selection
-                           : (root.themeObj.colors.lighter_background || root.themeObj.background)
-                    border.width: 1
-                    border.color: root.themeObj.colors.selection || root.themeObj.background
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: {
-                        const _lang = root.languageKey
-                        return qsTr("Show timeline as a ribbon")
-                    }
-
-                    Label {
-                        anchors.centerIn: parent
-                        width: parent.width - 6
-                        horizontalAlignment: Text.AlignHCenter
-                        elide: Text.ElideRight
-                        fontSizeMode: Text.HorizontalFit
-                        minimumPixelSize: 8
-                        text: {
-                            const _lang = root.languageKey
-                            return heatmapPanel.expanded ? qsTr("Ribbon") : "≡"
-                        }
-                        font.pixelSize: root.yearLabelPx
-                        font.bold: true
-                        color: hmStyleMouse.containsMouse
-                               ? root.themeObj.accent
-                               : (root.themeObj.colors.muted || root.themeObj.foreground)
-                    }
-
-                    MouseArea {
-                        id: hmStyleMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.toggleStyleRequested()
-                    }
-
-                    ToolTip.visible: hmStyleMouse.containsMouse
-                    ToolTip.delay: 350
-                    ToolTip.text: {
-                        const _lang = root.languageKey
-                        return qsTr("Show timeline as a ribbon (T)")
-                    }
+                    name: qsTr("Show timeline as a ribbon")
+                    tip: qsTr("Show timeline as a ribbon (T)")
+                    text: heatmapPanel.expanded ? qsTr("Ribbon") : "≡"
+                    onClicked: root.toggleStyleRequested()
                 }
 
-                Rectangle {
-                    id: hmPinToggle
+                RailToggle {
                     objectName: "heatmapPinToggle"
                     visible: heatmapPanel.expanded
                     Layout.preferredWidth: 58
-                    Layout.fillHeight: true
-                    radius: Math.min(4, root.themeObj.radius)
-                    color: hmPinMouse.containsMouse
-                           ? root.themeObj.colors.selection
-                           : (root.themeObj.colors.lighter_background || root.themeObj.background)
-                    border.width: 1
-                    border.color: root.heatmapPinned ? root.themeObj.accent : (root.themeObj.colors.selection || root.themeObj.background)
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: {
-                        const _lang = root.languageKey
-                        return root.heatmapPinned ? qsTr("Hide timeline when not in use") : qsTr("Keep timeline open")
-                    }
-
-                    Label {
-                        anchors.centerIn: parent
-                        width: parent.width - 6
-                        horizontalAlignment: Text.AlignHCenter
-                        elide: Text.ElideRight
-                        fontSizeMode: Text.HorizontalFit
-                        minimumPixelSize: 8
-                        text: {
-                            const _lang = root.languageKey
-                            return root.heatmapPinned ? qsTr("Pinned") : qsTr("Peek")
-                        }
-                        font.pixelSize: root.yearLabelPx
-                        font.bold: root.heatmapPinned
-                        color: root.heatmapPinned
-                               ? root.themeObj.accent
-                               : (root.themeObj.colors.muted || root.themeObj.foreground)
-                    }
-
-                    MouseArea {
-                        id: hmPinMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.toggleHeatmapPinnedRequested()
-                    }
-
-                    ToolTip.visible: hmPinMouse.containsMouse
-                    ToolTip.delay: 350
-                    ToolTip.text: Accessible.name
+                    border.color: root.heatmapPinned ? theme.accent : theme.colors.selection
+                    name: root.heatmapPinned ? qsTr("Hide timeline when not in use") : qsTr("Keep timeline open")
+                    tip: name
+                    text: root.heatmapPinned ? qsTr("Pinned") : qsTr("Peek")
+                    lit: root.heatmapPinned
+                    bold: root.heatmapPinned
+                    onClicked: root.toggleHeatmapPinnedRequested()
                 }
             }
 
@@ -1411,7 +1296,7 @@ FocusScope {
                             text: String(modelData.letter || "")
                             font.pixelSize: root.monthLabelPx
                             font.bold: true
-                            color: root.themeObj.colors.muted || root.themeObj.foreground
+                            color: theme.colors.muted
                         }
                     }
                 }
@@ -1459,31 +1344,20 @@ FocusScope {
                     id: hmDecadesCol
                     width: hmDecadesViewport.width
                     height: Math.max(hmDecadesViewport.height, minimumRestingHeight)
-                    readonly property real minimumRestingHeight: activeMinH + Math.max(0, decadeCount - 1) * collapsedRowMinH + totalSpacing
-                    spacing: root.decadeBuckets.length > 6 ? 1 : 2
+                    readonly property real minimumRestingHeight: activeMinH + Math.max(0, root.decadeCount - 1) * root.collapsedDecadeMinH + root.totalDecadeSpacing
+                    spacing: root.decadeSpacing
 
                     // Derive the budget from the rail, never from the layout sized by these hints.
                     readonly property real availableHeight: Math.max(0, root.height - 42 - root.nearbyReserve - (heatmapPanel.expanded ? 18 : 0))
-                    readonly property int decadeCount: root.decadeBuckets.length
-                    readonly property int otherDecadeCount: Math.max(1, decadeCount - 1)
-                    readonly property int collapsedRowMinH: decadeCount > 10 ? 11 : (decadeCount > 6 ? 12 : 16)
-                    readonly property int activeRowMinH: decadeCount > 6 ? 10 : 12
-                    readonly property int activeDecadeYears: {
-                        for (let i = 0; i < root.decadeBuckets.length; ++i) {
-                            if (root.decadeBuckets[i].decade === root.activeDecade)
-                                return root.decadeBuckets[i].years.length
-                        }
-                        return 1
-                    }
-                    readonly property real totalSpacing: Math.max(0, decadeCount - 1) * spacing
-                    readonly property real activeMinH: 18 + activeDecadeYears * activeRowMinH + Math.max(0, activeDecadeYears - 1)
+                    readonly property int activeRowMinH: root.decadeCount > 6 ? 10 : 12
+                    readonly property real activeMinH: 18 + root.activeDecadeYears * activeRowMinH + Math.max(0, root.activeDecadeYears - 1)
                     readonly property real activeTargetH: Math.max(
                         activeMinH,
-                        Math.min(Math.floor(availableHeight * 0.56), 20 + activeDecadeYears * 22)
+                        Math.min(Math.floor(availableHeight * 0.56), 20 + root.activeDecadeYears * 22)
                     )
                     readonly property real collapsedTargetH: Math.max(
-                        collapsedRowMinH,
-                        Math.floor((availableHeight - activeTargetH - totalSpacing) / otherDecadeCount)
+                        root.collapsedDecadeMinH,
+                        Math.floor((availableHeight - activeTargetH - root.totalDecadeSpacing) / root.otherDecadeCount)
                     )
 
                     Repeater {
@@ -1499,7 +1373,7 @@ FocusScope {
 
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            Layout.minimumHeight: isActiveDecade ? hmDecadesCol.activeMinH : hmDecadesCol.collapsedRowMinH
+                            Layout.minimumHeight: isActiveDecade ? hmDecadesCol.activeMinH : root.collapsedDecadeMinH
                             Layout.preferredHeight: isActiveDecade
                                 ? hmDecadesCol.activeTargetH
                                 : hmDecadesCol.collapsedTargetH
@@ -1509,10 +1383,10 @@ FocusScope {
                                 id: hmActiveDecadeBox
                                 visible: hmDecadeSlot.isActiveDecade
                                 anchors.fill: parent
-                                radius: Math.min(5, root.themeObj.radius)
-                                color: root.themeObj.colors.lighter_background || root.themeObj.background
+                                radius: Math.min(5, theme.radius)
+                                color: theme.colors.lighter_background
                                 border.width: 1
-                                border.color: Qt.rgba(root.themeObj.accent.r, root.themeObj.accent.g, root.themeObj.accent.b, 0.45)
+                                border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
                                 clip: true
 
                                 ColumnLayout {
@@ -1520,86 +1394,10 @@ FocusScope {
                                     anchors.margins: 2
                                     spacing: 1
 
-                                    Rectangle {
-                                        id: hmActiveDecadeHeader
+                                    DecadeHeader {
                                         objectName: "heatmapDecadeHeader_" + hmDecadeSlot.decadeValue
-                                        activeFocusOnTab: true
-                                        onActiveFocusChanged: if (activeFocus) root.revealKeyboardFocus(this)
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 13
-                                        Layout.maximumHeight: 13
-                                        radius: Math.min(3, root.themeObj.radius)
-                                        color: activeFocus ? root.themeObj.colors.selection : "transparent"
-
-                                        function activateHeader() {
-                                            root.selectDecadeForJump(hmDecadeSlot.decadeValue)
-                                            root.jumpToYearRequested(Number(hmDecadeSlot.modelData.maxYear || 0))
-                                        }
-
-                                        function claimPendingFocus() {
-                                            if (hmDecadeSlot.isActiveDecade && root.pendingFocusDecade === hmDecadeSlot.decadeValue) {
-                                                const generation = root.focusGeneration
-                                                Qt.callLater(() => {
-                                                    if (generation === root.focusGeneration && hmActiveDecadeHeader.visible
-                                                            && hmDecadeSlot.isActiveDecade && root.pendingFocusDecade === hmDecadeSlot.decadeValue) {
-                                                        hmActiveDecadeHeader.forceActiveFocus(Qt.TabFocusReason)
-                                                        root.pendingFocusDecade = -1
-                                                    }
-                                                })
-                                            }
-                                        }
-
-                                        Connections {
-                                            target: root
-                                            function onPendingFocusDecadeChanged() { hmActiveDecadeHeader.claimPendingFocus() }
-                                            function onActiveDecadeChanged() { hmActiveDecadeHeader.claimPendingFocus() }
-                                        }
-
-                                        // A hidden header keeps Qt focus unless we move it to its visible band.
-                                        Connections {
-                                            target: hmDecadeSlot
-                                            function onIsActiveDecadeChanged() {
-                                                if (hmDecadeSlot.isActiveDecade && hmCollapsedDecadeRow.activeFocus) {
-                                                    root.pendingFocusDecade = hmDecadeSlot.decadeValue
-                                                    hmActiveDecadeHeader.claimPendingFocus()
-                                                }
-                                                if (!hmDecadeSlot.isActiveDecade && hmActiveDecadeHeader.activeFocus) {
-                                                    const generation = root.focusGeneration
-                                                    Qt.callLater(() => {
-                                                        if (generation === root.focusGeneration && !hmDecadeSlot.isActiveDecade && hmCollapsedDecadeRow.visible)
-                                                            hmCollapsedDecadeRow.forceActiveFocus(Qt.OtherFocusReason)
-                                                    })
-                                                }
-                                            }
-                                        }
-
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: root.formatDecade(hmDecadeSlot.decadeValue)
-                                        Accessible.onPressAction: activateHeader()
-
-                                        Keys.onReturnPressed: (event) => { event.accepted = true; activateHeader() }
-                                        Keys.onEnterPressed: (event) => { event.accepted = true; activateHeader() }
-                                        Keys.onSpacePressed: (event) => { event.accepted = true; activateHeader() }
-
-                                        Label {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 3
-                                            anchors.rightMargin: 3
-                                            text: root.formatDecade(hmDecadeSlot.decadeValue)
-                                            font.pixelSize: 9
-                                            font.bold: true
-                                            fontSizeMode: Text.HorizontalFit
-                                            minimumPixelSize: 7
-                                            color: root.themeObj.accent
-                                            verticalAlignment: Text.AlignVCenter
-                                        }
-
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            onEntered: root.showCallout(hmActiveDecadeBox, root.formatDecade(hmDecadeSlot.decadeValue), Number(hmDecadeSlot.modelData.count || 0))
-                                            onClicked: hmActiveDecadeHeader.activateHeader()
-                                        }
+                                        slot: hmDecadeSlot
+                                        band: hmCollapsedDecadeRow
                                     }
 
                                     ColumnLayout {
@@ -1623,36 +1421,13 @@ FocusScope {
                             }
 
                             // Collapsed inactive decade row
-                            Rectangle {
+                            DecadeBand {
                                 id: hmCollapsedDecadeRow
-                                visible: !hmDecadeSlot.isActiveDecade
                                 objectName: "heatmapDecade_" + hmDecadeSlot.decadeValue
-                                activeFocusOnTab: true
-                                onActiveFocusChanged: if (activeFocus) root.revealKeyboardFocus(this)
-                                anchors.fill: parent
-                                radius: Math.min(4, root.themeObj.radius)
-                                color: (hmDecadeMouse.containsMouse || activeFocus)
-                                       ? (root.themeObj.colors.selection || root.themeObj.background)
-                                       : (root.themeObj.colors.lighter_background || "transparent")
-                                border.width: activeFocus ? 1.5 : (hmDecadeMouse.containsMouse ? 1 : 0)
-                                border.color: root.themeObj.accent
-
-                                function activateDecade(transferFocus) {
-                                    root.hideCallout()
-                                    root.selectDecadeForJump(hmDecadeSlot.decadeValue)
-                                    if (transferFocus)
-                                        root.pendingFocusDecade = hmDecadeSlot.decadeValue
-                                    root.jumpToYearRequested(Number(hmDecadeSlot.modelData.maxYear || 0))
-                                }
-                                function scrub() { activateDecade(false) }
-
-                                Accessible.role: Accessible.Button
-                                Accessible.name: root.formatDecade(hmDecadeSlot.decadeValue)
-                                Accessible.onPressAction: activateDecade(true)
-
-                                Keys.onReturnPressed: (event) => { event.accepted = true; activateDecade(true) }
-                                Keys.onEnterPressed: (event) => { event.accepted = true; activateDecade(true) }
-                                Keys.onSpacePressed: (event) => { event.accepted = true; activateDecade(true) }
+                                slot: hmDecadeSlot
+                                radius: Math.min(4, theme.radius)
+                                color: lit ? theme.colors.selection : theme.colors.lighter_background
+                                border.color: theme.accent
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -1660,40 +1435,21 @@ FocusScope {
                                     anchors.rightMargin: 3
                                     spacing: 4
 
-                                    Label {
-                                        id: heatmapDecadeLabel
-                                        Layout.minimumWidth: Math.ceil(heatmapDecadeMinimumText.width)
+                                    DecadeLabel {
+                                        band: hmCollapsedDecadeRow
                                         Layout.preferredWidth: root.hmYearColW
-                                        text: root.formatDecade(hmDecadeSlot.decadeValue)
                                         font.pixelSize: root.yearLabelPx
-                                        font.bold: true
-                                        fontSizeMode: Text.HorizontalFit
                                         minimumPixelSize: 7
-                                        color: (hmDecadeMouse.containsMouse || hmCollapsedDecadeRow.activeFocus)
-                                               ? root.themeObj.accent
-                                               : (root.themeObj.colors.muted || root.themeObj.foreground)
-                                        verticalAlignment: Text.AlignVCenter
-
-                                        TextMetrics {
-                                            id: heatmapDecadeMinimumText
-                                            text: heatmapDecadeLabel.text
-                                            font.family: heatmapDecadeLabel.font.family
-                                            font.pixelSize: heatmapDecadeLabel.minimumPixelSize
-                                            font.weight: heatmapDecadeLabel.font.weight
-                                            font.italic: heatmapDecadeLabel.font.italic
-                                            font.letterSpacing: heatmapDecadeLabel.font.letterSpacing
-                                            font.kerning: heatmapDecadeLabel.font.kerning
-                                        }
                                     }
 
                                     // Compact sparkline when Auto-Peek is collapsed
                                     Rectangle {
                                         visible: !heatmapPanel.expanded
-                                        Layout.preferredWidth: Math.max(4, Math.round((Number(hmDecadeSlot.modelData.count || 0) / Math.max(1, Number(hmDecadeSlot.modelData.maxDecadeCount || 1))) * 10))
+                                        Layout.preferredWidth: Math.max(4, Math.round(hmCollapsedDecadeRow.share * 10))
                                         Layout.preferredHeight: 4
                                         radius: 2
-                                        color: root.themeObj.accent
-                                        opacity: (hmDecadeMouse.containsMouse || hmCollapsedDecadeRow.activeFocus) ? 0.95 : 0.55
+                                        color: theme.accent
+                                        opacity: hmCollapsedDecadeRow.lit ? 0.95 : 0.55
                                     }
 
                                     // 10 chronological year-intensity cells (0..9) when expanded
@@ -1720,20 +1476,12 @@ FocusScope {
                                                 Layout.alignment: Qt.AlignVCenter
                                                 radius: 2
                                                 color: hasPhotos
-                                                       ? Qt.rgba(root.themeObj.accent.r, root.themeObj.accent.g, root.themeObj.accent.b, intensity)
-                                                       : (root.themeObj.colors.selection || root.themeObj.background)
+                                                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, intensity)
+                                                       : theme.colors.selection
                                                 opacity: hasPhotos ? 1.0 : 0.24
                                             }
                                         }
                                     }
-                                }
-
-                                MouseArea {
-                                    id: hmDecadeMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    onEntered: root.showCallout(hmCollapsedDecadeRow, root.formatDecade(hmDecadeSlot.decadeValue), Number(hmDecadeSlot.modelData.count || 0))
-                                    onClicked: hmCollapsedDecadeRow.activateDecade(false)
                                 }
                             }
                         }
@@ -1747,7 +1495,6 @@ FocusScope {
 
     // Floating date + photo-count preview pill anchored beside the rail
     Rectangle {
-        id: calloutPill
         objectName: "timelineCallout"
         visible: root.calloutVisible
         z: 30
@@ -1757,10 +1504,10 @@ FocusScope {
         y: Math.round(root.calloutY - height / 2)
         width: calloutCol.implicitWidth + 22
         height: calloutCol.implicitHeight + 12
-        radius: Math.min(8, root.themeObj.radius + 2)
-        color: root.themeObj.colors.lighter_background || root.themeObj.background
+        radius: Math.min(8, theme.radius + 2)
+        color: theme.colors.lighter_background
         border.width: 1
-        border.color: root.themeObj.accent
+        border.color: theme.accent
 
         ColumnLayout {
             id: calloutCol
@@ -1771,13 +1518,13 @@ FocusScope {
                 text: root.calloutDate
                 font.pixelSize: 12
                 font.bold: true
-                color: root.themeObj.foreground
+                color: theme.foreground
             }
             Label {
                 text: root.calloutMeta
                 font.pixelSize: 10
                 font.bold: true
-                color: root.themeObj.accent
+                color: theme.accent
             }
         }
     }

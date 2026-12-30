@@ -26,14 +26,8 @@ ApplicationWindow {
     // These media types hold no videos; all other views can.
     readonly property bool photosOnly: ["live", "portrait", "panoramas", "bursts", "screenshots", "animated"].includes(backend.activeView)
     // Wait for the saved session check and in-flight auth before offering credentials again.
-    readonly property bool signInAvailable: backend.authState !== "resuming"
-                                           && backend.authState !== "signing_in"
-                                           && backend.authState !== "verifying_2fa"
-                                           && backend.authState !== "authenticated"
-                                           && backend.authState !== "clearing_library"
-                                           && backend.authState !== "sidecar_missing"
-                                           && backend.authState !== "library_not_lockable"
-                                           && backend.authState !== "already_open"
+    readonly property bool signInAvailable: !["resuming", "signing_in", "verifying_2fa", "authenticated", "clearing_library",
+                                              "sidecar_missing", "library_not_lockable", "already_open"].includes(backend.authState)
                                            && !backend.syncStopped // Retry recovers: the session is as it was
                                            && !backend.demoMode
     property bool sidebarOpen: true // as the user left it
@@ -115,22 +109,11 @@ ApplicationWindow {
     readonly property var activeMapView: mapViewLoader.item
     readonly property var activeCompressedView: compressedViewsLoader.item
     readonly property var activePeopleView: peopleLoader.item
-    readonly property var preferencesSheet: preferencesLoader.item
     readonly property var shortcutsPanel: shortcutsLoader.item
-    readonly property var goToDateSheet: goToDateLoader.item
-    readonly property var signOutSheet: signOutLoader.item
-    readonly property var indexSheet: indexSheetLoader.item
-    readonly property var signInSheet: signInSheetLoader.item
-    readonly property var twoFactorSheet: twoFactorSheetLoader.item
-    readonly property var accountSheet: accountSheetLoader.item
-    readonly property var uploadConfirmSheet: uploadConfirmSheetLoader.item
-    readonly property var deleteSheet: deleteSheetLoader.item
-    readonly property var deleteAlbumSheet: deleteAlbumSheetLoader.item
-    readonly property var removePostsSheet: removePostsSheetLoader.item
-    readonly property var debugSheet: debugSheetLoader.item
-    readonly property var albumProposalSheet: albumProposalLoader.item
-    readonly property var exportSheet: exportSheetLoader.item
-    readonly property var albumPickerSheet: albumPickerLoader.item
+    readonly property var goToDateSheet: goToDateDialog.sheet
+    readonly property var deleteAlbumSheet: deleteAlbumDialog.sheet
+    readonly property var removePostsSheet: removePostsDialog.sheet
+    readonly property var exportSheet: exportDialog.sheet
     readonly property var activeSlideshow: slideshowLoader.item
     readonly property bool dialogTyping: signInDialog.opened || twoFactorDialog.opened || debugDialog.opened
                                          || preferencesDialog.opened || aboutDialog.visible || goToDateDialog.opened
@@ -287,10 +270,7 @@ ApplicationWindow {
     // Selected photos turn the grid's bar into a selection bar, unless the user is typing in it or a search runs.
     readonly property bool selecting: backend.selectedCount > 0 && !searchFocused && !searchRunning
 
-    readonly property string searchPlaceholder: {
-        const _lang = translator.language
-        return qsTr("Search photos")
-    }
+    readonly property string searchPlaceholder: qsTr("Search photos")
 
     // Places has a search of its own.
     function focusSearch() {
@@ -397,7 +377,6 @@ ApplicationWindow {
                                           || (backend.activeView === "album" && backend.activeAlbumSourceId === "icloud_shared")
                                           ? "both" : backend.library
     function libraryName(key) {
-        const _lang = translator.language
         return key === "personal" ? qsTr("Personal Library")
              : key === "shared" ? qsTr("Shared Library") : qsTr("Both Libraries")
     }
@@ -405,24 +384,19 @@ ApplicationWindow {
     // Sidebar media types (Q28) in MediaKind bit order (catalogsnapshot.h): each row's
     // count is backend.mediaKindCounts[i], and glyphs come from media.ttf
     // (tools/build_media_glyphs.py).
-    readonly property var mediaTypes: {
-        const _lang = translator.language
-        return [
-            { view: "videos", glyph: "\ue001", label: qsTr("Videos") },
-            { view: "live", glyph: "\ue002", label: qsTr("Live Photos") },
-            { view: "portrait", glyph: "\ue003", label: qsTr("Portrait") },
-            { view: "panoramas", glyph: "\ue004", label: qsTr("Panoramas") },
-            { view: "timelapse", glyph: "\ue005", label: qsTr("Time-lapse") },
-            { view: "slomo", glyph: "\ue006", label: qsTr("Slo-mo") },
-            { view: "bursts", glyph: "\ue007", label: qsTr("Bursts") },
-            { view: "screenshots", glyph: "\ue008", label: qsTr("Screenshots") },
-            { view: "animated", glyph: "\ue009", label: qsTr("Animated") }
-        ]
-    }
-    readonly property bool hasMediaTypes: backend.mediaKindCounts.some(n => n > 0)
+    readonly property var mediaTypes: [
+        { view: "videos", glyph: "\ue001", label: qsTr("Videos") },
+        { view: "live", glyph: "\ue002", label: qsTr("Live Photos") },
+        { view: "portrait", glyph: "\ue003", label: qsTr("Portrait") },
+        { view: "panoramas", glyph: "\ue004", label: qsTr("Panoramas") },
+        { view: "timelapse", glyph: "\ue005", label: qsTr("Time-lapse") },
+        { view: "slomo", glyph: "\ue006", label: qsTr("Slo-mo") },
+        { view: "bursts", glyph: "\ue007", label: qsTr("Bursts") },
+        { view: "screenshots", glyph: "\ue008", label: qsTr("Screenshots") },
+        { view: "animated", glyph: "\ue009", label: qsTr("Animated") }
+    ]
     // The title of a filtered library view, or "" for All Photos, albums and Places.
     function viewTitle(view) {
-        const _lang = translator.language
         if (view === "favorites")
             return qsTr("Favorites")
         if (view === "recent")
@@ -442,7 +416,6 @@ ApplicationWindow {
     }
 
     function backText(target) {
-        const _lang = translator.language
         switch (target ? target.kind : "") {
         case "photo": return qsTr("Back to photo")
         case "places": return qsTr("Back to Places")
@@ -454,8 +427,7 @@ ApplicationWindow {
         }
     }
 
-    FontLoader {
-        id: mediaGlyphFont
+    FontLoader { // "Chitra Media", the font of the app's icons
         objectName: "mediaGlyphFont"
         source: "qrc:/glyphs/media.ttf"
     }
@@ -465,7 +437,6 @@ ApplicationWindow {
     readonly property string glyphInfo: "\ue00b"
     readonly property string glyphPlus: "\ue00c"
     readonly property string glyphClose: "\ue00d"
-    readonly property string glyphCheck: "\ue00e"
     readonly property string glyphChevronDown: "\ue00f"
     readonly property string glyphChevronRight: "\ue010"
     readonly property string glyphChevronLeft: "\ue011"
@@ -509,10 +480,7 @@ ApplicationWindow {
                 id: daysLeftLabel
                 objectName: "tileDaysLeftText"
                 anchors.centerIn: parent
-                text: {
-                    const _lang = translator.language
-                    return qsTr("%Ln days", "", daysLeftBadge.daysLeft)
-                }
+                text: qsTr("%Ln days", "", daysLeftBadge.daysLeft)
                 font.pixelSize: 10
                 font.bold: true
                 font.features: { "tnum": 1 }
@@ -528,9 +496,9 @@ ApplicationWindow {
         Text {
             objectName: "tilePhotoPlaceholder"
             text: "\ue000"
-            font.family: mediaGlyphFont.name
+            font.family: "Chitra Media"
             font.pixelSize: 28
-            color: theme.colors.muted || theme.foreground
+            color: theme.colors.muted
             opacity: 0.35
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
@@ -563,7 +531,6 @@ ApplicationWindow {
     }
 
     function authBannerText() {
-        const _lang = translator.language
         let message = ""
         if (backend.authState === "needs_login")
             message = qsTr("Sign in to iCloud to sync your Apple Photos library.")
@@ -728,16 +695,10 @@ ApplicationWindow {
             const topY = gridList.contentY + Math.max(0, gridList.mapFromItem(gridViewportClip, 0, 0).y)
             const botY = gridList.contentY + Math.min(gridList.height,
                                                       gridList.mapFromItem(gridViewportClip, 0, gridViewportClip.height).y)
-            // A probe can fall in the gap between rows: look past it. Falling back to row 0
-            // asked for every photo above the view.
-            let first = gridList.indexAt(16, topY + 8)
+            const first = gridArea.rowAt(topY + 8, 1)
             if (first < 0)
-                first = gridList.indexAt(16, topY + 8 + gridList.spacing + 1)
-            if (first < 0)
-                return // rows not built yet (no row lies under either probe)
-            let last = gridList.indexAt(16, botY - 8)
-            if (last < 0)
-                last = gridList.indexAt(16, botY - 8 - gridList.spacing - 1)
+                return // falling back to row 0 asked for every photo above the view
+            let last = gridArea.rowAt(botY - 8, -1)
             if (last < first)
                 last = Math.min(gridList.count - 1, first + 12)
             backend.prioritizeViewport(first, last)
@@ -775,9 +736,7 @@ ApplicationWindow {
         onLoaded: {
             viewerPage.zoom.resetToFit() // a zoomed photo's detail tiles are no use behind it
             const show = win.activeSlideshow
-            show.backendRef = backend
             show.hostWindow = win
-            show.themeObj = Qt.binding(() => theme)
             show.surfaceScale = Qt.binding(() => win.surfaceScale)
             show.start()
         }
@@ -834,13 +793,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Left"; enabled: !win.typing; onActivated: backend.goBack() }
     Shortcut { sequence: "Alt+Right"; enabled: !win.typing; onActivated: backend.goForward() }
     Shortcut {
-        sequence: "+"
-        enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
-        onActivated: win.inMap ? backend.mapController?.zoomIn()
-                               : (backend.viewerOpen ? viewerPage.zoom.zoomIn() : gridArea.stepZoom(1, -1, -1, false))
-    }
-    Shortcut {
-        sequence: "="
+        sequences: ["+", "="]
         enabled: !win.typing && (win.inMap || (backend.viewerOpen && !win.viewerIsVideo) || win.inGrid)
         onActivated: win.inMap ? backend.mapController?.zoomIn()
                                : (backend.viewerOpen ? viewerPage.zoom.zoomIn() : gridArea.stepZoom(1, -1, -1, false))
@@ -971,6 +924,14 @@ ApplicationWindow {
         enabled: !win.typing && win.viewerIsVideo && Boolean(win.activeVideoPlayer)
         onActivated: win.activeVideoPlayer.stepFrame(1)
     }
+    function stepAcross(step) {
+        if (backend.viewerOpen && viewerPage.zoom.userZoomed)
+            viewerPage.zoom.panBy(step * viewerPage.zoom.panStepX, 0)
+        else if (backend.viewerOpen)
+            backend.stepViewer(step)
+        else
+            backend.moveFocus(step)
+    }
     Shortcut {
         sequence: "Left"
         enabled: win.photoKeys && (win.inMap || backend.viewerOpen || backend.totalCount > 0)
@@ -979,12 +940,8 @@ ApplicationWindow {
                 backend.mapController?.panByPixels(80, 0)
             else if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
                 win.activeVideoPlayer.seekBy(-5000)
-            else if (backend.viewerOpen && viewerPage.zoom.userZoomed)
-                viewerPage.zoom.panBy(-viewerPage.zoom.panStepX, 0)
-            else if (backend.viewerOpen)
-                backend.stepViewer(-1)
             else
-                backend.moveFocus(-1)
+                win.stepAcross(-1)
         }
     }
     Shortcut {
@@ -995,12 +952,8 @@ ApplicationWindow {
                 backend.mapController?.panByPixels(-80, 0)
             else if (win.viewerIsVideo && win.activeVideoPlayer && win.activeVideoPlayer.playing)
                 win.activeVideoPlayer.seekBy(5000)
-            else if (backend.viewerOpen && viewerPage.zoom.userZoomed)
-                viewerPage.zoom.panBy(viewerPage.zoom.panStepX, 0)
-            else if (backend.viewerOpen)
-                backend.stepViewer(1)
             else
-                backend.moveFocus(1)
+                win.stepAcross(1)
         }
     }
     Shortcut {
@@ -1101,26 +1054,12 @@ ApplicationWindow {
     Shortcut {
         sequence: "H"
         enabled: win.photoKeys && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
-        onActivated: {
-            if (backend.viewerOpen && viewerPage.zoom.userZoomed)
-                viewerPage.zoom.panBy(-viewerPage.zoom.panStepX, 0)
-            else if (backend.viewerOpen)
-                backend.stepViewer(-1)
-            else
-                backend.moveFocus(-1)
-        }
+        onActivated: win.stepAcross(-1)
     }
     Shortcut {
         sequence: "L"
         enabled: win.photoKeys && (backend.viewerOpen || (!win.inMap && backend.totalCount > 0))
-        onActivated: {
-            if (backend.viewerOpen && viewerPage.zoom.userZoomed)
-                viewerPage.zoom.panBy(viewerPage.zoom.panStepX, 0)
-            else if (backend.viewerOpen)
-                backend.stepViewer(1)
-            else
-                backend.moveFocus(1)
-        }
+        onActivated: win.stepAcross(1)
     }
     Shortcut {
         sequence: "K"
@@ -1272,7 +1211,6 @@ ApplicationWindow {
 
     // A grid tile's screen-reader name: what it is, its day, and whether it is a favorite or selected.
     function tileAccessibleName(data, selected) {
-        const _lang = translator.language
         const kind = data.isVideo ? (data.durationText ? qsTr("Video, %1").arg(data.durationText) : qsTr("Video"))
                                   : (data.isLivePhoto ? qsTr("Live Photo") : qsTr("Photo"))
         let name = qsTr("%1, %2").arg(kind).arg(backend.rowModel.dayLabel(data.localDay))
@@ -1308,7 +1246,6 @@ ApplicationWindow {
 
     // What Favorite, Add to Album, Remove from Album and Delete say for a selection: what they would do to how many, or why they can't.
     function selectionFavoriteText(target) {
-        const _lang = translator.language
         if (target.tooMany)
             return qsTr("Select up to %Ln photos at a time", "", target.limit)
         if (target.count === 0)
@@ -1317,14 +1254,12 @@ ApplicationWindow {
                                  : qsTr("Add %Ln Photos to Favorites", "", target.count)
     }
     function selectionAlbumText(target) {
-        const _lang = translator.language
         if (target.tooMany)
             return qsTr("Select up to %Ln photos at a time", "", target.limit)
         return target.count === 0 ? qsTr("Add to Album…") : qsTr("Add %Ln Photos to an Album…", "", target.count)
     }
     // “…”: a Shared Album asks first.
     function selectionRemovalText(target) {
-        const _lang = translator.language
         if (target.tooMany)
             return qsTr("Select up to %Ln photos at a time", "", target.limit)
         if (target.count === 0)
@@ -1332,9 +1267,40 @@ ApplicationWindow {
         return target.shared ? qsTr("Remove %Ln Photos from Album…", "", target.count)
                              : qsTr("Remove %Ln Photos from Album", "", target.count)
     }
+    function favoriteMenuItem(several) {
+        const target = backend.favoriteTarget
+        return {
+            id: "favorite",
+            visible: Boolean(target.available),
+            enabled: Boolean(target.enabled),
+            text: several ? win.selectionFavoriteText(target)
+                          : target.isFavorite ? qsTr("Remove from Favorites") : qsTr("Add to Favorites"),
+            shortcut: "F"
+        }
+    }
+    function albumMenuItem(several) {
+        const target = backend.albumTarget
+        return {
+            id: "addToAlbum",
+            visible: Boolean(target.available),
+            enabled: Boolean(target.enabled),
+            text: several ? win.selectionAlbumText(target) : qsTr("Add to Album…"),
+            shortcut: "A"
+        }
+    }
+    function deleteMenuItem(several) {
+        const target = backend.deleteTarget
+        return {
+            id: "delete",
+            visible: Boolean(target.available),
+            enabled: Boolean(target.enabled),
+            destructive: true,
+            text: several ? win.selectionDeleteText(target) : qsTr("Delete…"),
+            shortcut: "Del"
+        }
+    }
     // Beside Add to Album in the user's own albums; in a Shared Album in the place of Delete.
     function removalMenuItem(shared, several) {
-        const _lang = translator.language
         const target = backend.removalTarget
         return {
             id: shared ? "removePost" : "removeFromAlbum",
@@ -1346,7 +1312,6 @@ ApplicationWindow {
         }
     }
     function similarMenuItem() {
-        const _lang = translator.language
         return {
             id: "findSimilar",
             visible: backend.canFindSimilar(photoContextMenu.targetCompositeKey),
@@ -1354,39 +1319,22 @@ ApplicationWindow {
         }
     }
     function selectionDeleteText(target) {
-        const _lang = translator.language
         if (target.tooMany)
             return qsTr("Select up to %Ln photos at a time", "", target.limit)
         return target.count === 0 ? qsTr("Delete") : qsTr("Delete %Ln Photos", "", target.count)
     }
 
     function buildContextMenuItems() {
-        const _lang = translator.language
         const _selRev = backend.selectionRevision
         const infoText = backend.info?.open ? qsTr("Hide Info") : qsTr("Get Info")
 
         if (photoContextMenu.contextKind === "grid") {
             if (photoContextMenu.multiCount > 1) {
-                const favs = backend.favoriteTarget
-                const dels = backend.deleteTarget
-                const albums = backend.albumTarget
                 return [
                     { id: "info", text: infoText, shortcut: "I" },
                     { separator: true },
-                    {
-                        id: "favorite",
-                        visible: Boolean(favs.available),
-                        enabled: Boolean(favs.enabled),
-                        text: win.selectionFavoriteText(favs),
-                        shortcut: "F"
-                    },
-                    {
-                        id: "addToAlbum",
-                        visible: Boolean(albums.available),
-                        enabled: Boolean(albums.enabled),
-                        text: win.selectionAlbumText(albums),
-                        shortcut: "A"
-                    },
+                    win.favoriteMenuItem(true),
+                    win.albumMenuItem(true),
                     win.removalMenuItem(false, true),
                     { separator: true },
                     { id: "copy", text: qsTr("Copy %Ln Photos", "", photoContextMenu.multiCount), shortcut: "Ctrl+C" },
@@ -1394,14 +1342,7 @@ ApplicationWindow {
                     { separator: true },
                     { id: "clearSelection", text: qsTr("Clear Selection"), shortcut: "Esc" },
                     { separator: true },
-                    {
-                        id: "delete",
-                        visible: Boolean(dels.available),
-                        enabled: Boolean(dels.enabled),
-                        destructive: true,
-                        text: win.selectionDeleteText(dels),
-                        shortcut: "Del"
-                    },
+                    win.deleteMenuItem(true),
                     win.removalMenuItem(true, true)
                 ]
             }
@@ -1422,29 +1363,14 @@ ApplicationWindow {
                     { id: "discardUpload", visible: failedUpload, destructive: true, text: qsTr("Discard Upload") }
                 ].concat(importItems)
             }
-            const fav = backend.favoriteTarget
-            const del = backend.deleteTarget
-            const album = backend.albumTarget
             const selected = photoContextMenu.targetFlatIndex >= 0 && backend.isSelected(photoContextMenu.targetFlatIndex)
             return [
                 { id: "open", text: qsTr("Open"), shortcut: "Enter" },
                 { id: "info", text: infoText, shortcut: "I" },
                 win.similarMenuItem(),
                 { separator: true },
-                {
-                    id: "favorite",
-                    visible: Boolean(fav.available),
-                    enabled: Boolean(fav.enabled),
-                    text: fav.isFavorite ? qsTr("Remove from Favorites") : qsTr("Add to Favorites"),
-                    shortcut: "F"
-                },
-                {
-                    id: "addToAlbum",
-                    visible: Boolean(album.available),
-                    enabled: Boolean(album.enabled),
-                    text: qsTr("Add to Album…"),
-                    shortcut: "A"
-                },
+                win.favoriteMenuItem(false),
+                win.albumMenuItem(false),
                 win.removalMenuItem(false, false),
                 { separator: true },
                 { id: "openWith", text: qsTr("Open With…"), shortcut: "Ctrl+O" },
@@ -1453,22 +1379,12 @@ ApplicationWindow {
                 { separator: true },
                 { id: "select", text: selected ? qsTr("Deselect") : qsTr("Select"), shortcut: "X" },
                 { separator: true },
-                {
-                    id: "delete",
-                    visible: Boolean(del.available),
-                    enabled: Boolean(del.enabled),
-                    destructive: true,
-                    text: qsTr("Delete…"),
-                    shortcut: "Del"
-                },
+                win.deleteMenuItem(false),
                 win.removalMenuItem(true, false)
             ].concat(importItems)
         }
 
         if (photoContextMenu.contextKind === "viewer") {
-            const fav = backend.favoriteTarget
-            const del = backend.deleteTarget
-            const album = backend.albumTarget
             const viewerInfo = backend.info?.details && backend.info?.details.key === backend.viewerAsset.compositeKey
                                ? backend.info?.details : ({})
             const hasLocation = viewerInfo.latitude !== undefined && viewerInfo.longitude !== undefined
@@ -1478,20 +1394,8 @@ ApplicationWindow {
                 { id: "showOnMap", visible: hasLocation, text: qsTr("Show in Places") },
                 win.similarMenuItem(),
                 { separator: true },
-                {
-                    id: "favorite",
-                    visible: Boolean(fav.available),
-                    enabled: Boolean(fav.enabled),
-                    text: fav.isFavorite ? qsTr("Remove from Favorites") : qsTr("Add to Favorites"),
-                    shortcut: "F"
-                },
-                {
-                    id: "addToAlbum",
-                    visible: Boolean(album.available),
-                    enabled: Boolean(album.enabled),
-                    text: qsTr("Add to Album…"),
-                    shortcut: "A"
-                },
+                win.favoriteMenuItem(false),
+                win.albumMenuItem(false),
                 win.removalMenuItem(false, false),
                 {
                     id: "livePhoto",
@@ -1522,19 +1426,26 @@ ApplicationWindow {
                 { id: "copy", text: qsTr("Copy"), shortcut: "Ctrl+C" },
                 { id: "export", text: qsTr("Export…"), shortcut: "Ctrl+S" },
                 { separator: true },
-                {
-                    id: "delete",
-                    visible: Boolean(del.available),
-                    enabled: Boolean(del.enabled),
-                    destructive: true,
-                    text: qsTr("Delete…"),
-                    shortcut: "Del"
-                },
+                win.deleteMenuItem(false),
                 win.removalMenuItem(true, false)
             ]
         }
 
         return []
+    }
+
+    // Whether an action would still be on the photo the menu was opened on, which it makes the current one.
+    function menuActsOn(target): bool {
+        const key = photoContextMenu.targetCompositeKey
+        if (photoContextMenu.contextKind === "viewer")
+            return backend.viewerOpen && backend.viewerAsset.compositeKey === key
+        if (photoContextMenu.multiCount > 1)
+            return true
+        const index = win.resolveGridTargetIndex()
+        if (index < 0)
+            return false
+        backend.setFocusedIndex(index)
+        return target().compositeKey === key
     }
 
     function handleContextMenuAction(actionId) {
@@ -1566,28 +1477,12 @@ ApplicationWindow {
             }
             backend.toggleFavorite()
         } else if (actionId === "addToAlbum") {
-            if (gridSingle) {
-                if (resolvedIdx < 0)
-                    return
-                backend.setFocusedIndex(resolvedIdx)
-                if (backend.albumTarget.compositeKey !== photoContextMenu.targetCompositeKey)
-                    return
-            } else if (photoContextMenu.contextKind === "viewer") {
-                if (!backend.viewerOpen || backend.viewerAsset.compositeKey !== photoContextMenu.targetCompositeKey)
-                    return
-            }
+            if (!win.menuActsOn(() => backend.albumTarget))
+                return
             backend.albumPicker?.open()
         } else if (actionId === "removeFromAlbum" || actionId === "removePost") {
-            if (gridSingle) {
-                if (resolvedIdx < 0)
-                    return
-                backend.setFocusedIndex(resolvedIdx)
-                if (backend.removalTarget.compositeKey !== photoContextMenu.targetCompositeKey)
-                    return
-            } else if (photoContextMenu.contextKind === "viewer") {
-                if (!backend.viewerOpen || backend.viewerAsset.compositeKey !== photoContextMenu.targetCompositeKey)
-                    return
-            }
+            if (!win.menuActsOn(() => backend.removalTarget))
+                return
             backend.albumRemoval?.start()
         } else if (actionId === "livePhoto") {
             backend.toggleLivePhotoPlayback()
@@ -1644,16 +1539,8 @@ ApplicationWindow {
                     backend.uploads?.discard([uploadId])
             }
         } else if (actionId === "delete") {
-            if (gridSingle) {
-                if (resolvedIdx < 0)
-                    return
-                backend.setFocusedIndex(resolvedIdx)
-                if (backend.deleteTarget.compositeKey !== photoContextMenu.targetCompositeKey)
-                    return
-            } else if (photoContextMenu.contextKind === "viewer") {
-                if (!backend.viewerOpen || backend.viewerAsset.compositeKey !== photoContextMenu.targetCompositeKey)
-                    return
-            }
+            if (!win.menuActsOn(() => backend.deleteTarget))
+                return
             win.promptDeleteCurrent()
         }
     }
@@ -1875,7 +1762,7 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.top: parent.top
             height: demoBannerRow.implicitHeight + 8
-            color: theme.colors.selection || theme.background
+            color: theme.colors.selection
             Accessible.role: Accessible.StatusBar
             Accessible.name: qsTr("Sample library")
 
@@ -1902,9 +1789,6 @@ ApplicationWindow {
                     implicitHeight: 28
                     text: qsTr("Sign in to iCloud")
                     Accessible.description: qsTr("Closes the sample library and opens Chitra to sign in")
-                    focusPolicy: Qt.StrongFocus
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
                     onClicked: backend.leaveSampleLibrary()
                 }
             }
@@ -1931,7 +1815,6 @@ ApplicationWindow {
                 libraryName: win.libraryName
                 filesDragged: uploadDrop.containsDrag && !uploadDrop.ownDrag
                 dropTarget: uploadDrop.sidebarTarget
-                glyphFamily: mediaGlyphFont.name
                 glyphChevronDown: win.glyphChevronDown
                 glyphChevronRight: win.glyphChevronRight
                 glyphChevronLeft: win.glyphChevronLeft
@@ -1955,11 +1838,10 @@ ApplicationWindow {
             // Divider line; the draggable/accessible handle sits on the enclosing root Item
             // so its full 9px hit rect stays inside its parent bounds (Qt 6.12 containment caching).
             Rectangle {
-                id: sidebarDivider
                 visible: win.sidebarShown
                 Layout.preferredWidth: 1
                 Layout.fillHeight: true
-                color: sidebarResizeHandle.gripActive ? theme.accent : (theme.colors.selection || theme.background)
+                color: sidebarResizeHandle.gripActive ? theme.accent : theme.colors.selection
             }
 
             // Right side: StackLayout switching between Grid (0), Full-Window Viewer (1), and Places Map (2).
@@ -1986,9 +1868,9 @@ ApplicationWindow {
                             implicitHeight: Math.round(30 * (1 + (win.surfaceScale - 1) * 0.4))
                             implicitWidth: granRow.implicitWidth + 6
                             radius: Math.min(7, theme.radius)
-                            color: theme.colors.lighter_background || theme.background
+                            color: theme.colors.lighter_background
                             border.width: 1
-                            border.color: theme.colors.selection || theme.background
+                            border.color: theme.colors.selection
 
                             // The chosen segment, and where the highlight was when the choice moved to it.
                             property Item activeSegment: null
@@ -2064,46 +1946,22 @@ ApplicationWindow {
                                         onIsActiveChanged: if (isActive) granControl.choose(granSeg, granSeg.modelData.id)
 
                                         Accessible.role: Accessible.Button
-                                        Accessible.name: {
-                                            const _lang = translator.language
-                                            return granSeg.modelData.label
-                                        }
+                                        Accessible.name: modelData.label
 
                                         Label {
                                             id: granLbl
                                             anchors.centerIn: parent
-                                            text: {
-                                                const _lang = translator.language
-                                                return granSeg.modelData.label
-                                            }
+                                            text: granSeg.modelData.label
                                             font.pixelSize: Math.round(12 * (1 + (win.surfaceScale - 1) * 0.35))
                                             font.bold: granSeg.isActive
-                                            color: granSeg.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                            color: granSeg.isActive ? theme.foreground : theme.colors.muted
                                         }
 
                                         MouseArea {
                                             id: granMouse
                                             anchors.fill: parent
                                             hoverEnabled: true
-                                            onClicked: {
-                                                const targetYear = gridArea.activeYear
-                                                const targetMonth = gridArea.activeMonth
-                                                backend.gridGranularity = granSeg.modelData.id
-                                                if (granSeg.modelData.id === "years" || granSeg.modelData.id === "months") {
-                                                    if (targetYear > 0) {
-                                                        Qt.callLater(() => {
-                                                            if (win.activeCompressedView) {
-                                                                if (granSeg.modelData.id === "months" && targetMonth > 0)
-                                                                    win.activeCompressedView.scrollToYearMonth(targetYear, targetMonth)
-                                                                else
-                                                                    win.activeCompressedView.scrollToYear(targetYear)
-                                                            }
-                                                        })
-                                                    }
-                                                } else if (targetYear > 0 && targetMonth > 0) {
-                                                    Qt.callLater(() => gridArea.jumpGridToYearMonth(targetYear, targetMonth, ""))
-                                                }
-                                            }
+                                            onClicked: gridArea.setGranularityAt(granSeg.modelData.id, gridArea.activeYear, gridArea.activeMonth)
                                         }
                                     }
                                 }
@@ -2154,7 +2012,6 @@ ApplicationWindow {
                                 spacing: 10
 
                                 IconButton {
-                                    glyphFamily: mediaGlyphFont.name
                                     objectName: "selectionClearButton"
                                     visible: win.selecting
                                     glyph: win.glyphClose
@@ -2168,10 +2025,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignLeft
                                     elide: Text.ElideRight
-                                    text: {
-                                        const _lang = translator.language
-                                        return qsTr("%Ln selected", "", backend.selectedCount)
-                                    }
+                                    text: qsTr("%Ln selected", "", backend.selectedCount)
                                     color: theme.accent
                                     font.bold: true
                                 }
@@ -2201,7 +2055,6 @@ ApplicationWindow {
                                              && (!win.inSearch || win.searchWait > 0
                                                  || (backend.search.problem === "" && !backend.search.outdated))
                                     text: {
-                                        const _lang = translator.language
                                         if (win.searchWait > 0)
                                             return qsTr("Searching…")
                                         // More photos scored as matches than are shown: say that these are the best.
@@ -2212,7 +2065,7 @@ ApplicationWindow {
                                             : qsTr("%Ln items", "", backend.totalCount)
                                     }
                                     font.pixelSize: 13
-                                    color: theme.colors.muted || theme.foreground
+                                    color: theme.colors.muted
                                 }
 
                                 // Never let one library pass for all the photos there are.
@@ -2226,7 +2079,7 @@ ApplicationWindow {
                                     text: win.libraryName(win.viewLibrary)
                                     elide: Text.ElideRight
                                     font.pixelSize: 13
-                                    color: theme.colors.muted || theme.foreground
+                                    color: theme.colors.muted
                                 }
 
                                 // How what is typed is read, in the count's place (#566). The room for it is there as long as
@@ -2244,8 +2097,6 @@ ApplicationWindow {
                                         active: Boolean(win.searchField) && win.searchReading
                                         sourceComponent: SearchReading {
                                             field: win.searchField
-                                            themeObj: theme
-                                            languageKey: translator.language
                                             Component.onCompleted: field.reading = this
                                             Component.onDestruction: if (field) field.reading = null
                                         }
@@ -2267,10 +2118,7 @@ ApplicationWindow {
                                     rightPadding: 0
                                     topInset: 0
                                     bottomInset: 0
-                                    text: {
-                                        const _lang = translator.language
-                                        return qsTr("%Ln new", "", backend.newPhotoCount)
-                                    }
+                                    text: qsTr("%Ln new", "", backend.newPhotoCount)
                                     Accessible.name: text
                                     Accessible.description: qsTr("Show newest photos")
                                     Keys.onReturnPressed: clicked()
@@ -2324,7 +2172,7 @@ ApplicationWindow {
                                     color: theme.background
                                     border.width: 1
                                     border.color: win.searchFocused || (win.inSearch && searchBox.compact) ? theme.accent
-                                                  : searchArea.containsMouse ? (theme.colors.muted || theme.foreground)
+                                                  : searchArea.containsMouse ? theme.colors.muted
                                                                              : theme.colors.selection
                                     clip: true
                                     Accessible.role: Accessible.Button
@@ -2347,7 +2195,7 @@ ApplicationWindow {
                                         id: searchIcon
                                         objectName: "searchIcon"
                                         readonly property bool running: win.searchWait > 0
-                                        readonly property color tint: running ? theme.accent : (theme.colors.muted || theme.foreground)
+                                        readonly property color tint: running ? theme.accent : theme.colors.muted
                                         width: 14
                                         height: 14
                                         anchors.verticalCenter: parent.verticalCenter
@@ -2390,7 +2238,7 @@ ApplicationWindow {
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: win.searchPlaceholder
                                         font.pixelSize: 13
-                                        color: theme.colors.muted || theme.foreground
+                                        color: theme.colors.muted
                                         elide: Text.ElideRight
                                         Accessible.ignored: true
                                     }
@@ -2405,9 +2253,6 @@ ApplicationWindow {
                                         anchors.leftMargin: 32
                                         anchors.rightMargin: 8
                                         sourceComponent: PhotoSearchField {
-                                            backendRef: backend
-                                            themeObj: theme
-                                            languageKey: translator.language
                                             placeholder: win.searchPlaceholder
                                             inUse: win.searchFocused
                                             waiting: win.searchWait > 0
@@ -2426,15 +2271,21 @@ ApplicationWindow {
                                     }
                                 }
 
-                                // What to do with the selection, in the viewer's order.
-                                IconButton {
-                                    glyphFamily: mediaGlyphFont.name
-                                    id: selectionFavoriteButton
-                                    objectName: "selectionFavoriteButton"
-                                    readonly property var target: backend.favoriteTarget
+                                // One that changes the selected photos. Disabled, it still says on hover why.
+                                component SelectionButton: IconButton {
+                                    required property var target
                                     visible: win.selecting && Boolean(target.available)
                                     enabled: Boolean(target.enabled)
                                     opacity: target.count > 0 ? 1 : 0.5 // no blink while a change is on its way to iCloud
+                                    ToolTip.visible: selectionHover.hovered
+                                    HoverHandler { id: selectionHover }
+                                }
+
+                                // What to do with the selection, in the viewer's order.
+                                SelectionButton {
+                                    id: selectionFavoriteButton
+                                    objectName: "selectionFavoriteButton"
+                                    target: backend.favoriteTarget
                                     tintChecked: false // the filled heart says it
                                     checked: Boolean(target.isFavorite)
                                     contentItem: Item {
@@ -2447,70 +2298,47 @@ ApplicationWindow {
                                     Accessible.checkable: true
                                     Accessible.checked: checked
                                     ToolTip.text: tip + " (F)"
-                                    ToolTip.visible: selectionFavoriteHover.hovered
-                                    HoverHandler { id: selectionFavoriteHover }
                                     onClicked: backend.toggleFavorite()
                                 }
 
-                                IconButton {
-                                    glyphFamily: mediaGlyphFont.name
+                                SelectionButton {
                                     objectName: "selectionAlbumButton"
-                                    readonly property var target: backend.albumTarget
-                                    visible: win.selecting && Boolean(target.available)
-                                    enabled: Boolean(target.enabled)
-                                    opacity: target.count > 0 ? 1 : 0.5 // no blink while a change is on its way to iCloud
+                                    target: backend.albumTarget
                                     glyph: win.glyphAlbumAdd
                                     tip: win.selectionAlbumText(target)
                                     ToolTip.text: tip + " (A)"
-                                    ToolTip.visible: selectionAlbumHover.hovered
-                                    HoverHandler { id: selectionAlbumHover }
                                     onClicked: backend.albumPicker?.open()
                                 }
 
                                 IconButton {
-                                    glyphFamily: mediaGlyphFont.name
                                     objectName: "selectionCopyButton"
                                     visible: win.selecting
                                     glyph: win.glyphCopy
-                                    tip: {
-                                        const _lang = translator.language
-                                        return qsTr("Copy %Ln Photos", "", backend.selectedCount)
-                                    }
+                                    tip: qsTr("Copy %Ln Photos", "", backend.selectedCount)
                                     ToolTip.text: tip + " (Ctrl+C)"
                                     onClicked: backend.copyAssetToClipboard(-1)
                                 }
 
                                 IconButton {
-                                    glyphFamily: mediaGlyphFont.name
                                     objectName: "exportButton"
                                     visible: win.selecting
                                     enabled: backend.totalCount > 0
                                     glyph: win.glyphExport
-                                    tip: {
-                                        const _lang = translator.language
-                                        return qsTr("Export %Ln Photos…", "", backend.selectedCount)
-                                    }
+                                    tip: qsTr("Export %Ln Photos…", "", backend.selectedCount)
                                     ToolTip.text: tip + " (Ctrl+S)"
                                     onClicked: backend.exporter?.openForCurrentOrSelected()
                                 }
 
-                                IconButton {
-                                    glyphFamily: mediaGlyphFont.name
+                                SelectionButton {
                                     objectName: "selectionDeleteButton"
-                                    readonly property var target: win.binTarget
-                                    visible: win.selecting && Boolean(target.available)
-                                    enabled: Boolean(target.enabled)
-                                    opacity: target.count > 0 ? 1 : 0.5 // no blink while a change is on its way to iCloud
+                                    target: win.binTarget
                                     glyph: win.glyphTrash
                                     tip: target.shared ? win.selectionRemovalText(target) : win.selectionDeleteText(target)
                                     ToolTip.text: tip + " (Del)"
-                                    ToolTip.visible: selectionDeleteHover.hovered
-                                    HoverHandler { id: selectionDeleteHover }
                                     onClicked: win.promptDeleteCurrent()
                                 }
 
                                 IconButton {
-                                    glyphFamily: mediaGlyphFont.name
                                     id: gridInfoButton
                                     objectName: "gridInfoButton"
                                     visible: backend.totalCount > 0 || win.inSearch || win.inPeople
@@ -2522,7 +2350,6 @@ ApplicationWindow {
                                 }
 
                                 IconButton {
-                                    glyphFamily: mediaGlyphFont.name
                                     id: importButton
                                     objectName: "importButton"
                                     visible: backend.canUpload && !win.selecting && !barRow.searchInTiniest // Ctrl+Shift+I still works
@@ -2547,10 +2374,6 @@ ApplicationWindow {
                             Layout.preferredHeight: visible ? (item as SearchShelf).implicitHeight : 0
                             sourceComponent: SearchShelf {
                                 field: win.searchField
-                                themeObj: theme
-                                translatorRef: translator
-                                languageKey: translator.language
-                                glyphFamily: mediaGlyphFont.name
                                 glyphBack: win.rightToLeft ? win.glyphChevronRight : win.glyphChevronLeft
                                 open: win.searchShelfOpen
                                 surfaceScale: win.surfaceScale
@@ -2614,7 +2437,7 @@ ApplicationWindow {
                             visible: !win.sidebarShown && win.authBannerText() !== ""
                             Layout.fillWidth: true
                             Layout.preferredHeight: bannerRow.implicitHeight + 16
-                            color: theme.colors.lighter_background || theme.colors.selection
+                            color: theme.colors.lighter_background
 
                             RowLayout {
                                 id: bannerRow
@@ -2643,9 +2466,6 @@ ApplicationWindow {
                                     text: backend.authState === "adp_blocked" || backend.authState === "already_open"
                                           ? qsTr("Retry")
                                           : (backend.authState === "needs_2fa" ? qsTr("Enter Code") : qsTr("Sign In"))
-                                    focusPolicy: Qt.StrongFocus
-                                    Keys.onReturnPressed: clicked()
-                                    Keys.onEnterPressed: clicked()
                                     onClicked: win.openAuthentication()
                                 }
                             }
@@ -2662,9 +2482,6 @@ ApplicationWindow {
                             source: "qrc:/IndexNotice.qml"
                             onLoaded: {
                                 const notice = item as IndexNotice
-                                notice.auto = backend.autoIndex
-                                notice.themeObj = Qt.binding(() => theme)
-                                notice.languageKey = Qt.binding(() => translator.language)
                                 notice.preferencesRequested.connect(() => preferencesDialog.openSection("search"))
                                 notice.focusReleased.connect(() => win.focusVisibleContent())
                             }
@@ -2680,7 +2497,7 @@ ApplicationWindow {
                             visible: backend.heldDeletions > 0
                             Layout.fillWidth: true
                             Layout.preferredHeight: deletionsRow.implicitHeight + 16
-                            color: theme.colors.lighter_background || theme.colors.selection
+                            color: theme.colors.lighter_background
                             Accessible.role: Accessible.AlertMessage
                             Accessible.name: deletionsText.text
                             // A button that goes with the banner must not keep the keyboard.
@@ -2704,11 +2521,8 @@ ApplicationWindow {
                                     wrapMode: Text.Wrap
                                     font.pixelSize: 13
                                     color: theme.foreground
-                                    text: {
-                                        const _lang = translator.language
-                                        return qsTr("%Ln photos were deleted from iCloud. Remove them here too?",
-                                                    "", backend.heldDeletions)
-                                    }
+                                    text: qsTr("%Ln photos were deleted from iCloud. Remove them here too?",
+                                                "", backend.heldDeletions)
                                 }
 
                                 RowLayout {
@@ -2720,9 +2534,6 @@ ApplicationWindow {
                                         objectName: "reviewDeletionsButton"
                                         visible: backend.activeView !== "deletions"
                                         text: qsTr("Review")
-                                        focusPolicy: Qt.StrongFocus
-                                        Keys.onReturnPressed: clicked()
-                                        Keys.onEnterPressed: clicked()
                                         onClicked: {
                                             backend.setView("deletions")
                                             win.focusVisibleContent()
@@ -2733,9 +2544,6 @@ ApplicationWindow {
                                         id: applyDeletionsBtn
                                         objectName: "applyDeletionsButton"
                                         text: qsTr("Remove")
-                                        focusPolicy: Qt.StrongFocus
-                                        Keys.onReturnPressed: clicked()
-                                        Keys.onEnterPressed: clicked()
                                         onClicked: backend.applyHeldDeletions()
                                     }
 
@@ -2743,23 +2551,14 @@ ApplicationWindow {
                                         id: ignoreDeletionsBtn
                                         objectName: "ignoreDeletionsButton"
                                         text: qsTr("Not Now")
-                                        focusPolicy: Qt.StrongFocus
-                                        Keys.onReturnPressed: clicked()
-                                        Keys.onEnterPressed: clicked()
                                         onClicked: backend.ignoreHeldDeletions()
                                     }
                                 }
                             }
                         }
 
-                        // The notes over a search's photos, of which one shows: a place that no photo is in (#914), else
-                        // photos without a location (#664), else that people go by likeness.
-                        Label {
-                            id: absentPlaceNote
-                            objectName: "absentPlaceNote"
-                            readonly property string place: win.inSearch ? backend.search.absentPlace : "" // reading it creates it
+                        component SearchNote: Label {
                             transform: shelfSlide
-                            visible: place !== "" && backend.totalCount > 0 && !win.removingLibrary
                             Layout.fillWidth: true
                             Layout.leftMargin: 16
                             Layout.rightMargin: 16
@@ -2767,11 +2566,17 @@ ApplicationWindow {
                             wrapMode: Text.Wrap
                             textFormat: Text.PlainText
                             font.pixelSize: 12
-                            color: theme.colors.muted || theme.foreground
-                            text: {
-                                const _lang = translator.language
-                                return qsTr("No photos with a location in %1. These may look like it.").arg(absentPlaceNote.place)
-                            }
+                            color: theme.colors.muted
+                        }
+
+                        // The notes over a search's photos, of which one shows: a place that no photo is in (#914), else
+                        // photos without a location (#664), else that people go by likeness.
+                        SearchNote {
+                            id: absentPlaceNote
+                            objectName: "absentPlaceNote"
+                            readonly property string place: win.inSearch ? backend.search.absentPlace : "" // reading it creates it
+                            visible: place !== "" && backend.totalCount > 0 && !win.removingLibrary
+                            text: qsTr("No photos with a location in %1. These may look like it.").arg(absentPlaceNote.place)
                         }
 
                         // A place leaves out the photos without a location: how many of them match too, and a way to them (#664).
@@ -2797,11 +2602,8 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
                                 font.pixelSize: 12
-                                color: theme.colors.muted || theme.foreground
-                                text: {
-                                    const _lang = translator.language
-                                    return qsTr("%Ln photos without a location match too.", "", unlocatedNote.count)
-                                }
+                                color: theme.colors.muted
+                                text: qsTr("%Ln photos without a location match too.", "", unlocatedNote.count)
                             }
 
                             // A button the keyboard reaches with Tab: in the search field, letters are typed.
@@ -2809,10 +2611,7 @@ ApplicationWindow {
                                 id: unlocatedButton
                                 objectName: "unlocatedButton"
                                 focusPolicy: Qt.TabFocus
-                                text: {
-                                    const _lang = translator.language
-                                    return qsTr("Show")
-                                }
+                                text: qsTr("Show")
                                 Accessible.role: Accessible.Button
                                 Accessible.name: text
                                 Accessible.description: unlocatedText.text
@@ -2834,24 +2633,13 @@ ApplicationWindow {
                         }
 
                         // Nobody told Chitra who is in a photo: it goes by likeness.
-                        Label {
+                        SearchNote {
                             objectName: "byFaceNote"
-                            transform: shelfSlide
                             visible: win.inSearch && backend.search.byFace !== "" && !backend.search.outdated && backend.totalCount > 0 && !win.removingLibrary
                                      && !absentPlaceNote.visible && !unlocatedNote.visible
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 16
-                            Layout.rightMargin: 16
-                            Layout.bottomMargin: 6
-                            wrapMode: Text.Wrap
-                            font.pixelSize: 12
-                            color: theme.colors.muted || theme.foreground
-                            text: {
-                                const _lang = translator.language
-                                return win.inSearch && backend.search.byFace === "unsure" // reading it creates it
-                                    ? qsTr("These are weak matches and may be someone else.")
-                                    : qsTr("Matched by face, so a few may be someone else.")
-                            }
+                            text: win.inSearch && backend.search.byFace === "unsure" // reading it creates it
+                                ? qsTr("These are weak matches and may be someone else.")
+                                : qsTr("Matched by face, so a few may be someone else.")
                         }
 
                         // Main Grid + Compressed Views + All-In-One-Page Timeline Rail
@@ -2985,10 +2773,7 @@ ApplicationWindow {
                             property bool zoomHudVisible: false
                             property bool zoomTransactionActive: false
                             // Translated once, not once per tile.
-                            readonly property string liveBadgeText: {
-                                const _lang = translator.language
-                                return qsTr("LIVE")
-                            }
+                            readonly property string liveBadgeText: qsTr("LIVE")
                             readonly property bool inDeletedView: backend.activeView === "deleted"
                             // Shared arrival-fade coordinator for slow-loading LoadingThumbnail items
                             // (grace deadlines live in C++ via backend.armThumbGrace/cancelThumbGrace).
@@ -3063,29 +2848,24 @@ ApplicationWindow {
                                 hoverHeading = null
                                 hoverTile = null
                             }
-                            function tileAtViewportPos(viewportPos) {
+                            // The day's heading row or the tile at a place in the viewport.
+                            function hitAt(viewportPos) {
                                 const pos = gridViewportClip.mapToItem(gridList.contentItem, viewportPos)
                                 const index = gridList.indexAt(pos.x, pos.y)
-                                if (index < 0)
-                                    return null
-                                const row = gridList.itemAtIndex(index)
-                                if (!row || backend.rowModel.assetIndexAt(index, 0) < 0)
-                                    return null
-                                const strip = row.childAt(pos.x - row.x, pos.y - row.y)
-                                return strip ? strip.childAt(pos.x - row.x - strip.x, pos.y - row.y - strip.y) : null
+                                const row = index >= 0 ? gridList.itemAtIndex(index) : null
+                                if (row && backend.rowModel.assetIndexAt(index, 0) < 0)
+                                    return { heading: row, tile: null }
+                                const strip = row ? row.childAt(pos.x - row.x, pos.y - row.y) : null
+                                return { heading: null, tile: strip ? strip.childAt(pos.x - row.x - strip.x, pos.y - row.y - strip.y) : null }
                             }
                             function updateHover() {
                                 if (!takesHover || !gridHover.hovered) {
                                     clearHover()
                                     return
                                 }
-                                const pos = gridViewportClip.mapToItem(gridList.contentItem, gridHover.point.position)
-                                const index = gridList.indexAt(pos.x, pos.y)
-                                const row = index >= 0 ? gridList.itemAtIndex(index) : null
-                                const strip = row ? row.childAt(pos.x - row.x, pos.y - row.y) : null
-                                const heading = row !== null && backend.rowModel.assetIndexAt(index, 0) < 0
-                                hoverHeading = heading ? row : null
-                                hoverTile = strip && !heading ? strip.childAt(pos.x - row.x - strip.x, pos.y - row.y - strip.y) : null
+                                const hit = hitAt(gridHover.point.position)
+                                hoverHeading = hit.heading
+                                hoverTile = hit.tile
                             }
                             function toggleTile(flatIndex) {
                                 backend.toggleSelected(flatIndex)
@@ -3132,6 +2912,11 @@ ApplicationWindow {
                                     backend.daysTileZoom = zoom
                             }
 
+                            function resetDetent() {
+                                detentProgress = 0
+                                detentDirection = 0
+                            }
+
                             function wakeZoomHud() {
                                 zoomHudVisible = true
                                 zoomHudTimer.restart()
@@ -3153,10 +2938,26 @@ ApplicationWindow {
                                 zoomSettleAnim.start()
                             }
 
+                            // Changes the view and shows the same date in it.
+                            function setGranularityAt(granularity, year, month) {
+                                backend.gridGranularity = granularity
+                                if (year <= 0)
+                                    return
+                                if (granularity === "days" || granularity === "all") {
+                                    Qt.callLater(() => month > 0 ? gridArea.jumpGridToYearMonth(year, month, "") : gridArea.jumpGridToYear(year))
+                                    return
+                                }
+                                Qt.callLater(() => {
+                                    if (granularity === "months" && month > 0)
+                                        win.activeCompressedView?.scrollToYearMonth(year, month)
+                                    else
+                                        win.activeCompressedView?.scrollToYear(year)
+                                })
+                            }
+
                             function switchGranularitySmooth(nextGranularity, anchor, animate) {
                                 if (win.rankedSearch) { // stays in the one layout it has
-                                    detentProgress = 0
-                                    detentDirection = 0
+                                    resetDetent()
                                     return
                                 }
                                 if (backend.gridGranularity === nextGranularity)
@@ -3167,32 +2968,22 @@ ApplicationWindow {
                                 const targetMonth = (anchor && anchor.month > 0) ? anchor.month : activeMonth
                                 const ox = (anchor && anchor.originX >= 0) ? anchor.originX : width * 0.5
                                 const oy = (anchor && anchor.originY >= 0) ? anchor.originY : height * 0.4
-                                detentProgress = 0
-                                detentDirection = 0
+                                resetDetent()
                                 gridWheelHandler.stop()
                                 gridList.cancelFlick()
                                 if (win.activeCompressedView)
                                     win.activeCompressedView.stopScroll()
-                                backend.gridGranularity = nextGranularity
-                                if (nextGranularity === "years" || nextGranularity === "months") {
-                                    if (targetYear > 0) {
-                                        Qt.callLater(() => {
-                                            if (win.activeCompressedView) {
-                                                if (nextGranularity === "months" && targetMonth > 0)
-                                                    win.activeCompressedView.scrollToYearMonth(targetYear, targetMonth)
-                                                else
-                                                    win.activeCompressedView.scrollToYear(targetYear)
-                                            }
-                                        })
-                                    }
-                                } else if (targetYear > 0 && targetMonth > 0) {
-                                    Qt.callLater(() => gridArea.jumpGridToYearMonth(targetYear, targetMonth, ""))
-                                } else if (targetYear > 0) {
-                                    Qt.callLater(() => gridArea.jumpGridToYear(targetYear))
-                                }
+                                setGranularityAt(nextGranularity, targetYear, targetMonth)
                                 if (animate !== false)
                                     animateVisualSettle(dir > 0 ? 0.90 : 1.12, ox, oy, 210, true)
                                 wakeZoomHud()
+                            }
+
+                            // The row at a height of the grid's content. A probe can fall in the gap between two
+                            // rows: it then looks past it, up (-1) or down (1). -1 when no row is built there.
+                            function rowAt(y, dir) {
+                                const row = gridList.indexAt(16, y)
+                                return row >= 0 ? row : gridList.indexAt(16, y + dir * (gridList.spacing + 1))
                             }
 
                             // The focused photo if its row is on screen, else -1. Uses the delegate's
@@ -3254,9 +3045,7 @@ ApplicationWindow {
                                     // mapFromItem, not an offset: a running settle scales gridList.
                                     const gp = gridList.mapFromItem(gridArea, localX, localY)
                                     const ly = gridList.contentY + Math.max(0, Math.min(gridList.height - 1, gp.y))
-                                    let row = gridList.indexAt(16, ly)
-                                    if (row < 0)
-                                        row = gridList.indexAt(16, ly + gridList.spacing + 1)
+                                    const row = rowAt(ly, 1)
                                     if (row >= 0) {
                                         const firstInRow = backend.rowModel.assetIndexAt(row, 0)
                                         if (firstInRow < 0) {
@@ -3287,27 +3076,21 @@ ApplicationWindow {
                                         }
                                     }
                                 }
-                                if (asset < 0 && backend.focusedIndex >= 0) {
-                                    const fRow = backend.rowModel.rowForAssetIndex(backend.focusedIndex)
-                                    const fItem = fRow >= 0 ? gridList.itemAtIndex(fRow) : null
-                                    if (fItem && fItem.y + fItem.height > gridList.contentY
-                                            && fItem.y < gridList.contentY + gridList.height) {
-                                        asset = backend.focusedIndex
-                                        screenY = (fItem.y - gridList.contentY) + fItem.height * 0.5
-                                    }
+                                const centerY = item => (item.y - gridList.contentY) + item.height * 0.5
+                                if (asset < 0) {
+                                    asset = visibleFocusedIndex()
+                                    if (asset >= 0)
+                                        screenY = centerY(gridList.itemAtIndex(backend.rowModel.rowForAssetIndex(asset)))
                                 }
                                 if (asset < 0) {
-                                    const cy = gridList.contentY + gridList.height * 0.4
-                                    let row = gridList.indexAt(16, cy)
-                                    if (row < 0)
-                                        row = gridList.indexAt(16, cy + gridList.spacing + 1)
+                                    const row = rowAt(gridList.contentY + gridList.height * 0.4, 1)
                                     if (row >= 0) {
                                         asset = backend.rowModel.assetIndexAt(row, 0)
                                         if (asset < 0)
                                             asset = backend.rowModel.assetIndexAt(row + 1, 0)
                                         const rowItem = gridList.itemAtIndex(row)
                                         if (rowItem)
-                                            screenY = (rowItem.y - gridList.contentY) + rowItem.height * 0.5
+                                            screenY = centerY(rowItem)
                                     }
                                 }
                                 let y = activeYear
@@ -3336,17 +3119,22 @@ ApplicationWindow {
                                 }
                             }
 
-                            function restoreFocalAnchor(anchor) {
+                            // `adjusting`: only what row heights that settled slightly off after the restore need.
+                            function restoreFocalAnchor(anchor, adjusting) {
                                 if (!anchor || anchor.asset < 0 || gridList.count <= 0)
                                     return
-                                const assetRow = anchor.atTop ? -1 : backend.rowModel.rowForAssetIndex(anchor.asset)
-                                const row = anchor.header && assetRow > 0 ? assetRow - 1 : assetRow
                                 if (anchor.atTop) {
-                                    gridList.positionViewAtBeginning()
-                                } else if (row >= 0 && row < gridList.count) {
+                                    if (!adjusting || !gridList.atYBeginning)
+                                        gridList.positionViewAtBeginning()
+                                } else {
+                                    const assetRow = backend.rowModel.rowForAssetIndex(anchor.asset)
+                                    const row = anchor.header && assetRow > 0 ? assetRow - 1 : assetRow
+                                    if (row < 0 || row >= gridList.count)
+                                        return
                                     // Rows above may have their new height but not yet their new y.
                                     gridList.forceLayout()
-                                    gridList.positionViewAtIndex(row, ListView.Center)
+                                    if (!adjusting || !gridList.itemAtIndex(row))
+                                        gridList.positionViewAtIndex(row, ListView.Center)
                                     const item = gridList.itemAtIndex(row)
                                     if (item && anchor.screenY >= 0) {
                                         // Keep the point under the pointer under it: the same fraction of
@@ -3354,11 +3142,10 @@ ApplicationWindow {
                                         const wantCenterY = anchor.rowFrac >= 0
                                             ? anchor.pointerY + (0.5 - anchor.rowFrac) * item.height
                                             : anchor.screenY
-                                        const curScreenY = (item.y - gridList.contentY) + item.height * 0.5
-                                        gridWheelHandler.setPosition(gridList.contentY + (curScreenY - wantCenterY))
+                                        const off = (item.y - gridList.contentY) + item.height * 0.5 - wantCenterY
+                                        if (!adjusting || Math.abs(off) > 0.5)
+                                            gridWheelHandler.setPosition(gridList.contentY + off)
                                     }
-                                } else {
-                                    return
                                 }
                                 if (anchor.focused >= 0) {
                                     const fRow = backend.rowModel.rowForAssetIndex(anchor.focused)
@@ -3367,36 +3154,22 @@ ApplicationWindow {
                                 }
                             }
 
-                            function adjustFocalAnchor(anchor) {
-                                if (!anchor || anchor.asset < 0 || gridList.count <= 0)
-                                    return
-                                if (anchor.atTop) {
-                                    if (!gridList.atYBeginning)
-                                        gridList.positionViewAtBeginning()
-                                } else {
-                                    const assetRow = backend.rowModel.rowForAssetIndex(anchor.asset)
-                                    const row = anchor.header && assetRow > 0 ? assetRow - 1 : assetRow
-                                    if (row < 0 || row >= gridList.count)
-                                        return
-                                    gridList.forceLayout()
-                                    const item = gridList.itemAtIndex(row)
-                                    if (!item) {
-                                        restoreFocalAnchor(anchor)
-                                        return
-                                    }
-                                    if (anchor.screenY >= 0) {
-                                        const wantCenterY = anchor.rowFrac >= 0
-                                            ? anchor.pointerY + (0.5 - anchor.rowFrac) * item.height
-                                            : anchor.screenY
-                                        const curScreenY = (item.y - gridList.contentY) + item.height * 0.5
-                                        if (Math.abs(curScreenY - wantCenterY) > 0.5)
-                                            gridWheelHandler.setPosition(gridList.contentY + (curScreenY - wantCenterY))
-                                    }
-                                }
-                                if (anchor.focused >= 0) {
-                                    const fRow = backend.rowModel.rowForAssetIndex(anchor.focused)
-                                    if (fRow >= 0 && fRow < gridList.count)
-                                        gridList.positionViewAtIndex(fRow, ListView.Contain)
+                            function zoomForColumns(columns) {
+                                return backend.zoomForGridColumns(isDenseMode, columns, usableWidth, Screen.width, Screen.devicePixelRatio)
+                            }
+
+                            // Lays the tiles out at `zoom`, which `apply` sets, around the anchor. `drawnTile` is their size on screen until then.
+                            function applyTileZoom(anchor, drawnTile, zoom, apply) {
+                                zoomTransactionActive = true
+                                try {
+                                    pendingZoomAnchor = anchor
+                                    pendingZoomRatio = drawnTile / Math.max(1, Number(backend.computeGridLayout(
+                                        isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, zoom).tileSize))
+                                    apply(zoom)
+                                } finally {
+                                    pendingZoomAnchor = null
+                                    pendingZoomRatio = 1.0
+                                    zoomTransactionActive = false
                                 }
                             }
 
@@ -3440,27 +3213,14 @@ ApplicationWindow {
                                     }
                                     return
                                 }
-                                detentProgress = 0
-                                detentDirection = 0
+                                resetDetent()
                                 // The size on screen, which a still-running settle scales.
                                 const oldTileSize = tileSize * visualScale
-                                zoomTransactionActive = true
-                                try {
-                                    pendingZoomAnchor = anchor
-                                    const nextZoom = backend.zoomForGridColumns(
-                                        isDenseMode, nextCols, usableWidth, Screen.width, Screen.devicePixelRatio)
-                                    const nextTileSize = Number(backend.computeGridLayout(
-                                        isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, nextZoom).tileSize)
-                                    pendingZoomRatio = oldTileSize / Math.max(1, nextTileSize)
-                                    setCurrentTileZoom(nextZoom)
-                                    pendingZoomAnchor = null
+                                applyTileZoom(anchor, oldTileSize, zoomForColumns(nextCols), zoom => {
+                                    setCurrentTileZoom(zoom)
                                     const ratio = oldTileSize / Math.max(1, tileSize)
                                     animateVisualSettle(ratio, anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
-                                } finally {
-                                    pendingZoomAnchor = null
-                                    pendingZoomRatio = 1.0
-                                    zoomTransactionActive = false
-                                }
+                                })
                                 wakeZoomHud()
                             }
 
@@ -3469,8 +3229,7 @@ ApplicationWindow {
                                     return
                                 if (zoomHudResetBtn.activeFocus)
                                     gridArea.forceActiveFocus(Qt.OtherFocusReason)
-                                detentProgress = 0
-                                detentDirection = 0
+                                resetDetent()
                                 if (isCompressedView) {
                                     const mode = lastGridMode
                                     switchGranularitySmooth(mode, focalAnchor(-1, -1), true)
@@ -3480,14 +3239,8 @@ ApplicationWindow {
                                 }
                                 const oldTileSize = tileSize * visualScale
                                 const anchor = focalAnchor(-1, -1)
-                                zoomTransactionActive = true
-                                try {
-                                    pendingZoomAnchor = anchor
-                                    const autoTileSize = Number(backend.computeGridLayout(
-                                        isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, 1.0).tileSize)
-                                    pendingZoomRatio = oldTileSize / Math.max(1, autoTileSize)
+                                applyTileZoom(anchor, oldTileSize, 1.0, () => {
                                     backend.resetTileZoom(isDenseMode ? "all" : "days")
-                                    pendingZoomAnchor = null
                                     if (Math.abs(oldTileSize - tileSize) > 0.5) {
                                         animateVisualSettle(oldTileSize / Math.max(1, tileSize),
                                                             anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
@@ -3497,11 +3250,7 @@ ApplicationWindow {
                                         visualScale = 1.0
                                         visualOpacity = 1.0
                                     }
-                                } finally {
-                                    pendingZoomAnchor = null
-                                    pendingZoomRatio = 1.0
-                                    zoomTransactionActive = false
-                                }
+                                })
                                 wakeZoomHud()
                             }
 
@@ -3523,29 +3272,24 @@ ApplicationWindow {
                             // A pinch crossed a column threshold: lay out at the new count around the
                             // fingers, and keep drawing the gesture's size as a residual scale.
                             function commitPinchColumns(cols, targetTile, cx, cy) {
-                                const anchor = focalAnchor(cx, cy)
-                                zoomTransactionActive = true
-                                try {
-                                    pendingZoomAnchor = anchor
-                                    const nextZoom = backend.zoomForGridColumns(
-                                        isDenseMode, cols, usableWidth, Screen.width, Screen.devicePixelRatio)
-                                    const nextTileSize = Number(backend.computeGridLayout(
-                                        isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, nextZoom).tileSize)
-                                    pendingZoomRatio = targetTile / Math.max(1, nextTileSize)
-                                    setCurrentTileZoom(nextZoom)
-                                } finally {
-                                    pendingZoomAnchor = null
-                                    pendingZoomRatio = 1.0
-                                    zoomTransactionActive = false
-                                }
+                                applyTileZoom(focalAnchor(cx, cy), targetTile, zoomForColumns(cols), setCurrentTileZoom)
                                 const residual = targetTile / Math.max(1, tileSize)
                                 pinchHoldOrigin = false
                                 visualOriginX = cx >= 0 ? cx : width * 0.5
                                 visualOriginY = cy >= 0 ? cy : height * 0.4
                                 pinchAccumScale = residual
                                 visualScale = residual
-                                detentProgress = 0
-                                detentDirection = 0
+                                resetDetent()
+                                wakeZoomHud()
+                            }
+
+                            function crossByPinch(granularity, cx, cy, fromScale) {
+                                switchGranularitySmooth(granularity, focalAnchor(cx, cy), false)
+                                pinchCrossedGranularity = true
+                                pinchHoldOrigin = false
+                                pinchAccumScale = 1.0
+                                visualScale = fromScale
+                                visualOpacity = 1.0
                                 wakeZoomHud()
                             }
 
@@ -3564,29 +3308,16 @@ ApplicationWindow {
                                     if (pinchCrossedGranularity) {
                                         // One granularity crossing per pinch gesture so a fast pinch
                                         // lands cleanly on Months instead of overshooting to Years/Days.
-                                        detentProgress = 0
-                                        detentDirection = 0
+                                        resetDetent()
                                         visualScale = Math.max(0.94, Math.min(1.06, 1.0 + (pinchAccumScale - 1.0) * 0.18))
                                         return
                                     }
                                     if (pinchAccumScale >= 1.22) {
-                                        switchGranularitySmooth(g === "years" ? "months" : lastGridMode, focalAnchor(cx, cy), false)
-                                        pinchCrossedGranularity = true
-                                        pinchHoldOrigin = false
-                                        pinchAccumScale = 1.0
-                                        visualScale = 0.92
-                                        visualOpacity = 1.0
-                                        wakeZoomHud()
+                                        crossByPinch(g === "years" ? "months" : lastGridMode, cx, cy, 0.92)
                                         return
                                     }
                                     if (g === "months" && pinchAccumScale <= 0.80) {
-                                        switchGranularitySmooth("years", focalAnchor(cx, cy), false)
-                                        pinchCrossedGranularity = true
-                                        pinchHoldOrigin = false
-                                        pinchAccumScale = 1.0
-                                        visualScale = 1.08
-                                        visualOpacity = 1.0
-                                        wakeZoomHud()
+                                        crossByPinch("years", cx, cy, 1.08)
                                         return
                                     }
                                     detentDirection = pinchAccumScale >= 1.0 ? 1 : -1
@@ -3634,28 +3365,15 @@ ApplicationWindow {
                                     detentDirection = -1
                                     detentProgress = Math.min(1.0, Math.max(0.0, pull))
                                     if (pull >= 1.0 && !pinchCrossedGranularity) {
-                                        switchGranularitySmooth("months", focalAnchor(cx, cy), false)
-                                        pinchCrossedGranularity = true
-                                        pinchHoldOrigin = false
-                                        pinchAccumScale = 1.0
-                                        visualScale = 1.08
-                                        visualOpacity = 1.0
-                                        wakeZoomHud()
+                                        crossByPinch("months", cx, cy, 1.08)
                                         return
                                     }
                                     visualScale = Math.max(0.86, 1.0 - (1.0 - pinchAccumScale) * 0.55)
                                     wakeZoomHud()
                                     return
-                                } else if (ratio > 1.0 && pinchAccumScale > 1.0 && upCols <= 0) {
-                                    detentProgress = 0
-                                    detentDirection = 0
-                                    visualScale = Math.min(1.12, 1.0 + (pinchAccumScale - 1.0) * 0.28)
-                                    wakeZoomHud()
-                                    return
                                 }
 
-                                detentProgress = 0
-                                detentDirection = 0
+                                resetDetent()
                                 // Follow the fingers up to the neighbouring column threshold; resist
                                 // only past the column limits.
                                 if (pinchAccumScale > 1.0 && upCols <= 0)
@@ -3672,8 +3390,7 @@ ApplicationWindow {
                                 pinchAccumScale = 1.0
                                 pinchCrossedGranularity = false
                                 pinchHoldOrigin = false
-                                detentProgress = 0
-                                detentDirection = 0
+                                resetDetent()
                                 if (Math.abs(visualScale - 1.0) > 0.002 || visualOpacity < 0.999)
                                     animateVisualSettle(visualScale, visualOriginX, visualOriginY, 165, false)
                                 if (zoomHudVisible && !zoomHudResetBtn.activeFocus)
@@ -3790,8 +3507,7 @@ ApplicationWindow {
                                 interval: 600
                                 onTriggered: {
                                     if (!gridPinch.active) {
-                                        gridArea.detentProgress = 0
-                                        gridArea.detentDirection = 0
+                                        gridArea.resetDetent()
                                     }
                                 }
                             }
@@ -3836,7 +3552,7 @@ ApplicationWindow {
                                         backend.rowModel.columns = cols
                                         slotTrimTimer.restart()
                                         if (zoomAnchor)
-                                            restoreFocalAnchor(zoomAnchor)
+                                            restoreFocalAnchor(zoomAnchor, false)
                                         else
                                             restoreViewAnchor(anchor)
                                     } finally {
@@ -3848,7 +3564,7 @@ ApplicationWindow {
                                         // the synchronous restore, avoiding a second full forceLayout pass.
                                         Qt.callLater(() => {
                                             if (!gridWheelHandler.easing && !gridWheelHandler.coasting && !gridList.moving)
-                                                adjustFocalAnchor(zoomAnchor)
+                                                restoreFocalAnchor(zoomAnchor, true)
                                         })
                                     }
                                 } else if (settledDecodePixels !== Number(gridMetrics.settledDecodePx)) {
@@ -3959,12 +3675,9 @@ ApplicationWindow {
                                     activeMonth = 0
                                     return
                                 }
-                                let first = gridList.indexAt(16, gridList.contentY + 8)
-                                // The probe can fall in the gap between rows, or on rows not built yet
-                                // after a long jump: look past the gap, else keep the current month and
-                                // check again after layout. Row 0 here flashed the newest year on the rail.
-                                if (first < 0)
-                                    first = gridList.indexAt(16, gridList.contentY + 8 + gridList.spacing + 1)
+                                const first = rowAt(gridList.contentY + 8, 1)
+                                // Rows not built yet after a long jump: keep the current month and check
+                                // again after layout. Row 0 here flashed the newest year on the rail.
                                 if (first < 0) {
                                     if (isRetry !== true)
                                         Qt.callLater(gridArea.retryActiveMonth)
@@ -4000,63 +3713,11 @@ ApplicationWindow {
                                     gridWheelHandler.setPosition(item.y + offset)
                             }
 
-                            function jumpGridToYearMonth(year, month, label) {
+                            // Puts a row at the top, now and once rows have been laid out, unless a newer navigation owns the position by then.
+                            function jumpGridToRow(findRow, noteDate) {
                                 const generation = ++jumpGeneration
                                 gridWheelHandler.stop()
-                                const row = backend.jumpToYearMonth(year, month)
-                                if (row >= 0) {
-                                    gridList.cancelFlick()
-                                    gridList.positionViewAtIndex(row, ListView.Beginning)
-                                    activeYear = year
-                                    activeMonth = month
-                                    activeMonthLabel = label !== "" ? label : backend.rowModel.monthLabelForRow(row)
-                                    viewportPrioTimer.restart()
-                                    jumpRow = row
-                                    Qt.callLater(() => {
-                                        if (gridArea.jumpGeneration !== generation || gridArea.jumpRow !== row)
-                                            return // a newer navigation owns the position
-                                        if (row < gridList.count)
-                                            gridList.positionViewAtIndex(row, ListView.Beginning)
-                                        activeYear = year
-                                        activeMonth = month
-                                        activeMonthLabel = label !== "" ? label : backend.rowModel.monthLabelForRow(row)
-                                        viewportPrioTimer.restart()
-                                        scrubberRail.noteJumpSettled()
-                                    })
-                                } else {
-                                    scrubberRail.noteJumpSettled()
-                                }
-                            }
-
-                            function jumpGridToYear(year) {
-                                const generation = ++jumpGeneration
-                                gridWheelHandler.stop()
-                                const row = backend.jumpToYear(year)
-                                if (row >= 0) {
-                                    gridList.cancelFlick()
-                                    gridList.positionViewAtIndex(row, ListView.Beginning)
-                                    activeYear = year
-                                    updateActiveMonth()
-                                    viewportPrioTimer.restart()
-                                    jumpRow = row
-                                    Qt.callLater(() => {
-                                        if (gridArea.jumpGeneration !== generation || gridArea.jumpRow !== row)
-                                            return // a newer navigation owns the position
-                                        if (row < gridList.count)
-                                            gridList.positionViewAtIndex(row, ListView.Beginning)
-                                        updateActiveMonth()
-                                        viewportPrioTimer.restart()
-                                        scrubberRail.noteJumpSettled()
-                                    })
-                                } else {
-                                    scrubberRail.noteJumpSettled()
-                                }
-                            }
-
-                            function jumpGridToNearby() {
-                                const generation = ++jumpGeneration
-                                gridWheelHandler.stop()
-                                const row = backend.jumpToNearby()
+                                const row = findRow()
                                 if (row < 0) {
                                     scrubberRail.noteJumpSettled()
                                     return
@@ -4066,17 +3727,54 @@ ApplicationWindow {
                                 const place = () => {
                                     if (row < gridList.count)
                                         gridList.positionViewAtIndex(row, ListView.Beginning)
-                                    updateActiveMonth()
-                                    // Few of them can't fill the view: the heading then stays below the top.
-                                    updateActiveMonthFromFocus()
+                                    noteDate(row)
                                     viewportPrioTimer.restart()
                                 }
                                 place()
                                 Qt.callLater(() => {
                                     if (gridArea.jumpGeneration !== generation || gridArea.jumpRow !== row)
-                                        return // a newer navigation owns the position
+                                        return
                                     place()
                                     scrubberRail.noteJumpSettled()
+                                })
+                            }
+
+                            function jumpGridToYearMonth(year, month, label) {
+                                jumpGridToRow(() => backend.jumpToYearMonth(year, month), row => {
+                                    activeYear = year
+                                    activeMonth = month
+                                    activeMonthLabel = label !== "" ? label : backend.rowModel.monthLabelForRow(row)
+                                })
+                            }
+
+                            function jumpGridToYear(year) {
+                                jumpGridToRow(() => backend.jumpToYear(year), () => {
+                                    activeYear = year
+                                    updateActiveMonth()
+                                })
+                            }
+
+                            function jumpGridToNearby() {
+                                jumpGridToRow(() => backend.jumpToNearby(), () => {
+                                    updateActiveMonth()
+                                    // Few of them can't fill the view: the heading then stays below the top.
+                                    updateActiveMonthFromFocus()
+                                })
+                            }
+
+                            // One history step per press or click on the rail, not per month dragged across.
+                            function noteRailStep() {
+                                if (!scrubberRail.dragging)
+                                    backend.recordNavigation()
+                            }
+
+                            function scrollCards(scroll) {
+                                const generation = ++jumpGeneration
+                                if (win.activeCompressedView)
+                                    scroll(win.activeCompressedView)
+                                Qt.callLater(() => {
+                                    if (generation === gridArea.jumpGeneration)
+                                        scrubberRail.noteJumpSettled()
                                 })
                             }
 
@@ -4085,10 +3783,7 @@ ApplicationWindow {
                             function viewAnchor() {
                                 if (gridList.count <= 0)
                                     return null
-                                let row = gridList.indexAt(16, gridList.contentY + 8)
-                                // Either probe can rest in the gap between two rows.
-                                if (row < 0)
-                                    row = gridList.indexAt(16, gridList.contentY + 8 + gridList.spacing + 1)
+                                const row = rowAt(gridList.contentY + 8, 1)
                                 if (row < 0)
                                     return null
                                 const header = backend.rowModel.assetIndexAt(row, 0) < 0
@@ -4096,9 +3791,7 @@ ApplicationWindow {
                                                      : backend.rowModel.assetIndexAt(row, 0)
                                 const focused = backend.focusedIndex
                                 const focusedRow = focused >= 0 ? backend.rowModel.rowForAssetIndex(focused) : -1
-                                let lastRow = gridList.indexAt(16, gridList.contentY + gridList.height - 8)
-                                if (lastRow < 0)
-                                    lastRow = gridList.indexAt(16, gridList.contentY + gridList.height - 8 - gridList.spacing - 1)
+                                const lastRow = rowAt(gridList.contentY + gridList.height - 8, -1)
                                 const focusVisible = focusedRow >= row && (lastRow < 0 || focusedRow <= lastRow)
                                 return { asset: asset, header: header, focused: focusVisible ? focused : -1,
                                          atTop: gridList.atYBeginning }
@@ -4152,17 +3845,8 @@ ApplicationWindow {
 
                             function flushAllDeferredTiles() {
                                 offscreenFlushTimer.stop()
-                                if (!hasDeferredOffscreenRows || deferTileUpdates)
-                                    return
-                                hasDeferredOffscreenRows = false
-                                // Flush deferred off-screen rows without retained-texture hold so newly
-                                // scrolled-in tiles never show a previous photo while a slow thumb loads.
-                                const items = gridList.contentItem.children
-                                for (let i = 0; i < items.length; ++i) {
-                                    const child = items[i]
-                                    if (child && child.visible && typeof child.syncTiles === "function")
-                                        child.syncTiles()
-                                }
+                                if (hasDeferredOffscreenRows && !deferTileUpdates)
+                                    flushDeferredTiles(0, false)
                             }
                             // Tiles kept alive (visible rows plus the ListView cacheBuffer) and their
                             // active decode size (exact at rest, quantized during zoom gestures) size
@@ -4207,7 +3891,6 @@ ApplicationWindow {
                             // Shared drag-out handler (#2, #375): one DragHandler for the whole grid
                             // instead of one (plus two DragAxes) on every tile.
                             DragHandler {
-                                id: gridTileDrag
                                 target: null
                                 enabled: !gridArea.isCompressedView && !backend.viewerOpen && !win.photosInert
                                 property bool draggingTile: false
@@ -4217,33 +3900,15 @@ ApplicationWindow {
                                         // DragHandler takes over the grab from gridTileMouse) so wheel
                                         // easing or zoom settling before the threshold never exports
                                         // another photo.
-                                        let flatIdx = -1
-                                        let thumbUrl = ""
-                                        let uploadId = ""
-                                        if (gridTileMouse.dragKey !== "") {
-                                            const idx = gridTileMouse.dragFlatIdx
-                                            if (idx >= 0 && backend.rowModel.assetAt(idx).compositeKey === gridTileMouse.dragKey) {
-                                                flatIdx = idx
-                                                thumbUrl = gridTileMouse.dragThumbUrl
-                                                uploadId = gridTileMouse.dragUploadId
-                                            }
-                                        } else {
-                                            const tile = gridArea.tileAtViewportPos(centroid.pressPosition)
-                                            if (tile && tile.flatIdx >= 0) {
-                                                flatIdx = tile.flatIdx
-                                                thumbUrl = tile.thumbUrl
-                                                uploadId = tile.uploadId
-                                            }
-                                        }
-                                        if (flatIdx >= 0 && uploadId === "") {
-                                            draggingTile = true
-                                            backend.beginDragOut(flatIdx, theme.accent, theme.accentForeground)
-                                            dragOutGhost.begin(thumbUrl, centroid.scenePosition) // after: it looks for an album there
-                                        } else {
-                                            draggingTile = false
+                                        const tile = gridTileMouse.dragPress ?? gridArea.hitAt(centroid.pressPosition).tile
+                                        draggingTile = tile !== null && tile.flatIdx >= 0 && tile.uploadId === ""
+                                            && backend.rowModel.assetAt(tile.flatIdx).compositeKey === tile.compositeKey
+                                        if (draggingTile) {
+                                            backend.beginDragOut(tile.flatIdx, theme.accent, theme.accentForeground)
+                                            dragOutGhost.begin(tile.thumbUrl, centroid.scenePosition) // after: it looks for an album there
                                         }
                                     } else {
-                                        gridTileMouse.clearDragPress()
+                                        gridTileMouse.dragPress = null
                                         draggingTile = false
                                     }
                                 }
@@ -4271,30 +3936,18 @@ ApplicationWindow {
                                 property string pressedKey: ""
                                 // Preserved across onCanceled (which fires when gridTileDrag takes
                                 // over the grab) so the drag exports the tile that received the press.
-                                property string dragKey: ""
-                                property int dragFlatIdx: -1
-                                property string dragThumbUrl: ""
-                                property string dragUploadId: ""
+                                property var dragPress: null
                                 property string lastClickedKey: ""
-                                function clearDragPress() {
-                                    dragKey = ""
-                                    dragFlatIdx = -1
-                                    dragThumbUrl = ""
-                                    dragUploadId = ""
-                                }
                                 onPressed: function(mouse) {
-                                    const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
+                                    const tile = gridArea.hitAt(Qt.point(mouse.x, mouse.y)).tile
                                     if (!tile || tile.flatIdx < 0) {
                                         pressedKey = ""
-                                        clearDragPress()
+                                        dragPress = null
                                         mouse.accepted = false
                                         return
                                     }
                                     pressedKey = tile.compositeKey
-                                    dragKey = tile.compositeKey
-                                    dragFlatIdx = tile.flatIdx
-                                    dragThumbUrl = tile.thumbUrl
-                                    dragUploadId = tile.uploadId
+                                    dragPress = { compositeKey: tile.compositeKey, flatIdx: tile.flatIdx, thumbUrl: tile.thumbUrl, uploadId: tile.uploadId }
                                     gridArea.forceActiveFocus(Qt.MouseFocusReason)
                                     if (mouse.button === Qt.RightButton) {
                                         const pos = mapToItem(null, mouse.x, mouse.y)
@@ -4303,11 +3956,11 @@ ApplicationWindow {
                                     }
                                 }
                                 onCanceled: pressedKey = ""
-                                onReleased: clearDragPress()
+                                onReleased: dragPress = null
                                 onClicked: function(mouse) {
                                     if (mouse.button !== Qt.LeftButton)
                                         return
-                                    const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
+                                    const tile = gridArea.hitAt(Qt.point(mouse.x, mouse.y)).tile
                                     if (!tile || tile.flatIdx < 0 || tile.compositeKey !== pressedKey)
                                         return
                                     lastClickedKey = tile.compositeKey
@@ -4330,7 +3983,7 @@ ApplicationWindow {
                                 onDoubleClicked: function(mouse) {
                                     if (mouse.button !== Qt.LeftButton)
                                         return
-                                    const tile = gridArea.tileAtViewportPos(Qt.point(mouse.x, mouse.y))
+                                    const tile = gridArea.hitAt(Qt.point(mouse.x, mouse.y)).tile
                                     if (!tile || tile.flatIdx < 0 || tile.compositeKey !== pressedKey
                                             || tile.compositeKey !== lastClickedKey) {
                                         // Two rapid clicks across a tile boundary: decline the
@@ -4529,12 +4182,9 @@ ApplicationWindow {
                                             elide: Text.ElideRight
                                         }
                                         Label {
-                                            text: {
-                                                const _lang = translator.language
-                                                return qsTr("%Ln items", "", rowDelegate.headerCount)
-                                            }
+                                            text: qsTr("%Ln items", "", rowDelegate.headerCount)
                                             font.pixelSize: 12
-                                            color: theme.colors.muted || theme.foreground
+                                            color: theme.colors.muted
                                         }
                                         Item { Layout.fillWidth: true }
                                         DayToggle {
@@ -4622,7 +4272,7 @@ ApplicationWindow {
                                                 height: gridArea.tileSize
                                                 radius: gridArea.tileRadius
                                                 clip: true
-                                                color: theme.colors.lighter_background || theme.colors.selection
+                                                color: theme.colors.lighter_background
 
                                                 // Named only while a screen reader listens: recycled tiles
                                                 // format nothing during scrolling otherwise.
@@ -4724,7 +4374,7 @@ ApplicationWindow {
                                                         width: gridArea.chromeTier >= 1 ? 12 : 10
                                                         height: width
                                                         text: mediaOverlay.isVideo ? "\ue001" : mediaOverlay.isLive ? "\ue000" : ""
-                                                        font.family: mediaGlyphFont.name
+                                                        font.family: "Chitra Media"
                                                         font.pixelSize: width
                                                         color: "#FFFFFF"
                                                         horizontalAlignment: Text.AlignHCenter
@@ -4808,15 +4458,7 @@ ApplicationWindow {
                                 source: "qrc:/CompressedViews.qml"
                                 onLoaded: {
                                     const v = item
-                                    if (!v)
-                                        return
-                                    v.granularity = Qt.binding(() => backend.gridGranularity)
-                                    v.yearSummaries = Qt.binding(() => backend.yearSummaries)
-                                    v.monthSummaries = Qt.binding(() => backend.monthSummaries)
-                                    v.themeObj = Qt.binding(() => theme)
-                                    v.languageKey = Qt.binding(() => translator.language)
                                     v.photosOnly = Qt.binding(() => win.photosOnly)
-                                    v.backendRef = Qt.binding(() => backend)
                                     v.surfaceScale = Qt.binding(() => win.surfaceScale)
                                     v.openYearRequested.connect(function(year) {
                                         backend.recordNavigation()
@@ -4860,7 +4502,7 @@ ApplicationWindow {
                                 radius: 14
                                 color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.9)
                                 border.width: 1
-                                border.color: theme.colors.selection || theme.accent
+                                border.color: theme.colors.selection
 
                                 Label {
                                     id: densePillLabel
@@ -4891,7 +4533,7 @@ ApplicationWindow {
                                 radius: 15
                                 color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.9)
                                 border.width: 1
-                                border.color: theme.colors.selection || theme.accent
+                                border.color: theme.colors.selection
                                 opacity: gridArea.zoomHudVisible && backend.totalCount > 0 ? 1 : 0
                                 visible: opacity > 0.01
                                 Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
@@ -4904,7 +4546,6 @@ ApplicationWindow {
                                     Label {
                                         objectName: "gridZoomHudLabel"
                                         text: {
-                                            const _lang = translator.language
                                             const g = backend.gridGranularity
                                             if (gridArea.detentProgress > 0.08 && gridArea.detentDirection < 0 && !gridArea.isCompressedView)
                                                 return qsTr("→ Months")
@@ -4930,7 +4571,7 @@ ApplicationWindow {
                                         Layout.preferredWidth: 42
                                         Layout.preferredHeight: 4
                                         radius: 2
-                                        color: theme.colors.selection || theme.background
+                                        color: theme.colors.selection
                                         clip: true
                                         Rectangle {
                                             anchors.left: parent.left
@@ -4952,7 +4593,7 @@ ApplicationWindow {
                                         Layout.preferredWidth: zoomResetLbl.implicitWidth + 12
                                         radius: 10
                                         activeFocusOnTab: true
-                                        color: (zoomResetMouse.containsMouse || activeFocus) ? theme.accent : (theme.colors.selection || theme.background)
+                                        color: (zoomResetMouse.containsMouse || activeFocus) ? theme.accent : theme.colors.selection
                                         border.width: activeFocus ? 2 : 0
                                         border.color: theme.foreground
                                         Accessible.role: Accessible.Button
@@ -4973,10 +4614,7 @@ ApplicationWindow {
                                         Label {
                                             id: zoomResetLbl
                                             anchors.centerIn: parent
-                                            text: {
-                                                const _lang = translator.language
-                                                return qsTr("Reset")
-                                            }
+                                            text: qsTr("Reset")
                                             font.pixelSize: 11
                                             font.bold: true
                                             color: (zoomResetMouse.containsMouse || zoomHudResetBtn.activeFocus) ? theme.accentForeground : theme.foreground
@@ -5009,16 +4647,13 @@ ApplicationWindow {
                                 heatmapPinned: backend.heatmapPinned
                                 granularity: backend.gridGranularity
                                 rightToLeft: win.rightToLeft
-                                themeObj: theme
-                                languageKey: translator.language
                                 photosOnly: win.photosOnly
                                 surfaceScale: win.surfaceScale
                                 nearbyTitle: backend.rowModel.nearbyTitle
                                 nearbyCount: backend.rowModel.nearbyCount
 
                                 onJumpToNearbyRequested: {
-                                    if (!scrubberRail.fisheyeDragging && !scrubberRail.heatmapDragging)
-                                        backend.recordNavigation()
+                                    gridArea.noteRailStep()
                                     if (gridArea.isCompressedView) { // only the town's own photos are there
                                         backend.gridGranularity = gridArea.lastGridMode
                                         const generation = gridArea.jumpGeneration
@@ -5030,36 +4665,19 @@ ApplicationWindow {
                                         gridArea.jumpGridToNearby()
                                     }
                                 }
-                                onJumpToYearMonthRequested: function(year, month, label) {
-                                    // One history step per press or click, not per month dragged across.
-                                    if (!scrubberRail.fisheyeDragging && !scrubberRail.heatmapDragging)
-                                        backend.recordNavigation()
-                                    if (gridArea.isCompressedView) {
-                                        const generation = ++gridArea.jumpGeneration
-                                        if (win.activeCompressedView)
-                                            win.activeCompressedView.scrollToYearMonth(year, month)
-                                        Qt.callLater(() => {
-                                            if (generation === gridArea.jumpGeneration)
-                                                scrubberRail.noteJumpSettled()
-                                        })
-                                    } else {
+                                onJumpToYearMonthRequested: (year, month, label) => {
+                                    gridArea.noteRailStep()
+                                    if (gridArea.isCompressedView)
+                                        gridArea.scrollCards(view => view.scrollToYearMonth(year, month))
+                                    else
                                         gridArea.jumpGridToYearMonth(year, month, label)
-                                    }
                                 }
-                                onJumpToYearRequested: function(year) {
-                                    if (!scrubberRail.fisheyeDragging && !scrubberRail.heatmapDragging)
-                                        backend.recordNavigation()
-                                    if (gridArea.isCompressedView) {
-                                        const generation = ++gridArea.jumpGeneration
-                                        if (win.activeCompressedView)
-                                            win.activeCompressedView.scrollToYear(year)
-                                        Qt.callLater(() => {
-                                            if (generation === gridArea.jumpGeneration)
-                                                scrubberRail.noteJumpSettled()
-                                        })
-                                    } else {
+                                onJumpToYearRequested: year => {
+                                    gridArea.noteRailStep()
+                                    if (gridArea.isCompressedView)
+                                        gridArea.scrollCards(view => view.scrollToYear(year))
+                                    else
                                         gridArea.jumpGridToYear(year)
-                                    }
                                 }
                                 onToggleStyleRequested: backend.toggleTimelineStyle()
                                 onToggleHeatmapPinnedRequested: backend.heatmapPinned = !backend.heatmapPinned
@@ -5094,7 +4712,7 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         horizontalAlignment: Text.AlignHCenter
                                         wrapMode: Text.Wrap
-                                        color: theme.colors.muted || theme.foreground
+                                        color: theme.colors.muted
                                         text: qsTr("Your photos stay in iCloud.")
                                     }
                                     Rectangle {
@@ -5126,9 +4744,6 @@ ApplicationWindow {
                                 sourceComponent: SearchState {
                                     problem: backend.search.problem
                                     person: backend.search.problemPerson
-                                    themeObj: theme
-                                    languageKey: translator.language
-                                    backendRef: backend
                                     onDiagnosticsRequested: debugDialog.open()
                                     onIndexRequested: kind => indexDialog.ask(kind)
                                 }
@@ -5153,9 +4768,6 @@ ApplicationWindow {
                                 }
                                 onLoaded: {
                                     const view = win.activePeopleView
-                                    view.themeObj = Qt.binding(() => theme)
-                                    view.languageKey = Qt.binding(() => translator.language)
-                                    view.backendRef = backend
                                     view.surfaceScale = Qt.binding(() => win.surfaceScale)
                                     view.people = backend.people
                                     view.indexRequested.connect(() => indexDialog.ask("faces"))
@@ -5202,9 +4814,8 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.Wrap
-                                    color: theme.colors.muted || theme.foreground
+                                    color: theme.colors.muted
                                     text: {
-                                        const _lang = translator.language
                                         if (backend.authState === "sidecar_missing")
                                             return qsTr("Part of Chitra is missing, so it can’t sync. Reinstall Chitra.")
                                         if (backend.authState === "library_not_lockable")
@@ -5226,8 +4837,8 @@ ApplicationWindow {
                                     spacing: 10
 
                                     PrimaryButton {
-                                        id: emptySignInBtn
                                         objectName: "emptySignInButton"
+                                        focusPolicy: Qt.NoFocus
                                         visible: win.signInAvailable
                                         text: backend.authState === "needs_2fa"
                                               ? qsTr("Enter Code")
@@ -5241,10 +4852,9 @@ ApplicationWindow {
 
                                     PrimaryButton {
                                         objectName: "emptyShowBothButton"
+                                        focusPolicy: Qt.NoFocus
                                         visible: win.viewLibrary !== "both"
                                         text: qsTr("Show Both Libraries")
-                                        Keys.onReturnPressed: clicked()
-                                        Keys.onEnterPressed: clicked()
                                         onClicked: backend.library = "both"
                                     }
 
@@ -5255,9 +4865,6 @@ ApplicationWindow {
                                                  && backend.activeView === "all"
                                         text: qsTr("Explore Sample Library")
                                         Accessible.description: qsTr("Opens a sample library without signing in. Changes aren’t saved.")
-                                        focusPolicy: Qt.StrongFocus
-                                        Keys.onReturnPressed: clicked()
-                                        Keys.onEnterPressed: clicked()
                                         onClicked: backend.exploreSampleLibrary()
                                     }
                                 }
@@ -5273,7 +4880,6 @@ ApplicationWindow {
                     surfaceScale: win.surfaceScale
                     barHeight: win.gridBarHeight
                     sidebarButtonInset: win.sidebarButtonInset
-                    glyphFamily: mediaGlyphFont.name
                     glyphChevronLeft: win.glyphChevronLeft
                     glyphChevronRight: win.glyphChevronRight
                     glyphCopy: win.glyphCopy
@@ -5308,24 +4914,10 @@ ApplicationWindow {
                         id: mapViewLoader
                         objectName: "mapViewLoader"
                         anchors.fill: parent
-                        active: backend.activeView === "map"
+                        active: backend.activeView === "map" && backend.mapController !== null
                         source: "qrc:/MapView.qml"
                         onLoaded: {
                             const m = win.activeMapView
-                            if (!m)
-                                return
-                            m.controller = Qt.binding(() => backend.mapController)
-                            m.backendRef = Qt.binding(() => backend)
-                            m.backgroundColor = Qt.binding(() => theme.background)
-                            m.surfaceColor = Qt.binding(() => theme.colors.lighter_background || theme.background)
-                            m.foregroundColor = Qt.binding(() => theme.foreground)
-                            m.mutedColor = Qt.binding(() => theme.colors.muted || theme.foreground)
-                            m.selectionColor = Qt.binding(() => theme.colors.selection || theme.background)
-                            m.accentColor = Qt.binding(() => theme.accent)
-                            m.accentForegroundColor = Qt.binding(() => theme.accentForeground)
-                            m.lightTheme = Qt.binding(() => theme.light)
-                            m.cornerRadius = Qt.binding(() => theme.radius)
-                            m.languageKey = Qt.binding(() => translator.language)
                             m.surfaceScale = Qt.binding(() => win.surfaceScale)
                             m.barHeight = Qt.binding(() => win.gridBarHeight)
                             m.backText = Qt.binding(() => win.backText(backend.backTarget))
@@ -5347,9 +4939,6 @@ ApplicationWindow {
                 Layout.preferredWidth: win.infoDrawerWidth
                 sourceComponent: InfoPanel {
                     details: backend.info?.details
-                    themeObj: theme
-                    lightTheme: theme.light
-                    languageKey: translator.language
                     surfaceScale: win.surfaceScale
                     fileOpen: Boolean(backend.info?.fileOpen)
                     onCopyCoordinates: backend.copyInfoCoordinates()
@@ -5463,7 +5052,7 @@ ApplicationWindow {
                 width: active ? 4 : 3
                 height: active ? 44 : 36
                 radius: width / 2
-                color: active ? theme.accent : (theme.colors.muted || theme.foreground)
+                color: active ? theme.accent : theme.colors.muted
                 opacity: active ? 1.0 : 0.55
                 Behavior on height { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                 Behavior on opacity { enabled: theme.animations; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
@@ -5517,6 +5106,7 @@ ApplicationWindow {
         SecondaryButton {
             id: showSidebarButton
             objectName: "showSidebarButton"
+            focusPolicy: Qt.NoFocus
             visible: !win.sidebarShown
             anchors.left: parent.left
             anchors.leftMargin: 12
@@ -5548,104 +5138,85 @@ ApplicationWindow {
             }
         }
 
-        // Undo for a batch on its way to iCloud (Q29): nothing is sent until it closes.
-        Rectangle {
-            id: uploadUndoToast
-            objectName: "uploadUndoToast"
-            visible: Boolean(backend.uploads?.undoText)
+        component Toast: Rectangle {
+            default property alias content: toastRow.data
+            readonly property alias hovered: toastHover.hovered
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: noticeToast.visible ? noticeToast.top : parent.bottom
-            anchors.bottomMargin: noticeToast.visible ? 8 : 20
-            z: 20
-            width: Math.min(parent.width - 48, undoRow.implicitWidth + 24)
-            height: Math.max(40, undoRow.implicitHeight + 14)
-            radius: Math.min(12, theme.radius)
-            color: theme.colors.lighter_background || theme.background
-            border.width: 1
-            border.color: theme.colors.selection || theme.accent
-            HoverHandler {
-                onHoveredChanged: backend.uploads?.holdUndo(hovered)
-            }
-
-            RowLayout {
-                id: undoRow
-                anchors.fill: parent
-                anchors.leftMargin: 14
-                anchors.rightMargin: 10
-                spacing: 12
-                Label {
-                    objectName: "uploadUndoText"
-                    Layout.fillWidth: true
-                    font.pixelSize: 13
-                    color: theme.foreground
-                    textFormat: Text.PlainText
-                    text: backend.uploads?.undoText ?? ""
-                }
-                SecondaryButton {
-                    objectName: "uploadUndoButton"
-                    implicitHeight: 28
-                    leftPadding: 10
-                    rightPadding: 10
-                    text: qsTr("Undo")
-                    Accessible.description: qsTr("Don’t add these files (Ctrl+Z)")
-                    onClicked: backend.uploads?.undo()
-                }
-            }
-        }
-
-        // Window-level floating toast pill for transient notices/errors (visible in both Grid and Viewer)
-        Rectangle {
-            id: noticeToast
-            objectName: "noticeToast"
-            visible: backend.errorMessage !== "" || backend.noticeMessage !== ""
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 20
             z: 20
             width: Math.min(parent.width - 48, toastRow.implicitWidth + 24)
             height: Math.max(40, toastRow.implicitHeight + 14)
             radius: Math.min(12, theme.radius)
-            color: theme.colors.lighter_background || theme.background
+            color: theme.colors.lighter_background
             border.width: 1
-            border.color: backend.errorMessage !== ""
-                          ? (theme.colors.red || theme.accent)
-                          : (theme.colors.selection || theme.accent)
-
+            border.color: theme.colors.selection
+            HoverHandler { id: toastHover }
             RowLayout {
                 id: toastRow
                 anchors.fill: parent
                 anchors.leftMargin: 14
                 anchors.rightMargin: 10
                 spacing: 12
+            }
+        }
+        component ToastText: Label {
+            Layout.fillWidth: true
+            font.pixelSize: 13
+            textFormat: Text.PlainText
+        }
+        component ToastButton: SecondaryButton {
+            implicitHeight: 28
+            leftPadding: 10
+            rightPadding: 10
+            focusPolicy: Qt.NoFocus
+        }
 
-                Label {
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: Math.max(200, win.width - 180)
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 13
-                    color: backend.errorMessage !== "" ? (theme.colors.red || theme.foreground) : theme.foreground
-                    textFormat: Text.PlainText
-                    text: backend.errorMessage !== "" ? backend.errorMessage : backend.noticeMessage
-                }
+        // Undo for a batch on its way to iCloud (Q29): nothing is sent until it closes.
+        Toast {
+            id: uploadUndoToast
+            objectName: "uploadUndoToast"
+            visible: Boolean(backend.uploads?.undoText)
+            anchors.bottom: noticeToast.visible ? noticeToast.top : parent.bottom
+            anchors.bottomMargin: noticeToast.visible ? 8 : 20
+            onHoveredChanged: backend.uploads?.holdUndo(hovered)
 
-                SecondaryButton {
-                    objectName: "undoRemovalButton"
-                    visible: Boolean(backend.albumRemoval?.canUndo)
-                    implicitHeight: 28
-                    leftPadding: 10
-                    rightPadding: 10
-                    text: qsTr("Undo")
-                    Accessible.description: qsTr("Adds the photos to the album again (Ctrl+Z)")
-                    onClicked: backend.albumRemoval?.undo()
-                }
-                SecondaryButton {
-                    objectName: "toastDismissButton"
-                    implicitHeight: 28
-                    leftPadding: 10
-                    rightPadding: 10
-                    text: qsTr("Dismiss")
-                    onClicked: backend.clearNotice()
-                }
+            ToastText {
+                objectName: "uploadUndoText"
+                text: backend.uploads?.undoText ?? ""
+            }
+            ToastButton {
+                objectName: "uploadUndoButton"
+                text: qsTr("Undo")
+                Accessible.description: qsTr("Don’t add these files (Ctrl+Z)")
+                onClicked: backend.uploads?.undo()
+            }
+        }
+
+        // Window-level floating toast pill for transient notices/errors (visible in both Grid and Viewer)
+        Toast {
+            id: noticeToast
+            objectName: "noticeToast"
+            visible: backend.errorMessage !== "" || backend.noticeMessage !== ""
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 20
+            border.color: backend.errorMessage !== "" ? theme.colors.red : theme.colors.selection
+
+            ToastText {
+                Layout.maximumWidth: Math.max(200, win.width - 180)
+                wrapMode: Text.Wrap
+                color: backend.errorMessage !== "" ? theme.colors.red : theme.foreground
+                text: backend.errorMessage !== "" ? backend.errorMessage : backend.noticeMessage
+            }
+            ToastButton {
+                objectName: "undoRemovalButton"
+                visible: Boolean(backend.albumRemoval?.canUndo)
+                text: qsTr("Undo")
+                Accessible.description: qsTr("Adds the photos to the album again (Ctrl+Z)")
+                onClicked: backend.albumRemoval?.undo()
+            }
+            ToastButton {
+                objectName: "toastDismissButton"
+                text: qsTr("Dismiss")
+                onClicked: backend.clearNotice()
             }
         }
 
@@ -5688,9 +5259,9 @@ ApplicationWindow {
                 anchors.fill: ghostFrame
                 rotation: 6
                 radius: ghostFrame.radius
-                color: theme.colors.lighter_background || theme.background
+                color: theme.colors.lighter_background
                 border.width: 1
-                border.color: theme.colors.selection || theme.foreground
+                border.color: theme.colors.selection
             }
 
             Rectangle {
@@ -5708,7 +5279,7 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.margins: 10
                 radius: Math.min(8, theme.radius)
-                color: theme.colors.selection || theme.background
+                color: theme.colors.selection
                 border.width: 2
                 border.color: theme.accent
                 clip: true
@@ -5754,179 +5325,96 @@ ApplicationWindow {
         }
     }
 
+    // One that comes and goes at once, and only with an answer or Escape.
+    component QuestionDialog: SheetDialog {
+        property bool asking: false // what opens and closes it, unless something calls open()
+        closePolicy: Popup.CloseOnEscape
+        enter: null
+        exit: null
+        onAskingChanged: if (asking) open(); else close()
+    }
+
     // Apple Account Sign-In Dialog
-    Dialog {
+    SheetDialog {
         id: signInDialog
         objectName: "signInDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
+        loaderName: "signInSheetLoader"
+        source: "qrc:/SignInSheet.qml"
         width: Math.min(428, win.width - 48)
         title: qsTr("Sign in to iCloud Photos")
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+        onSheetLoaded: {
+            sheet.submitted.connect(accept)
+            sheet.cancelled.connect(reject)
         }
-        property bool everOpened: false
-        onAboutToShow: everOpened = true
-        onOpened: win.signInSheet.reset()
-        onClosed: win.signInSheet.clear()
-        onAccepted: win.signInSheet.signIn()
-
-        contentItem: Loader {
-            id: signInSheetLoader
-            objectName: "signInSheetLoader"
-            active: signInDialog.everOpened
-            source: "qrc:/SignInSheet.qml"
-            onLoaded: {
-                const sheet = win.signInSheet
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.submitted.connect(signInDialog.accept)
-                sheet.cancelled.connect(signInDialog.reject)
-            }
-        }
+        onOpened: sheet.reset()
+        onClosed: sheet.clear()
+        onAccepted: sheet.signIn()
     }
 
     // 2FA Verification Dialog
-    Dialog {
+    SheetDialog {
         id: twoFactorDialog
         objectName: "twoFactorDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
+        loaderName: "twoFactorSheetLoader"
+        source: "qrc:/TwoFactorSheet.qml"
         width: Math.min(388, win.width - 48)
         title: qsTr("Two-Factor Verification")
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+        onSheetLoaded: {
+            sheet.submitted.connect(accept)
+            sheet.cancelled.connect(reject)
         }
-        property bool everOpened: false
-        onAboutToShow: everOpened = true
-        onOpened: win.twoFactorSheet.reset()
-        onClosed: win.twoFactorSheet.clear()
-        onAccepted: win.twoFactorSheet.verify()
-
-        contentItem: Loader {
-            id: twoFactorSheetLoader
-            objectName: "twoFactorSheetLoader"
-            active: twoFactorDialog.everOpened
-            source: "qrc:/TwoFactorSheet.qml"
-            onLoaded: {
-                const sheet = win.twoFactorSheet
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.submitted.connect(twoFactorDialog.accept)
-                sheet.cancelled.connect(twoFactorDialog.reject)
-            }
-        }
+        onOpened: sheet.reset()
+        onClosed: sheet.clear()
+        onAccepted: sheet.verify()
     }
 
     // Signed in to another Apple Account than the one this library came from. Escape is Cancel.
-    Dialog {
+    SheetDialog {
         id: accountDialog
         objectName: "accountDialog"
-        anchors.centerIn: Overlay.overlay
+        loaderName: "accountSheetLoader"
+        source: "qrc:/AccountMismatchSheet.qml"
         width: Math.min(488, win.width - 48)
-        modal: true
         closePolicy: Popup.CloseOnEscape
         title: qsTr("Different Apple Account")
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
         // Signing out clears the address while the dialog is still fading.
         property string appleId: ""
-        property bool everOpened: false
-        onAboutToShow: {
-            appleId = backend.appleId
-            everOpened = true
+        onAboutToShow: appleId = backend.appleId
+        onSheetLoaded: {
+            sheet.appleId = Qt.binding(() => appleId)
+            sheet.confirmed.connect(accept)
+            sheet.cancelled.connect(reject)
         }
-        onOpened: win.accountSheet.focusDefault()
+        onOpened: sheet.focusDefault()
         onAccepted: backend.clearLibrary()
         onRejected: backend.signOut()
-
-        contentItem: Loader {
-            id: accountSheetLoader
-            objectName: "accountSheetLoader"
-            active: accountDialog.everOpened
-            source: "qrc:/AccountMismatchSheet.qml"
-            onLoaded: {
-                const sheet = win.accountSheet
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.appleId = Qt.binding(() => accountDialog.appleId)
-                sheet.clearRequested.connect(accountDialog.accept)
-                sheet.keepRequested.connect(accountDialog.reject)
-            }
-        }
     }
 
     // Folders and batches over 50 ask before anything goes to iCloud (Q29).
-    Dialog {
+    QuestionDialog {
         id: uploadConfirmDialog
         objectName: "uploadConfirmDialog"
-        anchors.centerIn: Overlay.overlay
+        loaderName: "uploadConfirmSheetLoader"
+        source: "qrc:/UploadConfirmSheet.qml"
         width: Math.min(468, win.width - 48)
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        enter: null
-        exit: null
         title: backend.uploads?.confirmPost ? qsTr("Post to Shared Album") : qsTr("Add to iCloud")
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        Connections {
-            target: backend.uploads
-            function onConfirmChanged() {
-                if (backend.uploads?.confirmText !== "")
-                    uploadConfirmDialog.open()
-                else
-                    uploadConfirmDialog.close()
-            }
-        }
-        property bool everOpened: false
-        onAboutToShow: everOpened = true
+        asking: Boolean(backend.uploads?.confirmText)
+        onSheetLoaded: sheet.cancelled.connect(reject)
         // Once the sheet's bindings have caught up with the question: opened again, it may ask for
         // a name where it last asked about a post, and its field would still be hidden.
-        onOpened: Qt.callLater(() => win.uploadConfirmSheet.reset())
+        onOpened: Qt.callLater(() => sheet.reset())
         onRejected: backend.uploads?.confirm(false)
-
-        contentItem: Loader {
-            id: uploadConfirmSheetLoader
-            objectName: "uploadConfirmSheetLoader"
-            active: uploadConfirmDialog.everOpened
-            source: "qrc:/UploadConfirmSheet.qml"
-            onLoaded: {
-                const sheet = win.uploadConfirmSheet
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.cancelled.connect(uploadConfirmDialog.reject)
-            }
-        }
     }
 
     // Confirm moving one iCloud photo or video, or a selection, to Recently Deleted (F2.4, Q41).
-    Dialog {
+    QuestionDialog {
         id: deleteDialog
         objectName: "deleteDialog"
-        anchors.centerIn: Overlay.overlay
+        loaderName: "deleteSheetLoader"
+        source: "qrc:/DeletePhotoSheet.qml"
         width: Math.min(468, win.width - 48)
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        enter: null
-        exit: null
         title: several ? qsTr("Delete %Ln Photos", "", targetIds.length)
                        : targetIsVideo ? qsTr("Delete Video") : qsTr("Delete Photo")
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
         property var targetIds: []
         readonly property bool several: targetIds.length > 1
         property string targetFilename: ""
@@ -5943,51 +5431,30 @@ ApplicationWindow {
             }
         }
 
-        property bool everOpened: false
-        onAboutToShow: everOpened = true
-        onOpened: win.deleteSheet.focusDefault()
-        onAccepted: backend.deleteAssets(targetIds)
-
-        contentItem: Loader {
-            id: deleteSheetLoader
-            objectName: "deleteSheetLoader"
-            active: deleteDialog.everOpened
-            source: "qrc:/DeletePhotoSheet.qml"
-            onLoaded: {
-                const sheet = win.deleteSheet
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.filename = Qt.binding(() => deleteDialog.targetFilename)
-                sheet.isVideo = Qt.binding(() => deleteDialog.targetIsVideo)
-                sheet.count = Qt.binding(() => deleteDialog.targetIds.length)
-                sheet.inAlbum = Qt.binding(() => deleteDialog.albumId !== "")
-                sheet.canRemove = Qt.binding(() => backend.canAlbums)
-                sheet.confirmed.connect(deleteDialog.accept)
-                sheet.removeChosen.connect(() => {
-                    deleteDialog.close()
-                    backend.albumRemoval?.removeFrom(deleteDialog.albumId, deleteDialog.albumTitle, deleteDialog.targetIds)
-                })
-                sheet.cancelled.connect(deleteDialog.reject)
-            }
+        onSheetLoaded: {
+            sheet.filename = Qt.binding(() => targetFilename)
+            sheet.isVideo = Qt.binding(() => targetIsVideo)
+            sheet.count = Qt.binding(() => targetIds.length)
+            sheet.inAlbum = Qt.binding(() => albumId !== "")
+            sheet.confirmed.connect(accept)
+            sheet.removeChosen.connect(() => {
+                close()
+                backend.albumRemoval?.removeFrom(albumId, albumTitle, targetIds)
+            })
+            sheet.cancelled.connect(reject)
         }
+        onOpened: sheet.focusDefault()
+        onAccepted: backend.deleteAssets(targetIds)
     }
 
     // Confirm deleting one of the user's albums; its photos stay (Q63).
-    Dialog {
+    QuestionDialog {
         id: deleteAlbumDialog
         objectName: "deleteAlbumDialog"
-        anchors.centerIn: Overlay.overlay
+        loaderName: "deleteAlbumSheetLoader"
+        source: "qrc:/DeleteAlbumSheet.qml"
         width: Math.min(468, win.width - 48)
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        enter: null
-        exit: null
         title: qsTr("Delete Album")
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
         property string albumId: ""
         property string albumTitle: ""
 
@@ -6008,325 +5475,148 @@ ApplicationWindow {
             }
         }
 
-        property bool everOpened: false
-        onAboutToShow: everOpened = true
-        onOpened: win.deleteAlbumSheet.focusDefault()
-        onAccepted: backend.deleteAlbum(albumId)
-
-        contentItem: Loader {
-            id: deleteAlbumSheetLoader
-            objectName: "deleteAlbumSheetLoader"
-            active: deleteAlbumDialog.everOpened
-            source: "qrc:/DeleteAlbumSheet.qml"
-            onLoaded: {
-                const sheet = win.deleteAlbumSheet
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.albumTitle = Qt.binding(() => deleteAlbumDialog.albumTitle)
-                sheet.confirmed.connect(deleteAlbumDialog.accept)
-                sheet.cancelled.connect(deleteAlbumDialog.reject)
-            }
+        onSheetLoaded: {
+            sheet.albumTitle = Qt.binding(() => albumTitle)
+            sheet.confirmed.connect(accept)
+            sheet.cancelled.connect(reject)
         }
+        onOpened: sheet.focusDefault()
+        onAccepted: backend.deleteAlbum(albumId)
     }
 
     // Confirm removing posts from a Shared Album, where they go for everyone (Q69).
-    Dialog {
+    QuestionDialog {
         id: removePostsDialog
         objectName: "removePostsDialog"
-        anchors.centerIn: Overlay.overlay
+        loaderName: "removePostsSheetLoader"
+        source: "qrc:/RemovePostsSheet.qml"
         width: Math.min(468, win.width - 48)
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        enter: null
-        exit: null
         title: qsTr("Remove from Album")
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+        asking: Boolean(backend.albumRemoval?.asking)
+        onSheetLoaded: {
+            sheet.confirmed.connect(backend.albumRemoval?.confirm) // which closes it
+            sheet.cancelled.connect(close)
         }
-        Connections {
-            target: backend.albumRemoval
-            function onChanged() {
-                if (backend.albumRemoval?.asking)
-                    removePostsDialog.open()
-                else
-                    removePostsDialog.close()
-            }
-        }
-
-        property bool everOpened: false
-        onAboutToShow: everOpened = true
-        onOpened: win.removePostsSheet.focusDefault()
+        onOpened: sheet.focusDefault()
         // Escape, or anything else that closes it; does nothing once the removal is on its way.
         onClosed: backend.albumRemoval?.cancel()
-
-        contentItem: Loader {
-            id: removePostsSheetLoader
-            objectName: "removePostsSheetLoader"
-            active: removePostsDialog.everOpened
-            source: "qrc:/RemovePostsSheet.qml"
-            onLoaded: {
-                const sheet = win.removePostsSheet
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.albumTitle = Qt.binding(() => backend.albumRemoval?.title)
-                sheet.count = Qt.binding(() => backend.albumRemoval?.count)
-                sheet.leftOut = Qt.binding(() => backend.albumRemoval?.leftOut)
-                sheet.confirmed.connect(backend.albumRemoval?.confirm) // which closes it
-                sheet.cancelled.connect(removePostsDialog.close)
-            }
-        }
     }
 
     // Redacted Debug Log & Cache Info Dialog (D)
-    Dialog {
+    SheetDialog {
         id: debugDialog
-        onClosed: win.restoreApplicationMenuFocus()
         objectName: "debugDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
+        loaderName: "debugSheetLoader"
+        source: "qrc:/DiagnosticsSheet.qml"
         title: qsTr("Diagnostics & Cache")
         // A fixed width and a log that scrolls: the log, up to 200 entries, never sizes it.
         width: Math.min(win.sheetSize(560, 760), win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+        onAboutToShow: backend.refreshCacheStats()
+        onSheetLoaded: {
+            sheet.shown = Qt.binding(() => visible)
+            sheet.logHeight = Qt.binding(() => win.sheetSize(160, 340))
+            sheet.closeRequested.connect(close)
         }
-        property bool everOpened: false
-        onAboutToShow: {
-            everOpened = true
-            backend.refreshCacheStats()
-        }
-        onOpened: win.debugSheet.reset()
-
-        contentItem: Loader {
-            id: debugSheetLoader
-            objectName: "debugSheetLoader"
-            active: debugDialog.everOpened
-            source: "qrc:/DiagnosticsSheet.qml"
-            onLoaded: {
-                const sheet = win.debugSheet
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.shown = Qt.binding(() => debugDialog.visible)
-                sheet.logHeight = Qt.binding(() => win.sheetSize(160, 340))
-                sheet.closeRequested.connect(debugDialog.close)
-            }
-        }
+        onOpened: sheet.reset()
+        onClosed: win.restoreApplicationMenuFocus()
     }
 
-    // Preferences (Ctrl+, or the sidebar's gear): an in-window sheet whose content loads
-    // on first open, so it costs no memory or startup time until then.
-    Dialog {
+    // Preferences (Ctrl+, or the sidebar's gear).
+    SheetDialog {
         id: preferencesDialog
-        onClosed: win.restoreApplicationMenuFocus()
         objectName: "preferencesDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
+        loaderName: "preferencesLoader"
+        source: "qrc:/PreferencesSheet.qml"
         title: qsTr("Preferences")
         width: Math.min(win.sheetSize(720, 920), win.width - 48)
         height: Math.min(win.sheetSize(640, 760), win.height - 48) // tall enough to show most of the one page
-        property bool everOpened: false
         function openSection(id) {
             everOpened = true // loads the sheet
-            win.preferencesSheet.jumpTo(id)
+            sheet.jumpTo(id)
             open()
         }
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+        onSheetLoaded: {
+            sheet.glyphReset = win.glyphReset
+            sheet.closeRequested.connect(close)
         }
-        onAboutToShow: everOpened = true
-        onOpened: if (win.preferencesSheet) win.preferencesSheet.focusSections()
-
-        Loader {
-            id: preferencesLoader
-            objectName: "preferencesLoader"
-            anchors.fill: parent
-            active: preferencesDialog.everOpened
-            source: "qrc:/PreferencesSheet.qml"
-            onLoaded: {
-                const sheet = win.preferencesSheet
-                sheet.glyphFont = Qt.binding(() => mediaGlyphFont.name)
-                sheet.glyphReset = win.glyphReset
-                sheet.backendRef = backend
-                sheet.themeObj = Qt.binding(() => theme)
-                sheet.languageKey = Qt.binding(() => translator.language)
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.closeRequested.connect(preferencesDialog.close)
-                if (preferencesDialog.opened)
-                    sheet.focusSections()
-            }
-        }
+        onOpened: sheet.focusSections()
+        onClosed: win.restoreApplicationMenuFocus()
     }
 
     // Sign out, or remove the library an earlier sign-out kept: from the cloud's popover.
-    Dialog {
+    QuestionDialog {
         id: signOutDialog
         objectName: "signOutDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        enter: null
-        exit: null
+        loaderName: "signOutLoader"
+        source: "qrc:/SignOutSheet.qml"
         property bool removeOnly: false
-        property bool everOpened: false
         title: removeOnly ? qsTr("Remove the library from this computer?") : qsTr("Sign out of iCloud?")
         width: Math.min(460, win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
         function ask(remove: bool) {
             removeOnly = remove
             open()
         }
-        onAboutToShow: {
-            everOpened = true
-            backend.refreshCacheStats()
+        onAboutToShow: backend.refreshCacheStats()
+        onSheetLoaded: {
+            sheet.removeOnly = Qt.binding(() => removeOnly)
+            sheet.closeRequested.connect(close)
         }
-        onOpened: if (win.signOutSheet) win.signOutSheet.reset()
-
-        contentItem: Loader {
-            id: signOutLoader
-            objectName: "signOutLoader"
-            active: signOutDialog.everOpened
-            source: "qrc:/SignOutSheet.qml"
-            onLoaded: {
-                const sheet = win.signOutSheet
-                sheet.backendRef = backend
-                sheet.themeObj = Qt.binding(() => theme)
-                sheet.languageKey = Qt.binding(() => translator.language)
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.removeOnly = Qt.binding(() => signOutDialog.removeOnly)
-                sheet.closeRequested.connect(signOutDialog.close)
-                if (signOutDialog.opened)
-                    sheet.reset()
-            }
-        }
+        onOpened: sheet.reset()
     }
 
     // Set up search, or look at more photos (#467): from a search without photos and from People.
-    Dialog {
+    QuestionDialog {
         id: indexDialog
         objectName: "indexDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        enter: null
-        exit: null
+        loaderName: "indexSheetLoader"
+        source: "qrc:/IndexSheet.qml"
         property string kind: "faces"
-        property bool everOpened: false
-        title: !backend.indexRunning && win.indexSheet && win.indexSheet.ready && !win.indexSheet.setup
-               ? qsTr("Index more photos?") : qsTr("Index your photos?")
+        title: !backend.indexRunning && sheet?.ready && !sheet.setup ? qsTr("Index more photos?") : qsTr("Index your photos?")
         width: Math.min(480, win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
         function ask(what: string) {
             kind = what
             open()
         }
-        onAboutToShow: {
-            everOpened = true
-            backend.indexJob.check(kind)
+        onAboutToShow: backend.indexJob.check(kind)
+        onSheetLoaded: {
+            sheet.kind = Qt.binding(() => kind)
+            sheet.closeRequested.connect(close)
         }
-        onOpened: if (win.indexSheet) win.indexSheet.reset()
+        onOpened: sheet.reset()
         onClosed: backend.indexJob.cancelCheck()
-
-        contentItem: Loader {
-            id: indexSheetLoader
-            objectName: "indexSheetLoader"
-            active: indexDialog.everOpened
-            source: "qrc:/IndexSheet.qml"
-            onLoaded: {
-                const sheet = win.indexSheet
-                sheet.backendRef = backend
-                sheet.themeObj = Qt.binding(() => theme)
-                sheet.languageKey = Qt.binding(() => translator.language)
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.kind = Qt.binding(() => indexDialog.kind)
-                sheet.closeRequested.connect(indexDialog.close)
-                if (indexDialog.opened)
-                    sheet.reset()
-            }
-        }
     }
 
     // An album another program proposes (#436): the sheet exists only while it is asked about.
-    Dialog {
+    QuestionDialog {
         id: albumProposalDialog
         objectName: "albumProposalDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        enter: null
-        exit: null
+        loaderName: "albumProposalLoader"
+        source: "qrc:/AlbumProposalSheet.qml"
+        keepsSheet: false
         title: qsTr("New Album")
         width: Math.min(win.sheetSize(580, 780), win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        Connections {
-            target: backend.albumProposal
-            function onChanged() {
-                if (backend.albumProposal?.asking)
-                    albumProposalDialog.open()
-                else
-                    albumProposalDialog.close()
-            }
-        }
-        onOpened: if (win.albumProposalSheet) win.albumProposalSheet.focusPhotos()
+        asking: Boolean(backend.albumProposal?.asking)
+        onOpened: sheet.focusPhotos()
         // Escape, or anything else that closes it; does nothing once it was answered.
         onClosed: backend.albumProposal?.cancel()
-
-        contentItem: Loader {
-            id: albumProposalLoader
-            objectName: "albumProposalLoader"
-            active: albumProposalDialog.visible
-            source: "qrc:/AlbumProposalSheet.qml"
-            onLoaded: {
-                const sheet = win.albumProposalSheet
-                sheet.backendRef = backend
-                sheet.themeObj = Qt.binding(() => theme)
-                sheet.languageKey = Qt.binding(() => translator.language)
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.proposal = backend.albumProposal
-                if (albumProposalDialog.opened)
-                    sheet.focusPhotos()
-            }
-        }
     }
 
     // Add to Album (#573): the sheet exists only while it is open.
-    Dialog {
+    QuestionDialog {
         id: albumPickerDialog
         objectName: "albumPickerDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        enter: null
-        exit: null
+        loaderName: "albumPickerLoader"
+        source: "qrc:/AlbumPickerSheet.qml"
+        keepsSheet: false
         // How many photos a click on an album adds, before that click.
         readonly property int photoCount: backend.albumPicker?.count ?? 0
-        readonly property string postTitle: win.albumPickerSheet ? win.albumPickerSheet.postTitle : ""
+        readonly property string postTitle: sheet?.postTitle ?? ""
         title: postTitle !== "" ? qsTr("Post %Ln Photos to “%1”?", "", photoCount).arg(postTitle)
-               : photoCount === 0 || (win.albumPickerSheet && win.albumPickerSheet.naming)
+               : photoCount === 0 || sheet?.naming
                ? qsTr("New Album") : qsTr("Add %Ln Photos to an Album", "", photoCount)
         // Someone else's album title is text, never HTML, and none is long enough to hide the question.
         Binding { target: albumPickerDialog.header; property: "textFormat"; value: Text.PlainText }
@@ -6334,22 +5624,13 @@ ApplicationWindow {
         Binding { target: albumPickerDialog.header; property: "maximumLineCount"; value: 3 }
         width: Math.min(win.sheetSize(440, 520), win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+        asking: Boolean(backend.albumPicker?.asking)
+        onSheetLoaded: {
+            sheet.glyphPlus = win.glyphPlus
+            sheet.visibleRows = Qt.binding(() => win.sheetSize(8, 12))
+            sheet.cancelled.connect(close)
         }
-        Connections {
-            target: backend.albumPicker
-            function onChanged() {
-                if (backend.albumPicker?.asking)
-                    albumPickerDialog.open()
-                else
-                    albumPickerDialog.close()
-            }
-        }
-        onOpened: if (win.albumPickerSheet) win.albumPickerSheet.start()
+        onOpened: sheet.start()
         // Escape, or anything else that closes it; does nothing once the photos are on their way.
         onClosed: {
             backend.albumPicker?.cancel()
@@ -6357,121 +5638,41 @@ ApplicationWindow {
             if (sidebar.newAlbumFocused)
                 win.focusVisibleContent()
         }
-
-        contentItem: Loader {
-            id: albumPickerLoader
-            objectName: "albumPickerLoader"
-            active: albumPickerDialog.visible
-            source: "qrc:/AlbumPickerSheet.qml"
-            onLoaded: {
-                const sheet = win.albumPickerSheet
-                sheet.backendRef = backend
-                sheet.languageKey = Qt.binding(() => translator.language)
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.glyphFont = Qt.binding(() => mediaGlyphFont.name)
-                sheet.glyphPlus = win.glyphPlus
-                sheet.visibleRows = Qt.binding(() => win.sheetSize(8, 12))
-                sheet.picker = backend.albumPicker
-                sheet.cancelled.connect(albumPickerDialog.close)
-                if (albumPickerDialog.opened)
-                    sheet.start()
-            }
-        }
     }
 
-    // Go to date (Ctrl+G): a small box whose content loads on first open, as Preferences does.
-    Dialog {
+    // Go to date (Ctrl+G).
+    SheetDialog {
         id: goToDateDialog
         objectName: "goToDateDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
+        loaderName: "goToDateLoader"
+        source: "qrc:/GoToDateSheet.qml"
         title: qsTr("Go to Date")
         width: Math.min(428, win.width - 48)
         // No transitions: keys typed straight after Ctrl+G, or after Return, must not reach
         // the grid's shortcuts (or the box) while it fades.
         enter: null
         exit: null
-        property bool everOpened: false
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+        onSheetLoaded: {
+            sheet.closeRequested.connect(close)
+            // After a jump the grid takes the keys, so Return opens the photo rather than
+            // pressing the sidebar row or button that had focus; Cancel restores that.
+            sheet.went.connect(() => {
+                close()
+                gridArea.forceActiveFocus(Qt.OtherFocusReason)
+            })
         }
-        onAboutToShow: everOpened = true
-        onOpened: if (win.goToDateSheet) win.goToDateSheet.focusField()
-
-        Loader {
-            id: goToDateLoader
-            objectName: "goToDateLoader"
-            anchors.fill: parent
-            active: goToDateDialog.everOpened
-            source: "qrc:/GoToDateSheet.qml"
-            onLoaded: {
-                const sheet = win.goToDateSheet
-                sheet.backendRef = backend
-                sheet.themeObj = Qt.binding(() => theme)
-                sheet.languageKey = Qt.binding(() => translator.language)
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                sheet.closeRequested.connect(goToDateDialog.close)
-                // After a jump the grid takes the keys, so Return opens the photo rather than
-                // pressing the sidebar row or button that had focus; Cancel restores that.
-                sheet.went.connect(() => {
-                    goToDateDialog.close()
-                    gridArea.forceActiveFocus(Qt.OtherFocusReason)
-                })
-                if (goToDateDialog.opened)
-                    sheet.focusField()
-            }
-        }
+        onOpened: sheet.focusField()
     }
 
-    Dialog {
+    SheetDialog {
         id: aboutDialog
         objectName: "aboutDialog"
-        anchors.centerIn: Overlay.overlay
+        source: "qrc:/AboutSheet.qml"
+        keepsSheet: false
         width: Math.min(360, win.width - 48)
-        modal: true
         title: qsTr("About Chitra")
+        onSheetLoaded: sheet.closeRequested.connect(close)
         onClosed: win.restoreApplicationMenuFocus()
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        contentItem: Loader {
-            active: aboutDialog.visible
-            sourceComponent: ColumnLayout {
-                Component.onCompleted: aboutCloseButton.forceActiveFocus(Qt.TabFocusReason)
-                spacing: 16
-                LayoutMirroring.enabled: win.rightToLeft
-                LayoutMirroring.childrenInherit: true
-                Label {
-                    objectName: "aboutVersionLabel"
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: qsTr("Chitra %1").arg(backend.appVersion)
-                    font.pixelSize: 18
-                    font.bold: true
-                }
-                Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    text: qsTr("iCloud Photos for Linux")
-                }
-                SecondaryButton {
-                    id: aboutCloseButton
-                    objectName: "aboutCloseButton"
-                    Layout.alignment: Qt.AlignRight
-                    text: qsTr("Close")
-                    focusPolicy: Qt.StrongFocus
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
-                    onClicked: aboutDialog.close()
-                }
-            }
-        }
     }
 
     // Keyboard Shortcuts (?): its content loads on first open.
@@ -6513,11 +5714,7 @@ ApplicationWindow {
             source: "qrc:/ShortcutsPanel.qml"
             onLoaded: {
                 const panel = win.shortcutsPanel
-                panel.backendRef = backend
-                panel.themeObj = Qt.binding(() => theme)
-                panel.languageKey = Qt.binding(() => translator.language)
                 panel.rightToLeft = Qt.binding(() => win.rightToLeft)
-                panel.glyphFamily = mediaGlyphFont.name
                 panel.searchGlyph = win.glyphSearch
                 panel.closeRequested.connect(help.close)
             }
@@ -6579,7 +5776,7 @@ ApplicationWindow {
             width: sz
             height: sz
             radius: sz / 2
-            color: failed ? (theme.colors.red || theme.accent) : win.badgeFill
+            color: failed ? theme.colors.red : win.badgeFill
             Accessible.role: Accessible.StaticText
             Accessible.name: failed ? qsTr("Upload failed")
                 : uploadState === "uploading" ? qsTr("Uploading")
@@ -6708,10 +5905,7 @@ ApplicationWindow {
             id: dayBtn
             objectName: "daySelectButton"
             readonly property DayToggle day: parent as DayToggle
-            text: {
-                const _lang = translator.language
-                return day && day.daySelected ? qsTr("Deselect Day") : qsTr("Select Day")
-            }
+            text: day && day.daySelected ? qsTr("Deselect Day") : qsTr("Select Day")
             implicitHeight: 26
             topInset: 0
             bottomInset: 0
@@ -6765,12 +5959,9 @@ ApplicationWindow {
             // Under its button, unless the window is too short for that.
             y = Math.min(anchorY, win.height - margin - height - parent.mapToItem(null, 0, 0).y)
         }
-        themeObj: theme
         rightToLeft: win.rightToLeft
         menuName: qsTr("Chitra menu")
-        glyphFamily: mediaGlyphFont.name
         items: {
-            const _lang = translator.language
             if (!opened)
                 return []
             return [
@@ -6804,7 +5995,6 @@ ApplicationWindow {
         parent: opener || Overlay.overlay
         closePolicy: Popup.CloseOnEscape
                      | (opener ? Popup.CloseOnPressOutsideParent : Popup.CloseOnPressOutside)
-        themeObj: theme
         rightToLeft: win.rightToLeft
         property string contextKind: ""
         property int targetFlatIndex: -1
@@ -6814,53 +6004,21 @@ ApplicationWindow {
         onTriggered: function(actionId) { win.handleContextMenuAction(actionId) }
     }
 
-    // Export options dialog (JPEG, PNG, TIFF, PDF, Original): loaded lazily on first open.
-    Dialog {
+    // Export options (JPEG, PNG, TIFF, PDF, Original): the sheet exists only while it is open.
+    QuestionDialog {
         id: exportDialog
         objectName: "exportDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        closePolicy: Popup.CloseOnEscape
-        enter: null
-        exit: null
+        loaderName: "exportSheetLoader"
+        source: "qrc:/ExportSheet.qml"
+        keepsSheet: false
         title: qsTr("Export")
         width: Math.min(500, win.width - 48)
         height: Math.min(implicitHeight, win.height - 48)
-        Overlay.modal: Rectangle { color: theme.light ? "#44000000" : "#AA000000" }
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        Connections {
-            target: backend.exporter
-            function onChanged() {
-                if (backend.exporter?.asking)
-                    exportDialog.open()
-                else
-                    exportDialog.close()
-            }
-        }
-        onOpened: if (win.exportSheet) win.exportSheet.focusDefault()
+        asking: Boolean(backend.exporter?.asking)
+        onOpened: sheet.focusDefault()
         onClosed: {
             backend.exporter?.cancel()
             win.focusVisibleContent()
-        }
-
-        contentItem: Loader {
-            id: exportSheetLoader
-            objectName: "exportSheetLoader"
-            active: exportDialog.visible
-            source: "qrc:/ExportSheet.qml"
-            onLoaded: {
-                const sheet = win.exportSheet
-                sheet.exporter = backend.exporter
-                sheet.themeObj = Qt.binding(() => theme)
-                sheet.languageKey = Qt.binding(() => translator.language)
-                sheet.rightToLeft = Qt.binding(() => win.rightToLeft)
-                if (exportDialog.opened)
-                    sheet.focusDefault()
-            }
         }
     }
 
@@ -6869,7 +6027,6 @@ ApplicationWindow {
         id: albumContextMenu
         objectName: "albumContextMenu"
         parent: Overlay.overlay
-        themeObj: theme
         rightToLeft: win.rightToLeft
         property string sourceId: ""
         property string albumId: ""

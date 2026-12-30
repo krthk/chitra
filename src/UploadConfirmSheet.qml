@@ -10,7 +10,6 @@ ColumnLayout {
     id: root
     objectName: "uploadConfirmSheet"
 
-    property bool rightToLeft: false
     signal cancelled()
 
     function reset() {
@@ -28,15 +27,9 @@ ColumnLayout {
     }
 
     spacing: 12
-    LayoutMirroring.enabled: root.rightToLeft
-    LayoutMirroring.childrenInherit: true
-    Label {
+    SheetText {
         objectName: "uploadConfirmText"
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
         font.bold: true
-        textFormat: Text.PlainText
         text: backend.uploads.confirmText
     }
     // A new album is named here, before anything is made in iCloud (#237).
@@ -51,51 +44,30 @@ ColumnLayout {
         Accessible.name: qsTr("Album name")
         onAccepted: root.add()
     }
-    Label {
+    SheetText {
         objectName: "uploadConfirmDetail"
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
-        color: theme.colors.muted || theme.foreground
-        textFormat: Text.PlainText
+        color: theme.colors.muted
         text: backend.uploads.confirmPost
             ? qsTr("They’re also added to your iCloud Photos library.")
             : qsTr("They upload to your iCloud Photos library and appear on your devices. The files on this computer stay where they are.")
     }
     // As the sheet that posts photos of the library says it (#670).
-    Label {
+    SheetText {
         id: uploadConfirmAudience
         objectName: "uploadConfirmAudience"
         visible: backend.uploads.confirmPost
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
-        color: theme.foreground
-        textFormat: Text.PlainText
         text: qsTr("Everyone in this album will see them.")
     }
-    Label {
+    SheetText {
         id: uploadConfirmLocation
         objectName: "uploadConfirmLocation"
         visible: backend.uploads.confirmPost
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
-        color: theme.foreground
-        textFormat: Text.PlainText
         text: qsTr("The location saved in a photo is shared with it.")
     }
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.topMargin: 4
-        spacing: 10
-        Item { Layout.fillWidth: true }
+    SheetButtonRow {
         SecondaryButton {
             objectName: "uploadConfirmCancelButton"
             text: qsTr("Cancel")
-            focusPolicy: Qt.StrongFocus
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
             onClicked: root.cancelled()
         }
         PrimaryButton {
@@ -104,10 +76,6 @@ ColumnLayout {
             text: backend.uploads.confirmPost ? qsTr("Post") : qsTr("Add")
             Accessible.description: backend.uploads.confirmPost ? uploadConfirmAudience.text + "\n" + uploadConfirmLocation.text : ""
             enabled: !uploadConfirmAlbumName.visible || uploadConfirmAlbumName.text.trim() !== ""
-            focusPolicy: Qt.StrongFocus
-            // Not a held Return, say from the step before, which would post without being read (#670).
-            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
-            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
             onClicked: root.add()
         }
     }

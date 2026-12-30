@@ -7,7 +7,6 @@ import QtQuick.Controls
 ToolTip {
     id: tip
 
-    property var themeObj: null
     property real maxWidth: 400 // and then more lines
 
     contentWidth: Math.min(tipText.implicitWidth, maxWidth)
@@ -18,12 +17,12 @@ ToolTip {
         textFormat: Text.PlainText
         font: tip.font
         wrapMode: Text.Wrap
-        color: tip.themeObj ? tip.themeObj.foreground : "white"
+        color: theme.foreground
     }
     background: Rectangle {
-        radius: Math.min(6, tip.themeObj ? tip.themeObj.radius : 6)
-        color: tip.themeObj ? (tip.themeObj.colors.lighter_background || tip.themeObj.background) : "#222"
+        radius: Math.min(6, theme.radius)
+        color: theme.colors.lighter_background
         border.width: 1
-        border.color: tip.themeObj ? (tip.themeObj.colors.selection || tip.themeObj.foreground) : "gray"
+        border.color: theme.colors.selection
     }
 }

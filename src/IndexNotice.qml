@@ -10,18 +10,13 @@ import QtQuick.Layouts
 Rectangle {
     id: root
 
-    property var auto: null // AutoIndex
-    property var themeObj: null
-    property string languageKey: "en"
+    readonly property var auto: backend.autoIndex
     readonly property bool controlFocused: stopButton.activeFocus || preferencesButton.activeFocus || dismissButton.activeFocus
     signal preferencesRequested()
     signal focusReleased()
 
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property string message: {
-        const _lang = root.languageKey
-        if (!auto)
-            return ""
+        const _lang = translator.language
         // One line; Preferences says what the downloads are for.
         const software = auto.softwareBytes + auto.gpuBytes
         if (software > 0)
@@ -51,7 +46,7 @@ Rectangle {
     onShowPreferencesChanged: if (!showPreferences && preferencesButton.activeFocus) stopButton.forceActiveFocus(Qt.TabFocusReason)
 
     implicitHeight: content.implicitHeight + 16
-    color: themeObj ? (themeObj.colors.lighter_background || themeObj.colors.selection) : "#222"
+    color: theme.colors.lighter_background
     Accessible.role: Accessible.AlertMessage
     Accessible.name: message
     // A button that goes with the notice must not keep the keyboard.
@@ -68,10 +63,10 @@ Rectangle {
         Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
         Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
         background: Rectangle {
-            radius: Math.min(6, root.themeObj ? root.themeObj.radius : 6)
-            color: button.down || button.hovered ? (root.themeObj ? root.themeObj.colors.selection : "#333") : "transparent"
+            radius: Math.min(6, theme.radius)
+            color: button.down || button.hovered ? theme.colors.selection : "transparent"
             border.width: 1
-            border.color: !root.themeObj ? "#333" : button.activeFocus ? root.themeObj.accent : (root.themeObj.colors.muted || root.fg)
+            border.color: button.activeFocus ? theme.accent : theme.colors.muted
         }
         contentItem: Label {
             id: buttonLabel
@@ -79,7 +74,7 @@ Rectangle {
             textFormat: Text.PlainText
             font.pixelSize: button.glyph ? 15 : 13
             Accessible.ignored: true
-            color: root.fg
+            color: theme.foreground
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -103,7 +98,7 @@ Rectangle {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             font.pixelSize: 13
-            color: root.fg
+            color: theme.foreground
             text: root.message
         }
         RowLayout {

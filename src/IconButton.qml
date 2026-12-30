@@ -6,7 +6,6 @@ import QtQuick.Controls
 Button {
     id: iconBtn
     property string glyph: ""
-    property string glyphFamily: ""
     property string tip: ""
     property int glyphSize: 16
     property bool tintChecked: true
@@ -36,7 +35,7 @@ Button {
     }
     contentItem: Text {
         text: iconBtn.glyph
-        font.family: iconBtn.glyphFamily
+        font.family: "Chitra Media"
         font.pixelSize: iconBtn.glyphSize
         color: iconBtn.checked ? theme.accent : theme.foreground
         horizontalAlignment: Text.AlignHCenter

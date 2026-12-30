@@ -1,6 +1,5 @@
 // Export options dialog (JPEG, PNG, TIFF, PDF, Original): loaded lazily by Main.qml when opened.
-// Uses only lightweight controls so it adds zero startup modules, follows the live Omarchy theme
-// and RTL layout, preserves untrusted names as plain text, and scrolls cleanly at 720x480.
+// Uses only lightweight controls so it adds zero startup modules, and scrolls cleanly at 720x480.
 
 pragma ComponentBehavior: Bound
 
@@ -12,29 +11,10 @@ Item {
     id: root
     objectName: "exportSheet"
 
-    property var exporter: null
-    property var themeObj: null
-    property string languageKey: "en"
-    property bool rightToLeft: false
-
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color line: themeObj ? themeObj.colors.selection : "#333"
-    readonly property color borderLine: Qt.rgba(fg.r, fg.g, fg.b, 0.22)
-    readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
-    readonly property color accentFg: themeObj ? themeObj.accentForeground : "black"
-    readonly property int cornerRadius: themeObj ? themeObj.radius : 8
-
-    readonly property string fmt: exporter ? String(exporter.format) : "jpeg"
-    readonly property int totalCount: exporter ? Number(exporter.totalCount) : 0
-    readonly property int photoCount: exporter ? Number(exporter.photoCount) : 0
-    readonly property int videoCount: exporter ? Number(exporter.videoCount) : 0
-    readonly property bool hasOnlyVideos: exporter ? Boolean(exporter.hasOnlyVideos) : false
-    readonly property bool isOriginal: fmt === "original"
-    readonly property bool isPdf: fmt === "pdf"
-    readonly property bool showQuality: fmt === "jpeg" || fmt === "pdf"
-    readonly property bool includeMetadata: exporter ? Boolean(exporter.includeMetadata) : true
-    readonly property bool includeLocation: exporter ? Boolean(exporter.includeLocation) : true
+    readonly property var exporter: backend.exporter
+    readonly property color borderLine: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.22)
+    readonly property bool isOriginal: exporter.format === "original"
+    readonly property bool isPdf: exporter.format === "pdf"
 
     function focusDefault() {
         exportConfirmButton.forceActiveFocus(Qt.TabFocusReason)
@@ -49,96 +29,78 @@ Item {
             parentItem = parentItem.parent
         if (!parentItem || focusedItem.focusReason === Qt.MouseFocusReason)
             return
-        const maxY = Math.max(0, optionsFlick.contentHeight - optionsFlick.height)
-        const top = focusedItem.mapToItem(optionsCol, 0, 0).y
-        const bottom = focusedItem.mapToItem(optionsCol, 0, focusedItem.height).y
-        const pad = 8
-        if (top - pad < optionsFlick.contentY) {
+        const top = focusedItem.mapToItem(optionsCol, 0, 0).y - 8
+        const bottom = focusedItem.mapToItem(optionsCol, 0, focusedItem.height).y + 8
+        const y = top < optionsFlick.contentY ? top : Math.max(optionsFlick.contentY, bottom - optionsFlick.height)
+        if (y !== optionsFlick.contentY) {
             optionsWheel.stop()
             optionsFlick.cancelFlick()
-            optionsFlick.contentY = Math.max(0, top - pad)
-        } else if (bottom + pad > optionsFlick.contentY + optionsFlick.height) {
-            optionsWheel.stop()
-            optionsFlick.cancelFlick()
-            optionsFlick.contentY = Math.min(maxY, bottom + pad - optionsFlick.height)
+            optionsFlick.contentY = Math.max(0, Math.min(optionsFlick.contentHeight - optionsFlick.height, y))
         }
     }
 
     implicitHeight: column.implicitHeight
-    LayoutMirroring.enabled: root.rightToLeft
-    LayoutMirroring.childrenInherit: true
-
-    // Segmented choice chip matching PreferencesSheet.qml (no Material CheckBox/ComboBox).
-    component OptionChip: AbstractButton {
-        id: chip
-        property bool chosen: false
-        focusPolicy: Qt.StrongFocus
-        implicitHeight: 30
-        implicitWidth: chipLabel.implicitWidth + 22
-        Accessible.role: Accessible.RadioButton
-        Accessible.name: text
-        Accessible.checkable: true
-        Accessible.checked: chosen
-        Keys.onReturnPressed: if (enabled) clicked()
-        Keys.onEnterPressed: if (enabled) clicked()
-        background: Rectangle {
-            radius: Math.min(6, root.cornerRadius)
-            color: chip.chosen ? root.accent : (chip.down ? root.line : "transparent")
-            opacity: chip.enabled ? (chip.down ? 0.85 : 1) : 0.4
-            border.width: chip.activeFocus ? 2 : 1
-            border.color: chip.activeFocus ? (chip.chosen ? root.fg : root.accent)
-                          : chip.chosen ? root.accent
-                          : chip.hovered ? root.muted : root.borderLine
-        }
-        contentItem: Label {
-            id: chipLabel
-            text: chip.text
-            textFormat: Text.PlainText
-            font.pixelSize: 13
-            font.bold: chip.chosen
-            color: chip.chosen ? root.accentFg : root.fg
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-    }
-
-    // Lightweight on/off switch matching PreferencesSheet.qml.
-    component OptionToggle: AbstractButton {
-        id: toggle
-        property bool on: false
-        focusPolicy: Qt.StrongFocus
-        implicitWidth: 42
-        implicitHeight: 22
-        Accessible.role: Accessible.CheckBox
-        Accessible.checkable: true
-        Accessible.checked: on
-        Keys.onReturnPressed: if (enabled) clicked()
-        Keys.onEnterPressed: if (enabled) clicked()
-        background: Rectangle {
-            radius: height / 2
-            color: toggle.on ? root.accent : "transparent"
-            opacity: toggle.enabled ? 1 : 0.45
-            border.width: toggle.activeFocus ? 2 : 1
-            border.color: toggle.activeFocus ? root.fg : (toggle.on ? root.accent : root.muted)
-
-            Rectangle {
-                width: 14
-                height: 14
-                radius: 7
-                anchors.verticalCenter: parent.verticalCenter
-                x: (toggle.on !== root.rightToLeft) ? parent.width - width - 4 : 4
-                color: toggle.on ? root.accentFg : root.muted
-                Behavior on x { NumberAnimation { duration: 90 } }
-            }
-        }
-    }
 
     component SectionLabel: Label {
         Layout.fillWidth: true
         font.pixelSize: 12
         font.bold: true
-        color: root.muted
+        color: theme.colors.muted
         textFormat: Text.PlainText
+    }
+
+    // One setting's options, {value, text}, side by side.
+    component Choices: Flow {
+        id: choices
+        property string setting: ""
+        property string namePrefix: ""
+        property var options: []
+        property var current: root.exporter[setting]
+        Layout.fillWidth: true
+        spacing: 6
+
+        Repeater {
+            model: choices.options
+            SheetChoice {
+                required property var modelData
+                objectName: choices.namePrefix + "_" + modelData.value
+                text: modelData.text
+                font.pixelSize: 13 // so the sizes fit in one row
+                enabled: !modelData.disabled
+                chosen: choices.current === modelData.value
+                onClicked: root.exporter[choices.setting] = modelData.value
+            }
+        }
+    }
+
+    component ToggleRow: RowLayout {
+        id: toggleRow
+        property alias toggle: toggle
+        property string title: ""
+        property string detail: ""
+        signal toggled()
+        Layout.fillWidth: true
+        spacing: 12
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 2
+            SheetText {
+                color: toggle.enabled ? theme.foreground : theme.colors.muted
+                text: toggleRow.title
+            }
+            SheetText {
+                font.pixelSize: 12
+                color: theme.colors.muted
+                text: toggleRow.detail
+            }
+        }
+
+        SheetToggle {
+            id: toggle
+            Accessible.name: toggleRow.title
+            onClicked: toggleRow.toggled()
+        }
     }
 
     ColumnLayout {
@@ -146,55 +108,37 @@ Item {
         anchors.fill: parent
         spacing: 10
 
-        // Header: target summary (untrusted filenames / album titles always PlainText).
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 2
 
-            Label {
-                id: headingLabel
+            SheetText {
                 objectName: "exportSheetTitle"
-                Layout.fillWidth: true
                 font.pixelSize: 15
                 font.bold: true
-                color: root.fg
-                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 maximumLineCount: 2
-                wrapMode: Text.Wrap
                 text: {
-                    const _lang = root.languageKey
-                    if (!root.exporter)
-                        return qsTr("Export")
-                    const album = String(root.exporter.albumTitle || "")
-                    if (album !== "" && root.totalCount > 1)
-                        return qsTr("Export “%1”").arg(album)
-                    const file = String(root.exporter.singleFilename || "")
-                    if (root.totalCount === 1 && file !== "")
-                        return qsTr("Export %1").arg(file)
-                    return qsTr("Export %Ln Photos", "", root.totalCount)
+                    if (root.exporter.albumTitle !== "" && root.exporter.totalCount > 1)
+                        return qsTr("Export “%1”").arg(root.exporter.albumTitle)
+                    if (root.exporter.totalCount === 1 && root.exporter.singleFilename !== "")
+                        return qsTr("Export %1").arg(root.exporter.singleFilename)
+                    return qsTr("Export %Ln Photos", "", root.exporter.totalCount)
                 }
             }
 
-            Label {
+            SheetText {
                 objectName: "exportSheetSubtitle"
                 visible: text !== ""
-                Layout.fillWidth: true
                 font.pixelSize: 12
-                color: root.muted
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
+                color: theme.colors.muted
                 text: {
-                    const _lang = root.languageKey
-                    if (!root.exporter)
-                        return ""
-                    if (root.hasOnlyVideos)
+                    if (root.exporter.hasOnlyVideos)
                         return qsTr("Videos can only be exported as Original.")
-                    if (root.videoCount > 0 && !root.isOriginal)
-                        return qsTr("%Ln videos will be skipped. Choose Original to include them.", "", root.videoCount)
-                    const album = String(root.exporter.albumTitle || "")
-                    if (album !== "" && root.totalCount > 1)
-                        return qsTr("%Ln items", "", root.totalCount)
+                    if (root.exporter.videoCount > 0 && !root.isOriginal)
+                        return qsTr("%Ln videos will be skipped. Choose Original to include them.", "", root.exporter.videoCount)
+                    if (root.exporter.albumTitle !== "" && root.exporter.totalCount > 1)
+                        return qsTr("%Ln items", "", root.exporter.totalCount)
                     return ""
                 }
             }
@@ -222,106 +166,52 @@ Item {
                 width: optionsFlick.width - (optionsFlick.contentHeight > optionsFlick.height ? 12 : 0)
                 spacing: 10
 
-                // 1. Format
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 6
 
                     SectionLabel { text: qsTr("Format") }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        OptionChip {
-                            objectName: "exportFormat_jpeg"
-                            text: qsTr("JPEG")
-                            enabled: !root.hasOnlyVideos
-                            chosen: root.fmt === "jpeg"
-                            onClicked: if (root.exporter) root.exporter.format = "jpeg"
-                        }
-                        OptionChip {
-                            objectName: "exportFormat_png"
-                            text: qsTr("PNG")
-                            enabled: !root.hasOnlyVideos
-                            chosen: root.fmt === "png"
-                            onClicked: if (root.exporter) root.exporter.format = "png"
-                        }
-                        OptionChip {
-                            objectName: "exportFormat_tiff"
-                            text: qsTr("TIFF")
-                            enabled: !root.hasOnlyVideos
-                            chosen: root.fmt === "tiff"
-                            onClicked: if (root.exporter) root.exporter.format = "tiff"
-                        }
-                        OptionChip {
-                            objectName: "exportFormat_pdf"
-                            text: qsTr("PDF")
-                            enabled: !root.hasOnlyVideos
-                            chosen: root.fmt === "pdf"
-                            onClicked: if (root.exporter) root.exporter.format = "pdf"
-                        }
-                        OptionChip {
-                            objectName: "exportFormat_original"
-                            text: qsTr("Original")
-                            chosen: root.fmt === "original"
-                            onClicked: if (root.exporter) root.exporter.format = "original"
-                        }
+                    Choices {
+                        setting: "format"
+                        namePrefix: "exportFormat"
+                        options: [
+                            { value: "jpeg", text: qsTr("JPEG"), disabled: root.exporter.hasOnlyVideos },
+                            { value: "png", text: qsTr("PNG"), disabled: root.exporter.hasOnlyVideos },
+                            { value: "tiff", text: qsTr("TIFF"), disabled: root.exporter.hasOnlyVideos },
+                            { value: "pdf", text: qsTr("PDF"), disabled: root.exporter.hasOnlyVideos },
+                            { value: "original", text: qsTr("Original") }
+                        ]
                     }
-
-                    Label {
+                    SheetText {
                         objectName: "exportOriginalNote"
                         visible: root.isOriginal
-                        Layout.fillWidth: true
                         font.pixelSize: 12
-                        color: root.muted
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
+                        color: theme.colors.muted
                         text: qsTr("Saves the untouched original file with all its metadata, without iPhone edits.")
                     }
                 }
 
-                // 2. Quality (JPEG & PDF)
                 ColumnLayout {
                     objectName: "exportQualitySection"
-                    visible: root.showQuality
+                    visible: root.isPdf || root.exporter.format === "jpeg"
                     Layout.fillWidth: true
                     spacing: 6
 
                     SectionLabel { text: qsTr("Quality") }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        OptionChip {
-                            objectName: "exportQuality_70"
-                            text: qsTr("Small")
-                            chosen: root.exporter && root.exporter.jpegQuality <= 75
-                            onClicked: if (root.exporter) root.exporter.jpegQuality = 70
-                        }
-                        OptionChip {
-                            objectName: "exportQuality_82"
-                            text: qsTr("Medium")
-                            chosen: root.exporter && root.exporter.jpegQuality > 75 && root.exporter.jpegQuality <= 86
-                            onClicked: if (root.exporter) root.exporter.jpegQuality = 82
-                        }
-                        OptionChip {
-                            objectName: "exportQuality_92"
-                            text: qsTr("High")
-                            chosen: root.exporter && root.exporter.jpegQuality > 86 && root.exporter.jpegQuality <= 95
-                            onClicked: if (root.exporter) root.exporter.jpegQuality = 92
-                        }
-                        OptionChip {
-                            objectName: "exportQuality_98"
-                            text: qsTr("Maximum")
-                            chosen: root.exporter && root.exporter.jpegQuality > 95
-                            onClicked: if (root.exporter) root.exporter.jpegQuality = 98
-                        }
+                    Choices {
+                        setting: "jpegQuality"
+                        namePrefix: "exportQuality"
+                        current: root.exporter.jpegQuality <= 75 ? 70 : root.exporter.jpegQuality <= 86 ? 82
+                                 : root.exporter.jpegQuality <= 95 ? 92 : 98
+                        options: [
+                            { value: 70, text: qsTr("Small") },
+                            { value: 82, text: qsTr("Medium") },
+                            { value: 92, text: qsTr("High") },
+                            { value: 98, text: qsTr("Maximum") }
+                        ]
                     }
                 }
 
-                // 3. Size (all converted formats)
                 ColumnLayout {
                     objectName: "exportSizeSection"
                     visible: !root.isOriginal
@@ -329,39 +219,18 @@ Item {
                     spacing: 6
 
                     SectionLabel { text: qsTr("Size") }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        OptionChip {
-                            objectName: "exportSize_0"
-                            text: qsTr("Full Size")
-                            chosen: root.exporter && root.exporter.maxEdgePx === 0
-                            onClicked: if (root.exporter) root.exporter.maxEdgePx = 0
-                        }
-                        OptionChip {
-                            objectName: "exportSize_2048"
-                            text: qsTr("Large (2048 px)")
-                            chosen: root.exporter && root.exporter.maxEdgePx === 2048
-                            onClicked: if (root.exporter) root.exporter.maxEdgePx = 2048
-                        }
-                        OptionChip {
-                            objectName: "exportSize_1280"
-                            text: qsTr("Medium (1280 px)")
-                            chosen: root.exporter && root.exporter.maxEdgePx === 1280
-                            onClicked: if (root.exporter) root.exporter.maxEdgePx = 1280
-                        }
-                        OptionChip {
-                            objectName: "exportSize_640"
-                            text: qsTr("Small (640 px)")
-                            chosen: root.exporter && root.exporter.maxEdgePx === 640
-                            onClicked: if (root.exporter) root.exporter.maxEdgePx = 640
-                        }
+                    Choices {
+                        setting: "maxEdgePx"
+                        namePrefix: "exportSize"
+                        options: [
+                            { value: 0, text: qsTr("Full Size") },
+                            { value: 2048, text: qsTr("Large (2048 px)") },
+                            { value: 1280, text: qsTr("Medium (1280 px)") },
+                            { value: 640, text: qsTr("Small (640 px)") }
+                        ]
                     }
                 }
 
-                // 4. PDF layout (PDF only)
                 ColumnLayout {
                     objectName: "exportPdfSection"
                     visible: root.isPdf
@@ -369,68 +238,26 @@ Item {
                     spacing: 8
 
                     SectionLabel { text: qsTr("Page size") }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        OptionChip {
-                            objectName: "exportPdfPage_fit"
-                            text: qsTr("Fit to photo")
-                            chosen: root.exporter && root.exporter.pdfPageSize === "fit"
-                            onClicked: if (root.exporter) root.exporter.pdfPageSize = "fit"
-                        }
-                        OptionChip {
-                            objectName: "exportPdfPage_letter"
-                            text: qsTr("Letter")
-                            chosen: root.exporter && root.exporter.pdfPageSize === "letter"
-                            onClicked: if (root.exporter) root.exporter.pdfPageSize = "letter"
-                        }
-                        OptionChip {
-                            objectName: "exportPdfPage_a4"
-                            text: qsTr("A4")
-                            chosen: root.exporter && root.exporter.pdfPageSize === "a4"
-                            onClicked: if (root.exporter) root.exporter.pdfPageSize = "a4"
-                        }
+                    Choices {
+                        setting: "pdfPageSize"
+                        namePrefix: "exportPdfPage"
+                        options: [
+                            { value: "fit", text: qsTr("Fit to photo") },
+                            { value: "letter", text: qsTr("Letter") },
+                            { value: "a4", text: qsTr("A4") }
+                        ]
                     }
-
-                    RowLayout {
+                    ToggleRow {
                         objectName: "exportPdfCombineRow"
-                        visible: root.photoCount > 1
-                        Layout.fillWidth: true
-                        spacing: 12
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Label {
-                                Layout.fillWidth: true
-                                font.pixelSize: 13
-                                color: root.fg
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                text: qsTr("Combine into one PDF")
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                font.pixelSize: 12
-                                color: root.muted
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                text: qsTr("Creates one multi-page PDF instead of a separate file for each photo.")
-                            }
-                        }
-
-                        OptionToggle {
-                            objectName: "exportPdfCombineToggle"
-                            on: root.exporter ? Boolean(root.exporter.combinePdf) : true
-                            Accessible.name: qsTr("Combine into one PDF")
-                            onClicked: if (root.exporter) root.exporter.combinePdf = !on
-                        }
+                        visible: root.exporter.photoCount > 1
+                        title: qsTr("Combine into one PDF")
+                        detail: qsTr("Creates one multi-page PDF instead of a separate file for each photo.")
+                        toggle.objectName: "exportPdfCombineToggle"
+                        toggle.on: root.exporter.combinePdf
+                        onToggled: root.exporter.combinePdf = !root.exporter.combinePdf
                     }
                 }
 
-                // 5. Metadata & Privacy (all converted formats)
                 ColumnLayout {
                     objectName: "exportPrivacySection"
                     visible: !root.isOriginal
@@ -444,106 +271,40 @@ Item {
                     }
 
                     SectionLabel { text: qsTr("Metadata & privacy") }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 12
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Label {
-                                Layout.fillWidth: true
-                                font.pixelSize: 13
-                                color: root.fg
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                text: qsTr("Keep photo metadata")
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                font.pixelSize: 12
-                                color: root.muted
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                text: qsTr("Preserves camera details, EXIF, and capture date where supported.")
-                            }
-                        }
-
-                        OptionToggle {
-                            objectName: "exportIncludeMetadataToggle"
-                            on: root.includeMetadata
-                            Accessible.name: qsTr("Keep photo metadata")
-                            onClicked: if (root.exporter) root.exporter.includeMetadata = !root.includeMetadata
-                        }
+                    ToggleRow {
+                        title: qsTr("Keep photo metadata")
+                        detail: qsTr("Preserves camera details, EXIF, and capture date where supported.")
+                        toggle.objectName: "exportIncludeMetadataToggle"
+                        toggle.on: root.exporter.includeMetadata
+                        onToggled: root.exporter.includeMetadata = !root.exporter.includeMetadata
                     }
-
-                    RowLayout {
+                    ToggleRow {
                         objectName: "exportIncludeLocationRow"
                         visible: !root.isPdf
-                        Layout.fillWidth: true
-                        spacing: 12
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Label {
-                                Layout.fillWidth: true
-                                font.pixelSize: 13
-                                color: root.includeMetadata ? root.fg : root.muted
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                text: qsTr("Include location")
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                font.pixelSize: 12
-                                color: root.muted
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                text: qsTr("Turn off to remove GPS coordinates before sharing.")
-                            }
-                        }
-
-                        OptionToggle {
-                            objectName: "exportIncludeLocationToggle"
-                            enabled: root.includeMetadata
-                            on: root.includeMetadata && root.includeLocation
-                            Accessible.name: qsTr("Include location")
-                            onClicked: if (root.exporter) root.exporter.includeLocation = !root.includeLocation
-                        }
+                        title: qsTr("Include location")
+                        detail: qsTr("Turn off to remove GPS coordinates before sharing.")
+                        toggle.objectName: "exportIncludeLocationToggle"
+                        toggle.enabled: root.exporter.includeMetadata
+                        toggle.on: root.exporter.includeMetadata && root.exporter.includeLocation
+                        onToggled: root.exporter.includeLocation = !root.exporter.includeLocation
                     }
                 }
             }
         }
 
-        // Footer buttons
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 4
-            spacing: 10
-
-            Item { Layout.fillWidth: true }
-
+        SheetButtonRow {
             SecondaryButton {
-                id: exportCancelButton
                 objectName: "exportCancelButton"
                 text: qsTr("Cancel")
-                focusPolicy: Qt.StrongFocus
-                Keys.onReturnPressed: clicked()
-                Keys.onEnterPressed: clicked()
-                onClicked: root.exporter?.cancel()
+                onClicked: root.exporter.cancel()
             }
 
             PrimaryButton {
                 id: exportConfirmButton
                 objectName: "exportConfirmButton"
                 text: qsTr("Export…")
-                enabled: root.exporter ? Boolean(root.exporter.canExport) : false
-                focusPolicy: Qt.StrongFocus
-                Keys.onReturnPressed: if (enabled) clicked()
-                Keys.onEnterPressed: if (enabled) clicked()
-                onClicked: root.exporter?.confirm()
+                enabled: root.exporter.canExport
+                onClicked: root.exporter.confirm()
             }
         }
     }

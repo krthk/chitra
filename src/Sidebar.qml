@@ -17,7 +17,6 @@ Rectangle {
     required property var libraryName // function(key): the name of a library to show
     required property bool filesDragged // over the window, to be uploaded
     required property var dropTarget // what albumAt() found under them or dragged photos, or null
-    required property string glyphFamily
     required property string glyphChevronDown
     required property string glyphChevronRight
     required property string glyphChevronLeft
@@ -43,8 +42,7 @@ Rectangle {
 
     // Whether Return and Space belong to this item: a row or a dropdown.
     function takesReturn(item): bool {
-        return item instanceof SidebarViewRow
-            || item instanceof SidebarFoldRow
+        return item instanceof SidebarStop
             || item instanceof SidebarCombo
             || item === newAlbumButton
     }
@@ -85,141 +83,243 @@ Rectangle {
         return null
     }
 
-    // A sidebar row that opens a filtered library view (a media type, Recently Added,
-    // Edited). Tab reaches it and Return opens it; arrows stay with the grid's shortcuts.
-    component SidebarViewRow: Rectangle {
-        id: viewRow
-        required property string view
-        required property string label
-        property string glyph: ""
+    component SidebarHeading: Label {
+        font.pixelSize: 11
+        font.bold: true
+        color: theme.colors.muted
+    }
+
+    component SidebarCount: Label {
         property int count: 0
-        property bool opening: false // it takes a moment, and the search icon may not be in sight
-        property int indent: 0 // under a SidebarFoldRow
-        readonly property bool isActive: backend.activeView === view
+        property bool lit: false
+        text: {
+            const _lang = translator.language
+            return count.toLocaleString(Qt.locale(), 'f', 0)
+        }
+        font.pixelSize: 12
+        color: lit ? theme.foreground : theme.colors.muted
+    }
+
+    component SidebarRow: Rectangle {
+        id: row
+        property bool isActive: false
+        property int indent: 0
+        property alias trailingRoom: rowLayout.anchors.rightMargin
+        property alias spacing: rowLayout.spacing
+        property alias acceptedButtons: rowMouse.acceptedButtons
+        default property alias content: rowLayout.data
+        signal clicked(var mouse)
         Layout.fillWidth: true
         Layout.preferredHeight: root.rowHeight
         radius: Math.min(4, theme.radius)
-        color: isActive ? theme.colors.selection
-                           : viewMouse.containsMouse ? root.hoverColor : "transparent"
-        border.width: activeFocus ? 1 : 0
+        color: isActive ? theme.colors.selection : rowMouse.containsMouse ? root.hoverColor : "transparent"
+        border.width: 0
         border.color: theme.accent
-        activeFocusOnTab: true
-
         Accessible.role: Accessible.Button
-        Accessible.name: label
-        Accessible.onPressAction: open()
 
-        // Tab reaches each row; window shortcuts route arrows to the active view.
+        RowLayout {
+            id: rowLayout
+            anchors.fill: parent
+            anchors.leftMargin: 10 + row.indent
+            anchors.rightMargin: 10
+        }
+        MouseArea {
+            id: rowMouse
+            hoverEnabled: true
+            anchors.fill: parent
+            onClicked: mouse => row.clicked(mouse)
+        }
+    }
+
+    // A row of the library that the keyboard doesn't stop at.
+    component SidebarPlainRow: SidebarRow {
+        id: plainRow
+        required property string label
+        property alias count: plainCount.count
+        property alias countShown: plainCount.visible
+        signal opened()
+        Accessible.name: label
+        Accessible.onPressAction: opened()
+        onClicked: opened()
+        Label {
+            text: plainRow.label
+            Layout.fillWidth: true
+            elide: Text.ElideRight
+        }
+        SidebarCount {
+            id: plainCount
+            lit: plainRow.isActive
+        }
+    }
+
+    // Tab reaches it and Return opens it; arrows stay with the grid's shortcuts.
+    component SidebarStop: SidebarRow {
+        id: stop
+        required property string label
+        signal activated()
+        spacing: 8
+        border.width: activeFocus ? 1 : 0
+        activeFocusOnTab: true
+        Accessible.name: label
+        Accessible.onPressAction: activated()
+        Keys.onReturnPressed: activated()
+        Keys.onEnterPressed: activated()
+        onClicked: activated()
+        onActiveFocusChanged: if (activeFocus) root.revealSidebarItem(stop)
+        // A row emptied by sync hides; it must not keep focus (and Return) while hidden.
+        onVisibleChanged: if (!visible && activeFocus) root.focusReleased()
+    }
+
+    // A row that opens a filtered library view (a media type, Recently Added, Edited).
+    component SidebarViewRow: SidebarStop {
+        id: viewRow
+        required property string view
+        property string glyph: ""
+        property int count: 0
+        property bool opening: false // it takes a moment, and the search icon may not be in sight
+        isActive: backend.activeView === view
         // Hand focus to visible content, including compressed and Places views.
-        function open() {
+        onActivated: {
             backend.setView(view)
             root.focusReleased()
         }
-        Keys.onReturnPressed: open()
-        Keys.onEnterPressed: open()
-        onActiveFocusChanged: if (activeFocus) root.revealSidebarItem(viewRow)
-        // A row emptied by sync hides; it must not keep focus (and Return) while hidden.
-        onVisibleChanged: if (!visible && activeFocus) root.focusReleased()
 
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 10 + viewRow.indent
-            anchors.rightMargin: 10
-            spacing: 8
-            Text {
-                objectName: "mediaTypeIcon"
-                visible: viewRow.glyph !== ""
-                text: viewRow.glyph
-                font.family: root.glyphFamily
-                font.pixelSize: 15
-                color: viewRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
-                Layout.preferredWidth: 15
-                Accessible.ignored: true
-            }
-            Label {
-                text: viewRow.label
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-            }
-            Label {
-                text: {
-                    const _lang = translator.language
-                    return viewRow.count.toLocaleString(Qt.locale(), 'f', 0)
-                }
-                font.pixelSize: 12
-                color: viewRow.opening ? theme.accent : viewRow.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
-            }
+        Text {
+            objectName: "mediaTypeIcon"
+            visible: viewRow.glyph !== ""
+            text: viewRow.glyph
+            font.family: "Chitra Media"
+            font.pixelSize: 15
+            color: viewRow.isActive ? theme.foreground : theme.colors.muted
+            Layout.preferredWidth: 15
+            Accessible.ignored: true
         }
-        MouseArea {
-            id: viewMouse
-            hoverEnabled: true
-            anchors.fill: parent
-            onClicked: viewRow.open()
+        Label {
+            text: viewRow.label
+            Layout.fillWidth: true
+            elide: Text.ElideRight
+        }
+        SidebarCount {
+            count: viewRow.count
+            color: viewRow.opening ? theme.accent : viewRow.isActive ? theme.foreground : theme.colors.muted
         }
     }
 
     // The row that folds a sidebar section (Q46): click or Return opens and closes it in place.
-    component SidebarFoldRow: Rectangle {
+    component SidebarFoldRow: SidebarStop {
         id: foldRow
-        required property string label
         required property bool open
         property int count: 0 // the rows the section holds
-        signal toggled()
-        Layout.fillWidth: true
-        Layout.preferredHeight: root.rowHeight
-        radius: Math.min(4, theme.radius)
-        color: foldMouse.containsMouse ? root.hoverColor : "transparent"
-        border.width: activeFocus ? 1 : 0
-        border.color: theme.accent
-        activeFocusOnTab: true
-
-        Accessible.role: Accessible.Button
-        Accessible.name: label
         Accessible.expandable: true
         Accessible.expanded: open
-        Accessible.onPressAction: toggled()
 
-        Keys.onReturnPressed: toggled()
-        Keys.onEnterPressed: toggled()
-        onActiveFocusChanged: if (activeFocus) root.revealSidebarItem(foldRow)
-        onVisibleChanged: if (!visible && activeFocus) root.focusReleased()
+        Text {
+            objectName: "foldChevron"
+            text: foldRow.open ? root.glyphChevronDown
+                               : root.rightToLeft ? root.glyphChevronLeft : root.glyphChevronRight
+            font.family: "Chitra Media"
+            font.pixelSize: 12
+            color: theme.colors.muted
+            horizontalAlignment: Text.AlignHCenter
+            Layout.preferredWidth: 12
+            Accessible.ignored: true
+        }
+        Label {
+            text: foldRow.label
+            Layout.fillWidth: true
+            elide: Text.ElideRight
+        }
+        SidebarCount {
+            objectName: "foldCount"
+            count: foldRow.count
+        }
+    }
 
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
-            spacing: 8
-            Text {
-                objectName: "foldChevron"
-                text: foldRow.open ? root.glyphChevronDown
-                                   : root.rightToLeft ? root.glyphChevronLeft : root.glyphChevronRight
-                font.family: root.glyphFamily
-                font.pixelSize: 12
-                color: theme.colors.muted || theme.foreground
-                horizontalAlignment: Text.AlignHCenter
-                Layout.preferredWidth: 12
-                Accessible.ignored: true
-            }
-            Label {
-                text: foldRow.label
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-            }
-            Label {
-                objectName: "foldCount"
-                text: {
-                    const _lang = translator.language
-                    return foldRow.count.toLocaleString(Qt.locale(), 'f', 0)
+    // An album of the user's, a folder of them, or a Shared Album.
+    component SidebarAlbumRow: SidebarRow {
+        id: albumRow
+        required property var modelData
+        property bool shared: false
+        property bool takesFiles: true
+        readonly property bool isFolder: !shared && modelData.kind === "folder"
+        readonly property bool isDropTarget: !isFolder && takesFiles && root.dropTarget !== null
+                                             && root.dropTarget.albumId === modelData.albumId
+        readonly property string coverKey: modelData.coverKey || ""
+        property int thumbRetryRev: 0
+        onCoverKeyChanged: thumbRetryRev = 0
+        readonly property bool isActiveAlbum: backend.activeView === "album" && backend.activeAlbumId === modelData.albumId
+        isActive: isActiveAlbum
+        width: ListView.view ? ListView.view.width : 0
+        height: root.rowHeight
+        border.width: isDropTarget ? 2 : 0
+        trailingRoom: 8
+        spacing: 7
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        Accessible.name: modelData.title
+        onClicked: mouse => {
+            if (mouse.button === Qt.RightButton) {
+                const count = modelData.itemCount || 0
+                if (!isFolder && (count > 0 || (!shared && backend.canAlbums))) {
+                    const p = mapToItem(null, mouse.x, mouse.y)
+                    root.albumMenuRequested(modelData.sourceId, modelData.albumId, modelData.title, count, shared, p.x, p.y)
                 }
-                font.pixelSize: 12
-                color: theme.colors.muted || theme.foreground
+            } else if (isFolder) {
+                backend.toggleAlbumFolder(modelData.albumId)
+            } else {
+                backend.openAlbum(modelData.sourceId, modelData.albumId)
             }
         }
-        MouseArea {
-            id: foldMouse
-            hoverEnabled: true
-            anchors.fill: parent
-            onClicked: foldRow.toggled()
+
+        Connections {
+            target: backend
+            enabled: !albumRow.isFolder && albumRow.coverKey !== ""
+            function onAssetThumbReady(key) {
+                if (albumRow.coverKey === key)
+                    albumRow.thumbRetryRev += 1
+            }
+        }
+
+        Label {
+            visible: albumRow.isFolder
+            Layout.preferredWidth: 16
+            horizontalAlignment: Text.AlignHCenter
+            text: albumRow.modelData.expanded ? "▾" : "▸"
+            font.pixelSize: 11
+            color: theme.colors.muted
+        }
+        Rectangle {
+            visible: !albumRow.isFolder
+            Layout.preferredWidth: root.coverSize
+            Layout.preferredHeight: root.coverSize
+            radius: Math.min(4, theme.radius)
+            clip: true
+            color: albumRow.isActive ? theme.colors.lighter_background : theme.colors.selection
+
+            Image {
+                anchors.fill: parent
+                asynchronous: true
+                cache: false
+                fillMode: Image.PreserveAspectCrop
+                source: albumRow.modelData.coverUrl
+                        ? albumRow.modelData.coverUrl + (albumRow.thumbRetryRev > 0 ? "?v=" + albumRow.thumbRetryRev : "")
+                        : ""
+                // Decode once at the max scaled cover size so resizing across 1440x900
+                // never re-decodes or re-queries SQLite for every sidebar album.
+                sourceSize: Qt.size(Math.ceil(28 * Screen.devicePixelRatio), Math.ceil(28 * Screen.devicePixelRatio))
+            }
+        }
+        Label {
+            textFormat: Text.PlainText
+            text: albumRow.modelData.title
+            Layout.fillWidth: true
+            font.bold: albumRow.isFolder
+            elide: Text.ElideRight
+        }
+        SidebarCount {
+            visible: !albumRow.isFolder
+            count: albumRow.modelData.itemCount || 0
+            font.pixelSize: 11
+            lit: albumRow.isActive
         }
     }
 
@@ -281,7 +381,7 @@ Rectangle {
                 horizontalAlignment: flipped ? Text.AlignRight : Text.AlignLeft
                 text: combo.displayText
                 font.pixelSize: 11
-                color: combo.compact ? (theme.colors.muted || theme.foreground) : theme.foreground
+                color: combo.compact ? theme.colors.muted : theme.foreground
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
             }
@@ -292,9 +392,9 @@ Rectangle {
             anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
             text: root.glyphChevronDown
-            font.family: root.glyphFamily
+            font.family: "Chitra Media"
             font.pixelSize: 10
-            color: theme.colors.muted || theme.foreground
+            color: theme.colors.muted
         }
 
         background: Rectangle {
@@ -302,9 +402,9 @@ Rectangle {
             radius: Math.min(4, theme.radius)
             color: combo.hovered || combo.pressed
                    ? theme.colors.selection
-                   : combo.compact ? "transparent" : (theme.colors.lighter_background || theme.background)
+                   : combo.compact ? "transparent" : theme.colors.lighter_background
             border.width: combo.compact && !combo.activeFocus ? 0 : 1
-            border.color: combo.activeFocus ? theme.accent : (theme.colors.selection || theme.foreground)
+            border.color: combo.activeFocus ? theme.accent : theme.colors.selection
         }
 
         delegate: ItemDelegate {
@@ -351,14 +451,14 @@ Rectangle {
             }
             background: Rectangle {
                 radius: Math.min(6, theme.radius)
-                color: theme.colors.lighter_background || theme.background
+                color: theme.colors.lighter_background
                 border.width: 1
-                border.color: theme.colors.selection || theme.foreground
+                border.color: theme.colors.selection
             }
         }
     }
 
-    color: theme.colors.lighter_background || theme.background
+    color: theme.colors.lighter_background
     // Under the pointer: weaker than the selected row.
     readonly property color hoverColor: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
 
@@ -406,11 +506,8 @@ Rectangle {
                     Layout.topMargin: 4
                     spacing: 6
 
-                    Label {
+                    SidebarHeading {
                         text: qsTr("Library")
-                        font.pixelSize: 11
-                        font.bold: true
-                        color: theme.colors.muted || theme.foreground
                     }
 
                     // Both Libraries, Personal or Shared (Q40), for a catalog that has a Shared Library.
@@ -430,86 +527,20 @@ Rectangle {
                     }
                 }
 
-                // All Photos item
-                Rectangle {
-                    id: navAllItem
+                SidebarPlainRow {
                     objectName: "navAll"
-                    readonly property bool isActive: backend.activeView === "all" && backend.activeSourceId === ""
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.rowHeight
-                    radius: Math.min(4, theme.radius)
-                    color: isActive ? theme.colors.selection
-                           : allMouse.containsMouse ? root.hoverColor : "transparent"
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("All Photos")
-                    Accessible.onPressAction: backend.showSource("")
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        Label {
-                            text: qsTr("All Photos")
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                        }
-                        Label {
-                            text: {
-                                const _lang = translator.language
-                                return backend.allCount.toLocaleString(Qt.locale(), 'f', 0)
-                            }
-                            font.pixelSize: 12
-                            color: navAllItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
-                        }
-                    }
-                    MouseArea {
-                        id: allMouse
-                        hoverEnabled: true
-                        anchors.fill: parent
-                        onClicked: backend.showSource("")
-                    }
+                    isActive: backend.activeView === "all" && backend.activeSourceId === ""
+                    label: qsTr("All Photos")
+                    count: backend.allCount
+                    onOpened: backend.showSource("")
                 }
 
-                // Favorites item
-                Rectangle {
-                    id: navFavItem
+                SidebarPlainRow {
                     objectName: "navFavorites"
-                    readonly property bool isActive: backend.activeView === "favorites"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.rowHeight
-                    radius: Math.min(4, theme.radius)
-                    color: isActive ? theme.colors.selection
-                           : favMouse.containsMouse ? root.hoverColor : "transparent"
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Favorites")
-                    Accessible.onPressAction: backend.setView("favorites")
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        Label {
-                            text: qsTr("Favorites")
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                        }
-                        Label {
-                            text: {
-                                const _lang = translator.language
-                                return backend.favoritesCount.toLocaleString(Qt.locale(), 'f', 0)
-                            }
-                            font.pixelSize: 12
-                            color: navFavItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
-                        }
-                    }
-                    MouseArea {
-                        id: favMouse
-                        hoverEnabled: true
-                        anchors.fill: parent
-                        onClicked: backend.setView("favorites")
-                    }
+                    isActive: backend.activeView === "favorites"
+                    label: qsTr("Favorites")
+                    count: backend.favoritesCount
+                    onOpened: backend.setView("favorites")
                 }
 
                 // Recently Added (Q28): photos added in the last 30 days, by capture date.
@@ -530,46 +561,13 @@ Rectangle {
                     visible: count > 0 || isActive
                 }
 
-                // Places (Map) item
-                Rectangle {
-                    id: navMapItem
+                SidebarPlainRow {
                     objectName: "navMap"
-                    readonly property bool isActive: backend.activeView === "map"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.rowHeight
-                    radius: Math.min(4, theme.radius)
-                    color: isActive ? theme.colors.selection
-                           : mapMouse.containsMouse ? root.hoverColor : "transparent"
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Places")
-                    Accessible.onPressAction: backend.openMap()
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        Label {
-                            text: qsTr("Places")
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                        }
-                        Label {
-                            visible: backend.geoCount > 0
-                            text: {
-                                const _lang = translator.language
-                                return backend.geoCount.toLocaleString(Qt.locale(), 'f', 0)
-                            }
-                            font.pixelSize: 12
-                            color: navMapItem.isActive ? theme.foreground : (theme.colors.muted || theme.foreground)
-                        }
-                    }
-                    MouseArea {
-                        id: mapMouse
-                        hoverEnabled: true
-                        anchors.fill: parent
-                        onClicked: backend.openMap()
-                    }
+                    isActive: backend.activeView === "map"
+                    label: qsTr("Places")
+                    count: backend.geoCount
+                    countShown: count > 0
+                    onOpened: backend.openMap()
                 }
 
                 // Media Types (Q28): one row per kind the library has. Folded (Q46), only
@@ -581,7 +579,7 @@ Rectangle {
                     label: qsTr("Media Types")
                     open: backend.mediaTypesOpen
                     count: backend.mediaKindCounts.filter(n => n > 0).length
-                    onToggled: backend.mediaTypesOpen = !backend.mediaTypesOpen
+                    onActivated: backend.mediaTypesOpen = !backend.mediaTypesOpen
                 }
 
                 // A fixed model, so a count changing during sync keeps rows (and focus) alive;
@@ -610,7 +608,7 @@ Rectangle {
                     label: qsTr("Utilities")
                     open: backend.utilitiesOpen
                     count: (backend.editedCount > 0 ? 1 : 0) + (hasDeleted ? 1 : 0)
-                    onToggled: backend.utilitiesOpen = !backend.utilitiesOpen
+                    onActivated: backend.utilitiesOpen = !backend.utilitiesOpen
                 }
                 SidebarViewRow {
                     id: navEdited
@@ -639,53 +637,24 @@ Rectangle {
                     Layout.topMargin: 6
                     spacing: 6
 
-                    Label {
+                    SidebarHeading {
                         objectName: "myAlbumsHeading"
                         Layout.fillWidth: true
                         Layout.minimumWidth: implicitWidth
                         text: qsTr("My Albums")
-                        font.pixelSize: 11
-                        font.bold: true
-                        color: theme.colors.muted || theme.foreground
                     }
 
-                    // An empty album (#573): asks for its name first. Drawn as Main.qml's icon buttons are.
-                    Button {
+                    // An empty album (#573): asks for its name first.
+                    IconButton {
                         id: newAlbumButton
                         objectName: "newAlbumButton"
                         visible: backend.canAlbums
                         implicitWidth: 26
                         implicitHeight: 26
-                        padding: 0
-                        leftPadding: 0 // Material sets these itself, which `padding` doesn't undo
-                        rightPadding: 0
-                        topPadding: 0
-                        bottomPadding: 0
-                        topInset: 0
-                        bottomInset: 0
-                        hoverEnabled: true
+                        glyph: root.glyphPlus
+                        glyphSize: 11
                         focusPolicy: Qt.StrongFocus
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("New Album")
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 400
-                        ToolTip.text: qsTr("New Album")
-                        background: Rectangle {
-                            radius: Math.min(6, theme.radius)
-                            color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b,
-                                           newAlbumButton.down ? 0.2 : newAlbumButton.hovered ? 0.1 : 0)
-                            border.width: newAlbumButton.activeFocus ? 1 : 0
-                            border.color: theme.accent
-                        }
-                        contentItem: Text {
-                            text: root.glyphPlus
-                            font.family: root.glyphFamily
-                            font.pixelSize: 11
-                            color: theme.foreground
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            Accessible.ignored: true
-                        }
+                        tip: qsTr("New Album")
                         Keys.onReturnPressed: clicked()
                         Keys.onEnterPressed: clicked()
                         onActiveFocusChanged: if (activeFocus) root.revealSidebarItem(newAlbumButton)
@@ -705,16 +674,13 @@ Rectangle {
                         Layout.preferredWidth: naturalWidth
                         implicitHeight: 26
                         optionPrefix: "albumSortOption_"
-                        options: {
-                            const _lang = translator.language
-                            return [
-                                { key: "recent", label: qsTr("Last Updated") },
-                                { key: "count", label: qsTr("Most Photos") },
-                                { key: "name_asc", label: qsTr("Name (A–Z)") },
-                                { key: "name_desc", label: qsTr("Name (Z–A)") },
-                                { key: "custom", label: qsTr("Apple Order") }
-                            ]
-                        }
+                        options: [
+                            { key: "recent", label: qsTr("Last Updated") },
+                            { key: "count", label: qsTr("Most Photos") },
+                            { key: "name_asc", label: qsTr("Name (A–Z)") },
+                            { key: "name_desc", label: qsTr("Name (Z–A)") },
+                            { key: "custom", label: qsTr("Apple Order") }
+                        ]
                         currentKey: backend.albumSortOrder
                         onChosen: key => backend.setAlbumSortOrder(key)
                         Accessible.name: qsTr("Sort albums")
@@ -730,126 +696,10 @@ Rectangle {
                     Layout.preferredHeight: contentHeight
                     spacing: 2
                     model: backend.userAlbums
-                    delegate: Rectangle {
-                        id: userAlbumDelegate
-                        required property var modelData
+                    delegate: SidebarAlbumRow {
                         required property int index
                         objectName: "userAlbum_" + index
-                        readonly property bool isFolder: modelData.kind === "folder"
-                        readonly property bool isActiveAlbum: backend.activeView === "album"
-                                                              && backend.activeAlbumId === modelData.albumId
-                        readonly property bool isDropTarget: !isFolder && root.dropTarget !== null
-                                                             && root.dropTarget.albumId === modelData.albumId
-                        readonly property string coverKey: modelData.coverKey || ""
-                        property int thumbRetryRev: 0
-                        onCoverKeyChanged: thumbRetryRev = 0
-                        width: ListView.view ? ListView.view.width : 0
-                        height: root.rowHeight
-                        radius: Math.min(4, theme.radius)
-                        color: isActiveAlbum ? theme.colors.selection
-                           : userAlbumMouse.containsMouse ? root.hoverColor : "transparent"
-                        border.width: isDropTarget ? 2 : 0
-                        border.color: theme.accent
-
-                        Accessible.role: Accessible.Button
-                        Accessible.name: modelData.title
-
-                        Connections {
-                            target: backend
-                            enabled: !userAlbumDelegate.isFolder && userAlbumDelegate.coverKey !== ""
-                            function onAssetThumbReady(key) {
-                                if (userAlbumDelegate.coverKey === key)
-                                    userAlbumDelegate.thumbRetryRev += 1
-                            }
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10 + Math.min(4, Number(userAlbumDelegate.modelData.depth || 0)) * 12
-                            anchors.rightMargin: 8
-                            spacing: 7
-
-                            // Folder disclosure indicator or album cover thumbnail
-                            Label {
-                                visible: userAlbumDelegate.isFolder
-                                Layout.preferredWidth: 16
-                                horizontalAlignment: Text.AlignHCenter
-                                text: userAlbumDelegate.modelData.expanded ? "▾" : "▸"
-                                font.pixelSize: 11
-                                color: theme.colors.muted || theme.foreground
-                            }
-
-                            Rectangle {
-                                visible: !userAlbumDelegate.isFolder
-                                Layout.preferredWidth: root.coverSize
-                                Layout.preferredHeight: root.coverSize
-                                radius: Math.min(4, theme.radius)
-                                clip: true
-                                color: userAlbumDelegate.isActiveAlbum
-                                       ? (theme.colors.lighter_background || theme.background)
-                                       : theme.colors.selection
-
-                                Image {
-                                    id: userCoverImg
-                                    anchors.fill: parent
-                                    asynchronous: true
-                                    cache: false
-                                    fillMode: Image.PreserveAspectCrop
-                                    source: userAlbumDelegate.modelData.coverUrl
-                                            ? (userAlbumDelegate.modelData.coverUrl
-                                               + (userAlbumDelegate.thumbRetryRev > 0
-                                                  ? "?v=" + userAlbumDelegate.thumbRetryRev : ""))
-                                            : ""
-                                    // Decode once at the max scaled cover size so resizing across 1440x900
-                                    // never re-decodes or re-queries SQLite for every sidebar album.
-                                    sourceSize: Qt.size(
-                                        Math.ceil(28 * Screen.devicePixelRatio),
-                                        Math.ceil(28 * Screen.devicePixelRatio)
-                                    )
-                                }
-                            }
-
-                            Label {
-                                textFormat: Text.PlainText
-                                text: userAlbumDelegate.modelData.title
-                                Layout.fillWidth: true
-                                font.bold: userAlbumDelegate.isFolder
-                                elide: Text.ElideRight
-                            }
-
-                            Label {
-                                visible: !userAlbumDelegate.isFolder
-                                text: {
-                                    const _lang = translator.language
-                                    return Number(userAlbumDelegate.modelData.itemCount || 0).toLocaleString(Qt.locale(), 'f', 0)
-                                }
-                                font.pixelSize: 11
-                                color: userAlbumDelegate.isActiveAlbum ? theme.foreground : (theme.colors.muted || theme.foreground)
-                            }
-                        }
-
-                        MouseArea {
-                            id: userAlbumMouse
-                            hoverEnabled: true
-                            anchors.fill: parent
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            onClicked: mouse => {
-                                if (mouse.button === Qt.RightButton) {
-                                    const count = Number(userAlbumDelegate.modelData.itemCount || 0)
-                                    if (!userAlbumDelegate.isFolder && (backend.canAlbums || count > 0)) {
-                                        const p = mapToItem(null, mouse.x, mouse.y)
-                                        root.albumMenuRequested(userAlbumDelegate.modelData.sourceId,
-                                                                userAlbumDelegate.modelData.albumId,
-                                                                userAlbumDelegate.modelData.title,
-                                                                count, false, p.x, p.y)
-                                    }
-                                } else if (userAlbumDelegate.isFolder) {
-                                    backend.toggleAlbumFolder(userAlbumDelegate.modelData.albumId)
-                                } else {
-                                    backend.openAlbum(userAlbumDelegate.modelData.sourceId, userAlbumDelegate.modelData.albumId)
-                                }
-                            }
-                        }
+                        indent: Math.min(4, modelData.depth || 0) * 12
                     }
                 }
 
@@ -866,7 +716,7 @@ Rectangle {
                     radius: Math.min(4, theme.radius)
                     color: "transparent"
                     border.width: isDropTarget ? 2 : 1
-                    border.color: isDropTarget ? theme.accent : (theme.colors.selection || theme.foreground)
+                    border.color: isDropTarget ? theme.accent : theme.colors.selection
                     Accessible.role: Accessible.StaticText
                     Accessible.name: qsTr("New Album")
                     RowLayout {
@@ -881,7 +731,7 @@ Rectangle {
                             horizontalAlignment: Text.AlignHCenter
                             text: "+"
                             font.pixelSize: 16
-                            color: newAlbumDropRow.isDropTarget ? theme.accent : (theme.colors.muted || theme.foreground)
+                            color: newAlbumDropRow.isDropTarget ? theme.accent : theme.colors.muted
                         }
                         Label {
                             Layout.fillWidth: true
@@ -901,14 +751,11 @@ Rectangle {
                     Layout.topMargin: 10
                     spacing: 6
 
-                    Label {
+                    SidebarHeading {
                         objectName: "sharedAlbumsHeading"
                         Layout.fillWidth: true
                         Layout.minimumWidth: implicitWidth
                         text: qsTr("Shared Albums")
-                        font.pixelSize: 11
-                        font.bold: true
-                        color: theme.colors.muted || theme.foreground
                     }
                 }
 
@@ -921,124 +768,21 @@ Rectangle {
                     Layout.preferredHeight: contentHeight
                     spacing: 2
                     model: backend.sharedAlbums
-                    delegate: Rectangle {
-                        id: sharedAlbumDelegate
-                        required property var modelData
+                    delegate: SidebarAlbumRow {
                         required property int index
                         objectName: "sharedAlbum_" + index
-                        readonly property bool isActiveAlbum: backend.activeView === "album"
-                                                              && backend.activeAlbumId === modelData.albumId
+                        shared: true
                         // Photos from the library are posted here, and files from other apps once uploaded (#670).
-                        readonly property bool isDropTarget: (!root.filesDragged || (!!modelData.canPost && backend.canPostFiles))
-                                                             && root.dropTarget !== null
-                                                             && root.dropTarget.albumId === modelData.albumId
-                        readonly property string coverKey: modelData.coverKey || ""
-                        property int thumbRetryRev: 0
-                        onCoverKeyChanged: thumbRetryRev = 0
-                        width: ListView.view ? ListView.view.width : 0
-                        height: root.rowHeight
-                        radius: Math.min(4, theme.radius)
-                        color: isActiveAlbum ? theme.colors.selection
-                           : sharedAlbumMouse.containsMouse ? root.hoverColor : "transparent"
-                        border.width: isDropTarget ? 2 : 0
-                        border.color: theme.accent
-
-                        Accessible.role: Accessible.Button
-                        Accessible.name: modelData.title
-
-                        Connections {
-                            target: backend
-                            enabled: sharedAlbumDelegate.coverKey !== ""
-                            function onAssetThumbReady(key) {
-                                if (sharedAlbumDelegate.coverKey === key)
-                                    sharedAlbumDelegate.thumbRetryRev += 1
-                            }
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 8
-                            spacing: 7
-
-                            Rectangle {
-                                Layout.preferredWidth: root.coverSize
-                                Layout.preferredHeight: root.coverSize
-                                radius: Math.min(4, theme.radius)
-                                clip: true
-                                color: sharedAlbumDelegate.isActiveAlbum
-                                       ? (theme.colors.lighter_background || theme.background)
-                                       : theme.colors.selection
-
-                                Image {
-                                    id: sharedCoverImg
-                                    anchors.fill: parent
-                                    asynchronous: true
-                                    cache: false
-                                    fillMode: Image.PreserveAspectCrop
-                                    source: sharedAlbumDelegate.modelData.coverUrl
-                                            ? (sharedAlbumDelegate.modelData.coverUrl
-                                               + (sharedAlbumDelegate.thumbRetryRev > 0
-                                                  ? "?v=" + sharedAlbumDelegate.thumbRetryRev : ""))
-                                            : ""
-                                    // Decode once at the max scaled cover size so resizing across 1440x900
-                                    // never re-decodes or re-queries SQLite for every sidebar album.
-                                    sourceSize: Qt.size(
-                                        Math.ceil(28 * Screen.devicePixelRatio),
-                                        Math.ceil(28 * Screen.devicePixelRatio)
-                                    )
-                                }
-                            }
-
-                            Label {
-                                textFormat: Text.PlainText
-                                text: sharedAlbumDelegate.modelData.title
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-
-                            Label {
-                                text: {
-                                    const _lang = translator.language
-                                    return Number(sharedAlbumDelegate.modelData.itemCount || 0).toLocaleString(Qt.locale(), 'f', 0)
-                                }
-                                font.pixelSize: 11
-                                color: sharedAlbumDelegate.isActiveAlbum ? theme.foreground : (theme.colors.muted || theme.foreground)
-                            }
-                        }
-
-                        MouseArea {
-                            id: sharedAlbumMouse
-                            hoverEnabled: true
-                            anchors.fill: parent
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            onClicked: mouse => {
-                                if (mouse.button === Qt.RightButton) {
-                                    const count = Number(sharedAlbumDelegate.modelData.itemCount || 0)
-                                    if (count > 0) {
-                                        const p = mapToItem(null, mouse.x, mouse.y)
-                                        root.albumMenuRequested(sharedAlbumDelegate.modelData.sourceId,
-                                                                sharedAlbumDelegate.modelData.albumId,
-                                                                sharedAlbumDelegate.modelData.title,
-                                                                count, true, p.x, p.y)
-                                    }
-                                } else {
-                                    backend.openAlbum(sharedAlbumDelegate.modelData.sourceId, sharedAlbumDelegate.modelData.albumId)
-                                }
-                            }
-                        }
+                        takesFiles: !root.filesDragged || (!!modelData.canPost && backend.canPostFiles)
                     }
                 }
 
                 // Nothing to choose between while iCloud is the only source.
-                Label {
+                SidebarHeading {
                     objectName: "sourcesHeading"
                     visible: backend.sources.length > 1
                     Layout.topMargin: 10
                     text: qsTr("Sources")
-                    font.pixelSize: 11
-                    font.bold: true
-                    color: theme.colors.muted || theme.foreground
                 }
 
                 ListView {
@@ -1049,56 +793,24 @@ Rectangle {
                     Layout.preferredHeight: contentHeight
                     spacing: 2
                     model: backend.sources
-                    delegate: Rectangle {
-                        id: sourceDelegate
+                    delegate: SidebarPlainRow {
                         required property var modelData
-                        readonly property bool isActiveSource: backend.activeSourceId === modelData.sourceId
                         width: ListView.view ? ListView.view.width : 0
                         height: root.rowHeight
-                        radius: Math.min(4, theme.radius)
-                        color: isActiveSource ? theme.colors.selection
-                           : sourceMouse.containsMouse ? root.hoverColor : "transparent"
-
-                        Accessible.role: Accessible.Button
-                        Accessible.name: String(sourceDelegate.modelData.label || "")
-                        Accessible.onPressAction: backend.showSource(sourceDelegate.modelData.sourceId)
-
-                        MouseArea {
-                            id: sourceMouse
-                            hoverEnabled: true
-                            anchors.fill: parent
-                            onClicked: backend.showSource(sourceDelegate.modelData.sourceId)
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 8
-                            spacing: 6
-
-                            Label {
-                                textFormat: Text.PlainText
-                                text: sourceDelegate.modelData.label
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-                            Label {
-                                text: {
-                                    const _lang = translator.language
-                                    return Number(sourceDelegate.modelData.itemCount).toLocaleString(Qt.locale(), 'f', 0)
-                                }
-                                font.pixelSize: 12
-                                color: sourceDelegate.isActiveSource ? theme.foreground : (theme.colors.muted || theme.foreground)
-                            }
-                        }
+                        trailingRoom: 8
+                        spacing: 6
+                        isActive: backend.activeSourceId === modelData.sourceId
+                        label: modelData.label
+                        count: modelData.itemCount
+                        onOpened: backend.showSource(modelData.sourceId)
                     }
                 }
             }
         }
 
         PrimaryButton {
-            id: icloudSignInBtn
             objectName: "sidebarSignInButton"
+            focusPolicy: Qt.NoFocus
             Layout.fillWidth: true
             visible: root.signInAvailable
             text: backend.authState === "needs_2fa" ? qsTr("Enter Code") : qsTr("Sign in to iCloud")

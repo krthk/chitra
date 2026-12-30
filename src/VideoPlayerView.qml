@@ -10,15 +10,7 @@ Item {
 
     property url mediaSource: ""
     property bool livePhotoMode: false
-    property bool autoPlay: true
     property bool muted: false
-    property color surfaceColor: "#CC141414"
-    property color foregroundColor: "#FFFFFF"
-    property color accentColor: "#4DA3FF"
-    property color accentForegroundColor: "#000000"
-    property color mutedColor: "#B0B0B0"
-    property color borderColor: "#44FFFFFF"
-    property int cornerRadius: 8
     property real surfaceScale: 1.0
 
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
@@ -34,7 +26,7 @@ Item {
     // True once a decoded frame can cover the still underneath (sourceRect is empty until then).
     readonly property bool showingFrame: frameReady && !hasError && videoOut.sourceRect.width > 0
     readonly property int positionMs: player.position
-    readonly property int durationMs: player.duration
+    readonly property int durationMs: player.duration // for the tests
     readonly property bool shouldLoop: !root.livePhotoMode && player.duration > 0 && player.duration <= 15000
 
     signal livePlaybackFinished()
@@ -88,10 +80,8 @@ Item {
     }
 
     function seekBy(deltaMs) {
-        if (!player.seekable || player.duration <= 0)
-            return
-        const target = Math.max(0, Math.min(player.duration, player.position + deltaMs))
-        player.position = target
+        if (player.seekable && player.duration > 0)
+            player.position = Math.max(0, Math.min(player.duration, player.position + deltaMs))
     }
 
     function stepFrame(direction) {
@@ -99,22 +89,15 @@ Item {
             return
         if (player.playbackState === MediaPlayer.PlayingState)
             player.pause()
-        const stepMs = 34
-        const target = Math.max(0, Math.min(player.duration, player.position + (direction >= 0 ? stepMs : -stepMs)))
-        player.position = target
+        seekBy(direction >= 0 ? 34 : -34)
     }
 
     function toggleMute() {
         root.muteRequested(!root.muted)
     }
 
-    function stopPlayback() {
-        player.stop()
-        player.source = ""
-    }
-
     Component.onCompleted: {
-        if (player.source.toString() !== "" && root.autoPlay && player.playbackState !== MediaPlayer.PlayingState)
+        if (player.source.toString() !== "" && player.playbackState !== MediaPlayer.PlayingState)
             player.play()
     }
 
@@ -139,7 +122,7 @@ Item {
 
         onSourceChanged: {
             seekSlider.value = 0
-            if (source.toString() !== "" && root.autoPlay)
+            if (source.toString() !== "")
                 play()
         }
 
@@ -184,6 +167,26 @@ Item {
         onClicked: root.togglePlayPause()
     }
 
+    component BarButton: Button {
+        id: barButton
+        property bool lit: false
+        implicitHeight: 30
+        leftPadding: 0
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
+        topInset: 0
+        bottomInset: 0
+        focusPolicy: Qt.NoFocus
+        Accessible.role: Accessible.Button
+        background: Rectangle {
+            radius: Math.min(6, theme.radius)
+            color: barButton.lit ? theme.accent : "transparent"
+            border.color: barButton.hovered || barButton.lit ? theme.colors.selection : "transparent"
+            border.width: 1
+        }
+    }
+
     // Floating video control bar (hidden in Live Photo mode).
     Rectangle {
         id: controlsBar
@@ -195,10 +198,10 @@ Item {
         width: Math.min(parent.width - 32, Math.round(620 + (root.surfaceScale - 1.0) * 630))
         height: Math.round(46 + (root.surfaceScale - 1.0) * 18)
         readonly property bool compactMute: width < 360
-        radius: Math.min(14, root.cornerRadius)
-        color: root.surfaceColor
+        radius: Math.min(14, theme.radius)
+        color: theme.colors.lighter_background
         opacity: 0.94
-        border.color: root.borderColor
+        border.color: theme.colors.selection
         border.width: 1
         LayoutMirroring.enabled: false
 
@@ -208,31 +211,17 @@ Item {
             anchors.rightMargin: 12
             spacing: 8
 
-            Button {
+            BarButton {
                 id: playPauseBtn
                 objectName: "videoPlayPauseButton"
                 implicitWidth: 34
-                implicitHeight: 30
-                leftPadding: 0
-                rightPadding: 0
-                topPadding: 0
-                bottomPadding: 0
-                topInset: 0
-                bottomInset: 0
-                focusPolicy: Qt.NoFocus
-                Accessible.role: Accessible.Button
                 Accessible.name: root.playing ? qsTr("Pause") : qsTr("Play")
                 onClicked: root.togglePlayPause()
-                background: Rectangle {
-                    radius: Math.min(6, root.cornerRadius)
-                    color: playPauseBtn.down ? root.accentColor : "transparent"
-                    border.color: playPauseBtn.hovered ? root.borderColor : "transparent"
-                    border.width: 1
-                }
+                lit: down
                 contentItem: Label {
                     text: root.playing ? "❚❚" : "▶"
                     font.pixelSize: 12
-                    color: playPauseBtn.down ? root.accentForegroundColor : root.foregroundColor
+                    color: playPauseBtn.down ? theme.accentForeground : theme.foreground
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
@@ -243,7 +232,7 @@ Item {
                 text: root.formatTime(seekSlider.pressed ? seekSlider.value : player.position)
                 font.pixelSize: 12
                 font.family: "monospace"
-                color: root.foregroundColor
+                color: theme.foreground
                 Layout.minimumWidth: 38
                 horizontalAlignment: Text.AlignRight
             }
@@ -266,37 +255,25 @@ Item {
                 text: root.formatTime(player.duration)
                 font.pixelSize: 12
                 font.family: "monospace"
-                color: root.mutedColor
+                color: theme.colors.muted
                 Layout.minimumWidth: 38
             }
 
-            Button {
+            BarButton {
                 id: muteBtn
                 objectName: "videoMuteButton"
                 implicitWidth: controlsBar.compactMute ? 32 : Math.max(52, muteLbl.implicitWidth + 20)
-                implicitHeight: 30
                 leftPadding: controlsBar.compactMute ? 0 : 10
                 rightPadding: controlsBar.compactMute ? 0 : 10
-                topPadding: 0
-                bottomPadding: 0
-                topInset: 0
-                bottomInset: 0
-                focusPolicy: Qt.NoFocus
-                Accessible.role: Accessible.Button
                 Accessible.name: root.muted ? qsTr("Unmute") : qsTr("Mute")
                 ToolTip.visible: hovered && controlsBar.compactMute
                 ToolTip.delay: 400
                 ToolTip.text: Accessible.name + " (M)"
                 onClicked: root.toggleMute()
-                background: Rectangle {
-                    radius: Math.min(6, root.cornerRadius)
-                    color: root.muted ? root.accentColor : "transparent"
-                    border.color: muteBtn.hovered || root.muted ? root.borderColor : "transparent"
-                    border.width: 1
-                }
+                lit: root.muted
                 contentItem: Item {
                     id: muteContent
-                    readonly property color iconColor: root.muted ? root.accentForegroundColor : root.foregroundColor
+                    readonly property color iconColor: root.muted ? theme.accentForeground : theme.foreground
                     Label {
                         id: muteLbl
                         visible: !controlsBar.compactMute

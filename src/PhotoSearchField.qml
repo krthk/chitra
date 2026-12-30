@@ -4,23 +4,15 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Templates as T
 
 FocusScope {
     id: root
 
-    property var backendRef: null
-    property var themeObj: null
-    property string languageKey: "en"
     property string placeholder: ""
 
-    readonly property var search: backendRef ? backendRef.search : null
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
-    readonly property color selectedFg: themeObj ? themeObj.accentForeground : "black"
+    readonly property var search: backend.search
     // Typed in since the last search: not to be replaced by what that one was for.
     property bool edited: false
     property bool arriving: false // the grid is about to show a search's photos
@@ -31,7 +23,7 @@ FocusScope {
 
     property bool clearing: false
     // What is typed is not searched for yet: the bar shows how it is read (SearchReading).
-    readonly property bool showsReading: edited && search !== null && search.reading.length > 0
+    readonly property bool showsReading: edited && search.reading.length > 0
     property var reading: null // SearchReading, while it is there
     property var shelf: null // SearchShelf, once the field has been used
     // The keyboard is here, on how it is read or in the shelf (win.searchFocused): what is typed goes to the field.
@@ -39,7 +31,7 @@ FocusScope {
     // A search runs, and for so long that the window says so (win.searchWait).
     property bool waiting: false
     onWaitingChanged: {
-        if (waiting && search && search.running)
+        if (waiting && search.running)
             input.Accessible.announce(qsTr("Searching…"), Accessible.Polite)
     }
     // Enter asked for what runs: when it finds nothing, the keyboard comes back for other words.
@@ -67,8 +59,8 @@ FocusScope {
     }
     // How wide the chips would be with all the room they want, for the bar to make room for them.
     readonly property real chipsWidth: {
-        const _lang = languageKey
-        const chips = search ? search.chips : []
+        const _lang = translator.language
+        const chips = search.chips
         let total = 0
         for (let i = 0; i < chips.length; ++i)
             total += (i > 0 ? chipList.spacing : 0) + joinWidth(i) + Math.min(Math.ceil(chipMetrics.advanceWidth(chipText(chips[i]))), chipLabelMax(chips[i].kind))
@@ -80,7 +72,6 @@ FocusScope {
         return joined === "" ? 0 : Math.ceil(joinMetrics.advanceWidth(joinWord(joined))) + 4
     }
     function joinWord(joined) {
-        const _lang = root.languageKey
         return joined === "and" ? qsTr("and", "between person chips: all of them are in the photos")
                                 : qsTr("or", "between place chips: photos from either")
     }
@@ -211,7 +202,7 @@ FocusScope {
 
     function submit() {
         // Nothing to search for anew: the photos are those of what the field says.
-        const found = !edited && !search.running && backendRef.activeView === "search" && backendRef.totalCount > 0
+        const found = !edited && !search.running && backend.activeView === "search" && backend.totalCount > 0
                       && search.problem === "" && !search.outdated
         if (!found && !ended(0)) {
             edited = false
@@ -229,16 +220,16 @@ FocusScope {
             return
         dropReading()
         if (!search.running)
-            backendRef.revertSearch()
+            backend.revertSearch()
         input.text = search.text
     }
 
     // Esc over the photos: the search that runs stops, and the field says again what they are of.
     function cancelRun() {
         entered = false
-        if (backendRef.activeView === "search")
+        if (backend.activeView === "search")
             dropReading()
-        backendRef.revertSearch()
+        backend.revertSearch()
     }
 
     function removeChip(index) {
@@ -262,8 +253,7 @@ FocusScope {
             const at = input.cursorPosition
             if (at > 0) {
                 // A character outside the first plane (an emoji) is two units: both go.
-                const pair = at > 1 && /[\uDC00-\uDFFF]/.test(input.text[at - 1]) && /[\uD800-\uDBFF]/.test(input.text[at - 2])
-                input.remove(at - (pair ? 2 : 1), at)
+                input.remove(at - (/[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(input.text.slice(0, at)) ? 2 : 1), at)
             } else {
                 if (chipList.count > 0)
                     unchip()
@@ -326,13 +316,13 @@ FocusScope {
         input.text = ""
         entered = false
         clearing = true // whoever clears it says where the keyboard goes
-        backendRef.endSearch()
+        backend.endSearch()
         clearing = false
     }
 
     // How a chip combines with the one before it: people must all be there ("and"), places are either ("or").
     function connector(index) {
-        const chips = search ? search.chips : []
+        const chips = search.chips
         const chip = chips[index], before = chips[index - 1]
         if (!before || before.kind !== chip.kind)
             return ""
@@ -341,7 +331,6 @@ FocusScope {
 
     // Read out with the word before it, as the bar shows it.
     function spokenChip(index) {
-        const _lang = root.languageKey
         const chip = search.chips[index]
         const joined = connector(index)
         return joined === "and" ? qsTr("and %1", "a person chip after another: all of them are in the photos").arg(chipName(chip))
@@ -350,7 +339,6 @@ FocusScope {
     }
 
     function chipName(chip) {
-        const _lang = root.languageKey
         const forms = {
             person: qsTr("Person: %1"), date: qsTr("Date: %1"), words: qsTr("Text in photos: %1"), place: qsTr("Place: %1"),
             album: qsTr("Album: %1"), kind: qsTr("Kind: %1"), camera: qsTr("Camera: %1"), similar: "%1"
@@ -365,9 +353,9 @@ FocusScope {
         function onQueryChanged() { root.showQuery() }
     }
     Connections {
-        target: root.backendRef
+        target: backend
         function onViewChanged() {
-            root.arriving = root.backendRef.activeView === "search"
+            root.arriving = backend.activeView === "search"
             if (root.arriving)
                 return
             root.entered = false
@@ -406,7 +394,7 @@ FocusScope {
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             spacing: 4
-            model: root.search ? root.search.chips : []
+            model: root.search.chips
             // The chip with the keyboard stays in sight, or else the last one, also when the room changes.
             property int focused: -1
             property real fitted: 0
@@ -467,14 +455,13 @@ FocusScope {
 
                 // "and" between people, "or" between places; nothing between chips of different kinds.
                 Text {
-                    id: joinText
                     objectName: "searchChipJoin" + chipCell.index
                     visible: chipCell.joined !== ""
                     width: Math.max(0, root.joinWidth(chipCell.index) - chipCell.spacing) // as fit() counts it
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.joinWord(chipCell.joined)
                     font.pixelSize: 11
-                    color: root.muted
+                    color: theme.colors.muted
                     Accessible.ignored: true
                 }
 
@@ -485,10 +472,10 @@ FocusScope {
                     objectName: "searchChip" + index
                     width: chipRow.implicitWidth + 12
                     height: 22
-                    radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
-                    color: root.allSelected ? root.accent : root.themeObj ? root.themeObj.colors.selection : "#333"
+                    radius: Math.min(5, theme.radius)
+                    color: root.allSelected ? theme.accent : theme.colors.selection
                     border.width: chipRemove.activeFocus || chipOpen.activeFocus ? 1 : 0
-                    border.color: root.accent
+                    border.color: theme.accent
                     Accessible.role: Accessible.ListItem
                     Accessible.selectable: true
                     Accessible.selected: root.allSelected
@@ -546,12 +533,11 @@ FocusScope {
                                 elide: Text.ElideRight
                                 font.pixelSize: 12
                                 font.underline: chipOpen.activeFocus
-                                color: root.allSelected ? root.selectedFg : root.fg
+                                color: root.allSelected ? theme.accentForeground : theme.foreground
                                 Accessible.ignored: true
 
                                 PlainToolTip {
                                     objectName: "searchChipTip"
-                                    themeObj: root.themeObj
                                     text: chipLabel.text
                                     visible: chipHover.hovered && chipLabel.truncated
                                     delay: 500
@@ -585,7 +571,7 @@ FocusScope {
                             contentItem: Text {
                                 text: "×"
                                 font.pixelSize: 13
-                                color: root.allSelected ? root.selectedFg : chipRemove.hovered || chipRemove.activeFocus ? root.fg : root.muted
+                                color: root.allSelected ? theme.accentForeground : chipRemove.hovered || chipRemove.activeFocus ? theme.foreground : theme.colors.muted
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                                 Accessible.ignored: true
@@ -607,16 +593,13 @@ FocusScope {
             horizontalAlignment: TextInput.AlignLeft
             verticalAlignment: TextInput.AlignVCenter
             font.pixelSize: 13
-            color: root.fg
-            selectionColor: root.accent
-            selectedTextColor: root.selectedFg
+            color: theme.foreground
+            selectionColor: theme.accent
+            selectedTextColor: theme.accentForeground
             Accessible.role: Accessible.EditableText
             Accessible.name: qsTr("Search photos")
-            Accessible.description: {
-                // Read out with the field: the chips before it are part of what is searched for.
-                const _lang = root.languageKey
-                return (root.search ? root.search.chips : []).map(chip => root.chipName(chip)).join(", ")
-            }
+            // Read out with the field: the chips before it are part of what is searched for.
+            Accessible.description: root.search.chips.map(chip => root.chipName(chip)).join(", ")
 
             maximumLength: 500 // read anew on every keystroke
             onTextEdited: root.textEdited()
@@ -659,7 +642,7 @@ FocusScope {
                 horizontalAlignment: Text.AlignLeft
                 text: root.placeholder
                 font: input.font
-                color: root.muted
+                color: theme.colors.muted
                 elide: Text.ElideRight
                 visible: !input.length && !input.preeditText && chipList.count === 0
                 Accessible.ignored: true
@@ -682,7 +665,7 @@ FocusScope {
             contentItem: Text {
                 text: "×"
                 font.pixelSize: 15
-                color: clearButton.hovered ? root.fg : root.muted
+                color: clearButton.hovered ? theme.foreground : theme.colors.muted
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 Accessible.ignored: true

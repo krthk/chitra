@@ -3,20 +3,17 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 
 ColumnLayout {
     id: root
     objectName: "deleteSheet"
 
-    property bool rightToLeft: false
     property string filename: ""
     property bool isVideo: false
     property int count: 1 // more than one: a selection
     readonly property bool several: count > 1
     property bool inAlbum: false // one of the user's own is open: they may only want the photo out of it
-    property bool canRemove: false
 
     signal confirmed()
     signal removeChosen()
@@ -30,17 +27,11 @@ ColumnLayout {
     }
 
     spacing: 12
-    LayoutMirroring.enabled: root.rightToLeft
-    LayoutMirroring.childrenInherit: true
 
-    Label {
+    SheetText {
         id: deleteDialogText
         objectName: "deleteDialogText"
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
         font.bold: true
-        textFormat: Text.PlainText
         text: root.several
               ? qsTr("Move %Ln photos to Recently Deleted?", "", root.count)
               : root.filename !== ""
@@ -50,26 +41,18 @@ ColumnLayout {
                  : qsTr("Move this photo to Recently Deleted?"))
     }
 
-    Label {
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
-        color: theme.colors.muted || theme.foreground
-        textFormat: Text.PlainText
+    SheetText {
+        color: theme.colors.muted
         text: root.several
               ? qsTr("This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.")
               : qsTr("This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.")
     }
 
-    Label {
+    SheetText {
         id: deleteDialogKeeps
         objectName: "deleteDialogKeeps"
         visible: root.inAlbum
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
-        color: theme.colors.muted || theme.foreground
-        textFormat: Text.PlainText
+        color: theme.colors.muted
         text: root.several ? qsTr("Remove from Album keeps them in your library.")
                            : qsTr("Remove from Album keeps it in your library.")
     }
@@ -96,18 +79,7 @@ ColumnLayout {
             Layout.fillWidth: buttons.stacked
             text: qsTr("Delete")
             Accessible.description: root.several ? "" : qsTr("Moves this item to iCloud Recently Deleted")
-            focusPolicy: Qt.StrongFocus
-            contentItem: Label {
-                textFormat: Text.PlainText
-                text: deleteConfirmButton.text
-                font: deleteConfirmButton.font
-                color: theme.colors.red || theme.accent
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-            }
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
+            textColor: theme.colors.red
             onClicked: root.confirmed()
         }
 
@@ -116,11 +88,8 @@ ColumnLayout {
             objectName: "deleteRemoveButton"
             Layout.fillWidth: buttons.stacked
             visible: root.inAlbum
-            enabled: root.canRemove
+            enabled: backend.canAlbums
             text: qsTr("Remove from Album")
-            focusPolicy: Qt.StrongFocus
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
             onClicked: root.removeChosen()
         }
 
@@ -130,9 +99,6 @@ ColumnLayout {
             Layout.fillWidth: buttons.stacked
             text: qsTr("Cancel")
             Accessible.description: root.several ? "" : qsTr("Keeps this item in your library")
-            focusPolicy: Qt.StrongFocus
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
             onClicked: root.cancelled()
         }
     }

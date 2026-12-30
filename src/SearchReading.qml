@@ -5,7 +5,6 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Templates as T
 
 FocusScope { // the window asks it whether the keyboard is here
@@ -13,8 +12,6 @@ FocusScope { // the window asks it whether the keyboard is here
     objectName: "searchReading"
 
     property var field: null // PhotoSearchField
-    property var themeObj: null
-    property string languageKey: "en"
 
     readonly property var reading: field ? field.search.reading : []
     property var pieces: []
@@ -40,9 +37,6 @@ FocusScope { // the window asks it whether the keyboard is here
 
     onReadingChanged: show()
     Component.onCompleted: show()
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
 
     // Where it doesn't fit the lead goes first, then the beginning: what is being typed stays in sight.
     readonly property bool showsLead: lead.implicitWidth + 8 + row.implicitWidth <= width
@@ -55,17 +49,13 @@ FocusScope { // the window asks it whether the keyboard is here
         return Math.max(0, row.width - start - view.width)
     }
 
-    readonly property string spoken: {
-        const _lang = root.languageKey
-        return qsTr("Will search:") + " " + pieces.map(piece => root.pieceText(piece)).join(", ")
-    }
+    readonly property string spoken: qsTr("Will search:") + " " + pieces.map(piece => root.pieceText(piece)).join(", ")
 
     readonly property real windowWidth: Window.width
 
     implicitHeight: 24
 
     function pieceText(piece) {
-        const _lang = root.languageKey
         return piece.kind === "text" ? qsTr("photos of “%1”").arg(piece.label) : field.chipName(piece)
     }
 
@@ -115,7 +105,6 @@ FocusScope { // the window asks it whether the keyboard is here
     PlainToolTip { // the attached one shows names as HTML
         id: tip
         objectName: "searchReadingTip"
-        themeObj: root.themeObj
         visible: hover.hovered && !root.showsLead
         delay: 500
         text: root.spoken
@@ -131,12 +120,9 @@ FocusScope { // the window asks it whether the keyboard is here
         visible: root.showsLead
         x: root.LayoutMirroring.enabled ? (view.x + row.width + 8) : (view.x + row.x - implicitWidth - 8)
         anchors.verticalCenter: parent.verticalCenter
-        text: {
-            const _lang = root.languageKey
-            return qsTr("Will search:")
-        }
+        text: qsTr("Will search:")
         font.pixelSize: 12
-        color: root.muted
+        color: theme.colors.muted
         Accessible.ignored: true
     }
 
@@ -177,10 +163,7 @@ FocusScope { // the window asks it whether the keyboard is here
                     text: root.pieceText(modelData)
                     Accessible.role: turns ? Accessible.Button : Accessible.StaticText
                     Accessible.name: text
-                    Accessible.description: {
-                        const _lang = root.languageKey
-                        return turns ? qsTr("Change how this is understood") : ""
-                    }
+                    Accessible.description: turns ? qsTr("Change how this is understood") : ""
                     onClicked: root.turn(modelData.part, activeFocus)
                     onActiveFocusChanged: {
                         if (activeFocus)
@@ -205,10 +188,10 @@ FocusScope { // the window asks it whether the keyboard is here
                     }
                     background: Rectangle {
                         visible: piece.turns
-                        radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
-                        color: root.themeObj ? root.themeObj.colors.selection : "#333"
+                        radius: Math.min(5, theme.radius)
+                        color: theme.colors.selection
                         border.width: piece.activeFocus || piece.hovered ? 1 : 0
-                        border.color: piece.activeFocus ? root.accent : root.muted
+                        border.color: piece.activeFocus ? theme.accent : theme.colors.muted
                     }
                     contentItem: Item {
                         implicitWidth: label.implicitWidth + (piece.turns ? 11 : 0)
@@ -221,7 +204,7 @@ FocusScope { // the window asks it whether the keyboard is here
                             text: piece.text
                             elide: Text.ElideLeft
                             font.pixelSize: 12
-                            color: root.fg
+                            color: theme.foreground
                             Accessible.ignored: true
                         }
                         Text {
@@ -230,7 +213,7 @@ FocusScope { // the window asks it whether the keyboard is here
                             anchors.verticalCenter: parent.verticalCenter
                             text: "▾"
                             font.pixelSize: 10
-                            color: root.muted
+                            color: theme.colors.muted
                             Accessible.ignored: true
                         }
                     }
@@ -247,7 +230,7 @@ FocusScope { // the window asks it whether the keyboard is here
         anchors.verticalCenter: parent.verticalCenter
         text: "…"
         font.pixelSize: 12
-        color: root.muted
+        color: theme.colors.muted
         Accessible.ignored: true
     }
 }

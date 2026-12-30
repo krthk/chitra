@@ -11,7 +11,6 @@ ColumnLayout {
     id: root
     objectName: "debugSheet"
 
-    property bool rightToLeft: false
     // The dialog is on screen: its text is built only then.
     property bool shown: false
     property int logHeight: 160
@@ -23,33 +22,21 @@ ColumnLayout {
         debugLog.showNewest()
     }
 
-    // Tab, not a click, gives these the focus, so a click leaves no focus ring.
-    component DebugButton: SecondaryButton {
-        focusPolicy: Qt.TabFocus
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
-    }
-
     spacing: 6
-    LayoutMirroring.enabled: root.rightToLeft
-    LayoutMirroring.childrenInherit: true
 
     Label {
         objectName: "appVersionLabel"
         Layout.fillWidth: true
         font.pixelSize: 12
-        color: theme.colors.muted || theme.foreground
+        color: theme.colors.muted
         textFormat: Text.PlainText
         text: qsTr("Chitra %1").arg(backend.appVersion)
     }
 
-    Label {
+    SheetText {
         objectName: "cacheUsageLabel"
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
         font.pixelSize: 12
         text: {
-            const _lang = translator.language
             if (!root.shown)
                 return ""
             const loc = Qt.locale()
@@ -67,15 +54,12 @@ ColumnLayout {
 
     // Thumbnail disk use (F0.8c): files on disk, the whole library at today's
     // average size, and how far back the cache limit kept them.
-    Label {
+    SheetText {
         objectName: "thumbnailDiskLabel"
         visible: text !== ""
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
         font.pixelSize: 12
-        color: theme.colors.muted || theme.foreground
+        color: theme.colors.muted
         text: {
-            const _lang = translator.language
             if (!root.shown)
                 return ""
             const loc = Qt.locale()
@@ -100,7 +84,7 @@ ColumnLayout {
         Layout.minimumHeight: 60
         radius: Math.min(6, theme.radius)
         color: "transparent"
-        border.color: debugLog.activeFocus ? (theme.colors.muted || theme.foreground) : theme.colors.selection
+        border.color: debugLog.activeFocus ? theme.colors.muted : theme.colors.selection
 
         Flickable {
             id: debugLog
@@ -150,7 +134,7 @@ ColumnLayout {
                 id: debugLogText
                 objectName: "debugLogText"
                 // Clear of the scroll bar, which is on the left in RTL.
-                x: root.rightToLeft ? debugLogBar.width : 0
+                x: root.LayoutMirroring.enabled ? debugLogBar.width : 0
                 width: debugLog.width - debugLogBar.width
                 readOnly: true
                 selectByMouse: true
@@ -179,13 +163,16 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: 10
 
-            DebugButton {
+            // Tab, not a click, gives the buttons the focus, so a click leaves no focus ring.
+            SecondaryButton {
+                focusPolicy: Qt.TabFocus
                 objectName: "copyDiagnosticsButton"
                 text: qsTr("Copy Diagnostics")
                 onClicked: backend.copyDiagnostics()
             }
 
-            DebugButton {
+            SecondaryButton {
+                focusPolicy: Qt.TabFocus
                 objectName: "clearCacheButton"
                 // The demo's sample media can't be downloaded again.
                 visible: !backend.demoMode
@@ -194,7 +181,8 @@ ColumnLayout {
             }
         }
 
-        DebugButton {
+        SecondaryButton {
+            focusPolicy: Qt.TabFocus
             objectName: "debugCloseButton"
             Layout.alignment: Qt.AlignBottom
             text: qsTr("Close")

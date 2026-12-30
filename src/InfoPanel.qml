@@ -16,9 +16,6 @@ Rectangle {
     // What is drawn. A photo's location, albums and camera arrive a moment after the rest, so
     // the previous photo stays up until they do instead of collapsing and refilling.
     property var shown: ({})
-    property var themeObj: null
-    property bool lightTheme: false
-    property string languageKey: "en"
     property real surfaceScale: 1.0
 
     property bool fileOpen: false
@@ -54,11 +51,6 @@ Rectangle {
     readonly property bool multi: hasSubject && !!shown.multi
     readonly property bool hasLocation: hasSubject && shown.latitude !== undefined && shown.longitude !== undefined
     readonly property bool hasCamera: hasSubject && (!!shown.camera || !!shown.aperture || !!shown.shutter || !!shown.iso)
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color line: themeObj ? themeObj.colors.selection : "#333"
-    readonly property color accent: themeObj ? themeObj.accent : "gold"
-    readonly property int cornerRadius: themeObj ? themeObj.radius : 6
 
     function follow() {
         const partial = !!details && details.multi === false && !details.ready
@@ -76,14 +68,24 @@ Rectangle {
     onDetailsChanged: follow()
     Component.onCompleted: follow()
 
-    color: themeObj ? (themeObj.colors.lighter_background || themeObj.background) : "#151518"
+    color: theme.colors.lighter_background
     Accessible.role: Accessible.Pane
     Accessible.name: qsTr("Info")
 
     component SectionTitle: Label {
         font.pixelSize: 11
-        color: root.muted
+        color: theme.colors.muted
         Layout.topMargin: 4
+    }
+
+    component InfoLine: Label {
+        visible: text !== ""
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        horizontalAlignment: Text.AlignLeft
+        wrapMode: Text.Wrap
+        color: theme.colors.muted
+        font.pixelSize: 12
     }
 
     component Divider: Rectangle {
@@ -91,7 +93,7 @@ Rectangle {
         Layout.topMargin: 6
         Layout.bottomMargin: 6
         implicitHeight: 1
-        color: root.line
+        color: theme.colors.selection
     }
 
     // Something to press in the panel. By pointer it leaves the keyboard where it was.
@@ -115,11 +117,11 @@ Rectangle {
         background: Rectangle {
             anchors.fill: parent
             anchors.margins: -3
-            radius: Math.min(6, root.cornerRadius)
-            color: panelButton.down || panelButton.hovered ? root.line : "transparent"
+            radius: Math.min(6, theme.radius)
+            color: panelButton.down || panelButton.hovered ? theme.colors.selection : "transparent"
             opacity: panelButton.down || !panelButton.hovered ? 1 : 0.5
             border.width: panelButton.activeFocus ? 1 : 0
-            border.color: root.accent
+            border.color: theme.accent
         }
     }
 
@@ -130,7 +132,7 @@ Rectangle {
             textFormat: Text.PlainText
             text: linkButton.text
             font: linkButton.font
-            color: root.accent
+            color: theme.accent
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
         }
@@ -138,20 +140,20 @@ Rectangle {
 
     component CopyButton: PanelButton {
         id: copyButton
-        text: { const _lang = root.languageKey; return qsTr("Copy") }
+        text: qsTr("Copy")
         implicitHeight: 24
         leftPadding: 8
         rightPadding: 8
         font.pixelSize: 11
         background: Rectangle {
-            radius: Math.min(4, root.cornerRadius)
-            color: copyButton.down ? root.line : "transparent"
-            border.color: copyButton.activeFocus ? root.accent : root.line
+            radius: Math.min(4, theme.radius)
+            color: copyButton.down ? theme.colors.selection : "transparent"
+            border.color: copyButton.activeFocus ? theme.accent : theme.colors.selection
         }
         contentItem: Label {
             text: copyButton.text
             font: copyButton.font
-            color: root.fg
+            color: theme.foreground
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -176,14 +178,14 @@ Rectangle {
                 Layout.preferredWidth: subjectRow.side
                 Layout.preferredHeight: subjectRow.side
                 radius: subjectRow.round ? width / 2 : 0
-                color: root.line
+                color: theme.colors.selection
                 Label {
                     anchors.centerIn: parent
                     visible: subjectRow.round && picture.status !== Image.Ready
                     textFormat: Text.PlainText
                     text: Array.from(subjectRow.text)[0]?.toLocaleUpperCase() ?? ""
                     font.pixelSize: 15
-                    color: root.muted
+                    color: theme.colors.muted
                 }
                 Image {
                     id: picture
@@ -200,7 +202,7 @@ Rectangle {
                 textFormat: Text.PlainText
                 text: subjectRow.text
                 font: subjectRow.font
-                color: root.fg
+                color: theme.foreground
                 horizontalAlignment: Text.AlignLeft // by its picture from right to left too, whatever the name's letters
                 elide: Text.ElideRight
             }
@@ -209,7 +211,7 @@ Rectangle {
                 visible: text !== ""
                 text: subjectRow.count
                 font: subjectRow.font
-                color: root.muted
+                color: theme.colors.muted
             }
         }
     }
@@ -234,14 +236,14 @@ Rectangle {
         Label {
             textFormat: Text.PlainText
             text: infoRow.label
-            color: root.muted
+            color: theme.colors.muted
             font.pixelSize: 13
             Layout.alignment: Qt.AlignTop
         }
         Label {
             textFormat: Text.PlainText
             text: infoRow.value
-            color: root.fg
+            color: theme.foreground
             font.pixelSize: 13
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignRight
@@ -301,7 +303,7 @@ Rectangle {
                 cache: false
                 sourceSize: Qt.size(256, 256)
                 source: inView
-                    ? "image://maptile/" + (root.lightTheme ? "light" : "dark") + "/" + tileLayer.zoom
+                    ? "image://maptile/" + (theme.light ? "light" : "dark") + "/" + tileLayer.zoom
                       + "/" + (((cell.x % tileLayer.tiles) + tileLayer.tiles) % tileLayer.tiles) + "/" + cell.y
                     : ""
                 onStatusChanged: Qt.callLater(tileLayer.check)
@@ -315,7 +317,7 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         width: 1
-        color: root.line
+        color: theme.colors.selection
     }
 
     Label {
@@ -325,8 +327,8 @@ Rectangle {
         width: parent.width - 32
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: { const _lang = root.languageKey; return qsTr("Select a photo to see its details") }
-        color: root.muted
+        text: qsTr("Select a photo to see its details")
+        color: theme.colors.muted
     }
 
     Flickable {
@@ -343,7 +345,6 @@ Rectangle {
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         WheelScroller {
-            id: infoWheelScroller
             objectName: "infoPanelWheelScroller"
             flickable: flick
         }
@@ -361,14 +362,13 @@ Rectangle {
                 spacing: 3
                 Label {
                     objectName: "infoSummaryCount"
-                    text: { const _lang = root.languageKey; return qsTr("%Ln items", "", root.shown.count || 0) }
-                    color: root.fg
+                    text: qsTr("%Ln items", "", root.shown.count || 0)
+                    color: theme.foreground
                     font.pixelSize: 15
                     font.bold: true
                 }
                 Label {
                     text: {
-                        const _lang = root.languageKey
                         const parts = []
                         if (root.shown.photos > 0)
                             parts.push(qsTr("%Ln photos", "", root.shown.photos))
@@ -376,12 +376,12 @@ Rectangle {
                             parts.push(qsTr("%Ln videos", "", root.shown.videos))
                         return parts.join(", ")
                     }
-                    color: root.muted
+                    color: theme.colors.muted
                     font.pixelSize: 12
                 }
                 Divider {}
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Dates") } value: root.multi ? (root.shown.dateRange || "") : "" }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Places") } value: root.multi ? (root.shown.places || "") : "" }
+                InfoRow { label: qsTr("Dates"); value: root.multi ? (root.shown.dateRange || "") : "" }
+                InfoRow { label: qsTr("Places"); value: root.multi ? (root.shown.places || "") : "" }
             }
 
             // ---- One photo: when and where ----
@@ -396,45 +396,26 @@ Rectangle {
                     textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignLeft
                     text: root.shown.place || root.shown.dateText || ""
-                    color: root.fg
+                    color: theme.foreground
                     font.pixelSize: 15
                     font.bold: true
                     wrapMode: Text.Wrap
                 }
-                Label {
+                InfoLine {
                     objectName: "infoWhen"
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    text: {
-                        const d = root.shown
-                        const parts = []
-                        if (d.place && d.dateText)
-                            parts.push(d.dateText)
-                        if (d.timeText)
-                            parts.push(d.timeText + (d.offsetText ? " " + d.offsetText : ""))
-                        return parts.join(" · ")
-                    }
-                    visible: text !== ""
-                    color: root.muted
-                    font.pixelSize: 12
+                    readonly property string time: root.shown.timeText || ""
+                    text: [root.shown.place ? root.shown.dateText : "",
+                           time !== "" && root.shown.offsetText ? time + " " + root.shown.offsetText : time].filter(p => !!p).join(" · ")
                 }
-                Label {
+                InfoLine {
                     objectName: "infoAddedBy"
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    horizontalAlignment: Text.AlignLeft
-                    wrapMode: Text.Wrap
                     text: {
-                        const _lang = root.languageKey
                         const members = root.shown.addedBy || []
                         if (members.length === 0)
                             return ""
                         return members.length === 1 && members[0].me ? qsTr("Added by you")
                                                                      : qsTr("Added by %1").arg(members.map(m => m.name).join(", "))
                     }
-                    visible: text !== ""
-                    color: root.muted
-                    font.pixelSize: 12
                 }
             }
 
@@ -449,12 +430,12 @@ Rectangle {
                     Layout.fillWidth: true
                     SectionTitle {
                         Layout.fillWidth: true
-                        text: { const _lang = root.languageKey; return qsTr("People") }
+                        text: qsTr("People")
                     }
                     LinkButton {
                         objectName: "infoTogether"
                         visible: !root.multi && root.people.length > 1
-                        text: { const _lang = root.languageKey; return qsTr("Together") }
+                        text: qsTr("Together")
                         font.pixelSize: 12
                         onClicked: root.openTogether(root.people)
                     }
@@ -465,7 +446,7 @@ Rectangle {
                         id: personRow
                         objectName: "infoPerson"
                         round: true
-                        count: { const _lang = root.languageKey; return modelData.count > 0 ? qsTr("in %Ln", "", modelData.count) : "" }
+                        count: modelData.count > 0 ? qsTr("in %Ln", "", modelData.count) : ""
                         onClicked: root.openPerson(modelData.id, modelData.name)
                         onHoveredChanged: {
                             if (hovered)
@@ -496,13 +477,12 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 2
                 Divider {}
-                SectionTitle { text: { const _lang = root.languageKey; return qsTr("Albums") } }
+                SectionTitle { text: qsTr("Albums") }
                 Repeater {
                     model: root.albums
                     delegate: SubjectRow {
                         objectName: "infoAlbum"
                         count: {
-                            const _lang = root.languageKey
                             const n = modelData.count
                             return root.multi && n === root.shown.count ? qsTr("all %Ln", "", n) : n.toLocaleString(Qt.locale(), "f", 0)
                         }
@@ -518,7 +498,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 6
                 Divider { Layout.bottomMargin: 2 }
-                SectionTitle { text: { const _lang = root.languageKey; return qsTr("Place") } }
+                SectionTitle { text: qsTr("Place") }
 
                 // Offline basemap around the photo; a click opens Places there.
                 Item {
@@ -551,8 +531,8 @@ Rectangle {
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: Math.min(6, root.cornerRadius)
-                        color: root.line
+                        radius: Math.min(6, theme.radius)
+                        color: theme.colors.selection
                     }
                     MapTiles {
                         id: mapA
@@ -575,7 +555,7 @@ Rectangle {
                         x: mapThumb.width / 2 - 44
                         y: mapThumb.height / 2 - 44
                         rotation: root.shown.direction || 0
-                        readonly property color tint: root.accent
+                        readonly property color tint: theme.accent
                         onTintChanged: requestPaint()
                         onPaint: {
                             const ctx = getContext("2d")
@@ -595,8 +575,8 @@ Rectangle {
                         radius: 6
                         x: mapThumb.width / 2 - 6
                         y: mapThumb.height / 2 - 6
-                        color: root.accent
-                        border.color: root.themeObj ? root.themeObj.background : "black"
+                        color: theme.accent
+                        border.color: theme.background
                         border.width: 2
                     }
                     MouseArea {
@@ -615,7 +595,7 @@ Rectangle {
                     Label {
                         objectName: "infoGps"
                         text: root.shown.gpsText || ""
-                        color: root.muted
+                        color: theme.colors.muted
                         font.pixelSize: 12
                         Layout.fillWidth: true
                         elide: Text.ElideRight
@@ -631,7 +611,7 @@ Rectangle {
                     objectName: "infoThatDay"
                     visible: root.shown.thatDay > 1
                     implicitHeight: 22
-                    text: { const _lang = root.languageKey; return qsTr("%Ln photos here that day", "", root.shown.thatDay || 0) }
+                    text: qsTr("%Ln photos here that day", "", root.shown.thatDay || 0)
                     onClicked: root.openTown(root.shown.town, root.shown.day, root.shown.day)
                 }
                 Flow {
@@ -642,8 +622,8 @@ Rectangle {
                     Label {
                         height: 22
                         rightPadding: 6
-                        text: { const _lang = root.languageKey; return qsTr("Also here in") }
-                        color: root.muted
+                        text: qsTr("Also here in")
+                        color: theme.colors.muted
                         font.pixelSize: 13
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -668,26 +648,14 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 3
                 Divider {}
-                SectionTitle { text: { const _lang = root.languageKey; return qsTr("Camera") } }
-                Label {
-                    textFormat: Text.PlainText
-                    horizontalAlignment: Text.AlignLeft
+                SectionTitle { text: qsTr("Camera") }
+                InfoLine {
                     text: root.shown.camera || ""
-                    visible: text !== ""
-                    color: root.fg
                     font.pixelSize: 13
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
+                    color: theme.foreground
                 }
-                Label {
-                    textFormat: Text.PlainText
-                    horizontalAlignment: Text.AlignLeft
+                InfoLine {
                     text: root.shown.lens || ""
-                    visible: text !== ""
-                    color: root.muted
-                    font.pixelSize: 12
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
                 }
                 // ISO · focal length · exposure bias · aperture · shutter, as one strip.
                 Rectangle {
@@ -699,9 +667,9 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.topMargin: 4
                     implicitHeight: 28
-                    radius: Math.min(6, root.cornerRadius)
+                    radius: Math.min(6, theme.radius)
                     color: "transparent"
-                    border.color: root.line
+                    border.color: theme.colors.selection
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 8
@@ -714,7 +682,7 @@ Rectangle {
                                 required property string modelData
                                 textFormat: Text.PlainText
                                 text: modelData
-                                color: root.fg
+                                color: theme.foreground
                                 font.pixelSize: 12
                                 fontSizeMode: Text.HorizontalFit
                                 minimumPixelSize: 10
@@ -724,7 +692,6 @@ Rectangle {
                                 HoverHandler { id: exposureHover }
                                 PlainToolTip {
                                     objectName: "infoExposureTip"
-                                    themeObj: root.themeObj
                                     text: exposurePart.text
                                     visible: exposureHover.hovered && exposurePart.truncated
                                     delay: 400
@@ -742,7 +709,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 3
                 Divider {}
-                SectionTitle { text: { const _lang = root.languageKey; return qsTr("Cameras") } }
+                SectionTitle { text: qsTr("Cameras") }
                 Repeater {
                     model: root.cameras
                     delegate: InfoRow {
@@ -765,7 +732,7 @@ Rectangle {
                     objectName: "infoFile"
                     Layout.fillWidth: true
                     implicitHeight: 24
-                    text: { const _lang = root.languageKey; return root.shown.filename || qsTr("File") }
+                    text: root.shown.filename || qsTr("File")
                     Accessible.description: fileMore.text
                     onClicked: root.fileToggled()
                     contentItem: RowLayout {
@@ -776,14 +743,14 @@ Rectangle {
                             textFormat: Text.PlainText
                             horizontalAlignment: Text.AlignLeft
                             text: fileButton.text
-                            color: root.fg
+                            color: theme.foreground
                             font: fileButton.font
                             elide: Text.ElideMiddle
                         }
                         Label {
                             id: fileMore
-                            text: { const _lang = root.languageKey; return root.fileOpen ? qsTr("Less") : qsTr("Details") }
-                            color: root.muted
+                            text: root.fileOpen ? qsTr("Less") : qsTr("Details")
+                            color: theme.colors.muted
                             font: fileButton.font
                         }
                     }
@@ -793,14 +760,13 @@ Rectangle {
                     visible: root.fileOpen
                     Layout.fillWidth: true
                     spacing: 3
-                    InfoRow { label: { const _lang = root.languageKey; return qsTr("Size") } value: root.shown.sizeText || "" }
-                    InfoRow { label: { const _lang = root.languageKey; return qsTr("Format") } value: root.shown.formatText || "" }
-                    InfoRow { label: { const _lang = root.languageKey; return qsTr("Duration") } value: root.shown.durationText || "" }
-                    InfoRow { label: { const _lang = root.languageKey; return qsTr("Added") } value: root.shown.addedText || "" }
+                    InfoRow { label: qsTr("Size"); value: root.shown.sizeText || "" }
+                    InfoRow { label: qsTr("Format"); value: root.shown.formatText || "" }
+                    InfoRow { label: qsTr("Duration"); value: root.shown.durationText || "" }
+                    InfoRow { label: qsTr("Added"); value: root.shown.addedText || "" }
                     InfoRow {
-                        label: { const _lang = root.languageKey; return qsTr("Status") }
+                        label: qsTr("Status")
                         value: {
-                            const _lang = root.languageKey
                             const d = root.shown
                             const f = []
                             if (d.isFavorite) f.push(qsTr("Favorite"))
@@ -811,9 +777,8 @@ Rectangle {
                     }
                     InfoRow {
                         objectName: "infoLibrary"
-                        label: { const _lang = root.languageKey; return qsTr("Library") }
+                        label: qsTr("Library")
                         value: {
-                            const _lang = root.languageKey
                             if (root.shown.library === "shared") return qsTr("Shared Library")
                             if (root.shown.library === "personal") return qsTr("Personal Library")
                             return ""
@@ -833,11 +798,11 @@ Rectangle {
                     Layout.fillWidth: true
                     SectionTitle {
                         Layout.fillWidth: true
-                        text: { const _lang = root.languageKey; return qsTr("Text") }
+                        text: qsTr("Text")
                     }
                     CopyButton {
                         objectName: "infoCopyText"
-                        Accessible.name: { const _lang = root.languageKey; return qsTr("Copy text") }
+                        Accessible.name: qsTr("Copy text")
                         onClicked: root.copyText(root.shown.text)
                     }
                 }
@@ -872,9 +837,9 @@ Rectangle {
                         readOnly: true
                         selectByMouse: true
                         wrapMode: TextEdit.Wrap
-                        color: root.fg
-                        selectionColor: root.accent
-                        selectedTextColor: root.themeObj ? root.themeObj.accentForeground : "black"
+                        color: theme.foreground
+                        selectionColor: theme.accent
+                        selectedTextColor: theme.accentForeground
                         font.pixelSize: 13
                         Accessible.role: Accessible.StaticText
                         Accessible.name: all
@@ -897,7 +862,7 @@ Rectangle {
                     objectName: "infoTextMore"
                     visible: photoText.longer
                     font.pixelSize: 12
-                    text: { const _lang = root.languageKey; return photoText.expanded ? qsTr("Show Less") : qsTr("Show All") }
+                    text: photoText.expanded ? qsTr("Show Less") : qsTr("Show All")
                     onClicked: photoText.expanded = !photoText.expanded
                 }
                 Repeater {
@@ -910,7 +875,6 @@ Rectangle {
                         PlainToolTip {
                             visible: (link.hovered || link.activeFocus) && link.width < link.implicitWidth
                             delay: 300
-                            themeObj: root.themeObj
                             text: link.text
                         }
                         Layout.fillWidth: true

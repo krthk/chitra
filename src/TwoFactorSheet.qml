@@ -10,7 +10,6 @@ ColumnLayout {
     id: root
     objectName: "twoFactorSheet"
 
-    property bool rightToLeft: false
     property bool showingEmptyCodeError: false
     property bool showingBackendError: false
     readonly property string validationError: showingEmptyCodeError
@@ -42,13 +41,8 @@ ColumnLayout {
     }
 
     spacing: 12
-    LayoutMirroring.enabled: root.rightToLeft
-    LayoutMirroring.childrenInherit: true
 
-    Label {
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
+    SheetText {
         text: qsTr("Enter the 6-digit verification code sent to your trusted Apple device.")
     }
 
@@ -65,31 +59,22 @@ ColumnLayout {
         onAccepted: root.submitIfValid()
     }
 
-    Label {
+    SheetText {
         visible: root.validationError !== ""
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
         font.pixelSize: 12
-        color: theme.colors.red || theme.accent
-        textFormat: Text.PlainText
+        color: theme.colors.red
         text: root.validationError
     }
 
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.topMargin: 4
-        spacing: 10
-        Item { Layout.fillWidth: true }
+    SheetButtonRow {
         SecondaryButton {
             objectName: "twoFactorCancelButton"
             text: qsTr("Cancel")
-            focusPolicy: Qt.StrongFocus
             onClicked: root.cancelled()
         }
         PrimaryButton {
             objectName: "twoFactorSubmitButton"
             text: qsTr("Verify")
-            focusPolicy: Qt.StrongFocus
             onClicked: root.submitIfValid()
         }
     }

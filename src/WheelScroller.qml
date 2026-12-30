@@ -150,12 +150,8 @@ WheelHandler {
                 && now - lastTouchMs <= limit
                 && now - touchGestureStartMs <= limit * 2
                 && Math.abs(position() - lastWrittenPosition) <= 0.5) {
-            let rollback = 0
-            for (let i = 0; i < recentTouchSamples.length; ++i) {
-                if (now - recentTouchSamples[i].t <= limit)
-                    rollback += recentTouchSamples[i].dy
-            }
-            rollback += coastDistance
+            const rollback = recentTouchSamples.filter(sample => now - sample.t <= limit)
+                .reduce((sum, sample) => sum + sample.dy, coastDistance)
             if (rollback !== 0)
                 setPosition(position() - rollback)
         }
@@ -226,15 +222,8 @@ WheelHandler {
         setPosition(bounded(before + finger * gain))
         lastWrittenPosition = position()
         const actualDelta = position() - before
-        if (actualDelta !== 0) {
-            let kept = []
-            for (let i = 0; i < recentTouchSamples.length; ++i) {
-                if (now - recentTouchSamples[i].t <= 250)
-                    kept.push(recentTouchSamples[i])
-            }
-            kept.push({ t: now, dy: actualDelta })
-            recentTouchSamples = kept
-        }
+        if (actualDelta !== 0)
+            recentTouchSamples = recentTouchSamples.filter(sample => now - sample.t <= 250).concat({ t: now, dy: actualDelta })
     }
 
     onWheel: function(event) { scroll(event) }
