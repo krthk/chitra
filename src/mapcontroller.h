@@ -213,7 +213,7 @@ public:
     QString drawerTitle() const { return m_drawerTitle; }
     QString drawerSubtitle() const { return m_drawerSubtitle; }
     QVariantList drawerPhotos() const { return m_drawerPhotos; }
-    QString scaleBarText() const { return m_scaleBarText; }
+    QString scaleBarText() const;
     double scaleBarPixels() const { return m_scaleBarPixels; }
 
     void setViewportWidth(double w);
@@ -396,7 +396,7 @@ private:
     MapLabelModel m_labelModel;
     int m_visiblePhotoCount = 0;
 
-    QString m_scaleBarText;
+    double m_scaleBarMeters = 0;
     double m_scaleBarPixels = 80.0;
 
     bool m_drawerOpen = false;

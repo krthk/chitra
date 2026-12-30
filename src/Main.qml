@@ -2873,6 +2873,10 @@ ApplicationWindow {
                                 updateActiveMonthFromFocus()
                             }
 
+                            Connections {
+                                target: translator
+                                function onChanged() { Qt.callLater(gridArea.refreshActiveMonth) } // once the labels are in it
+                            }
                             // Other photos under a pointer that hasn't moved.
                             Connections {
                                 target: backend.rowModel

@@ -1094,7 +1094,10 @@ Item {
 
                             Label {
                                 id: scaleText
-                                text: root.controller.scaleBarText
+                                text: {
+                                    const _lang = translator.language
+                                    return root.controller.scaleBarText
+                                }
                                 font.pixelSize: 10
                                 color: theme.colors.muted
                                 anchors.horizontalCenter: parent.horizontalCenter

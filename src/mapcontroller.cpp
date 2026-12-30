@@ -1045,11 +1045,12 @@ void MapController::recomputeScaleBar() {
         }
     }
     m_scaleBarPixels = std::clamp(std::round(best / metersPerPx), 40.0, 132.0);
-    if (best >= 1000.0) {
-        m_scaleBarText = QStringLiteral("%1 km").arg(QLocale().toString(qint64(best / 1000.0)));
-    } else {
-        m_scaleBarText = QStringLiteral("%1 m").arg(qint64(best));
-    }
+    m_scaleBarMeters = best;
+}
+
+QString MapController::scaleBarText() const {
+    return m_scaleBarMeters >= 1000.0 ? QStringLiteral("%1 km").arg(QLocale().toString(qint64(m_scaleBarMeters / 1000.0)))
+                                      : QStringLiteral("%1 m").arg(qint64(m_scaleBarMeters));
 }
 
 // The address changes with every load of the photos. A pin outlives a load, and would go on

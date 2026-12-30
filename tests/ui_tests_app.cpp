@@ -2014,7 +2014,6 @@ for line in sys.stdin:
             const QString language = QFileInfo(catalog).completeBaseName();
             QVERIFY(writeFile(ui.dir.filePath("language"), language.toUtf8()));
             QTRY_COMPARE(ui.translator->language(), language);
-            ui.engine.retranslate();
             for (const auto &[name, count] : dialogs) {
                 auto *dialog = ui.window->findChild<QObject *>(name);
                 QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
@@ -2050,6 +2049,88 @@ for line in sys.stdin:
                 QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
                 QTRY_VERIFY(!dialog->property("visible").toBool());
             }
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The language can change while Chitra runs: whatever is on screen then says what it says after a start in it.
+    void languageSwitchReachesEveryText() {
+        struct Place {
+            QString name;
+            std::function<void(UiHarness &)> open, close;
+        };
+        const auto toDays = [](UiHarness &ui) { ui.backend->setGridGranularity("days"); };
+        const auto toPhotos = [](UiHarness &ui) { ui.backend->setView("all"); };
+        const auto call = [](const char *name, const char *method) {
+            return [=](UiHarness &ui) { QMetaObject::invokeMethod(ui.window->findChild<QObject *>(name), method); };
+        };
+        QList<Place> places = {
+            {"grid", [](UiHarness &) {}, [](UiHarness &) {}},
+            {"selection", [](UiHarness &ui) { ui.backend->toggleSelected(0); ui.backend->toggleSelected(1); },
+                          [](UiHarness &ui) { ui.backend->clearSelection(); }},
+            {"months", [](UiHarness &ui) { ui.backend->setGridGranularity("months"); }, toDays},
+            {"years", [](UiHarness &ui) { ui.backend->setGridGranularity("years"); }, toDays},
+            {"all", [](UiHarness &ui) { ui.backend->setGridGranularity("all"); }, toDays},
+            {"heatmap", [](UiHarness &ui) { ui.backend->toggleTimelineStyle(); }, [](UiHarness &ui) { ui.backend->toggleTimelineStyle(); }},
+            {"empty view", [](UiHarness &ui) { ui.backend->setView("edited"); }, toPhotos},
+            {"map", [](UiHarness &ui) { ui.backend->openMap(); }, toPhotos},
+            {"viewer", [](UiHarness &ui) { ui.backend->openViewer(0); pressChar(ui.window, 'i'); },
+                       [](UiHarness &ui) { pressChar(ui.window, 'i'); ui.backend->closeViewer(); }},
+            {"search", [](UiHarness &ui) { pressChar(ui.window, '/'); }, [](UiHarness &ui) { pressKey(ui.window, Qt::Key_Escape); }},
+            {"menu", [](UiHarness &ui) { QMetaObject::invokeMethod(ui.window, "toggleApplicationMenu", Q_ARG(QVariant, false)); },
+                     call("applicationMenu", "close")}};
+        for (const char *name : {"help", "signInDialog", "twoFactorDialog", "accountDialog", "deleteDialog", "deleteAlbumDialog",
+                                 "debugDialog", "preferencesDialog", "signOutDialog", "goToDateDialog", "aboutDialog"})
+            places << Place{name, call(name, "open"), call(name, "close")};
+
+        const auto texts = [](UiHarness &ui) {
+            QSet<QString> found;
+            const std::function<void(QQuickItem *)> visit = [&](QQuickItem *item) {
+                if (!item->isVisible())
+                    return;
+                for (const char *property : {"text", "placeholderText", "Accessible.name"})
+                    if (const QString text = QQmlProperty(item, property, qmlContext(item)).read().toString(); !text.isEmpty())
+                        found << item->objectName() + ": " + text;
+                for (QQuickItem *child : item->childItems())
+                    visit(child);
+            };
+            visit(ui.root);
+            return found;
+        };
+        QSet<QString> german;
+        {
+            UiHarness ui;
+            QVERIFY(ui.init("language-start", "de", false, seedMultiYearCatalog));
+            for (const Place &place : std::as_const(places)) {
+                place.open(ui);
+                settle(ui.window);
+                german += texts(ui);
+                place.close(ui);
+                settle(ui.window);
+            }
+        }
+        UiHarness ui;
+        QVERIFY(ui.init("language-switch", "en", false, seedMultiYearCatalog));
+        const auto switchTo = [&](const QString &language) {
+            return writeFile(ui.dir.filePath("language"), language.toUtf8())
+                && QTest::qWaitFor([&] { return ui.translator->language() == language; });
+        };
+        for (const Place &place : std::as_const(places)) {
+            place.open(ui);
+            settle(ui.window);
+            // Bare numbers aside: which years are in view can differ between the two windows.
+            QSet<QString> english = texts(ui) - german;
+            english.removeIf([](const QString &text) {
+                return std::none_of(text.cbegin() + text.indexOf(": "), text.cend(), [](QChar c) { return c.isLetter(); });
+            });
+            QVERIFY(!english.isEmpty());
+            QVERIFY(switchTo("de"));
+            QSet<QString> stale;
+            const bool all = QTest::qWaitFor([&] { stale = texts(ui) & english; return stale.isEmpty(); });
+            QVERIFY2(all, qPrintable(place.name + ":\n" + QStringList(stale.values()).join('\n')));
+            QVERIFY(switchTo("en"));
+            place.close(ui);
+            settle(ui.window);
         }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
