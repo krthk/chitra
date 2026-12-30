@@ -32,6 +32,7 @@
 #include "memorytuning.h"
 #include "peoplecontroller.h"
 #include "photocorners.h"
+#include "quitsignals.h"
 #include "recorder.h"
 #include "recordprobe.h"
 #include "searchcontroller.h"
@@ -66,6 +67,7 @@ int main(int argc, char *argv[]) {
     chitra::GuiApplication app(argc, argv);
     app.setApplicationName("chitra");
     app.setApplicationVersion(QStringLiteral(CHITRA_VERSION));
+    chitra::quitOnSignals();
 
     // Demo mode (#178) lives in a temporary folder of its own; declared before Backend so
     // it outlives everything that writes there, and goes (with the folder) last.
