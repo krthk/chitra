@@ -2346,11 +2346,11 @@ private slots:
         QCOMPARE(run({"--setup"}), 0);
         QCOMPARE(calls(), (QStringList{"claude mcp remove --scope user chitra", "claude mcp add --scope user" + add,
                                        "codex mcp get chitra", "codex mcp add" + add}));
-        QVERIFY2(out.count("added") == 2, qPrintable(out + err));
+        QVERIFY2(out.count(": added the chitra server") == 2, qPrintable(out + err));
         // Again: replaced, not duplicated or refused.
         QCOMPARE(run({"--setup", "all"}), 0);
         QCOMPARE(calls().size(), 4);
-        QVERIFY2(out.count("replaced") == 2, qPrintable(out + err));
+        QVERIFY2(out.count(": replaced the chitra server") == 2, qPrintable(out + err));
 
         // A `chitra` on PATH that links to this binary outlives an update: register that.
         QVERIFY(QFile::link(binary, bin + "/chitra"));
