@@ -328,7 +328,7 @@ class DemoModeTests(unittest.TestCase):
                 self.assertIn("Usage:", result.stderr)
                 self.assertEqual(result.stdout, "")  # which a script reads as the answer
 
-    def test_a_signal_quits_as_closing_the_window_does(self):
+    def test_a_signal_quits_in_order(self):
         """An update, a logout and Ctrl+C (#774): the demo takes its folder with it, and the recording of
         normal Chitra ends as after any quit, not as after a crash."""
         for sent in (signal.SIGTERM, signal.SIGINT):

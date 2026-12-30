@@ -2,11 +2,14 @@
 #include "chitra_test_support.h"
 #include "infopanel.h"
 #include "photocorners.h"
+#include "quitsignals.h"
 #include "syncbridge.h"
 #include "thumbimageprovider.h"
 
+#include <csignal>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
@@ -2018,6 +2021,25 @@ private slots:
         chitra::Backend missingBackend(missingOpts, &picker);
         QCOMPARE(missingBackend.authState(), QString("sidecar_missing"));
         QVERIFY(missingBackend.appVersion().contains(QStringLiteral(CHITRA_VERSION)));
+    }
+
+    void secondSignalEndsAnAppThatHangs() {
+        // In a child without a running event loop, as an app that hangs: the first signal changes nothing there,
+        // and the next one, of either kind, ends it.
+        for (const auto &[first, second] : {std::pair(SIGTERM, SIGINT), {SIGINT, SIGTERM}, {SIGTERM, SIGTERM}}) {
+            const pid_t child = fork();
+            QVERIFY(child >= 0);
+            if (child == 0) {
+                chitra::quitOnSignals();
+                raise(first);
+                raise(second);
+                _exit(0);
+            }
+            int status = 0;
+            QCOMPARE(waitpid(child, &status, 0), child);
+            QVERIFY2(WIFSIGNALED(status), "it went on");
+            QCOMPARE(WTERMSIG(status), second);
+        }
     }
 };
 

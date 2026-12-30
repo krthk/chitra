@@ -17,8 +17,10 @@ pid_t g_app = 0;
 // Only what is safe in a signal handler: the event loop does the rest.
 void wakeApp(int signal) {
     const int error = errno;
+    for (const int next : {SIGTERM, SIGINT})
+        std::signal(next, SIG_DFL); // whichever comes next ends an app that hangs
     if (getpid() != g_app) {
-        raise(signal); // a child that is still a copy of the app; by default again, so it ends
+        raise(signal); // a child that is still a copy of the app: it ends
     } else {
         const char byte = 0;
         [[maybe_unused]] const ssize_t written = write(g_wake, &byte, 1);
@@ -41,7 +43,7 @@ void quitOnSignals() {
     });
     struct sigaction action = {};
     action.sa_handler = wakeApp;
-    action.sa_flags = SA_RESTART | SA_RESETHAND; // the next one has its default action
+    action.sa_flags = SA_RESTART;
     sigemptyset(&action.sa_mask);
     sigaction(SIGTERM, &action, nullptr);
     sigaction(SIGINT, &action, nullptr);
