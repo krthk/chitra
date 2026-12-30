@@ -86,7 +86,8 @@ bool needsContext(const SearchChip &chip) {
     // Towns (#744) frequently collide with ordinary descriptive words ("orange", "marina",
     // "temple", "mountain view"): only read them as Place chips by default when the query
     // context says so; otherwise keep them as plain text with the Place chip one turn away.
-    return chip.kind == SearchChip::Place && chip.id == SearchChip::kTown;
+    // One that no photo is named after (#894) isn't read so by itself at all.
+    return chip.kind == SearchChip::Place && (chip.id == SearchChip::kTown || chip.isNearTown());
 }
 
 // Where a quoted part was: the words before and after it don't belong together.
@@ -287,6 +288,97 @@ SearchChip dateChip(int firstDay, int lastDay, const QLocale &locale) {
         chip.label = Text::tr("%1 \u2013 %2").arg(a, b);
     }
     return chip;
+}
+
+SearchChip nearTownChip(const MapTown &town, const QString &where) {
+    const QString name = where.isEmpty() ? town.name : town.name + QStringLiteral(", ") + where;
+    return {SearchChip::Place, Text::tr("Near %1", "a town: photos taken around it").arg(name), town.name, {name}, 0, 0, SearchChip::kNearTown,
+            {{}, town.lat, town.lon, town.reachKm}};
+}
+
+NearTowns::NearTowns(const QVector<Town> &towns) {
+    std::vector<std::pair<QString, int>> keys; // each town's, and which it is
+    keys.reserve(size_t(towns.size()));
+    for (qsizetype i = 0; i < towns.size(); ++i) {
+        const QStringList words = towns[i].town.name.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const QString key = nameKey(words);
+        if (key.trimmed().isEmpty())
+            continue;
+        m_longest = std::max(m_longest, words.size());
+        keys.push_back({key, int(i)});
+    }
+    std::sort(keys.begin(), keys.end(), [&](const auto &a, const auto &b) {
+        const double x = towns[a.second].town.reachKm, y = towns[b.second].town.reachKm;
+        return a.first != b.first ? a.first < b.first : x != y ? x > y : a.second < b.second;
+    });
+    m_entries.reserve(keys.size());
+    QHash<QString, int> wheres;
+    for (const auto &[key, i] : keys) {
+        const auto &[town, where] = towns[i];
+        int place = -1;
+        if (!where.isEmpty()) {
+            place = wheres.value(where, int(m_wheres.size()));
+            if (place == m_wheres.size()) {
+                wheres.insert(where, place);
+                m_wheres << where;
+            }
+        }
+        m_keys += QLatin1Char('\n');
+        m_entries.push_back({town.lat, town.lon, int(m_keys.size()), int(m_names.size()), float(town.reachKm), place});
+        m_keys += key;
+        m_names += town.name.toUtf8() + '\n';
+    }
+    m_keys += QLatin1Char('\n');
+    m_keys.squeeze();
+    m_names.squeeze();
+}
+
+QStringView NearTowns::keyOf(const Entry &entry) const {
+    return QStringView(m_keys).sliced(entry.key, m_keys.indexOf(QLatin1Char('\n'), entry.key) - entry.key);
+}
+
+SearchChip NearTowns::chip(const Entry &entry) const {
+    const QString name = QString::fromUtf8(QByteArrayView(m_names).sliced(entry.name, m_names.indexOf('\n', entry.name) - entry.name));
+    return nearTownChip({name, entry.lat, entry.lon, double(entry.reachKm)}, entry.where < 0 ? QString() : m_wheres[entry.where]);
+}
+
+QVector<SearchChip> NearTowns::called(const QString &key) const {
+    QVector<SearchChip> found;
+    auto entry = std::lower_bound(m_entries.cbegin(), m_entries.cend(), key, [this](const Entry &one, const QString &wanted) { return keyOf(one) < wanted; });
+    for (; entry != m_entries.cend() && keyOf(*entry) == key; ++entry)
+        found << chip(*entry);
+    return found;
+}
+
+QVector<SearchChip> NearTowns::starting(const QString &word, qsizetype most) const {
+    std::vector<const Entry *> found;
+    for (qsizetype at = word.isEmpty() ? -1 : m_keys.indexOf(word); at >= 0;) {
+        if (const QChar before = m_keys[at - 1]; before != QLatin1Char('\n') && before != QLatin1Char(' ')) { // the text begins with a line break
+            at = m_keys.indexOf(word, at + 1);
+            continue;
+        }
+        const auto next = std::upper_bound(m_entries.cbegin(), m_entries.cend(), at, [](qsizetype place, const Entry &one) { return place < one.key; });
+        found.push_back(&*std::prev(next));
+        at = next == m_entries.cend() ? -1 : m_keys.indexOf(word, next->key); // each once
+    }
+    const auto end = found.begin() + std::min<qsizetype>(most, qsizetype(found.size()));
+    std::partial_sort(found.begin(), end, found.end(), [](const Entry *a, const Entry *b) {
+        return a->reachKm != b->reachKm ? a->reachKm > b->reachKm : a < b; // which is by name
+    });
+    QVector<SearchChip> chips;
+    for (auto entry = found.begin(); entry != end; ++entry)
+        chips << chip(**entry);
+    return chips;
+}
+
+std::optional<SearchChip> NearTowns::at(const QString &name, double lat, double lon) const {
+    for (const Entry &one : m_entries) {
+        if (one.lat != lat || one.lon != lon)
+            continue;
+        if (const SearchChip found = chip(one); found.typed == name) // two towns can be in one spot
+            return found;
+    }
+    return std::nullopt;
 }
 
 std::optional<SearchChip> SearchNames::place(int region) const {
@@ -515,7 +607,7 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
             if (std::any_of(tokens.cbegin() + from, tokens.cbegin() + from + count, [](const Token &token) { return token.taken; }))
                 continue;
             const QVector<SearchChip> meanings = meaningsAt(from, count);
-            if (meanings.isEmpty())
+            if (meanings.isEmpty() || meanings.first().isNearTown()) // the latter below
                 continue;
             SearchReading::Part part{wordsAt(from, count), nthOf(from, count), meanings, 0, 0};
             if (needsContext(meanings.first())) {
@@ -603,6 +695,36 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
             take(one.from, one.count, true);
         }
         found.append(one);
+    }
+
+    // What is left are words, and stays so: that a town near some photos has their name (#894) is another meaning of
+    // them, which changes nothing about how the others are read. Not of words that only join.
+    QVector<bool> hasMeaning(tokens.size(), false);
+    for (qsizetype count = std::min(names.near().longest(), tokens.size()); count > 0; --count) {
+        for (qsizetype from = 0; from + count <= tokens.size(); ++from) {
+            bool free = true, says = false;
+            for (qsizetype k = from; k < from + count; ++k) {
+                const QString word = fold(tokens[k].text);
+                free = free && !tokens[k].taken && !hasMeaning[k];
+                says = says || (!joiningWords().contains(word) && !placePrepositions().contains(word));
+            }
+            const QVector<SearchChip> meanings = free && says ? meaningsAt(from, count) : QVector<SearchChip>();
+            if (meanings.isEmpty())
+                continue;
+            Found one{from, count, {wordsAt(from, count), nthOf(from, count), meanings, meanings.size(), meanings.size()}};
+            for (const SearchTurn &turn : turns) {
+                for (qsizetype i = 0; !turn.plain && turn.words == one.part.words && turn.nth == one.part.nth && i < meanings.size(); ++i) {
+                    if (meanings[i].sameAs(turn.meaning))
+                        one.part.now = i;
+                }
+            }
+            std::fill_n(hasMeaning.begin() + from, count, true);
+            if (one.part.now < meanings.size()) {
+                read << meanings[one.part.now];
+                take(from, count, false);
+            }
+            found.append(one);
+        }
     }
 
     dated = false; // a date made a plain word can be the date again, in place of another

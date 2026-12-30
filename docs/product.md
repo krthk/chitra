@@ -784,7 +784,8 @@ where nearly all photos are of one), a collage (too small on a tile), and states
 500 people, in Info, search and on the Places map when zoomed in, for 5 MB (up to 10 MB was fine), as long as nothing gets
 slower. Photos are named after real towns, not neighborhoods, and those inside a large city after the city. Only general
 rules decide it (people, distance, GeoNames' kinds of places), none for a certain city or country. Next, a search for a
-town also brings up the photos taken around it, after the town's own.
+town also brings up the photos taken around it, after the town's own (#894): within 25 km of its edge, the closest town
+first. A town that only has photos near it is offered, never assumed: many are common words.
 
 **Q80. Which file does each way out of Chitra give (#885)?** ✅ **Decided (2026-12-29):** Three rules instead of settings:
 - *Copy and drag* give the photo as you see it, in a format other apps accept. A drag, or a copy of several, hands over

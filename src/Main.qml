@@ -3801,6 +3801,9 @@ ApplicationWindow {
                                 const asset = backend.rowModel.assetAt(backend.focusedIndex)
                                 if (asset.localDay === undefined)
                                     return false
+                                // The photos around a town aren't by date (#894): what the row says of them stands.
+                                if (backend.rowModel.localDayAt(backend.focusedIndex) < 0)
+                                    return false
                                 activeYear = Math.floor(asset.localDay / 10000)
                                 activeMonth = Math.floor(asset.localDay / 100) % 100
                                 activeMonthLabel = backend.rowModel.fullMonthLabel(activeYear, activeMonth)

@@ -185,6 +185,10 @@ struct LabelRecord {
     quint8 reach() const { return p[12]; } // 0.1 km, cities only
     QByteArrayView name() const { return QByteArrayView(p + kHeaderBytes, qsizetype(p[13])); }
     QString text() const { return QString::fromUtf8(name()); }
+    double lat() const { return worldYToLat(double(worldY()) / kWorldScale); }
+    double lon() const { return worldXToLon(double(worldX()) / kWorldScale); }
+    double reachKm() const { return reach() / 10.0; }
+    MapTown town() const { return {text(), lat(), lon(), reachKm()}; }
 };
 
 quint32 worldUnits(double w) {
@@ -219,6 +223,30 @@ void wrapStrip(double wxMin, double wxMax, Fn &&fn) {
     } else {
         fn(wxMin, wxMax);
     }
+}
+
+// Calls fn for the labels in a box of the map that holds the circle around a place, in either group of offsets: first
+// to towns, and towns to last.
+template <typename Fn>
+void scanAround(const uchar *data, const quint32 *first, const quint32 *towns, const quint32 *last,
+                double lat, double lon, double radiusKm, Fn &&fn) {
+    const double angle = radiusKm / kEarthRadiusKm;
+    const double latSpan = angle * 180.0 / kPi;
+    const double cosLat = std::cos(lat * kPi / 180.0);
+    const double halfWX = angle < kPi / 2 && std::sin(angle) < cosLat
+        ? std::asin(std::sin(angle) / cosLat) / (2.0 * kPi) : 0.5;
+    const double qx = lonToWorldX(lon);
+    const quint32 yLo = worldUnits(std::floor(latToWorldY(lat + latSpan) * kWorldScale));
+    const quint32 yHi = worldUnits(std::ceil(latToWorldY(lat - latSpan) * kWorldScale));
+    const auto inBox = [&](const LabelRecord &label) {
+        const quint32 y = label.worldY();
+        if (y >= yLo && y <= yHi)
+            fn(label);
+    };
+    wrapStrip(qx - halfWX, qx + halfWX, [&](double lo, double hi) {
+        scanStrip(data, first, towns, lo, hi, inBox);
+        scanStrip(data, towns, last, lo, hi, inBox);
+    });
 }
 
 bool isAscii(QByteArrayView text) {
@@ -1053,6 +1081,47 @@ QString Basemap::nearestTownName(double lat, double lon, double maxKm) {
     return nearestName(lat, lon, maxKm, false);
 }
 
+void Basemap::eachTown(const std::function<void(QByteArrayView, double, double, double)> &found) {
+    if (!ensureLoaded())
+        return;
+    QMutexLocker locker(&m_mutex);
+    const auto *data = reinterpret_cast<const uchar *>(m_labelData.constData());
+    for (const quint32 offset : std::as_const(m_labelOffsets)) {
+        const LabelRecord label{data + offset};
+        if (label.kind() == LabelCity)
+            found(label.name(), label.lat(), label.lon(), label.reachKm());
+    }
+}
+
+QVector<MapTown> Basemap::townsNamed(const QString &name) {
+    QVector<MapTown> found;
+    if (!ensureLoaded())
+        return found;
+    const QByteArray wanted = name.toUtf8();
+    QMutexLocker locker(&m_mutex);
+    const auto *data = reinterpret_cast<const uchar *>(m_labelData.constData());
+    for (const quint32 offset : std::as_const(m_labelOffsets)) {
+        const LabelRecord label{data + offset};
+        if (label.kind() == LabelCity && label.name() == wanted)
+            found << label.town();
+    }
+    return found;
+}
+
+QVector<MapTown> Basemap::townsWithin(double lat, double lon, double km) {
+    QVector<MapTown> found;
+    if (!ensureLoaded())
+        return found;
+    QMutexLocker locker(&m_mutex);
+    const auto *data = reinterpret_cast<const uchar *>(m_labelData.constData());
+    const quint32 *first = m_labelOffsets.constData();
+    scanAround(data, first, first + m_mainLabels, first + m_labelOffsets.size(), lat, lon, km, [&](const LabelRecord &label) {
+        if (label.kind() == LabelCity && haversineKm(lat, lon, label.lat(), label.lon()) <= km)
+            found << label.town();
+    });
+    return found;
+}
+
 QByteArray Basemap::labelsDigest() {
     if (!ensureLoaded())
         return {};
@@ -1080,8 +1149,7 @@ QString Basemap::nearestName(double lat, double lon, double maxKm, bool regions)
     const quint32 *towns = first + m_mainLabels;
     const quint32 *last = first + m_labelOffsets.size();
     const auto kmTo = [&](const LabelRecord &label) {
-        return haversineKm(lat, lon, worldYToLat(double(label.worldY()) / kWorldScale),
-                           worldXToLon(double(label.worldX()) / kWorldScale));
+        return haversineKm(lat, lon, label.lat(), label.lon());
     };
 
     // Widening circles: most places have a town close by, and a city beyond a circle scores more
@@ -1090,27 +1158,15 @@ QString Basemap::nearestName(double lat, double lon, double maxKm, bool regions)
     double bestScore = 1e18;
     for (const double step : {20.0, 45.0, maxKm}) {
         const double radius = std::min(step, maxKm);
-        // The box of the map that holds the circle.
-        const double angle = radius / kEarthRadiusKm;
-        const double latSpan = angle * 180.0 / kPi;
-        const double halfWX = angle < kPi / 2 && std::sin(angle) < cosLat
-            ? std::asin(std::sin(angle) / cosLat) / (2.0 * kPi) : 0.5;
-        const quint32 yLo = worldUnits(std::floor(latToWorldY(lat + latSpan) * kWorldScale));
-        const quint32 yHi = worldUnits(std::ceil(latToWorldY(lat - latSpan) * kWorldScale));
-        wrapStrip(qx - halfWX, qx + halfWX, [&](double lo, double hi) {
-            const auto consider = [&](const LabelRecord &label) {
-                const quint32 y = label.worldY();
-                if (y < yLo || y > yHi || label.kind() != LabelCity)
-                    return;
-                const double km = kmTo(label);
-                const double score = km - label.reach() / 10.0;
-                if (km <= maxKm && score < bestScore) {
-                    bestScore = score;
-                    bestCity = label.p;
-                }
-            };
-            scanStrip(data, first, towns, lo, hi, consider);
-            scanStrip(data, towns, last, lo, hi, consider);
+        scanAround(data, first, towns, last, lat, lon, radius, [&](const LabelRecord &label) {
+            if (label.kind() != LabelCity)
+                return;
+            const double km = kmTo(label);
+            const double score = km - label.reachKm();
+            if (km <= maxKm && score < bestScore) {
+                bestScore = score;
+                bestCity = label.p;
+            }
         });
         if (radius >= maxKm || bestScore <= radius - kMaxReach / 10.0)
             break;
@@ -1249,8 +1305,7 @@ QVariantList Basemap::rankedPlaces(Labels among, int limit,
     results.reserve(n);
     for (int i = 0; i < n; ++i) {
         const LabelRecord lbl{data + matches.at(i).offset};
-        const double lat = worldYToLat(double(lbl.worldY()) / kWorldScale);
-        const double lon = worldXToLon(double(lbl.worldX()) / kWorldScale);
+        const double lat = lbl.lat(), lon = lbl.lon();
         double suggestedZoom = 8.0;
         QString kindTag = QStringLiteral("city");
         if (lbl.kind() == LabelCountry) {

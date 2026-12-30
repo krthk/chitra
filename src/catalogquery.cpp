@@ -107,6 +107,30 @@ void sqlState(sqlite3_context *context, int, sqlite3_value **v) {
         resultName(context, regions->region(at.state).name + QStringLiteral(", ") + regions->region(at.country).name);
 }
 
+bool isNear(const MapTown &town, double lat, double lon) {
+    return haversineKm(lat, lon, town.lat, town.lon) <= kNearbyKm + town.reachKm;
+}
+
+// Which of the towns of one name a place that is named so is named after: the one whose edge is nearest
+// (Basemap::nearestTownName), and never one farther away than kMaxNamedKm, which most are by their latitude alone.
+// -1: none of them, as when it was named by another map.
+qsizetype closestOf(const QVector<MapTown> &towns, double lat, double lon) {
+    constexpr double kMostDegrees = 1.0;
+    static_assert(Basemap::kMaxNamedKm < 111.0 * kMostDegrees);
+    qsizetype closest = -1;
+    double least = std::numeric_limits<double>::max();
+    for (qsizetype i = 0; i < towns.size(); ++i) {
+        if (std::abs(towns[i].lat - lat) > kMostDegrees)
+            continue;
+        const double km = haversineKm(lat, lon, towns[i].lat, towns[i].lon); // the limit is for its point, not its edge
+        if (km <= Basemap::kMaxNamedKm && km - towns[i].reachKm < least) {
+            least = km - towns[i].reachKm;
+            closest = i;
+        }
+    }
+    return closest;
+}
+
 // A prepared statement with its values bound in order to the '?' placeholders.
 class Statement {
 public:
@@ -190,6 +214,20 @@ private:
 // Only the iCloud photo library: not Shared Albums, nor files still waiting to upload.
 constexpr QLatin1String kLibrarySources("SELECT s.source_id FROM sources s WHERE s.kind = 'icloud'");
 
+// Whether photos, by their rows, are of the library and not of a Shared Album.
+class LibraryRows {
+public:
+    explicit LibraryRows(sqlite3 *db)
+        : m_photo(db, QStringLiteral("SELECT 1 FROM assets WHERE rowid = ? AND source_id IN (%1)").arg(kLibrarySources)) {}
+    bool contains(qint64 row) {
+        m_photo.again({row});
+        return m_photo.next();
+    }
+
+private:
+    Statement m_photo;
+};
+
 // The columns assetJson() reads. They need `a` (assets) and `m` (masters).
 constexpr QLatin1String kAssetColumns(
     "a.source_id, a.asset_id, a.capture_epoch_ms, a.tz_offset_sec, a.is_favorite, a.media_kinds, "
@@ -207,6 +245,33 @@ constexpr QLatin1String kMastersJoin(
 constexpr QLatin1String kVisibleById(
     "a.source_id IN (SELECT source_id FROM sources WHERE kind IN ('icloud', 'icloud_shared')) "
     "AND a.asset_id = ? AND a.is_deleted = 0 AND a.is_hidden = 0");
+
+// How many degrees of latitude that is: a hair more, so that rounding can't leave the edge of a circle out.
+double degreesOf(double km) {
+    return (km / kEarthRadiusKm + 1e-8) * 180.0 / kPi;
+}
+
+// A photo in a circle: in a box around it, for idx_assets_geo, then by the exact distance.
+QString circleSql(const LatLon &center, double km, QLatin1String prefix, QVariantList *values) {
+    const double angle = km / kEarthRadiusKm + 1e-8;
+    const double south = center.lat - degreesOf(km), north = center.lat + degreesOf(km);
+    QString circle = QStringLiteral("%1latitude BETWEEN ? AND ?").arg(prefix);
+    *values << south << north;
+    // A circle that reaches a pole takes every longitude.
+    if (south > -90.0 && north < 90.0) {
+        const double dLon = std::asin(std::min(1.0, std::sin(angle) / std::cos(center.lat * kPi / 180.0))) * 180.0 / kPi;
+        double west = center.lon - dLon, east = center.lon + dLon;
+        const bool wraps = west < -180.0 || east > 180.0;
+        if (west < -180.0)
+            west += 360.0;
+        if (east > 180.0)
+            east -= 360.0;
+        circle += QStringLiteral(" AND (%1longitude >= ? %2 %1longitude <= ?)").arg(prefix, wraps ? QLatin1String("OR") : QLatin1String("AND"));
+        *values << west << east;
+    }
+    *values << center.lat << center.lon << km;
+    return QStringLiteral("(%1 AND chitra_km(%2latitude, %2longitude, ?, ?) <= ?)").arg(circle, prefix);
+}
 
 // The photos the index found, for Among::Ranked: a JSON array of [source, id, place in the caller's list].
 constexpr QLatin1String kWithRanked("WITH ranked AS MATERIALIZED (SELECT value ->> 0 AS source_id, value ->> 1 AS asset_id, "
@@ -531,7 +596,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         // holds all it takes to list the whole library.
         const bool unfiltered = f.kind.isEmpty() && !f.favorite && !f.from.isValid() && !f.to.isValid()
             && f.camera.isEmpty() && f.lens.isEmpty() && f.places.isEmpty() && !f.near && !f.noLocation && f.library == Library::Both
-            && f.regions.isEmpty() && f.towns.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty()
+            && f.regions.isEmpty() && f.towns.isEmpty() && f.around.isEmpty() && f.notTowns.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty()
             && f.windowMs <= 0 && f.excludeId.isEmpty();
         where << QStringLiteral("%1a.source_id IN (%2)")
                      .arg(among == Among::Indexed && unfiltered ? QString() : QStringLiteral("+"), kLibrarySources);
@@ -586,7 +651,33 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
     // outline, a town by the photos named after it, a park or another feature by its outline, a city by a circle.
     QVector<int> regions = f.regions, features;
     QStringList towns = f.towns;
-    QVector<LatLon> circles;
+    struct Circle {
+        LatLon center;
+        double km;
+    };
+    QVector<Circle> circles;
+    // Near towns alone: their photos in the order of their rows, not of their latitude, which takes a third of the time.
+    // With a limit, or SQLite would leave that order out.
+    const bool nearOnly = byPlace && !f.around.isEmpty() && f.regions.isEmpty() && f.towns.isEmpty() && f.places.isEmpty() && !f.near;
+    if (nearOnly) {
+        QVariantList values;
+        double from = 90.0, to = -90.0; // for the index: it takes no part of several circles
+        for (const MapTown &town : f.around) {
+            from = std::min(from, town.lat - degreesOf(kNearbyKm + town.reachKm));
+            to = std::max(to, town.lat + degreesOf(kNearbyKm + town.reachKm));
+        }
+        values << from << to;
+        QStringList any;
+        for (const MapTown &town : f.around)
+            any << circleSql({town.lat, town.lon}, kNearbyKm + town.reachKm, QLatin1String("g."), &values);
+        scope->from = QStringLiteral("(SELECT g.rowid AS id FROM assets g INDEXED BY idx_assets_geo WHERE g.is_deleted = 0 AND g.is_hidden = 0 "
+                                     "AND g.latitude IS NOT NULL AND g.longitude IS NOT NULL AND g.latitude BETWEEN ? AND ? AND (%1) ORDER BY g.rowid LIMIT -1) n "
+                                     "CROSS JOIN assets a ON a.rowid = n.id").arg(any.join(QStringLiteral(" OR ")));
+        scope->values = values + scope->values;
+    } else {
+        for (const MapTown &town : f.around)
+            circles << Circle{{town.lat, town.lon}, kNearbyKm + town.reachKm};
+    }
     double south = 90.0, north = -90.0; // around all of them, what idx_assets_geo goes by
     // The search field reads a country or state as a place only where the library has a photo, and a town after it.
     const auto hasPhotos = [&](int region) {
@@ -657,13 +748,13 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         } else if (place.feature >= 0) {
             features << place.feature;
         } else {
-            circles << *place.center;
+            circles << Circle{*place.center, f.radiusKm};
             area.insert(QStringLiteral("radius_km"), f.radiusKm);
         }
         scope->area << area;
     }
     if (f.near) {
-        circles << *f.near;
+        circles << Circle{*f.near, f.radiusKm};
         scope->area << QJsonObject{{QStringLiteral("radius_km"), f.radiusKm}};
     }
     QStringList anyPlace;
@@ -674,32 +765,10 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
     // idx_assets_geo narrows the search, but not with towns, which can be anywhere: no band bounds them, so forcing
     // it would walk every photo with a location for each page too. SQLite plans such a query itself.
     const bool located = (south <= north || !circles.isEmpty()) && towns.isEmpty();
-    for (const LatLon &center : std::as_const(circles)) {
-        // A bounding box for idx_assets_geo, then the exact distance.
-        // A hair wider than the circle, so that rounding can't leave its edge out.
-        const double angle = f.radiusKm / kEarthRadiusKm + 1e-8;
-        const double dLat = angle * 180.0 / kPi;
-        const double circleSouth = center.lat - dLat, circleNorth = center.lat + dLat;
-        south = std::min(south, circleSouth);
-        north = std::max(north, circleNorth);
-        QString circle = QStringLiteral("a.latitude BETWEEN ? AND ?");
-        scope->values << circleSouth << circleNorth;
-        // A circle that reaches a pole takes every longitude.
-        if (circleSouth > -90.0 && circleNorth < 90.0) {
-            const double dLon = std::asin(std::min(1.0, std::sin(angle) / std::cos(center.lat * kPi / 180.0)))
-                * 180.0 / kPi;
-            double west = center.lon - dLon, east = center.lon + dLon;
-            const bool wraps = west < -180.0 || east > 180.0;
-            if (west < -180.0)
-                west += 360.0;
-            if (east > 180.0)
-                east -= 360.0;
-            circle += QStringLiteral(" AND (a.longitude >= ? %1 a.longitude <= ?)")
-                          .arg(wraps ? QLatin1String("OR") : QLatin1String("AND"));
-            scope->values << west << east;
-        }
-        anyPlace << QStringLiteral("(%1 AND chitra_km(a.latitude, a.longitude, ?, ?) <= ?)").arg(circle);
-        scope->values << center.lat << center.lon << f.radiusKm;
+    for (const auto &[center, km] : std::as_const(circles)) {
+        south = std::min(south, center.lat - degreesOf(km));
+        north = std::max(north, center.lat + degreesOf(km));
+        anyPlace << circleSql(center, km, QLatin1String("a."), &scope->values);
     }
     // A town has the photos its asset_towns rows name, while they are still where they were named (#744).
     if (!towns.isEmpty()) {
@@ -723,6 +792,11 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
             where.last() += QStringLiteral(" AND a.latitude BETWEEN ? AND ?");
             scope->values << south << north;
         }
+    }
+    if (!f.notTowns.isEmpty()) { // as a town's photos are found, by the row of each
+        where << QStringLiteral("NOT EXISTS (SELECT 1 FROM asset_towns o WHERE o.asset_row = a.rowid AND o.latitude = a.latitude "
+                                "AND o.longitude = a.longitude AND o.town IN (SELECT value FROM json_each(?)))");
+        scope->values << jsonList(f.notTowns);
     }
     if (byPlace && located)
         scope->from += QStringLiteral(" INDEXED BY idx_assets_geo");
@@ -802,6 +876,10 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, QString *e
 
 Matches Catalog::match(const Filters &filters, const std::function<bool()> &stopped, QString *error) {
     const ReadTransaction transaction(*m_db);
+    return matchByDate(filters, stopped, error);
+}
+
+Matches Catalog::matchByDate(const Filters &filters, const std::function<bool()> &stopped, QString *error) {
     Scope scope;
     if (!resolve(filters, &scope, error))
         return {};
@@ -817,6 +895,351 @@ Matches Catalog::match(const Filters &filters, const std::function<bool()> &stop
         return {};
     out.total = out.photos.size();
     return out;
+}
+
+// Whether a search has a part with the photos around its towns: a country or state is large enough, and what has no
+// location is near nothing.
+static bool isAroundTowns(const Filters &filters) {
+    return filters.regions.isEmpty() && !filters.noLocation && !(filters.towns.isEmpty() && filters.around.isEmpty());
+}
+
+Found Catalog::find(const Filters &filters, IndexReader *index, const IndexSearch &wanted, int most,
+                    const std::function<bool()> &stopped, QString *error) {
+    const ReadTransaction transaction(*m_db); // one for both parts: no photo is in each
+    const auto matching = [&](const Filters &some) {
+        return index ? matchInRead(some, *index, wanted, {most, 0, false}, error) : matchByDate(some, stopped, error);
+    };
+    if (!isAroundTowns(filters))
+        return {matching(filters), {}};
+    Found out;
+    Filters own = filters;
+    own.around.clear();
+    if (!filters.towns.isEmpty()) {
+        out.photos = matching(own);
+        if (!error->isEmpty())
+            return {};
+    }
+    const Filters near = nearbyOf(filters, [&] {
+        if (!index || out.photos.total <= out.photos.photos.size())
+            return out.photos;
+        IndexSearch all = wanted; // the best of a description say nothing of the towns of the others
+        all.vector.clear();
+        all.description.clear();
+        return matchInRead(own, *index, all, {std::numeric_limits<int>::max(), 0, false}, error);
+    }, error);
+    if (!error->isEmpty())
+        return {};
+    if (near.around.isEmpty() || stopped()) // no photo of the library is named so, or by a map that has gone
+        return out;
+    out.nearby = matching(near);
+    if (!error->isEmpty() || (wanted.vector.isEmpty() && !orderByTown(near.around, &out.nearby.photos, stopped, error)))
+        return {};
+    return out;
+}
+
+Filters Catalog::nearbyOf(const Filters &filters, const std::function<Matches()> &own, QString *error) {
+    Filters near = filters;
+    near.towns.clear();
+    near.notTowns = filters.towns;
+    for (const QString &name : filters.towns) {
+        if (!townsOf(name, own, filters.library, &near.around, error))
+            break;
+    }
+    return near;
+}
+
+bool Catalog::townsOf(const QString &name, const std::function<Matches()> &own, Library library, QVector<MapTown> *towns, QString *error) {
+    const QVector<MapTown> called = basemap().townsNamed(name);
+    if (called.size() < 2) {
+        *towns << called;
+        return true;
+    }
+    QVector<bool> used(called.size(), false);
+    qsizetype unused = called.size();
+    const auto isAt = [&](double lat, double lon) {
+        if (const qsizetype town = closestOf(called, lat, lon); town >= 0 && !std::exchange(used[town], true))
+            --unused;
+    };
+    const auto add = [&] {
+        for (qsizetype i = 0; i < called.size(); ++i) {
+            if (used[i])
+                *towns << called[i];
+        }
+        return true;
+    };
+    // Mostly all photos named so are of one of them.
+    Statement anywhere(m_db->handle(), QStringLiteral("SELECT latitude, longitude FROM asset_towns WHERE town = ?"), {name});
+    while (called.size() - unused < 2 && anywhere.next())
+        isAt(anywhere.real(0), anywhere.real(1));
+    if (called.size() - unused < 2)
+        return anywhere.check(error) && add();
+    used.fill(false);
+    unused = called.size();
+    const Matches photos = own();
+    if (!error->isEmpty())
+        return false;
+    const QByteArray wanted = name.toUtf8();
+    Statement spot(m_db->handle(), QStringLiteral("SELECT latitude, longitude, town FROM asset_towns WHERE asset_row = ?"));
+    std::vector<qint64> rows;
+    rows.reserve(size_t(photos.photos.size()));
+    for (const Matches::Match &photo : photos.photos)
+        rows.push_back(photo.rowid);
+    std::sort(rows.begin(), rows.end()); // read faster than by date
+    for (auto row = rows.cbegin(); row != rows.cend() && unused > 0; ++row) {
+        spot.again({*row});
+        if (spot.next() && spot.bytes(2) == std::string_view(wanted.constData(), size_t(wanted.size()))) // one of several towns
+            isAt(spot.real(0), spot.real(1));
+    }
+    if (unused == called.size()) {
+        Filters all;
+        all.library = library;
+        all.towns << name;
+        Scope scope;
+        if (!resolve(all, &scope, error))
+            return false;
+        Statement spots(m_db->handle(), QStringLiteral("SELECT a.latitude, a.longitude FROM %1 WHERE %2").arg(scope.from, scope.where), scope.values);
+        bool more = false;
+        while (unused > 0 && (more = spots.next()))
+            isAt(spots.real(0), spots.real(1));
+        if (!more && !spots.check(error))
+            return false;
+    }
+    return add();
+}
+
+bool Catalog::orderByTown(const QVector<MapTown> &around, QVector<Matches::Match> *photos, const std::function<bool()> &stopped, QString *error) {
+    // Every town a photo near these can be named after, by its name, and how far it is from the closest of these.
+    struct Named {
+        QVector<MapTown> towns;
+        QVector<int> places; // of each: in `order`
+    };
+    QHash<QString, Named> byName;
+    std::vector<std::pair<double, QString>> order;
+    for (const MapTown &center : around) {
+        for (const MapTown &town : basemap().townsWithin(center.lat, center.lon, kNearbyKm + center.reachKm + Basemap::kMaxNamedKm)) {
+            Named &named = byName[town.name];
+            if (named.towns.contains(town))
+                continue;
+            named.towns << town;
+            named.places << int(order.size());
+            double km = std::numeric_limits<double>::max();
+            for (const MapTown &other : around)
+                km = std::min(km, haversineKm(town.lat, town.lon, other.lat, other.lon));
+            order.push_back({km, town.name});
+        }
+    }
+    std::vector<int> byDistance(order.size()), rank(order.size());
+    std::iota(byDistance.begin(), byDistance.end(), 0);
+    std::stable_sort(byDistance.begin(), byDistance.end(), [&](int a, int b) { return order[size_t(a)] < order[size_t(b)]; });
+    for (size_t i = 0; i < byDistance.size(); ++i)
+        rank[size_t(byDistance[i])] = int(i);
+
+    const int nameless = int(order.size()); // in a state or country only, or not named yet: last
+    std::vector<std::pair<int, qsizetype>> places;
+    places.reserve(size_t(photos->size()));
+    Statement town(m_db->handle(), QStringLiteral("SELECT t.town, t.latitude, t.longitude FROM assets a CROSS JOIN asset_towns t ON t.asset_row = a.rowid "
+                                                  "AND t.latitude = a.latitude AND t.longitude = a.longitude WHERE a.rowid = ?"));
+    std::vector<std::pair<qint64, qsizetype>> rows; // read in their order, which takes half the time
+    rows.reserve(size_t(photos->size()));
+    for (qsizetype i = 0; i < photos->size(); ++i)
+        rows.push_back({photos->at(i).rowid, i});
+    std::sort(rows.begin(), rows.end());
+    for (const auto &[row, i] : rows) {
+        if (stopped())
+            return true;
+        town.again({row});
+        int place = nameless;
+        if (town.next()) {
+            const auto named = byName.constFind(town.text(0));
+            const qsizetype at = named == byName.cend() ? -1 : named->towns.size() == 1 ? 0 : closestOf(named->towns, town.real(1), town.real(2));
+            if (at >= 0)
+                place = rank[size_t(named->places[at])];
+        } else if (!town.check(error)) {
+            return false;
+        }
+        places.push_back({place, i});
+    }
+    std::sort(places.begin(), places.end());
+    QVector<Matches::Match> sorted;
+    sorted.reserve(photos->size());
+    for (const auto &[place, at] : places)
+        sorted << std::move((*photos)[at]);
+    *photos = std::move(sorted);
+    return true;
+}
+
+// Where the photos of the library are, by squares of a tenth of a degree.
+struct Catalog::Occupied {
+    struct Square {
+        double south, north, west, east; // of the photos in it
+        bool library = false; // one of them is known to be of the library, and not of a Shared Album
+    };
+    std::unordered_map<int, Square> squares;
+
+    static int row(double lat) { return std::clamp(int(std::floor((lat + 90.0) * 10.0)), 0, 1799); }
+    static int column(double lon) { return std::clamp(int(std::floor((lon + 180.0) * 10.0)), 0, 3599); }
+    static int key(double lat, double lon) { return row(lat) * 3600 + column(lon); }
+};
+
+// A town is near photos (isNear) if all of an occupied square is near it, mostly; where only a part may be, the
+// photos themselves say. So no more is kept in memory than the squares, and the map is read once.
+bool Catalog::nameNearTowns(const Occupied &occupied, Names *names, QString *error) {
+    if (occupied.squares.empty() || names->towns.isEmpty()) // none is named yet: each town would seem to be nobody's
+        return true;
+    // Most towns of the map are far from any photo: these degrees have some near.
+    std::vector<bool> close(180 * 360, false);
+    const auto degree = [](int row, int column) { return size_t(std::clamp(row, 0, 179) * 360 + ((column % 360) + 360) % 360); };
+    constexpr double kMostKm = kNearbyKm + 12.0; // the widest reach
+    constexpr double kDegreeKm = 111.0;
+    const auto degreesEast = [](double lat, double km) { // that many km are, at most
+        const double cosLat = std::cos(std::min(89.0, std::abs(lat) + 0.5) * kPi / 180.0);
+        return std::min(180.0, km / (kDegreeKm * cosLat));
+    };
+    for (const auto &[key, square] : occupied.squares) {
+        const double lats = kMostKm / kDegreeKm, lons = degreesEast(std::max(std::abs(square.south), std::abs(square.north)) + lats, kMostKm);
+        for (int row = int(std::floor(square.south - lats + 90.0)); row <= int(std::floor(square.north + lats + 90.0)); ++row) {
+            for (int column = int(std::floor(square.west - lons + 180.0)); column <= int(std::floor(square.east + lons + 180.0)); ++column)
+                close[degree(row, column)] = true;
+        }
+    }
+
+    struct Candidate {
+        MapTown town;
+        bool near = false;
+        bool named = false; // a photo is named after it
+    };
+    std::vector<Candidate> candidates;
+    QHash<int, QVector<int>> unsure; // the candidates to compare with the photos of a square
+    QHash<QByteArray, QString> libraryTowns;
+    for (const Names::Town &town : std::as_const(names->towns))
+        libraryTowns.insert(town.name.toUtf8(), town.name);
+    QHash<QString, QVector<MapTown>> called; // all towns of the map with the name of one of those
+    basemap().eachTown([&](QByteArrayView utf8, double lat, double lon, double reachKm) {
+        const auto known = libraryTowns.constFind(QByteArray::fromRawData(utf8.data(), utf8.size()));
+        if (known != libraryTowns.cend())
+            called[*known] << MapTown{*known, lat, lon, reachKm};
+        if (!close[degree(int(std::floor(lat + 90.0)), int(std::floor(lon + 180.0)))])
+            return;
+        const double most = kNearbyKm + reachKm;
+        const double lats = most / kDegreeKm, lons = degreesEast(std::abs(lat) + lats, most);
+        QVector<int> maybe;
+        bool near = false;
+        const int west = int(std::floor((lon - lons + 180.0) * 10.0)), columns = std::min(3600, int(std::floor((lon + lons + 180.0) * 10.0)) - west + 1);
+        for (int row = Occupied::row(lat - lats); row <= Occupied::row(lat + lats) && !near; ++row) {
+            for (int i = 0; i < columns && !near; ++i) {
+                const int key = row * 3600 + ((west + i) % 3600 + 3600) % 3600;
+                const auto found = occupied.squares.find(key);
+                if (found == occupied.squares.end())
+                    continue;
+                const Occupied::Square *square = &found->second;
+                // Beside the town also across the 180th meridian.
+                const double turn = square->west - lon > 180.0 ? -360.0 : lon - square->east > 180.0 ? 360.0 : 0.0;
+                const double left = square->west + turn, right = square->east + turn;
+                constexpr double kMargin = 0.05; // km: the corners and the nearest point of a square aren't exactly those of a plane
+                if (haversineKm(lat, lon, std::clamp(lat, square->south, square->north), std::clamp(lon, left, right)) > most + kMargin)
+                    continue;
+                double farthest = 0;
+                for (const double y : {square->south, square->north}) {
+                    for (const double x : {left, right})
+                        farthest = std::max(farthest, haversineKm(lat, lon, y, x));
+                }
+                near = square->library && farthest <= most - kMargin;
+                maybe << key;
+            }
+        }
+        if (!near && maybe.isEmpty())
+            return;
+        for (const int key : near ? QVector<int>() : maybe)
+            unsure[key] << int(candidates.size());
+        candidates.push_back({{QString::fromUtf8(utf8), lat, lon, reachKm}, near});
+    });
+
+    const QString visible = QStringLiteral("a.is_deleted = 0 AND a.is_hidden = 0");
+    if (!unsure.isEmpty()) {
+        Statement spots(m_db->handle(),
+                        QStringLiteral("SELECT a.latitude, a.longitude, a.rowid FROM assets a INDEXED BY idx_assets_geo WHERE %1 "
+                                       "AND a.latitude IS NOT NULL AND a.longitude IS NOT NULL").arg(visible));
+        LibraryRows library(m_db->handle());
+        while (spots.next()) {
+            const double lat = spots.real(0), lon = spots.real(1);
+            const auto here = unsure.find(Occupied::key(lat, lon));
+            if (here == unsure.end())
+                continue;
+            here->removeIf([&](int at) {
+                Candidate &one = candidates[size_t(at)];
+                if (!one.near && isNear(one.town, lat, lon))
+                    one.near = library.contains(spots.integer(2));
+                return one.near;
+            });
+            if (here->isEmpty())
+                unsure.erase(here);
+        }
+        if (!unsure.isEmpty() && !spots.check(error))
+            return false;
+    }
+
+    // A photo named so is named after the closest town of that name.
+    QHash<QString, QVector<int>> sharing; // the candidates with the name of a town of the library
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        if (candidates[i].near && called.contains(candidates[i].town.name))
+            sharing[candidates[i].town.name] << int(i);
+    }
+    Statement spots(m_db->handle(),
+                    QStringLiteral("SELECT latitude, longitude, asset_row FROM asset_towns WHERE town = ?"));
+    Statement photo(m_db->handle(), QStringLiteral("SELECT 1 FROM assets a WHERE a.rowid = ? AND a.latitude = ? AND a.longitude = ? AND %1 "
+                                                   "AND a.source_id IN (%2)").arg(visible, kLibrarySources));
+    for (auto it = sharing.cbegin(); it != sharing.cend(); ++it) {
+        const QVector<MapTown> &towns = called[it.key()];
+        QVector<int> unnamed = it.value();
+        const auto isNamed = [&](const MapTown &town) { return [&](int at) { return candidates[size_t(at)].town == town; }; };
+        if (towns.size() == 1)
+            unnamed.clear();
+        spots.again({it.key()});
+        bool more = false;
+        while (!unnamed.isEmpty() && (more = spots.next())) {
+            const qsizetype town = closestOf(towns, spots.real(0), spots.real(1));
+            const auto named = town < 0 ? unnamed.cend() : std::find_if(unnamed.cbegin(), unnamed.cend(), isNamed(towns[town]));
+            if (named == unnamed.cend())
+                continue;
+            photo.again({spots.integer(2), spots.real(0), spots.real(1)});
+            if (photo.next()) // one that is still there, and seen
+                unnamed.erase(named);
+            else if (!photo.check(error))
+                return false;
+        }
+        if (!unnamed.isEmpty() && !more && !spots.check(error))
+            return false;
+        for (const int at : *it)
+            candidates[size_t(at)].named = !unnamed.contains(at);
+    }
+
+    // One with the name of another, or of a place or a town of the library, is told from it by where it is.
+    QHash<QString, int> sharedNames;
+    for (const Names::Place &place : std::as_const(names->places)) {
+        for (const QString &name : place.names)
+            ++sharedNames[name.toCaseFolded()];
+    }
+    for (const Names::Town &town : std::as_const(names->towns))
+        ++sharedNames[town.name.toCaseFolded()];
+    const auto isOne = [](const Candidate &one) { return one.near && !one.named; };
+    for (const Candidate &one : candidates) {
+        if (isOne(one))
+            ++sharedNames[one.town.name.toCaseFolded()];
+    }
+    for (Candidate &one : candidates) {
+        if (!isOne(one))
+            continue;
+        const QString where = sharedNames.value(one.town.name.toCaseFolded()) > 1 ? whereIs(one.town.name, one.town.lat, one.town.lon) : QString();
+        names->near.append({std::move(one.town), where});
+    }
+    return true;
+}
+
+QString Catalog::whereIs(const QString &name, double lat, double lon) {
+    const Regions::Location at = m_regions->at(lat, lon);
+    const QString state = at.state >= 0 ? m_regions->region(at.state).name : QString();
+    return !state.isEmpty() && state.compare(name, Qt::CaseInsensitive) != 0 ? state
+        : at.country >= 0 ? m_regions->region(at.country).name : QString();
 }
 
 Names Catalog::names(QString *error) {
@@ -862,18 +1285,23 @@ Names Catalog::names(QString *error) {
         out.cameras.append({toString(make), toString(model)});
 
     std::set<int> regions;
+    Occupied occupied;
+    Occupied::Square *square = nullptr;
+    int squareKey = -1;
+    LibraryRows library(m_db->handle());
     // idx_assets_geo has all of this but the source, looked up only for a photo that would add a place.
-    const auto inLibrary = [&](qint64 row) {
-        Statement photo(m_db->handle(), QStringLiteral("SELECT 1 FROM assets WHERE rowid = ? AND source_id IN (%1)").arg(kLibrarySources), {row});
-        return photo.next();
-    };
     Statement spots(m_db->handle(),
                     QStringLiteral("SELECT latitude, longitude, rowid FROM assets INDEXED BY idx_assets_geo WHERE is_deleted = 0 AND is_hidden = 0 "
                                    "AND latitude IS NOT NULL AND longitude IS NOT NULL"));
     while (spots.next()) {
-        const Regions::Location at = m_regions->at(spots.real(0), spots.real(1));
+        const double lat = spots.real(0), lon = spots.real(1);
+        if (const int key = Occupied::key(lat, lon); key != std::exchange(squareKey, key) || !square)
+            square = &occupied.squares.try_emplace(key, Occupied::Square{lat, lat, lon, lon}).first->second;
+        *square = {std::min(square->south, lat), std::max(square->north, lat), std::min(square->west, lon), std::max(square->east, lon),
+                   square->library || library.contains(spots.integer(2))};
+        const Regions::Location at = m_regions->at(lat, lon);
         const auto isNew = [&](int id) { return id >= 0 && regions.count(id) == 0; };
-        if ((!isNew(at.country) && !isNew(at.state)) || !inLibrary(spots.integer(2)))
+        if ((!isNew(at.country) && !isNew(at.state)) || !library.contains(spots.integer(2)))
             continue;
         for (const int id : {at.country, at.state}) {
             if (id >= 0)
@@ -924,17 +1352,14 @@ Names Catalog::names(QString *error) {
             if (!found && !spot.check(error))
                 return {};
             if (found) {
-                const Regions::Location at = m_regions->at(spot.real(0), spot.real(1));
-                const QString state = at.state >= 0 ? m_regions->region(at.state).name : QString();
-                const QString where = !state.isEmpty() && state.compare(name, Qt::CaseInsensitive) != 0 ? state
-                    : at.country >= 0 ? m_regions->region(at.country).name : QString();
+                const QString where = whereIs(name, spot.real(0), spot.real(1));
                 if (!where.isEmpty())
                     label = name + QStringLiteral(", ") + where;
             }
         }
         out.towns.append({name, label});
     }
-    if (!towns.check(error))
+    if (!towns.check(error) || !nameNearTowns(occupied, &out, error))
         return {};
     return out;
 }
@@ -1370,6 +1795,10 @@ void Shelf::Group::add(const Group &later) {
 Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places,
                      bool byPerson, const std::function<bool()> &stopped, QString *error) {
     const ReadTransaction transaction(*m_db);
+    const bool aroundTowns = isAroundTowns(filters) && !filters.towns.isEmpty();
+    Filters own = filters; // as find() has them
+    if (aroundTowns)
+        own.around.clear();
     QString columns = QStringLiteral("a.source_id, a.asset_id, a.local_day, a.capture_epoch_ms, a.latitude, a.longitude, "
                                      "a.is_favorite, a.has_adjustments, a.media_kinds, a.zone_name");
     // The photos named after a town, while still where they were named (#744).
@@ -1380,12 +1809,18 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         columns += QStringLiteral(", t.town");
     QString sql;
     QVariantList values;
-    if (!wanted.people.isEmpty() || !wanted.words.isEmpty()) {
-        // Those the index finds, then each by its row.
+    const bool inIndex = !wanted.people.isEmpty() || !wanted.words.isEmpty();
+    const auto matching = [&](const Filters &some) {
+        if (!inIndex)
+            return matchByDate(some, stopped, error);
         IndexSearch found;
         found.people = wanted.people;
         found.words = wanted.words;
-        const Matches matches = matchInRead(filters, *index, found, {std::numeric_limits<int>::max(), 0}, error);
+        return matchInRead(some, *index, found, {std::numeric_limits<int>::max(), 0}, error);
+    };
+    if (inIndex) {
+        // Those the index finds, then each by its row.
+        const Matches matches = matching(own);
         if (!error->isEmpty())
             return {};
         QJsonArray rows;
@@ -1397,7 +1832,7 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         values << QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
     } else {
         Scope scope;
-        if (!resolve(filters, &scope, error))
+        if (!resolve(own, &scope, error))
             return {};
         if (towns && scope.from == QLatin1String("assets a")) {
             // Each town's photo, then its row: SQLite would read the library's located photos by an index, and then
@@ -1427,6 +1862,10 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
     PhotoKeys photos;
     std::vector<Photo> known; // of each of them
     std::vector<Tally> tallies;
+    std::vector<quint8> nearTo; // for ShelfPlaces::Near: the towns of `around` each is near, a bit for each
+    static_assert(kMaxNear <= 8);
+    const qsizetype nearTowns = places == ShelfPlaces::Near ? std::min<qsizetype>(kMaxNear, filters.around.size()) : 0;
+    tallies.resize(size_t(nearTowns), {0, true, 0, -1}); // the first ones
     const auto count = [&](auto &groups, const auto &key, bool isPlace) {
         auto group = groups.find(key);
         if (group == groups.end()) {
@@ -1474,6 +1913,14 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
                 photo.places[1] = count(regions, location.state, true);
         } else if (places == ShelfPlaces::Towns) {
             photo.places[0] = count(named, rows.text(10), true);
+        } else if (places == ShelfPlaces::Near) {
+            nearTo.push_back(0);
+            for (qsizetype i = 0; i < nearTowns; ++i) {
+                if (rows.isNull(4) || rows.isNull(5) || !isNear(filters.around[i], rows.real(4), rows.real(5)))
+                    continue;
+                nearTo.back() |= quint8(1 << i);
+                ++tallies[size_t(i)].photos;
+            }
         }
         known.push_back(photo);
     }
@@ -1512,6 +1959,15 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
             nameOf.push_back(places.value(person.plainName));
             names[nameOf.back()].known |= person.known;
         }
+        // The photos around the towns are on screen too (#894): only people are counted in them. They have no `known`.
+        if (aroundTowns) {
+            const Filters near = nearbyOf(filters, [&] { return matching(own); }, error);
+            const Matches nearby = !error->isEmpty() || near.around.isEmpty() ? Matches() : matching(near);
+            if (stopped() || !error->isEmpty())
+                return {};
+            for (const Matches::Match &photo : nearby.photos)
+                photos.add(photo.source.toStdString(), photo.id.toStdString());
+        }
         IndexReader::PeopleCounts counts;
         if (!index->countPeople(everyone, photos, {}, &counts, [&](qsizetype at, int person) {
                 Named &named = names[nameOf[size_t(person)]];
@@ -1549,19 +2005,23 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
     const auto better = [&](qsizetype at, int score, const Tally &tally) {
         return tally.cover < 0 || score > tally.score || (score == tally.score && newer(at, tally.cover));
     };
-    for (qsizetype at = 0; at < photos.size(); ++at) {
+    for (qsizetype at = 0; at < qsizetype(known.size()); ++at) {
         const Photo &photo = known[size_t(at)];
         const int score = scoreOf(at, false), asPlace = scoreOf(at, true);
-        for (const int group : {photo.day, photo.places[0], photo.places[1]}) {
+        const auto consider = [&](int group) {
             if (group < 0)
-                continue;
+                return;
             Tally &tally = tallies[size_t(group)];
             const int here = tally.isPlace ? asPlace : score;
             if (better(at, here, tally)) {
                 tally.score = here;
                 tally.cover = at;
             }
-        }
+        };
+        for (const int group : {photo.day, photo.places[0], photo.places[1]})
+            consider(group);
+        for (int i = 0; i < int(nearTowns); ++i)
+            consider(nearTo[size_t(at)] & (1 << i) ? i : -1);
     }
 
     // The best photo of a country is in one of its states, so it is that state's cover too, on the tile beside it. The
@@ -1590,7 +2050,7 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
             anyRepeats = true;
         }
     }
-    for (qsizetype at = 0; anyRepeats && at < photos.size(); ++at) {
+    for (qsizetype at = 0; anyRepeats && at < qsizetype(known.size()); ++at) {
         const Photo &photo = known[size_t(at)];
         Others *others = photo.places[0] < 0 ? nullptr : repeating[size_t(photo.places[0])];
         if (!others)
@@ -1625,7 +2085,7 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
                             tally.score, look.focusX, look.focusY};
     };
     Shelf out;
-    out.total = photos.size();
+    out.total = qint64(known.size());
     for (const auto &[day, tally] : days) {
         const Shelf::Group &added = out.days.emplace(day, group(tally)).first->second;
         out.best.add(added);
@@ -1634,6 +2094,8 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         out.regions.insert(region, group(tally));
     for (const auto &[town, tally] : named)
         out.towns.insert(town, group(tally));
+    for (int i = 0; i < int(nearTowns); ++i)
+        out.near << (tallies[size_t(i)].photos > 0 ? group(i) : Shelf::Group());
     for (auto it = people.cbegin(); it != people.cend(); ++it) {
         Shelf::Group person;
         person.photos = *it;

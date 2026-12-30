@@ -81,6 +81,11 @@ opens Chitra's sign-in.
     other meaning, shown with where it is: `Tokyo, Japan`. These are the names on Chitra's map, which are in English. Chitra names a library's photos
     by town in the background after it opens and after each sync, so the towns of new photos come a little
     after the photos themselves.
+    Below a town's photos, under a heading such as *Near Solvang*, come those taken within 25 km of its edge: the
+    closest town first, and the newest first in each. The other chips count for them too. They aren't by date, so the
+    timeline and **Go to Date** leave them out.
+    A town that none of your photos is named after can still have some near it: `Buellton` is read as plain words, and
+    *Near Buellton* is their other meaning, and a picture on the shelf as you type.
     A photo without a location (one a friend sent you, or from a camera without GPS) is in no place:
     with a description too, a line over the photos says how many of those match as well, and
     **Show** (a click, or `Tab` to it and `Enter`) lists them, with a *No location* chip in place of
@@ -102,7 +107,7 @@ opens Chitra's sign-in.
   While the field is in use, a shelf of pictures opens under the bar, and the photos move down for it:
   your recent searches of two chips or more (one for each search, as you last left it with photos found), the
   people you named (those in most photos first), places, years and **Dates…**. As many fit as the window is wide, and while you type only the names that start
-  with the last word you typed are left. Towns come up only as you type: with nothing typed the places are countries and states. A click adds the chip, in place of the words that found it, and searches at
+  with the last word you typed are left. Towns come up only as you type, those your photos are named after before those with photos near them: with nothing typed the places are countries and states. A click adds the chip, in place of the words that found it, and searches at
   once, with the rest of what you typed, and the shelf stays for the next one. People and places keep their places whatever you choose; after someone,
   the people shown are those in photos with them. **Dates…** shows the
   months as pictures in one row across the years (the wheel scrolls it), with a timeline of the whole
@@ -422,7 +427,7 @@ Filters all have to match:
 | `--kind <kind>` | `photo`, `video`, `live`, `portrait`, `panorama`, `timelapse`, `slomo`, `burst`, `screenshot` or `animated` |
 | `--favorite` | Favorites |
 | `--camera <text>`, `--lens <text>` | Part of the camera's or lens's name, ignoring case for the letters A to Z |
-| `--place <name>` | Anywhere in a country, state or province (English names), or in a park, island, lake or coast; the photos named after a town, exactly as the search field finds them; or within `--radius` km (default 25) of a city. Repeat it for a photo in any of several places |
+| `--place <name>` | Anywhere in a country, state or province (English names), or in a park, island, lake or coast; the photos named after a town, without those around it that the search field adds; or within `--radius` km (default 25) of a city. Repeat it for a photo in any of several places |
 | `--near <lat>,<lon>` | Within `--radius` km of a point |
 | `--no-location` | Only photos without a location, which `--place` and `--near` never find; not together with them |
 | `--around <id>` | Only photos taken within `--window-minutes` before or after this photo (excludes it; closest in time first unless `--text`, `--like`, `--ocr`, `--person` or `--oldest` sets the order) |

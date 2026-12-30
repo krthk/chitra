@@ -64,6 +64,8 @@ class SearchSuggestions : public QObject {
     // whatever the chips (Q63). The label is the field's: a town with a place's name has where it is ("Tokyo, Japan").
     // Counted the first time something is typed for these chips, as there can be thousands; until a count of other
     // chips or another catalog is here, those of the last. None with nothing typed, or when a place is chosen.
+    // After them, while there are fewer: towns that no photo is named after, but some of the chips were taken near (#894),
+    // the farthest reaching first, with "Near Buellton" as the label, and "lat" and "lon" for pickNearTown() instead of "town".
     Q_PROPERTY(QVariantList towns READ towns NOTIFY townsChanged)
     // [{"year", "label", "firstDay", "lastDay", "photos", "cover"}], newest first; "label" is the year in the language's digits. Empty when a date is chosen, or when every
     // photo with a date is in one year.
@@ -187,6 +189,16 @@ private:
     // the whole library.
     static std::vector<Town> countTowns(const QVector<SearchChip> &chips, Library library, bool guessed, qint64 total,
                                         const IndexQuestion::Paths &paths, const std::function<bool()> &stop, QString *error);
+    // On the counting thread: Catalog::shelf() of the chips' people and words with these filters.
+    static query::Shelf countPlaces(const QVector<SearchChip> &chips, const query::Filters &filters, query::ShelfPlaces places, bool guessed,
+                                    const IndexQuestion::Paths &paths, const std::function<bool()> &stop, QString *error);
+    struct NearCount {
+        SearchChip town;
+        query::Shelf::Group group;
+        std::shared_ptr<const Answer> answer; // of its chips
+    };
+    void findNearTowns(const QString &word, QVariantList *found);
+    void startNearCount(const QVector<SearchChip> &towns);
     void findTowns(); // `towns`, of what is typed and the answer now
     void startTownCount();
     static QVector<Bar> barsOf(const std::map<int, query::Shelf::Group> &days); // `bars`
@@ -229,6 +241,10 @@ private:
     std::vector<Town> m_towns;
     std::shared_ptr<const Answer> m_townsOf;       // the answer m_towns were counted for
     std::shared_ptr<const Answer> m_townsCounting; // and the one they are being counted for
+    static constexpr int kMaxNearCounts = 8 * query::kMaxNear; // eight batches
+    QVector<NearCount> m_near; // the last ones counted
+    bool m_nearCounting = false;
+    std::shared_ptr<const Answer> m_nearFailed; // the last count of them failed for this one
     QVariantList m_foundTowns;
     QString m_chosenFace;
     int m_firstDay = 0, m_lastDay = -1; // of `days`

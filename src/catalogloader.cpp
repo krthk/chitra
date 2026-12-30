@@ -12,6 +12,29 @@
 
 namespace chitra {
 
+namespace {
+
+// Every photo of a filter, into an empty snapshot; for a search those around its town after its own. False: not all.
+bool readPhotos(const CatalogDb &db, const CatalogFilter &filter, CatalogSnapshot *into, const std::function<bool()> &cancelled) {
+    const auto add = [&](const GridAssetRow &row) {
+        into->add(row);
+        return !cancelled();
+    };
+    bool read = db.streamGridAssets(filter, -1, add);
+    if (read && filter.hits && filter.hits->nearby) {
+        into->nearbyFrom = into->size();
+        into->nearbyTown = filter.hits->nearbyTown;
+        CatalogFilter nearby = filter;
+        nearby.hits = filter.hits->nearby;
+        read = db.streamGridAssets(nearby, -1, add);
+    }
+    into->text.squeeze();
+    into->rebuildDays();
+    return read;
+}
+
+} // namespace
+
 CatalogLoader::CatalogLoader(const QString &dbPath, QObject *parent)
     : QObject(parent), m_dbPath(dbPath) {
     // One thread, so jobs run in order and the connection is never used concurrently.
@@ -156,12 +179,7 @@ void CatalogLoader::startFullLoad(int generation, const CatalogFilter &filter, q
         snap->revision = complete.revision;
         if (filter.hits) { // no index counts them by day, and there are few: all in one part
             snap->ranked = filter.hits->ranked;
-            const bool read = m_db->streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
-                snap->add(row);
-                return !cancelled(generation);
-            });
-            snap->text.squeeze();
-            snap->rebuildDays();
+            const bool read = readPhotos(*m_db, filter, snap.get(), [&] { return cancelled(generation); });
             snap->loaded = snap->size();
             snap->maxRowid = m_db->maxAssetRowid();
             Message m;
@@ -280,7 +298,7 @@ void CatalogLoader::startSearchInMemory(int generation, const CatalogFilter &fil
         QString err;
         const bool current = m_libraryRead.revision > 0 && m_libraryRead.snapshot.lock() == library && ensureOpen(&err)
             && m_db->revision() == m_libraryRead.revision;
-        SnapshotPtr found = current ? pickHits(*library, filter.hits->keys, filter.firstDay, filter.lastDay) : nullptr;
+        SnapshotPtr found = current ? pickHits(*library, *filter.hits, filter.firstDay, filter.lastDay) : nullptr;
         library.reset();
         if (!found) { // read the catalog, next on this thread
             startFullLoad(generation, filter, newCutoffMs, recentSinceMs);
@@ -368,12 +386,7 @@ void CatalogLoader::startUpdate(int generation, const CatalogFilter &filter, qin
             next = makeSnapshot();
             next->ranked = base->ranked;
             next->items.reserve(base->items.size());
-            readAll = m_db->streamGridAssets(filter, -1, [&](const GridAssetRow &row) {
-                next->add(row);
-                return !cancelled(generation);
-            });
-            next->text.squeeze();
-            next->rebuildDays();
+            readAll = readPhotos(*m_db, filter, next.get(), [&] { return cancelled(generation); });
             next->revision = revision;
             touched = changedDays(*base, *next, &membershipChanged);
         }

@@ -356,9 +356,10 @@ private slots:
         QCOMPARE(labels(suggestions(ui)->property("towns")), QString()); // and not counted
         typeText(ui.window, "TOK");
         // Counted now, without case; with its country, as the state of Tokyo has its name.
-        QTRY_COMPARE(labels(suggestions(ui)->property("towns")), QString("Tokyo, Japan"));
+        // After it, a town that only has them around it (#894).
+        QTRY_COMPARE(labels(suggestions(ui)->property("towns")), QString("Near Tokorozawa, Tokyo, Japan"));
         QCOMPARE(suggestions(ui)->countsBegun(), counts); // but not the rest again
-        QTRY_COMPARE(labels(shelf->property("placeItems")), QString("Tokyo, Japan"));
+        QTRY_COMPARE(labels(shelf->property("placeItems")), QString("Near Tokorozawa, Tokyo, Japan"));
         QVERIFY2(accessibleName(named(ui.root, "searchShelfTile_place_0")).startsWith("Tokyo, Japan"),
                  qPrintable(accessibleName(named(ui.root, "searchShelfTile_place_0"))));
         for (int i = 0; i < 3; ++i)
@@ -369,8 +370,9 @@ private slots:
         settle(ui.window);
         QCOMPARE(labels(shelf->property("placeItems")), QString());
         QTest::keyClick(ui.window, Qt::Key_Backspace);
-        QTRY_COMPARE(labels(shelf->property("placeItems")), QString("Ottawa"));
-        QTRY_COMPARE(tilesShown(ui), (QStringList{"place", "dates"}));
+        QTRY_COMPARE(labels(shelf->property("placeItems")), QString("Near Ottawa South, Ottawa"));
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"place", "place", "dates"}));
+        QVERIFY2(accessibleName(named(ui.root, "searchShelfTile_place_0")).startsWith("Ottawa"), "the town photos are named after first");
         click(ui.window, named(ui.root, "searchShelfTile_place_0"));
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("place:Ottawa"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2020-05-0", "2020-05-1"}), kWorkerMs);
@@ -405,7 +407,10 @@ private slots:
         QVERIFY(!shelf->property("shown").toBool()); // nothing to offer
         typeText(ui.window, "mon");
         QTRY_VERIFY_WITH_TIMEOUT(shelf->property("shown").toBool(), kWorkerMs);
-        QTRY_COMPARE(tilesShown(ui), (QStringList{"place", "dates"}));
+        // Monterey, and a town near its photos (#894).
+        QTRY_COMPARE(tilesShown(ui), (QStringList{"place", "place", "dates"}));
+        QVERIFY2(accessibleName(named(ui.root, "searchShelfTile_place_1")).startsWith("Near "),
+                 qPrintable(accessibleName(named(ui.root, "searchShelfTile_place_1"))));
         click(ui.window, named(ui.root, "searchShelfTile_place_0"));
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("place:Monterey"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->rowModel()->totalAssets(), 324, kWorkerMs);
@@ -2535,6 +2540,127 @@ private slots:
         QVERIFY(wheel);
         QVERIFY2(wheel->property("pixelsPerNotch").toReal() <= 480.5,
                  qPrintable(QString::number(wheel->property("pixelsPerNotch").toReal())));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #894: below a town's photos, under a heading, those taken around it: in the grid, by days and dense, and in the
+    // viewer, which steps from one to the other. A town that only has photos near it is a tile of the shelf.
+    void aTownsPhotosAreFollowedByThoseAroundIt() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-nearby", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET latitude = 34.596, longitude = -120.138 WHERE asset_id IN ('2019-03-0', '2019-03-1', '2019-03-2');" // Solvang
+                                        "UPDATE assets SET latitude = 34.615, longitude = -120.080 WHERE asset_id IN ('2018-02-0', '2021-07-1');" // Santa Ynez
+                                        "UPDATE assets SET latitude = 34.668, longitude = -120.115 WHERE asset_id = '2024-01-3';" // Los Olivos
+                                        "UPDATE assets SET latitude = 37.335, longitude = -121.890 WHERE asset_id = '2025-01-0';"); // San Jose
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        chitra::TownNames *towns = ui.backend->townNames();
+        QSignalSpy wereNamed(towns, &chitra::TownNames::changed);
+        towns->setDelay(0);
+        towns->consider();
+        QTRY_VERIFY_WITH_TIMEOUT(wereNamed.count() == 1 && towns->isIdle(), kWorkerMs);
+
+        // What the window shows, from the top: headings, and the photos of each row from the left.
+        QQuickItem *list = named(ui.root, "gridList");
+        QVERIFY(list);
+        const auto shown = [&] {
+            struct Seen {
+                QPointF at;
+                QString what;
+            };
+            QVector<Seen> seen;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (!item->isVisible())
+                    return;
+                if (item->property("headerLabel").isValid() && item->property("isHeader").toBool())
+                    seen.append({item->mapToItem(list, QPointF()), '[' + item->property("headerLabel").toString() + ']'});
+                const QString key = item->property("compositeKey").toString();
+                if (item->property("flatIdx").isValid() && !key.isEmpty())
+                    seen.append({item->mapToItem(list, QPointF()), key.section('|', 1)});
+                for (QQuickItem *child : item->childItems())
+                    walk(child);
+            };
+            for (int row = 0; row < list->property("count").toInt(); ++row) { // not the rows the view keeps to use again
+                QQuickItem *item = nullptr;
+                QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row));
+                if (item)
+                    walk(item);
+            }
+            std::sort(seen.begin(), seen.end(), [](const Seen &a, const Seen &b) { return a.at.y() != b.at.y() ? a.at.y() < b.at.y() : a.at.x() < b.at.x(); });
+            QStringList out;
+            for (const Seen &one : std::as_const(seen))
+                out << one.what;
+            return out.join(' ');
+        };
+        const auto tile = [&](const QString &id) {
+            return findItem(list, [&](QQuickItem *item) { return item->isVisible() && item->property("flatIdx").isValid() && item->property("compositeKey").toString() == "icloud|" + id; });
+        };
+        pressChar(ui.window, '/');
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchInput"), kWorkerMs);
+        typeText(ui.window, "solvang");
+        pressKey(ui.window, Qt::Key_Return);
+        const QString days = ui.backend->rowModel()->dayLabel(20190315);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), '[' + days + "] 2019-03-0 2019-03-1 2019-03-2 [Near Solvang] 2021-07-1 2018-02-0 2024-01-3", kWorkerMs);
+        QTRY_VERIFY(named(ui.root, "photoCountLabel"));
+        QVERIFY(named(ui.root, "photoCountLabel")->property("text").toString().startsWith("6 "));
+        // Their pictures too: the town's are red, the others green.
+        QTRY_COMPARE(colorAt(ui, tile("2019-03-2")), QString("#d02040"));
+        QTRY_COMPARE(colorAt(ui, tile("2021-07-1")), QString("#208050"));
+
+        // The keyboard and the viewer go over the heading.
+        click(ui.window, tile("2019-03-2"));
+        QTRY_COMPARE(ui.backend->focusedIndex(), 2);
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 3);
+        pressKey(ui.window, Qt::Key_Left);
+        QTRY_COMPARE(ui.backend->focusedIndex(), 2);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(ui.backend->viewerOpen());
+        const auto open = [&] { return ui.backend->viewerAssetAt(ui.backend->viewerIndex()).value("assetId").toString(); };
+        QCOMPARE(open(), QString("2019-03-2"));
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(open(), QString("2021-07-1"));
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(open(), QString("2018-02-0"));
+        pressKey(ui.window, Qt::Key_Left);
+        QTRY_COMPARE(open(), QString("2021-07-1"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.backend->viewerOpen());
+        QCOMPARE(ui.backend->focusedIndex(), 3);
+
+        // Dense, the heading is the only one, below a row the town's photos don't fill.
+        pressChar(ui.window, '4');
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QString("2019-03-0 2019-03-1 2019-03-2 [Near Solvang] 2021-07-1 2018-02-0 2024-01-3"), kWorkerMs);
+        pressChar(ui.window, '3');
+        QTRY_VERIFY(shown().startsWith('['));
+
+        // Out of the search, and to a town that no photo is named after.
+        for (int i = 0; i < 3 && ui.backend->totalCount() != 648; ++i) {
+            pressKey(ui.window, Qt::Key_Escape);
+            settle(ui.window);
+        }
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        pressChar(ui.window, '/');
+        QTRY_VERIFY_WITH_TIMEOUT(suggestions(ui)->isReady(), kWorkerMs);
+        typeText(ui.window, "buel");
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchShelfTile_place_0"), kWorkerMs);
+        QTRY_VERIFY2(accessibleName(named(ui.root, "searchShelfTile_place_0")).startsWith("Near Buellton"),
+                     qPrintable(accessibleName(named(ui.root, "searchShelfTile_place_0"))));
+        settle(ui.window);
+        click(ui.window, named(ui.root, "searchShelfTile_place_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("place:Near Buellton"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QString("[Near Buellton] 2019-03-0 2019-03-1 2019-03-2 2024-01-3 2021-07-1 2018-02-0"), kWorkerMs);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString()); // the word is the chip now
+        // The top row has all of them, and nothing is drawn below it.
+        const QRectF last = sceneRect(tile("2018-02-0"));
+        ui.window->update();
+        const QImage frame = grabScene(ui.window);
+        const auto below = [&](const QRectF &rect) {
+            return frame.pixelColor((QPointF(rect.center().x(), rect.center().y() + 1.5 * rect.height()) * frame.devicePixelRatio()).toPoint()).name();
+        };
+        QCOMPARE(below(sceneRect(tile("2019-03-0"))), below(last));
+        QVERIFY(below(last) != QString("#208050") && below(last) != QString("#d02040"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };

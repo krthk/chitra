@@ -21,6 +21,7 @@
 #include <optional>
 
 #include "indexreader.h"
+#include "placedata.h"
 #include "types.h"
 
 namespace chitra {
@@ -35,6 +36,8 @@ namespace query {
 constexpr int kDefaultLimit = 50;
 constexpr int kMaxLimit = 500;
 constexpr double kDefaultRadiusKm = 25.0;
+// A photo is near a town within this distance of its edge (#894), so that a large city doesn't use it up on itself.
+constexpr double kNearbyKm = 25.0;
 // The least a photo must score for a description to count as found: a floor on the cosine similarity,
 // measured in #475, and again for the current model (SigLIP 2 base, 384 px) in #596, where it stayed.
 // To be measured again if the model changes. Below it is mostly noise; above it is no proof of a match.
@@ -65,6 +68,8 @@ struct Filters {
     // What the search field reads (#566): not looked up by name again, and every entry must match.
     QVector<int> regions;        // Regions ids: a photo in any one of them (#697)
     QStringList towns;           // or one the info panel names after any of these towns (#744)
+    QVector<MapTown> around;     // or one near any of these (kNearbyKm, #894)
+    QStringList notTowns;        // and none that it names after any of these
     QVector<QStringList> albums; // ids in the library; a photo is in any one of those that share a title
     QVector<int> mediaKinds;     // MediaKind bits
     QStringList cameras;         // the whole "make model", as Names::Camera has it
@@ -93,9 +98,15 @@ struct Names {
         QString name;  // as asset_towns has it
         QString label; // with its state or country where a place here has its name: "Tokyo, Japan"
     };
+    // A town with photos near it (kNearbyKm) that none is named after (#894).
+    struct NearTown {
+        MapTown town;
+        QString where; // its state or country, where another town or a place here has its name
+    };
     QStringList people;      // without pets, which nobody finds by their face
     QVector<Place> places;   // countries and states with photos, countries first
     QVector<Town> towns;     // the towns photos are named after (asset_towns)
+    QVector<NearTown> near;  // tens of thousands in a library of many trips
     QVector<Album> albums;   // not Shared Albums, whose photos no search covers
     QVector<Camera> cameras; // that took a photo
 };
@@ -141,6 +152,14 @@ struct Matches {
     QStringList weakPeople; // the names of whom all matches are doubtful
 };
 
+// What a search finds: the photos of its filters, and for towns also those taken around them (#894).
+struct Found {
+    Matches photos;
+    // The photos of the other filters near a town of the search, without `photos`: those named after the closest town
+    // first and newest first in each town, or by the description.
+    Matches nearby;
+};
+
 // What the search field's shelf offers (#697), among the photos of a search: how many each day, country or
 // state, and person has, and the best photo of each for its picture (coverScore()).
 struct Shelf {
@@ -160,13 +179,15 @@ struct Shelf {
                                   // only when asked for
     QHash<QString, Group> towns;  // by the name asset_towns has for them (#744); only when asked for, and then alone:
                                   // `total` and `days` are of the photos with a town
+    QVector<Group> near;          // for each of Filters::around, the photos near it (#894); only when asked for
     QHash<QString, Group> people; // by name, as stats() groups them; only with the index. A photo counts for each in it.
                                   // Everyone the index can count is in it, 0 when in none: one missing can't be counted
 };
 
 // What else Catalog::shelf() counts: the places, or only the towns (#744), which can be thousands: the shelf counts
-// them once something is typed.
-enum class ShelfPlaces { None, Regions, Towns };
+// them once something is typed. Or the photos near each of a few towns (Filters::around, at most kMaxNear).
+enum class ShelfPlaces { None, Regions, Towns, Near };
+constexpr int kMaxNear = 8;
 
 enum class StatsBy { Camera, Lens, Year, Month, Day, Kind, Country, State, Place, Person };
 
@@ -221,6 +242,10 @@ public:
     IndexReader::PeopleCounts countPhotos(Library library, IndexReader &index, QString *error);
     // All that the filters allow, newest first. Whoever no longer wants them gets some of them.
     Matches match(const Filters &filters, const std::function<bool()> &stopped, QString *error);
+    // One of these two, with the index for what is wanted of it (null: nothing is), and for places that are all towns
+    // the photos around them. `most` is of each part.
+    Found find(const Filters &filters, IndexReader *index, const IndexSearch &wanted, int most,
+               const std::function<bool()> &stopped, QString *error);
     Names names(QString *error);
     // Only the photos with all of `people` (as in IndexSearch), if any. That and StatsBy::Person need the index,
     // whose failure() says why when it is the one that can't answer. "person_weak" as in search().
@@ -229,6 +254,7 @@ public:
     // The shelf of the photos that the filters, and wanted.people and wanted.words, allow, in one read of each: their
     // places and people only when asked for. The people and those of `wanted` need the index, whose failure() says
     // why when it is the one that can't answer. Given one for neither, it only says which photos look best.
+    // For towns, people are counted in the photos around them too, as find() shows those (#894); nothing else is.
     // Whoever no longer wants it gets nothing.
     Shelf shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places, bool people,
                 const std::function<bool()> &stopped, QString *error);
@@ -259,6 +285,7 @@ private:
     struct Person;
     bool readPeople(QHash<QString, Person> *people, QString *error); // merges followed
     bool readFaces(const QVector<QStringList> &names, IndexReader &index, IndexReader::People *people, QString *error);
+    Matches matchByDate(const Filters &filters, const std::function<bool()> &stopped, QString *error);
     // Only the photos of the page are kept; the others are counted.
     Matches matchInRead(const Filters &filters, IndexReader &index, const IndexSearch &wanted, const Page &page, QString *error);
     QJsonObject pageOf(const Matches &matches, const Page &page, bool byDate, QString *error);
@@ -271,6 +298,18 @@ private:
     bool resolvePlace(const QString &name, ResolvedPlace *place, QJsonObject *area);
     // The towns of the library's photos of that name, as asset_towns has them (#744); none when it names none.
     bool townsCalled(const QString &name, QStringList *towns, QString *error);
+    // The filters of the photos around these towns, with nothing in `around` when there are none. `own`, all the photos
+    // of these filters, is asked for only when the library has photos of several towns of one name.
+    Filters nearbyOf(const Filters &filters, const std::function<Matches()> &own, QString *error);
+    // The towns of the map that these photos are named after, of those of that name; when none of them is, those that
+    // any photo of the library is named after.
+    bool townsOf(const QString &name, const std::function<Matches()> &own, Library library, QVector<MapTown> *towns, QString *error);
+    // Those named after the town closest to any of these first; the order within a town stays.
+    bool orderByTown(const QVector<MapTown> &around, QVector<Matches::Match> *photos, const std::function<bool()> &stopped, QString *error);
+    struct Occupied;
+    bool nameNearTowns(const Occupied &occupied, Names *names, QString *error);
+    // Its state, or its country where the state has its name too; empty when in neither.
+    QString whereIs(const QString &name, double lat, double lon);
     Basemap &basemap();
     // What the app itself would find in its cache; empty when there is nothing.
     QString cachedPath(const LightAsset &asset, CacheTier tier, QString *error) const;

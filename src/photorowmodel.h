@@ -29,6 +29,7 @@ struct AssetLocator {
     QString key; // sourceId|assetId
     int localDay = 0;
     qint64 captureEpochMs = 0;
+    int nearbyAt = -1; // which of a search's nearby photos (CatalogSnapshot::nearbyFrom) it was
 
     bool isValid() const { return !key.isEmpty(); }
 };
@@ -186,7 +187,7 @@ public:
     // Undated photos never match; -1 when the view has no dated photo. Reads only the day
     // skeleton, so it answers before a startup load has finished.
     int indexOnOrAfterDay(int localDay, bool *earlier = nullptr) const;
-    // The local_day of a photo from the day skeleton, loaded or not; 0 when out of range.
+    // The local_day of a photo from the day skeleton, loaded or not; 0 when out of range, kNearbyDay for a nearby one.
     Q_INVOKABLE int localDayAt(int flatIndex) const;
     // Linear scan; prefer findAsset.
     Q_INVOKABLE int indexForKey(const QString &compositeKey) const;
@@ -200,7 +201,8 @@ public:
     int firstIndexForYearMonth(int year, int month) const;
     int firstIndexForYear(int year) const;
     // [ and ]: the month (yyyymm, 0 for undated photos) next to the photo's in grid order,
-    // the one above for a negative step and below for a positive one; -1 at either end.
+    // the one above for a negative step and below for a positive one; -1 at either end. The nearby photos of a search
+    // have no month: they come after the last.
     Q_INVOKABLE int adjacentYearMonth(int flatIndex, int step) const;
     Q_INVOKABLE int assetIndexAt(int row, int col) const;
     Q_INVOKABLE QString monthLabelForRow(int rowIndex) const;
@@ -255,6 +257,9 @@ private:
     int dayForYearMonth(int year, int month) const;
     int dayForYear(int year) const;
     int firstRowOfDay(int day) const;
+    // How many days there are, without the group of the nearby photos.
+    int dayCount() const;
+    QString sectionLabel(const CatalogSnapshot &snap, const DayGroup &day) const;
     void applyDenseUpdate(SnapshotPtr next, int firstChangedDay);
     void rebuildBuckets();
     QString formatDayLabel(int localDay) const;

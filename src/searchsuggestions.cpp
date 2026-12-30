@@ -71,15 +71,28 @@ bool has(const QVector<SearchChip> &chips, SearchChip::Kind kind) {
 }
 
 QJsonObject chipJson(const SearchChip &chip) {
-    return {{QStringLiteral("kind"), int(chip.kind)}, {QStringLiteral("label"), chip.label}, {QStringLiteral("typed"), chip.typed},
+    QJsonObject json{{QStringLiteral("kind"), int(chip.kind)}, {QStringLiteral("label"), chip.label}, {QStringLiteral("typed"), chip.typed},
             {QStringLiteral("names"), QJsonArray::fromStringList(chip.names)}, {QStringLiteral("firstDay"), chip.firstDay},
             {QStringLiteral("lastDay"), chip.lastDay}, {QStringLiteral("id"), chip.id}};
+    if (chip.isNearTown()) { // with where it is, as no photo is named after it
+        json.insert(QStringLiteral("lat"), chip.near.lat);
+        json.insert(QStringLiteral("lon"), chip.near.lon);
+        json.insert(QStringLiteral("reachKm"), chip.near.reachKm);
+    }
+    return json;
 }
 
 SearchChip chipOf(const QJsonObject &json) {
     QStringList names;
     for (const QJsonValue &name : json.value(QStringLiteral("names")).toArray())
         names << name.toString();
+    const MapTown near{{}, json.value(QStringLiteral("lat")).toDouble(), json.value(QStringLiteral("lon")).toDouble(),
+                       json.value(QStringLiteral("reachKm")).toDouble()};
+    if (json.value(QStringLiteral("id")).toInt() == SearchChip::kNearTown && !names.isEmpty()) {
+        SearchChip chip = nearTownChip({names.first(), near.lat, near.lon, near.reachKm}, {}); // named in the language of now
+        chip.typed = json.value(QStringLiteral("typed")).toString();
+        return chip;
+    }
     return {SearchChip::Kind(std::clamp(json.value(QStringLiteral("kind")).toInt(), int(SearchChip::Person), int(SearchChip::Camera))),
             json.value(QStringLiteral("label")).toString(), json.value(QStringLiteral("typed")).toString(), names,
             json.value(QStringLiteral("firstDay")).toInt(), json.value(QStringLiteral("lastDay")).toInt(), json.value(QStringLiteral("id")).toInt()};
@@ -205,6 +218,7 @@ void SearchSuggestions::stopCount() {
     ++m_generation; // what still comes of it is for nothing, and what reads stops
     m_counting = false;
     m_townsCounting.reset();
+    m_nearCounting = false;
 }
 
 // The timeline's bars for these days: months, but a run of more than a year without photos in one bar, and no more
@@ -569,9 +583,8 @@ void SearchSuggestions::rebuildDays() {
 
 // The towns (#744): counted the first time something is typed for these chips, as there can be thousands.
 
-std::vector<SearchSuggestions::Town> SearchSuggestions::countTowns(const QVector<SearchChip> &chips, Library library, bool guessed,
-                                                                   qint64 total, const IndexQuestion::Paths &paths,
-                                                                   const std::function<bool()> &stop, QString *error) {
+query::Shelf SearchSuggestions::countPlaces(const QVector<SearchChip> &chips, const query::Filters &filters, query::ShelfPlaces places, bool guessed,
+                                            const IndexQuestion::Paths &paths, const std::function<bool()> &stop, QString *error) {
     // As count() found the photos of the chips: without the people when it couldn't read the index.
     const query::IndexSearch wanted = guessed ? query::IndexSearch{} : SearchController::lookedFor(chips);
     const bool needsIndex = !wanted.people.isEmpty() || !wanted.words.isEmpty();
@@ -583,14 +596,20 @@ std::vector<SearchSuggestions::Town> SearchSuggestions::countTowns(const QVector
         return {};
     }
     query::Catalog catalog(paths.dataDir, paths.cacheDir);
-    if (!catalog.open(error))
-        return {};
-    const query::Shelf mine = catalog.shelf(SearchController::filtersFor(chips, library), indexed ? &index : nullptr, wanted,
-                                            query::ShelfPlaces::Towns, false, stop, error);
+    return catalog.open(error) ? catalog.shelf(filters, indexed ? &index : nullptr, wanted, places, false, stop, error) : query::Shelf();
+}
+
+std::vector<SearchSuggestions::Town> SearchSuggestions::countTowns(const QVector<SearchChip> &chips, Library library, bool guessed,
+                                                                   qint64 total, const IndexQuestion::Paths &paths,
+                                                                   const std::function<bool()> &stop, QString *error) {
+    const query::Shelf mine = countPlaces(chips, SearchController::filtersFor(chips, library), query::ShelfPlaces::Towns, guessed, paths, stop, error);
     // In the order of the whole library, whatever the chips (Q63).
-    const query::Shelf whole = !error->isEmpty() || chips.isEmpty()
-        ? mine
-        : catalog.shelf(SearchController::filtersFor({}, library), nullptr, {}, query::ShelfPlaces::Towns, false, stop, error);
+    query::Shelf whole = mine;
+    if (error->isEmpty() && !chips.isEmpty()) { // only the numbers: it doesn't read how the photos look
+        query::Catalog catalog(paths.dataDir, paths.cacheDir);
+        if (catalog.open(error))
+            whole = catalog.shelf(SearchController::filtersFor({}, library), nullptr, {}, query::ShelfPlaces::Towns, false, stop, error);
+    }
     if (!error->isEmpty() || stop())
         return {};
     std::vector<Town> towns;
@@ -633,11 +652,79 @@ void SearchSuggestions::findTowns() {
             if (found.size() == kMaxTowns)
                 break;
         }
+        if (m_townsOf && found.size() < kMaxTowns) // not before those: they would push these along
+            findNearTowns(word, &found);
     }
     if (found != m_foundTowns) {
         m_foundTowns = found;
         emit townsChanged();
     }
+}
+
+// Towns that no photo is named after, but some were taken near (#894). As there can be tens of thousands, they are
+// counted a few at a time, once for the chips, until enough can be shown. Each batch only adds tiles behind those there.
+// Of a word that very many have, only the first kMaxNearCounts are tried.
+void SearchSuggestions::findNearTowns(const QString &word, QVariantList *found) {
+    QVector<SearchChip> uncounted;
+    for (const SearchChip &chip : m_names->near().starting(word, kMaxNearCounts)) {
+        if (found->size() == kMaxTowns)
+            break;
+        const NearCount *count = nullptr;
+        for (const NearCount &one : m_near) {
+            if (one.town.sameAs(chip))
+                count = &one;
+        }
+        if ((!count || count->answer != m_answer) && uncounted.size() < query::kMaxNear)
+            uncounted << chip;
+        // One of other chips or another catalog until the next is here, as for the towns. None: near no photo of the
+        // chips. All of them: it narrows nothing.
+        if (!count || count->group.photos == 0 || count->group.photos >= count->answer->all.total)
+            continue;
+        *found << withCover({{QStringLiteral("id"), SearchChip::kNearTown}, {QStringLiteral("name"), chip.typed},
+                             {QStringLiteral("lat"), chip.near.lat}, {QStringLiteral("lon"), chip.near.lon}, {QStringLiteral("label"), chip.label},
+                             {QStringLiteral("photos"), count->answer->guessed ? -1 : count->group.photos}}, count->group);
+    }
+    if (uncounted.isEmpty())
+        m_near.removeIf([this](const NearCount &one) { return one.answer != m_answer; });
+    else if (!m_nearCounting && m_nearFailed != m_answer && m_active && !m_outdated)
+        startNearCount(uncounted);
+}
+
+void SearchSuggestions::startNearCount(const QVector<SearchChip> &towns) {
+    m_nearCounting = true;
+    m_pool.start([this, generation = m_generation.load(), towns, answer = m_answer, chips = m_chips, library = m_library, paths = m_paths] {
+        const auto stop = [this, generation] { return generation != m_generation; };
+        if (stop())
+            return;
+        QString error;
+        query::Filters filters = SearchController::filtersFor(chips, library);
+        for (const SearchChip &town : towns)
+            filters.around << town.near;
+        const QVector<query::Shelf::Group> groups = countPlaces(chips, filters, query::ShelfPlaces::Near, answer->guessed, paths, stop, &error).near;
+        if (stop())
+            return;
+        QMetaObject::invokeMethod(this, [this, generation, towns, groups, answer, error] {
+            if (generation != m_generation)
+                return;
+            m_nearCounting = false;
+            if (!error.isEmpty())
+                emit logged(QStringLiteral("Counting the photos near towns to offer under the search field failed: %1").arg(error));
+            if (groups.size() != towns.size()) { // that, or a sample library, which has no index to ask; not again for every key
+                m_nearFailed = answer;
+                m_near.removeIf([&](const NearCount &one) { return one.answer != answer; }); // no other count will replace them
+            } else if (answer == m_answer) {
+                // Those of other chips stay until it is their turn.
+                m_near.removeIf([&](const NearCount &one) {
+                    return std::any_of(towns.cbegin(), towns.cend(), [&](const SearchChip &town) { return town.sameAs(one.town); });
+                });
+                for (qsizetype i = 0; i < towns.size(); ++i)
+                    m_near.append({towns[i], groups[i], answer});
+            }
+            if (m_near.size() > kMaxNearCounts)
+                m_near.remove(0, m_near.size() - kMaxNearCounts);
+            findTowns(); // and what was typed since
+        }, Qt::QueuedConnection);
+    });
 }
 
 void SearchSuggestions::startTownCount() {
@@ -792,6 +879,7 @@ void SearchSuggestions::forgetLibrary() {
     m_towns.clear();
     m_townsOf.reset();
     m_townsCounting.reset();
+    m_near.clear();
     if (!std::exchange(m_foundTowns, {}).isEmpty())
         emit townsChanged();
     emit forgotten();
@@ -817,7 +905,7 @@ void SearchSuggestions::loadRecents() {
             bool known = true;
             for (const QJsonValue &json : value[QLatin1String("chips")].toArray()) {
                 SearchChip chip = chipOf(json.toObject());
-                if (chip.kind == SearchChip::Place && chip.id != SearchChip::kTown && !chip.isNoLocation()) {
+                if (chip.kind == SearchChip::Place && chip.id >= 0) {
                     // Its id now, by its name: another build of the regions file may have others. One that is gone takes
                     // its search with it.
                     if (!regions)

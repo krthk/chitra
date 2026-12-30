@@ -22,6 +22,18 @@ inline double haversineKm(double lat1, double lon1, double lat2, double lon2) {
     return 2 * kEarthRadiusKm * std::asin(std::min(1.0, std::sqrt(a)));
 }
 
+// A town of the offline map: its point, and how far it reaches from there, to its edge.
+struct MapTown {
+    QString name;
+    double lat = 0;
+    double lon = 0;
+    double reachKm = 0;
+
+    // How far a place is from its edge; less than 0 inside.
+    double kmTo(double toLat, double toLon) const { return haversineKm(lat, lon, toLat, toLon) - reachKm; }
+    bool operator==(const MapTown &o) const { return lat == o.lat && lon == o.lon && name == o.name; }
+};
+
 // How a typed name can match a place's. Never as letters inside it: "LA" isn't Laos.
 enum class PlaceMatch {
     Whole,

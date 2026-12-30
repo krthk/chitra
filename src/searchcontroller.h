@@ -110,6 +110,7 @@ public:
     Q_INVOKABLE bool pickPerson(const QString &name, const QVariant &typed = {}); // a name of suggestions.people
     Q_INVOKABLE bool pickPlace(int id, const QVariant &typed = {});               // an id of suggestions.places
     Q_INVOKABLE bool pickTown(const QString &name, const QVariant &typed = {});   // a town of suggestions.places
+    Q_INVOKABLE bool pickNearTown(const QString &name, double lat, double lon, const QVariant &typed = {}); // or one that only has photos near it
     // These days, from one local day (yyyymmdd) to another, in place of the date there is.
     Q_INVOKABLE bool pickDates(int firstDay, int lastDay, const QVariant &typed = {});
     // A recent search of suggestions.recents, again: its chips and description in place of those there are.
@@ -177,7 +178,7 @@ private:
     void findInIndex(const QByteArray &described); // what the worker made of the description, if there is one
     // On m_pool's thread.
     void findInCatalog();
-    void showHits(int generation, const query::Matches &matches, bool ranked, const QString &error, qsizetype unlocated = 0,
+    void showHits(int generation, const query::Found &found, bool ranked, const QString &nearbyTown, const QString &error, qsizetype unlocated = 0,
                   const PhotoLook &look = {});
     query::Filters filters() const { return filtersFor(m_query.chips, m_library); }
     bool pick(SearchQuery query); // searches for it, if it is another
