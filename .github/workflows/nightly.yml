@@ -54,19 +54,22 @@ jobs:
         shell: bash
     steps:
       # The same setup as test.yml, which explains the two checkouts.
-      - name: Fetch CI environment definition
+      - &fetch_ci_environment_definition
+        name: Fetch CI environment definition
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Restore pinned packages
+      - &restore_pinned_packages
+        name: Restore pinned packages
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/cache/pacman/pkg
           key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}
           restore-keys: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
-      - name: Install pinned Arch snapshot
+      - &install_pinned_arch_snapshot
+        name: Install pinned Arch snapshot
         run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
 
       - name: Check out repository
@@ -83,7 +86,8 @@ jobs:
           key: ccache-master-release-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.sha }}
           restore-keys: ccache-master-release-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
-      - name: Create non-root test user
+      - &create_non_root_test_user
+        name: Create non-root test user
         run: |
           useradd -m tester
           mkdir -p build/ccache build/qa
@@ -100,7 +104,8 @@ jobs:
         if: matrix.check == 'sync-scale'
         run: su tester -c './bin/sync-scale --json build/qa/sync-scale.json'
 
-      - name: Preserve QA evidence
+      - &preserve_qa_evidence
+        name: Preserve QA evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -125,20 +130,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Fetch CI environment definition
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Restore pinned packages
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /var/cache/pacman/pkg
-          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}
-          restore-keys: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
-
-      - name: Install pinned Arch snapshot
-        run: ci/setup-arch.sh && echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+      - *fetch_ci_environment_definition
+      - *restore_pinned_packages
+      - *install_pinned_arch_snapshot
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,11 +165,7 @@ jobs:
           mkdir -p build
           python3 scripts/qa_bench_base.py context --base "${{ steps.base.outputs.sha }}" --out build/bench-context.json
 
-      - name: Create non-root test user
-        run: |
-          useradd -m tester
-          mkdir -p build/ccache build/qa
-          chown -R tester .
+      - *create_non_root_test_user
 
       - name: Run bench drift check
         env:
@@ -184,14 +174,7 @@ jobs:
           CHITRA_BENCH_CONTEXT: ${{ format('{0}/build/bench-context.json', github.workspace) }}
         run: su tester -c './bin/qa ${{ matrix.check }}'
 
-      - name: Preserve QA evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-${{ matrix.check }}-${{ github.sha }}
-          path: build/qa/
-          if-no-files-found: warn
-          retention-days: 14
+      - *preserve_qa_evidence
 
   # Compare master against its perf anchor once a night; past +10% cumulative drift,
   # open or update the perf-debt issue listing Perf-Accepted reasons since the anchor.

@@ -134,12 +134,6 @@ COUNT_STAGES = ("startup", "settle", "browse", "album_open", "album_sort", "view
 HOT_PATHS = ("layout_recompute", "album_sort", "viewer_decode")
 
 
-def metric_part(metric: str) -> str | None:
-    if metric in POLICY:
-        return POLICY[metric]["part"]
-    return MODULE_METRICS.get(metric)
-
-
 # Modules Qt itself loads in some runs and not others, so they can't be gated.
 # Controls/impl: its types are already registered by the always-linked
 # libQt6QuickControls2Impl; whether the QML type loader also dlopens the plugin

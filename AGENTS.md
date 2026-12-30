@@ -196,7 +196,7 @@ owner's machine with a warm build; a profile's first run builds from scratch.
 | **1. Compile & lint** | After every meaningful edit | Build only what you touched: `./bin/build chitra_core` (or `chitra_tests`, `chitra_ui_tests`). For QML: `python scripts/qa_lint.py /usr/lib/qt6/bin/qmllint src/<File>.qml` (the gate's check; bare `qmllint` exits 0 on warnings the gate fails). For Python: `python -m py_compile` on the file | seconds |
 | **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>`, or a whole domain with `build/chitra_tests <ClassName>` (list functions with `-functions`, classes with `-help`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
 | **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~1.5 min |
-| **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. A job whose inputs the PR doesn't change passes without running its gate ([which](docs/qa.md#landing-changes)). Push once tier 3 and the extras below pass, then babysit CI (`gh pr checks --watch`) and PR comments, fixing failures and addressing feedback before landing. Avoid redundant runs: CI resources are finite, and local gates compete with other agents on the owner's machine | ~12–18 min, on CI |
+| **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. A job whose inputs the PR doesn't change passes without running its gate ([which](docs/qa.md#landing-changes)). Push once tier 3 and the extras below pass, then [babysit the PR](#plan--implement--verify--ship--hand-off). Avoid redundant runs: CI resources are finite, and local gates compete with other agents on the owner's machine | ~12–18 min, on CI |
 | **Nightly** | Automatic, when `master` changed | CI runs `release` and `bin/sync-scale` (`.github/workflows/nightly.yml`). A failure is a bug on `master`: open an issue or fix it | on CI |
 | **5. Release / on request** | Before tagging a release, or when the owner asks | `./bin/qa release` + the [release checklist](.agents/skills/chitra-qa/checklists/release.md); `./bin/qa desktop` (opens real windows on the owner's Wayland session); `./bin/qa live-probe` (real cached iCloud session) | minutes, plus manual checks |
 
@@ -339,13 +339,15 @@ Exercise judgment rather than following a fixed number of review rounds.
 Investigate credible material concerns; defer improvements that do not justify
 delaying this PR. Give a brief, concrete reason when deferring a plausible
 concern. Record substantial actionable follow-ups as issues; minor suggestions
-can stay in the handoff. Once required CI is green, PR comments are adequately addressed, and no
-material concern or owner-only blocker (such as `perf-approved` or an open
-decision) remains unresolved, land the PR (`bin/land <pr>`) without waiting for
-further input—unless the owner asked to hold off on merging or a
-workflow-specific policy restricts auto-merging (such as the usage-recording
-agent in `docs/product.md` Q64), in which case hand off as ready to merge. Do
-not keep searching for more work.
+can stay in the handoff.
+
+**Land by default.** Once required CI is green, PR comments are adequately
+addressed, and no material concern or owner-only blocker (such as `perf-approved`
+or an open decision) remains unresolved, land the PR (`bin/land <pr>`) without
+waiting for further input—unless the owner asked to hold off on merging or a
+workflow-specific policy restricts auto-merging (such as the usage-recording agent
+in `docs/product.md` Q64). Then still babysit CI and address PR comments, and hand
+off as ready to merge. Do not keep searching for more work.
 
 ## Plan → implement → verify → ship → hand off
 
@@ -396,14 +398,8 @@ handed to you by another agent):
    the thread with what changed or a brief concrete reason for substantive
    deferrals or disagreements, push, and keep babysitting the updated head until
    CI is green and comments are adequately addressed.
-   **Land by default.** Once required CI is green and PR comments are adequately
-   addressed (and no owner-only blocker such as `perf-approved` or an open
-   decision remains), land the PR with `bin/land <pr>` without waiting for
-   further input from the owner—unless the owner explicitly asked to hold off on
-   merging or a workflow-specific policy restricts auto-merging (such as the
-   usage-recording agent in `docs/product.md` Q64). When holding off on merging,
-   still babysit CI and monitor and address PR comments—just stop before running
-   `bin/land <pr>` and hand off as ready to merge.
+   Then land it, or hand it off as ready to merge, by the rule in
+   [Finish and converge](#finish-and-converge).
    For any visible UI change, generate PR screenshots with `./bin/qa shot --view ... --theme both`
    (using the curated CC0 pack in `fixtures/cc0/`, or use the `showcase-*.png` captured
    automatically by `./bin/qa pr` / `release`) rather than solid-color `chitra_ui_tests` squares;
@@ -435,10 +431,8 @@ videos, Live Photos, synthetic EXIF and a mock connected sidecar) once focused c
 give reasonable confidence, and offer its launcher before finishing the whole feature set. Launch it when
 requested, using a fixture suited to the change. Include the build identity,
 synthetic fixture, relaunch command and a few things to try in the handoff/PR.
-Continue independent work while feedback is pending. This adds no approval gate:
-waiting for a trial must not block feature completion, PR creation or landing
-the PR unless the owner explicitly asks to hold off on merging. Required CI
-checks and review-comment resolution still apply. See the
+This adds no approval gate: continue independent work while feedback is pending,
+and don't wait for a trial to finish the feature, open the PR or land it. See the
 [interactive preview workflow](docs/qa.md#optional-interactive-preview).
 
 Documentation-only edits need content and link review instead of the app gate.
@@ -525,20 +519,7 @@ the same time, and hands unfinished work from one to another.
   and the feature gate in `docs/product.md` (bench numbers, QA scorecard, screenshots reviewed).
   The template's sections hold verification evidence; the description above them
   still follows the why-not-what rule.
-- **Finished work ends landed (unless told to hold off).** Commit, push and open
-  the PR yourself once the full suite passes; don't wait to be asked. Once the PR
-  is published, babysit it for CI failures and PR comments (including waiting
-  for any in-progress automated review such as Copilot:
-  `gh pr view <pr> --json reviews,comments` and
-  `gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`), fixing failures
-  and addressing review comments until CI is green and comments are adequately
-  addressed. Then, if no owner-only blocker (such as `perf-approved` or an open
-  decision) remains, land it (`bin/land <pr>`) without waiting for further input
-  from the owner—this is the default unless the owner asks to hold off on
-  merging or a workflow-specific policy restricts auto-merging (such as the
-  usage-recording agent in `docs/product.md` Q64). If holding off on merging,
-  still monitor CI and PR comments and address them, just don't land it yet.
-  Never force-push `master`, rewrite published history, or tag a release without
+- Never force-push `master`, rewrite published history, or tag a release without
   being asked. Releases are cut by pushing a `v*` tag after `./bin/qa release`
   and the [release checklist](.agents/skills/chitra-qa/checklists/release.md).
 - Deferred phases, substantial actionable follow-ups and feature requests become

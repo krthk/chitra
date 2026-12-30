@@ -118,55 +118,12 @@ locking anyway (v23; until v22 the app was served alone there).
 
 ## Versions and compatibility
 
-| Version | Adds |
-|---|---|
-| 1 | Everything below except the `capabilities` event and `hello.icloud_writes` |
-| 2 (F0.6) | `hello.icloud_writes`; the `capabilities` event |
-| 3 | `sync_stop` (Pause Sync) |
-| 4 | `preview_source` download tier for bounded library preview preparation |
-| 5 | `set_favorite`; correlated `favorite_result` |
-| 6 | `clear_library`; `library_cleared`; the `account_mismatch` and `clearing_library` states |
-| 7 | `delete_asset`; correlated `delete_result`; `canDelete` capability |
-| 8 | `upload`, `upload_release`, `upload_retry`, `upload_discard`; `upload_queued`, `upload_state`; `canUpload` capability |
-| 9 | `libraries_open` |
-| 10 | `deletions_apply`; `deletions_held` |
-| 11 | `sign_out.remove_library`; `library_removal` |
-| 12 | `export` priority for `fetch_assets` (an older sidecar treats it as `normal`) |
-| 13 | `album_add`; correlated `album_added`; `libraries_failed` |
-| 14 | `background_progress` |
-| 15 | `asset_link`; correlated `asset_link` event; `hello.asset_links` |
-| 16 | `set_favorite` and `delete_asset` take `asset_ids`, and their results list each photo |
-| 17 | `hello.sync_paused` |
-| 18 | `fetch_assets.make_way`; the app gets `asset_ready` for a guest's downloads |
-| 19 | `hello.work_after_close`, `work_after_close`; the socket's `status` and `stop` |
-| 20 | `sync_start` for a guest, with `unless_within`; `sync_ended` |
-| 21 | `sync_outcome`; the `error` reasons `sync_failed`, `sign_in_failed` and `clear_library` |
-| 22 | The socket's `sync`; a guest's sync goes on without it; the reason `stopped`. `sync_accepted` (v20) is gone |
-| 23 | Clients connect to the socket themselves, and run `chitra-sync start` when nobody welcomes them; `serve` is gone. The first line has no `version`: the server compares its build with the files on disk |
-| 24 | `album_delete`; correlated `album_deleted` |
-| 25 | A guest's `sync_start` and the socket's `sync` take `work_after_close`: without the app, the passes after the sync go on |
-| 26 | `shared_album_add`, `shared_album_cancel`; `shared_album_progress`, `shared_album_added`; `canSharedAlbums` capability |
-| 27 | `hello.record`, and `record` on the socket's `sync` line |
-| 28 | `album_added.waiting`; `album_waiting`; `album_waiting_cancel`. A Shared Library photo without its record in `PrimarySync` waits instead of being `not_addable` |
-| 29 | `album_remove`, `shared_album_remove`; correlated `album_removed`, `shared_album_removed` |
-| 30 | `upload.post_album_id`: files uploaded to the library, then posted to a Shared Album; `shared_album_progress` and `shared_album_added` with `from_upload`, `waiting` and `last`; `hello.upload_posts` |
-| 31 | `sync_start.trigger` (`focus`): focus-triggered incremental sync skips re-listing Shared Albums and CloudKit zones (`zones/list`) while a recent clean listing is still fresh |
-| 32 | `edited` tier for `fetch_assets` and `cancel_fetches`; `background_progress` has the phase `edits` |
+The sidecar's `hello` reply carries the protocol number (`protocol`); a `(vN)` after a heading
+or a field names the version that added it. Both ends ignore events, commands' extra fields and
+event fields they don't know. An unknown command gets
+`{"event": "error", "id": N, "code": "unknown_cmd", ...}` and changes nothing.
 
-Except for v16, which changed two commands in place (the UI and the sidecar ship together, and
-an older sidecar refuses the new form as `invalid_request` without writing anything), v22, which dropped an event, and v23,
-which changed the transport (a server from before it gets a first line without `version`, and ends as for another build), versions
-only **add** commands, events and fields. Both ends ignore events, commands'
-extra fields and event fields they don't know, so either side can be older:
-
-- A v2 UI talking to a v1 sidecar gets no `capabilities` event and keeps every write
-  disabled.
-- A v1 UI never sends `icloud_writes`, so a v2 sidecar treats writes as switched off.
-- An unknown command gets `{"event": "error", "id": N, "code": "unknown_cmd", ...}`
-  and changes nothing.
-
-A change that would break an older peer (renaming or removing anything, changing a
-field's meaning) needs a new major design, not a version bump. Any change here must also
+Any change here must also
 update both ends' contract tests: `SharedServerTests` in `sync/tests/test_shared_server.py`, `AfterCloseTests` in `sync/tests/test_after_close.py`, `GuestSyncTests` in `sync/tests/test_sync_for_guests.py`, `CliSyncTests` in `tests/test_cli_sync.py`, `AccountMismatchTests` and `RemoveLibraryTests` in `sync/tests/test_accounts.py`, `FavoriteWritesTests` and `BatchWritesTests` in `sync/tests/test_writes.py`, `UploadQueueTests` in `sync/tests/test_uploads.py`, `UploadPostTests` in `sync/tests/test_upload_posts.py`, `AssetLinkTests` in `sync/tests/test_asset_links.py`, `SharedAlbumAddTests` in `sync/tests/test_shared_album_add.py`, `DecisionTests` in `sync/tests/test_mass_delete.py`, `SyncProtocolV2Tests` and `SyncPauseTests` in
 `sync/tests/test_server.py`, and `syncProtocolV2CapabilitiesComeFromTheSidecar`,
 `pauseSyncStopsCatalogSyncAndSurvivesRestart`, `workAfterCloseIsToldAndARunningSyncShown`, `pausedFocusOpensTheLibrariesButNeverSyncs`, `heldDeletionsAreAskedAboutUntilDecided`, `uploadsShowAtOnceWaitForUndoAndRetryFailures`, `filesForASharedAlbumAskThenUploadAndPost` and `selectionFavoriteAndDeleteFollowEachPhotosAnswer` in
