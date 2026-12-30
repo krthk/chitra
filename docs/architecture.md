@@ -1,28 +1,26 @@
-# Chitra — Architecture & MVP (v0.1) Design Document
+# Chitra — Architecture
 
-**Status:** Implemented (v0.1 MVP)  
-**Repository:** `chitra`  
-**Target Platform:** Linux desktop (Omarchy / Arch / Hyprland / Wayland)  
-**Target Scale:** 50,000+ photos & videos across `PrimarySync` + `SharedSync-*`, optimized for quickly viewing and grabbing recent iPhone photos
+**Target platform:** Linux desktop (Omarchy / Arch / Hyprland / Wayland)  
+**Target scale:** 300,000+ photos & videos across `PrimarySync` + `SharedSync-*`
 
 ---
 
 ## 1. Product Goal & Design Principles
 
-Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily job is letting you open the app in under half a second, immediately see photos you just took on your iPhone, browse a 50,000+ item library smoothly, and drag/copy/export photos into Linux apps.
+Chitra is a lightweight, native Apple Photos viewer for Linux. Its primary daily job is letting you open the app in under half a second, immediately see photos you just took on your iPhone, browse a library of 300,000+ items smoothly, and drag/copy/export photos into Linux apps.
 
 ### Core Architectural Principles
 1. **Native UI, isolated sync:** C++ / Qt Quick owns 100% of rendering, SQLite reads, image decoding, color management, and desktop integration. Unofficial Apple web auth & CloudKit sync live in an isolated out-of-process sidecar (`chitra-sync`).
-2. **Optimize Storage model:** Sync metadata + small JPEG thumbnails newest-first into a local cache (~1–2 GB for 50k items). Fetch full-resolution originals on demand inside a bounded LRU cache.
+2. **Optimize Storage model:** Sync metadata + small JPEG thumbnails newest-first into a local cache (~100 KB per thumbnail, so ~5 GB per 50k items, under one [disk limit](arch/catalog-and-cache.md)). Fetch full-resolution originals on demand inside a bounded LRU cache.
 3. **Never block the GUI thread:** All network I/O, disk hashing, thumbnail decoding, and SQLite writes happen off the GUI thread (in `chitra-sync` or a bounded `QThreadPool`).
 4. **Offline first:** The UI renders directly from local SQLite + disk cache, so Chitra stays useful read-only with no network or if Apple temporarily breaks web auth.
-5. **Guarded iCloud writes:** Favorite/unfavorite updates `CPLAsset.isFavorite` and single-item delete moves a photo or video to iCloud Recently Deleted via `CPLAsset.isDeleted = 1` (never permanently expunged); files dropped, pasted or imported upload through a persistent sidecar queue and show at once as placeholders that the image provider draws from the files themselves (`UploadController`, [sync-protocol.md](sync-protocol.md#uploads-v8)), into the Library or a user album; user albums can be created and deleted; hide and other album edits remain unavailable. Every write sits behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
+5. **Guarded iCloud writes:** Favorite/unfavorite updates `CPLAsset.isFavorite` and delete moves photos and videos to iCloud Recently Deleted via `CPLAsset.isDeleted = 1` (never permanently expunged); files dropped, pasted or imported upload through a persistent sidecar queue and show at once as placeholders that the image provider draws from the files themselves (`UploadController`, [sync-protocol.md](sync-protocol.md#uploads-v8)), into the Library or a user album; user albums can be created and deleted, and photos added to them and removed; photos can be posted to Shared Albums and posts taken back. Hiding isn’t available. Every write sits behind the `icloud.writes` switch and the sidecar's capability flags ([sync-protocol.md](sync-protocol.md#capabilities-v2)).
 6. **Event-driven, Omarchy-native:** Refresh on window focus and manual `R` (no background timer polling; what is running when the window closes is finished, then no process is left), live Omarchy theme/rounding/language following, `xdg-desktop-portal` file pickers and app chooser, keyboard-first navigation.
 
 ### Verified Live Probe Findings (M0)
 Running `chitra probe` and `chitra probe --recheck` against a real iCloud account confirmed end-to-end CloudKit access and surfaced four concrete protocol details baked into M1–M3:
 1. **Unattended cached sessions & PCS work cleanly:** SRP-6a + 2FA + `trust_session()` succeeded and `--recheck` reused the trusted session with `pcsEnabled=true` and `pcsServiceIdentitiesIncluded=true` (no ADP wall when web access is enabled).
-2. **Both `PrimarySync` and `SharedSync-*` are load-bearing:** Users with an iCloud Shared Library can have the majority of their 50,000+ items in `SharedSync-*` alongside their personal `PrimarySync` zone. Chitra merges all non-deleted private & shared-library zones into unified `All Photos` and `Favorites` views; the [library switcher](arch/ui-and-grid.md#library-switcher-both-personal-shared) can show one library alone.
+2. **Both `PrimarySync` and `SharedSync-*` are load-bearing:** Users with an iCloud Shared Library can have the majority of their items in `SharedSync-*` alongside their personal `PrimarySync` zone. Chitra merges all non-deleted private & shared-library zones into unified `All Photos` and `Favorites` views; the [library switcher](arch/ui-and-grid.md#library-switcher-both-personal-shared) can show one library alone.
 3. **Bypass `CheckIndexingState` during zone discovery:** Apple's `CheckIndexingState` can return `FAILED` on `PrimarySync` for an unrelated album-relation index (`CPLContainerRelationNotHiddenOrDeletedByAddedDate`) while asset queries and `syncToken`s work normally. `chitra-sync` discovers zones via `zones_list()` and opens each `PhotoLibrary` with `check_indexing=False`. The account's own `PrimarySync` is opened as pyicloud opens it, without the `ownerRecordName` that `zones_list()` reports (pyicloud reads an owner as someone else's zone and refuses to create albums there); shared-library zones keep their owner. The catalog keys zones by name only, so this changes no stored state.
 4. **CloudKit sort order & thumbnail sizing:** In `CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted`, rank `0` is **newest** — crawling with `DirectionEnum.ASCENDING` from `offset=0` yields newest-first (whereas `pyicloud`'s default `all.photos` walks oldest-first). Apple's `thumb` JPEG derivative is ~80–150 KB (`PhotoAsset.download("thumb")` returns raw `bytes`), so `chitra-sync` eagerly pre-fetches the newest 80 thumbnails and fetches normal older thumbnails on demand. Whole-library preparation also downloads this resource into a temporary working tier, derives retained 192-pixel previews in Qt, then removes those working copies.
 
@@ -32,14 +30,13 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 
 | Decision | Choice | Rejected Alternative(s) | Rationale |
 |---|---|---|---|
-| **UI Stack** | **C++ / Qt Quick (CMake)** | Tauri (Rust + WebKitGTK), GTK4 | Sub-0.3s startup, GPU Scene Graph, zero IPC copy for 50k thumbnails, low RAM, native live Omarchy theme/rounding/language/launcher integration. Avoids WebKitGTK Wayland compositing overhead. |
+| **UI Stack** | **C++ / Qt Quick (CMake)** | Tauri (Rust + WebKitGTK), GTK4 | Sub-0.3s startup, GPU Scene Graph, zero IPC copy for thumbnails, low RAM, native live Omarchy theme/rounding/language/launcher integration. Avoids WebKitGTK Wayland compositing overhead. |
 | **iCloud Sync Runtime** | **Python sidecar (`chitra-sync` on `pyicloud` 2026+)** | In-process C++ SRP/CloudKit; Rust sidecar on day 1 | Apple changes `idmsa.apple.com` SRP/headers ~yearly. Sync is 95%+ network-bound, so Python has negligible speed cost while inheriting community auth fixes quickly. Clean JSON-lines socket + SQLite WAL boundary makes a future Rust swap drop-in. |
-| **Grid Virtualization** | **C++ flattened row model (`QAbstractListModel`) + QML `ListView` (`reuseItems: true`)** | QML `GridView`; `QSqlQueryModel` | `GridView` does not support date section headers; `QSqlQueryModel` stutters on `fetchMore`. Loading ~50k lightweight structs `(id, local_day, flags)` takes ~2 MB RAM and recomputes rows in <1 ms on resize. |
+| **Grid Virtualization** | **C++ flattened row model (`QAbstractListModel`) + QML `ListView` (`reuseItems: true`)** | QML `GridView`; `QSqlQueryModel` | `GridView` does not support date section headers; `QSqlQueryModel` stutters on `fetchMore`. Each photo is a 32-byte struct (`GridAsset`) with its text in shared arenas, so 300k photos fit in memory and rows are laid out again within the 10 ms budget on resize. |
 | **Disk Caching** | **Retained previews + thumbnails + LRU images under one disk-sized limit** | Unified LRU cache | A unified LRU causes scrolling to evict just-opened originals and vice versa. One user-facing limit (`cachelimit.h`, Q20) splits instead: thumbnails may take 75% and keep the newest (always the newest year), removing the oldest first, which re-download when shown (`ThumbnailCap`); Tier 2 LRU gets the rest. Auto is 10% of the cache disk, lowered (never below 2 GB) when other files leave less than 10% free. Measured in F0.8c: real iCloud thumbnails average ~100 KB, so ~5 GB per 50k and ~30 GB at 300k, which fits on most disks. |
 | **HEIC & Color Handling** | **Apple edited JPEG derivatives first; `kimageformats`/`libheif` in-process; Display P3 → sRGB via `QColorSpace`** | Spawning `ffmpeg` per image | Apple serves edited JPEG derivatives directly (thumbnail, medium and full size, on the `CPLAsset`; the `CPLMaster` has the photo as taken) for grid, viewer, clipboard and converted exports; "Export Original" is a raw byte copy. `ffmpeg` subprocesses add spawn latency and drop ICC/Display P3 profiles. |
 | **CloudKit Sync Strategy** | **Capture `syncToken` before newest-first crawl, then `changes/zone` incremental sync + tombstones** | Periodic `records/query` polling | `startRank` pagination drifts when new photos arrive and cannot detect deletions. `changes/zone` handles additions, edits, favorites, and tombstones cleanly (with stale-token full resync fallback). |
 | **Refresh Trigger** | **Window activation (focus) + manual `R`** | Periodic timer polling | Matches "I just took a photo on my phone and opened Chitra", avoids rate-limiting Apple auth, and follows Omarchy's event-driven rule. |
-| **Sidebar Scope (v0.1)** | **`All Photos` + `Favorites` + iCloud source** | Full user iCloud Albums (`CPLContainerRelation`) in v0.1 | User albums require separate per-album relation queries and nested folder trees; deferring to v0.2 accelerates shipping the core recent-photos workflow. |
 
 ---
 
@@ -139,10 +136,9 @@ Each subsystem's contracts, schema details, and lifecycle notes live in its own 
 
 ---
 
-## 5. Scope Boundary & Future Extensions
+## 5. Future Extensions
 
-The v0.1 boundaries (`CatalogDb` migrations, `PhotoRowModel`, lazy `Loader` subsystems, and the `chitra-sync` JSONL protocol) support future extensions without changing the core process architecture:
-- **Square vs. Aspect-ratio grid toggle** — `PhotoRowModel` already holds `width`/`height` per asset, so justified-row layout is a second layout mode inside `PhotoRowModel`.
-- **Further write actions (Hide, Delete/Trash, Album edits)** — adds mutating commands to the `chitra-sync` JSONL contract behind capability flags.
-- **Search & filtering** (date range, camera, filename, location) — SQLite FTS5 index alongside `ASSETS`.
-- **Optional Rust `chitra-sync` rewrite** — drop-in replacement implementing [Sidecar & Sync Engine](arch/sync.md)'s JSONL contract & [Catalog, Cache & Settings](arch/catalog-and-cache.md)'s SQLite schema.
+These fit the current process boundaries:
+- **Aspect-ratio grid**: `PhotoRowModel` already holds `width`/`height` per asset, so justified rows are a second layout mode inside it.
+- **Hide and unhide**: another mutating command in the `chitra-sync` JSONL contract, behind a capability flag.
+- **Optional Rust `chitra-sync` rewrite**: a drop-in replacement that implements [Sidecar & Sync Engine](arch/sync.md)'s JSONL contract & [Catalog, Cache & Settings](arch/catalog-and-cache.md)'s SQLite schema.

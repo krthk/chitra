@@ -9,9 +9,10 @@ sidebar). The Chitra menu holds, in order: Preferences, Keyboard Shortcuts,
 [Connect AI Agents](cli.md#use-chitra-from-your-agent), Diagnostics, About Chitra (with the
 version beside it) and Quit.
 
-Preferences is one page under three headings: **Library** (the cache limit, downloading
+Preferences is one page under four headings: **Library** (the cache limit, downloading
 previews ahead of time and changes to iCloud), **Viewing** (the view Chitra opens in, muted videos,
-the slideshow and dragging photos out) and **Search** (how search gets ready). The list on
+and the slideshow), **Search** (how search gets ready) and
+**Diagnostics** ([recording](#recording-how-chitra-performs)). The list on
 the left jumps to a heading and follows as you scroll.
 
 Settings live in `~/.config/chitra/config.toml` (or under `$XDG_CONFIG_HOME`), a TOML
@@ -124,8 +125,8 @@ set, if you changed it) and what a crash may have left unsaved:
 `rm -rf ~/.local/state/chitra/recording "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/chitra"`.
 
 The record covers sync too: how long each sync took, what iCloud was slow to answer or refused, photos it couldn't
-read, and downloads that failed, also while sync and uploads go on after you close the window, and while search is
-prepared after it closes. What sync records never includes your password, Apple ID or sign-in.
+read, and downloads that failed, also while sync and uploads go on after you close the window, and during
+indexing after it closes. What sync records never includes your password, Apple ID or sign-in.
 
 When something feels wrong, press `!`: the moment is marked, so whoever reads the record looks there first.
 `python3 scripts/recording_report.py`, from a copy of Chitra's source, prints a summary of the record.

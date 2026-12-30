@@ -29,6 +29,11 @@ Open **Chitra** from your app launcher or run `chitra`, then choose **Sign in to
 iCloud**. The installer leaves sign-in to you. Launching Chitra while it is already
 running brings the open window forward instead of starting a second copy.
 
+Search needs no setup. Chitra gets it ready in the background: it downloads about 1.2 GB of models and
+software, and up to 2.4 GB more with an NVIDIA graphics card, then indexes your photos. A large library can take
+hours, and you can use Chitra meanwhile. [Getting search ready](guide/cli.md#getting-search-ready) says how to
+limit this.
+
 ### Per-user install
 
 On the same systems, this installs Chitra in `~/.local` instead. It verifies the
@@ -100,8 +105,8 @@ Chitra's sync only works with the Python minor version it was installed with, su
 3.14. When Arch moves to the next one:
 
 - **Arch package:** `pacman` stops the system update because `chitra` needs the older
-  Python. Run `sudo pacman -R chitra`, update the system, then run `makepkg -sifC` next
-  to the `PKGBUILD`.
+  Python. Run `sudo pacman -R chitra`, update the system, then install Chitra again. If the newest
+  release still needs the older Python, [build the package](#manual-download) from its `PKGBUILD`.
 - **Archive:** run `install.sh` again after the update.
 
 ## Remove

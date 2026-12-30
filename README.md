@@ -23,7 +23,7 @@ Chitra puts that library on your desktop: scroll back through years of photos wi
 waiting, jump to any day in a keystroke, and drag a picture straight into another app.
 
 It is a native C++ and Qt app, not a web page in a wrapper. It is built for libraries
-of 300,000+ photos, uses no CPU while it sits idle, and keeps working offline with the
+of 300,000+ photos, uses no CPU when it has nothing to do, and keeps working offline with the
 photos it has already cached.
 
 > [!NOTE]
@@ -34,25 +34,36 @@ photos it has already cached.
 ## Highlights
 
 - **Your whole library at a glance.** Years, Months, Days and All Photos views, with
-  a timeline scrubber to fly through a decade and smooth `Ctrl`+wheel or pinch zoom.
-- **Find any photo in seconds.** Albums, Shared Albums and iCloud Shared Library;
-  Live Photos, Portraits, Panoramas, videos and more by media type; `Ctrl+G` to go to
-  a date; and **Places**, an offline map of where you took them.
+  a timeline to fly through a decade and smooth `Ctrl`+wheel or pinch zoom.
+- **Find any photo in seconds.** Type what it shows (“boats on a canal”), a person you
+  named in Apple Photos, a place, a date or the words in it, or mix them. The searching
+  happens on your computer.
+- **Ask your AI agent.** Chitra has a built-in [MCP server](docs/guide/cli.md#use-chitra-from-your-agent):
+  Claude Code, Codex and other agents can search your library, look at photos and export
+  them. They can suggest an album too, and Chitra creates it only if you confirm.
+- **See where you’ve been.** **Places** puts your photos on a map that works offline.
 - **A viewer worth using.** HEIC, zoom to full detail, videos and Live Photos, camera
   and exposure info, and a fullscreen slideshow.
-- **Get photos out, fast.** Copy, drag into any app, export originals, or **Open
-  with…** your editor of choice. Your library stays untouched. Your AI agent can
-  search it too (`chitra mcp --setup`).
+- **Get photos out, fast.** Copy, drag into any app, or **Open With…** your editor of
+  choice. Export as JPEG, PNG, TIFF, PDF or the original, at the size you pick and
+  without the location if you like.
+- **Tidy up without reaching for your phone.** Favorite and delete photos, make albums
+  and drag photos into them, post to Shared Albums, and add new photos by dropping files
+  on the window. Changes sync to iCloud.
+- **Scriptable.** Search, export and sync from the
+  [command line](docs/guide/cli.md), with JSON output.
 - **Keyboard-first.** Everything has a key (`H` `J` `K` `L` included); press `?` for the
   full list. Works just as well with a mouse.
 - **At home on your desktop.** Follows the live Omarchy theme in light and dark, and
-  its icon changes with the theme. Translated into 16 languages, including Arabic.
-- **Tidy up without reaching for your phone.** Favorite photos, move them to Recently
-  Deleted, and add new ones by dropping files on the window. Changes sync to iCloud.
+  its icon changes with the theme. Available in 16 languages, including Arabic.
 
-| Viewer and photo info | Places, an offline map | Light theme |
-|---|---|---|
-| ![The photo viewer with its information panel open](docs/screenshot-viewer.png) | ![The Places map with clusters of photos](docs/screenshot-map.png) | ![Chitra in the light theme](docs/screenshot-light.png) |
+The [user guide](docs/guide.md) covers each of these in detail.
+
+| Search by description | Viewer and photo info |
+|:---:|:---:|
+| ![Photos of canals and harbors, found by searching for “boats on a canal”](docs/screenshot-search.png) | ![The photo viewer with its information panel open](docs/screenshot-viewer.png) |
+| **Places, an offline map** | **Light theme** |
+| ![The Places map with clusters of photos](docs/screenshot-map.png) | ![Chitra in the light theme](docs/screenshot-light.png) |
 
 ## Install
 
@@ -64,10 +75,13 @@ curl -fsSL https://raw.githubusercontent.com/krthk/chitra/master/install.sh | ba
 
 The [installer](install.sh) fetches the newest release (including alpha prereleases),
 verifies its checksum, and installs it with `pacman`. Then open **Chitra** from your
-app launcher and choose **Sign in to iCloud**.
+app launcher and choose **Sign in to iCloud**. Run the same command again to update.
 
 You need an Apple Account with iCloud Photos. If you use Advanced Data Protection,
 turn on **Access iCloud Data on the Web** in your iCloud settings first.
+
+Search needs no setup: Chitra [downloads its models](docs/guide/cli.md#getting-search-ready),
+1.2 GB or more, and indexes your photos in the background.
 
 For a per-user install, manual downloads, updating, removing, or building on Fedora,
 Debian and Ubuntu, see the [install guide](docs/install.md).
@@ -82,14 +96,14 @@ Account and no network, and keeps nothing when you close it.
   downloads the models and software for search once, from Hugging Face and PyPI, unless you
   [turn that off](docs/guide/cli.md#getting-search-ready).
 - **Your password goes only to Apple** and is never saved to disk.
-- **iCloud stays the home of your photos.** Chitra is a cache, and an expired sign-in,
+- **iCloud stays the home of your photos.** Chitra is a cache, and an expired sign-in
   or an outage never wipes it: you can keep browsing offline. Signing out keeps it too,
   unless you choose to remove it.
 - **Mass deletions wait for you.** If a sync would delete an unusually large number of
   photos, Chitra asks before removing them. Prefer it read-only? Set `writes = false`
   under `[icloud]` in its [settings](docs/guide/settings.md#configuration).
-- **No background daemon.** Chitra checks for new photos when you switch to its window
-  or press `R`, and never polls. A sync or upload still running when you close the window
+- **No background daemon.** Chitra checks for new photos when you switch to its window,
+  press `R` or ask it through an agent or a command, and never polls. Work still running when you close the window
   is finished first ([or not, if you prefer](docs/guide/icloud.md#after-you-close-the-window)).
 
 Chitra reaches iCloud through Apple's private web services (via
@@ -124,7 +138,8 @@ Chitra is [MIT licensed](LICENSE). Bundled GeoNames data is licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); Natural Earth data is public
 domain. Screenshots and the sample library use
 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) photographs and videos
-listed in [fixtures/cc0/manifest.json](fixtures/cc0/manifest.json). Qt, `libheif` and
+listed in [fixtures/cc0/manifest.json](fixtures/cc0/manifest.json). The portraits in the
+guide are [public domain paintings](fixtures/portraits/manifest.json). Qt, `libheif` and
 other dependencies keep their own licenses; see the
 [third-party notices](THIRD_PARTY_NOTICES.md).
 

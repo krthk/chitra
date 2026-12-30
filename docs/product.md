@@ -44,14 +44,14 @@ An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and
 - use Chitra on more than one machine.
 
 ### The six jobs Chitra must do excellently
-| # | Job | Today (v0.1) | Target |
+| # | Job | Today | Target |
 |---|---|---|---|
-| J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, viewer zoom/pan, video & Live Photos, info panel | Justified grid, compare edited vs original |
-| J2 | **Find it:** get to any photo in seconds | Scroll, timeline rail, albums, folders, Shared Albums, Shared Library, Places map | Search, media-type filters, go-to-date; later an intelligent-search release |
-| J3 | **Grab it:** get photos into other apps | Copy, drag, export, Open with… | Export presets, wallpaper, CLI |
-| J4 | **Tidy it:** changes that sync with iCloud | Favorite/unfavorite and single-item delete (to Recently Deleted), creating and deleting albums, adding photos to them and removing them, behind the write switch; a read-only Recently Deleted view | Favorite, hide, delete (with Recently Deleted view & restore), albums |
-| J5 | **Keep it:** your library survives on disk | Optimize Storage cache | Download Originals mode, sync-safety guards, export the whole library |
-| J6 | **Add to it:** get files into iCloud | None | Upload from Chitra or the file manager (low priority) |
+| J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, timeline rail, viewer zoom/pan, video & Live Photos, info panel, slideshow | Justified grid, compare edited vs original |
+| J2 | **Find it:** get to any photo in seconds | Search by description, person, place, date, camera and the text in photos; People, Places, Media Types, go to date, albums, Shared Albums, Shared Library | Better ranking in large libraries |
+| J3 | **Grab it:** get photos into other apps | Copy, drag, export (JPEG, PNG, TIFF, PDF, original), Open with…, command line and MCP server | — |
+| J4 | **Tidy it:** changes that sync with iCloud | Favorite and delete (to Recently Deleted), one or many at a time; create and delete albums, add and remove photos, post to Shared Albums; a read-only Recently Deleted view. All behind the write switch | Hide, restore from Recently Deleted, rename albums |
+| J5 | **Keep it:** your library survives on disk | Optimize Storage cache, mass-delete guard | Download Originals mode, export the whole library |
+| J6 | **Add to it:** get files into iCloud | Drop, paste or import files into the library, an album or a Shared Album | Upload from the file manager (low priority) |
 
 ### What "excellent" means here
 Chitra competes on **speed, focus and trust**, not on feature count. When choosing between a feature that's 80% as capable but costs nothing at idle and one that's 100% capable but adds a resident process, choose the first.
@@ -812,5 +812,8 @@ one, as in a browser's address bar: `/` and `Ctrl+F` select chips and text alike
 `End`, an arrow key or a click in the field first, or a pick from the shelf, adds to the search; `Esc` brings it back. Not
 chosen: selecting only the text, as before, so that a new search needed the field cleared first; and a second `/` for the
 chips.
+
+**Q83. Does the Arch package bring `uv`, which search runs (#927)?** ✅ **Decided (2026-12-30):** Yes, as a dependency:
+installing should be as seamless as possible, and that is worth 47 MB. Not chosen: listing it as optional.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

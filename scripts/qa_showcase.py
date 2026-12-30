@@ -89,8 +89,10 @@ VIEW_PRESETS: dict[str, dict] = {
                      "open_with": {"albumTitle": "Nordic Coast"}},
     # Searches: "found" is what the index holds for them (stage_search), by number in the manifest;
     # without it there is no index yet.
-    "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea",
-               "found": (74, 65, 71, 73, 76, 5, 98, 1, 91, 18, 75, 72, 8, 100, 35)},
+    # "search" is in the README: "found" is what the real model finds for it (`chitra index`, then
+    # `chitra search --text … --min-score 0.09` on this library).
+    "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "boats on a canal",
+               "found": (54, 59, 61, 57, 7, 56, 2, 58, 60)},
     # The same while it runs: the worker keeps its answer.
     "search-running": {"keys": "Return", "delay_ms": 2600, "info_open": False, "type": "sunset by the sea",
                        "held": (74, 65, 71)},
@@ -1098,9 +1100,11 @@ def capture_shot(
 
 
 def capture_docs_bundle(root: Path, binary: Path, out_dir: Path, *, offscreen: bool = True) -> list[Path]:
-    """Regenerate README showcase screenshots and the 1280x640 GitHub Social Preview."""
+    """Regenerate README and guide showcase screenshots and the 1280x640 GitHub Social Preview."""
     jobs = [
         ("screenshot.png",       "grid",  "dark",  "1280x800", None,       1500),
+        ("screenshot-search.png", "search", "dark", "1280x800", "+ + + + + +", 2200),
+        ("screenshot-shelf.png", "search-shelf", "dark", "1280x800", None, 2200),
         ("screenshot-viewer.png","info",  "dark",  "1280x800", "Return",   1800),
         ("screenshot-map.png",   "map",   "dark",  "1280x800", "P",        2200),
         ("screenshot-light.png", "grid",  "light", "1280x800", None,       1500),

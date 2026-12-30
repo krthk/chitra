@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sqlite3
 import struct
@@ -210,6 +211,15 @@ class ShowcaseTests(unittest.TestCase):
                 known = {row[0] for row in db.execute("SELECT asset_id FROM assets")}
             self.assertEqual(len(command[8:]), 2)
             self.assertLessEqual(set(command[8:]), known)
+
+    def test_docs_makes_every_screenshot_of_the_readme_and_the_guide(self):
+        showcase = load_showcase()
+        with patch.object(showcase, "capture_shot") as capture:
+            showcase.capture_docs_bundle(ROOT, Path("/bin/true"), ROOT / "docs")
+        made = {call.args[2].name for call in capture.call_args_list}
+        pages = [ROOT / "README.md", *(ROOT / "docs/guide").glob("*.md")]
+        shown = {name for page in pages for name in re.findall(r"/(screenshot[\w-]*\.png)", page.read_text())}
+        self.assertEqual(shown | {"social-preview.png"}, made)
 
     def test_the_deleted_preset_moves_photos_to_recently_deleted_and_no_other_does(self):
         showcase = load_showcase()
