@@ -90,11 +90,11 @@ opens Chitra's sign-in.
     could show that, the names come in over the next syncs.
   - **People** Chitra found in it, once photos are indexed. Point at a name to see whose face it is; click it
     for all photos of that person, or **Together** for those with everyone in this one. People in videos aren't shown.
-  - **Text** in the photo, to select and copy, with buttons for the web and email addresses in it.
   - **Albums** it is in; click one to open it.
   - **Place**: a map with the direction the camera looked in, the other photos from there that day, and the other years you
     were there.
   - **Camera** and exposure, and under **Details** the file's size, format and dates.
+  - **Text** in the photo, to select and copy, with buttons for the web and email addresses in it.
 
   With several photos selected, it sums up their dates and places, and for up to 10,000 photos the most common people,
   albums and cameras.
