@@ -2076,7 +2076,7 @@ struct Catalog::Person {
     QStringList others; // who was merged into them
 };
 
-bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
+bool Catalog::readPeople(QHash<QString, Person> *people, Crops withCrops, QString *error) {
     QHash<QString, QString> targets;
     Statement rows(m_db->handle(),
                    QStringLiteral("SELECT person_id, CASE WHEN full_name <> '' THEN full_name ELSE display_name END, "
@@ -2095,6 +2095,8 @@ bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
         if (const auto root = people->find(into); person->merged && root != people->end())
             root->others << person.key();
     }
+    if (withCrops == Crops::No)
+        return true;
     Statement crops(m_db->handle(), QStringLiteral("SELECT person_id, crop_id, cached FROM face_crops WHERE source_id = 'icloud'"));
     while (crops.next()) {
         const auto person = people->find(resolved(crops.text(0)));
@@ -2109,7 +2111,7 @@ bool Catalog::readPeople(QHash<QString, Person> *people, QString *error) {
 
 bool Catalog::readFaces(const QVector<QStringList> &names, IndexReader &index, IndexReader::People *people, QString *error) {
     QHash<QString, Person> all;
-    if (!readPeople(&all, error))
+    if (!readPeople(&all, Crops::Yes, error))
         return false;
     QVector<PersonFaces> named;
     for (auto person = all.cbegin(); person != all.cend(); ++person) {
@@ -2199,7 +2201,7 @@ IndexReader::PeopleCounts Catalog::countPhotos(Library library, IndexReader &ind
 QJsonObject Catalog::people(bool unnamed, QString *error) {
     const ReadTransaction transaction(*m_db);
     QHash<QString, Person> all;
-    if (!readPeople(&all, error))
+    if (!readPeople(&all, Crops::Yes, error))
         return {};
 
     QStringList ids;
@@ -2419,7 +2421,7 @@ bool Catalog::addInfoPeople(QJsonObject *result, IndexReader &index, QString *er
     IndexReader::People everyone;
     if (named) {
         QHash<QString, Person> all;
-        if (!readPeople(&all, error))
+        if (!readPeople(&all, Crops::No, error))
             return false;
         for (auto person = all.cbegin(); person != all.cend(); ++person) {
             if (person->merged || person->pet || person->name.isEmpty())

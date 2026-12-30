@@ -290,7 +290,8 @@ private:
     };
     bool resolve(const Filters &filters, Scope *scope, QString *error, Among among = Among::Library);
     struct Person;
-    bool readPeople(QHash<QString, Person> *people, QString *error); // merges followed
+    enum class Crops { No, Yes };
+    bool readPeople(QHash<QString, Person> *people, Crops crops, QString *error); // merges followed
     bool readFaces(const QVector<QStringList> &names, IndexReader &index, IndexReader::People *people, QString *error);
     Matches matchByDate(const Filters &filters, const std::function<bool()> &stopped, QString *error);
     // Only the photos of the page are kept; the others are counted.

@@ -1092,7 +1092,8 @@ private:
     bool m_keepPlace = false; // the photos on their way are those of the grid on screen, read again
     QVariantList m_sourcesList;
     QVector<AlbumInfo> m_albums; // last CatalogLoader::startAlbumsRead result
-    const AlbumInfo &findAlbum(const QString &albumId) const; // an empty one if there is none
+    // An empty one if there is none. A Shared Album can have the ID of an album in the library.
+    const AlbumInfo &findAlbum(const QString &albumId, const QString &sourceId = {}) const;
     static QString titleOf(const QString &title); // of an album; it may have none
     bool isPostable(const QString &albumId) const;
     bool m_albumsRead = false;

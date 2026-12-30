@@ -58,7 +58,11 @@ class Read : public SqlStatement {
 public:
     template <typename Sql>
     Read(sqlite3 *db, const Sql &sql, bool &anyFailed) : SqlStatement(db, sql), m_anyFailed(anyFailed) {}
-    ~Read() { m_anyFailed = m_anyFailed || failed(); }
+    ~Read() { m_anyFailed |= failed(); }
+    void again() {
+        m_anyFailed |= failed();
+        SqlStatement::again();
+    }
 
 private:
     bool &m_anyFailed;

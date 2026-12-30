@@ -93,8 +93,10 @@ public:
     qint64 number() { return next() ? integer(0) : 0; }
     // From the start, with the values it has until others are set.
     void again() {
-        if (m_stmt)
-            m_rc = sqlite3_reset(m_stmt);
+        if (m_stmt) {
+            sqlite3_reset(m_stmt); // answers with the failure of the last step, which isn't this one's
+            m_rc = SQLITE_OK;
+        }
     }
     bool done() const { return m_stmt && m_rc == SQLITE_DONE; } // read to the end
     bool failed() const { return m_rc != SQLITE_OK && m_rc != SQLITE_ROW && m_rc != SQLITE_DONE; }

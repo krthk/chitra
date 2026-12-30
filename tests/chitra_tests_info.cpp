@@ -1,6 +1,7 @@
 // Core tests: what the Info panel says of a photo's people, text, albums and town, and of several photos (#934).
 // Run with `chitra_tests InfoTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "catalogquery.h"
 #include "indexjob.h"
 #include "townnames.h"
 #include "indexreader.h"
@@ -96,6 +97,32 @@ private slots:
         QTRY_VERIFY(info->details().value("ready").toBool());
         QCOMPARE(info->details().value("key").toString(), "icloud|" + lib.id(1));
         QVERIFY(!info->details().contains("people"));
+    }
+
+    // `chitra info` names them by the same rules, a name once and the surest first.
+    void theCommandNamesTheSamePeople() {
+        InfoLibrary lib;
+        QVERIFY(lib.make());
+        const QSize picture(400, 200);
+        const QRect box(10, 20, 40, 50);
+        lib.index->nameFace("ben-old", lib.id(0), box, picture, 0.9);
+        lib.index->nameFace("ben", lib.id(0), box, picture, 0.6);
+        lib.index->nameFace("anna-2", lib.id(0), box, picture, 0.8);
+        lib.index->nameFace("anna-1", lib.id(0), box, picture, 0.7);
+        lib.index->nameFace("rex", lib.id(0), box, picture);
+        lib.index->nameFace("nobody", lib.id(0), box, picture);
+        chitra::query::Catalog catalog(lib.opts.dataDir, lib.opts.cacheDir);
+        QString error;
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        chitra::IndexReader index(lib.opts.dataDir);
+        QVERIFY(index.open(false, false));
+        QVERIFY(execSql(lib.dbPath(), "DROP TABLE face_crops;")); // the names are enough: it can have a row for every face
+        QJsonObject result = catalog.info({lib.id(0), lib.id(1)}, false, &error);
+        QVERIFY2(catalog.addInfoPeople(&result, index, &error), qPrintable(error));
+        const QJsonArray assets = result.value("assets").toArray();
+        QCOMPARE(assets[0].toObject().value("people").toArray(),
+                 (QJsonArray{QJsonObject{{"name", "Ben"}, {"score", 0.9}}, QJsonObject{{"name", "Anna"}, {"score", 0.8}}}));
+        QCOMPARE(assets[1].toObject().value("people").toArray(), QJsonArray());
     }
 
     // Who added a photo to a Shared Library (#43): each by name, and nobody whose name isn't known.

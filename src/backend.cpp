@@ -340,8 +340,8 @@ void Backend::initialize(bool autoStartICloud) {
     m_info = std::make_unique<InfoPanel>(m_opts.dataDir, m_opts.cacheDir, m_settings.get());
     m_info->setLibrary(m_library);
     m_info->setAlbumCounter([this](const QString &sourceId, const QString &albumId) {
-        const AlbumInfo &album = findAlbum(albumId);
-        return album.sourceId == sourceId ? album.itemCount : -1;
+        const AlbumInfo &album = findAlbum(albumId, sourceId);
+        return album.albumId.isEmpty() ? -1 : album.itemCount;
     });
     // The viewer header shows the place, so the subject follows a step at once (no frame with
     // stale text); selections can be large, so their summary is coalesced.
@@ -2080,10 +2080,11 @@ void Backend::rebuildAlbumsLists() {
     m_sharedAlbums.setRows(sharedList);
 }
 
-const AlbumInfo &Backend::findAlbum(const QString &albumId) const {
+const AlbumInfo &Backend::findAlbum(const QString &albumId, const QString &sourceId) const {
     static const AlbumInfo none;
-    const auto it = std::find_if(m_albums.cbegin(), m_albums.cend(),
-                                 [&](const AlbumInfo &a) { return a.albumId == albumId; });
+    const auto it = std::find_if(m_albums.cbegin(), m_albums.cend(), [&](const AlbumInfo &a) {
+        return a.albumId == albumId && (sourceId.isEmpty() || a.sourceId == sourceId);
+    });
     return it == m_albums.cend() ? none : *it;
 }
 
@@ -2453,9 +2454,8 @@ bool Backend::sharedAlbumOpen() const {
 }
 
 void Backend::deleteAlbum(const QString &albumId) {
-    const AlbumInfo &album = findAlbum(albumId);
-    if (deletingAlbum() || !m_icloudSource || album.sourceId != QLatin1String("icloud")
-        || album.kind != QLatin1String("album"))
+    const AlbumInfo &album = findAlbum(albumId, QStringLiteral("icloud"));
+    if (deletingAlbum() || !m_icloudSource || album.kind != QLatin1String("album"))
         return;
     m_albumDeletion = m_icloudSource->deleteAlbum(albumId);
     if (!deletingAlbum())
@@ -2801,13 +2801,12 @@ void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
         }
         return;
     }
-    const AlbumInfo &album = findAlbum(albumId);
-    const bool known = album.sourceId == src;
-    if (known && album.kind == QLatin1String("folder")) {
+    const AlbumInfo &album = findAlbum(albumId, src);
+    if (album.kind == QLatin1String("folder")) {
         toggleAlbumFolder(albumId);
         return;
     }
-    const QString title = known ? album.title : albumId;
+    const QString title = album.albumId.isEmpty() ? albumId : album.title;
     const NavEntry leaving = captureNav();
     applyGridView(QStringLiteral("album"), {}, src, albumId, title);
     commitNavigation(leaving);
@@ -6190,7 +6189,7 @@ void Backend::applyHeldDeletions() {
 }
 
 QString Backend::waitingAlbumTitle() const {
-    return m_waitingAlbums.size() == 1 ? shortAlbumTitle(findAlbum(m_waitingAlbums.constFirst()).title) : QString();
+    return m_waitingAlbums.size() == 1 ? shortAlbumTitle(findAlbum(m_waitingAlbums.constFirst(), QStringLiteral("icloud")).title) : QString();
 }
 
 void Backend::cancelWaitingAlbumAdds() {
@@ -6721,7 +6720,7 @@ bool Backend::navEntryReachable(const NavEntry &e) const {
         return heldDeletions() > 0; // a decided review has nothing to show
     if (e.view == QLatin1String("people"))
         return peopleCount() > 0;
-    return e.view != QLatin1String("album") || !m_albumsRead || findAlbum(e.albumId).sourceId == e.albumSourceId;
+    return e.view != QLatin1String("album") || !m_albumsRead || !findAlbum(e.albumId, e.albumSourceId).albumId.isEmpty();
 }
 
 void Backend::stepHistory(int delta) {

@@ -201,8 +201,6 @@ public:
     QString scaleBarText() const { return m_scaleBarText; }
     double scaleBarPixels() const { return m_scaleBarPixels; }
 
-    void setViewportWidth(double w) { setDisplayMetrics(w, m_viewportHeight, m_devicePixelRatio); }
-    void setViewportHeight(double h) { setDisplayMetrics(m_viewportWidth, h, m_devicePixelRatio); }
     void setBottomInset(double inset);
 
     Q_INVOKABLE void setDisplayMetrics(double viewportWidth, double viewportHeight, double devicePixelRatio);
