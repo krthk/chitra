@@ -5,6 +5,8 @@ lists every pull request.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Added
 - Search by what a photo shows, the text in it, and who is in it, on this computer. Combine it with places,
   dates, albums, media types and cameras.
@@ -14,6 +16,9 @@ lists every pull request.
   `chitra mcp` for AI agents. An agent can propose an album for you to confirm.
 - Albums: create and delete them, add and remove library photos, and drag photos onto one in the sidebar.
 - Shared Albums: post photos and files to them, and take a post back.
+- Find Similar Photos, in a photo's menu.
+- Info shows the people and text in a photo, its albums, and who added a Shared Library photo.
+  People and albums lead to more photos.
 - Export as JPEG, PNG, TIFF or PDF, with size, quality and location options.
 - Towns down to about 500 people on the map, and search without accents or despite a typo.
 - Better covers for years, months, days and places.
@@ -23,6 +28,13 @@ lists every pull request.
 - `/` over the results of a search starts a new one.
 - The Arch package installs `uv`, so search works without setup.
 - A simpler top bar, sidebar and Preferences, and shorter text throughout.
+- Controls, sheets, menus and side panels fit large monitors and narrow windows.
+- Photos stretch while you resize the window and fade into their new columns, without flashing.
+
+### Fixed
+- Favorites, deletions and album changes are finished when you close the window right after them.
+- Logging out, updating and `Ctrl+C` quit Chitra in order.
+- A mistyped command says so instead of opening the window.
 
 ## [0.2.0] - 2026-12-20
 
