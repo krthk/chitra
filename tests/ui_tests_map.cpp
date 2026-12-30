@@ -1166,6 +1166,23 @@ private slots:
                     count += label->isVisible() && !label->property("labelText").toString().compare(name, Qt::CaseInsensitive);
                 return count;
             };
+            // How many pixels of the name's box have the color of its text, or nearly.
+            const auto inkOfTheName = [&] {
+                QQuickItem *name = named(marker, "mapPickedPlaceName");
+                const QColor ink = name->property("color").value<QColor>();
+                const QImage frame = grabScene(ui.window);
+                const qreal scale = frame.devicePixelRatio();
+                const QRectF box = name->mapRectToScene(name->boundingRect());
+                const QRect area = QRectF(box.topLeft() * scale, box.size() * scale).toRect() & frame.rect();
+                int count = 0;
+                for (int y = area.top(); y <= area.bottom(); ++y) {
+                    for (int x = area.left(); x <= area.right(); ++x) {
+                        const QColor at = frame.pixelColor(x, y);
+                        count += qAbs(at.red() - ink.red()) + qAbs(at.green() - ink.green()) + qAbs(at.blue() - ink.blue()) < 60;
+                    }
+                }
+                return count;
+            };
             for (const char *name : {"Halalo", "Solvang"}) {
                 type(name);
                 QVERIFY(!marker->isVisible()); // while the field has another name
@@ -1183,6 +1200,7 @@ private slots:
                     return frame.pixelColor((marker->mapToScene({0, 0}) * frame.devicePixelRatio()).toPoint());
                 };
                 QTRY_COMPARE(dot(), named(marker, "mapPickedPlaceDot")->property("color").value<QColor>());
+                QTRY_VERIFY2(inkOfTheName() > 30, qPrintable(QString("%1: %2").arg(name).arg(inkOfTheName())));
             }
 
             // It stays on its place as the map moves, and the label is back without it.
@@ -1207,6 +1225,7 @@ private slots:
                 QVERIFY(!named(marker, "mapPickedPlaceDot")->isVisible());
                 QCOMPARE(drawnLabels(name), 0);
                 settle(ui.window);
+                QTRY_VERIFY2(inkOfTheName() > 30, qPrintable(QString("%1: %2").arg(name).arg(inkOfTheName())));
                 QVERIFY(ui.snapshot(QString("map-picked-%1").arg(QString(name).toLower())));
                 if (QString(name) == "France") {
                     click(ui.window, named(ui.root, "mapSearchClearButton"));
