@@ -85,6 +85,10 @@
     "one": "%Ln photo deleted",
     "other": "%Ln photos deleted"
   },
+  "%Ln photos here that day": {
+    "one": "%Ln photo here that day",
+    "other": "%Ln photos here that day"
+  },
   "%Ln photos in view": {
     "one": "%Ln photo in view",
     "other": "%Ln photos in view"
@@ -273,6 +277,7 @@
   "All available photos are indexed.": "All available photos are indexed.",
   "Allow changes to iCloud": "Allow changes to iCloud",
   "Already in “%1”.": "Already in “%1”.",
+  "Also here in": "Also here in",
   "Animated": "Animated",
   "Another app wants to create this album in iCloud with %Ln items.": {
     "one": "Another app wants to create this album in iCloud with %Ln item.",
@@ -305,6 +310,7 @@
   "Cache limit": "Cache limit",
   "Camera": "Camera",
   "Camera: %1": "Camera: %1",
+  "Cameras": "Cameras",
   "Cancel": "Cancel",
   "Cancel Adding": "Cancel Adding",
   "Cancel signs you out and keeps the old library, so you can still browse it offline.": "Cancel signs you out and keeps the old library, so you can still browse it offline.",
@@ -373,6 +379,7 @@
   },
   "Copied coordinates": "Copied coordinates",
   "Copied photo to clipboard": "Copied photo to clipboard",
+  "Copied text": "Copied text",
   "Copied video to clipboard": "Copied video to clipboard",
   "Copy": "Copy",
   "Copy %Ln Photos": {
@@ -382,6 +389,7 @@
   "Copy Diagnostics": "Copy Diagnostics",
   "Copy coordinates": "Copy coordinates",
   "Copy photo or video to clipboard": "Copy photo or video to clipboard",
+  "Copy text": "Copy text",
   "Couldn’t add these files to iCloud.": "Couldn’t add these files to iCloud.",
   "Couldn’t clear the old library. See Diagnostics for details.": "Couldn’t clear the old library. See Diagnostics for details.",
   "Couldn’t connect Chitra to %1 or %2.": "Couldn’t connect Chitra to %1 or %2.",
@@ -415,6 +423,7 @@
   "Couldn’t open %1. %2": "Couldn’t open %1. %2",
   "Couldn’t open %1. Is there an app for text files?": "Couldn’t open %1. Is there an app for text files?",
   "Couldn’t open the file picker: %1": "Couldn’t open the file picker: %1",
+  "Couldn’t open the link. Is there an app for it?": "Couldn’t open the link. Is there an app for it?",
   "Couldn’t play this video.": "Couldn’t play this video.",
   "Couldn’t play this video. %1": "Couldn’t play this video. %1",
   "Couldn’t prepare the photos for dragging.": "Couldn’t prepare the photos for dragging.",
@@ -476,6 +485,7 @@
   "Delete…": "Delete…",
   "Deselect": "Deselect",
   "Deselect Day": "Deselect Day",
+  "Details": "Details",
   "Diagnostics": "Diagnostics",
   "Diagnostics & Cache": "Diagnostics & Cache",
   "Diagnostics and cache": "Diagnostics and cache",
@@ -656,6 +666,7 @@
   "Large (2048 px)": "Large (2048 px)",
   "Larger, smaller or automatic thumbnails": "Larger, smaller or automatic thumbnails",
   "Last Updated": "Last Updated",
+  "Less": "Less",
   "Letter": "Letter",
   "Library": "Library",
   "Library on this computer": "Library on this computer",
@@ -780,6 +791,7 @@
   "Photos with a location appear here as your library syncs.": "Photos with a location appear here as your library syncs.",
   "Photos you open still download": "Photos you open still download",
   "Pinned": "Pinned",
+  "Place": "Place",
   "Place: %1": "Place: %1",
   "Places": "Places",
   "Play": "Play",
@@ -904,7 +916,9 @@
   "Shared Albums": "Shared Albums",
   "Shared Library": "Shared Library",
   "Show": "Show",
+  "Show All": "Show All",
   "Show Both Libraries": "Show Both Libraries",
+  "Show Less": "Show Less",
   "Show account and sync details": "Show account and sync details",
   "Show in Places": "Show in Places",
   "Show newest photos": "Show newest photos",
@@ -995,6 +1009,7 @@
   "Syncing your library…": "Syncing your library…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "Syncing, uploads and indexing finish in the background, then Chitra quits.",
   "TIFF": "TIFF",
+  "Text": "Text",
   "Text in photos: %1": "Text in photos: %1",
   "That code isn’t right. Try again.": "That code isn’t right. Try again.",
   "The app chooser couldn’t be opened.": "The app chooser couldn’t be opened.",
@@ -1036,6 +1051,7 @@
   "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "Thumbnails from %1 onward are kept. Older ones download again as you view them.",
   "Time-lapse": "Time-lapse",
   "Today": "Today",
+  "Together": "Together",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.",
   "Too many photos to copy at once. Export them instead.": "Too many photos to copy at once. Export them instead.",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.",
@@ -1101,6 +1117,10 @@
   "Zoom the map": "Zoom the map",
   "Zoom to Fit": "Zoom to Fit",
   "Zoom to fit, then close": "Zoom to fit, then close",
+  "all %Ln": {
+    "one": "all %Ln",
+    "other": "all %Ln"
+  },
   "and": "and",
   "and %1": "and %1",
   "iCloud Photos for Linux": "iCloud Photos for Linux",
@@ -1129,6 +1149,10 @@
   "iCloud sign-in expired": "iCloud sign-in expired",
   "iCloud status: %1": "iCloud status: %1",
   "iCloud sync unavailable": "iCloud sync unavailable",
+  "in %Ln": {
+    "one": "in %Ln",
+    "other": "in %Ln"
+  },
   "or": "or",
   "or %1": "or %1",
   "photos of “%1”": "photos of “%1”",

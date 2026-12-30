@@ -85,6 +85,10 @@
     "one": "%Ln foto slettet",
     "other": "%Ln fotos slettet"
   },
+  "%Ln photos here that day": {
+    "one": "%Ln billede her den dag",
+    "other": "%Ln billeder her den dag"
+  },
   "%Ln photos in view": {
     "one": "%Ln foto i visningen",
     "other": "%Ln fotos i visningen"
@@ -273,6 +277,7 @@
   "All available photos are indexed.": "Alle tilgængelige fotos er indekseret.",
   "Allow changes to iCloud": "Tillad ændringer i iCloud",
   "Already in “%1”.": "Allerede i “%1”.",
+  "Also here in": "Også her i",
   "Animated": "Animerede",
   "Another app wants to create this album in iCloud with %Ln items.": {
     "one": "Et andet program beder om at oprette dette album i iCloud med %Ln emne.",
@@ -305,6 +310,7 @@
   "Cache limit": "Cachegrænse",
   "Camera": "Kamera",
   "Camera: %1": "Kamera: %1",
+  "Cameras": "Kameraer",
   "Cancel": "Annuller",
   "Cancel Adding": "Annuller tilføjelse",
   "Cancel signs you out and keeps the old library, so you can still browse it offline.": "Annuller logger dig ud og beholder det gamle bibliotek, så du stadig kan se det offline.",
@@ -373,6 +379,7 @@
   },
   "Copied coordinates": "Koordinater kopieret",
   "Copied photo to clipboard": "Foto kopieret til udklipsholder",
+  "Copied text": "Tekst kopieret",
   "Copied video to clipboard": "Video kopieret til udklipsholder",
   "Copy": "Kopiér",
   "Copy %Ln Photos": {
@@ -382,6 +389,7 @@
   "Copy Diagnostics": "Kopiér diagnostik",
   "Copy coordinates": "Kopiér koordinater",
   "Copy photo or video to clipboard": "Kopiér foto eller video til udklipsholder",
+  "Copy text": "Kopiér tekst",
   "Couldn’t add these files to iCloud.": "Filerne kunne ikke tilføjes til iCloud.",
   "Couldn’t clear the old library. See Diagnostics for details.": "Kunne ikke rydde det gamle bibliotek. Se Diagnostik for detaljer.",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra kunne ikke forbindes med %1 eller %2.",
@@ -415,6 +423,7 @@
   "Couldn’t open %1. %2": "Kunne ikke åbne %1. %2",
   "Couldn’t open %1. Is there an app for text files?": "Kunne ikke åbne %1. Er der en app til tekstfiler?",
   "Couldn’t open the file picker: %1": "Kunne ikke åbne filvælger: %1",
+  "Couldn’t open the link. Is there an app for it?": "Linket kunne ikke åbnes. Er der en app til det?",
   "Couldn’t play this video.": "Kunne ikke afspille denne video.",
   "Couldn’t play this video. %1": "Videoen kunne ikke afspilles. %1",
   "Couldn’t prepare the photos for dragging.": "Kunne ikke gøre fotoene klar til at trække.",
@@ -476,6 +485,7 @@
   "Delete…": "Slet…",
   "Deselect": "Fravælg",
   "Deselect Day": "Fravælg dag",
+  "Details": "Detaljer",
   "Diagnostics": "Diagnostik",
   "Diagnostics & Cache": "Diagnostik og cache",
   "Diagnostics and cache": "Diagnostik og cache",
@@ -656,6 +666,7 @@
   "Large (2048 px)": "Stor (2048 px)",
   "Larger, smaller or automatic thumbnails": "Større, mindre eller automatiske miniaturer",
   "Last Updated": "Senest opdateret",
+  "Less": "Mindre",
   "Letter": "Letter",
   "Library": "Bibliotek",
   "Library on this computer": "Biblioteket på denne computer",
@@ -780,6 +791,7 @@
   "Photos with a location appear here as your library syncs.": "Fotos med en placering vises her, efterhånden som dit bibliotek synkroniseres.",
   "Photos you open still download": "Fotos, du åbner, hentes stadig",
   "Pinned": "Fastgjort",
+  "Place": "Sted",
   "Place: %1": "Sted: %1",
   "Places": "Steder",
   "Play": "Afspil",
@@ -904,7 +916,9 @@
   "Shared Albums": "Delte album",
   "Shared Library": "Delt bibliotek",
   "Show": "Vis",
+  "Show All": "Vis alt",
   "Show Both Libraries": "Vis begge biblioteker",
+  "Show Less": "Vis mindre",
   "Show account and sync details": "Vis konto- og synkroniseringsdetaljer",
   "Show in Places": "Vis i Steder",
   "Show newest photos": "Vis nyeste billeder",
@@ -995,6 +1009,7 @@
   "Syncing your library…": "Synkroniserer dit bibliotek…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "Synkronisering, overførsler og indeksering gøres færdige i baggrunden, hvorefter Chitra afslutter.",
   "TIFF": "TIFF",
+  "Text": "Tekst",
   "Text in photos: %1": "Tekst i fotos: %1",
   "That code isn’t right. Try again.": "Koden er forkert. Prøv igen.",
   "The app chooser couldn’t be opened.": "Appvælgeren kunne ikke åbnes.",
@@ -1036,6 +1051,7 @@
   "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "Miniaturer fra %1 og frem beholdes. Ældre hentes igen, når du ser dem.",
   "Time-lapse": "Time-lapse",
   "Today": "I dag",
+  "Together": "Sammen",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "For mange af disse fotos skal stadig downloades, før de kan trækkes. Træk færre, eller brug Eksportér.",
   "Too many photos to copy at once. Export them instead.": "Der er for mange fotos til at kopiere på én gang. Eksportér dem i stedet.",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Prøv en dato, et sted, et album eller en type som videoer. I dit eget bibliotek kan du også søge på det, fotoene viser.",
@@ -1101,6 +1117,10 @@
   "Zoom the map": "Zoom kortet",
   "Zoom to Fit": "Tilpas til vindue",
   "Zoom to fit, then close": "Tilpas zoom, og luk derefter",
+  "all %Ln": {
+    "one": "alle %Ln",
+    "other": "alle %Ln"
+  },
   "and": "og",
   "and %1": "og %1",
   "iCloud Photos for Linux": "iCloud-fotos til Linux",
@@ -1129,6 +1149,10 @@
   "iCloud sign-in expired": "iCloud-login er udløbet",
   "iCloud status: %1": "iCloud-status: %1",
   "iCloud sync unavailable": "iCloud-synkronisering ikke tilgængelig",
+  "in %Ln": {
+    "one": "i %Ln",
+    "other": "i %Ln"
+  },
   "or": "eller",
   "or %1": "eller %1",
   "photos of “%1”": "fotos af “%1”",

@@ -3469,7 +3469,7 @@ private slots:
                         " (2, 'Zephyrine QUILLÓN' || char(10) || 'kir 7 x harbour market'), (3, 'zebra');"
                         "WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i + 1 FROM n WHERE i < 12000) "
                         "INSERT INTO embeddings (source_id, asset_id, image_key, vector) SELECT 'icloud', 'p' || i, 0, x'0000003c00000000' FROM n;"
-                        "INSERT INTO ocr SELECT rowid, 'icloud', asset_id FROM embeddings WHERE rowid BETWEEN 4 AND 32;"
+                        "INSERT INTO ocr (id, source_id, asset_id) SELECT rowid, 'icloud', asset_id FROM embeddings WHERE rowid BETWEEN 4 AND 32;"
                         "INSERT INTO ocr_text (rowid, text) SELECT id, CASE WHEN id < 32 THEN 'harbour market' ELSE 'market' END FROM ocr WHERE id > 3;"
                         "COMMIT;"));
         const qfloat16 one[4] = {qfloat16(1.f), qfloat16(0.f), qfloat16(0.f), qfloat16(0.f)};
@@ -3553,7 +3553,7 @@ private slots:
         // #596: while the vectors are made again for another model, the text of every photo is still here, and a
         // word is as rare as it was.
         QVERIFY(execSql(dir.filePath("index.db"),
-                        "INSERT INTO ocr SELECT rowid, 'icloud', asset_id FROM embeddings WHERE rowid > 32;"
+                        "INSERT INTO ocr (id, source_id, asset_id) SELECT rowid, 'icloud', asset_id FROM embeddings WHERE rowid > 32;"
                         "DELETE FROM embeddings WHERE rowid > 100;"));
         {
             chitra::IndexReader index(dir.path());
@@ -3694,7 +3694,7 @@ private slots:
         }
 
         // What the text of a photo adds comes first: now the last of the burst is the best one of its moment.
-        QVERIFY(execSql(indexPath, "INSERT INTO ocr VALUES (1, 'icloud', 'burst4'); INSERT INTO ocr_text (rowid, text) VALUES (1, 'zephyrine quillon');"
+        QVERIFY(execSql(indexPath, "INSERT INTO ocr (id, source_id, asset_id) VALUES (1, 'icloud', 'burst4'); INSERT INTO ocr_text (rowid, text) VALUES (1, 'zephyrine quillon');"
                                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000) "
                                    "INSERT INTO embeddings SELECT 'icloud', 'gone' || i, 0, x'0000003c00000000' FROM n;"));
         wanted.description = "zephyrine quillon";

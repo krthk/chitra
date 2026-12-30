@@ -375,6 +375,25 @@ class ShowcaseTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM face_crops").fetchone(), (crops,))
             self.assertEqual(len(list((session / "cache/chitra/faces").rglob("*.jpg"))), crops)
 
+    def test_info_preset_has_something_for_each_section(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            showcase.build_showcase_profile(ROOT, session)
+            showcase.stage_people(ROOT, session)
+            showcase.stage_details(session)
+            with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
+                newest, day = db.execute("SELECT asset_id, local_day FROM assets WHERE source_id = 'icloud' "
+                                         "ORDER BY capture_epoch_ms DESC LIMIT 1").fetchone()
+                days = [row[0] for row in db.execute("SELECT local_day FROM assets JOIN asset_towns ON asset_row = assets.rowid")]
+                self.assertGreater(days.count(day), 1)
+                self.assertGreater(len({other // 10000 for other in days}), 2)
+                self.assertEqual(db.execute("SELECT asset_id FROM asset_details WHERE direction IS NOT NULL").fetchall(), [(newest,)])
+            with closing(sqlite3.connect(session / "data/chitra/index.db")) as db:
+                self.assertEqual(db.execute("SELECT asset_id, COUNT(*) FROM face_names JOIN face_photos ON id = photo GROUP BY 1").fetchall(),
+                                 [(newest, 2)])
+                self.assertEqual(db.execute("SELECT asset_id FROM ocr JOIN ocr_text ON ocr_text.rowid = ocr.id").fetchall(), [(newest,)])
+
     def test_capture_shot_does_not_reuse_stale_output_png(self):
         showcase = load_showcase()
         with tempfile.TemporaryDirectory() as tmp:

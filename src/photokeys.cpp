@@ -26,6 +26,38 @@ std::string_view PhotoKeys::text(qsizetype part) const {
     return part % 2 == 0 ? std::string_view(m_text).substr(start, source - start) : std::string_view(m_text).substr(source, id - source);
 }
 
+std::string PhotoKeys::json() const {
+    std::string out;
+    out.reserve(size_t(size()) * 48 + 2);
+    const auto quoted = [&out](std::string_view text) {
+        out += '"';
+        for (const char c : text) {
+            if (c == '"' || c == '\\') {
+                out += '\\';
+                out += c;
+            } else if (static_cast<unsigned char>(c) < 0x20) {
+                static constexpr char hex[] = "0123456789abcdef";
+                out += "\\u00";
+                out += hex[c >> 4];
+                out += hex[c & 15];
+            } else {
+                out += c;
+            }
+        }
+        out += '"';
+    };
+    out += '[';
+    for (qsizetype at = 0; at < size(); ++at) {
+        out += at == 0 ? "[" : ",[";
+        quoted(source(at));
+        out += ',';
+        quoted(id(at));
+        out += ']';
+    }
+    out += ']';
+    return out;
+}
+
 void PhotoKeys::index() {
     m_slots = table();
 }

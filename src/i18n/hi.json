@@ -85,6 +85,10 @@
     "one": "%Ln फ़ोटो डिलीट किया गया",
     "other": "%Ln फ़ोटो डिलीट किए गए"
   },
+  "%Ln photos here that day": {
+    "one": "उस दिन यहाँ %Ln फ़ोटो",
+    "other": "उस दिन यहाँ %Ln फ़ोटो"
+  },
   "%Ln photos in view": {
     "one": "दृश्य में %Ln फ़ोटो",
     "other": "दृश्य में %Ln फ़ोटो"
@@ -273,6 +277,7 @@
   "All available photos are indexed.": "सभी उपलब्ध फ़ोटो इंडेक्स हो चुकी हैं।",
   "Allow changes to iCloud": "iCloud में बदलाव की अनुमति दें",
   "Already in “%1”.": "पहले से “%1” में है।",
+  "Also here in": "यहाँ इन वर्षों में भी",
   "Animated": "एनिमेटेड",
   "Another app wants to create this album in iCloud with %Ln items.": {
     "one": "कोई दूसरा प्रोग्राम iCloud में %Ln आइटम के साथ यह ऐल्बम बनाना चाहता है।",
@@ -305,6 +310,7 @@
   "Cache limit": "कैश सीमा",
   "Camera": "कैमरा",
   "Camera: %1": "कैमरा: %1",
+  "Cameras": "कैमरे",
   "Cancel": "रद्द करें",
   "Cancel Adding": "जोड़ना रद्द करें",
   "Cancel signs you out and keeps the old library, so you can still browse it offline.": "रद्द करें आपको साइन आउट करता है और पुरानी लाइब्रेरी सुरक्षित रखता है, ताकि आप इसे ऑफ़लाइन देख सकें।",
@@ -373,6 +379,7 @@
   },
   "Copied coordinates": "निर्देशांक कॉपी किए गए",
   "Copied photo to clipboard": "फ़ोटो क्लिपबोर्ड पर कॉपी हुआ",
+  "Copied text": "टेक्स्ट कॉपी किया गया",
   "Copied video to clipboard": "वीडियो क्लिपबोर्ड पर कॉपी हुआ",
   "Copy": "कॉपी करें",
   "Copy %Ln Photos": {
@@ -382,6 +389,7 @@
   "Copy Diagnostics": "डायग्नोस्टिक्स कॉपी करें",
   "Copy coordinates": "निर्देशांक कॉपी करें",
   "Copy photo or video to clipboard": "फ़ोटो या वीडियो क्लिपबोर्ड पर कॉपी करें",
+  "Copy text": "टेक्स्ट कॉपी करें",
   "Couldn’t add these files to iCloud.": "ये फ़ाइलें iCloud में नहीं जोड़ी जा सकीं।",
   "Couldn’t clear the old library. See Diagnostics for details.": "पुरानी लाइब्रेरी साफ़ नहीं हो सकी। विवरण के लिए डायग्नोस्टिक्स देखें।",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra को %1 या %2 से कनेक्ट नहीं किया जा सका।",
@@ -415,6 +423,7 @@
   "Couldn’t open %1. %2": "%1 नहीं खुल सका। %2",
   "Couldn’t open %1. Is there an app for text files?": "%1 नहीं खुल सका। क्या टेक्स्ट फ़ाइलों के लिए कोई ऐप है?",
   "Couldn’t open the file picker: %1": "फ़ाइल चयनकर्ता नहीं खुल सका: %1",
+  "Couldn’t open the link. Is there an app for it?": "लिंक नहीं खुल सका। क्या इसके लिए कोई ऐप है?",
   "Couldn’t play this video.": "यह वीडियो नहीं चल सका।",
   "Couldn’t play this video. %1": "यह वीडियो नहीं चल सका। %1",
   "Couldn’t prepare the photos for dragging.": "ड्रैग करने के लिए फ़ोटो तैयार नहीं हो सके।",
@@ -476,6 +485,7 @@
   "Delete…": "डिलीट करें…",
   "Deselect": "चयन हटाएँ",
   "Deselect Day": "दिन का चयन हटाएँ",
+  "Details": "विवरण",
   "Diagnostics": "डायग्नोस्टिक्स",
   "Diagnostics & Cache": "डायग्नोस्टिक्स और कैश",
   "Diagnostics and cache": "डायग्नोस्टिक्स और कैश",
@@ -656,6 +666,7 @@
   "Large (2048 px)": "बड़ा (2048 px)",
   "Larger, smaller or automatic thumbnails": "थंबनेल बड़े, छोटे या अपने-आप करें",
   "Last Updated": "अंतिम अपडेट",
+  "Less": "कम",
   "Letter": "लेटर",
   "Library": "लाइब्रेरी",
   "Library on this computer": "इस कंप्यूटर पर लाइब्रेरी",
@@ -780,6 +791,7 @@
   "Photos with a location appear here as your library syncs.": "लाइब्रेरी सिंक होने के साथ लोकेशन वाली फ़ोटो यहाँ दिखती हैं।",
   "Photos you open still download": "आपकी खोली गई फ़ोटो अब भी डाउनलोड होती हैं",
   "Pinned": "पिन किया गया",
+  "Place": "जगह",
   "Place: %1": "जगह: %1",
   "Places": "स्थान",
   "Play": "चलाएँ",
@@ -904,7 +916,9 @@
   "Shared Albums": "शेयर किए गए ऐल्बम",
   "Shared Library": "शेयर की गई लाइब्रेरी",
   "Show": "दिखाएँ",
+  "Show All": "सभी दिखाएँ",
   "Show Both Libraries": "दोनों लाइब्रेरी दिखाएँ",
+  "Show Less": "कम दिखाएँ",
   "Show account and sync details": "खाते और सिंक का विवरण दिखाएँ",
   "Show in Places": "स्थान में दिखाएँ",
   "Show newest photos": "नवीनतम फ़ोटो दिखाएँ",
@@ -995,6 +1009,7 @@
   "Syncing your library…": "आपकी लाइब्रेरी सिंक हो रही है…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "सिंक, अपलोड और इंडेक्सिंग बैकग्राउंड में पूरी होती है, फिर Chitra बंद हो जाता है।",
   "TIFF": "TIFF",
+  "Text": "टेक्स्ट",
   "Text in photos: %1": "फ़ोटो में टेक्स्ट: %1",
   "That code isn’t right. Try again.": "यह कोड सही नहीं है। फिर से कोशिश करें।",
   "The app chooser couldn’t be opened.": "ऐप चुनने वाली विंडो नहीं खुल सकी।",
@@ -1036,6 +1051,7 @@
   "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "%1 से आगे के थंबनेल रखे जाते हैं। पुराने थंबनेल देखने पर फिर डाउनलोड होते हैं।",
   "Time-lapse": "टाइम-लैप्स",
   "Today": "आज",
+  "Together": "साथ में",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "इनमें से बहुत से फ़ोटो ड्रैग करने के लिए अभी डाउनलोड होने बाकी हैं। कम फ़ोटो ड्रैग करें या एक्सपोर्ट का उपयोग करें।",
   "Too many photos to copy at once. Export them instead.": "एक बार में कॉपी करने के लिए फ़ोटो बहुत ज़्यादा हैं। इसके बजाय उन्हें एक्सपोर्ट करें।",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "कोई तारीख, जगह, ऐल्बम या वीडियो जैसा प्रकार आज़माएँ। अपनी लाइब्रेरी में आप फ़ोटो में क्या है, उससे भी खोज सकते हैं।",
@@ -1101,6 +1117,10 @@
   "Zoom the map": "मानचित्र ज़ूम करें",
   "Zoom to Fit": "विंडो में फ़िट करें",
   "Zoom to fit, then close": "स्क्रीन में फ़िट करें, फिर बंद करें",
+  "all %Ln": {
+    "one": "सभी %Ln",
+    "other": "सभी %Ln"
+  },
   "and": "और",
   "and %1": "और %1",
   "iCloud Photos for Linux": "Linux के लिए iCloud फ़ोटो",
@@ -1129,6 +1149,10 @@
   "iCloud sign-in expired": "iCloud साइन-इन की अवधि खत्म हो गई",
   "iCloud status: %1": "iCloud स्थिति: %1",
   "iCloud sync unavailable": "iCloud सिंक उपलब्ध नहीं है",
+  "in %Ln": {
+    "one": "%Ln में",
+    "other": "%Ln में"
+  },
   "or": "या",
   "or %1": "या %1",
   "photos of “%1”": "“%1” की तस्वीरें",

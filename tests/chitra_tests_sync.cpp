@@ -2789,7 +2789,7 @@ exit 1
         rig.backend->openViewer(rig.index("P4"));
         chitra::InfoPanel *info = rig.backend->info();
         info->setOpen(true);
-        QTRY_COMPARE(info->details().value("albums").toString(), QString("Trip"));
+        QTRY_COMPARE(info->details().value("albums").toList().value(0).toMap().value("name").toString(), QString("Trip"));
         rig.backend->deleteAlbum("TRIP");
         QTRY_COMPARE(rig.backend->noticeMessage(), QString("Deleted “Trip”."));
         QVERIFY(rig.backend->viewerOpen());
@@ -2828,7 +2828,7 @@ exit 1
         QVERIFY(rig.backend->viewerOpen());
         chitra::InfoPanel *info = rig.backend->info();
         info->setOpen(true);
-        QTRY_COMPARE(info->details().value("albums").toString(), QString("Trip"));
+        QTRY_COMPARE(info->details().value("albums").toList().value(0).toMap().value("name").toString(), QString("Trip"));
 
         QSignalSpy pending(rig.backend.get(), &chitra::Backend::deletingAlbumChanged);
         rig.backend->deleteAlbum("TRIP");
@@ -2853,7 +2853,7 @@ exit 1
         QCOMPARE(listed(), (QStringList{"FOLD", "INNER"})); // the catalog says the same
         rig.backend->openViewer(rig.index("P4")); // Info no longer names the album it read before
         QTRY_VERIFY(info->details().value("ready").toBool());
-        QCOMPARE(info->details().value("albums").toString(), QString());
+        QVERIFY(!info->details().contains("albums"));
         rig.backend->closeViewer();
 
         // Nor does a list that was read before the deletion bring it back.

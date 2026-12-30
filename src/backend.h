@@ -516,11 +516,17 @@ public:
     Q_INVOKABLE void revertSearch() { cancelSearch(); } // the field says again what the photos are of
     // The photos someone in People is in: a search for that person.
     Q_INVOKABLE void openPerson(const QString &personId, const QString &name);
+    // From the Info panel: the photos with all of these people ({id, name}), those of a town on some days, and a
+    // link that a photo's text has.
+    Q_INVOKABLE void openTogether(const QVariantList &people);
+    Q_INVOKABLE void openTown(const QString &town, int firstDay, int lastDay);
+    Q_INVOKABLE void openTextLink(const QString &url);
     Q_INVOKABLE void toggleAlbumFolder(const QString &albumId);
     Q_INVOKABLE void openMap();
     // Places centred on one spot (the info panel's map thumbnail), from the grid or viewer.
     Q_INVOKABLE void showOnMap(double latitude, double longitude);
     Q_INVOKABLE void copyInfoCoordinates();
+    Q_INVOKABLE void copyInfoText(const QString &text);
     Q_INVOKABLE void openViewer(int flatIndex);
     Q_INVOKABLE void openViewerForKeys(const QStringList &compositeKeys, int startIndex = 0);
     // Answers what other processes ask the running app for: `chitra show`, `chitra export` (#18)
@@ -1193,6 +1199,7 @@ private:
     int findPendingUploadTarget(const QString &targetKey, const AssetLocator &hint) const;
     int m_selectionRevision = 0;
     int m_infoSelectionRevision = -1; // selection the Info drawer last summarised, or -1
+    void forgetInfo(bool summary = true); // what the Info drawer read, and reads it again once for a burst of changes
     AssetLocator m_infoSole;          // the one photo left selected after Select All
     int m_infoSoleRevision = -1;      // selection m_infoSole was found for, or -1
 

@@ -6,34 +6,48 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QLocale>
+#include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
 
 #include <algorithm>
 #include <cmath>
 
 #include "basemap.h"
-#include "cachemanager.h"
-#include "catalogdb.h"
 #include "exifreader.h"
+#include "recorder.h"
 #include "settingsstore.h"
 
 // details keys
 //   key           compositeKey of the photo described ("" for a selection summary)
 //   multi         true for a selection summary
-//   ready         the worker's part (place, location, albums, camera) has arrived
+//   ready         the worker's part has arrived: with the drawer closed place and location, else all but years
 //   dateText, timeText, offsetText   capture date/time in the capture's own timezone
 //   addedText, filename, sizeText, formatText, durationText
 //   isFavorite, isLivePhoto, isEdited, isVideo
 //   library       "personal" | "shared" | "" (not an iCloud library photo)
-//   place, latitude, longitude, gpsText, albums
+//   day           local_day (yyyymmdd), or 0
+//   place, latitude, longitude, gpsText
+//   direction     the camera faced, in degrees clockwise from north
+//   people        [{id, name, picture, box}] from left to right; box {x, y, width, height} in shares of the
+//                 picture, missing when that isn't what was looked at; boxAspect: width by height of what was
+//   text, links   what the index read in it, and [{label, url}] in that
+//   albums        [{source, id, name, picture, count}]
+//   town, thatDay  the town searches find it by, and how many photos were taken there that day
+//   years         other years with photos in the town, the newest last
 //   camera, lens, aperture, shutter, iso, focal, bias   (EXIF; missing when unknown)
-// selection summary: count, photos, videos, dateRange, places
+// selection summary: count, photos, videos, dateRange, places,
+//   people, albums, cameras   [{id, source, name, picture, count}], the most common first
 
 namespace chitra {
 
 namespace {
 
 const QString kOpenKey = QStringLiteral("ui/info_panel_open");
+const QString kFileOpenKey = QStringLiteral("ui/info_file_open");
+
+// What is read next: the photo on screen before its neighbours, and the other years after all of them.
+constexpr int kShownFirst = 1, kReadAhead = 0, kYearsLast = -1;
 
 qint64 nowMs() {
     return QDateTime::currentMSecsSinceEpoch();
@@ -87,14 +101,24 @@ QVariantMap exifMap(const ExifInfo &e) {
     return m;
 }
 
+QVariantList countsList(const QVector<InfoReader::Count> &counts) {
+    QVariantList list;
+    for (const InfoReader::Count &c : counts) {
+        list.append(QVariantMap{{QStringLiteral("id"), c.id}, {QStringLiteral("source"), c.sourceId}, {QStringLiteral("name"), c.name},
+                                {QStringLiteral("picture"), c.picture}, {QStringLiteral("count"), c.photos}});
+    }
+    return list;
+}
+
 } // namespace
 
-InfoPanel::InfoPanel(CatalogDb *db, CacheManager *cache, SettingsStore *settings, QObject *parent)
-    : QObject(parent), m_db(db), m_cache(cache), m_settings(settings) {
+InfoPanel::InfoPanel(const QString &dataDir, const QString &cacheDir, SettingsStore *settings, QObject *parent)
+    : QObject(parent), m_reader(dataDir, cacheDir), m_settings(settings) {
     // One worker keeps lookups in request order; it exits when idle (no resident thread).
     m_pool.setMaxThreadCount(1);
     m_pool.setExpiryTimeout(5000);
     m_open = m_settings->value(kOpenKey, false).toBool();
+    m_fileOpen = m_settings->value(kFileOpenKey, false).toBool();
     if (qApp)
         qApp->installEventFilter(this);
 }
@@ -102,6 +126,9 @@ InfoPanel::InfoPanel(CatalogDb *db, CacheManager *cache, SettingsStore *settings
 InfoPanel::~InfoPanel() {
     if (qApp)
         qApp->removeEventFilter(this);
+    ++m_fetchGeneration;
+    ++m_selectionGeneration;
+    ++m_yearsGeneration;
     m_pool.waitForDone();
 }
 
@@ -110,6 +137,14 @@ void InfoPanel::setOpen(bool open) {
         return;
     m_open = open;
     emit openChanged();
+}
+
+void InfoPanel::setFileOpen(bool open) {
+    if (m_fileOpen == open)
+        return;
+    m_fileOpen = open;
+    m_settings->setValue(kFileOpenKey, open);
+    emit fileOpenChanged();
 }
 
 void InfoPanel::persistOpen() {
@@ -190,6 +225,7 @@ QVariantMap InfoPanel::immediateDetails(const LightAsset &a) {
         {QStringLiteral("key"), a.compositeKey()},
         {QStringLiteral("multi"), false},
         {QStringLiteral("ready"), false},
+        {QStringLiteral("day"), a.localDay},
         {QStringLiteral("filename"), a.filename},
         {QStringLiteral("formatText"), formatName(a.filename)},
         {QStringLiteral("sizeText"), sizeText(a)},
@@ -213,50 +249,101 @@ QVariantMap InfoPanel::immediateDetails(const LightAsset &a) {
     return d;
 }
 
-void InfoPanel::mergeFetched(QVariantMap &d, const Fetched &f) {
-    d.insert(QStringLiteral("ready"), true);
-    if (f.hasLocation) {
-        d.insert(QStringLiteral("latitude"), f.latitude);
-        d.insert(QStringLiteral("longitude"), f.longitude);
-        d.insert(QStringLiteral("gpsText"), gpsText(f.latitude, f.longitude));
+QVariantList InfoPanel::linksIn(const QString &text) {
+    static const QRegularExpression address(
+        QStringLiteral("\\b(?<web>https?://[^\\s<>\"“”«»{}|\\\\^`]+)"
+                       "|(?<![\\w.%+-])(?<mail>[a-z0-9._%+-]{1,64}@(?:[a-z0-9-]{1,63}\\.){1,8}[a-z]{2,63})(?![\\w-])"),
+        QRegularExpression::CaseInsensitiveOption);
+    QVariantList links;
+    QSet<QString> seen;
+    for (auto it = address.globalMatch(text); it.hasNext() && links.size() < kLinks;) {
+        const QRegularExpressionMatch match = it.next();
+        QString label = match.captured(QStringLiteral("mail"));
+        QUrl url;
+        if (!label.isEmpty()) {
+            url.setScheme(QStringLiteral("mailto"));
+            url.setPath(label);
+        } else {
+            QString web = match.captured(QStringLiteral("web"));
+            // The end of the sentence it stands in, not of the address.
+            while (QStringLiteral(".,;:!?'’*…").contains(web.back()) || (web.endsWith(QLatin1Char(')')) && !web.contains(QLatin1Char('(')))
+                   || (web.endsWith(QLatin1Char(']')) && !web.contains(QLatin1Char('['))))
+                web.chop(1);
+            url = QUrl(web, QUrl::StrictMode);
+            // A name before the host is there to look like another host.
+            if (!url.isValid() || !url.host().contains(QLatin1Char('.')) || !url.userInfo().isEmpty())
+                continue;
+            label = url.toString(QUrl::FullyEncoded);
+        }
+        const QString target = url.toString(QUrl::FullyEncoded);
+        if (seen.contains(target))
+            continue;
+        seen.insert(target);
+        links.append(QVariantMap{{QStringLiteral("label"), label}, {QStringLiteral("url"), target}});
     }
-    if (!f.place.isEmpty())
-        d.insert(QStringLiteral("place"), f.place);
-    if (f.albums.isEmpty())
-        d.remove(QStringLiteral("albums")); // a read after the albums changed may find none
-    else
-        d.insert(QStringLiteral("albums"), f.albums.join(QStringLiteral(", ")));
-    d.insert(f.exif);
+    return links;
 }
 
-InfoPanel::Fetched InfoPanel::fetch(const LightAsset &a) const {
+QString InfoPanel::placeAt(double latitude, double longitude) const {
+    Basemap *basemap = m_basemap.load();
+    return basemap ? basemap->nearestPlaceName(latitude, longitude) : QString();
+}
+
+InfoPanel::Fetched InfoPanel::fetch(const LightAsset &a, Library library, bool full, quint64 generation) {
+    if (m_forgetPeople.exchange(false))
+        m_reader.forgetPeople();
+    m_reader.setStop([this, generation] { return generation != m_fetchGeneration.load(); });
+    const InfoReader::Photo photo = m_reader.photo(a, library, full);
     Fetched f;
-    QString editedChecksum = a.editedChecksum;
-    if (m_db) {
-        const CatalogDb::AssetExtras x = m_db->loadAssetExtras(a.sourceId, a.assetId);
-        if (x.found)
-            editedChecksum = x.editedChecksum;
-        f.albums = x.albumTitles;
-        if (x.latitude && x.longitude && !(*x.latitude == 0 && *x.longitude == 0)) {
-            f.hasLocation = true;
-            f.latitude = *x.latitude;
-            f.longitude = *x.longitude;
-            if (Basemap *bm = m_basemap.load())
-                f.place = bm->nearestPlaceName(f.latitude, f.longitude);
-        }
+    f.full = full;
+    f.hadThumbnail = photo.hadThumbnail;
+    f.town = photo.town;
+    QVariantMap &d = f.details;
+    const auto put = [&d](const char *key, const QVariant &value) { d.insert(QLatin1String(key), value); };
+    if (photo.latitude) {
+        put("latitude", *photo.latitude);
+        put("longitude", *photo.longitude);
+        put("gpsText", gpsText(*photo.latitude, *photo.longitude));
+        if (const QString place = placeAt(*photo.latitude, *photo.longitude); !place.isEmpty())
+            put("place", place);
     }
-    if (m_cache && !a.isVideo()) {
-        // Video posters carry no camera tags.
-        const QString thumbKey = a.thumbChecksum.isEmpty() ? a.compositeKey() : a.thumbChecksum;
-        const QString path = m_cache->lookupPath(thumbKey, CacheTier::Thumb, false);
-        f.hadThumbnail = !path.isEmpty();
-        ExifInfo e = ExifReader::readFile(path);
-        if (!e.hasCamera()) {
-            const QString displayKey = editedChecksum.isEmpty() ? a.compositeKey() : editedChecksum;
-            e = ExifReader::readFile(m_cache->lookupPath(displayKey, CacheTier::Display, false));
-        }
-        f.exif = exifMap(e);
+    if (!full)
+        return f;
+    if (photo.direction)
+        put("direction", *photo.direction);
+    if (!photo.town.isEmpty()) {
+        put("town", photo.town);
+        put("thatDay", photo.thatDay);
     }
+    if (!photo.people.isEmpty()) {
+        QVariantList people;
+        for (const InfoReader::Person &p : photo.people) {
+            QVariantMap person{{QStringLiteral("id"), p.id}, {QStringLiteral("name"), p.name}, {QStringLiteral("picture"), p.face}};
+            if (!p.box.isEmpty())
+                person.insert(QStringLiteral("box"), QVariantMap{{QStringLiteral("x"), p.box.x()}, {QStringLiteral("y"), p.box.y()},
+                                                                 {QStringLiteral("width"), p.box.width()}, {QStringLiteral("height"), p.box.height()}});
+            people.append(person);
+        }
+        put("people", people);
+        put("boxAspect", photo.boxAspect);
+    }
+    if (!photo.text.isEmpty()) {
+        put("text", photo.text);
+        if (const QVariantList links = linksIn(photo.text); !links.isEmpty())
+            put("links", links);
+    }
+    if (!photo.albums.isEmpty()) {
+        QVariantList albums;
+        for (const InfoReader::Album &album : photo.albums) {
+            albums.append(QVariantMap{{QStringLiteral("source"), album.sourceId}, {QStringLiteral("id"), album.id},
+                                      {QStringLiteral("name"), album.title}, {QStringLiteral("picture"), album.cover},
+                                      {QStringLiteral("count"), album.count}});
+        }
+        put("albums", albums);
+    }
+    d.insert(exifMap(photo.exif));
+    if (!photo.problem.isEmpty())
+        rec::log(QStringLiteral("Info left out people and text: %1").arg(photo.problem));
     return f;
 }
 
@@ -268,37 +355,86 @@ void InfoPanel::cachePut(const QString &key, const Fetched &f) {
         m_fetched.remove(m_fetchOrder.takeFirst());
 }
 
-void InfoPanel::request(const LightAsset &a) {
-    const QString key = a.compositeKey();
-    if (m_fetched.contains(key) || m_inFlight.contains(key))
-        return;
-    m_inFlight.insert(key);
-    QPointer<InfoPanel> self(this);
-    m_pool.start([self, this, a, key, generation = m_fetchGeneration.load()] {
-        // `this` outlives the job: the destructor and setBasemap(nullptr) wait for the pool.
-        if (generation != m_fetchGeneration.load())
-            return; // still queued when the albums changed: a burst of changes reads the photo once
-        const Fetched f = fetch(a);
-        QMetaObject::invokeMethod(
-            self.data(),
-            [self, key, f, generation] {
-                if (self)
-                    self->onFetched(key, f, generation);
-            },
-            Qt::QueuedConnection);
-    });
+bool InfoPanel::hasRead(const QString &key) const {
+    const auto it = m_fetched.constFind(key);
+    return it != m_fetched.cend() && (it->full || !m_open);
 }
 
-void InfoPanel::onFetched(const QString &key, const Fetched &f, quint64 generation) {
-    if (generation != m_fetchGeneration.load())
-        return; // read before the albums changed; a new read is on its way if it is shown
-    m_inFlight.remove(key);
-    cachePut(key, f);
-    if (key != m_subjectKey || m_details.value(QStringLiteral("key")).toString() != key)
+void InfoPanel::request(const LightAsset &a, int priority) {
+    const QString key = a.compositeKey();
+    // What is on its way may be less than is asked for now, or wait behind the neighbours of photos long passed.
+    const QString readAhead = key + (m_open ? QLatin1Char('+') : QLatin1Char('-')), first = readAhead + QLatin1Char('!');
+    if (hasRead(key) || m_inFlight.contains(first) || (priority == kReadAhead && m_inFlight.contains(readAhead)))
         return;
-    QVariantMap d = m_details;
-    mergeFetched(d, f);
+    const QString asked = priority == kReadAhead ? readAhead : first;
+    m_inFlight.insert(asked);
+    m_pool.start([this, a, key, asked, library = m_library, full = m_open, generation = m_fetchGeneration.load()] {
+        // `this` outlives the job: the destructor and setBasemap(nullptr) wait for the pool.
+        if (generation != m_fetchGeneration.load())
+            return; // still queued when something changed: a burst of changes reads the photo once
+        const Fetched f = fetch(a, library, full, generation);
+        QMetaObject::invokeMethod(this, [this, key, asked, f, generation] {
+            if (generation != m_fetchGeneration.load())
+                return; // read before the change; a new read is on its way if it is shown
+            m_inFlight.remove(asked);
+            onFetched(key, f);
+        }, Qt::QueuedConnection);
+    }, priority);
+}
+
+void InfoPanel::onFetched(const QString &key, const Fetched &f) {
+    if (hasRead(key) && !f.full)
+        return; // the drawer opened meanwhile
+    cachePut(key, f);
+    if (key != m_subjectKey)
+        return;
+    m_shown = f;
+    publishSubject();
+    requestYears();
+}
+
+// The photo's details as far as they are known.
+void InfoPanel::publishSubject() {
+    QVariantMap d = immediateDetails(m_subject);
+    if (m_shown) {
+        d.insert(m_shown->details);
+        d.insert(QStringLiteral("ready"), m_shown->full || !m_open);
+        QVariantList years;
+        for (const int year : m_years.value(m_shown->town).years) {
+            if (year != m_subject.localDay / 10000)
+                years.append(year);
+        }
+        if (!years.isEmpty())
+            d.insert(QStringLiteral("years"), years);
+    }
     publish(std::move(d));
+}
+
+void InfoPanel::requestYears() {
+    const QString town = m_open && m_shown ? m_shown->town : QString();
+    if (town == m_yearsAsked)
+        return; // the same town again: let it finish
+    ++m_yearsGeneration; // stops the last one's
+    m_yearsAsked = town;
+    if (town.isEmpty())
+        return;
+    m_pool.start([this, town, known = m_years.value(town), library = m_library, generation = m_yearsGeneration.load()] {
+        const auto stopped = [this, generation] { return generation != m_yearsGeneration.load(); };
+        if (stopped())
+            return;
+        m_reader.setStop(stopped);
+        const std::optional<InfoReader::Years> years = m_reader.years(town, library, known);
+        QMetaObject::invokeMethod(this, [this, town, years, stopped] {
+            if (stopped())
+                return;
+            m_yearsAsked.clear();
+            if (!years)
+                return;
+            m_years.insert(town, *years);
+            if (m_shown && m_shown->town == town)
+                publishSubject();
+        }, Qt::QueuedConnection);
+    }, kYearsLast);
 }
 
 void InfoPanel::publish(QVariantMap details) {
@@ -318,46 +454,63 @@ void InfoPanel::setSubject(const LightAsset &asset, const QVector<LightAsset> &n
     m_selectionFirstDay = 0;
     m_selectionLastDay = 0;
     const QString key = asset.compositeKey();
+    if (key != m_subjectKey)
+        m_shown.reset();
     m_subjectKey = key;
     m_subject = asset;
-    QVariantMap d = immediateDetails(asset);
     if (auto it = m_fetched.constFind(key); it != m_fetched.constEnd()) {
-        mergeFetched(d, *it);
+        m_shown = *it;
         // Most recently used goes to the back of the LRU.
         m_fetchOrder.removeOne(key);
         m_fetchOrder.push_back(key);
-    } else {
-        request(asset);
     }
-    publish(std::move(d));
+    publishSubject();
+    if (hasRead(key))
+        requestYears();
+    else
+        request(asset, kShownFirst);
     for (const LightAsset &n : neighbours)
-        request(n);
+        request(n, kReadAhead);
 }
 
 void InfoPanel::thumbnailArrived(const QString &compositeKey) {
     const auto it = m_fetched.constFind(compositeKey);
-    if (it == m_fetched.constEnd() || it->hadThumbnail)
+    if (it == m_fetched.constEnd() || it->hadThumbnail || !it->full)
         return;
     m_fetched.remove(compositeKey);
     m_fetchOrder.removeOne(compositeKey);
     // The section fills in when the new read lands; what is shown stays until then.
     if (compositeKey == m_subjectKey)
-        request(m_subject);
+        request(m_subject, kShownFirst);
 }
 
-void InfoPanel::albumsChanged() {
+void InfoPanel::forget(bool summary) {
     ++m_fetchGeneration;
     m_fetched.clear();
     m_fetchOrder.clear();
     m_inFlight.clear();
-    // What is shown stays until the new read lands, as after a thumbnail arrives.
-    if (!m_subjectKey.isEmpty())
-        request(m_subject);
+    if (summary)
+        m_selectionHash = 0;
+    m_forgetPeople = true;
+    ++m_yearsGeneration; // those being read may be from before the change
+    m_yearsAsked.clear();
+    for (InfoReader::Years &years : m_years)
+        years.revision = 0; // which doesn't move when photos get their town
+}
+
+void InfoPanel::setLibrary(Library library) {
+    if (std::exchange(m_library, library) == library)
+        return;
+    m_years.clear();
+    forget(false);
 }
 
 void InfoPanel::clearSubject() {
     ++m_selectionGeneration;
+    ++m_yearsGeneration;
+    m_yearsAsked.clear();
     m_subjectKey.clear();
+    m_shown.reset();
     m_selectionHash = 0;
     m_selectionFirstDay = 0;
     m_selectionLastDay = 0;
@@ -366,19 +519,7 @@ void InfoPanel::clearSubject() {
 
 void InfoPanel::reformatDates() {
     if (!m_subjectKey.isEmpty()) {
-        // Preserve already-published fetched fields (place, EXIF, albums, ready) even if
-        // thumbnailArrived() temporarily evicted m_subjectKey from m_fetched while refreshing.
-        QVariantMap d = m_details;
-        const QVariantMap fresh = immediateDetails(m_subject);
-        for (const QLatin1String field : {QLatin1String("sizeText"), QLatin1String("dateText"),
-                                          QLatin1String("timeText"), QLatin1String("offsetText"),
-                                          QLatin1String("addedText")}) {
-            if (fresh.contains(field))
-                d.insert(field, fresh.value(field));
-            else
-                d.remove(field);
-        }
-        publish(std::move(d));
+        publishSubject();
         return;
     }
     if (m_details.value(QStringLiteral("multi")).toBool() && m_selectionFirstDay > 0) {
@@ -390,6 +531,9 @@ void InfoPanel::reformatDates() {
 
 void InfoPanel::setSelection(const GridPhotos &photos) {
     m_subjectKey.clear();
+    m_shown.reset();
+    ++m_yearsGeneration;
+    m_yearsAsked.clear();
     size_t hash = qHash(photos.items.size());
     for (const GridAsset &a : photos.items) {
         const std::string_view source = photos.text.source(a), id = photos.text.field(a, GridText::AssetId);
@@ -398,9 +542,12 @@ void InfoPanel::setSelection(const GridPhotos &photos) {
     }
     hash = hash ? hash : 1;
     // Catalog refreshes during a sync re-send the same selection; keep its summary.
-    if (hash == m_selectionHash && m_details.value(QStringLiteral("multi")).toBool())
+    const bool shown = m_details.value(QStringLiteral("multi")).toBool();
+    if (hash == m_selectionHash && shown)
         return;
-    m_selectionHash = hash;
+    // After forget() the same photos keep their summary until it is read again.
+    const bool again = shown && m_selectionHash == 0 && hash == m_summarisedHash;
+    m_selectionHash = m_summarisedHash = hash;
     const quint64 generation = ++m_selectionGeneration;
     int videos = 0;
     int first = 0, last = 0;
@@ -413,7 +560,7 @@ void InfoPanel::setSelection(const GridPhotos &photos) {
     }
     m_selectionFirstDay = first;
     m_selectionLastDay = last;
-    publish(QVariantMap{
+    QVariantMap known{
         {QStringLiteral("key"), QString()},
         {QStringLiteral("multi"), true},
         {QStringLiteral("ready"), false},
@@ -421,46 +568,34 @@ void InfoPanel::setSelection(const GridPhotos &photos) {
         {QStringLiteral("photos"), photos.size() - videos},
         {QStringLiteral("videos"), videos},
         {QStringLiteral("dateRange"), dayRangeText(first, last)},
-    });
+    };
+    if (!again)
+        publish(known);
 
-    // Places covered: the three most common, read on the worker.
-    QPointer<InfoPanel> self(this);
-    m_pool.start([self, this, photos, generation] {
-        QHash<QString, int> counts;
-        Basemap *bm = m_basemap.load();
-        for (int i = 0; i < photos.size(); ++i) {
-            if (!m_db || !bm || m_selectionGeneration.load() != generation)
-                break;
-            const GridPhoto a = photos.photo(i);
-            const CatalogDb::AssetExtras x = m_db->loadAssetExtras(a.sourceId(), a.assetId(), false);
-            if (x.latitude && x.longitude && !(*x.latitude == 0 && *x.longitude == 0)) {
-                const QString place = bm->nearestPlaceName(*x.latitude, *x.longitude);
-                if (!place.isEmpty())
-                    ++counts[place];
-            }
-        }
-        QStringList places = counts.keys();
-        std::sort(places.begin(), places.end(), [&counts](const QString &a, const QString &b) {
-            return counts.value(a) != counts.value(b) ? counts.value(a) > counts.value(b) : a < b;
-        });
-        const bool more = places.size() > 3;
-        places = places.mid(0, 3);
-        QString text = places.join(QStringLiteral(", "));
-        if (more)
-            text += QStringLiteral(", …");
-        QMetaObject::invokeMethod(
-            self.data(),
-            [self, generation, text] {
-                if (!self || self->m_selectionGeneration.load() != generation)
-                    return;
-                QVariantMap d = self->m_details;
-                d.insert(QStringLiteral("ready"), true);
-                if (!text.isEmpty())
-                    d.insert(QStringLiteral("places"), text);
-                self->publish(std::move(d));
-            },
-            Qt::QueuedConnection);
-    });
+    m_pool.start([this, photos, known, generation]() mutable {
+        const auto stopped = [this, generation] { return m_selectionGeneration.load() != generation; };
+        if (stopped())
+            return;
+        if (m_forgetPeople.exchange(false))
+            m_reader.forgetPeople();
+        m_reader.setStop(stopped);
+        const InfoReader::Summary summary = m_reader.summary(photos, [this](double lat, double lon) { return placeAt(lat, lon); });
+        QStringList places;
+        for (const InfoReader::Count &place : summary.places.mid(0, 3))
+            places.append(place.name);
+        if (summary.places.size() > 3)
+            places.append(QStringLiteral("…"));
+        known.insert(QStringLiteral("ready"), true);
+        if (!places.isEmpty())
+            known.insert(QStringLiteral("places"), places.join(QStringLiteral(", ")));
+        known.insert(QStringLiteral("people"), countsList(summary.people));
+        known.insert(QStringLiteral("albums"), countsList(summary.albums));
+        known.insert(QStringLiteral("cameras"), countsList(summary.cameras));
+        QMetaObject::invokeMethod(this, [this, stopped, known] {
+            if (!stopped())
+                publish(known);
+        }, Qt::QueuedConnection);
+    }, kShownFirst);
 }
 
 } // namespace chitra

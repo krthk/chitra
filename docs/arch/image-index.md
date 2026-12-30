@@ -320,6 +320,7 @@ unless there is a description to turn into a vector. It reads these tables and n
   face, and the score is the stored one. Someone merged since the build counts under whom they were merged into (`Catalog::people`
   gives the ids merged into each); someone named since has no faces until the next build, which the change starts by
   itself. Someone with a confirmed face but no usable reference picture can be found too.
+  The [Info panel](ui-and-grid.md#key-c-performance-contracts-50000-scale) reads the rows of one photo with the boxes in `faces`, and shows nobody without `names`.
 - Else `face_crops`, `face_photos` and `faces`: who is in which photo, by the rule under *A match* above. Who has a name,
   who is merged with whom and which pictures iCloud has of them comes from `Catalog::people`, and where a picture is cached from
   `CacheManager`. A row of `face_crops` counts while the cached file is the one it was made from, or that has left the

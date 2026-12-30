@@ -85,6 +85,10 @@
     "one": "%Ln Foto gelöscht",
     "other": "%Ln Fotos gelöscht"
   },
+  "%Ln photos here that day": {
+    "one": "%Ln Foto hier an diesem Tag",
+    "other": "%Ln Fotos hier an diesem Tag"
+  },
   "%Ln photos in view": {
     "one": "%Ln Foto in Ansicht",
     "other": "%Ln Fotos in Ansicht"
@@ -273,6 +277,7 @@
   "All available photos are indexed.": "Alle verfügbaren Fotos sind indexiert.",
   "Allow changes to iCloud": "Änderungen in iCloud erlauben",
   "Already in “%1”.": "Bereits in „%1“.",
+  "Also here in": "Auch hier in",
   "Animated": "Animiert",
   "Another app wants to create this album in iCloud with %Ln items.": {
     "one": "Ein anderes Programm möchte dieses Album mit %Ln Objekt in iCloud erstellen.",
@@ -305,6 +310,7 @@
   "Cache limit": "Cache-Limit",
   "Camera": "Kamera",
   "Camera: %1": "Kamera: %1",
+  "Cameras": "Kameras",
   "Cancel": "Abbrechen",
   "Cancel Adding": "Hinzufügen abbrechen",
   "Cancel signs you out and keeps the old library, so you can still browse it offline.": "„Abbrechen“ meldet dich ab und behält die alte Mediathek, sodass du sie weiterhin offline ansehen kannst.",
@@ -373,6 +379,7 @@
   },
   "Copied coordinates": "Koordinaten kopiert",
   "Copied photo to clipboard": "Foto in Zwischenablage kopiert",
+  "Copied text": "Text kopiert",
   "Copied video to clipboard": "Video in Zwischenablage kopiert",
   "Copy": "Kopieren",
   "Copy %Ln Photos": {
@@ -382,6 +389,7 @@
   "Copy Diagnostics": "Diagnose kopieren",
   "Copy coordinates": "Koordinaten kopieren",
   "Copy photo or video to clipboard": "Foto oder Video in Zwischenablage kopieren",
+  "Copy text": "Text kopieren",
   "Couldn’t add these files to iCloud.": "Diese Dateien konnten nicht zu iCloud hinzugefügt werden.",
   "Couldn’t clear the old library. See Diagnostics for details.": "Die alte Mediathek konnte nicht entfernt werden. Details findest du unter „Diagnose“.",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra konnte weder mit %1 noch mit %2 verbunden werden.",
@@ -415,6 +423,7 @@
   "Couldn’t open %1. %2": "%1 konnte nicht geöffnet werden. %2",
   "Couldn’t open %1. Is there an app for text files?": "%1 konnte nicht geöffnet werden. Ist eine App für Textdateien installiert?",
   "Couldn’t open the file picker: %1": "Dateiauswahl konnte nicht geöffnet werden: %1",
+  "Couldn’t open the link. Is there an app for it?": "Der Link konnte nicht geöffnet werden. Gibt es eine App dafür?",
   "Couldn’t play this video.": "Dieses Video konnte nicht wiedergegeben werden.",
   "Couldn’t play this video. %1": "Dieses Video konnte nicht abgespielt werden. %1",
   "Couldn’t prepare the photos for dragging.": "Fotos konnten nicht zum Ziehen vorbereitet werden.",
@@ -476,6 +485,7 @@
   "Delete…": "Löschen…",
   "Deselect": "Auswahl aufheben",
   "Deselect Day": "Tag abwählen",
+  "Details": "Details",
   "Diagnostics": "Diagnose",
   "Diagnostics & Cache": "Diagnose & Cache",
   "Diagnostics and cache": "Diagnose und Cache",
@@ -656,6 +666,7 @@
   "Large (2048 px)": "Groß (2048 px)",
   "Larger, smaller or automatic thumbnails": "Größere, kleinere oder automatische Vorschaubilder",
   "Last Updated": "Zuletzt aktualisiert",
+  "Less": "Weniger",
   "Letter": "Letter",
   "Library": "Mediathek",
   "Library on this computer": "Mediathek auf diesem Computer",
@@ -780,6 +791,7 @@
   "Photos with a location appear here as your library syncs.": "Fotos mit Standort erscheinen hier, während deine Mediathek synchronisiert wird.",
   "Photos you open still download": "Geöffnete Fotos werden weiterhin geladen",
   "Pinned": "Fixiert",
+  "Place": "Ort",
   "Place: %1": "Ort: %1",
   "Places": "Orte",
   "Play": "Abspielen",
@@ -904,7 +916,9 @@
   "Shared Albums": "Geteilte Alben",
   "Shared Library": "Geteilte Mediathek",
   "Show": "Anzeigen",
+  "Show All": "Alles anzeigen",
   "Show Both Libraries": "Beide Mediatheken anzeigen",
+  "Show Less": "Weniger anzeigen",
   "Show account and sync details": "Account- und Sync-Details zeigen",
   "Show in Places": "In „Orte“ zeigen",
   "Show newest photos": "Neueste Fotos zeigen",
@@ -995,6 +1009,7 @@
   "Syncing your library…": "Deine Mediathek wird synchronisiert…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "Synchronisierung, Uploads und Indexierung werden im Hintergrund abgeschlossen, dann beendet sich Chitra.",
   "TIFF": "TIFF",
+  "Text": "Text",
   "Text in photos: %1": "Text in Fotos: %1",
   "That code isn’t right. Try again.": "Dieser Code stimmt nicht. Versuche es erneut.",
   "The app chooser couldn’t be opened.": "Die App-Auswahl konnte nicht geöffnet werden.",
@@ -1036,6 +1051,7 @@
   "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "Vorschaubilder ab %1 bleiben gespeichert. Ältere werden beim Ansehen erneut geladen.",
   "Time-lapse": "Zeitraffer",
   "Today": "Heute",
+  "Together": "Zusammen",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Zu viele dieser Fotos müssen zum Ziehen noch geladen werden. Ziehe weniger Fotos oder nutze „Exportieren“.",
   "Too many photos to copy at once. Export them instead.": "Zu viele Fotos, um sie auf einmal zu kopieren. Exportiere sie stattdessen.",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Versuche es mit einem Datum, einem Ort, einem Album oder einer Art wie Videos. In deiner eigenen Mediathek kannst du auch nach Bildinhalten suchen.",
@@ -1101,6 +1117,10 @@
   "Zoom the map": "Karte zoomen",
   "Zoom to Fit": "Anpassen",
   "Zoom to fit, then close": "Zoom anpassen, dann schließen",
+  "all %Ln": {
+    "one": "alle %Ln",
+    "other": "alle %Ln"
+  },
   "and": "und",
   "and %1": "und %1",
   "iCloud Photos for Linux": "iCloud-Fotos für Linux",
@@ -1129,6 +1149,10 @@
   "iCloud sign-in expired": "iCloud-Anmeldung abgelaufen",
   "iCloud status: %1": "iCloud-Status: %1",
   "iCloud sync unavailable": "iCloud-Sync nicht verfügbar",
+  "in %Ln": {
+    "one": "in %Ln",
+    "other": "in %Ln"
+  },
   "or": "oder",
   "or %1": "oder %1",
   "photos of “%1”": "Fotos von „%1“",

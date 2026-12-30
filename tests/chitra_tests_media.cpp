@@ -5781,6 +5781,7 @@ private slots:
         const qint64 bytesAfterFirstReadAhead = provider->displayCacheBytes();
         QVERIFY(bytesAfterFirstReadAhead > firstResp->textureFactory()->image().sizeInBytes());
 
+        backend.info()->setOpen(true);
         // Step onto photo 1: InfoPanel falls back from the EXIF-less thumb to edit_cs display JPEG,
         // and read-ahead decodes unedited photo 2 from its checksum-keyed Display JPEG.
         backend.stepViewer(1);

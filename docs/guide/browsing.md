@@ -80,7 +80,17 @@ opens Chitra's sign-in.
 - The bar above a photo holds the way back, its place and date, and icons for favorite, copy,
   export, photo info and **More**, which opens the same menu as a right-click on
   the photo. The heart is there with [changes to iCloud](icloud.md#making-changes-in-icloud) on.
-- Inspect camera, exposure, location and file information (`I`, or the **i** above the photos).
+- See what is known about a photo in the Info panel (`I`, or the **i** above the photos):
+  - **People** Chitra found in it, once photos are indexed. Point at a name to see whose face it is; click it
+    for all photos of that person, or **Together** for those with everyone in this one. People in videos aren't shown.
+  - **Text** in the photo, to select and copy, with buttons for the web and email addresses in it.
+  - **Albums** it is in; click one to open it.
+  - **Place**: a map with the direction the camera looked in, the other photos from there that day, and the other years you
+    were there.
+  - **Camera** and exposure, and under **Details** the file's size, format and dates.
+
+  With several photos selected, it sums up their dates and places, and for up to 10,000 photos the most common people,
+  albums and cameras.
 - Play a fullscreen slideshow of the view, album or Places photos you're in with
   `Shift+S`, crossfading from one photo to the next. Chitra asks the desktop portal to
   keep the screen awake while it runs.

@@ -816,4 +816,11 @@ chips.
 **Q83. Does the Arch package bring `uv`, which search runs (#927)?** ✅ **Decided (2026-12-30):** Yes, as a dependency:
 installing should be as seamless as possible, and that is worth 47 MB. Not chosen: listing it as optional.
 
+**Q84. What does Info show (#934, #43, #932, #931)?** ✅ **Decided (2026-12-30):** What Chitra already knows about a
+photo, each part a way to more photos: the people in it (pointing at one shows their face), the text in it, its albums, the
+direction the camera looked in, the photos from there that day and in other years, and who added it. Several selected photos
+get a summary: people, albums and cameras. **Find Similar Photos** goes in the menus, not in Info. Condition: no slowdown
+that matters, so nothing is read while the panel is closed, stepping through photos stays as fast, and a summary of more
+than 10,000 photos keeps to dates and places. People in videos wait. Not chosen: sunset and light, and altitude.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

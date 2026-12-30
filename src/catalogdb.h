@@ -128,17 +128,7 @@ public:
     std::optional<GeoBounds> geoBounds(Library library = Library::Both) const;
     bool setAssetLocation(const QString &sourceId, const QString &assetId, double latitude, double longitude);
 
-    // Info panel (F1.4): what the in-RAM LightAsset leaves out. Read on demand, off the GUI thread.
-    struct AssetExtras {
-        bool found = false;
-        std::optional<double> latitude;
-        std::optional<double> longitude;
-        QString editedChecksum;
-        QStringList albumTitles; // user and shared albums (not folders), by title
-    };
-    AssetExtras loadAssetExtras(const QString &sourceId, const QString &assetId, bool withAlbums = true) const;
-
-    // Who added a Shared Library photo (#43), nearly always one: those whose name iCloud gave. Read on demand too.
+    // Who added a Shared Library photo (#43), nearly always one: those whose name iCloud gave. Read on demand.
     struct Contributor {
         QString name; // plain text from iCloud
         bool isMe = false;
@@ -166,7 +156,8 @@ public:
                           const std::function<bool(const GridAssetRow &)> &sink) const;
 
     // Everyone with a name, by name, merges followed. Runs on every catalog update.
-    QVector<NamedPerson> loadNamedPeople() const;
+    // `merged`, if given, gets whom each of those merged into another is part of.
+    QVector<NamedPerson> loadNamedPeople(QHash<QString, QString> *merged = nullptr) const;
     // Whom iCloud Photos merged this person into, itself for nobody. `targets`: merge_target by person.
     static QString mergedInto(const QHash<QString, QString> &targets, const QString &id);
 

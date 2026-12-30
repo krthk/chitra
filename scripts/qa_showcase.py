@@ -72,7 +72,7 @@ VIEW_PRESETS: dict[str, dict] = {
     "months": {"keys": "2", "delay_ms": 1600, "info_open": False, "covers": True},
     "years": {"keys": "1", "delay_ms": 1600, "info_open": False, "covers": True},
     "viewer": {"keys": "Return", "delay_ms": 1500, "info_open": False},
-    "info": {"keys": "Return", "delay_ms": 1700, "info_open": True},
+    "info": {"keys": "Return", "delay_ms": 1700, "info_open": True, "people": True, "details": True},
     "map": {"keys": "P", "delay_ms": 1800, "info_open": False, "covers": True},
     "deletions": {"keys": "", "delay_ms": 1400, "info_open": False, "held_deletions": 12},
     "diagnostics": {"keys": "D", "delay_ms": 1200, "info_open": False},
@@ -936,6 +936,32 @@ def stage_people(root: Path, session: Path, found: tuple[int, ...] | None = None
     return dict(STAND_INS)
 
 
+def stage_details(session: Path) -> None:
+    """After stage_people: give the newest photo what the Info panel can show. Two people the index named, text it read,
+    the way the camera looked, and photos of the same town from that day and other years."""
+    data = session / "data/chitra"
+    with closing(sqlite3.connect(data / "catalog.db")) as catalog, catalog:
+        newest, latitude, longitude, day = catalog.execute(
+            "SELECT asset_id, latitude, longitude, local_day FROM assets WHERE source_id = 'icloud' ORDER BY capture_epoch_ms DESC LIMIT 1").fetchone()
+        catalog.execute("INSERT INTO asset_details (source_id, asset_id, direction) VALUES ('icloud', ?, 215)", (newest,))
+        older = [asset for asset, in catalog.execute(
+            "SELECT MIN(asset_id) FROM assets WHERE source_id = 'icloud' AND local_day / 10000 < ? GROUP BY local_day / 10000", (day // 10000,))]
+        same_day = [asset for asset, in catalog.execute(
+            "SELECT asset_id FROM assets WHERE source_id = 'icloud' AND local_day = ? AND asset_id != ? LIMIT 2", (day, newest))]
+        catalog.executemany("UPDATE assets SET latitude = ?, longitude = ? WHERE source_id = 'icloud' AND asset_id = ?",
+                            [(latitude, longitude, asset) for asset in older + same_day])
+        # As the app names them, a few seconds after it starts.
+        catalog.execute("INSERT INTO asset_towns SELECT rowid, latitude, longitude, 'Lucerne' FROM assets WHERE latitude = ? AND longitude = ?",
+                        (latitude, longitude))
+    with closing(sqlite3.connect(data / "index.db")) as index, index:
+        photo, = index.execute("SELECT id FROM face_photos WHERE asset_id = ?", (newest,)).fetchone()
+        index.execute("INSERT INTO meta VALUES ('names', 'fake-faces')")
+        index.execute("DELETE FROM faces WHERE photo = ? AND n > 1", (photo,))
+        index.execute("INSERT INTO face_names VALUES (?, 0, 'Eleanor', 0.9), (?, 1, 'Vincent', 0.8)", (photo, photo))
+        index.execute("INSERT INTO ocr (id, source_id, asset_id, state, image_key, rule) VALUES (1, 'icloud', ?, 'read', 0, '')", (newest,))
+        index.execute("INSERT INTO ocr_text (rowid, text) VALUES (1, ?)", ("Panorama trail\nOpen daily 9:00–18:00\ntickets@summit.example",))
+
+
 def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
     """Replace geometric bench-fixture pool JPEGs in a private preview cache with real CC0 photos.
 
@@ -1064,6 +1090,8 @@ def capture_shot(
             (session / "index-worker/hold").touch()
         if preset.get("people"):
             env.update(stage_people(root, session, preset.get("found")))
+        if preset.get("details"):
+            stage_details(session)
         if preset.get("covers"):
             env.update(stage_covers(root, session))
         if preset.get("index"):

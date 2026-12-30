@@ -128,6 +128,10 @@ public:
 
     // The photos of one person in People, whose name others may share.
     void openPerson(const QString &personId, const QString &name);
+    // Those with all of these people in them: each {id, name}.
+    void openTogether(const QVariantList &people);
+    // Those named after a town, taken on these days (local_day).
+    void openTown(const QString &town, int firstDay, int lastDay);
 
     SearchSuggestions *suggestions();
     QObject *suggestionsObject();

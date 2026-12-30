@@ -8,6 +8,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QRect>
+#include <QSize>
 #include <QStringList>
 #include <QtEndian>
 
@@ -152,6 +154,24 @@ public:
         }
         sql("BEGIN;" + fill + "COMMIT;");
     }
+    // Names a face at this place in a picture of this size, after names({}): upright, as the index looks at them.
+    // larger: the key of the larger image it was found in, if that wasn't the thumbnail.
+    void nameFace(const QString &person, const QString &photo, const QRect &box, const QSize &picture, double score = 0.9,
+                  const QByteArray &larger = {}) {
+        const QByteArray n = QByteArray::number(200 + m_boxes++), id = "(SELECT id FROM face_photos WHERE asset_id = '" + photo.toUtf8() + "')";
+        const auto number = [](int value) { return QByteArray::number(value); };
+        sql("INSERT INTO faces VALUES (" + id + ", " + n + ", " + number(box.x()) + ", " + number(box.y()) + ", " + number(box.width()) + ", "
+            + number(box.height()) + ", 0.9, x'" + face(0, 1) + "'); INSERT INTO face_names VALUES (" + id + ", " + n + ", '" + person.toUtf8()
+            + "', " + QByteArray::number(score) + "); UPDATE face_photos SET width = " + number(picture.width()) + ", height = "
+            + number(picture.height()) + ", medium_key = " + (larger.isEmpty() ? QByteArray("NULL") : '\'' + larger + '\'')
+            + " WHERE asset_id = '" + photo.toUtf8() + "';");
+    }
+    // What the index read in a photo.
+    void writeText(const QString &photo, const QString &text) {
+        const QByteArray id = photo.toUtf8(), quoted = QString(text).replace('\'', "''").toUtf8();
+        sql("INSERT INTO ocr (source_id, asset_id, state, rendition) VALUES ('icloud', '" + id + "', 'read', 'thumb');"
+            "INSERT INTO ocr_text (rowid, text) SELECT id, '" + quoted + "' FROM ocr WHERE asset_id = '" + id + "';");
+    }
     // Nobody can read the index, so that a question about people waits; nor can this class write it.
     void holdIndex(bool on) {
         sqlite3_close(m_held);
@@ -200,7 +220,7 @@ public:
         QByteArray fill = "BEGIN; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
                           "CREATE TABLE IF NOT EXISTS embeddings (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, image_key INTEGER NOT NULL, "
                           "vector BLOB NOT NULL, PRIMARY KEY (source_id, asset_id));"
-                          "CREATE TABLE IF NOT EXISTS ocr (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL);"
+                          "CREATE TABLE IF NOT EXISTS ocr (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL, state TEXT, rendition TEXT);"
                           "CREATE VIRTUAL TABLE IF NOT EXISTS ocr_text USING fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');"
                           "CREATE TABLE IF NOT EXISTS face_photos (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
                           "state TEXT NOT NULL, image_key INTEGER NOT NULL, model TEXT NOT NULL, rendition TEXT, medium_key TEXT, "
@@ -221,7 +241,7 @@ public:
             const QByteArray bytes = QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector)).toHex();
             const QByteArray row = QByteArray::number(i + 1), id = ids[i].toString().toUtf8();
             fill += "INSERT INTO embeddings (source_id, asset_id, image_key, vector) VALUES ('icloud', '" + id + "', 0, x'" + bytes + "');"
-                    "INSERT INTO ocr VALUES (" + row + ", 'icloud', '" + id + "');"
+                    "INSERT INTO ocr VALUES (" + row + ", 'icloud', '" + id + "', 'read', 'thumb');"
                     "INSERT INTO ocr_text (rowid, text) VALUES (" + row + ", '" + kText + "');";
         }
         sql(fill + "COMMIT;");
@@ -325,6 +345,7 @@ private:
     QDir m_dir;
     QJsonObject m_answer;
     QStringList m_axes; // whose faces lie along each
+    int m_boxes = 0;
     bool m_looked = false; // face_photos is filled
     sqlite3 *m_held = nullptr;
 };

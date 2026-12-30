@@ -67,6 +67,9 @@
   "%Ln photos deleted": {
     "other": "사진 %Ln장을 삭제했습니다"
   },
+  "%Ln photos here that day": {
+    "other": "그날 이곳의 사진 %Ln장"
+  },
   "%Ln photos in view": {
     "other": "화면의 사진 %Ln장"
   },
@@ -216,6 +219,7 @@
   "All available photos are indexed.": "사용 가능한 모든 사진이 색인되었습니다.",
   "Allow changes to iCloud": "iCloud 변경 허용",
   "Already in “%1”.": "이미 “%1”에 있습니다.",
+  "Also here in": "이곳의 다른 연도",
   "Animated": "움직이는 항목",
   "Another app wants to create this album in iCloud with %Ln items.": {
     "other": "다른 프로그램이 %Ln개 항목으로 이 앨범을 iCloud에 생성하려고 합니다."
@@ -245,6 +249,7 @@
   "Cache limit": "캐시 한도",
   "Camera": "카메라",
   "Camera: %1": "카메라: %1",
+  "Cameras": "카메라",
   "Cancel": "취소",
   "Cancel Adding": "추가 취소",
   "Cancel signs you out and keeps the old library, so you can still browse it offline.": "취소하면 로그아웃되고 이전 보관함이 유지되어 오프라인에서도 계속 탐색할 수 있습니다.",
@@ -309,6 +314,7 @@
   },
   "Copied coordinates": "좌표를 복사했습니다",
   "Copied photo to clipboard": "사진을 클립보드에 복사했습니다",
+  "Copied text": "텍스트를 복사했습니다",
   "Copied video to clipboard": "비디오를 클립보드에 복사했습니다",
   "Copy": "복사",
   "Copy %Ln Photos": {
@@ -317,6 +323,7 @@
   "Copy Diagnostics": "진단 복사",
   "Copy coordinates": "좌표 복사",
   "Copy photo or video to clipboard": "사진 또는 비디오를 클립보드에 복사",
+  "Copy text": "텍스트 복사",
   "Couldn’t add these files to iCloud.": "이 파일들을 iCloud에 추가할 수 없습니다.",
   "Couldn’t clear the old library. See Diagnostics for details.": "이전 보관함을 지울 수 없습니다. 자세한 내용은 진단을 확인하세요.",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra를 %1 또는 %2에 연결할 수 없습니다.",
@@ -347,6 +354,7 @@
   "Couldn’t open %1. %2": "%1 파일을 열 수 없습니다. %2",
   "Couldn’t open %1. Is there an app for text files?": "%1 파일을 열 수 없습니다. 텍스트 파일용 앱이 있나요?",
   "Couldn’t open the file picker: %1": "파일 선택기를 열 수 없습니다: %1",
+  "Couldn’t open the link. Is there an app for it?": "링크를 열 수 없습니다. 링크를 열 앱이 있나요?",
   "Couldn’t play this video.": "이 비디오를 재생할 수 없습니다.",
   "Couldn’t play this video. %1": "이 비디오를 재생할 수 없습니다. %1",
   "Couldn’t prepare the photos for dragging.": "드래그할 사진을 준비할 수 없습니다.",
@@ -402,6 +410,7 @@
   "Delete…": "삭제…",
   "Deselect": "선택 해제",
   "Deselect Day": "이날 선택 해제",
+  "Details": "세부사항",
   "Diagnostics": "진단",
   "Diagnostics & Cache": "진단 및 캐시",
   "Diagnostics and cache": "진단 및 캐시",
@@ -566,6 +575,7 @@
   "Large (2048 px)": "크게 (2048 px)",
   "Larger, smaller or automatic thumbnails": "축소판 크게, 작게 또는 자동",
   "Last Updated": "최근 업데이트순",
+  "Less": "간단히",
   "Letter": "레터",
   "Library": "보관함",
   "Library on this computer": "이 컴퓨터의 보관함",
@@ -689,6 +699,7 @@
   "Photos with a location appear here as your library syncs.": "보관함이 동기화되면 위치 정보가 있는 사진이 여기에 표시됩니다.",
   "Photos you open still download": "여는 사진은 계속 다운로드됩니다",
   "Pinned": "고정",
+  "Place": "장소",
   "Place: %1": "장소: %1",
   "Places": "장소",
   "Play": "재생",
@@ -803,7 +814,9 @@
   "Shared Albums": "공유 앨범",
   "Shared Library": "공유 보관함",
   "Show": "보기",
+  "Show All": "모두 보기",
   "Show Both Libraries": "두 보관함 모두 보기",
+  "Show Less": "간단히 보기",
   "Show account and sync details": "계정 및 동기화 세부 정보 보기",
   "Show in Places": "장소에서 보기",
   "Show newest photos": "최신 사진 보기",
@@ -890,6 +903,7 @@
   "Syncing your library…": "보관함 동기화 중…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "동기화, 업로드, 색인 생성을 백그라운드에서 마친 뒤 Chitra가 종료됩니다.",
   "TIFF": "TIFF",
+  "Text": "텍스트",
   "Text in photos: %1": "사진 속 텍스트: %1",
   "That code isn’t right. Try again.": "코드가 올바르지 않습니다. 다시 시도하세요.",
   "The app chooser couldn’t be opened.": "앱 선택기를 열 수 없습니다.",
@@ -931,6 +945,7 @@
   "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "%1 이후의 축소판은 유지됩니다. 더 오래된 축소판은 볼 때 다시 다운로드됩니다.",
   "Time-lapse": "타임랩스",
   "Today": "오늘",
+  "Together": "함께",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "드래그하려면 다운로드해야 할 사진이 너무 많습니다. 더 적게 드래그하거나 내보내기를 사용하세요.",
   "Too many photos to copy at once. Export them instead.": "사진이 너무 많아 한 번에 복사할 수 없습니다. 대신 내보내기를 사용하세요.",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "날짜, 장소, 앨범 또는 비디오 같은 유형으로 검색해 보세요. 내 보관함에서는 사진 내용으로도 검색할 수 있습니다.",
@@ -994,6 +1009,9 @@
   "Zoom the map": "지도 확대/축소",
   "Zoom to Fit": "화면에 맞추기",
   "Zoom to fit, then close": "화면에 맞춘 다음 닫기",
+  "all %Ln": {
+    "other": "%Ln장 모두"
+  },
   "and": "그리고",
   "and %1": "그리고 %1",
   "iCloud Photos for Linux": "Linux용 iCloud 사진",
@@ -1019,6 +1037,9 @@
   "iCloud sign-in expired": "iCloud 로그인 만료됨",
   "iCloud status: %1": "iCloud 상태: %1",
   "iCloud sync unavailable": "iCloud 동기화 사용 불가",
+  "in %Ln": {
+    "other": "%Ln장"
+  },
   "or": "또는",
   "or %1": "또는 %1",
   "photos of “%1”": "“%1” 사진",

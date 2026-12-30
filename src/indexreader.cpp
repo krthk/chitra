@@ -1,6 +1,7 @@
 #include "indexreader.h"
 
 #include <QByteArrayList>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -8,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStringList>
+#include <QtEndian>
 
 #include <sqlite3.h>
 #include <sys/stat.h>
@@ -166,6 +168,7 @@ public:
     // The text must outlive the statement's use.
     void bind(int at, std::string_view text) { sqlite3_bind_text(m_stmt, at, text.data(), int(text.size()), SQLITE_STATIC); }
     void bind(int at, qint64 value) { sqlite3_bind_int64(m_stmt, at, value); }
+    void bind(int at, double value) { sqlite3_bind_double(m_stmt, at, value); }
     void bind(int at, void *pointer, const char *type) { sqlite3_bind_pointer(m_stmt, at, pointer, type, nullptr); }
     bool next() {
         if (m_rc == SQLITE_OK || m_rc == SQLITE_ROW)
@@ -346,10 +349,10 @@ bool IndexReader::open(bool needsText, bool checkEmbeddingModel) {
             return other ? mismatch() : failRead();
         }
     }
-    bool hasText = false;
-    if (needsText && !hasMeta("ocr", &hasText))
+    bool read = false;
+    if (needsText && !hasText(&read))
         return false;
-    if (needsText && !hasText)
+    if (needsText && !read)
         return fail("ocr_missing", QStringLiteral("The text in photos hasn't been read yet; build the index again"));
     return true;
 }
@@ -420,6 +423,10 @@ bool IndexReader::hasFaces(bool *has) {
     return hasMeta("faces", has);
 }
 
+bool IndexReader::hasText(bool *has) {
+    return hasMeta("ocr", has);
+}
+
 bool IndexReader::hasStoredNames(bool *has) {
     const FaceModel model = faceModel();
     Statement stored(m_db, "SELECT value FROM meta WHERE key = 'names'");
@@ -430,32 +437,64 @@ bool IndexReader::hasStoredNames(bool *has) {
 bool IndexReader::readNamedPeopleOf(const QHash<QByteArray, QString> &personNames, const QString &source,
                                     const QString &id, QVector<PhotoPerson> *out) {
     out->clear();
-    const FaceModel model = faceModel();
-    const QByteArray s = source.toUtf8(), a = id.toUtf8();
-    Statement photo(m_db, "SELECT id FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?");
-    photo.bind(1, view(s));
-    photo.bind(2, view(a));
-    photo.bind(3, view(model.name));
-    if (!photo.next())
-        return photo.failed() ? failRead() : true;
+    PhotoFaces in;
+    if (!readNamedFaces(source, id, &in))
+        return false;
     QHash<QString, double> best;
-    Statement rows(m_db, "SELECT person, score FROM face_names WHERE photo = ?");
-    rows.bind(1, photo.integer(0));
-    while (rows.next()) {
-        const std::string_view pid = rows.text(0);
-        const QString name = personNames.value(QByteArray::fromRawData(pid.data(), qsizetype(pid.size())));
-        const double score = rows.real(1);
-        if (!name.isEmpty() && score >= model.threshold)
-            best[name] = std::max(best.value(name, -1.0), score);
+    for (const NamedFace &face : std::as_const(in.faces)) {
+        if (const QString name = personNames.value(face.person.toUtf8()); !name.isEmpty())
+            best[name] = std::max(best.value(name, -1.0), face.score);
     }
-    if (rows.failed())
-        return failRead();
     for (auto it = best.cbegin(); it != best.cend(); ++it)
         out->append({it.key(), rounded(it.value())});
     std::sort(out->begin(), out->end(), [](const PhotoPerson &a, const PhotoPerson &b) {
         return a.score != b.score ? a.score > b.score : a.name < b.name;
     });
     return true;
+}
+
+bool IndexReader::readNamedFaces(const QString &source, const QString &id, PhotoFaces *out) {
+    *out = {};
+    const FaceModel model = faceModel();
+    const QByteArray s = source.toUtf8(), a = id.toUtf8();
+    Statement photo(m_db, "SELECT id, image_key, medium_key, width, height FROM face_photos WHERE source_id = ? AND asset_id = ? AND model = ?");
+    photo.bind(1, view(s));
+    photo.bind(2, view(a));
+    photo.bind(3, view(model.name));
+    if (!photo.next())
+        return photo.failed() ? failRead() : true;
+    out->imageKey = photo.integer(1);
+    out->largerKey = photo.string(2);
+    const QSizeF size(photo.real(3), photo.real(4)); // the box's unit
+    if (!size.isEmpty())
+        out->aspect = size.width() / size.height();
+    Statement rows(m_db, "SELECT m.person, m.score, f.x, f.y, f.width, f.height FROM face_names m "
+                         "LEFT JOIN faces f ON f.photo = m.photo AND f.n = m.n WHERE m.photo = ? AND m.score >= ?");
+    rows.bind(1, photo.integer(0));
+    rows.bind(2, model.threshold);
+    while (rows.next()) {
+        NamedFace face{rows.string(0), rows.real(1), {}};
+        if (!size.isEmpty() && rows.integer(4) > 0 && rows.integer(5) > 0)
+            face.box = QRectF(rows.real(2) / size.width(), rows.real(3) / size.height(), rows.real(4) / size.width(), rows.real(5) / size.height());
+        out->faces.append(face);
+    }
+    return rows.failed() ? failRead() : true;
+}
+
+bool IndexReader::eachNamedFace(const std::string &photos, const std::function<void(qint64 photo, const QString &person)> &found) {
+    const FaceModel model = faceModel();
+    Statement rows(m_db, "SELECT p.id, m.person FROM json_each(?) k CROSS JOIN face_photos p ON p.source_id = k.value ->> 0 "
+                         "AND p.asset_id = k.value ->> 1 CROSS JOIN face_names m ON m.photo = p.id WHERE p.model = ? AND m.score >= ?");
+    rows.bind(1, photos);
+    rows.bind(2, view(model.name));
+    rows.bind(3, model.threshold);
+    while (rows.next())
+        found(rows.integer(0), rows.string(1));
+    return rows.failed() ? failRead() : true;
+}
+
+qint64 IndexReader::imageKeyOf(QByteArrayView thumbKey) {
+    return qFromBigEndian<qint64>(QCryptographicHash::hash(thumbKey, QCryptographicHash::Sha256).constData());
 }
 
 bool IndexReader::readPeople(const QVector<PersonFaces> &everyone, const QString &cacheDir, const QVector<QStringList> &names,
