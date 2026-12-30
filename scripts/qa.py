@@ -172,7 +172,7 @@ def step_timeout(name: str, suite_limit: int) -> int:
     if name in ("bench", "base-build", "upload-probe"):
         return 1500  # the upload probe stops itself after 15 minutes to clean up; a kill would skip that
     if name == "tests":
-        return 4 * suite_limit
+        return max(900, 4 * suite_limit)  # healthy unsharded `pr` runs on master take 614-637 s
     if name == "flake-hunt":
         return 900  # it starts no run after its 240 s budget, and ends one run after 300 s
     # Cold ASan/UBSan -O1 -g1 builds on 4-vCPU runners take ~8-10 min when ccache is cold.

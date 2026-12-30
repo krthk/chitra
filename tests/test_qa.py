@@ -337,7 +337,9 @@ class QaGateTests(unittest.TestCase):
     def test_the_tests_step_outlasts_suites_that_queue_for_a_cpu(self):
         # No suite hung, yet the pr suites together ran past the step's old 360 s limit on a hosted
         # runner and the last three never reported: 355 s had gone when the tenth started.
-        self.assertEqual(qa.step_timeout("tests", qa.suite_timeout("pr")), 720)
+        # Later all but the last of 57 had passed at 720 s, on a runner slower than the usual ones.
+        self.assertEqual(qa.step_timeout("tests", qa.suite_timeout("pr")), 900)
+        self.assertEqual(qa.step_timeout("tests", qa.suite_timeout("sanitizer")), 1440)
         self.assertEqual(qa.step_timeout("build", 180), 600)
         self.assertGreaterEqual(qa.step_timeout("build", qa.suite_timeout("sanitizer")), 900)
         self.assertEqual(qa.step_timeout("bench", 180), 1500)
