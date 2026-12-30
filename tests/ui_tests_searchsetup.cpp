@@ -2,6 +2,7 @@
 #include "ui_test_support.h"
 #include "autoindex.h"
 #include "indexjob.h"
+#include "peoplecontroller.h"
 
 class SearchSetupUiTests : public UiTestBase {
     Q_OBJECT
@@ -510,6 +511,48 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchStateTitle") && named(ui.root, "searchStateTitle")->isVisible(), kWorkerMs);
         QCOMPARE(named(ui.root, "searchStateTitle")->property("text").toString(), QString("No photos match"));
         QCOMPARE(named(ui.root, "searchStateText")->property("text").toString(), "Try other words, or remove a part of the search.\n" + rest);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // People showed its own count beside the run's, which is of other photos: two that didn't add up.
+    void peopleShowsOneCountWhileIndexing_data() {
+        QTest::addColumn<bool>("counted");
+        QTest::newRow("some looked at for faces") << true;
+        QTest::newRow("none yet") << false;
+    }
+    void peopleShowsOneCountWhileIndexing() {
+        QFETCH(bool, counted);
+        std::unique_ptr<SearchWorker> worker;
+        UiHarness ui;
+        ui.autoIndex = true;
+        QVERIFY(ui.init(counted ? "people-indexing" : "people-indexing-first", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            worker = std::make_unique<SearchWorker>(dataDir);
+            worker->status({{"index", "ok"}, {"provider", "cpu"}, {"indexed", 4'000}, {"pending", 1'000}});
+            worker->build({QJsonObject{{"event", "progress"}, {"stage", "images"}, {"done", 200}, {"total", 1'000}}});
+            worker->holdBuild(true);
+            if (!seedPeopleCatalog(dataDir, rootDir))
+                return false;
+            if (counted)
+                worker->people(peopleCounts(), 600);
+            else
+                worker->fail("faces_missing", 18);
+            return execCatalog(dataDir, "INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES ('t', 'thumb', 'thumbs/t');");
+        }));
+        click(ui.window, named(ui.root, "navPeople"));
+        const auto textOf = [&](const char *name) {
+            auto *item = named(ui.root, name);
+            return item && item->isVisible() ? item->property("text").toString() : QString();
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(textOf("peopleIndexStatus"), QString("Indexing 4,200 of 5,000"), kWorkerMs);
+        QCOMPARE(ui.backend->people()->problem(), counted ? QString() : QString("no-faces"));
+        QCOMPARE(textOf("peopleNote"), QString());
+        QCOMPARE(textOf("peopleIndexButton"), QString("Stop"));
+        settle(ui.window);
+        ui.snapshot("people");
+        // Stopped, it says how far the faces are.
+        click(ui.window, named(ui.root, "peopleIndexButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(textOf("peopleNote"), QString(counted ? "Indexed 600 of 648 photos for faces. Indexing paused" : "Indexing paused"), kWorkerMs);
+        QCOMPARE(textOf("peopleIndexStatus"), QString());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

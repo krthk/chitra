@@ -2348,6 +2348,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "peopleIndexStatus")->property("text").toString(), QString("Downloading photos to index: 20 of 5,000"), kWorkerMs);
         QCOMPARE(worker.asked().last(), QString("index --json --fetch-thumbnails --fetch-limit 5000"));
         settle(ui.window);
+        // One count at a time: People's own, of other photos, comes back when the run ends.
+        QVERIFY(named(ui.root, "peopleIndexStatus")->isVisible());
+        QVERIFY(!named(ui.root, "peopleNote")->isVisible());
         ui.snapshot("running");
         worker.people(peopleCounts(), 620);
         auto *popup = ui.window->findChild<QObject *>("syncDetailsPopup");
