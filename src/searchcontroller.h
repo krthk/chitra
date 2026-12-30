@@ -57,6 +57,8 @@ class SearchController : public QObject {
     Q_PROPERTY(QString byFace READ byFace NOTIFY resultChanged)
     // A description with a place: how many photos without a location match it too, which showUnlocated() lists (#664).
     Q_PROPERTY(int unlocated READ unlocated NOTIFY resultChanged)
+    // The place the description names that no photo is in (#914); "": none.
+    Q_PROPERTY(QString absentPlace READ absentPlace NOTIFY resultChanged)
     // The shelf's lists (SearchSuggestions), made when first read.
     Q_PROPERTY(QObject *suggestions READ suggestionsObject CONSTANT)
 
@@ -83,6 +85,7 @@ public:
     QString byFace() const;
     QString problemPerson() const { return m_shown ? m_shown->person : QString(); }
     int unlocated() const;
+    QString absentPlace() const;
 
     QVariantList reading() const;
     Q_INVOKABLE void prepare(); // the field has the keyboard: soon there is something to read
@@ -180,7 +183,7 @@ private:
     // On m_pool's thread.
     void findInCatalog();
     void showHits(int generation, const query::Found &found, bool ranked, const QString &nearbyTown, const QString &error, qsizetype unlocated = 0,
-                  const PhotoLook &look = {});
+                  const PhotoLook &look = {}, const QString &absentPlace = {});
     query::Filters filters() const { return filtersFor(m_query.chips, m_library); }
     bool pick(SearchQuery query); // searches for it, if it is another
     bool pick(const SearchChip &chip, const QVariant &typed); // what was picked, with this

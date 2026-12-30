@@ -41,10 +41,11 @@ ColumnLayout {
         const chips = problem === "" && backendRef && backendRef.search.text === "" ? backendRef.search.chips : []
         return chips.length === 1 && chips[0].kind === "person" ? chips[0].label : ""
     }
+    readonly property string absentPlace: problem === "" && backendRef ? backendRef.search.absentPlace : ""
     readonly property string heading: {
         const _lang = root.languageKey
         switch (root.shownProblem) {
-        case "": return qsTr("No photos match")
+        case "": return root.absentPlace !== "" ? qsTr("No photos with a location in %1").arg(root.absentPlace) : qsTr("No photos match")
         case "auto-working": return qsTr("Indexing…")
         case "auto-held": return qsTr("Search isn’t ready yet")
         case "no-index": return qsTr("Your photos aren’t indexed yet")

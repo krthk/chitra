@@ -886,6 +886,94 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #914: a place no photo is in is said over the photos, in place of the other notes, until the search changes.
+    void searchSaysWhereNoPhotoIs() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-absent-place", "en", false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2022-02-2", "2019-03-2", "2021-07-3", "2019-03-0"}, {0.9, 0.5, 0.4, 0.3});
+        worker.faces("p1", {"2022-02-2", "2019-03-0", "2019-03-2"});
+        auto *absent = named(ui.root, "absentPlaceNote");
+        auto *unlocated = named(ui.root, "unlocatedNote");
+        auto *byFace = named(ui.root, "byFaceNote");
+        QVERIFY(absent && unlocated && byFace);
+        const auto search = [&](const QString &typed) {
+            pressChar(ui.window, '/');
+            if (!QTest::qWaitFor([&] { return named(ui.root, "searchInput")->hasActiveFocus(); }, kWorkerMs))
+                return false;
+            typeText(ui.window, typed);
+            if (!QTest::qWaitFor([&] { return !readingPieces(ui).isEmpty(); }, kWorkerMs))
+                return false;
+            pressKey(ui.window, Qt::Key_Return);
+            return QTest::qWaitFor([&] { return ui.backend->activeView() == "search" && !ui.backend->search()->isRunning(); }, kWorkerMs);
+        };
+        const auto shown = [&] {
+            settle(ui.window);
+            QStringList notes;
+            for (QQuickItem *note : {absent, unlocated, byFace}) {
+                if (note->isVisible())
+                    notes << note->objectName();
+            }
+            return notes.join(' ');
+        };
+        const auto leave = [&] {
+            clearSearch(ui.window, ui.root);
+            return QTest::qWaitFor([&] { return ui.backend->activeView() == "all"; }, kWorkerMs) && shown().isEmpty();
+        };
+        const QString line = QString::fromUtf8("No photos with a location in Zürich. These may look like it.");
+
+        // Nothing is said while it is only typed.
+        QVERIFY(search("in zurich"));
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QString("absentPlaceNote"), kWorkerMs);
+        QCOMPARE(absent->property("text").toString(), line);
+        QVERIFY(absent->mapToScene(QPointF(0, absent->height())).y() <= named(ui.root, "gridArea")->mapToScene(QPointF()).y());
+        QTRY_VERIFY_WITH_TIMEOUT(ui.visibleTile("icloud|2022-02-2"), kWorkerMs);
+        QVERIFY(leave());
+        pressChar(ui.window, '/');
+        typeText(ui.window, "zurich");
+        QTRY_VERIFY_WITH_TIMEOUT(!readingPieces(ui).isEmpty(), kWorkerMs);
+        QCOMPARE(shown(), QString());
+        QVERIFY(leave());
+
+        // One line at a time: before the photos without a location, and before the faces.
+        QVERIFY(search("dogs in zurich japan"));
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QString("absentPlaceNote"), kWorkerMs);
+        QVERIFY(ui.backend->search()->unlocated() > 0);
+        QVERIFY(leave());
+        QVERIFY(search("rose in zurich"));
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QString("absentPlaceNote"), kWorkerMs);
+        QVERIFY(!ui.backend->search()->byFace().isEmpty());
+        QVERIFY(leave());
+        QVERIFY(search("rose dogs japan"));
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QString("unlocatedNote"), kWorkerMs);
+        QVERIFY(!ui.backend->search()->byFace().isEmpty());
+        QVERIFY(leave());
+        QVERIFY(search("rose dogs"));
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QString("byFaceNote"), kWorkerMs);
+        QVERIFY(leave());
+
+        // Without a photo in Japan, but one that may be: the way to that one.
+        worker.find({"2022-02-2"});
+        QVERIFY(search("dogs in zurich japan"));
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), QString("unlocatedNote"), kWorkerMs);
+        QCOMPARE(ui.backend->totalCount(), 0);
+        QVERIFY(leave());
+
+        // Without any photo, the heading says it.
+        worker.find({});
+        QVERIFY(search("zurich"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchStateTitle"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "searchStateTitle")->property("text").toString(),
+                                  QString::fromUtf8("No photos with a location in Zürich"), kWorkerMs);
+        QCOMPARE(shown(), QString());
+        QVERIFY(leave());
+        QVERIFY(search("giraffes"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchStateTitle"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(named(ui.root, "searchStateTitle")->property("text").toString(), QString("No photos match"), kWorkerMs);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Every keystroke is read, and moves neither the photos nor the field.
     void searchReadingFollowsTheKeystrokes() {
         UiHarness ui;

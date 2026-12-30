@@ -96,6 +96,11 @@ bool needsContext(const SearchChip &chip) {
     return chip.kind == SearchChip::Place && (chip.id == SearchChip::kTown || chip.isNearTown());
 }
 
+bool joins(const QString &word) {
+    const QString folded = fold(word);
+    return joiningWords().contains(folded) || placePrepositions().contains(folded);
+}
+
 // Where a quoted part was: the words before and after it don't belong together.
 constexpr QLatin1String kBreak("\n");
 
@@ -226,6 +231,31 @@ struct Token {
     bool taken; // by a chip, or kept as plain text
     bool plain = false;
 };
+
+// Whether the words from `from` are meant as a place's name: a travel word follows, or a preposition that introduces
+// a place precedes and the phrase ends with them; or there is nothing `alone` doesn't allow beside them. `ends`: a
+// chip or quoted words stand there.
+bool meantAsPlace(const QVector<Token> &tokens, const QVector<bool> &ends, qsizetype from, qsizetype count, bool alone) {
+    if (alone)
+        return true;
+    const qsizetype after = from + count;
+    if (after < tokens.size() && travelWords().contains(tokens[after].key))
+        return true;
+    const auto endsPhrase = [&] {
+        if (after >= tokens.size())
+            return true;
+        const QString last = tokens[after - 1].text;
+        return last.endsWith(QLatin1Char(',')) || last.endsWith(QLatin1Char(';')) || ends[after] || joins(tokens[after].text);
+    };
+    if (from > 0 && endsPhrase()) {
+        const QString prev = fold(tokens[from - 1].text);
+        if (placePrepositions().contains(prev))
+            return true;
+        if (from > 1 && placeDeterminers().contains(prev) && placePrepositions().contains(fold(tokens[from - 2].text)))
+            return true;
+    }
+    return false;
+}
 
 } // namespace
 
@@ -393,6 +423,11 @@ std::optional<SearchChip> NearTowns::at(const QString &name, double lat, double 
     return std::nullopt;
 }
 
+bool SearchNames::hasPlace(const QString &name) const {
+    const QVector<SearchChip> found = meanings(nameKey(name.split(QLatin1Char(' '), Qt::SkipEmptyParts)));
+    return std::any_of(found.cbegin(), found.cend(), [](const SearchChip &chip) { return chip.kind == SearchChip::Place; });
+}
+
 std::optional<SearchChip> SearchNames::place(int region) const {
     const auto found = m_places.constFind(region);
     return found == m_places.cend() ? std::nullopt : std::optional(*found);
@@ -497,6 +532,36 @@ QVector<SearchTurn> SearchReading::turned(int index, QVector<SearchTurn> turns) 
             turns << SearchTurn{part.words, part.nth, false, part.meanings[next]};
     }
     return turns;
+}
+
+QStringList placeNamesIn(const QString &description) {
+    constexpr qsizetype kLongestName = 8; // "Democratic Republic of the Congo", and then some
+    QVector<Token> tokens;
+    for (const QString &word : description.split(QLatin1Char(' '), Qt::SkipEmptyParts))
+        tokens << Token(word);
+    const QVector<bool> ends(tokens.size(), false);
+    QStringList names;
+    for (qsizetype count = std::min(kLongestName, tokens.size()); count > 0; --count) {
+        for (qsizetype from = 0; from + count <= tokens.size(); ++from) {
+            QStringList words;
+            bool alone = true, says = false;
+            for (qsizetype i = 0; i < tokens.size(); ++i) {
+                if (i >= from && i < from + count) {
+                    words << tokens[i].text;
+                    says = says || !joins(tokens[i].text);
+                } else {
+                    alone = alone && joins(tokens[i].text);
+                }
+            }
+            if (!says || !meantAsPlace(tokens, ends, from, count, alone))
+                continue;
+            QString name = words.join(QLatin1Char(' '));
+            while (!name.isEmpty() && QStringLiteral(",;.!?").contains(name.back()))
+                name.chop(1);
+            names << name;
+        }
+    }
+    return names;
 }
 
 SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before, const SearchNames &names,
@@ -661,40 +726,13 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
     for (qsizetype i = 0; i < tokens.size(); ++i) {
         if (fixedTaken[i] || townSpan[i])
             continue;
-        const QString w = fold(tokens[i].text);
-        if (!joiningWords().contains(w) && !placePrepositions().contains(w)) {
+        if (!joins(tokens[i].text)) {
             defaultChipOnly = false;
             break;
         }
     }
-    const auto hasTownContext = [&](qsizetype from, qsizetype count) {
-        if (defaultChipOnly)
-            return true;
-        const qsizetype after = from + count;
-        if (after < tokens.size() && travelWords().contains(tokens[after].key))
-            return true;
-        const auto endsPhrase = [&] {
-            if (after >= tokens.size())
-                return true;
-            const QString last = tokens[after - 1].text;
-            if (last.endsWith(QLatin1Char(',')) || last.endsWith(QLatin1Char(';')))
-                return true;
-            if (fixedTaken[after])
-                return true;
-            const QString w = fold(tokens[after].text);
-            return joiningWords().contains(w) || placePrepositions().contains(w);
-        };
-        if (from > 0 && endsPhrase()) {
-            const QString prev = fold(tokens[from - 1].text);
-            if (placePrepositions().contains(prev))
-                return true;
-            if (from > 1 && placeDeterminers().contains(prev) && placePrepositions().contains(fold(tokens[from - 2].text)))
-                return true;
-        }
-        return false;
-    };
     for (Found &one : candidates) {
-        one.part.initial = hasTownContext(one.from, one.count) ? 0 : one.part.meanings.size();
+        one.part.initial = meantAsPlace(tokens, fixedTaken, one.from, one.count, defaultChipOnly) ? 0 : one.part.meanings.size();
         one.part.now = one.part.initial;
         for (const SearchTurn &turn : turns) {
             if (turn.words != one.part.words || turn.nth != one.part.nth)

@@ -431,6 +431,28 @@ QJsonObject Catalog::areaOf(int id, const QVector<int> &others) {
     return area;
 }
 
+QString Catalog::absentPlaceCalled(const QString &name, const std::function<bool()> &stopped, QString *error) {
+    // The photos are asked, as names() may be of before a sync, and doesn't know the towns near all of them.
+    Filters there;
+    QString shown;
+    for (const int id : m_regions->find(name)) { // never a state, whose names are often words
+        if (const Regions::Region region = m_regions->region(id); !region.isState()) {
+            there.regions << id;
+            shown = shown.isEmpty() ? region.name : shown;
+        }
+    }
+    if (shown.isEmpty()) {
+        const std::optional<MapTown> city = basemap().majorCity(name);
+        if (!city)
+            return {};
+        there.near = LatLon{city->lat, city->lon};
+        there.radiusKm = city->reachKm + kNearbyKm;
+        shown = city->name;
+    }
+    const bool none = match(there, stopped, error).total == 0;
+    return error->isEmpty() && none ? shown : QString();
+}
+
 // What a name means, best first: a country or a group of them or of states, a major city, a state, another city on the offline
 // map, a park, island or other feature, another name of a city, a small town. Names match whole;
 // when none does, the beginning of one will do, but not of a small town's. False: no such place.

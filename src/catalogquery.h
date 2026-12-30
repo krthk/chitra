@@ -239,6 +239,9 @@ public:
     QJsonObject search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error);
     // Without reading more about each photo, nor the text around the words: at most the first `most`, or all.
     Matches match(const Filters &filters, IndexReader &index, const IndexSearch &wanted, int most, QString *error);
+    // The country, the group of countries or states, or the major city that is called so, as it is shown, if no photo
+    // is there, nor near the city (#914). "": none. Loads the map for a city.
+    QString absentPlaceCalled(const QString &name, const std::function<bool()> &stopped, QString *error);
     // Whether these people (IndexSearch.people) can be looked for, which takes no time. As above when not.
     bool canFind(const QVector<QStringList> &people, IndexReader &index, QString *error);
     // In how many photos of the library each person with a name is, and in how many faces were looked for.

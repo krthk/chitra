@@ -392,6 +392,13 @@ selection, viewer, Info and export every view has. `SearchController` is created
    `showUnlocated()` runs the search shown with one "No location" place chip (`SearchChip::kNoLocation`) for its
    places (#664).
 
+   A description is also checked there for a place that no photo is in (#914, `SearchResult::absentPlace`, the QML's
+   `search.absentPlace`). `placeNamesIn` takes what may name one: all of the description, or what follows a place's
+   preposition, by the rule a town is read by. A name that `SearchNames` has a place for has photos there.
+   Of the others only a country, a group or a city of the map's largest size class is named, never a state or a smaller
+   town, whose names are often words. The photos are asked first (`Catalog::absentPlaceCalled`): the names can be of
+   before a sync. The search itself doesn't change. Over the photos shows one line: this, else the photos without a location, else the faces' note.
+
 **The old photos stay until that first part arrives**: view, layout and photos switch in one turn.
 Until then they are inert (`win.photosInert` in `Main.qml`, #911): a MouseArea over the grid takes the buttons but not the
 wheel, and the shortcuts that act on photos go by `win.photoKeys`. The timeline still works, and a jump there ends the

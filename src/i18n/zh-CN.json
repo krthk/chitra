@@ -637,6 +637,8 @@
   "No photos in this album": "此相簿中没有照片",
   "No photos match": "没有符合的照片",
   "No photos or videos to add.": "没有可添加的照片或视频。",
+  "No photos with a location in %1": "没有位置在%1的照片",
+  "No photos with a location in %1. These may look like it.": "没有位置在%1的照片。这些照片可能与它相似。",
   "No photos with a location yet": "尚无包含位置信息的照片",
   "No photos yet": "尚无照片",
   "No places found": "未找到地点",

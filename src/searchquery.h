@@ -141,6 +141,8 @@ public:
     qsizetype longest() const { return m_longest; } // in words
     // In scripts without spaces, where a name can be anywhere in a run of characters. Longest first.
     const QStringList &unspaced() const { return m_unspaced; }
+    // Whether photos of the library are at or near a place of this name, so that it can be a chip.
+    bool hasPlace(const QString &name) const;
     // The Place chip for a Regions id (not a town); none when no photo of the library is there.
     std::optional<SearchChip> place(int region) const;
     // The Place chip of a town photos are named after (#744), by its name; none when none is.
@@ -156,6 +158,10 @@ private:
     QVector<Group> m_groups;
     NearTowns m_near;
 };
+
+// What in a description may name a place, the longest first: all of it, or what follows a place's preposition
+// ("beach in zurich"), by the rule a town is read by.
+QStringList placeNamesIn(const QString &description);
 
 // Words the user reads another way than by default.
 struct SearchTurn {
@@ -205,6 +211,7 @@ struct SearchResult {
     QString cover{}; // a photo it found, as "source|id"; empty: none, or a view filter
     qsizetype unlocated = 0; // a description with a place: how many photos without a location match it too
     PhotoLook look{}; // the cover's, when the index was read
+    QString absentPlace{}; // one the description names that no photo is in, as it is shown: "Zürich"
 };
 using SearchResultPtr = std::shared_ptr<const SearchResult>;
 

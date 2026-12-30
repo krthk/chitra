@@ -1090,6 +1090,20 @@ QVector<MapTown> Basemap::townsNamed(const QString &name) {
     return found;
 }
 
+std::optional<MapTown> Basemap::majorCity(const QString &name) {
+    const QString wanted = placeKey(name);
+    if (wanted.isEmpty() || !ensureLoaded())
+        return std::nullopt;
+    QMutexLocker locker(&m_mutex);
+    const auto *data = reinterpret_cast<const uchar *>(m_labelData.constData());
+    for (int i = 0; i < m_mainLabels; ++i) {
+        const LabelRecord label{data + m_labelOffsets.at(i)};
+        if (label.kind() == LabelCity && label.sizeClass() == 0 && placeKey(label.text()) == wanted)
+            return label.town();
+    }
+    return std::nullopt;
+}
+
 QVector<MapTown> Basemap::townsWithin(double lat, double lon, double km) {
     QVector<MapTown> found;
     if (!ensureLoaded())

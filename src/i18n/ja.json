@@ -637,6 +637,8 @@
   "No photos in this album": "このアルバムに写真はありません",
   "No photos match": "一致する写真はありません",
   "No photos or videos to add.": "追加する写真やビデオがありません。",
+  "No photos with a location in %1": "%1の位置情報がある写真はありません",
+  "No photos with a location in %1. These may look like it.": "%1の位置情報がある写真はありません。似ている写真を表示しています。",
   "No photos with a location yet": "位置情報付きの写真はまだありません",
   "No photos yet": "写真はまだありません",
   "No places found": "場所が見つかりません",
