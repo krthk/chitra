@@ -399,7 +399,8 @@ refuse that record alone. An answer that there is none counts as read.
 **Deleting.** A photo's rows go when it is gone for good, at the same moment as its
 [faces](#faces-confirmed-in-apple-photos-migration-020), so the mass-delete guard holds them too. A
 member stays, with the last name known, when they leave the library or the share record no longer
-names them. Removing or replacing the library deletes both tables' rows.
+names them. Removing or replacing the library deletes both tables' rows, the members last: one cut short
+must not leave a photo with a number that the next member gets.
 
 ### Schema Migrations (F0.3)
 

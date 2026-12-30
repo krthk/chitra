@@ -180,8 +180,15 @@ class ContributorsTests(unittest.TestCase):
     def test_nothing_personal_but_the_names_reaches_the_disk_the_log_or_the_app(self) -> None:
         self.sync()
         self.shared.share = PhotosApiError("no", payload=self.shared.share, status=500)
-        self.sql("UPDATE sync_zones SET members_read = 0")
+        self.sql("UPDATE sync_zones SET members_read = 0, contributors_backfilled = 0, contributors_backfill_rowid = 0")
+
+        def quotes_ids(kind: str, _offset: int) -> None:
+            if kind == "lookup":
+                raise PhotosApiError(f"cannot read contributors {ADA}, {BO}", status=500)
+
+        self.shared.fault_hook = quotes_ids
         out = self.sync()
+        self.assertIn(f"Contributors backfill lookup failed in {SHARED}: PhotosApiError", self.log)
         said = self.log + repr(out.activity) + repr(out.order)
         self.assertIn(f"Reading the members of {SHARED} failed: PhotosApiError", self.log)
         on_disk = b"".join(p.read_bytes() for p in self.tmp.rglob("*") if p.is_file())
@@ -296,6 +303,84 @@ class ContributorsTests(unittest.TestCase):
         self.assertEqual((self.users(), self.members()), ({}, {}))
         # Cut short between the two, a photo of the next library could get the rowid of one of these.
         self.assertLess(order.index("asset_contributors"), order.index("assets"))
+        # And between these two, somebody else the number of a member.
+        self.assertLess(order.index("asset_contributors"), order.index("library_members"))
+
+    def test_a_removal_cut_short_leaves_no_photo_to_somebody_else(self) -> None:
+        self.sync()
+        srv, _, _ = make_server(self.tmp, [self.personal])
+        self.addCleanup(srv.shutdown)
+        with patch.object(srv.db, "_delete_in_chunks", side_effect=sqlite3.OperationalError("cut short")):
+            with self.assertRaises(sqlite3.OperationalError):
+                srv.db.clear_icloud_library()
+        self.assertEqual(self.users(), self.remote())
+        self.assertEqual(set(self.members()), {ADA, BO, EVE})
+
+    def test_the_app_hears_of_faces_that_went_when_these_rows_cannot(self) -> None:
+        srv, _, _ = make_server(self.tmp, [self.personal])
+        self.addCleanup(srv.shutdown)
+        with (patch.object(srv.db, "drop_faces_of_gone_photos", return_value=2),
+              patch.object(srv.db, "drop_contributors_of_gone_photos", side_effect=sqlite3.OperationalError("busy")),
+              patch.object(srv, "_note_catalog_change") as told):
+            srv._drop_rows_of_gone_photos()
+        told.assert_called_once_with(0, 2, counted=False)
+
+    def test_a_lookup_under_a_session_a_sign_in_replaced_ends_that_sync(self) -> None:
+        self.sync()
+        self.make_pre_028()
+        srv, _, _ = make_server(self.tmp, [self.personal, self.shared])
+        self.addCleanup(srv.shutdown)
+
+        def replaced(kind: str, _offset: int) -> None:
+            if kind == "share":
+                srv._api_guard = object()  # a newer sign-in's
+                raise Fault("network down")
+
+        self.shared.fault_hook = replaced
+        asked = self.shared.rpc_counts["lookup"]
+        with patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0):
+            srv._run_sync("incremental")
+        self.assertEqual(self.shared.rpc_counts["lookup"], asked, "the pass went on under the old session")
+        self.assertEqual(self.state()[0], 0)
+
+    def test_the_pass_gives_way_on_the_sync_thread_to_a_sync_and_a_pause(self) -> None:
+        for label in ("sync", "pause"):
+            with self.subTest(label):
+                self.setUp()
+                self.shared = self.shared_zone(120)
+                self.shared.contributors = {k: [ADA] for k in range(120)}
+                self.shared.set_share(MEMBERS)
+                self.sync()
+                self.make_pre_028()
+                srv, _, _ = make_server(self.tmp, [self.personal, self.shared])
+                self.addCleanup(srv.shutdown)
+                asked: list[str] = []
+                runs: list[int] = []
+                lookup, run_sync = _FakeClient.lookup, srv._run_sync
+
+                def watch(client: Any, **kw: Any) -> Any:
+                    if kw.get("desired_keys") == ["contributors"]:
+                        first = not asked
+                        asked.extend(kw["record_names"])
+                        if first:
+                            srv.handle_command({"cmd": "sync_start", "mode": "incremental"} if label == "sync"
+                                               else {"cmd": "sync_stop"})
+                    return lookup(client, **kw)
+
+                def start() -> None:
+                    srv.handle_command({"cmd": "sync_start", "mode": "incremental"})
+                    srv._sync_thread.join(30)  # a guard against a hang
+                    self.assertFalse(srv._sync_thread.is_alive())
+
+                with (patch.object(_FakeClient, "lookup", watch), patch.object(reading_mod, "EAGER_THUMB_PREFETCH", 0),
+                      patch.object(srv, "_run_sync", lambda mode: runs.append(len(asked)) or run_sync(mode))):
+                    start()
+                    if label == "pause":
+                        self.assertEqual((runs, len(asked), self.state()[0]), ([0], 50, 0))
+                        start()
+                self.assertEqual(runs, [0, 50], "it must stop after the batch in flight")
+                self.assertEqual((len(asked), len(set(asked))), (120, 120), "nobody is asked for twice")
+                self.assertEqual((self.users(), self.state()[0]), (self.remote(), 1))
 
     def test_a_backup_of_the_catalog_keeps_them_with_their_photos(self) -> None:
         # They go by the photos' rowids, which SQLite documents VACUUM as free to change.

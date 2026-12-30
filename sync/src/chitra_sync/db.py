@@ -491,7 +491,6 @@ class SyncDatabase:
         mine = "source_id IN ('icloud', 'icloud_shared')"
         with self._write() as cur:
             cur.execute(f"DELETE FROM sync_zones WHERE {mine}")
-            cur.execute("DELETE FROM library_members")
             cur.execute(f"DELETE FROM albums WHERE {mine}")
             cur.execute("DELETE FROM pending_deletions")
             cur.execute("DELETE FROM sources WHERE source_id = 'icloud_shared'")
@@ -504,6 +503,7 @@ class SyncDatabase:
                 cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload'")
         # Before the assets: another photo may get the rowid of one that is gone.
         self._delete_in_chunks("asset_contributors", "1", key="asset_row, member")
+        self._delete_in_chunks("library_members", "1")  # after the rows with their numbers, which others may get
         for table in ("album_assets", "assets", "masters"):
             self._delete_in_chunks(table, mine)
         self._delete_in_chunks("asset_details", mine, key="source_id, asset_id")  # WITHOUT ROWID

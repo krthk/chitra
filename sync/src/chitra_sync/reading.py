@@ -3259,7 +3259,8 @@ class CloudKitReading:
                                  zone_id=_make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name))
             share = next(iter(getattr(resp, "records", None) or ()), None)
         except Exception as exc:
-            self._log(f"Reading the members of {zone_name} failed: {type(exc).__name__}")
+            if _is_refusal(exc) or not self._sync_lost_session(exc):  # a newer sign-in's sync asks again
+                self._log(f"Reading the members of {zone_name} failed: {type(exc).__name__}")
             self._ended_short()
             return
         code = getattr(share, "serverErrorCode", None)
@@ -3295,7 +3296,7 @@ class CloudKitReading:
                                          desired_keys=CONTRIBUTORS_KEYS)
                 except Exception as exc:
                     if not self._sync_lost_session(exc):
-                        self._log(f"Contributors backfill lookup failed in {zone_name}: {exc}")
+                        self._log(f"Contributors backfill lookup failed in {zone_name}: {type(exc).__name__}")  # it may quote ids
                     self._ended_short()
                     return
                 for rec in getattr(resp, "records", None) or []:

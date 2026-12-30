@@ -2373,13 +2373,11 @@ class SyncServer(CloudKitReading, CloudKitWriting):
     def _drop_rows_of_gone_photos(self) -> None:
         """Drop the faces and contributors of photos deleted for good. The photos' deletion is what
         changed: the app hears of the faces, and whoever waits for the sync's answer doesn't count them."""
-        try:
-            dropped = self.db.drop_faces_of_gone_photos()
+        try:  # one that fails is tried again by the next settling
+            self._note_catalog_change(0, self.db.drop_faces_of_gone_photos(), counted=False)
             self.db.drop_contributors_of_gone_photos()
-        except sqlite3.Error as exc:  # the next settling tries again
+        except sqlite3.Error as exc:
             self._log(f"Could not drop what is stored of deleted photos: {exc}")
-            return
-        self._note_catalog_change(0, dropped, counted=False)
 
     def _note_catalog_change(self, inserted: int, updated: int = 0, deleted: int = 0, *, counted: bool = True) -> None:
         """Record committed catalog changes and emit a coalesced ``catalog_batch``.
