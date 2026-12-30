@@ -2058,30 +2058,43 @@ for line in sys.stdin:
         struct Place {
             QString name;
             std::function<void(UiHarness &)> open, close;
+            std::function<bool(UiHarness &)> isOpen;
         };
+        const auto shows = [](const char *name) {
+            return [=](UiHarness &ui) {
+                const QObject *found = ui.window->findChild<QObject *>(name); // an item or a popup
+                if (!found)
+                    found = named(ui.root, name);
+                return found && found->property("visible").toBool();
+            };
+        };
+        const auto grouped = [](const char *by) { return [=](UiHarness &ui) { return ui.backend->gridGranularity() == by; }; };
         const auto toDays = [](UiHarness &ui) { ui.backend->setGridGranularity("days"); };
         const auto toPhotos = [](UiHarness &ui) { ui.backend->setView("all"); };
         const auto call = [](const char *name, const char *method) {
             return [=](UiHarness &ui) { QMetaObject::invokeMethod(ui.window->findChild<QObject *>(name), method); };
         };
         QList<Place> places = {
-            {"grid", [](UiHarness &) {}, [](UiHarness &) {}},
+            {"grid", [](UiHarness &) {}, [](UiHarness &) {}, shows("gridList")},
             {"selection", [](UiHarness &ui) { ui.backend->toggleSelected(0); ui.backend->toggleSelected(1); },
-                          [](UiHarness &ui) { ui.backend->clearSelection(); }},
-            {"months", [](UiHarness &ui) { ui.backend->setGridGranularity("months"); }, toDays},
-            {"years", [](UiHarness &ui) { ui.backend->setGridGranularity("years"); }, toDays},
-            {"all", [](UiHarness &ui) { ui.backend->setGridGranularity("all"); }, toDays},
-            {"heatmap", [](UiHarness &ui) { ui.backend->toggleTimelineStyle(); }, [](UiHarness &ui) { ui.backend->toggleTimelineStyle(); }},
-            {"empty view", [](UiHarness &ui) { ui.backend->setView("edited"); }, toPhotos},
-            {"map", [](UiHarness &ui) { ui.backend->openMap(); }, toPhotos},
+                          [](UiHarness &ui) { ui.backend->clearSelection(); },
+                          [](UiHarness &ui) { return ui.backend->selectedCount() == 2; }},
+            {"months", [](UiHarness &ui) { ui.backend->setGridGranularity("months"); }, toDays, grouped("months")},
+            {"years", [](UiHarness &ui) { ui.backend->setGridGranularity("years"); }, toDays, grouped("years")},
+            {"all", [](UiHarness &ui) { ui.backend->setGridGranularity("all"); }, toDays, grouped("all")},
+            {"heatmap", [](UiHarness &ui) { ui.backend->toggleTimelineStyle(); }, [](UiHarness &ui) { ui.backend->toggleTimelineStyle(); },
+                        shows("heatmapTimeline")},
+            {"empty view", [](UiHarness &ui) { ui.backend->setView("edited"); }, toPhotos, shows("emptyState")},
+            {"map", [](UiHarness &ui) { ui.backend->openMap(); }, toPhotos, shows("mapView")},
             {"viewer", [](UiHarness &ui) { ui.backend->openViewer(0); pressChar(ui.window, 'i'); },
-                       [](UiHarness &ui) { pressChar(ui.window, 'i'); ui.backend->closeViewer(); }},
-            {"search", [](UiHarness &ui) { pressChar(ui.window, '/'); }, [](UiHarness &ui) { pressKey(ui.window, Qt::Key_Escape); }},
+                       [](UiHarness &ui) { pressChar(ui.window, 'i'); ui.backend->closeViewer(); }, shows("infoPanel")},
+            {"search", [](UiHarness &ui) { pressChar(ui.window, '/'); }, [](UiHarness &ui) { pressKey(ui.window, Qt::Key_Escape); },
+                       shows("searchShelf")},
             {"menu", [](UiHarness &ui) { QMetaObject::invokeMethod(ui.window, "toggleApplicationMenu", Q_ARG(QVariant, false)); },
-                     call("applicationMenu", "close")}};
+                     call("applicationMenu", "close"), shows("applicationMenu")}};
         for (const char *name : {"help", "signInDialog", "twoFactorDialog", "accountDialog", "deleteDialog", "deleteAlbumDialog",
                                  "debugDialog", "preferencesDialog", "signOutDialog", "goToDateDialog", "aboutDialog"})
-            places << Place{name, call(name, "open"), call(name, "close")};
+            places << Place{name, call(name, "open"), call(name, "close"), shows(name)};
 
         const auto texts = [](UiHarness &ui) {
             QSet<QString> found;
@@ -2103,6 +2116,7 @@ for line in sys.stdin:
             QVERIFY(ui.init("language-start", "de", false, seedMultiYearCatalog));
             for (const Place &place : std::as_const(places)) {
                 place.open(ui);
+                QVERIFY2(QTest::qWaitFor([&] { return place.isOpen(ui); }), qPrintable(place.name + " didn't open"));
                 settle(ui.window);
                 german += texts(ui);
                 place.close(ui);
@@ -2117,6 +2131,7 @@ for line in sys.stdin:
         };
         for (const Place &place : std::as_const(places)) {
             place.open(ui);
+            QVERIFY2(QTest::qWaitFor([&] { return place.isOpen(ui); }), qPrintable(place.name + " didn't open"));
             settle(ui.window);
             // Bare numbers aside: which years are in view can differ between the two windows.
             QSet<QString> english = texts(ui) - german;

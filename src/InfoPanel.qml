@@ -483,6 +483,7 @@ Rectangle {
                     delegate: SubjectRow {
                         objectName: "infoAlbum"
                         count: {
+                            const _lang = translator.language // a bare number has no qsTr to follow it
                             const n = modelData.count
                             return root.multi && n === root.shown.count ? qsTr("all %Ln", "", n) : n.toLocaleString(Qt.locale(), "f", 0)
                         }
@@ -716,7 +717,10 @@ Rectangle {
                         required property var modelData
                         objectName: "infoCameraRow"
                         label: modelData.name
-                        value: modelData.count.toLocaleString(Qt.locale(), "f", 0)
+                        value: {
+                            const _lang = translator.language
+                            return modelData.count.toLocaleString(Qt.locale(), "f", 0)
+                        }
                     }
                 }
             }

@@ -2737,6 +2737,7 @@ private slots:
             auto *spinner = named(ui.root, "viewerMediaSpinner");
             auto *retryBtn = named(ui.root, "viewerMediaRetryButton");
             QVERIFY(canvas && viewerImg && pill && label && spinner && retryBtn);
+            QSignalSpy spun(spinner, SIGNAL(runningChanged()));
 
             // Cached photo still opens while signed out with zero error.
             QTRY_VERIFY(ui.visibleTile("icloud|photo-cached"));
@@ -2757,6 +2758,7 @@ private slots:
             QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("vid-err"));
             QTRY_VERIFY(pill->isVisible());
             QVERIFY(!spinner->property("running").toBool());
+            QCOMPARE(spun.count(), 0); // not even for an instant, on the way to either error
             QVERIFY(retryBtn->isVisible());
 
             // Sign back in -> Retry triggers hostile HTML error on attempt 1 -> plain text, bounded width,

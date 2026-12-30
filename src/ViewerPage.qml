@@ -93,14 +93,22 @@ Item {
         onStatusChanged: viewerZoom.noteDetailReady(detail)
     }
 
-    component StepButton: IconButton {
+    // Not an IconButton: that makes a tooltip and more for each, which these never show.
+    component StepButton: Button {
         id: stepButton
         anchors.verticalCenter: parent.verticalCenter
         anchors.leftMargin: 16
         anchors.rightMargin: 16
         width: Math.round(40 + (viewerPage.surfaceScale - 1.0) * 23)
         height: width
-        Accessible.name: text
+        padding: 0
+        leftPadding: 0 // Material sets these itself, which `padding` doesn't undo
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
+        topInset: 0
+        bottomInset: 0
+        focusPolicy: Qt.NoFocus
         background: Rectangle {
             radius: width / 2
             color: "#88000000"
@@ -893,6 +901,8 @@ Item {
                 readonly property string visibleState: rawState.endsWith("_loading") && graceOver !== currentKey + " " + rawState
                                                         ? "" : rawState
                 readonly property bool isError: visibleState.endsWith("_error")
+                // From visibleState alone: with isError in it, an error would start the spinner for an instant.
+                readonly property bool isLoading: visibleState !== "" && !visibleState.endsWith("_error")
 
                 readonly property string accessibleStateText: {
                     switch (visibleState) {
@@ -966,8 +976,8 @@ Item {
                     BusyIndicator {
                         id: viewerMediaSpinner
                         objectName: "viewerMediaSpinner"
-                        visible: viewerMediaStatusPill.visibleState !== "" && !viewerMediaStatusPill.isError
-                        running: viewerMediaStatusPill.visible && !viewerMediaStatusPill.isError
+                        visible: viewerMediaStatusPill.isLoading
+                        running: viewerMediaStatusPill.visible && viewerMediaStatusPill.isLoading
                         padding: 0
                         implicitWidth: 16
                         implicitHeight: 16
