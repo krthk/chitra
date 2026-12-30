@@ -16,6 +16,7 @@ import requests
 from pyicloud.services.photos.exceptions import PhotosApiError
 
 from chitra_sync import server as server_mod
+from chitra_sync import writing as writing_mod
 from test_server import _FakeAsset
 from test_shared_album_add import JPEG, SharedAlbumRig
 
@@ -527,7 +528,7 @@ class UploadPostTests(SharedAlbumRig):
         with patch.object(self.srv, "_start_post_waiting"):
             self.upload("IMG1.JPG", "IMG2.JPG", "IMG3.JPG")
         self.hosts.stream("MINE", "subscribed", "0")
-        with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 2):
+        with patch.object(writing_mod, "SHARED_ALBUM_ADD_MAX", 2):
             self.again()
         (answer,) = self.answers()
         self.assertEqual((answer["code"], self.codes(answer)), (
@@ -538,7 +539,7 @@ class UploadPostTests(SharedAlbumRig):
         with patch.object(self.srv, "_start_post_waiting"):
             self.upload("IMG1.JPG", "IMG2.JPG", "IMG3.JPG", "IMG4.JPG")
         self.hosts.on["webputasset"] = self.nth(2, (403, {"code": 4036}))
-        with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 2):
+        with patch.object(writing_mod, "SHARED_ALBUM_ADD_MAX", 2):
             self.again()
         self.assertEqual(self.sent_names(), ["IMG1.jpg", "IMG2.jpg"])
         (answer,) = self.answers()
@@ -552,7 +553,7 @@ class UploadPostTests(SharedAlbumRig):
         with patch.object(self.srv, "_start_post_waiting"):
             self.upload("IMG1.JPG", "IMG2.JPG")
         self.hosts.on["webputasset"] = self.nth(1, (503, {}))  # busy: may be in the album
-        with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 1):
+        with patch.object(writing_mod, "SHARED_ALBUM_ADD_MAX", 1):
             self.again()
             self.assertEqual(self.sent_names(), ["IMG1.jpg"])
             (answer,) = self.answers()
@@ -566,7 +567,7 @@ class UploadPostTests(SharedAlbumRig):
         """The app adds up an album's answers until the one marked last: then a later pass's are its own."""
         with patch.object(self.srv, "_start_post_waiting"):
             self.upload("IMG1.JPG", "IMG2.JPG", "IMG3.JPG")
-        with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 2):
+        with patch.object(writing_mod, "SHARED_ALBUM_ADD_MAX", 2):
             self.again()
         self.assertEqual([(a["added"], a["waiting"], a["last"]) for a in self.answers()],
                          [(["A_IMG1", "A_IMG2"], [], False), (["A_IMG3"], [], True)])
@@ -585,7 +586,7 @@ class UploadPostTests(SharedAlbumRig):
                 with patch.object(self.srv, "_start_post_waiting"):
                     self.upload("IMG1.JPG", "IMG2.JPG")
                 stop()
-                with patch.object(server_mod, "SHARED_ALBUM_ADD_MAX", 1):
+                with patch.object(writing_mod, "SHARED_ALBUM_ADD_MAX", 1):
                     self.again()
                 self.assertEqual(self.sent_names(), ["IMG1.jpg"])
                 self.assertEqual([(a["added"], a["failed"], a["waiting"], a["last"]) for a in self.answers()],
