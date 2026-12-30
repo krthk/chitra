@@ -446,6 +446,13 @@ FocusScope {
             Accessible.role: Accessible.List
             Accessible.name: qsTr("Search")
 
+            PointHandler { // a press on a chip or beside one, as on the text (a chip's buttons take theirs)
+                onActiveChanged: {
+                    if (active)
+                        root.allSelected = false
+                }
+            }
+
             delegate: Row {
                 id: chipCell
                 required property var modelData
@@ -504,6 +511,7 @@ FocusScope {
                             Keys.onReturnPressed: clicked()
                             Keys.onEnterPressed: clicked()
                             Keys.onBacktabPressed: event => event.accepted = chip.index === 0 && root.focusReading()
+                            onPressed: root.allSelected = false
                             onClicked: {
                                 if (date)
                                     root.openDates(chip.modelData, activeFocus)

@@ -386,11 +386,11 @@ QString SearchController::takeLastChipAsText() {
 }
 
 void SearchController::startOver() {
+    m_turns.clear();
     if (picked().chips.isEmpty() && !(m_running && m_runsWithChips))
         return;
     stop();
     emit superseded();
-    m_turns.clear();
     setQuery({});
 }
 

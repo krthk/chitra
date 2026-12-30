@@ -655,8 +655,8 @@ private slots:
         typeText(ui.window, "2");
         QCOMPARE(chips(), QString());
         QCOMPARE(shownKeys(ui), before);
-        while (input->hasActiveFocus() || input->property("text").toString() == "2")
-            pressKey(ui.window, Qt::Key_Escape);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!input->hasActiveFocus());
         QCOMPARE(chips(), QString("Rose, Japan"));
         QCOMPARE(input->property("text").toString(), text);
         QCOMPARE(shownKeys(ui), before);
@@ -713,6 +713,14 @@ private slots:
         QVERIFY(input->hasActiveFocus());
         QVERIFY(!all());
         QCOMPARE(chips(), QString("Rose, Japan"));
+        // And on a chip, its name or its edge.
+        for (const char *part : {"searchChipOpen0", "searchChip0"}) {
+            QVERIFY(begin());
+            auto *item = named(ui.root, part);
+            QTest::mouseClick(ui.window, Qt::LeftButton, {}, item->mapToScene({2, item->height() / 2}).toPoint());
+            QVERIFY2(!all(), part);
+            QCOMPARE(chips(), QString("Rose, Japan"));
+        }
         // Another window for a moment changes nothing.
         QVERIFY(begin());
         QWindow other;
@@ -729,6 +737,28 @@ private slots:
         QVERIFY(ends());
         QCOMPARE(search->chips().size(), 3);
         QVERIFY(!all());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Another search is read afresh: a word the last one had as plain text is a place again, though no chip went.
+    void slashForgetsHowWordsWereRead() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-anew-turned", "en", false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2021-07-3"});
+        auto *search = ui.backend->search();
+        pressChar(ui.window, '/');
+        typeText(ui.window, "japan");
+        QTRY_COMPARE_WITH_TIMEOUT(readingShown(ui), QString("Place: Japan"), kWorkerMs);
+        while (readingShown(ui) != "photos of \u201Cjapan\u201D" && search->turn(0)) { }
+        QCOMPARE(readingShown(ui), QString("photos of \u201Cjapan\u201D"));
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(shownKeys(ui), QStringList("icloud|2021-07-3"), kWorkerMs);
+        QCOMPARE(search->chips().size(), 0);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "japan");
+        QTRY_COMPARE_WITH_TIMEOUT(readingShown(ui), QString("Place: Japan"), kWorkerMs);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
