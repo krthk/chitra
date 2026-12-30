@@ -1124,6 +1124,99 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // A place picked in the search field is marked with its name (#899), also Halalo, which the map has no room for at
+    // any zoom, and Portugal, at the zoom it is shown at. The label of one that the map does draw gives way.
+    void mapMarksThePickedPlace() {
+        for (const bool light : {false, true}) {
+            UiHarness ui;
+            QVERIFY(ui.init(light ? "map-picked-place-light" : "map-picked-place-dark", "en", light, [](const QString &dataDir, const QString &rootDir) {
+                chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+                if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
+                    return false;
+                chitra::LightAsset photo; // in Solvang, a little north of its point
+                photo.sourceId = "icloud";
+                photo.assetId = photo.filename = photo.thumbChecksum = "photo";
+                photo.localDay = 20261210;
+                photo.width = photo.height = 100;
+                fixtures::seedAssets(db, "icloud", {photo});
+                const QDir cache(QDir(rootDir).filePath("cache"));
+                if (!cache.mkpath("thumbs") || !saveSolidPng(cache.filePath("thumbs/photo.png"), QColor("#1971c2"), 160, 120))
+                    return false;
+                db.recordCacheEntry("photo", chitra::CacheTier::Thumb, "thumbs/photo.png", 1024, 1000);
+                return db.setAssetLocation("icloud", "photo", 34.602, -120.138);
+            }));
+            ui.backend->openMap();
+            QQuickItem *input = nullptr;
+            QTRY_VERIFY((input = named(ui.root, "mapSearchInput")) && input->isVisible() && input->width() > 0);
+            settle(ui.window);
+            auto *map = qobject_cast<chitra::MapController *>(ui.backend->mapController());
+            QQuickItem *marker = named(ui.root, "mapPickedPlace"), *viewport = named(ui.root, "mapViewport");
+            QVERIFY(map && marker && viewport);
+            QTRY_COMPARE(map->totalGeoCount(), 1);
+            QVERIFY(!marker->isVisible());
+            const auto type = [&](const char *text) {
+                click(ui.window, input);
+                QTest::keyClick(ui.window, Qt::Key_A, Qt::ControlModifier);
+                for (const char ch : std::string_view(text))
+                    pressChar(ui.window, ch);
+            };
+            const auto drawnLabels = [&](const QString &name) {
+                int count = 0;
+                for (QQuickItem *label : named(ui.root, "mapLabelLayer")->childItems())
+                    count += label->isVisible() && !label->property("labelText").toString().compare(name, Qt::CaseInsensitive);
+                return count;
+            };
+            for (const char *name : {"Halalo", "Solvang"}) {
+                type(name);
+                QVERIFY(!marker->isVisible()); // while the field has another name
+                pressKey(ui.window, Qt::Key_Return);
+                QTRY_VERIFY(marker->isVisible());
+                settle(ui.window);
+                QCOMPARE(named(marker, "mapPickedPlaceName")->property("text").toString(), QString(name));
+                QVERIFY(!named(marker, "mapPickedPlaceName")->property("truncated").toBool());
+                const QPointF middle(viewport->width() / 2, viewport->height() / 2);
+                QVERIFY((marker->position() - middle).manhattanLength() <= 2);
+                QCOMPARE(drawnLabels(name), 0); // once, not twice
+                QVERIFY(ui.snapshot(QString("map-picked-%1").arg(QString(name).toLower())));
+                const auto dot = [&] {
+                    const QImage frame = grabScene(ui.window);
+                    return frame.pixelColor((marker->mapToScene({0, 0}) * frame.devicePixelRatio()).toPoint());
+                };
+                QTRY_COMPARE(dot(), named(marker, "mapPickedPlaceDot")->property("color").value<QColor>());
+            }
+
+            // It stays on its place as the map moves, and the label is back without it.
+            const QPointF before = marker->position();
+            map->panByPixels(120, -45);
+            QVERIFY((marker->position() - before - QPointF(120, -45)).manhattanLength() <= 2);
+            const QVariantMap town = map->searchPlaces("Solvang").value(0).toMap();
+            map->zoomAt(-2, 100, 100);
+            QVERIFY((marker->position() - map->toViewport(town["lat"].toDouble(), town["lon"].toDouble())).manhattanLength() <= 2);
+            map->jumpToPlace(town["lat"].toDouble(), town["lon"].toDouble(), town["zoom"].toDouble());
+            QCOMPARE(drawnLabels("Solvang"), 0);
+            click(ui.window, named(ui.root, "mapSearchClearButton"));
+            QTRY_VERIFY(!marker->isVisible());
+            QCOMPARE(drawnLabels("Solvang"), 1);
+
+            // A country is no spot on the map: its name alone, in the middle.
+            for (const char *name : {"France", "Portugal"}) {
+                type(name);
+                pressKey(ui.window, Qt::Key_Return);
+                QTRY_VERIFY(marker->isVisible());
+                QCOMPARE(named(marker, "mapPickedPlaceName")->property("text").toString(), QString(name));
+                QVERIFY(!named(marker, "mapPickedPlaceDot")->isVisible());
+                QCOMPARE(drawnLabels(name), 0);
+                settle(ui.window);
+                QVERIFY(ui.snapshot(QString("map-picked-%1").arg(QString(name).toLower())));
+                if (QString(name) == "France") {
+                    click(ui.window, named(ui.root, "mapSearchClearButton"));
+                    QCOMPARE(drawnLabels(name), 1);
+                }
+            }
+            QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+        }
+    }
+
     void mapPlaceSearchAlignmentAndInput_data() { scrubberViewportAndReflow_data(); }
 
     void mapPlaceSearchAlignmentAndInput() {

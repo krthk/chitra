@@ -32,6 +32,9 @@ Item {
     property var searchResults: []
     property bool searchPopupOpen: false
     property int searchIndex: 0 // the result Enter opens
+    // The place the search field was used to go to, while the field has its name: the map has no room for the names of
+    // many towns, states and even countries at the zoom they are shown at, and of some at any (#899).
+    property var pickedPlace: null
     property bool narrowSearchExpanded: false
     readonly property bool compactSearch: root.width < 520
     onCompactSearchChanged: {
@@ -94,6 +97,7 @@ Item {
     }
 
     function runPlaceSearch(text) {
+        root.pickedPlace = null
         if (!root.controller || !text || text.trim().length < 2) {
             root.searchResults = []
             root.searchPopupOpen = false
@@ -147,6 +151,7 @@ Item {
         if (root.backendRef)
             root.backendRef.recordNavigation()
         root.controller.jumpToPlace(item.lat, item.lon, item.zoom)
+        root.pickedPlace = item
     }
 
     ColumnLayout {
@@ -422,6 +427,7 @@ Item {
                                 Accessible.name: qsTr("Close")
                                 onClicked: {
                                     placeSearchInput.text = ""
+                                    root.pickedPlace = null
                                     root.searchResults = []
                                     root.searchPopupOpen = false
                                 }
@@ -573,6 +579,9 @@ Item {
                             y: Math.round(screenY)
                             width: 0
                             height: 0
+                            // The picked place's name is on its marker.
+                            visible: !(root.pickedPlace && labelText.toUpperCase() === root.pickedPlace.name.toUpperCase()
+                                       && Math.abs(x - pickedPlaceMarker.x) < 2 && Math.abs(y - pickedPlaceMarker.y) < 2)
                             z: isCity ? 4 : (isCountry ? 3 : (isState ? 2 : 1))
 
                             // Crisp city dot anchored right on coordinates
@@ -917,6 +926,66 @@ Item {
                                         root.controller.activateCluster(pinRoot.clusterIndex)
                                 }
                             }
+                        }
+                    }
+                }
+
+                // The picked place: a dot on a town and its name below it, as photo pins stand above theirs. A country
+                // or state is no spot on the map, so it has only its name.
+                Item {
+                    id: pickedPlaceMarker
+                    objectName: "mapPickedPlace"
+                    readonly property bool isTown: root.pickedPlace !== null && root.pickedPlace.kind === "city"
+                    readonly property point place: {
+                        if (!root.controller || !root.pickedPlace)
+                            return Qt.point(0, 0)
+                        // What toViewport() goes by.
+                        const _v = [root.controller.centerLat, root.controller.centerLon, root.controller.zoom,
+                                    root.controller.viewportWidth, root.controller.viewportHeight]
+                        return root.controller.toViewport(root.pickedPlace.lat, root.pickedPlace.lon)
+                    }
+                    visible: root.pickedPlace !== null
+                    x: Math.round(place.x)
+                    y: Math.round(place.y)
+                    z: 16
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: pickedPlaceName.text
+
+                    Rectangle {
+                        objectName: "mapPickedPlaceDot"
+                        visible: pickedPlaceMarker.isTown
+                        width: 12
+                        height: 12
+                        radius: 6
+                        x: -6
+                        y: -6
+                        color: root.accentColor
+                        border.color: root.lightTheme ? "#FFFFFF" : "#0F141C"
+                        border.width: 2
+                    }
+
+                    Rectangle {
+                        width: pickedPlaceName.width + 16
+                        height: pickedPlaceName.implicitHeight + 6
+                        x: Math.round(-width * 0.5)
+                        y: pickedPlaceMarker.isTown ? 10 : Math.round(-height * 0.5)
+                        radius: Math.min(height * 0.5, root.cornerRadius)
+                        color: root.hudBg
+                        border.color: root.hudBorder
+                        border.width: 1
+
+                        Text {
+                            id: pickedPlaceName
+                            objectName: "mapPickedPlaceName"
+                            textFormat: Text.PlainText
+                            text: root.pickedPlace ? root.pickedPlace.name : ""
+                            width: Math.min(implicitWidth, 240)
+                            elide: Text.ElideRight
+                            x: 8
+                            y: 3
+                            font.pixelSize: Math.round(12 * root.surfaceScale)
+                            font.weight: Font.DemiBold
+                            color: root.foregroundColor
                         }
                     }
                 }
