@@ -16,25 +16,13 @@ Item {
     id: root
     objectName: "preferencesSheet"
 
-    property var backendRef: null
-    property var themeObj: null
-    property string languageKey: "en"
-    property bool rightToLeft: false
-    property string glyphFont: ""
     property string glyphReset: ""
 
     signal closeRequested()
 
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color line: themeObj ? themeObj.colors.selection : "#333"
-    readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
-    readonly property int cornerRadius: themeObj ? themeObj.radius : 8
-
     // How each setting is shown, in page order. A setting the schema gains needs an entry
     // here; a test checks every one has its control.
     readonly property var presentation: {
-        const _lang = root.languageKey
         return {
             "cache.limit_gb": {
                 section: "library",
@@ -45,7 +33,7 @@ Item {
                 from: 1,
                 to: 1000,
                 // Turning Auto off starts from the limit in force, so the click evicts nothing.
-                startValue: () => Math.max(1, Math.round(root.backendRef ? root.backendRef.cacheLimitInForceGb : 1))
+                startValue: () => Math.max(1, Math.round(backend.cacheLimitInForceGb))
             },
             "cache.prepare_previews": {
                 section: "library",
@@ -102,15 +90,12 @@ Item {
         }
     }
     // The list's entries and the page's headings.
-    readonly property var sections: {
-        const _lang = root.languageKey
-        return [
-            { id: "library", title: qsTr("Library"), heading: qsTr("Library on this computer") },
-            { id: "viewing", title: qsTr("Viewing"), heading: qsTr("Viewing") },
-            { id: "search", title: qsTr("Search"), heading: qsTr("Search") },
-            { id: "diagnostics", title: qsTr("Diagnostics"), heading: qsTr("Diagnostics") }
-        ]
-    }
+    readonly property var sections: [
+        { id: "library", title: qsTr("Library"), heading: qsTr("Library on this computer") },
+        { id: "viewing", title: qsTr("Viewing"), heading: qsTr("Viewing") },
+        { id: "search", title: qsTr("Search"), heading: qsTr("Search") },
+        { id: "diagnostics", title: qsTr("Diagnostics"), heading: qsTr("Diagnostics") }
+    ]
     readonly property var sectionIds: ["library", "viewing", "search", "diagnostics"]
     // The list's marked entry.
     property int sectionIndex: 0
@@ -122,16 +107,15 @@ Item {
 
     // The schema's ids never change while the app runs, so the rows are made once and keep
     // their focus when a value changes; values come from `current`.
-    property var schemaIds: []
     readonly property var current: {
         const map = {}
-        for (const setting of (backendRef ? backendRef.settings : []))
+        for (const setting of backend.settings)
             map[setting.id] = setting
         return map
     }
     property var rowIds: ({}) // section id -> its settings, in page order
-    onBackendRefChanged: {
-        const known = (backendRef ? backendRef.settings : []).map(setting => setting.id)
+    Component.onCompleted: {
+        const known = backend.settings.map(setting => setting.id)
         const rows = {}
         for (const section of sectionIds)
             rows[section] = Object.keys(presentation).filter(id => presentation[id].section === section && known.includes(id))
@@ -226,7 +210,7 @@ Item {
     property string problem: ""
     onVisibleChanged: if (!visible) problem = ""
     Connections {
-        target: root.backendRef
+        target: backend
         // One that comes while the sheet is closed isn't kept for the next time it opens.
         function onConfigProblem(message: string) { if (root.visible) root.problem = message }
     }
@@ -237,8 +221,6 @@ Item {
 
     implicitWidth: 680
     implicitHeight: 420
-    LayoutMirroring.enabled: rightToLeft
-    LayoutMirroring.childrenInherit: true
 
     // Only while shown: armed when hidden, it clashes with Main.qml's opener (same sequence)
     // and neither fires, so Ctrl+, could not reopen the sheet.
@@ -246,97 +228,6 @@ Item {
         sequence: "Ctrl+,"
         enabled: root.visible
         onActivated: root.closeRequested()
-    }
-
-    // An on/off switch drawn from rectangles: Material's Switch and CheckBox load image
-    // plugins for their indicators.
-    component Toggle: AbstractButton {
-        id: toggle
-        property bool on: false
-        focusPolicy: Qt.StrongFocus
-        implicitWidth: 44
-        implicitHeight: 24
-        Accessible.role: Accessible.CheckBox
-        Accessible.checkable: true
-        Accessible.checked: on
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
-        background: Rectangle {
-            radius: height / 2
-            color: toggle.on ? root.accent : "transparent"
-            opacity: toggle.enabled ? 1 : 0.5
-            border.width: toggle.activeFocus ? 2 : 1
-            border.color: toggle.activeFocus ? root.fg : (toggle.on ? root.accent : root.muted)
-
-            Rectangle {
-                width: 16
-                height: 16
-                radius: 8
-                anchors.verticalCenter: parent.verticalCenter
-                // Mirrored in RTL like the rest of the layout.
-                x: (toggle.on !== root.rightToLeft) ? parent.width - width - 4 : 4
-                color: toggle.on ? (root.themeObj ? root.themeObj.accentForeground : "black") : root.muted
-                Behavior on x { NumberAnimation { duration: 90 } }
-            }
-        }
-    }
-
-    // One option of a Choice setting, drawn like SheetButton but marked when it is the value.
-    component ChoiceOption: AbstractButton {
-        id: option
-        property bool chosen: false
-        focusPolicy: Qt.StrongFocus
-        implicitHeight: 30
-        implicitWidth: optionLabel.implicitWidth + 24
-        Accessible.role: Accessible.RadioButton
-        Accessible.name: text
-        Accessible.checkable: true
-        Accessible.checked: chosen
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
-        background: Rectangle {
-            radius: Math.min(6, root.cornerRadius)
-            color: option.chosen ? root.accent : (option.down ? root.line : "transparent")
-            opacity: option.enabled ? 1 : 0.5
-            border.width: option.activeFocus ? 2 : 1
-            border.color: option.activeFocus ? root.fg : (option.chosen ? root.accent : root.line)
-        }
-        contentItem: Label {
-            id: optionLabel
-            text: option.text
-            color: option.chosen && root.themeObj ? root.themeObj.accentForeground : root.fg
-            font: option.font
-            textFormat: Text.PlainText
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-    }
-
-    // Drawn like Main.qml's SecondaryButton (Diagnostics' Close).
-    component SheetButton: AbstractButton {
-        id: sheetButton
-        focusPolicy: Qt.StrongFocus
-        implicitHeight: 34
-        implicitWidth: buttonLabel.implicitWidth + 24
-        Accessible.role: Accessible.Button
-        Accessible.name: text
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
-        background: Rectangle {
-            radius: Math.min(6, root.cornerRadius)
-            color: sheetButton.down ? root.line : "transparent"
-            border.width: 1
-            border.color: sheetButton.activeFocus ? root.accent : sheetButton.hovered ? root.muted : root.line
-        }
-        contentItem: Label {
-            id: buttonLabel
-            text: sheetButton.text
-            color: root.fg
-            font: sheetButton.font
-            textFormat: Text.PlainText
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
     }
 
     // Puts a changed setting back to its default.
@@ -353,16 +244,16 @@ Item {
         ToolTip.delay: 400
         ToolTip.text: qsTr("Reset to default")
         background: Rectangle {
-            radius: Math.min(6, root.cornerRadius)
-            color: arrow.down || arrow.hovered ? root.line : "transparent"
+            radius: Math.min(6, theme.radius)
+            color: arrow.down || arrow.hovered ? theme.colors.selection : "transparent"
             border.width: arrow.activeFocus ? 1 : 0
-            border.color: root.accent
+            border.color: theme.accent
         }
         contentItem: Text {
             text: root.glyphReset
-            font.family: root.glyphFont
+            font.family: "Chitra Media"
             font.pixelSize: 13
-            color: arrow.hovered || arrow.activeFocus ? root.fg : root.muted
+            color: arrow.hovered || arrow.activeFocus ? theme.foreground : theme.colors.muted
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             Accessible.ignored: true
@@ -375,12 +266,9 @@ Item {
         property Repeater rows: null
     }
 
-    component Hint: Label {
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
+    component Hint: SheetText {
         font.pixelSize: 12
-        color: root.muted
-        textFormat: Text.PlainText
+        color: theme.colors.muted
     }
 
     ColumnLayout {
@@ -409,8 +297,8 @@ Item {
                 Keys.onUpPressed: root.chooseSection(Math.max(0, root.sectionIndex - 1))
                 Keys.onDownPressed: root.chooseSection(Math.min(count - 1, root.sectionIndex + 1))
                 Keys.onTabPressed: event => event.accepted = root.focusFirstSetting(Qt.TabFocusReason)
-                Keys.onRightPressed: event => { if (root.rightToLeft) event.accepted = false; else root.focusFirstSetting(Qt.TabFocusReason) }
-                Keys.onLeftPressed: event => { if (!root.rightToLeft) event.accepted = false; else root.focusFirstSetting(Qt.TabFocusReason) }
+                Keys.onRightPressed: event => { if (root.LayoutMirroring.enabled) event.accepted = false; else root.focusFirstSetting(Qt.TabFocusReason) }
+                Keys.onLeftPressed: event => { if (!root.LayoutMirroring.enabled) event.accepted = false; else root.focusFirstSetting(Qt.TabFocusReason) }
 
                 delegate: Rectangle {
                     id: sectionRow
@@ -420,10 +308,10 @@ Item {
                     objectName: "preferencesSection_" + modelData.id
                     width: ListView.view.width
                     height: 32
-                    radius: Math.min(4, root.cornerRadius)
-                    color: isCurrent ? root.line : "transparent"
+                    radius: Math.min(4, theme.radius)
+                    color: isCurrent ? theme.colors.selection : "transparent"
                     border.width: isCurrent && sectionList.activeFocus ? 1 : 0
-                    border.color: root.accent
+                    border.color: theme.accent
                     Accessible.role: Accessible.ListItem
                     Accessible.name: modelData.title
                     Accessible.selectable: true
@@ -442,7 +330,7 @@ Item {
                         verticalAlignment: Text.AlignVCenter
                         horizontalAlignment: Text.AlignLeft
                         text: sectionRow.modelData.title
-                        color: root.fg
+                        color: theme.foreground
                         font.bold: sectionRow.isCurrent
                         elide: Text.ElideRight
                     }
@@ -456,7 +344,7 @@ Item {
             Rectangle {
                 Layout.preferredWidth: 1
                 Layout.fillHeight: true
-                color: root.line
+                color: theme.colors.selection
             }
 
             Flickable {
@@ -489,7 +377,7 @@ Item {
 
                 ColumnLayout {
                     id: settingsCol
-                    x: root.rightToLeft ? settingsScroll.gutter : 0
+                    x: root.LayoutMirroring.enabled ? settingsScroll.gutter : 0
                     width: settingsScroll.width - settingsScroll.gutter
                     spacing: 18
 
@@ -511,7 +399,7 @@ Item {
                                 visible: section.index > 0
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 1
-                                color: root.line
+                                color: theme.colors.selection
                             }
                             Label {
                                 id: heading
@@ -521,7 +409,7 @@ Item {
                                 font.pixelSize: 11
                                 font.bold: true
                                 font.capitalization: Font.AllUppercase
-                                color: root.muted
+                                color: theme.colors.muted
                                 wrapMode: Text.Wrap
                                 textFormat: Text.PlainText
                                 Accessible.role: Accessible.Heading
@@ -582,7 +470,7 @@ Item {
                                                     Layout.fillWidth: true
                                                     Layout.maximumWidth: Math.ceil(implicitWidth)
                                                     text: row.shown.title
-                                                    color: root.fg
+                                                    color: theme.foreground
                                                     font.pixelSize: 13
                                                     wrapMode: Text.Wrap
                                                     textFormat: Text.PlainText
@@ -598,7 +486,7 @@ Item {
                                                             choiceRow.focusValue(row.setting.defaultValue, Qt.OtherFocusReason)
                                                         else
                                                             row.focusControl(Qt.OtherFocusReason)
-                                                        root.backendRef.setSetting(row.modelData, null)
+                                                        backend.setSetting(row.modelData, null)
                                                     }
                                                 }
                                                 Item { Layout.fillWidth: true }
@@ -634,7 +522,7 @@ Item {
                                             columnSpacing: 10
                                             rowSpacing: 8
 
-                                            Toggle {
+                                            SheetToggle {
                                                 id: boolToggle
                                                 objectName: "settingToggle_" + row.modelData
                                                 visible: row.setting.type === "bool"
@@ -642,7 +530,7 @@ Item {
                                                 on: row.setting.value === true
                                                 Accessible.name: row.shown.title
                                                 Accessible.description: row.shown.help
-                                                onClicked: root.backendRef.setSetting(row.modelData, !on)
+                                                onClicked: backend.setSetting(row.modelData, !on)
                                             }
 
                                             // A number whose default is unset (Auto) gets an Auto switch.
@@ -650,17 +538,17 @@ Item {
                                                 id: autoLabel
                                                 visible: autoToggle.visible
                                                 text: qsTr("Auto")
-                                                color: root.fg
+                                                color: theme.foreground
                                                 font.pixelSize: 13
                                             }
-                                            Toggle {
+                                            SheetToggle {
                                                 id: autoToggle
                                                 objectName: "settingAuto_" + row.modelData
                                                 visible: row.setting.type === "number" && row.setting.defaultValue === undefined
                                                 enabled: !row.locked
                                                 on: row.isAuto
                                                 Accessible.name: qsTr("Set %1 automatically").arg(row.shown.title)
-                                                onClicked: root.backendRef.setSetting(row.modelData, on ? row.shown.startValue() : null)
+                                                onClicked: backend.setSetting(row.modelData, on ? row.shown.startValue() : null)
                                             }
 
                                             SpinBox {
@@ -672,7 +560,7 @@ Item {
                                                 from: row.shown.from !== undefined ? row.shown.from : Math.max(0, Math.ceil(row.setting.min || 0))
                                                 to: row.shown.to !== undefined ? row.shown.to : (row.setting.max || 100000)
                                                 Accessible.name: row.shown.unit ? qsTr("%1 in %2").arg(row.shown.title).arg(row.shown.unit) : row.shown.title
-                                                onValueModified: root.backendRef.setSetting(row.modelData, value)
+                                                onValueModified: backend.setSetting(row.modelData, value)
                                                 // Follows the setting (an edit in config.toml, or Auto's own
                                                 // limit while Auto is on) without breaking under the user's edits.
                                                 function follow() {
@@ -690,7 +578,7 @@ Item {
                                                 // Auto's limit in force is worked out after the setting
                                                 // changes, and arrives with cacheChanged.
                                                 Connections {
-                                                    target: root.backendRef
+                                                    target: backend
                                                     enabled: row.isAuto
                                                     function onCacheChanged() { numberBox.follow() }
                                                 }
@@ -699,7 +587,7 @@ Item {
                                                 id: unitLabel
                                                 visible: numberBox.visible && !!row.shown.unit
                                                 text: row.shown.unit || ""
-                                                color: root.muted
+                                                color: theme.colors.muted
                                                 font.pixelSize: 13
                                             }
                                         }
@@ -740,7 +628,7 @@ Item {
                                                 const next = from + delta
                                                 if (next < 0 || next >= choiceOptions.count)
                                                     return
-                                                const item = choiceOptions.itemAt(next) as ChoiceOption
+                                                const item = choiceOptions.itemAt(next) as SheetChoice
                                                 item.forceActiveFocus()
                                                 item.clicked()
                                             }
@@ -748,16 +636,16 @@ Item {
                                             Repeater {
                                                 id: choiceOptions
                                                 model: row.setting.choices || []
-                                                delegate: ChoiceOption {
+                                                delegate: SheetChoice {
                                                     required property string modelData
                                                     required property int index
                                                     objectName: "settingChoice_" + row.modelData + "_" + modelData
                                                     text: (row.shown.choiceLabels || {})[modelData] || modelData
                                                     chosen: row.setting.value === modelData
                                                     enabled: !row.locked
-                                                    onClicked: root.backendRef.setSetting(row.modelData, modelData)
-                                                    Keys.onLeftPressed: choiceRow.step(index, root.rightToLeft ? 1 : -1)
-                                                    Keys.onRightPressed: choiceRow.step(index, root.rightToLeft ? -1 : 1)
+                                                    onClicked: backend.setSetting(row.modelData, modelData)
+                                                    Keys.onLeftPressed: choiceRow.step(index, root.LayoutMirroring.enabled ? 1 : -1)
+                                                    Keys.onRightPressed: choiceRow.step(index, root.LayoutMirroring.enabled ? -1 : 1)
                                                 }
                                             }
                                         }
@@ -776,22 +664,24 @@ Item {
             Hint {
                 objectName: "preferencesFooterNote"
                 text: root.problem !== "" ? root.problem : qsTr("Changes save automatically.")
-                color: root.problem !== "" && root.themeObj ? (root.themeObj.colors.red || root.fg) : root.muted
+                color: root.problem !== "" ? theme.colors.red : theme.colors.muted
             }
 
             // Creates the file with every setting commented out when there is none (Q34).
-            SheetButton {
+            SecondaryButton {
                 objectName: "preferencesOpenConfig"
+                tall: true
                 text: qsTr("Open Config File")
                 Accessible.description: qsTr("Opens config.toml in your text editor")
                 onClicked: {
                     root.problem = ""
-                    root.backendRef.openConfigFile()
+                    backend.openConfigFile()
                 }
             }
 
-            SheetButton {
+            SecondaryButton {
                 objectName: "preferencesCloseButton"
+                tall: true
                 text: qsTr("Close")
                 onClicked: root.closeRequested()
             }

@@ -9,15 +9,14 @@ Rectangle {
     id: root
 
     property string commandText: "chitra index"
-    property var themeObj: null
     property string namePrefix: ""
 
     implicitWidth: commandRow.implicitWidth + 20
     implicitHeight: 36
-    radius: Math.min(6, themeObj ? themeObj.radius : 6)
-    color: themeObj ? (themeObj.colors.lighter_background || themeObj.background) : "black"
+    radius: Math.min(6, theme.radius)
+    color: theme.colors.lighter_background
     border.width: 1
-    border.color: themeObj ? themeObj.colors.selection : "#333"
+    border.color: theme.colors.selection
 
     RowLayout {
         id: commandRow
@@ -34,7 +33,7 @@ Rectangle {
             text: root.commandText
             font.family: "monospace"
             font.pixelSize: 13
-            color: root.themeObj ? root.themeObj.foreground : "white"
+            color: theme.foreground
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
@@ -58,7 +57,7 @@ Rectangle {
                 text: copyButton.text
                 font.pixelSize: 13
                 font.underline: copyButton.hovered || copyButton.activeFocus
-                color: root.themeObj ? root.themeObj.accent : "white"
+                color: theme.accent
             }
         }
     }

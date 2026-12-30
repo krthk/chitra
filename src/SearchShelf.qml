@@ -15,25 +15,16 @@ FocusScope {
     objectName: "searchShelf"
 
     property var field: null // PhotoSearchField
-    property var themeObj: null
-    property var translatorRef: null // for lists of names
-    property string languageKey: "en"
-    property string glyphFamily: ""
     property string glyphBack: "" // pointing back, in the direction the language reads
     property bool open: false // the field is in use
     property real surfaceScale: 1.0
 
-    readonly property var search: field ? field.search : null
-    readonly property var suggestions: search ? search.suggestions : null
-    readonly property var chips: search ? search.chips : []
+    readonly property var search: backend.search
+    readonly property color fg: theme.foreground // for the tests, as is accent
+    readonly property color accent: theme.accent
+    readonly property var suggestions: search.suggestions
+    readonly property var chips: search.chips
     readonly property bool mirrored: LayoutMirroring.enabled
-
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
-    readonly property color surface: themeObj ? (themeObj.colors.lighter_background || themeObj.colors.selection) : "#333"
-    readonly property color line: themeObj ? (themeObj.colors.selection || muted) : "#444"
-    readonly property color background: themeObj ? themeObj.background : "black"
 
     // "" shows the tiles; "months" or "days" the date picker.
     property string mode: ""
@@ -41,9 +32,8 @@ FocusScope {
 
     // Shown once there is something to show: at first, when the first lists are here.
     property bool everReady: false
-    readonly property bool hasContent: Boolean(suggestions) && (suggestions.people.length > 0 || suggestions.places.length > 0
-                                                               || suggestions.years.length > 0 || suggestions.months.length > 0
-                                                               || suggestions.recents.length > 0 || suggestions.towns.length > 0)
+    readonly property bool hasContent: [suggestions.people, suggestions.places, suggestions.years, suggestions.months,
+                                        suggestions.recents, suggestions.towns].some(list => list.length > 0)
     readonly property bool filled: everReady && hasContent
     readonly property bool shown: (open || lingering) && filled
     // Emptied (a recount found nothing to offer) while it has the keyboard: the keyboard goes back to the field, or the
@@ -93,12 +83,10 @@ FocusScope {
     Keys.onShortcutOverride: event => { if (field) field.overrideShortcut(event) }
 
     function setActive() {
-        if (!suggestions)
-            return
         suggestions.active = open
         suggestions.typed = typedWord
     }
-    onTypedWordChanged: if (suggestions) suggestions.typed = typedWord
+    onTypedWordChanged: suggestions.typed = typedWord
     onOpenChanged: {
         if (open)
             lingering = false
@@ -106,24 +94,18 @@ FocusScope {
         if (!open) // after a moment: a menu that takes the keyboard closes it for no longer than that
             Qt.callLater(() => { if (!root.open) root.reset() })
     }
-    onSuggestionsChanged: {
-        setActive()
-        if (suggestions && suggestions.ready)
-            everReady = true
-    }
     Component.onCompleted: {
         if (field)
             field.shelf = root
         setActive()
-        if (suggestions && suggestions.ready)
+        if (suggestions.ready)
             everReady = true
         syncMonths()
     }
     Component.onDestruction: {
         if (field && field.shelf === root)
             field.shelf = null
-        if (suggestions)
-            suggestions.active = false
+        suggestions.active = false
     }
 
     function reset() {
@@ -183,7 +165,7 @@ FocusScope {
     // What is typed narrows the tiles: names with a word that starts with the last word typed, in capitals or
     // not, with accents or without, and with a hyphen or a space.
     function fold(text) {
-        return suggestions ? suggestions.folded(String(text)) : ""
+        return suggestions.folded(String(text))
     }
     readonly property string typedWord: {
         if (!field || !field.edited)
@@ -214,16 +196,14 @@ FocusScope {
     }
 
     // The tiles that fit, by kind.
-    readonly property var recentItems: suggestions
-        ? suggestions.recents.filter(recent => recent.names.some(name => root.matches(name))) : []
-    readonly property var peopleItems: suggestions ? suggestions.people.filter(person => root.matches(person.name)).concat(root.guessed("person")) : []
+    readonly property var recentItems: suggestions.recents.filter(recent => recent.names.some(name => root.matches(name)))
+    readonly property var peopleItems: suggestions.people.filter(person => root.matches(person.name)).concat(root.guessed("person"))
     // Then the few groups and towns that what is typed finds (#744): there can be thousands.
-    readonly property var placeItems: suggestions ? suggestions.places.filter(place => root.matches(place.label)).concat(suggestions.towns, root.guessed("place"))
-                                                  : []
+    readonly property var placeItems: suggestions.places.filter(place => root.matches(place.label)).concat(suggestions.towns, root.guessed("place"))
     function guessed(kind) {
         return suggestions.guesses.filter(guess => guess.kind === kind)
     }
-    readonly property var yearItems: suggestions ? suggestions.years.filter(year => root.matches(year.year) || root.matches(year.label)) : []
+    readonly property var yearItems: suggestions.years.filter(year => root.matches(year.year) || root.matches(year.label))
 
     // Tiles are as wide as they can be when few are shown, all alike, between these.
     // On larger monitors, frame/card dimensions scale with surfaceScale and the second pass
@@ -299,14 +279,13 @@ FocusScope {
 
     // Who is chosen already, and how the last one looks: the tiles of those in photos with them show it.
     readonly property var chosenPeople: chips.filter(chip => chip.kind === "person").map(chip => chip.label)
-    readonly property string chosenFace: suggestions ? suggestions.chosenFace : ""
+    readonly property string chosenFace: suggestions.chosenFace
 
     function count(photos) {
         return Number(photos).toLocaleString(Qt.locale(), 'f', 0)
     }
 
     function tileName(tile) {
-        const _lang = root.languageKey
         const data = tile.data
         switch (tile.kind) {
         case "recent":
@@ -315,7 +294,7 @@ FocusScope {
             if (data.photos < 0)
                 return data.name
             if (data.together && chosenPeople.length > 0) {
-                const others = translatorRef ? translatorRef.formatList(chosenPeople) : chosenPeople.join(", ")
+                const others = translator.formatList(chosenPeople)
                 return qsTr("%1, in %Ln photos with %2", "", data.photos).arg(data.name).arg(others)
             }
             return qsTr("%1, %Ln photos", "", data.photos).arg(data.name)
@@ -329,7 +308,7 @@ FocusScope {
     // A tile was picked: its chip, and the search for it, at once. A tile that the last typed word found
     // takes that word: it is the chip now.
     function pickTile(tile, byKeyboard) {
-        if (!tile || !search)
+        if (!tile)
             return
         if (tile.kind === "dates") {
             search.recordShelf("pick", "dates")
@@ -388,8 +367,6 @@ FocusScope {
     property string daysJson: ""
     // Only another list is a new model: the row would jump back to its start for the same one, and a drag along it end.
     function syncMonths() {
-        if (!suggestions)
-            return
         const months = JSON.stringify(suggestions.months), bars = JSON.stringify(suggestions.bars)
         if (bars !== barsJson) {
             barsJson = bars
@@ -449,7 +426,7 @@ FocusScope {
     // The stretch Shift goes on from: the last pick's, also while its photos are still on their way and the field
     // doesn't have it yet; or null.
     function pickedDates() {
-        const picked = search ? search.pickedDates() : null
+        const picked = search.pickedDates()
         return picked && picked.firstDay > 0 ? picked : null
     }
 
@@ -516,9 +493,7 @@ FocusScope {
     // Back: days to their months, months to the tiles.
     function back() {
         if (mode === "days") {
-            mode = "months"
-            const at = daysFirst
-            Qt.callLater(() => root.scrollTo(at))
+            showMonths(daysFirst)
         } else {
             mode = ""
             currentTile = tiles.length - 1 // Dates…
@@ -526,8 +501,6 @@ FocusScope {
     }
 
     function pickStretch(first, last) {
-        if (!search)
-            return
         if (!search.pickDates(Math.min(first, last), Math.max(first, last), field ? field.typedBefore(-1) : undefined))
             return
         search.recordShelf("pick", "stretch")
@@ -589,10 +562,7 @@ FocusScope {
         visible: !root.picking
         focus: !root.picking
         Accessible.role: Accessible.List
-        Accessible.name: {
-            const _lang = root.languageKey
-            return qsTr("Suggestions")
-        }
+        Accessible.name: qsTr("Suggestions")
 
         Keys.onPressed: event => {
             const tile = root.tiles[root.currentTile]
@@ -654,11 +624,11 @@ FocusScope {
                             anchors.horizontalCenter: parent.horizontalCenter
                             width: tile.person ? root.frameSize : root.tileWidth
                             height: root.frameSize
-                            radius: tile.person ? root.frameSize / 2 : Math.min(6, root.themeObj ? root.themeObj.radius : 6)
-                            color: tile.person && picture.status === Image.Ready ? "transparent" : root.surface
+                            radius: tile.person ? root.frameSize / 2 : Math.min(6, theme.radius)
+                            color: tile.person && picture.status === Image.Ready ? "transparent" : theme.colors.lighter_background
                             clip: !tile.person
                             border.width: tile.current ? 2 : 0
-                            border.color: root.accent
+                            border.color: theme.accent
 
                             CoverImage {
                                 id: picture
@@ -683,7 +653,7 @@ FocusScope {
                                 textFormat: Text.PlainText
                                 text: tile.person ? Array.from(tile.entry.name)[0].toLocaleUpperCase() : ""
                                 font.pixelSize: Math.round(28 * root.surfaceScale)
-                                color: root.muted
+                                color: theme.colors.muted
                                 Accessible.ignored: true
                             }
                             CalendarIcon {
@@ -700,7 +670,7 @@ FocusScope {
                             radius: width / 2
                             color: "transparent"
                             border.width: 2
-                            border.color: root.accent
+                            border.color: theme.accent
                         }
                         // In photos with the one chosen last: their face, small, at the corner.
                         Rectangle {
@@ -713,7 +683,7 @@ FocusScope {
                             width: Math.round(26 * root.surfaceScale)
                             height: Math.round(26 * root.surfaceScale)
                             radius: width / 2
-                            color: root.background
+                            color: theme.background
                             Image {
                                 anchors.fill: parent
                                 anchors.margins: 2
@@ -731,7 +701,7 @@ FocusScope {
                             width: Math.round(18 * root.surfaceScale)
                             height: Math.round(18 * root.surfaceScale)
                             radius: width / 2
-                            color: root.background
+                            color: theme.background
                             opacity: 0.9
                             Rectangle {
                                 anchors.centerIn: parent
@@ -740,21 +710,21 @@ FocusScope {
                                 radius: width / 2
                                 color: "transparent"
                                 border.width: 1.5
-                                border.color: root.fg
+                                border.color: theme.foreground
                             }
                             Rectangle { // the hands
                                 x: parent.width / 2 - 0.75
                                 y: Math.round(5 * root.surfaceScale)
                                 width: 1.5
                                 height: 4.5 * root.surfaceScale
-                                color: root.fg
+                                color: theme.foreground
                             }
                             Rectangle {
                                 x: parent.width / 2 - 0.75
                                 y: parent.height / 2 - 0.75
                                 width: 3.5 * root.surfaceScale
                                 height: 1.5
-                                color: root.fg
+                                color: theme.foreground
                             }
                         }
 
@@ -765,17 +735,7 @@ FocusScope {
                             anchors.topMargin: Math.round(5 * root.surfaceScale)
                             anchors.horizontalCenter: parent.horizontalCenter
                             width: root.tileWidth
-                            readonly property string name: {
-                                const _lang = root.languageKey
-                                const data = tile.entry
-                                switch (tile.modelData.kind) {
-                                case "recent": return data.label
-                                case "person": return data.name
-                                case "place": return data.label
-                                case "year": return data.label
-                                }
-                                return qsTr("Dates…")
-                            }
+                            readonly property string name: !tile.entry ? qsTr("Dates…") : tile.person ? tile.entry.name : tile.entry.label
                             readonly property string photos: tile.entry && tile.entry.photos !== undefined && tile.entry.photos >= 0
                                                              && tile.modelData.kind !== "recent" ? root.count(tile.entry.photos) : ""
 
@@ -791,7 +751,7 @@ FocusScope {
                                 wrapMode: tile.modelData.kind === "recent" ? Text.Wrap : Text.NoWrap
                                 maximumLineCount: tile.modelData.kind === "recent" ? 2 : 1
                                 font.pixelSize: root.labelFontSize
-                                color: root.fg
+                                color: theme.foreground
                                 Accessible.ignored: true
                             }
                             Text {
@@ -802,14 +762,13 @@ FocusScope {
                                 textFormat: Text.PlainText
                                 text: label.photos
                                 font.pixelSize: root.countFontSize
-                                color: root.muted
+                                color: theme.colors.muted
                                 Accessible.ignored: true
                             }
                         }
 
                         PlainToolTip {
                             objectName: "tileTip"
-                            themeObj: root.themeObj
                             text: label.name
                             visible: hover.hovered && nameText.truncated
                             delay: 500
@@ -861,20 +820,17 @@ FocusScope {
             focusPolicy: Qt.TabFocus
             implicitWidth: backRow.implicitWidth + 16
             implicitHeight: Math.round(30 * (1 + (root.surfaceScale - 1) * 0.4))
-            text: {
-                const _lang = root.languageKey
-                return qsTr("Back")
-            }
+            text: qsTr("Back")
             Accessible.role: Accessible.Button
             Accessible.name: text
             Keys.onReturnPressed: clicked()
             Keys.onEnterPressed: clicked()
             onClicked: root.back()
             background: Rectangle {
-                radius: Math.min(6, root.themeObj ? root.themeObj.radius : 6)
-                color: backButton.hovered ? root.surface : "transparent"
+                radius: Math.min(6, theme.radius)
+                color: backButton.hovered ? theme.colors.lighter_background : "transparent"
                 border.width: backButton.activeFocus ? 2 : 1
-                border.color: backButton.activeFocus ? root.accent : root.line
+                border.color: backButton.activeFocus ? theme.accent : theme.colors.selection
             }
             contentItem: Item {
                 Row {
@@ -883,16 +839,16 @@ FocusScope {
                     spacing: 4
                     Text {
                         text: root.glyphBack
-                        font.family: root.glyphFamily
+                        font.family: "Chitra Media"
                         font.pixelSize: 12
-                        color: root.fg
+                        color: theme.foreground
                         anchors.verticalCenter: parent.verticalCenter
                         Accessible.ignored: true
                     }
                     Text {
                         text: backButton.text
                         font.pixelSize: 12
-                        color: root.fg
+                        color: theme.foreground
                         anchors.verticalCenter: parent.verticalCenter
                         Accessible.ignored: true
                     }
@@ -907,10 +863,7 @@ FocusScope {
             focus: root.picking
             property int anchorIndex: -1 // where Shift and the arrows began
             Accessible.role: Accessible.List
-            Accessible.name: {
-                const _lang = root.languageKey
-                return qsTr("Dates")
-            }
+            Accessible.name: qsTr("Dates")
 
             Keys.onPressed: event => {
                 const forward = (event.key === Qt.Key_Right) !== root.mirrored
@@ -975,10 +928,7 @@ FocusScope {
                 width: Math.max(Math.round(72 * root.surfaceScale), cellLabel.implicitWidth + 4) // a label with its year in whole
                 height: pictures.height
                 Accessible.role: Accessible.ListItem
-                Accessible.name: {
-                    const _lang = root.languageKey
-                    return cell.modelData.photos < 0 ? cell.label : qsTr("%1, %Ln photos", "", cell.modelData.photos).arg(cell.label)
-                }
+                Accessible.name: cell.modelData.photos < 0 ? cell.label : qsTr("%1, %Ln photos", "", cell.modelData.photos).arg(cell.label)
                 Accessible.selectable: true
                 Accessible.selected: chosen
                 Accessible.focusable: true
@@ -993,14 +943,14 @@ FocusScope {
                     y: Math.round(4 * root.surfaceScale)
                     width: 1
                     height: Math.round(48 * root.surfaceScale)
-                    color: root.line
+                    color: theme.colors.selection
                 }
                 Rectangle {
                     id: cover
                     width: parent.width
                     height: Math.round(54 * root.surfaceScale)
-                    radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
-                    color: root.surface
+                    radius: Math.min(5, theme.radius)
+                    color: theme.colors.lighter_background
                     clip: true
                     CoverImage {
                         objectName: "cover"
@@ -1021,7 +971,7 @@ FocusScope {
                         color: "transparent"
                         visible: cell.current
                         border.width: 2
-                        border.color: root.fg
+                        border.color: theme.foreground
                     }
                     Rectangle {
                         anchors.fill: parent
@@ -1030,7 +980,7 @@ FocusScope {
                         color: "transparent"
                         visible: cell.chosen
                         border.width: 2
-                        border.color: root.accent
+                        border.color: theme.accent
                     }
                 }
                 Row {
@@ -1046,16 +996,15 @@ FocusScope {
                         textFormat: Text.PlainText
                         text: cell.label
                         font.pixelSize: root.countFontSize
-                        color: cell.chosen ? root.accent : root.fg
+                        color: cell.chosen ? theme.accent : theme.foreground
                         Accessible.ignored: true
                     }
                     Text {
-                        id: photosText
                         visible: cell.modelData.photos >= 0
                         textFormat: Text.PlainText
                         text: root.count(cell.modelData.photos)
                         font.pixelSize: root.countFontSize
-                        color: root.muted
+                        color: theme.colors.muted
                         Accessible.ignored: true
                     }
                 }
@@ -1108,9 +1057,7 @@ FocusScope {
             onReleased: mouse => {
                 const first = from, last = to
                 const extended = base
-                from = to = -1
-                base = null
-                root.pendingFirst = root.pendingLast = 0
+                cancel()
                 if (first < 0)
                     return
                 const a = root.pictureModel[Math.min(first, last)], b = root.pictureModel[Math.max(first, last)]
@@ -1165,10 +1112,7 @@ FocusScope {
             anchors.topMargin: Math.round(10 * root.surfaceScale)
             height: Math.round(34 * root.surfaceScale)
             Accessible.role: Accessible.Chart
-            Accessible.name: {
-                const _lang = root.languageKey
-                return qsTr("Photos by month")
-            }
+            Accessible.name: qsTr("Photos by month")
             readonly property var bars: root.barsModel
             readonly property real step: bars.length > 0 ? width / bars.length : 0
             readonly property int most: bars.reduce((most, bar) => Math.max(most, bar.photos), 1)
@@ -1231,7 +1175,7 @@ FocusScope {
                 x: timeline.shown ? timeline.shown.x : 0
                 width: timeline.shown ? timeline.shown.width : 0
                 height: timeline.plotHeight
-                color: root.line
+                color: theme.colors.selection
                 opacity: 0.45
             }
             Rectangle {
@@ -1240,7 +1184,7 @@ FocusScope {
                 x: timeline.chosen ? timeline.chosen.x : 0
                 width: timeline.chosen ? Math.max(2, timeline.chosen.width) : 0
                 height: timeline.plotHeight
-                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.2)
+                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.2)
             }
             // Where each year begins, among the bars; its number is below them, now and then.
             Repeater {
@@ -1255,18 +1199,18 @@ FocusScope {
                         visible: yearMark.modelData.bar > 0 && (yearMark.modelData.label || timeline.step * 12 >= 12)
                         width: 1
                         height: timeline.plotHeight
-                        color: root.line
+                        color: theme.colors.selection
                     }
                     Text {
                         visible: yearMark.modelData.label
                         x: root.mirrored ? -implicitWidth : 0
                         y: timeline.plotHeight + 4
                         text: {
-                            const _lang = root.languageKey
+                            const _lang = translator.language
                             return new Date(yearMark.year, 0, 1).toLocaleDateString(Qt.locale(), "yyyy") // in the language's digits
                         }
                         font.pixelSize: Math.round(10 * (1 + (root.surfaceScale - 1) * 0.45))
-                        color: root.muted
+                        color: theme.colors.muted
                         Accessible.ignored: true
                     }
                 }
@@ -1280,7 +1224,7 @@ FocusScope {
                     width: Math.max(1, timeline.step - (timeline.step > 3 ? 1 : 0))
                     height: modelData.photos > 0 ? Math.max(2, Math.round(timeline.barHeight * modelData.photos / timeline.most)) : 0
                     y: timeline.plotHeight - height
-                    color: timeline.inChosen(timeline.xOf(index)) ? root.accent : root.muted
+                    color: timeline.inChosen(timeline.xOf(index)) ? theme.accent : theme.colors.muted
                     opacity: 0.75
                 }
             }
@@ -1288,7 +1232,7 @@ FocusScope {
                 width: parent.width
                 y: timeline.plotHeight
                 height: 1
-                color: root.line
+                color: theme.colors.selection
             }
             // The ends of the chosen stretch, to take hold of.
             Repeater {
@@ -1300,7 +1244,7 @@ FocusScope {
                     width: 3
                     height: timeline.plotHeight + 4
                     radius: 1.5
-                    color: root.accent
+                    color: theme.accent
                 }
             }
 
@@ -1366,9 +1310,7 @@ FocusScope {
                     if (anchorBar < 0)
                         return
                     const first = root.pendingFirst, last = root.pendingLast
-                    anchorBar = endBar = edgeBar = -1
-                    keptDay = 0
-                    root.pendingFirst = root.pendingLast = 0
+                    cancel()
                     root.pickStretch(first, last)
                     root.showStretch(first, last)
                 }
@@ -1388,14 +1330,10 @@ FocusScope {
         id: recentMenu
         objectName: "searchRecentMenu"
         parent: Overlay.overlay
-        themeObj: root.themeObj
         rightToLeft: root.mirrored
         property int recent: -1
         property Item focusAfter: null
-        items: {
-            const _lang = root.languageKey
-            return [{ id: "forget", text: qsTr("Remove from Recent Searches") }]
-        }
+        items: [{ id: "forget", text: qsTr("Remove from Recent Searches") }]
         onTriggered: actionId => {
             if (actionId === "forget")
                 root.forgetRecent(recent, focusAfter)
@@ -1414,14 +1352,14 @@ FocusScope {
             radius: 4
             color: "transparent"
             border.width: 1.5
-            border.color: root.fg
+            border.color: theme.foreground
         }
         Rectangle {
             y: 3
             width: parent.width
             height: 7
             radius: 4
-            color: root.fg
+            color: theme.foreground
         }
         Repeater {
             model: 2
@@ -1431,7 +1369,7 @@ FocusScope {
                 width: 2
                 height: 6
                 radius: 1
-                color: root.fg
+                color: theme.foreground
             }
         }
         Grid {
@@ -1445,7 +1383,7 @@ FocusScope {
                     width: 3
                     height: 3
                     radius: 1
-                    color: root.muted
+                    color: theme.colors.muted
                 }
             }
         }

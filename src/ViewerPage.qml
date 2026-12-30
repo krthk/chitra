@@ -12,7 +12,6 @@ Item {
     required property real surfaceScale
     required property int barHeight // as the grid's
     required property int sidebarButtonInset
-    required property string glyphFamily
     required property string glyphChevronLeft
     required property string glyphChevronRight
     required property string glyphCopy
@@ -43,6 +42,85 @@ Item {
     readonly property alias retryButton: viewerMediaRetryButton
     readonly property var activeVideoPlayer: videoPlayerLoader.item
 
+    // The whole photo, in its full-resolution pixels under the zoom.
+    component WholeImage: Image {
+        required property string url
+        required property int retryRev
+        property string loadedKey: ""
+        // A slideshow draws the photo itself: don't decode it twice.
+        readonly property url expectedSource: backend.viewerOpen && !backend.slideshowRunning && url
+                ? url + (retryRev > 0 ? "&v=" + retryRev : "") : ""
+        x: viewerZoom.originX
+        y: viewerZoom.originY
+        width: viewerZoom.contentW
+        height: viewerZoom.contentH
+        scale: viewerZoom.zoomScale
+        transformOrigin: Item.TopLeft
+        asynchronous: true
+        cache: false
+        fillMode: Image.PreserveAspectFit
+        source: expectedSource
+        onStatusChanged: {
+            if (status === Image.Ready && expectedSource.toString() !== ""
+                    && source.toString() === expectedSource.toString()
+                    && viewerZoom.photoKey !== "")
+                loadedKey = viewerZoom.photoKey
+            else if (status === Image.Error || status === Image.Null)
+                loadedKey = ""
+        }
+    }
+
+    // A sharp decode of the part of the photo in view.
+    component DetailImage: Image {
+        id: detail
+        required property int slot
+        property real cx: 0
+        property real cy: 0
+        property real cw: 0
+        property real ch: 0
+        property string wanted: ""
+        property size outSize: Qt.size(1, 1)
+        asynchronous: true
+        cache: false
+        fillMode: Image.Stretch
+        z: 1
+        x: viewerZoom.originX + cx * viewerZoom.zoomScale
+        y: viewerZoom.originY + cy * viewerZoom.zoomScale
+        width: Math.max(1, cw * viewerZoom.zoomScale)
+        height: Math.max(1, ch * viewerZoom.zoomScale)
+        sourceSize: outSize
+        visible: viewerZoom.detailSlot === slot && status === Image.Ready && wanted !== ""
+        onStatusChanged: viewerZoom.noteDetailReady(detail)
+    }
+
+    // Not an IconButton: that makes a tooltip and more for each, which these never show.
+    component StepButton: Button {
+        id: stepButton
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.leftMargin: 16
+        anchors.rightMargin: 16
+        width: Math.round(40 + (viewerPage.surfaceScale - 1.0) * 23)
+        height: width
+        padding: 0
+        leftPadding: 0 // Material sets these itself, which `padding` doesn't undo
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
+        topInset: 0
+        bottomInset: 0
+        focusPolicy: Qt.NoFocus
+        background: Rectangle {
+            radius: width / 2
+            color: "#88000000"
+        }
+        contentItem: Label {
+            text: stepButton.text
+            font.pixelSize: Math.round(22 + (viewerPage.surfaceScale - 1.0) * 10)
+            color: "#FFFFFF"
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -52,7 +130,7 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: viewerPage.barHeight
-            color: theme.colors.lighter_background || theme.background
+            color: theme.colors.lighter_background
 
             RowLayout {
                 anchors.fill: parent
@@ -63,6 +141,7 @@ Item {
                 SecondaryButton {
                     id: viewerBack
                     objectName: "viewerBackButton"
+                    focusPolicy: Qt.NoFocus
                     text: viewerPage.backText(backend.backTarget)
                     // Elides once the title has no room left to give, so a narrow
                     // window never pushes the buttons on the far side out.
@@ -75,7 +154,7 @@ Item {
                         spacing: 6
                         Text {
                             text: viewerPage.rightToLeft ? viewerPage.glyphChevronRight : viewerPage.glyphChevronLeft
-                            font.family: viewerPage.glyphFamily
+                            font.family: "Chitra Media"
                             font.pixelSize: 12
                             color: theme.foreground
                             Accessible.ignored: true
@@ -114,7 +193,7 @@ Item {
                         text: [i.place ? i.dateText : "", i.timeText].filter(p => !!p).join(" · ")
                         visible: text !== ""
                         font.pixelSize: 12
-                        color: theme.colors.muted || theme.foreground
+                        color: theme.colors.muted
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
@@ -125,7 +204,6 @@ Item {
                     spacing: 4
 
                     IconButton {
-                        glyphFamily: viewerPage.glyphFamily
                         id: viewerFavoriteButton
                         objectName: "viewerFavoriteButton"
                         visible: backend.favoriteTarget.available
@@ -148,7 +226,6 @@ Item {
                     }
 
                     IconButton {
-                        glyphFamily: viewerPage.glyphFamily
                         objectName: "viewerCopyButton"
                         glyph: viewerPage.glyphCopy
                         tip: qsTr("Copy")
@@ -157,7 +234,6 @@ Item {
                     }
 
                     IconButton {
-                        glyphFamily: viewerPage.glyphFamily
                         objectName: "viewerExportButton"
                         glyph: viewerPage.glyphExport
                         tip: qsTr("Export…")
@@ -166,7 +242,6 @@ Item {
                     }
 
                     IconButton {
-                        glyphFamily: viewerPage.glyphFamily
                         objectName: "viewerInfoButton"
                         glyph: viewerPage.glyphInfo
                         tip: backend.info?.open ? qsTr("Hide Info") : qsTr("Get Info")
@@ -176,7 +251,6 @@ Item {
                     }
 
                     IconButton {
-                        glyphFamily: viewerPage.glyphFamily
                         id: viewerMoreButton
                         objectName: "viewerMoreButton"
                         glyph: viewerPage.glyphMore
@@ -213,20 +287,8 @@ Item {
                 // frame it. Opacity, not visible: gestures stay live.
                 opacity: viewerPage.activeVideoPlayer && viewerPage.activeVideoPlayer.showingFrame ? 0 : 1
 
-                readonly property int contentW: {
-                    const w = backend.viewerContentWidth
-                    if (w > 0)
-                        return w
-                    const aw = backend.viewerAsset.width || 0
-                    return aw > 0 ? aw : 1
-                }
-                readonly property int contentH: {
-                    const h = backend.viewerContentHeight
-                    if (h > 0)
-                        return h
-                    const ah = backend.viewerAsset.height || 0
-                    return ah > 0 ? ah : 1
-                }
+                readonly property int contentW: Math.max(0, backend.viewerContentWidth) || Math.max(1, backend.viewerAsset.width || 0)
+                readonly property int contentH: Math.max(0, backend.viewerContentHeight) || Math.max(1, backend.viewerAsset.height || 0)
                 readonly property real dpr: Math.max(0.1, Screen.devicePixelRatio)
                 readonly property real fitScale: (width < 2 || height < 2)
                                                  ? 1
@@ -249,7 +311,7 @@ Item {
 
                 readonly property bool needsFullRes: {
                     const a = backend.viewerAsset
-                    if (!a || a.isEdited || a.isVideo)
+                    if (a.isEdited || a.isVideo)
                         return false
                     const dw = backend.viewerDisplayWidth
                     if (dw <= 0 || contentW <= 0)
@@ -412,10 +474,6 @@ Item {
                     if (contentH * zoomScale > height + 0.5)
                         originY += dy
                     clampPan()
-                    scheduleDetail()
-                }
-
-                function scheduleDetail() {
                     detailTimer.restart()
                 }
 
@@ -471,29 +529,22 @@ Item {
                         Math.max(1, Math.ceil(rect.w * zoomScale * dpr)),
                         Math.max(1, Math.ceil(rect.h * zoomScale * dpr)))
                     // Already showing exactly this region.
-                    const showingA = detailSlot === 0 && String(detailA.source) === url
-                            && detailA.status === Image.Ready
-                            && detailA.outSize.width === out.width && detailA.outSize.height === out.height
-                    const showingB = detailSlot === 1 && String(detailB.source) === url
-                            && detailB.status === Image.Ready
-                            && detailB.outSize.width === out.width && detailB.outSize.height === out.height
-                    if (detailReady && (showingA || showingB))
+                    const shown = detailSlot === 0 ? detailA : detailB
+                    if (detailReady && String(shown.source) === url && shown.status === Image.Ready
+                            && shown.outSize.width === out.width && shown.outSize.height === out.height)
                         return
                     // The hidden buffer loads the new region; the other stays up until it is ready.
-                    if (detailSlot === 0)
-                        loadDetail(detailB, 1, url, rect, out)
-                    else
-                        loadDetail(detailA, 0, url, rect, out)
+                    loadDetail(detailSlot === 0 ? detailB : detailA, url, rect, out)
                 }
 
-                function loadDetail(img, slotIndex, url, rect, out) {
+                function loadDetail(img, url, rect, out) {
                     img.cx = rect.x
                     img.cy = rect.y
                     img.cw = rect.w
                     img.ch = rect.h
                     img.outSize = out
                     if (String(img.source) === url && img.status === Image.Ready) {
-                        detailSlot = slotIndex
+                        detailSlot = img.slot
                         detailReady = true
                         return
                     }
@@ -505,28 +556,20 @@ Item {
                     target: backend
                     function onViewerOriginalChanged() {
                         if (viewerZoom.userZoomed && backend.viewerOriginalReady)
-                            viewerZoom.scheduleDetail()
+                            detailTimer.restart()
                     }
                 }
 
-                function noteDetailReady(slotIndex) {
-                    const readyA = slotIndex === 0 && detailA.status === Image.Ready
-                            && detailA.wanted !== "" && String(detailA.source) === detailA.wanted
-                    const readyB = slotIndex === 1 && detailB.status === Image.Ready
-                            && detailB.wanted !== "" && String(detailB.source) === detailB.wanted
-                    if (!readyA && !readyB)
+                function noteDetailReady(img) {
+                    if (img.status !== Image.Ready || img.wanted === "" || String(img.source) !== img.wanted)
                         return
-                    detailSlot = slotIndex
+                    detailSlot = img.slot
                     detailReady = true
                     // Free the slot that was showing: two screen-sized detail
                     // images would double the zoom's memory (#10).
-                    if (slotIndex === 0) {
-                        detailB.wanted = ""
-                        detailB.source = ""
-                    } else {
-                        detailA.wanted = ""
-                        detailA.source = ""
-                    }
+                    const other = img === detailA ? detailB : detailA
+                    other.wanted = ""
+                    other.source = ""
                 }
 
                 Timer {
@@ -537,114 +580,39 @@ Item {
                     onTriggered: viewerZoom.publishDetail()
                 }
 
-                Image {
+                WholeImage {
                     id: viewerThumb
                     objectName: "viewerThumb"
-                    property string loadedKey: ""
-                    readonly property url expectedSource: backend.viewerOpen && !backend.slideshowRunning && backend.viewerAsset.thumbUrl
-                            ? (backend.viewerAsset.thumbUrl
-                               + (viewerZoom.viewerThumbRetryRev > 0 ? "&v=" + viewerZoom.viewerThumbRetryRev : ""))
-                            : ""
-                    x: viewerZoom.originX
-                    y: viewerZoom.originY
-                    width: viewerZoom.contentW
-                    height: viewerZoom.contentH
-                    scale: viewerZoom.zoomScale
-                    transformOrigin: Item.TopLeft
+                    url: backend.viewerAsset.thumbUrl || ""
+                    retryRev: viewerZoom.viewerThumbRetryRev
                     visible: backend.viewerOpen && !viewerImage.showingCurrent
                              && loadedKey !== "" && loadedKey === viewerZoom.photoKey
-                    asynchronous: true
-                    cache: false
-                    fillMode: Image.PreserveAspectFit
-                    source: expectedSource
-                    onStatusChanged: {
-                        if (status === Image.Ready && expectedSource.toString() !== ""
-                                && source.toString() === expectedSource.toString()
-                                && viewerZoom.photoKey !== "")
-                            loadedKey = viewerZoom.photoKey
-                        else if (status === Image.Error || status === Image.Null)
-                            loadedKey = ""
-                    }
                 }
 
-                Image {
+                WholeImage {
                     id: viewerImage
                     objectName: "viewerImage"
-                    property string loadedKey: ""
-                    // A slideshow draws the photo itself: don't decode it twice.
-                    readonly property url expectedSource: backend.viewerOpen && !backend.slideshowRunning && backend.viewerAsset.displayUrl
-                            ? (backend.viewerAsset.displayUrl
-                               + (viewerZoom.viewerImageRetryRev > 0 ? "&v=" + viewerZoom.viewerImageRetryRev : ""))
-                            : ""
+                    url: backend.viewerAsset.displayUrl || ""
+                    retryRev: viewerZoom.viewerImageRetryRev
                     readonly property bool showingCurrent: backend.viewerOpen
                             && loadedKey !== "" && loadedKey === viewerZoom.photoKey
                             && status !== Image.Error
-                    x: viewerZoom.originX
-                    y: viewerZoom.originY
-                    width: viewerZoom.contentW
-                    height: viewerZoom.contentH
-                    scale: viewerZoom.zoomScale
-                    transformOrigin: Item.TopLeft
                     visible: showingCurrent
-                    asynchronous: true
-                    cache: false
-                    fillMode: Image.PreserveAspectFit
-                    source: expectedSource
                     sourceSize: Qt.size(
                         Math.max(1, Math.ceil(viewerZoom.width * viewerZoom.dpr)),
                         Math.max(1, Math.ceil(viewerZoom.height * viewerZoom.dpr))
                     )
-                    onStatusChanged: {
-                        if (status === Image.Ready && expectedSource.toString() !== ""
-                                && source.toString() === expectedSource.toString()
-                                && viewerZoom.photoKey !== "")
-                            loadedKey = viewerZoom.photoKey
-                        else if (status === Image.Error || status === Image.Null)
-                            loadedKey = ""
-                    }
                 }
 
-                Image {
+                DetailImage {
                     id: detailA
                     objectName: "viewerDetailA"
-                    property real cx: 0
-                    property real cy: 0
-                    property real cw: 0
-                    property real ch: 0
-                    property string wanted: ""
-                    property size outSize: Qt.size(1, 1)
-                    asynchronous: true
-                    cache: false
-                    fillMode: Image.Stretch
-                    z: 1
-                    x: viewerZoom.originX + cx * viewerZoom.zoomScale
-                    y: viewerZoom.originY + cy * viewerZoom.zoomScale
-                    width: Math.max(1, cw * viewerZoom.zoomScale)
-                    height: Math.max(1, ch * viewerZoom.zoomScale)
-                    sourceSize: outSize
-                    visible: viewerZoom.detailSlot === 0 && status === Image.Ready && wanted !== ""
-                    onStatusChanged: viewerZoom.noteDetailReady(0)
+                    slot: 0
                 }
-                Image {
+                DetailImage {
                     id: detailB
                     objectName: "viewerDetailB"
-                    property real cx: 0
-                    property real cy: 0
-                    property real cw: 0
-                    property real ch: 0
-                    property string wanted: ""
-                    property size outSize: Qt.size(1, 1)
-                    asynchronous: true
-                    cache: false
-                    fillMode: Image.Stretch
-                    z: 1
-                    x: viewerZoom.originX + cx * viewerZoom.zoomScale
-                    y: viewerZoom.originY + cy * viewerZoom.zoomScale
-                    width: Math.max(1, cw * viewerZoom.zoomScale)
-                    height: Math.max(1, ch * viewerZoom.zoomScale)
-                    sourceSize: outSize
-                    visible: viewerZoom.detailSlot === 1 && status === Image.Ready && wanted !== ""
-                    onStatusChanged: viewerZoom.noteDetailReady(1)
+                    slot: 1
                 }
 
                 // The face of the person pointed at in the Info panel. Its box is of the picture the index looked at, so
@@ -688,9 +656,9 @@ Item {
                             x: Math.max(-faceOutline.x, Math.min(viewerZoom.width - faceOutline.x - width, (parent.width - width) / 2))
                             y: under ? parent.height + 6 : -height - 6
                             radius: Math.min(6, theme.radius)
-                            color: theme.colors.lighter_background || theme.background
+                            color: theme.colors.lighter_background
                             border.width: 1
-                            border.color: theme.colors.selection || theme.accent
+                            border.color: theme.colors.selection
                             Label {
                                 id: faceName
                                 anchors.fill: parent
@@ -718,9 +686,9 @@ Item {
                     width: zoomPct.implicitWidth + 16
                     height: 26
                     radius: Math.min(8, theme.radius)
-                    color: theme.colors.lighter_background || theme.background
+                    color: theme.colors.lighter_background
                     border.width: 1
-                    border.color: theme.colors.selection || theme.accent
+                    border.color: theme.colors.selection
                     Label {
                         id: zoomPct
                         anchors.centerIn: parent
@@ -741,22 +709,17 @@ Item {
                     onWheel: function(wheel) {
                         // A Wayland wheel notch also carries a small pixelDelta (~15 px), so
                         // tell a touchpad by its scroll phase, as WheelScroller does.
-                        let factor = 1
-                        if (wheel.phase !== Qt.NoScrollPhase && wheel.pixelDelta.y !== 0)
-                            factor = Math.pow(1.0018, wheel.pixelDelta.y)
-                        else if (wheel.phase === Qt.NoScrollPhase && wheel.angleDelta.y !== 0)
-                            factor = Math.pow(1.25, wheel.angleDelta.y / 120)
-                        else
+                        const touchpad = wheel.phase !== Qt.NoScrollPhase
+                        if ((touchpad ? wheel.pixelDelta.y : wheel.angleDelta.y) === 0)
                             return
                         // A touchpad streams many small steps: follow it directly. A
                         // mouse notch glides, adding up with notches still in flight.
-                        if (factor !== 1 && wheel.phase !== Qt.NoScrollPhase) {
+                        if (touchpad) {
                             zoomAnim.stop()
-                            viewerZoom.zoomAt(wheel.x, wheel.y, viewerZoom.zoomScale * factor, false)
+                            viewerZoom.zoomAt(wheel.x, wheel.y, viewerZoom.zoomScale * Math.pow(1.0018, wheel.pixelDelta.y), false)
                         } else {
-                            viewerZoom.glideTo(wheel.x, wheel.y, viewerZoom.targetScale * factor, false)
+                            viewerZoom.glideTo(wheel.x, wheel.y, viewerZoom.targetScale * Math.pow(1.25, wheel.angleDelta.y / 120), false)
                         }
-                        wheel.accepted = true
                     }
                 }
 
@@ -769,7 +732,6 @@ Item {
                 }
 
                 FingerPinchHandler {
-                    id: viewerPinch
                     enabled: backend.viewerOpen && !viewerPage.viewerIsVideo
                     property real startScale: 1
                     onActiveChanged: {
@@ -778,7 +740,7 @@ Item {
                             startScale = viewerZoom.zoomScale
                         }
                         else
-                            viewerZoom.scheduleDetail()
+                            detailTimer.restart()
                     }
                     onFingerScaleChanged: {
                         if (active)
@@ -804,19 +766,10 @@ Item {
                 }
                 onLoaded: {
                     const p = viewerPage.activeVideoPlayer
-                    if (!p)
-                        return
                     viewerPage.sampleVideoMute(true)
                     p.mediaSource = Qt.binding(() => backend.viewerMediaUrl)
                     p.livePhotoMode = Qt.binding(() => viewerPage.viewerIsLivePhoto)
                     p.muted = Qt.binding(() => viewerPage.videoMuted)
-                    p.surfaceColor = Qt.binding(() => theme.colors.lighter_background || theme.background)
-                    p.foregroundColor = Qt.binding(() => theme.foreground)
-                    p.accentColor = Qt.binding(() => theme.accent)
-                    p.accentForegroundColor = Qt.binding(() => theme.accentForeground)
-                    p.mutedColor = Qt.binding(() => theme.colors.muted || theme.foreground)
-                    p.borderColor = Qt.binding(() => theme.colors.selection || theme.foreground)
-                    p.cornerRadius = Qt.binding(() => theme.radius)
                     p.surfaceScale = Qt.binding(() => viewerPage.surfaceScale)
                     p.livePlaybackFinished.connect(() => backend.stopLivePhotoPlayback())
                     p.livePlaybackFailed.connect(err => backend.reportPlaybackError(err))
@@ -837,18 +790,14 @@ Item {
                     holdingLive = true
                     backend.startLivePhotoPlayback()
                 }
-                onReleased: {
+                function letGo() {
                     if (holdingLive) {
                         holdingLive = false
                         backend.stopLivePhotoPlayback()
                     }
                 }
-                onCanceled: {
-                    if (holdingLive) {
-                        holdingLive = false
-                        backend.stopLivePhotoPlayback()
-                    }
-                }
+                onReleased: letGo()
+                onCanceled: letGo()
             }
 
             // Right-click anywhere in the viewer canvas opens the photo context menu.
@@ -861,11 +810,8 @@ Item {
                 acceptedButtons: Qt.RightButton
                 enabled: backend.viewerOpen
                 onPressed: function(mouse) {
-                    if (mouse.button === Qt.RightButton) {
-                        const pos = mapToItem(null, mouse.x, mouse.y)
-                        viewerPage.contextMenuRequested(pos.x, pos.y, false)
-                        mouse.accepted = true
-                    }
+                    const pos = mapToItem(null, mouse.x, mouse.y)
+                    viewerPage.contextMenuRequested(pos.x, pos.y, false)
                 }
             }
 
@@ -910,114 +856,55 @@ Item {
                 objectName: "viewerMediaStatusPill"
 
                 readonly property string currentKey: viewerZoom.photoKey
-                readonly property bool videoPlaybackErrored: viewerPage.viewerIsVideo && !viewerPage.viewerIsLivePhoto
-                    && Boolean(viewerPage.activeVideoPlayer) && viewerPage.activeVideoPlayer.hasError
-                readonly property bool videoBufferingActive: viewerPage.viewerIsVideo && !viewerPage.viewerIsLivePhoto
-                    && Boolean(viewerPage.activeVideoPlayer) && viewerPage.activeVideoPlayer.showBuffering
-                    && !viewerPage.activeVideoPlayer.hasError
-                readonly property bool originalLoadingActive: !viewerPage.viewerIsVideo
-                    && viewerZoom.userZoomed && viewerZoom.needsFullRes
-                    && backend.viewerOriginalLoading
-                readonly property bool photoLoadingActive: !viewerPage.viewerIsVideo
-                    && viewerImage.status === Image.Loading && !viewerImage.showingCurrent
-                readonly property bool photoErrorActive: !viewerPage.viewerIsVideo
-                    && viewerImage.status === Image.Error
+                readonly property bool isMedia: viewerPage.viewerIsVideo || viewerPage.viewerIsLivePhoto
+                readonly property var player: viewerPage.viewerIsLivePhoto ? null : viewerPage.activeVideoPlayer
 
                 readonly property string rawState: {
                     if (!backend.viewerOpen || currentKey === "")
                         return ""
-                    if ((viewerPage.viewerIsVideo || viewerPage.viewerIsLivePhoto) && !backend.viewerMediaLoading
-                            && backend.viewerMediaError !== "")
+                    if (isMedia && !backend.viewerMediaLoading && backend.viewerMediaError !== "")
                         return "media_error"
-                    if (videoPlaybackErrored)
+                    if (player && player.hasError)
                         return "playback_error"
-                    if (photoErrorActive)
+                    if (!viewerPage.viewerIsVideo && viewerImage.status === Image.Error)
                         return "photo_error"
-                    if ((viewerPage.viewerIsVideo || viewerPage.viewerIsLivePhoto) && backend.viewerMediaLoading)
+                    if (isMedia && backend.viewerMediaLoading)
                         return "media_loading"
-                    if (videoBufferingActive)
+                    if (player && player.showBuffering)
                         return "video_buffering"
-                    if (originalLoadingActive)
+                    if (!viewerPage.viewerIsVideo && viewerZoom.userZoomed && viewerZoom.needsFullRes
+                            && backend.viewerOriginalLoading)
                         return "original_loading"
-                    if (photoLoadingActive)
+                    if (!viewerPage.viewerIsVideo && viewerImage.status === Image.Loading && !viewerImage.showingCurrent)
                         return "photo_loading"
                     return ""
                 }
 
-                readonly property bool isImmediateState: rawState === "media_error"
-                    || rawState === "playback_error" || rawState === "photo_error"
-                    || rawState === "video_buffering"
-                readonly property bool isTransientState: rawState === "media_loading"
-                    || rawState === "original_loading" || rawState === "photo_loading"
-
-                property string graceKey: ""
-                property string graceState: ""
-                property bool graceReady: false
-
-                function syncGrace() {
-                    const transient = rawState === "media_loading"
-                        || rawState === "original_loading" || rawState === "photo_loading"
-                    if (!backend.viewerOpen || currentKey === "" || !transient) {
+                // A photo that loads says so only after a moment.
+                readonly property string pending: rawState.endsWith("_loading") ? currentKey + " " + rawState : ""
+                property string graceOver: "" // the `pending` that has lasted that long
+                onPendingChanged: {
+                    graceOver = ""
+                    if (pending !== "")
+                        viewerStatusGraceTimer.restart()
+                    else
                         viewerStatusGraceTimer.stop()
-                        graceKey = ""
-                        graceState = ""
-                        graceReady = false
-                        return
-                    }
-                    if (graceKey === currentKey && graceState === rawState)
-                        return
-                    viewerStatusGraceTimer.stop()
-                    graceKey = currentKey
-                    graceState = rawState
-                    graceReady = false
-                    viewerStatusGraceTimer.restart()
-                }
-
-                onCurrentKeyChanged: syncGrace()
-                onRawStateChanged: syncGrace()
-                onIsTransientStateChanged: syncGrace()
-
-                Connections {
-                    target: backend
-                    function onViewerChanged() {
-                        viewerMediaStatusPill.syncGrace()
-                    }
                 }
 
                 Timer {
                     id: viewerStatusGraceTimer
                     objectName: "viewerStatusGraceTimer"
                     interval: 300
-                    repeat: false
-                    onTriggered: {
-                        if (backend.viewerOpen
-                                && viewerMediaStatusPill.currentKey !== ""
-                                && viewerMediaStatusPill.currentKey === viewerMediaStatusPill.graceKey
-                                && viewerMediaStatusPill.rawState === viewerMediaStatusPill.graceState
-                                && viewerMediaStatusPill.isTransientState) {
-                            viewerMediaStatusPill.graceReady = true
-                        }
-                    }
+                    onTriggered: viewerMediaStatusPill.graceOver = viewerMediaStatusPill.pending
                 }
 
-                readonly property string visibleState: {
-                    if (!backend.viewerOpen || currentKey === "")
-                        return ""
-                    if (isImmediateState)
-                        return rawState
-                    if (isTransientState && graceReady && graceKey === currentKey && graceState === rawState)
-                        return rawState
-                    return ""
-                }
-                readonly property bool isError: visibleState === "media_error"
-                    || visibleState === "playback_error" || visibleState === "photo_error"
-                readonly property bool isLoading: visibleState === "media_loading"
-                    || visibleState === "video_buffering" || visibleState === "original_loading"
-                    || visibleState === "photo_loading"
-                readonly property bool canRetry: isError
+                readonly property string visibleState: rawState.endsWith("_loading") && graceOver !== currentKey + " " + rawState
+                                                        ? "" : rawState
+                readonly property bool isError: visibleState.endsWith("_error")
+                // From visibleState alone: with isError in it, an error would start the spinner for an instant.
+                readonly property bool isLoading: visibleState !== "" && !visibleState.endsWith("_error")
 
                 readonly property string accessibleStateText: {
-                    const _lang = translator.language
                     switch (visibleState) {
                     case "media_error":
                         return backend.viewerMediaError !== "" ? backend.viewerMediaError : qsTr("Couldn’t load this video.")
@@ -1046,7 +933,7 @@ Item {
                         viewerZoom.viewerImageRetryRev += 1
                         if (viewerThumb.status === Image.Error)
                             viewerZoom.viewerThumbRetryRev += 1
-                    } else if (visibleState === "media_error" || visibleState === "playback_error") {
+                    } else if (isError) {
                         backend.retryViewerMedia()
                     }
                 }
@@ -1069,11 +956,11 @@ Item {
                 width: Math.min(maxStatusWidth, Math.ceil(mediaStatusRow.implicitWidth + 20))
                 height: Math.max(32, Math.ceil(mediaStatusRow.implicitHeight + 12))
                 radius: Math.min(10, theme.radius)
-                color: theme.colors.lighter_background || theme.background
+                color: theme.colors.lighter_background
                 border.width: 1
                 border.color: isError
-                              ? (theme.colors.red || theme.accent)
-                              : (theme.colors.selection || theme.accent)
+                              ? theme.colors.red
+                              : theme.colors.selection
                 Accessible.role: Accessible.StatusBar
                 Accessible.name: accessibleStateText
 
@@ -1111,11 +998,10 @@ Item {
                         elide: Text.ElideRight
                         color: viewerMediaStatusPill.isError
                                ? (theme.light
-                                  ? Qt.darker(theme.colors.red || theme.foreground, 1.5)
-                                  : (theme.colors.red || theme.foreground))
+                                  ? Qt.darker(theme.colors.red, 1.5)
+                                  : theme.colors.red)
                                : theme.foreground
                         text: {
-                            const _lang = translator.language
                             if (viewerMediaStatusPill.visibleState === "media_loading" && !viewerPage.viewerIsLivePhoto) {
                                 if (backend.viewerMediaTotalMb > 0.05) {
                                     return qsTr("Downloading video… %1 / %2 MB")
@@ -1134,7 +1020,7 @@ Item {
                     SecondaryButton {
                         id: viewerMediaRetryButton
                         objectName: "viewerMediaRetryButton"
-                        visible: viewerMediaStatusPill.canRetry
+                        visible: viewerMediaStatusPill.isError
                         Layout.alignment: Qt.AlignVCenter
                         implicitHeight: 26
                         leftPadding: 10
@@ -1144,8 +1030,6 @@ Item {
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("Retry")
                         text: qsTr("Retry")
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
                         onVisibleChanged: {
                             if (!visible && activeFocus && backend.viewerOpen)
                                 viewerCanvas.forceActiveFocus(Qt.TabFocusReason)
@@ -1156,7 +1040,6 @@ Item {
             }
 
             DragHandler {
-                id: viewerDrag
                 target: null
                 property point dragLast: Qt.point(0, 0)
                 property bool draggingOut: false
@@ -1168,10 +1051,8 @@ Item {
                             backend.beginDragOut(-1, theme.accent, theme.accentForeground)
                             viewerPage.dragGhost.begin(backend.viewerAsset.thumbUrl || "", centroid.scenePosition)
                         }
-                    } else {
-                        if (!draggingOut && viewerZoom.userZoomed) {
-                            viewerZoom.scheduleDetail()
-                        }
+                    } else if (!draggingOut && viewerZoom.userZoomed) {
+                        detailTimer.restart()
                     }
                 }
                 // Not when active ends: that comes before canceled, too.
@@ -1192,68 +1073,20 @@ Item {
                 }
             }
 
-            Button {
-                id: prevBtn
+            StepButton {
                 objectName: "viewerPrevButton"
                 anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: 16
                 visible: backend.viewerIndex > 0
-                width: Math.round(40 + (viewerPage.surfaceScale - 1.0) * 23)
-                height: width
-                padding: 0
-                leftPadding: 0
-                rightPadding: 0
-                topPadding: 0
-                bottomPadding: 0
-                topInset: 0
-                bottomInset: 0
                 text: "‹"
-                focusPolicy: Qt.NoFocus
                 onClicked: backend.stepViewer(-1)
-                background: Rectangle {
-                    radius: width / 2
-                    color: "#88000000"
-                }
-                contentItem: Label {
-                    text: prevBtn.text
-                    font.pixelSize: Math.round(22 + (viewerPage.surfaceScale - 1.0) * 10)
-                    color: "#FFFFFF"
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
             }
 
-            Button {
-                id: nextBtn
+            StepButton {
                 objectName: "viewerNextButton"
                 anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.rightMargin: 16
                 visible: backend.viewerIndex >= 0 && backend.viewerIndex < backend.viewerTotalCount - 1
-                width: Math.round(40 + (viewerPage.surfaceScale - 1.0) * 23)
-                height: width
-                padding: 0
-                leftPadding: 0
-                rightPadding: 0
-                topPadding: 0
-                bottomPadding: 0
-                topInset: 0
-                bottomInset: 0
                 text: "›"
-                focusPolicy: Qt.NoFocus
                 onClicked: backend.stepViewer(1)
-                background: Rectangle {
-                    radius: width / 2
-                    color: "#88000000"
-                }
-                contentItem: Label {
-                    text: nextBtn.text
-                    font.pixelSize: Math.round(22 + (viewerPage.surfaceScale - 1.0) * 10)
-                    color: "#FFFFFF"
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
             }
         }
     }

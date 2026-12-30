@@ -32,44 +32,34 @@ Image {
     cache: false
     opacity: 0
 
+    function needsGrace() {
+        return (status === Image.Loading || status === Image.Error)
+            && !delayedLoad && !(hasRetainWhileLoading && showingCurrentKey)
+    }
+
     function syncGraceAndOpacity(allowFade) {
-        const needsGrace = (status === Image.Loading || status === Image.Error)
-                           && !delayedLoad && !(hasRetainWhileLoading && showingCurrentKey)
-        if (loadCoordinator) {
-            if (needsGrace) {
-                if (!graceArmed) {
-                    graceArmed = true
-                    loadCoordinator.armThumbGrace(root)
-                }
-            } else if (graceArmed) {
-                graceArmed = false
+        if (loadCoordinator && needsGrace() !== graceArmed) {
+            graceArmed = !graceArmed
+            if (graceArmed)
+                loadCoordinator.armThumbGrace(root)
+            else
                 loadCoordinator.cancelThumbGrace(root)
-            }
         }
-        if (status === Image.Ready) {
-            if (allowFade && delayedLoad && animationAllowed && opacity < 1 && loadCoordinator) {
-                fading = true
-                loadCoordinator.startThumbFade(root)
-            } else {
-                if (fading && loadCoordinator) {
-                    fading = false
-                    loadCoordinator.cancelThumbFade(root)
-                }
-                opacity = 1
-            }
-        } else {
-            if (fading && loadCoordinator) {
-                fading = false
-                loadCoordinator.cancelThumbFade(root)
-            }
-            opacity = retainTexture ? 1 : 0
+        if (status === Image.Ready && allowFade && delayedLoad && animationAllowed && opacity < 1 && loadCoordinator) {
+            fading = true
+            loadCoordinator.startThumbFade(root)
+            return
         }
+        if (fading && loadCoordinator) {
+            fading = false
+            loadCoordinator.cancelThumbFade(root)
+        }
+        opacity = status === Image.Ready || retainTexture ? 1 : 0
     }
 
     function onGraceExpired() {
         graceArmed = false
-        if ((status === Image.Loading || status === Image.Error)
-                && !delayedLoad && !(hasRetainWhileLoading && showingCurrentKey)) {
+        if (needsGrace()) {
             holdingPrevious = false
             delayedLoad = true
             syncGraceAndOpacity(false)
@@ -105,14 +95,14 @@ Image {
             if (hasRetainWhileLoading && !root["retainWhileLoading"])
                 root["retainWhileLoading"] = true
             syncGraceAndOpacity(true)
-        } else if (status === Image.Error || status === Image.Null) {
+            return
+        }
+        if (status === Image.Error || status === Image.Null) {
             // A failed (or emptied) replacement leaves no texture to retain: let the delayed
             // preview and the grid fallback show instead of a blank tile.
             renderedKey = ""
             holdingPrevious = false
-            syncGraceAndOpacity(false)
-        } else {
-            syncGraceAndOpacity(false)
         }
+        syncGraceAndOpacity(false)
     }
 }

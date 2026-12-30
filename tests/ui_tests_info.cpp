@@ -389,6 +389,28 @@ private slots:
         QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
     }
 
+    // A bare number isn't a translated text, but its separator is the language's.
+    void anAlbumsCountFollowsTheLanguage() {
+        Faces f;
+        QVERIFY(f.open("info-album-count", [](const QString &dataDir) {
+            return execCatalog(dataDir, "INSERT INTO albums (source_id, album_id, kind, title, item_count, cover_asset_id) VALUES "
+                                        "('icloud', 'a', 'album', 'Trip', 1234, 'f0');"
+                                        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1233)"
+                                        " INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
+                                        " SELECT 'icloud', 'old' || i, 'old' || i, 'PrimarySync', 946728000000, 20000101 FROM n;"
+                                        "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT source_id, 'a', asset_id FROM assets"
+                                        " WHERE asset_id = 'f0' OR asset_id LIKE 'old%';");
+        }));
+        f.ui.backend->info()->setOpen(true);
+        f.ui.backend->setFocusedIndex(0);
+        QTRY_VERIFY(f.row("infoAlbum", 0));
+        const auto count = [&] { return named(f.row("infoAlbum", 0), "count")->property("text").toString(); };
+        QTRY_COMPARE(count(), QString("1,234"));
+        QVERIFY(writeFile(f.ui.dir.filePath("language"), "de"));
+        QTRY_COMPARE(count(), QString("1.234"));
+        QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
+    }
+
     // Two albums of one title: the row clicked opens its own, also from the grid.
     void anAlbumRowOpensThatAlbum() {
         Faces f;

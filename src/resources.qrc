@@ -45,6 +45,13 @@
         <file alias="DiagnosticsSheet.qml">DiagnosticsSheet.qml</file>
         <file alias="PrimaryButton.qml">PrimaryButton.qml</file>
         <file alias="SecondaryButton.qml">SecondaryButton.qml</file>
+        <file alias="AboutSheet.qml">AboutSheet.qml</file>
+        <file alias="QuestionSheet.qml">QuestionSheet.qml</file>
+        <file alias="SheetButtonRow.qml">SheetButtonRow.qml</file>
+        <file alias="SheetChoice.qml">SheetChoice.qml</file>
+        <file alias="SheetDialog.qml">SheetDialog.qml</file>
+        <file alias="SheetText.qml">SheetText.qml</file>
+        <file alias="SheetToggle.qml">SheetToggle.qml</file>
         <file alias="SlideshowView.qml">SlideshowView.qml</file>
         <file alias="slideshow.mjs">slideshow.mjs</file>
         <file>glyphs/media.ttf</file>

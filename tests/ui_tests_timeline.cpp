@@ -337,6 +337,35 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // The date beside a month stays after a click on it, for as long as the pointer is there.
+    void aClickedMonthKeepsItsDate_data() {
+        QTest::addColumn<QString>("style");
+        QTest::newRow("fisheye") << "fisheye";
+        QTest::newRow("heatmap") << "heatmap";
+    }
+    void aClickedMonthKeepsItsDate() {
+        QFETCH(QString, style);
+        UiHarness ui;
+        QVERIFY(ui.init("clicked-month-" + style, "en", false, seedMultiYearCatalog));
+        if (style == "heatmap")
+            pressChar(ui.window, 'T');
+        QTRY_COMPARE(ui.backend->timelineStyle(), style);
+        auto *rail = named(ui.root, "scrubberRail");
+        QTRY_VERIFY(ui.scrollScrubberToMonth(2025, 6));
+        settle(ui.window);
+        const QPoint at = sceneRect(ui.findMonthDelegate(2025, 6)).center().toPoint();
+        QTest::mouseMove(ui.window, at - QPoint(1, 0));
+        QTest::mouseMove(ui.window, at);
+        QTRY_VERIFY(rail->property("calloutVisible").toBool());
+        QSignalSpy shown(rail, SIGNAL(calloutVisibleChanged()));
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2025);
+        QTRY_VERIFY(!rail->property("dragging").toBool());
+        settle(ui.window);
+        QVERIFY(rail->property("calloutVisible").toBool());
+        QCOMPARE(shown.count(), 0);
+    }
+
     // 14b. Hovering the fisheye rail of a library that spans only a few years must not
     //      flicker. Each year's band was taller than the expanded height, so expanding the
     //      hovered year shrank it out from under a still cursor; the neighbour then expanded,

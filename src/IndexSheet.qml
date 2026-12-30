@@ -5,42 +5,29 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 
 Item {
     id: root
     objectName: "indexSheet"
 
-    property var backendRef: null
-    property var themeObj: null
-    property string languageKey: "en"
-    property bool rightToLeft: false
     property string kind: "faces"
 
     signal closeRequested()
 
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color line: themeObj ? themeObj.colors.selection : "#333"
-    readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
-    readonly property color warning: themeObj
-        ? (themeObj.light ? Qt.darker(themeObj.colors.yellow || themeObj.accent, 1.7) : themeObj.colors.yellow || themeObj.accent)
-        : "orange"
-    readonly property int cornerRadius: themeObj ? themeObj.radius : 8
+    readonly property color warning: theme.light ? Qt.darker(theme.colors.yellow, 1.7) : theme.colors.yellow
 
-    readonly property var plan: backendRef ? backendRef.indexJob.plan : ({})
+    readonly property var plan: backend.indexJob.plan
     readonly property bool ready: Boolean(plan.ready)
     readonly property string problem: plan.problem || ""
     readonly property bool setup: Boolean(plan.setup)
     readonly property int fetch: plan.fetch || 0
-    readonly property bool connected: Boolean(backendRef) && ["authenticated", "resuming"].includes(backendRef.authState)
+    readonly property bool connected: ["authenticated", "resuming"].includes(backend.authState)
     readonly property bool nothing: ready && problem === "" && !setup && fetch === 0 && !plan.local
     readonly property bool canStart: ready && problem === "" && !nothing && (fetch === 0 || connected || Boolean(plan.local))
 
     // One paragraph each: {name, text, warns}.
     readonly property var paragraphs: {
-        const _lang = root.languageKey
         if (!ready)
             return [{ name: "Checking", text: qsTr("Checking what’s needed…") }]
         if (problem === "no-uv")
@@ -102,44 +89,13 @@ Item {
         target.forceActiveFocus(Qt.TabFocusReason)
     }
     function begin() {
-        if (root.canStart && root.backendRef.indexJob.start())
+        if (root.canStart && backend.indexJob.start())
             root.closeRequested()
     }
     onReadyChanged: Qt.callLater(placeFocus)
     onCanStartChanged: Qt.callLater(placeFocus)
 
     implicitHeight: column.implicitHeight + 18 + buttons.implicitHeight
-    LayoutMirroring.enabled: rightToLeft
-    LayoutMirroring.childrenInherit: true
-
-    // Drawn like Main.qml's SecondaryButton and PrimaryButton.
-    component SheetButton: AbstractButton {
-        id: sheetButton
-        property bool primary: false
-        focusPolicy: Qt.StrongFocus
-        implicitHeight: 34
-        implicitWidth: buttonLabel.implicitWidth + 28
-        Accessible.role: Accessible.Button
-        Accessible.name: text
-        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
-        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
-        background: Rectangle {
-            radius: Math.min(6, root.cornerRadius)
-            color: sheetButton.primary ? root.accent : (sheetButton.down ? root.line : "transparent")
-            opacity: sheetButton.down ? 0.85 : 1
-            border.width: sheetButton.primary ? (sheetButton.activeFocus ? 2 : 0) : 1
-            border.color: sheetButton.primary ? root.fg
-                          : sheetButton.activeFocus ? root.accent : sheetButton.hovered ? root.muted : root.line
-        }
-        contentItem: Label {
-            id: buttonLabel
-            text: sheetButton.text
-            color: sheetButton.primary ? (root.themeObj ? root.themeObj.accentForeground : "black") : root.fg
-            textFormat: Text.PlainText
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-    }
 
     Flickable {
         id: scroller
@@ -157,15 +113,11 @@ Item {
             spacing: 12
             Repeater {
                 model: root.paragraphs
-                Label {
+                SheetText {
                     required property var modelData
                     objectName: "indexSheet" + modelData.name
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
-                    font.pixelSize: 13
                     text: modelData.text
-                    color: modelData.warns ? root.warning : root.fg
+                    color: modelData.warns ? root.warning : theme.foreground
                 }
             }
         }
@@ -177,18 +129,19 @@ Item {
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         spacing: 10
         Item { Layout.fillWidth: true }
-        SheetButton {
+        SecondaryButton {
             id: cancelButton
             objectName: "indexCancelButton"
+            tall: true
             text: startButton.visible ? qsTr("Cancel") : qsTr("Close")
             onClicked: root.closeRequested()
         }
         // There from the start, so that nothing moves; it can be pressed once the sheet says what it does.
-        SheetButton {
+        PrimaryButton {
             id: startButton
             objectName: "indexStartButton"
+            tall: true
             visible: !root.ready || (root.problem === "" && !root.nothing)
-            primary: true
             enabled: root.canStart
             opacity: enabled ? 1 : 0.5
             text: qsTr("Start")

@@ -1790,6 +1790,24 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // From one of the two to the other by key: each opens at its newest photos, and the rail says so.
+    void yearsAndMonthsByKeyOpenAtTheNewest() {
+        UiHarness ui;
+        QVERIFY(ui.init("years-months-keys", "en", false, seedMultiYearCatalog));
+        auto *rail = named(ui.root, "scrubberRail");
+        QVERIFY(rail);
+        pressChar(ui.window, '1');
+        for (const auto &[key, list] : {std::pair{'2', "monthsList"}, {'1', "yearsList"}}) {
+            QTRY_VERIFY(named(ui.root, "timelineYear_2019"));
+            click(ui.window, named(ui.root, "timelineYear_2019"));
+            QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
+            pressChar(ui.window, key);
+            QTRY_VERIFY(named(ui.root, list) && named(ui.root, list)->isVisible());
+            QTRY_COMPARE(rail->property("activeYear").toInt(), 2026);
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #282: grid.default_view picks the view the first frame opens in. The window is exposed
     // already in that view (no switch, which a changed signal would show), with the newest
     // photos (green fixture tiles) or the newest year and month cards in it.

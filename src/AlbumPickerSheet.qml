@@ -16,11 +16,7 @@ Item {
     id: root
     objectName: "albumPickerSheet"
 
-    property var picker: null
-    property var backendRef: null
-    property string languageKey: "en"
-    property bool rightToLeft: false
-    property string glyphFont: ""
+    readonly property var picker: backend.albumPicker
     property string glyphPlus: ""
     // The second step.
     property bool naming: false
@@ -29,12 +25,11 @@ Item {
     readonly property string postTitle: postAlbum ? postAlbum.title : ""
     signal cancelled()
 
-    readonly property color muted: theme.colors.muted || theme.foreground
     property int visibleRows: 8 // of the albums, before the list scrolls
     readonly property int rowHeight: 38
     readonly property int headingHeight: 28
 
-    readonly property var albums: picker ? picker.albums : []
+    readonly property var albums: picker.albums
     readonly property string typed: filter.text.trim()
     readonly property var matches: {
         const wanted = typed.toLocaleLowerCase()
@@ -45,13 +40,13 @@ Item {
     property int highlight: -1
     readonly property bool newHighlighted: matches.length === 0 || highlight >= matches.length
     readonly property string blocked: {
-        const _lang = root.languageKey
-        return picker ? picker.blocked : ""
+        const _lang = translator.language
+        return picker.blocked
     }
 
     readonly property string postBlocked: {
-        const _lang = root.languageKey
-        return picker ? picker.postBlocked : ""
+        const _lang = translator.language
+        return picker.postBlocked
     }
 
     // Once the dialog is open. Photos dropped on a Shared Album start at the step to confirm.
@@ -104,22 +99,16 @@ Item {
     }
 
     implicitHeight: postAlbum ? postStep.implicitHeight : naming ? nameStep.implicitHeight : pickStep.implicitHeight
-    LayoutMirroring.enabled: rightToLeft
-    LayoutMirroring.childrenInherit: true
 
-    component Line: Label {
-        Layout.fillWidth: true
-        Layout.minimumHeight: implicitHeight // the albums give way, not the text
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
-        color: root.muted
-        textFormat: Text.PlainText
+    component Line: SheetText {
+        color: theme.colors.muted
+    }
+    component LeftOut: Line {
+        visible: root.picker.leftOut > 0
+        text: qsTr("%Ln photos can’t be added to albums and are left out.", "", root.picker.leftOut)
     }
     component CancelButton: SecondaryButton {
         text: qsTr("Cancel")
-        focusPolicy: Qt.StrongFocus
-        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
-        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
         onClicked: root.cancelled()
     }
     component RowBackground: Rectangle {
@@ -202,7 +191,7 @@ Item {
                     text: qsTr("Shared Albums")
                     font.pixelSize: 12
                     font.bold: true
-                    color: root.muted
+                    color: theme.colors.muted
                     elide: Text.ElideRight
                 }
                 Item {
@@ -230,7 +219,7 @@ Item {
                         Rectangle {
                             Layout.preferredWidth: 28
                             Layout.preferredHeight: 28
-                            color: theme.colors.lighter_background || theme.colors.selection
+                            color: theme.colors.lighter_background
                             Image {
                                 id: cover
                                 objectName: "albumPickerCover"
@@ -255,11 +244,11 @@ Item {
                         }
                         Label {
                             text: {
-                                const _lang = root.languageKey
+                                const _lang = translator.language
                                 return Number(entry.modelData.itemCount).toLocaleString(Qt.locale(), 'f', 0)
                             }
                             font.pixelSize: 11
-                            color: root.muted
+                            color: theme.colors.muted
                         }
                     }
                     MouseArea {
@@ -273,7 +262,7 @@ Item {
                     }
                     // A cover that wasn't cached is downloaded on its own: draw it when it comes.
                     Connections {
-                        target: root.backendRef
+                        target: backend
                         enabled: Boolean(entry.modelData.coverKey)
                         function onAssetThumbReady(key) {
                             if (key === entry.modelData.coverKey)
@@ -288,7 +277,6 @@ Item {
             id: newRow
             objectName: "albumPickerNewRow"
             readonly property string label: {
-                const _lang = root.languageKey
                 return root.typed === "" ? qsTr("New Album…") : qsTr("New Album “%1”…").arg(root.typed)
             }
             Layout.fillWidth: true
@@ -319,7 +307,7 @@ Item {
                 Text {
                     Layout.preferredWidth: 28
                     text: root.glyphPlus
-                    font.family: root.glyphFont
+                    font.family: "Chitra Media"
                     font.pixelSize: 14
                     color: theme.accent
                     horizontalAlignment: Text.AlignHCenter
@@ -344,10 +332,8 @@ Item {
             }
         }
 
-        Line {
+        LeftOut {
             objectName: "albumPickerLeftOut"
-            visible: root.picker !== null && root.picker.leftOut > 0
-            text: qsTr("%Ln photos can’t be added to albums and are left out.", "", root.picker ? root.picker.leftOut : 0)
         }
         Line {
             objectName: "albumPickerBlocked"
@@ -385,32 +371,22 @@ Item {
         }
         Line {
             objectName: "albumPickerCount"
-            visible: root.picker !== null && root.picker.count > 0
-            text: qsTr("%Ln photos will be added to it.", "", root.picker ? root.picker.count : 0)
+            visible: root.picker.count > 0
+            text: qsTr("%Ln photos will be added to it.", "", root.picker.count)
         }
-        Line {
-            visible: root.picker !== null && root.picker.leftOut > 0
-            text: qsTr("%Ln photos can’t be added to albums and are left out.", "", root.picker ? root.picker.leftOut : 0)
-        }
+        LeftOut {}
         Line {
             visible: text !== ""
             text: root.blocked
         }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 4
-            spacing: 10
-            Item { Layout.fillWidth: true }
+        SheetButtonRow {
             CancelButton { objectName: "albumPickerNameCancelButton" }
             PrimaryButton {
                 id: createButton
                 objectName: "albumPickerCreateButton"
                 text: qsTr("Create")
-                enabled: root.blocked === "" && root.picker !== null && root.picker.titleOk(nameField.text)
+                enabled: root.blocked === "" && root.picker.titleOk(nameField.text)
                 opacity: enabled ? 1 : 0.5
-                focusPolicy: Qt.StrongFocus
-                Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root.create() }
-                Keys.onEnterPressed: event => { if (!event.isAutoRepeat) root.create() }
                 onClicked: root.create()
                 onDoubleClicked: {} // it can come up under a click on New Album
             }
@@ -436,21 +412,15 @@ Item {
             color: theme.foreground
             text: qsTr("The location saved in a photo is shared with it.")
         }
-        Line {
+        LeftOut {
             objectName: "albumPickerPostLeftOut"
-            visible: root.picker !== null && root.picker.leftOut > 0
-            text: qsTr("%Ln photos can’t be added to albums and are left out.", "", root.picker ? root.picker.leftOut : 0)
         }
         Line {
             objectName: "albumPickerPostBlocked"
             visible: text !== ""
             text: root.postBlocked
         }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 4
-            spacing: 10
-            Item { Layout.fillWidth: true }
+        SheetButtonRow {
             CancelButton {
                 id: postCancelButton
                 objectName: "albumPickerPostCancelButton"
@@ -461,10 +431,7 @@ Item {
                 text: qsTr("Post")
                 enabled: root.postBlocked === ""
                 opacity: enabled ? 1 : 0.5
-                focusPolicy: Qt.StrongFocus
                 Accessible.description: audience.text + "\n" + location.text
-                Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root.post() }
-                Keys.onEnterPressed: event => { if (!event.isAutoRepeat) root.post() }
                 onClicked: root.post()
                 onDoubleClicked: {} // it can come up under a click on an album
             }

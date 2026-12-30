@@ -13,29 +13,16 @@ Item {
     id: root
     objectName: "shortcutsPanel"
 
-    property var backendRef: null
-    property var themeObj: null
-    property string languageKey: "en"
     property bool rightToLeft: false
-    property string glyphFamily: ""
     property string searchGlyph: ""
 
     signal closeRequested()
 
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color bg: themeObj ? themeObj.background : "black"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color line: themeObj ? themeObj.colors.selection : "#333"
-    readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
-    readonly property int cornerRadius: themeObj ? themeObj.radius : 8
-
     // Each row's `combos` are its alternatives, each a list of keys pressed together. Key
     // names aren't translated.
     readonly property var groups: {
-        const _lang = root.languageKey
-        const b = root.backendRef
-        const demo = Boolean(b && b.demoMode) // no iCloud library to refresh or pause
-        const canUpload = Boolean(b && b.canUpload)
+        const demo = backend.demoMode // no iCloud library to refresh or pause
+        const canUpload = backend.canUpload
         const list = [
             { id: "move", title: qsTr("Move around"), rows: [
                 { combos: [["←"], ["→"], ["↑"], ["↓"], ["H"], ["J"], ["K"], ["L"]], action: qsTr("Move between photos") },
@@ -57,7 +44,7 @@ Item {
                 { combos: [["Ctrl", "V"]], action: qsTr("Add copied photos or files"), hidden: !canUpload },
                 // Works for files already added, whatever has become of adding since.
                 { combos: [["Ctrl", "Z"]], action: qsTr("Undo adding files"),
-                  hidden: !canUpload && !(b && b.uploads.undoText !== "") },
+                  hidden: !canUpload && !backend.uploads?.undoText },
                 { combos: [["R"]], action: qsTr("Sync now"), hidden: demo },
                 { combos: [["Shift", "R"]], action: qsTr("Pause or resume syncing"), hidden: demo }
             ] },
@@ -70,7 +57,7 @@ Item {
                 { combos: [["T"]], action: qsTr("Switch timeline style") },
                 { combos: [["S"]], action: qsTr("Show or hide the sidebar") },
                 { combos: [["I"]], action: qsTr("Show or hide photo info; hold to peek") },
-                { combos: [["Shift", "L"]], action: qsTr("Switch between both libraries, Personal and Shared"), hidden: !(b && b.hasSharedLibrary) }
+                { combos: [["Shift", "L"]], action: qsTr("Switch between both libraries, Personal and Shared"), hidden: !backend.hasSharedLibrary }
             ] },
             { id: "select", title: qsTr("Select"), rows: [
                 { combos: [["X"]], action: qsTr("Select or deselect the photo") },
@@ -82,15 +69,15 @@ Item {
             ] },
             { id: "photos", title: qsTr("Photos"), rows: [
                 { combos: [["Enter"], ["Space"]], action: qsTr("Open photo") },
-                { combos: [["F"]], action: qsTr("Add to or remove from favorites"), hidden: !(b && b.canFavorite) },
-                { combos: [["A"]], action: qsTr("Add photos to an album"), hidden: !(b && b.canAlbums) },
+                { combos: [["F"]], action: qsTr("Add to or remove from favorites"), hidden: !backend.canFavorite },
+                { combos: [["A"]], action: qsTr("Add photos to an album"), hidden: !backend.canAlbums },
                 { combos: [["Ctrl", "C"]], action: qsTr("Copy photo or video to clipboard") },
                 { combos: [["Ctrl", "S"]], action: qsTr("Export photos") },
                 { combos: [["Ctrl", "Shift", "S"]], action: qsTr("Export unmodified originals") },
                 { combos: [["Ctrl", "O"]], action: qsTr("Open photo or video with another app") },
                 { combos: [["Del"], ["Backspace"]], action: qsTr("Delete photo or video, or remove it from an album"),
-                  hidden: !(b && b.canDelete) },
-                { combos: [["Ctrl", "Z"]], action: qsTr("Undo removing photos from an album"), hidden: !(b && b.canAlbums) },
+                  hidden: !backend.canDelete },
+                { combos: [["Ctrl", "Z"]], action: qsTr("Undo removing photos from an album"), hidden: !backend.canAlbums },
                 { combos: [["Menu"], ["Shift", "F10"]], action: qsTr("Open context menu") }
             ] },
             { id: "viewer", title: qsTr("In a photo or video"), rows: [
@@ -108,7 +95,7 @@ Item {
             { id: "chitra", title: "Chitra", rows: [
                 { combos: [["Ctrl", ","]], action: qsTr("Preferences") },
                 { combos: [["D"]], action: qsTr("Diagnostics and cache") },
-                { combos: [["!"]], action: qsTr("Mark something that felt slow or wrong"), hidden: !(b && b.recording) },
+                { combos: [["!"]], action: qsTr("Mark something that felt slow or wrong"), hidden: !backend.recording },
                 { combos: [["?"]], action: qsTr("Show or hide the shortcuts") },
                 { combos: [["Q"]], action: qsTr("Quit") }
             ] }
@@ -119,8 +106,8 @@ Item {
     }
 
     // The group for where the user is, drawn in the accent colour.
-    readonly property string currentGroup: !backendRef ? "" : backendRef.viewerOpen ? "viewer"
-                                           : backendRef.selectedCount > 0 ? "select" : ""
+    readonly property string currentGroup: backend.viewerOpen ? "viewer"
+                                           : backend.selectedCount > 0 ? "select" : ""
 
     readonly property var words: field.text.toLowerCase().split(/\s+/).filter(word => word !== "")
     readonly property bool anyMatch: groups.some(group => group.rows.some(row => matches(row, group.title)))
@@ -231,9 +218,9 @@ Item {
                     Repeater {
                         model: comboRow.modelData
                         delegate: KeyCap {
-                            bg: root.bg
-                            fg: root.fg
-                            cornerRadius: root.cornerRadius
+                            bg: theme.background
+                            fg: theme.foreground
+                            cornerRadius: theme.radius
                         }
                     }
                 }
@@ -249,7 +236,7 @@ Item {
             text: shortcutRow.modelData.action
             wrapMode: Text.Wrap
             font.pixelSize: 13
-            color: root.fg
+            color: theme.foreground
             horizontalAlignment: Text.AlignLeft
             Accessible.ignored: true
         }
@@ -273,7 +260,7 @@ Item {
             font.capitalization: Font.AllUppercase
             elide: Text.ElideRight
             horizontalAlignment: Text.AlignLeft
-            color: shortcutGroup.modelData.id === root.currentGroup ? root.accent : root.muted
+            color: shortcutGroup.modelData.id === root.currentGroup ? theme.accent : theme.colors.muted
             Accessible.role: Accessible.Heading
             Accessible.name: text
         }
@@ -300,7 +287,7 @@ Item {
                 text: qsTr("Keyboard Shortcuts")
                 font.pixelSize: 16
                 font.bold: true
-                color: root.fg
+                color: theme.foreground
             }
 
             // The template: the style's own field floats its placeholder over the border.
@@ -317,15 +304,15 @@ Item {
                 horizontalAlignment: TextInput.AlignLeft // mirrored, whatever is typed
                 verticalAlignment: TextInput.AlignVCenter
                 font.pixelSize: 13
-                color: root.fg
-                selectionColor: root.accent
-                selectedTextColor: root.themeObj ? root.themeObj.accentForeground : "black"
+                color: theme.foreground
+                selectionColor: theme.accent
+                selectedTextColor: theme.accentForeground
                 selectByMouse: true
                 Accessible.name: qsTr("Filter shortcuts")
                 background: Rectangle {
-                    radius: Math.min(6, root.cornerRadius)
-                    color: root.bg
-                    border.color: field.activeFocus ? root.accent : root.line
+                    radius: Math.min(6, theme.radius)
+                    color: theme.background
+                    border.color: field.activeFocus ? theme.accent : theme.colors.selection
                     Label {
                         objectName: "shortcutFilterPlaceholder"
                         visible: field.length === 0 && field.preeditText === ""
@@ -338,7 +325,7 @@ Item {
                         elide: Text.ElideRight
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignLeft
-                        color: root.muted
+                        color: theme.colors.muted
                         Accessible.ignored: true
                     }
                     Label {
@@ -346,9 +333,9 @@ Item {
                         anchors.leftMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
                         text: root.searchGlyph
-                        font.family: root.glyphFamily
+                        font.family: "Chitra Media"
                         font.pixelSize: 14
-                        color: root.muted
+                        color: theme.colors.muted
                         Accessible.ignored: true
                     }
                 }
@@ -377,7 +364,7 @@ Item {
             Label {
                 text: qsTr("Press Esc to close")
                 font.pixelSize: 12
-                color: root.muted
+                color: theme.colors.muted
             }
         }
 
@@ -389,7 +376,7 @@ Item {
             Layout.fillHeight: true
             text: qsTr("No matching shortcuts.")
             font.pixelSize: 13
-            color: root.muted
+            color: theme.colors.muted
             horizontalAlignment: Text.AlignLeft
         }
 

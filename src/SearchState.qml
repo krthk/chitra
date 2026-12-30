@@ -11,23 +11,18 @@ ColumnLayout {
 
     property string problem: ""
     property string person: ""
-    property var themeObj: null
-    property string languageKey: "en"
-    property var backendRef: null
     signal diagnosticsRequested()
     signal indexRequested(string kind)
 
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
     readonly property bool needsSetup: ["no-index", "other-version", "no-runtime"].includes(problem)
     readonly property bool needsIndex: needsSetup || problem === "no-text" || problem === "no-faces" || problem === "not-indexed"
     // "" when the index is only made when asked for; else AutoIndex.state.
-    readonly property string autoState: !backendRef || backendRef.autoIndex.state === "off" ? "" : backendRef.autoIndex.state
+    readonly property string autoState: backend.autoIndex.state === "off" ? "" : backend.autoIndex.state
     readonly property bool showsCommand: needsIndex && autoState === ""
     // (Of one photo that isn't indexed yet the heading says so, whatever goes on; the rest is below it.)
     readonly property string shownProblem: !needsIndex || problem === "not-indexed" ? problem
         : autoState === "" ? (action.running ? "auto-working" : problem)
-        : autoState === "failed" && backendRef.autoIndex.failure === "" ? "no-uv"
+        : autoState === "failed" && backend.autoIndex.failure === "" ? "no-uv"
         : action.why !== "" ? "auto-held"
         : autoState === "idle" && action.waitingFor === "" ? problem // nothing was left to do, and still
         : "auto-working"
@@ -35,16 +30,15 @@ ColumnLayout {
     readonly property string kind: {
         if (problem === "no-text" || problem === "no-faces")
             return problem.slice(3)
-        const chips = problem === "" && backendRef ? backendRef.search.chips.map(chip => chip.kind) : []
+        const chips = problem === "" ? backend.search.chips.map(chip => chip.kind) : []
         return chips.includes("words") ? "text" : chips.includes("person") ? "faces" : ""
     }
     readonly property string onlyPerson: {
-        const chips = problem === "" && backendRef && backendRef.search.text === "" ? backendRef.search.chips : []
+        const chips = problem === "" && backend.search.text === "" ? backend.search.chips : []
         return chips.length === 1 && chips[0].kind === "person" ? chips[0].label : ""
     }
-    readonly property string absentPlace: problem === "" && backendRef ? backendRef.search.absentPlace : ""
+    readonly property string absentPlace: problem === "" ? backend.search.absentPlace : ""
     readonly property string heading: {
-        const _lang = root.languageKey
         switch (root.shownProblem) {
         case "": return root.absentPlace !== "" ? qsTr("No photos with a location in %1").arg(root.absentPlace) : qsTr("No photos match")
         case "auto-working": return qsTr("Indexing…")
@@ -62,7 +56,6 @@ ColumnLayout {
         }
     }
     readonly property string explanation: {
-        const _lang = root.languageKey
         switch (root.shownProblem) {
         case "auto-working": return qsTr("Chitra is indexing your photos. You can keep using it meanwhile, and your photos stay on this computer.")
         case "auto-held": return action.why
@@ -95,7 +88,7 @@ ColumnLayout {
         text: root.heading
         font.pixelSize: 20
         font.bold: true
-        color: root.fg
+        color: theme.foreground
     }
 
     Label {
@@ -106,7 +99,7 @@ ColumnLayout {
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
         text: root.explanation
-        color: root.muted
+        color: theme.colors.muted
     }
 
     IndexAction {
@@ -114,9 +107,6 @@ ColumnLayout {
         visible: possible && (root.needsIndex || root.kind !== "")
         Layout.alignment: Qt.AlignHCenter
         namePrefix: "searchState"
-        backendRef: root.backendRef
-        themeObj: root.themeObj
-        languageKey: root.languageKey
         setup: root.needsSetup
         needed: root.needsIndex
         onRequested: root.indexRequested(root.kind)
@@ -129,14 +119,13 @@ ColumnLayout {
         wrapMode: Text.Wrap
         text: qsTr("Or run this in a terminal:")
         font.pixelSize: 12
-        color: root.muted
+        color: theme.colors.muted
     }
 
     CommandBox {
         visible: root.showsCommand && !action.running
         Layout.alignment: Qt.AlignHCenter
         namePrefix: "searchState"
-        themeObj: root.themeObj
     }
 
     // A button, which Tab reaches from the search field too, where D is a letter.
@@ -156,7 +145,7 @@ ColumnLayout {
             text: diagnosticsButton.text
             font.pixelSize: 13
             font.underline: diagnosticsButton.hovered || diagnosticsButton.activeFocus
-            color: root.themeObj ? root.themeObj.accent : "white"
+            color: theme.accent
         }
     }
 
@@ -165,8 +154,8 @@ ColumnLayout {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         objectName: "searchStateEscape"
-        text: root.backendRef && root.backendRef.searchFromPeople ? qsTr("Press Esc to go back to People.") : qsTr("Press Esc to go back to your photos.")
+        text: backend.searchFromPeople ? qsTr("Press Esc to go back to People.") : qsTr("Press Esc to go back to your photos.")
         font.pixelSize: 12
-        color: root.muted
+        color: theme.colors.muted
     }
 }

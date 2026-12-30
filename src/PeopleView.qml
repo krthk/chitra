@@ -10,16 +10,11 @@ Item {
     objectName: "peopleView"
 
     property var people: null // PeopleController
-    property var themeObj: null
-    property string languageKey: "en"
-    property var backendRef: null
     property real surfaceScale: 1.0
     property bool inert: false // a search runs: the faces take no clicks and no keys, but scroll
     signal indexRequested()
     signal personOpened(string personId, string name)
 
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
     readonly property int faceSize: Math.round(104 + (surfaceScale - 1.0) * 137)
     readonly property int minCellWidth: Math.round(150 + (surfaceScale - 1.0) * 155)
     readonly property int maxFaceDecodePx: Math.ceil(152 * Math.max(1.0, Screen.devicePixelRatio || 1.0))
@@ -27,12 +22,11 @@ Item {
     // Why there are no numbers, or that they aren't about all photos yet.
     readonly property bool needsIndex: ["no-index", "other-version", "no-faces", "no-runtime"].includes(problem)
     // As in SearchState.
-    readonly property string autoState: !backendRef || backendRef.autoIndex.state === "off" ? "" : backendRef.autoIndex.state
+    readonly property string autoState: backend.autoIndex.state === "off" ? "" : backend.autoIndex.state
     readonly property bool counted: Boolean(people) && problem === "" && people.lookedAt >= people.lookedAtOf
     // The run's own count says it all: this view's is of photos without videos, and beside it the two don't add up.
     readonly property bool showsProgress: action.running && (needsIndex || (problem === "" && !counted))
     readonly property string note: {
-        const _lang = root.languageKey
         if (root.showsProgress)
             return ""
         if (root.needsIndex && action.why !== "")
@@ -125,21 +119,17 @@ Item {
                 textFormat: Text.PlainText
                 text: root.note
                 font.pixelSize: 13
-                color: root.muted
+                color: theme.colors.muted
             }
             CommandBox {
                 id: command
                 visible: root.needsIndex && root.autoState === "" && !action.running
                 namePrefix: "people"
-                themeObj: root.themeObj
             }
             IndexAction {
                 id: action
                 visible: possible && (root.needsIndex || root.problem === "")
                 namePrefix: "people"
-                backendRef: root.backendRef
-                themeObj: root.themeObj
-                languageKey: root.languageKey
                 setup: root.problem !== "" && root.problem !== "no-faces"
                 needed: root.needsIndex
                 onRequested: root.indexRequested()
@@ -214,10 +204,7 @@ Item {
                 required property var modelData
                 required property int index
                 readonly property bool isCurrent: GridView.isCurrentItem && grid.activeFocus
-                readonly property string countText: {
-                    const _lang = root.languageKey
-                    return modelData.photos < 0 ? "" : qsTr("%Ln photos", "", modelData.photos)
-                }
+                readonly property string countText: modelData.photos < 0 ? "" : qsTr("%Ln photos", "", modelData.photos)
                 objectName: "person_" + modelData.id
                 width: grid.cellWidth
                 height: grid.cellHeight
@@ -233,10 +220,10 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     anchors.margins: 4
-                    radius: Math.min(8, root.themeObj ? root.themeObj.radius : 8)
-                    color: cell.isCurrent && root.themeObj ? root.themeObj.colors.selection : "transparent"
+                    radius: Math.min(8, theme.radius)
+                    color: cell.isCurrent ? theme.colors.selection : "transparent"
                     border.width: cell.isCurrent ? 2 : 0
-                    border.color: root.themeObj ? root.themeObj.accent : "white"
+                    border.color: theme.accent
                 }
 
                 Rectangle {
@@ -248,7 +235,7 @@ Item {
                     height: width
                     radius: width / 2
                     color: picture.status === Image.Ready ? "transparent"
-                         : root.themeObj ? (root.themeObj.colors.lighter_background || root.themeObj.colors.selection) : "#333"
+                         : theme.colors.lighter_background
 
                     // No picture here: the initial. Not while one is on its way.
                     Text {
@@ -258,7 +245,7 @@ Item {
                         textFormat: Text.PlainText
                         text: Array.from(cell.modelData.name)[0].toLocaleUpperCase()
                         font.pixelSize: Math.round(40 * root.surfaceScale)
-                        color: root.muted
+                        color: theme.colors.muted
                     }
                     Image {
                         id: picture
@@ -283,7 +270,7 @@ Item {
                     textFormat: Text.PlainText
                     text: cell.modelData.name
                     font.pixelSize: Math.round(14 + (root.surfaceScale - 1.0) * 4)
-                    color: root.fg
+                    color: theme.foreground
                 }
                 Label {
                     objectName: "count"
@@ -295,7 +282,7 @@ Item {
                     elide: Text.ElideRight
                     text: cell.countText
                     font.pixelSize: Math.round(12 + (root.surfaceScale - 1.0) * 3)
-                    color: cell.isCurrent ? root.fg : root.muted
+                    color: cell.isCurrent ? theme.foreground : theme.colors.muted
                 }
                 HoverHandler { id: hover }
                 TapHandler {
@@ -323,14 +310,14 @@ Item {
             text: qsTr("No named people yet")
             font.pixelSize: 20
             font.bold: true
-            color: root.fg
+            color: theme.foreground
         }
         Label {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             text: qsTr("Name people in Photos on your iPhone or Mac, and they’ll appear here.")
-            color: root.muted
+            color: theme.colors.muted
         }
     }
 }

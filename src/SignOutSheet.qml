@@ -12,34 +12,22 @@ Item {
     id: root
     objectName: "signOutSheet"
 
-    property var backendRef: null
-    property var themeObj: null
-    property string languageKey: "en"
-    property bool rightToLeft: false
     property bool removeOnly: false
     property bool removeChosen: false
 
     signal closeRequested()
 
-    readonly property color fg: themeObj ? themeObj.foreground : "white"
-    readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
-    readonly property color line: themeObj ? themeObj.colors.selection : "#333"
-    readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
-    readonly property color danger: themeObj ? (themeObj.colors.red || themeObj.accent) : "red"
     // Yellow text needs darkening on a light theme, as in SyncStatus.qml.
-    readonly property color warning: themeObj
-        ? (themeObj.light ? Qt.darker(themeObj.colors.yellow || themeObj.accent, 1.7) : themeObj.colors.yellow || themeObj.accent)
-        : "orange"
-    readonly property int cornerRadius: themeObj ? themeObj.radius : 8
+    readonly property color warning: theme.light ? Qt.darker(theme.colors.yellow, 1.7) : theme.colors.yellow
 
-    readonly property int photos: backendRef ? backendRef.wholeLibraryCount : 0
-    readonly property int waiting: backendRef ? backendRef.uploads.pendingCount : 0
-    readonly property int cancelled: backendRef ? waiting + backendRef.uploads.failedCount : 0
-    readonly property int pasted: backendRef ? backendRef.uploads.pastedCount : 0
+    readonly property int photos: backend.wholeLibraryCount
+    readonly property int waiting: backend.uploads.pendingCount
+    readonly property int cancelled: waiting + backend.uploads.failedCount
+    readonly property int pasted: backend.uploads.pastedCount
     // What removing frees, or "" while that isn't measured or isn't worth naming.
     readonly property string size: {
-        const _lang = root.languageKey
-        const mb = backendRef ? backendRef.cacheThumbMb + backendRef.cacheOriginalsMb : 0
+        const _lang = translator.language
+        const mb = backend.cacheThumbMb + backend.cacheOriginalsMb
         return mb >= 1 ? Qt.locale().formattedDataSize(mb * 1024 * 1024, 1, Locale.DataSizeTraditionalFormat) : ""
     }
 
@@ -64,50 +52,10 @@ Item {
     function confirm() {
         const remove = root.removeOnly || root.removeChosen
         root.closeRequested()
-        root.backendRef.signOut(remove)
+        backend.signOut(remove)
     }
 
     implicitHeight: column.implicitHeight + 18 + buttons.implicitHeight
-    LayoutMirroring.enabled: rightToLeft
-    LayoutMirroring.childrenInherit: true
-
-    component Line: Label {
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        font.pixelSize: 13
-        color: root.fg
-        textFormat: Text.PlainText
-    }
-
-    // Drawn like Main.qml's SecondaryButton and PrimaryButton.
-    component SheetButton: AbstractButton {
-        id: sheetButton
-        property bool primary: false
-        property color textColor: primary ? (root.themeObj ? root.themeObj.accentForeground : "black") : root.fg
-        focusPolicy: Qt.StrongFocus
-        implicitHeight: 34
-        implicitWidth: buttonLabel.implicitWidth + 28
-        Accessible.role: Accessible.Button
-        Accessible.name: text
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
-        background: Rectangle {
-            radius: Math.min(6, root.cornerRadius)
-            color: sheetButton.primary ? root.accent : (sheetButton.down ? root.line : "transparent")
-            opacity: sheetButton.down ? 0.85 : 1
-            border.width: sheetButton.primary ? (sheetButton.activeFocus ? 2 : 0) : 1
-            border.color: sheetButton.primary ? root.fg
-                          : sheetButton.activeFocus ? root.accent : sheetButton.hovered ? root.muted : root.line
-        }
-        contentItem: Label {
-            id: buttonLabel
-            text: sheetButton.text
-            color: sheetButton.textColor
-            textFormat: Text.PlainText
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-    }
 
     // One of the two answers: a radio button with what it means.
     component Choice: AbstractButton {
@@ -127,10 +75,10 @@ Item {
         Keys.onReturnPressed: root.confirm()
         Keys.onEnterPressed: root.confirm()
         background: Rectangle {
-            radius: Math.min(5, root.cornerRadius)
-            color: choice.chosen ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.1) : "transparent"
+            radius: Math.min(5, theme.radius)
+            color: choice.chosen ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.1) : "transparent"
             border.width: choice.chosen && choice.activeFocus ? 2 : 1
-            border.color: choice.chosen ? root.accent : choice.hovered ? root.muted : root.line
+            border.color: choice.chosen ? theme.accent : choice.hovered ? theme.colors.muted : theme.colors.selection
         }
         contentItem: RowLayout {
             spacing: 10
@@ -141,23 +89,23 @@ Item {
                 radius: 8
                 color: "transparent"
                 border.width: choice.chosen ? 2 : 1
-                border.color: choice.chosen ? root.accent : root.muted
+                border.color: choice.chosen ? theme.accent : theme.colors.muted
                 Rectangle {
                     anchors.centerIn: parent
                     visible: choice.chosen
                     width: 8
                     height: 8
                     radius: 4
-                    color: root.accent
+                    color: theme.accent
                 }
             }
             ColumnLayout {
                 spacing: 2
-                Line { text: choice.text; font.bold: true }
-                Line { text: choice.detail; color: root.muted }
+                SheetText { text: choice.text; font.bold: true }
+                SheetText { text: choice.detail; color: theme.colors.muted }
                 Repeater {
                     model: choice.warnings
-                    Line {
+                    SheetText {
                         required property string modelData
                         text: modelData
                         color: root.warning
@@ -168,7 +116,6 @@ Item {
     }
 
     readonly property list<string> removeWarnings: {
-        const _lang = root.languageKey
         const lines = []
         if (cancelled > 0)
             lines.push(qsTr("%Ln photos waiting to upload will be canceled.", "", cancelled))
@@ -196,12 +143,12 @@ Item {
             onHeightChanged: Qt.callLater(root.showChoice)
             spacing: 14
 
-            Line {
+            SheetText {
                 objectName: "signOutIntro"
                 visible: !root.removeOnly
                 text: qsTr("Chitra will stop syncing on this computer. Your photos stay in iCloud and on your other devices.")
             }
-            Line {
+            SheetText {
                 objectName: "removeLibraryIntro"
                 visible: root.removeOnly
                 text: root.size !== ""
@@ -210,7 +157,7 @@ Item {
             }
             Repeater {
                 model: root.removeOnly ? root.removeWarnings : []
-                Line {
+                SheetText {
                     required property string modelData
                     text: modelData
                     color: root.warning
@@ -229,7 +176,7 @@ Item {
                     root.showChoice()
                 }
 
-                Line { text: qsTr("The library on this computer") }
+                SheetText { text: qsTr("The library on this computer") }
                 Choice {
                     id: keepChoice
                     objectName: "keepLibraryChoice"
@@ -262,24 +209,26 @@ Item {
         spacing: 10
         Item { Layout.fillWidth: true }
         // Removing is the plain button in red, and Cancel the default, as when deleting a photo.
-        SheetButton {
+        SecondaryButton {
             objectName: "removeLibraryButton"
+            tall: true
             visible: root.removeOnly
             text: qsTr("Remove")
-            textColor: root.danger
+            textColor: theme.colors.red
             onClicked: root.confirm()
         }
-        SheetButton {
+        SecondaryButton {
             id: cancelButton
             objectName: "signOutCancelButton"
-            primary: root.removeOnly
+            tall: true
+            highlighted: root.removeOnly
             text: qsTr("Cancel")
             onClicked: root.closeRequested()
         }
-        SheetButton {
+        PrimaryButton {
             objectName: "signOutConfirmButton"
+            tall: true
             visible: !root.removeOnly
-            primary: true
             text: root.removeChosen ? qsTr("Sign Out and Remove") : qsTr("Sign Out")
             onClicked: root.confirm()
         }

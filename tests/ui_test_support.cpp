@@ -123,6 +123,9 @@ bool UiHarness::init(const QString &prefix,
     engine.addImageProvider("corners", new PhotoCornersProvider);
     engine.addImageProvider("maptile", backend->createMapTileProvider());
     engine.addImageProvider("face", backend->createFaceImageProvider());
+    // As in main.cpp.
+    QObject::connect(translator.get(), &Translator::changed, &engine, &QQmlEngine::retranslate);
+    QObject::connect(translator.get(), &Translator::changed, backend.get(), &chitra::Backend::reformatDates);
     engine.rootContext()->setContextProperty("backend", backend.get());
     engine.rootContext()->setContextProperty("translator", translator.get());
     engine.rootContext()->setContextProperty("theme", theme.get());
