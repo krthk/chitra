@@ -813,4 +813,7 @@ one, as in a browser's address bar: `/` and `Ctrl+F` select chips and text alike
 chosen: selecting only the text, as before, so that a new search needed the field cleared first; and a second `/` for the
 chips.
 
+**Q83. Does the Arch package bring `uv`, which search runs (#927)?** ✅ **Decided (2026-12-30):** Yes, as a dependency:
+installing should be as seamless as possible, and that is worth 47 MB. Not chosen: listing it as optional.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

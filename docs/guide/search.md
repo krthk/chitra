@@ -7,7 +7,7 @@ Press `/` or `Ctrl+F`, or click the search field. Type what you are looking for 
 ![Nine photos of canals and harbors, found by searching for “boats on a canal”](../screenshot-search.png)
 
 Descriptions, quoted words and people need Chitra to index your photos first. It does that
-[by itself](cli.md#getting-search-ready), on this computer, once `uv` is installed. Places, dates, albums, media
+[by itself](cli.md#getting-search-ready), on this computer. Places, dates, albums, media
 types and cameras work without it. Nothing you search for leaves this computer.
 
 ## What you can type

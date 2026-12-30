@@ -8,7 +8,6 @@ Advanced Data Protection, turn on **Access iCloud Data on the Web** in your iClo
 settings.
 
 - [Install a release](#install-a-release)
-- [Set up search](#set-up-search)
 - [Update](#update)
 - [Remove](#remove)
 - [Build from source](#build-from-source)
@@ -29,6 +28,11 @@ Use an up-to-date system with `curl`, `python3` and `sudo` available.
 Open **Chitra** from your app launcher or run `chitra`, then choose **Sign in to
 iCloud**. The installer leaves sign-in to you. Launching Chitra while it is already
 running brings the open window forward instead of starting a second copy.
+
+Search needs no setup. Chitra gets it ready in the background: it downloads about 1.2 GB of models and
+software, and up to 2.4 GB more with an NVIDIA graphics card, then indexes your photos. A large library can take
+hours, and you can use Chitra meanwhile. [Getting search ready](guide/cli.md#getting-search-ready) says how to
+limit this.
 
 ### Per-user install
 
@@ -90,20 +94,6 @@ Open Chitra from the app launcher or run `chitra` (the archive needs `~/.local/b
 your `PATH`), then choose **Sign in to iCloud**. On Omarchy, a package built with
 `makepkg` takes the theme's colors at the next theme change, or right away with
 `omarchy-theme-set-icons`; the archive keeps Chitra's own colors.
-
-## Set up search
-
-To search by description, by the text in photos or by person, Chitra needs
-[`uv`](https://docs.astral.sh/uv/). The per-user install includes it. For the Arch package, add it:
-
-```bash
-sudo pacman -S --needed uv
-```
-
-Chitra then gets search ready in the background. It downloads about 1.2 GB of models and software, and up to
-2.4 GB more with an NVIDIA graphics card. Indexing a large library can take hours, and you can use
-Chitra meanwhile. [Getting search ready](guide/cli.md#getting-search-ready) says what it downloads and how to
-limit it.
 
 ## Update
 

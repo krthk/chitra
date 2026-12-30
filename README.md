@@ -78,9 +78,8 @@ its checksum and installs it with `pacman`. Open **Chitra** from your app launch
 iCloud**. If you use Advanced Data Protection, first turn on **Access iCloud Data on the Web**
 in your iCloud settings.
 
-To search by description, text or person, also install `uv` (`sudo pacman -S uv`). Chitra then
-[downloads the search models](docs/guide/cli.md#getting-search-ready), 1.2 GB or more, and indexes
-your photos in the background.
+Search needs no setup. Chitra [downloads its models](docs/guide/cli.md#getting-search-ready),
+1.2 GB or more, and indexes your photos in the background.
 
 **Just want a look?** Run `chitra --demo`, or choose **Explore Sample Library** on the start
 screen. It needs no Apple Account and keeps nothing when you close it.
