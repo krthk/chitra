@@ -363,13 +363,20 @@ Popup {
         interactive: scrolls
         boundsBehavior: Flickable.StopAtBounds
         readonly property bool scrolls: contentHeight > height
-        // Return must not press an item that a shorter window took out of sight.
+        // Return must not press an item out of sight: a shorter window follows the focused one,
+        // and scrolling by hand lets go of it.
         onHeightChanged: root.restoreFocusedAction()
+        onMovementStarted: letGo()
+        function letGo() {
+            root.focusedActionId = ""
+            contentColumn.forceActiveFocus(Qt.PopupFocusReason)
+        }
 
         WheelScroller {
             id: menuWheel
             flickable: menuScroll
             enabled: menuScroll.scrolls
+            onUserScroll: menuScroll.letGo()
         }
 
         ColumnLayout {

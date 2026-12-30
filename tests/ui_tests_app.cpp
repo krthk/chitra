@@ -2084,6 +2084,14 @@ for line in sys.stdin:
         settle(ui.window);
         QVERIFY(named(scroll, "contextMenuItem_appQuit")->hasActiveFocus());
         QVERIFY(view.contains(rectOf("contextMenuItem_appQuit")));
+        // Scrolled away with the wheel, it isn't what Return presses.
+        wheelAt(ui.window, view.center().toPoint(), 120 * 4);
+        QTRY_VERIFY(!view.intersects(rectOf("contextMenuItem_appQuit")));
+        settle(ui.window);
+        QVERIFY(!named(scroll, "contextMenuItem_appQuit")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        settle(ui.window);
+        QVERIFY(menu->property("opened").toBool());
         pressKey(ui.window, Qt::Key_Home);
         settle(ui.window);
         QVERIFY(view.contains(rectOf("contextMenuItem_appPreferences")));
