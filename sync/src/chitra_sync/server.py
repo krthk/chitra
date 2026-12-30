@@ -4202,8 +4202,7 @@ class SyncServer(CloudKitReading):
                 if attempt == 0:
                     continue
                 if self.db.replace_edits(asset_id, stored, edits):
-                    self._note_catalog_change(0, 1, 0, counted=False)
-                    self._flush_catalog_batch()  # no sync may follow that would
+                    self._emit({"event": "catalog_batch", "inserted": 0, "updated": 1, "deleted": 0, "edited": True})
                 raise KeysChangedError("The photo was edited meanwhile")
 
             # For rendered/adjusted videos (including slo-mo and trimmed clips), prefer

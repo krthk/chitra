@@ -1932,10 +1932,23 @@ private slots:
         QVERIFY(steps(3, {newPhoto("d", 3), phase("changes"), phase("idle")}));
         QVERIFY(steps(5, {pass("details", 3'025, 60'000), QJsonObject{{"exit", 1}}}));
         // The passes after the one for edits can take hours: the grid shows the edited pictures before them (#678).
-        QVERIFY(steps(4, {pass("edits", 0, 1), phase("idle"),
+        QVERIFY(steps(4, {pass("edits", 0, 1),
                           QJsonObject{{"sql", "UPDATE assets SET edited_thumb_checksum = 'edited-thumb';"}},
                           QJsonObject{{"event", "catalog_batch"}, {"inserted", 0}, {"updated", 9}, {"deleted", 0}},
                           pass("edits", 1, 1), pass("details", 0, 60'000)}));
+
+        // All have a preview as they were taken, so the only ones asked for are those of the edited pictures.
+        QStringList ids{"b-0000-000", "c-0000-000", "d-0000-000"};
+        for (const SyncRow &row : syncRows("a", QDate(2026, 11, 30), 3, 2))
+            ids << row.id;
+        for (const QString &id : std::as_const(ids))
+            QVERIFY(execSql(dbPath, "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('t-" + id.toUtf8() + "', 'preview', 'x');"));
+        const auto previewsAsked = [&] {
+            QStringList asked = QString::fromUtf8(readFile(dir.filePath("previews"))).split('\n', Qt::SkipEmptyParts);
+            asked.sort();
+            return asked;
+        };
+        ids.sort();
 
         chitra::Backend backend(opts);
         QStringList told;
@@ -1962,16 +1975,11 @@ private slots:
         counts.removeAll(7);
         QCOMPARE(counts, QVector<int>{9});
 
-        const auto previewsAsked = [&] { return readFile(dir.filePath("previews")).count('\n'); };
-        qsizetype asked = -1;
-        while (asked != previewsAsked()) { // until nothing more is asked for
-            asked = previewsAsked();
-            QTest::qWait(300);
-        }
+        QCOMPARE(previewsAsked(), QStringList());
         backend.refreshNow();
         QTRY_COMPARE(backend.backgroundPhase(), QString("details"));
         QTRY_VERIFY(backend.rowModel()->assetAt(8).value("thumbUrl").toString().contains("edited-thumb"));
-        QTRY_COMPARE(previewsAsked(), asked + 2 * 9); // for the idle, and once more for the edited pictures
+        QTRY_COMPARE(previewsAsked(), ids);
         QCOMPARE(backend.backgroundPhase(), QString("details"));
 
         told.clear();

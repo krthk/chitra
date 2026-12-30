@@ -1799,14 +1799,15 @@ class SyncDatabase:
         self, updates: Iterable[tuple[str, str, str, str, str]], *, zone_name: str, last_rowid: int, done: bool = False,
     ) -> int:
         """Store ``(asset_id, edited_checksum, edited_thumb_checksum, and both as they were before the lookup)``
-        and advance the zone's cursor in one transaction. A photo whose keys a download has corrected since keeps
-        those. Returns how many photos have another key now."""
+        and advance the zone's cursor in one transaction. A photo that a download has corrected since stays
+        as it is. Returns how many photos have another key now."""
         with self._write() as cur:
             before = _rows_written(cur)
             cur.executemany(
                 """
                 UPDATE assets SET edited_checksum = ?2, edited_thumb_checksum = ?3
-                WHERE source_id = 'icloud' AND asset_id = ?1 AND edited_checksum = ?4 AND edited_thumb_checksum = ?5
+                WHERE source_id = 'icloud' AND asset_id = ?1 AND has_adjustments = 1
+                  AND edited_checksum = ?4 AND edited_thumb_checksum = ?5
                   AND (edited_checksum != ?2 OR edited_thumb_checksum != ?3)
                 """,
                 list(updates),

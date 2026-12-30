@@ -161,7 +161,7 @@ public:
 
 signals:
     // rowsDeleted: the batch removed rows, so new ones may reuse their rowids.
-    void catalogChanged(bool rowsDeleted, bool rowsUpdated = false);
+    void catalogChanged(bool rowsDeleted, bool editFound = false); // editFound: by a download, so no sync ends after it
     void assetReady(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &localPath);
     void assetProgress(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, qint64 receivedBytes, qint64 totalBytes);
     void assetFailed(const QString &sourceId, const QString &assetId, chitra::CacheTier tier, const QString &reason);

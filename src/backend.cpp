@@ -1040,8 +1040,9 @@ void Backend::releaseMemory() {
 }
 
 void Backend::attachSource(ICloudSource *source) {
-    connect(source, &ICloudSource::catalogChanged, this, [this](bool rowsDeleted, bool rowsUpdated) {
-        m_batchSinceIdle = true;
+    connect(source, &ICloudSource::catalogChanged, this, [this](bool rowsDeleted, bool editFound) {
+        const bool now = editFound && !isBusyPhase(m_syncPhase); // else the sync's idle shows it
+        m_batchSinceIdle |= !now;
         if (m_townNames && m_opts.nameTowns && m_authState != QLatin1String("clearing_library"))
             m_townNames->consider();
         if (m_search) {
@@ -1051,11 +1052,10 @@ void Backend::attachSource(ICloudSource *source) {
         // A delta read finds new rows by rowid. Once a row is gone, SQLite can give its rowid
         // to the next insert (an upload placeholder replaced by its photo, then another), so
         // the new row hides below the last rowid read: read the whole view instead.
-        // Nor does it find changed ones: a sync's come with its idle, but a download can find an edit at any time.
-        const bool byDownload = rowsUpdated && !isBusyPhase(m_syncPhase) && m_backgroundPhase.isEmpty();
-        if (rowsDeleted || byDownload)
+        // Nor does it find changed ones, as a photo whose edit a download found.
+        if (rowsDeleted || now)
             m_pendingReload = std::max(m_pendingReload, ReloadKind::Verify);
-        if (byDownload && m_previews)
+        if (now && m_previews)
             m_previews->refresh();
         // Show the very first batch immediately; coalesce rapid crawl pages to
         // eliminate UI churn.
