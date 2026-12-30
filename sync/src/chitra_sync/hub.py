@@ -42,6 +42,9 @@ EARLY_LOG_LINES = 200
 # What is logged while there is no client, beside the catalog. One older file is kept.
 LOG_NAME = "chitra-sync.log"
 LOG_MAX_BYTES = 256 * 1024
+# The app's commands that SyncServer runs with _start_write(): changes the user made, never dropped (#784).
+CHANGE_COMMANDS = frozenset({"set_favorite", "delete_asset", "deletions_apply", "album_create", "album_add",
+                             "album_remove", "album_delete", "shared_album_remove"})
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 
@@ -81,7 +84,7 @@ class Hub:
         self._build = build_id()  # of the files this process runs; a client checks that they are still on disk
         self._server: SyncServer | None = None  # set by the main thread
         self._decide_by: float | None = None  # when to act on the last client's end although the main thread hasn't got to it
-        self._sync_requests = 0  # that the main thread hasn't got to, of guests and of reads. Under _lock.
+        self._owed_commands = 0  # that the main thread hasn't dealt with (_is_owed). Under _lock.
         self._dir = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         self._lock = threading.Lock()  # the last one taken; nothing is called while it is held
         self._file_lock = threading.Lock()  # one writer of the log file at a time
@@ -205,7 +208,7 @@ class Hub:
         threading.Thread(target=self._serve_sockets, daemon=True, name="chitra-clients").start()
         while (item := self._commands.get()) is not None:
             conn, msg = item
-            wants_sync = msg is not None and self._wants_sync(conn, msg)
+            owed = msg is not None and self._is_owed(conn, msg)
             if msg is not None and msg.get("cmd") == "shutdown":
                 # Only this client leaves (see _take), the app too. SyncServer would stop for everyone.
                 self.send({"event": "shutdown", "id": msg["id"], "ok": True}, (conn.client,))
@@ -227,20 +230,23 @@ class Hub:
                 server.client_left(conn.client)
                 conn.gone = True
                 self.wake()  # for _let_go
-            if wants_sync:
+            if owed:
                 with self._lock:
-                    self._sync_requests -= 1
+                    self._owed_commands -= 1
                 self.wake()
         server.shutdown()
 
     @staticmethod
-    def _wants_sync(conn: _Conn, msg: dict[str, Any]) -> bool:
-        return not conn.known or (conn.client is not None and msg.get("cmd") == "sync_start")
+    def _is_owed(conn: _Conn, msg: dict[str, Any]) -> bool:
+        """Whether the server stays until this has been dealt with, although its client has left: a guest's
+        or a read's request for a sync, or a change the user made. From then on works_alone() says it."""
+        cmd = str(msg.get("cmd"))
+        return not conn.known or (cmd in CHANGE_COMMANDS if conn.client is None else cmd == "sync_start")
 
     def _queue(self, conn: _Conn, msg: dict[str, Any]) -> None:
-        if self._wants_sync(conn, msg):
+        if self._is_owed(conn, msg):
             with self._lock:
-                self._sync_requests += 1
+                self._owed_commands += 1
         self._commands.put((conn, msg))
 
     def _end(self, conn: _Conn, status: int) -> None:
@@ -341,7 +347,7 @@ class Hub:
     def _goes_on(self) -> bool:
         """Whether the server stays without the clients that have left, also before the main thread has got to that."""
         with self._lock:
-            if self._sync_requests or any(conn.known and conn.reading for conn in self._conns):
+            if self._owed_commands or any(conn.known and conn.reading for conn in self._conns):
                 return True
         if any(conn.reading for conn, _ in self._next_apps):  # an app that waits for the last one's end
             return True

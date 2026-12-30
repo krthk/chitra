@@ -17,8 +17,9 @@ from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError
 from chitra_sync.records import _asset_to_row
 from chitra_sync.reading import _is_auth_error, _is_transient_error
 from chitra_sync.server import SyncServer
+from chitra_sync import writes
 from chitra_sync.writes import busy_code
-from test_libraries import CloudKitHosts
+from test_libraries import BUSY, CloudKitHosts
 from test_server import _FakeAsset, _parse_events
 
 # The zones as chitra_sync.probe._discover_libraries opens them.
@@ -611,6 +612,47 @@ class BatchWritesTests(unittest.TestCase):
         self.hosts.asset_reply_omits_fields = True
         self.assertEqual(set(self.write(ids, "delete_asset")["done"]), set(ids))
         self.assertEqual(self.sent(), [ids])
+
+    def test_no_request_goes_out_once_writes_are_not_allowed(self):
+        """Lookups, those of a busy, a changed or an unclear photo or album included (#784)."""
+        self.photos("P")
+        lib = self.server._ensure_libraries()["root"]
+        conflict = (200, {"records": [{"recordName": name, "serverErrorCode": "CONFLICT"} for name in ("P", "AL")]})
+        look, change = "/records/lookup", "/records/modify"
+        cases = {  # what is asked, the answers to the first changes, and all the requests
+            "update_assets": (lambda allowed: writes.update_assets(
+                lib, ["P"], "isFavorite", 1, on_done=lambda _: None, authorize=allowed),
+                [conflict], [look, look, change, look, change, look]),
+            "add_batch_to_album": (lambda allowed: writes.add_batch_to_album(
+                lib, ["P"], "AL", on_added=lambda _: None, on_unavailable=lambda _: None, authorize=allowed),
+                [BUSY], [look, look, change, change]),
+            "remove_batch_from_album": (lambda allowed: writes.remove_batch_from_album(
+                lib, ["P"], "AL", on_removed=lambda _: None, authorize=allowed), [BUSY], [change, change]),
+            "create_album": (lambda allowed: writes.create_album(lib, "Trip", authorize=allowed),
+                             [], [change, look, look]),
+            "delete_album": (lambda allowed: writes.delete_album(lib, "AL", authorize=allowed),
+                             [conflict, (200, {"records": []})], [look, look, change, look, change, look]),
+        }
+        for name, (run, answers, requests) in cases.items():
+            for allowed in range(len(requests) + 1):
+                with self.subTest(name, allowed=allowed):
+                    self.photos("P")
+                    self.hosts.album("AL", "Album")
+                    self.hosts.asset_reply_omits_fields = True
+                    self.hosts.album_fields_omitted = {"isDeleted"} if name == "create_album" else set()
+                    self.hosts.lookup_errors = ["ZONE_BUSY"]
+                    self.hosts.modify_answers = list(answers)
+                    self.hosts.requests.clear()
+                    may = lambda: len(self.hosts.requests) < allowed  # noqa: E731
+                    if allowed < len(requests):
+                        with self.assertRaises((ValueError, writes.NotConfirmed)):
+                            run(may)
+                    elif name == "delete_album":  # which this iCloud never confirms
+                        with self.assertRaises(writes.NotConfirmed):
+                            run(may)
+                    else:
+                        run(may)
+                    self.assertEqual([endpoint for _, endpoint, _ in self.hosts.requests], requests[:allowed])
 
     def test_too_many_photos_are_refused_before_anything_is_sent(self):
         ids = self.photos(*(f"P{n:03}" for n in range(501)))

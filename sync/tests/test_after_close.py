@@ -21,6 +21,20 @@ from chitra_sync import hub, onlyone
 from chitra_sync.server import LOOKUP_BATCH_ASSETS
 
 LOOKUPS = 120 // LOOKUP_BATCH_ASSETS + 1  # to go through the fake library's photos once
+# What the user can change in iCloud: the command and its fields, the requests it takes for 500 photos, and
+# what the catalog then says. In this order each has what it needs, and deleting comes last.
+CHANGES: dict[str, tuple[dict[str, Any], int, str, int]] = {
+    "album_add": ({"album_id": "AL"}, 5, "SELECT COUNT(*) FROM album_assets WHERE album_id = 'AL'", 500),
+    "album_remove": ({"album_id": "AL"}, 5, "SELECT COUNT(*) FROM album_assets WHERE album_id = 'AL'", 0),
+    "set_favorite": ({"source_id": "icloud", "favorite": True}, 5,
+                     "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_favorite = 1", 500),
+    "shared_album_remove": ({"album_id": "FRIENDS"}, 5,
+                            "SELECT COUNT(*) FROM album_assets WHERE album_id = 'FRIENDS'", 0),
+    "album_create": ({"title": "Trip"}, 1, "SELECT COUNT(*) FROM albums WHERE title = 'Trip'", 1),
+    "album_delete": ({"album_id": "AL"}, 1, "SELECT COUNT(*) FROM albums WHERE album_id = 'AL' AND is_deleted = 0", 0),
+    "delete_asset": ({"source_id": "icloud"}, 5,
+                     "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_deleted = 0", 0),
+}
 
 
 class WorkCase(SharedServerCase):
@@ -358,6 +372,164 @@ class AfterCloseTests(WorkCase):
         self.assert_running(server)
         guest.end()
         self.assert_gone(server)
+
+    # --- Changes the user made (#784) -----------------------------------------------------------
+
+    def fill(self) -> None:
+        """A library of 500 photos, the album AL, and the Shared Album FRIENDS with 500 posts of the user's."""
+        (self.root / "album").touch()
+        (self.root / "shared_albums").touch()
+        self.zone(new=380)
+        app = self.open()
+        app.send("sync_start", mode="incremental")
+        self.wait_until(lambda: self.journal("sync") and not self.ask("status")["sync"]["running"], "the sync")
+        server = self.servers()[-1]
+        app.end()
+        self.assert_gone(server)
+        self.photos = [i for i, in self.rows("SELECT asset_id FROM assets WHERE source_id = 'icloud'")]
+        self.assertEqual(len(self.photos), 500)
+        self.change("INSERT INTO album_assets (source_id, album_id, asset_id, position, added_epoch_ms, can_remove)"
+                    " SELECT 'icloud_shared', 'FRIENDS', asset_id, 0, 0, 1 FROM assets WHERE source_id = 'icloud'")
+        (self.root / "journal").unlink()
+
+    def changing(self, cmd: str, **fields: Any) -> Client:
+        """The app, with a change to 500 photos whose first request doesn't end."""
+        (self.root / "hold_write").touch()
+        app = self.open(**fields)
+        app.wait("capabilities", canAlbums=True, canSharedAlbums=True)
+        app.send(cmd, id=9, **CHANGES[cmd][0], asset_ids=self.photos)
+        self.wait_until(lambda: self.journal("write"), "the change's request")
+        return app
+
+    def test_changes_the_user_made_are_finished(self) -> None:
+        """Whatever the setting and the pause say: they are for what goes on by itself."""
+        self.assertEqual({*CHANGES, "deletions_apply"}, hub.CHANGE_COMMANDS)
+        self.fill()
+        for cmd, (_, requests, stored, left) in CHANGES.items():
+            with self.subTest(cmd):
+                (self.root / "journal").unlink(missing_ok=True)
+                app = self.changing(cmd, work_after_close=cmd == "album_add", sync_paused=cmd != "album_add")
+                server, = self.servers()
+                app.end()
+                listens = (self.db.parent / onlyone.SOCKET_NAME).exists()  # else it is on its way out
+                (self.root / "hold_write").unlink()
+                self.assert_gone(server)
+                self.assertEqual((len(self.journal("write")), listens), (requests, True))
+                self.assertEqual(self.rows(stored), [(left,)])
+                self.assertEqual(self.journal("sync"), [])  # nothing new was started
+                self.assert_lock_free()
+
+    def test_a_change_that_ends_as_the_app_leaves_keeps_no_server(self) -> None:
+        self.fill()
+        for _ in range(3):
+            (self.root / "journal").unlink(missing_ok=True)
+            app = self.open()
+            app.wait("capabilities", canAlbums=True)
+            server, = self.servers()
+            app.send("album_remove", id=9, album_id="AL", asset_ids=self.photos)
+            app.end()
+            self.assert_gone(server)
+            self.assertEqual(len(self.journal("write")), 5)
+
+    def test_a_change_that_fails_lets_the_server_end(self) -> None:
+        self.fill()
+        (self.root / "break_write").touch()
+        for cmd in ("album_remove", "delete_asset"):
+            with self.subTest(cmd):
+                (self.root / "journal").unlink(missing_ok=True)
+                app = self.changing(cmd)
+                server, = self.servers()
+                app.end()
+                (self.root / "hold_write").unlink()
+                self.assert_gone(server)
+                self.assertEqual(len(self.journal("write")), 1)
+
+    def test_a_change_ends_with_its_session_or_its_server(self) -> None:
+        """With its request still held: nobody waits for that, and the rest isn't sent."""
+        def sign_out(app: Client, server: int) -> None:
+            app.send("sign_out")
+            app.wait("auth_state", state="needs_login")
+            app.end()
+
+        def stop(app: Client, server: int) -> None:
+            app.end()
+            self.assertTrue(self.ask("stop")["stopping"])
+
+        def terminate(app: Client, server: int) -> None:
+            app.end()
+            signal.pidfd_send_signal(server, signal.SIGTERM)
+
+        def update(app: Client, server: int) -> None:
+            app.end()
+            (self.root / "build").write_text("new")
+            after = self.app().sign_in()
+            successor = self.servers()[-1]
+            after.end()
+            self.assert_gone(successor)  # or the next round's app would find it
+
+        self.fill()
+        for how in (stop, terminate, update, sign_out):
+            with self.subTest(how.__name__):
+                (self.root / "journal").unlink(missing_ok=True)
+                app = self.changing("album_remove")
+                server, = self.servers()
+                how(app, server)
+                self.assert_gone(server)
+                self.assertEqual(len(self.journal("write")), 1)
+
+    def refused(self, cmd: str) -> tuple[Client, int]:
+        """The app has left during a change, and a guest, which stays, had iCloud refuse the session."""
+        (self.root / "refuse_downloads").unlink(missing_ok=True)
+        (self.root / "journal").unlink(missing_ok=True)
+        guest = self.guest().sign_in()
+        app = self.changing(cmd)
+        server, = self.servers()
+        app.end()
+        self.wait_until(lambda: not self.ask("status")["app"], "the app's end")
+        (self.root / "refuse_downloads").touch()
+        guest.fetch(self.photos[0])
+        guest.wait("auth_state", state="session_expired")
+        return guest, server
+
+    def test_a_change_of_a_refused_session_is_not_waited_for(self) -> None:
+        self.fill()
+        guest, server = self.refused("album_remove")
+        guest.end()
+        self.assert_gone(server)
+        self.assertTrue((self.root / "hold_write").exists())  # its request never ended
+        self.assertEqual(len(self.journal("write")), 1)
+
+    def test_a_change_of_a_refused_session_asks_nothing_more(self) -> None:
+        """Of iCloud: no lookup either."""
+        self.fill()
+        for cmd in ("album_add", "album_remove", "set_favorite", "delete_asset", "shared_album_remove"):
+            with self.subTest(cmd):
+                guest, server = self.refused(cmd)
+                requests = self.journal("request")
+                (self.root / "hold_write").unlink()
+                self.wait_journal("change", "ended")
+                asked = self.journal("request"), len(self.journal("write"))
+                guest.end()
+                self.assert_gone(server)
+                self.assertEqual(asked, (requests, 1))
+
+    def test_an_app_that_comes_back_during_a_change_is_served(self) -> None:
+        self.fill()
+        self.changing("album_remove").end()
+        server, = self.servers()
+        app = self.open()
+        app.fetch(self.a)
+        app.wait("asset_ready", asset_id=self.a)
+        app.send("album_add", id=10, album_id="AL", asset_ids=[self.a])
+        app.wait("album_added", id=10, code="write_busy")
+        (self.root / "hold_write").unlink()
+        app.wait("albums_updated")
+        self.assertEqual(len(self.journal("write")), 5)
+        app.settle()
+        self.assert_running(server)
+        app.end()
+        self.assert_gone(server)
+        self.assertEqual((len(self.journal("server")), len(self.journal("session"))), (1, 1))
 
     # --- Not going on --------------------------------------------------------------------------
 

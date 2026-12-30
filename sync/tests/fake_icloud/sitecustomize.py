@@ -16,9 +16,12 @@ In $FAKE_ICLOUD, `journal` gets a line for each thing the server does, and these
   break_command  if it exists, a guest's sync_start fails in the server
   hold_command  while it exists, the command `busy` doesn't end
   refuse_downloads  the same, of downloads only
+  album    if it exists, the account has an album AL, without photos
   shared_albums  if it exists, the account has a Shared Album FRIENDS, which takes posts
   hold_post  while it exists, a post to it doesn't end
   hold_upload  while it exists, uploads don't end
+  hold_write  while it exists, a change to photos, albums or a Shared Album's posts doesn't end
+  break_write  if it exists, those changes fail
   signals_elsewhere  if it exists, the kernel gives SIGTERM to another thread than the main one
   build    if it exists, the build of chitra-sync's files on disk as a server sees it: write
            another one for an update
@@ -36,8 +39,9 @@ from types import SimpleNamespace
 
 if "server" in sys.orig_argv:
     from fake_apple import FakeApple, _Service
-    from fake_cloudkit import FACE_OF_PERSON, FakeZone
+    from fake_cloudkit import FACE_OF_PERSON, FakeLibrary, FakeZone, _FakeClient
 
+    from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord
     from pyicloud.services.photos.exceptions import PhotosAuthError
 
     from chitra_sync import db, hub, server, uploads, writing
@@ -76,6 +80,31 @@ if "server" in sys.orig_argv:
     def wait_for_jobs(_service, _location, jobs, **_):
         return {job: SimpleNamespace(status="COMPLETED") for job in jobs}
 
+    def write(what: str, count: int) -> None:
+        journal("write", what, str(count))
+        while (home / "hold_write").exists():
+            time.sleep(0.01)
+        if (home / "break_write").exists():
+            raise RuntimeError("out of order")
+
+    def modify(_client, *, operations, **_):
+        """Takes every change to photos and albums, and forgets it."""
+        write(operations[0].record.recordType, len(operations))
+        return SimpleNamespace(records=[
+            CKTombstoneRecord(recordName=op.record.recordName, deleted=True) if op.operationType == "forceDelete"
+            else CKRecord.model_validate(op.record.model_dump(exclude_none=True) | {"recordChangeTag": "tag"})
+            for op in operations])
+
+    def lookup(self, really=_FakeClient.lookup, **request):
+        found = really(self, **request)
+        for record in found.records:
+            record.recordChangeTag = "tag"  # which a change sends back
+        return found
+
+    def delete_assets(_service, _location, _album, posts):
+        write("post", len(posts))
+        return dict.fromkeys(posts, True)
+
     class Download:
         def __init__(self, asset_id: str) -> None:
             self.asset_id = asset_id
@@ -104,6 +133,7 @@ if "server" in sys.orig_argv:
 
         def __init__(self) -> None:
             self._client = self
+            self.zone_id, self.lookup, self.modify = library.zone_id, library._client.lookup, library._client.modify
 
         def upload_file(self, path: str, **_):
             journal("upload", Path(path).stem)
@@ -128,6 +158,14 @@ if "server" in sys.orig_argv:
             raise RuntimeError("out of order")
         really(self, *args)
         journal("guest_sync", "asked")
+
+    def start_write(self, name, change, *args, really=server.SyncServer._start_write):
+        def run(*args) -> None:
+            try:
+                change(*args)
+            finally:
+                journal("change", "ended")
+        return really(self, name, run, *args)
 
     def handle_command(self, msg, client=None, really=server.SyncServer.handle_command):
         if msg.get("cmd") != "busy":
@@ -176,6 +214,10 @@ if "server" in sys.orig_argv:
     vars(db).update(json.loads(os.environ.get("FAKE_DB", "{}")))
     server.SyncServer.shutdown = shutdown
     server.SyncServer.handle_command = handle_command
+    server.SyncServer._start_write = start_write
+    _FakeClient.lookup, _FakeClient.modify = lookup, modify
+    FakeLibrary._client = property(lambda self: self.all._client)
+    FakeLibrary.correlated_album_creation_available = Uploads.correlated_album_creation_available = True
     zone = FakeZone(count=120, prefix="alice-")
     if (home / "zone").exists():  # with the changes the catalog's sync token is after
         zone.set_person("alice-person", "alice-name")
@@ -184,12 +226,15 @@ if "server" in sys.orig_argv:
         since = json.loads((home / "zone").read_text())
         zone.add_new(since.get("new", 0))
         zone.remove_permanently(list(range(since.get("gone", 0))))
+    if (home / "album").exists():
+        zone.add_album("AL", [])
     zone.fault_hook = sync_request
+    library = FakeLibrary(zone)
     apple = Apple({"alice@example.com": ("1001", zone)})
     _Service.photos = property(photos)
     server.PyiCloudService = apple.service
     server._original_link = link
-    writing.post_file, writing.wait_for_jobs = post_file, wait_for_jobs
+    writing.post_file, writing.wait_for_jobs, writing.delete_assets = post_file, wait_for_jobs, delete_assets
     writing._files_to_post = lambda _asset, _video: [("", ".jpg")]
     server.SyncServer._open_url_download = lambda self, asset, _url: Download(asset.asset_id)
     server.SyncServer._run_sync = run_sync
