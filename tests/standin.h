@@ -6,6 +6,7 @@
 
 #include "source_dir.h"
 
+#include <QDir>
 #include <QFile>
 #include <QString>
 
@@ -20,4 +21,18 @@ inline QString standIn(const QString &script) {
         return {};
     file.close();
     return file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner) ? launcher : QString();
+}
+
+// A stand-in chitra-sync made of `body`, Python that has everything in tests/fake_sidecar.py. As it
+// is, a signed-in sidecar that leaves every other command unanswered. Empty if it can't be written.
+inline QString fakeSidecar(const QString &folder, const QByteArray &body = "serve()\n",
+                           const QString &name = QStringLiteral("fake-sync")) {
+    const QString script = QDir(folder).filePath(name);
+    QFile file(script);
+    const QByteArray start = "#!/usr/bin/env python3\nimport json, os, sys, threading, time\n"
+                             "sys.path.insert(0, '" + sourcePath("tests").toUtf8() + "')\nfrom fake_sidecar import *\n";
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(start + body) < 0)
+        return {};
+    file.close();
+    return file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner) ? standIn(script) : QString();
 }

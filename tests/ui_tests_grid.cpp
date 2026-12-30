@@ -22,34 +22,17 @@ static bool seedCappedICloud(const QString &dataDir, const QString &rootDir) {
     QStringList oldThumbs;
     {
         chitra::CatalogDb db(dbPath);
-        if (!db.open())
-            return false;
-        chitra::SourceInfo icloud;
-        icloud.sourceId = "icloud";
-        icloud.kind = "icloud";
-        icloud.label = "iCloud Photos";
-        if (!db.upsertSource(icloud))
+        if (!addICloudSource(db))
             return false;
         chitra::CacheManager cache(&db, cacheDir);
         QVector<chitra::LightAsset> assets;
         for (const auto &[prefix, day, color] : {std::tuple{QString("new"), QDate(2026, 11, 15), QColor("#208050")},
                                                  std::tuple{QString("old"), QDate(2015, 6, 15), QColor("#2050d0")}}) {
-            QImage img(96, 72, QImage::Format_RGB32);
-            img.fill(color);
-            QByteArray png;
-            QBuffer buffer(&png);
-            if (!buffer.open(QIODevice::WriteOnly) || !img.save(&buffer, "PNG"))
-                return false;
+            const QByteArray png = solidPngBytes(color, 96, 72);
             for (int i = 0; i < 4; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = QString("%1-%2").arg(prefix).arg(i);
+                chitra::LightAsset a = photo(QString("%1-%2").arg(prefix).arg(i), day, i);
                 a.filename = a.assetId + ".HEIC";
                 a.thumbChecksum = "t-" + a.assetId;
-                a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
-                a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-                a.width = 96;
-                a.height = 72;
                 assets.push_back(a);
                 const QString path = cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", png);
                 if (path.isEmpty())
@@ -854,49 +837,24 @@ private slots:
     void thumbnailCapRefetchesEvictedThumbnails() {
         QFETCH(QString, language);
         QFETCH(bool, light);
-        QTemporaryDir scriptDir;
-        QVERIFY(scriptDir.isValid());
-        const QString cmdLogPath = scriptDir.filePath("commands.jsonl");
-        const QString redPath = scriptDir.filePath("red.png");
-        QVERIFY(saveSolidPng(redPath, QColor("#d02040")));
-        const QString mockPath = scriptDir.filePath("mock_sidecar.py");
 
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] {
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
         });
+        const QString cmdLogPath = ui.dir.filePath("commands.jsonl");
+        QVERIFY(saveSolidPng(ui.dir.filePath("red.png"), QColor("#d02040")));
         // The mock serves each thumbnail fetch with a red image written into the cache,
         // as chitra-sync does: file first, then asset_ready with its rel_path.
-        const QByteArray mockScript = QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, os, shutil, sys\n"
-            "log_path, red, cache = ") + QStringLiteral("\"%1\", \"%2\", \"%3\"\n")
-                .arg(cmdLogPath, redPath, ui.dir.filePath("cache")).toUtf8() + QByteArray(
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    line = line.strip()\n"
-            "    if not line:\n"
-            "        continue\n"
-            "    msg = json.loads(line)\n"
-            "    with open(log_path, 'a') as f:\n"
-            "        f.write(json.dumps(msg) + '\\n')\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
-            "    elif cmd == 'fetch_assets' and msg.get('tier') == 'thumb':\n"
-            "        for aid in msg.get('asset_ids', []):\n"
-            "            rel = 'thumbs/qa/' + aid + '.png'\n"
-            "            os.makedirs(os.path.join(cache, 'thumbs/qa'), exist_ok=True)\n"
-            "            shutil.copy(red, os.path.join(cache, rel) + '.tmp')\n"
-            "            os.replace(os.path.join(cache, rel) + '.tmp', os.path.join(cache, rel)) # atomic, like the real sidecar\n"
-            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-' + aid})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n");
-        QVERIFY(writeFile(mockPath, mockScript));
-        QVERIFY(QFile::setPermissions(mockPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mockPath = fakeSidecar(ui.dir.path(), kDeliverThumb + R"PY(
+def fetch(msg):
+    if msg['tier'] == 'thumb':
+        for aid in msg['asset_ids']:
+            deliver(aid, here / 'red.png')
+serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.com'), fetch_assets=fetch)
+)PY");
+        QVERIFY(!mockPath.isEmpty());
 
         QVERIFY(ui.init("thumbnail-cap-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
                         seedCappedICloud, mockPath, true));
@@ -944,34 +902,10 @@ private slots:
     void delayedGridThumbnailKeepsPlaceholderThenShowsCorrectPixels() {
         UiHarness ui;
         const QString red = ui.dir.filePath("red.png");
-        const QString release = ui.dir.filePath("release-thumbnails");
-        const QString mock = ui.dir.filePath("delayed-sync");
+        const QString release = ui.dir.filePath("release");
         QVERIFY(saveSolidPng(red, QColor("#d02040")));
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, os, shutil, sys, time\n"
-            "from pathlib import Path\n"
-            "args = sys.argv[1:]\n"
-            "cache = Path(args[args.index('--cache-dir') + 1])\n"
-            "red, release = ") + QStringLiteral("'%1', '%2'\n").arg(red, release).toUtf8() + QByteArray(
-            "def emit(obj):\n"
-            "    print(json.dumps(obj), flush=True)\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    if msg.get('cmd') == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
-            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'thumb':\n"
-            "        while not os.path.exists(release): time.sleep(0.01)\n"
-            "        for aid in msg.get('asset_ids', []):\n"
-            "            rel = 'thumbs/test/' + aid + '.png'\n"
-            "            target = cache / rel\n"
-            "            target.parent.mkdir(parents=True, exist_ok=True)\n"
-            "            shutil.copy(red, str(target) + '.tmp')\n"
-            "            os.replace(str(target) + '.tmp', target) # atomic, like the real sidecar\n"
-            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-' + aid})\n"
-            "    elif msg.get('cmd') == 'shutdown': break\n");
-        QVERIFY(writeFile(mock, script));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mock = heldThumbSidecar(ui.dir.path(), "red.png");
+        QVERIFY(!mock.isEmpty());
         const auto seedWithoutPixels = [](const QString &data, const QString &root) {
             if (!seedCappedICloud(data, root))
                 return false;
@@ -1203,29 +1137,11 @@ private slots:
         QFETCH(bool, light);
         UiHarness ui;
         const QString blue = ui.dir.filePath("blue.png"), red = ui.dir.filePath("red.png");
-        const QString release = ui.dir.filePath("release"), mock = ui.dir.filePath("delayed-sync");
+        const QString release = ui.dir.filePath("release");
         QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
         QVERIFY(saveSolidPng(red, QColor("#d02040")));
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
-            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
-            "red, release = ") + QStringLiteral("'%1', '%2'\n").arg(red, release).toUtf8() + QByteArray(
-            "for line in sys.stdin:\n"
-            "    msg=json.loads(line)\n"
-            "    if msg.get('cmd')=='auth_resume':\n"
-            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
-            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
-            "        while not os.path.exists(release): time.sleep(0.01)\n"
-            "        for aid in msg.get('asset_ids',[]):\n"
-            "            rel='thumbs/test/'+aid+'.png'\n"
-            "            target=cache/rel\n"
-            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
-            "            shutil.copy(red,str(target)+'.tmp')\n"
-            "            os.replace(str(target)+'.tmp',target) # atomic, like the real sidecar\n"
-            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
-            "    elif msg.get('cmd')=='shutdown': break\n");
-        QVERIFY(writeFile(mock, script));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mock = heldThumbSidecar(ui.dir.path(), "red.png");
+        QVERIFY(!mock.isEmpty());
         const auto seed = [&blue](const QString &data, const QString &root) {
             if (!seedCappedICloud(data, root))
                 return false;
@@ -1480,41 +1396,30 @@ private slots:
         UiHarness ui;
         const QString blue = ui.dir.filePath("blue.png"), red = ui.dir.filePath("red.png");
         const QString broken = ui.dir.filePath("broken.png"), repair = ui.dir.filePath("repair");
-        const QString mock = ui.dir.filePath("broken-sync");
         QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
         QVERIFY(saveSolidPng(red, QColor("#d02040")));
         QVERIFY(writeFile(broken, "broken thumbnail"));
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\nimport json, os, shutil, sys, threading, time\nfrom pathlib import Path\n"
-            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
-            "red, broken, repair = ") + QStringLiteral("'%1', '%2', '%3'\n").arg(red, broken, repair).toUtf8() + QByteArray(
-            "def send(aid, pixels):\n"
-            "    rel='thumbs/test/'+aid+'.png'\n"
-            "    target=cache/rel\n"
-            "    target.parent.mkdir(parents=True,exist_ok=True)\n"
-            "    shutil.copy(pixels,str(target)+'.tmp')\n"
-            "    os.replace(str(target)+'.tmp',target)\n"
-            "    print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
-            // Keeps reading while it waits: tiles ask one by one, in any order.
-            "lock, unrepaired = threading.Lock(), []\n"
-            "def mend():\n"
-            "    while not os.path.exists(repair): time.sleep(0.01)\n"
-            "    with lock:\n"
-            "        for aid in unrepaired: send(aid, red)\n"
-            "threading.Thread(target=mend, daemon=True).start()\n"
-            "for line in sys.stdin:\n"
-            "    msg=json.loads(line)\n"
-            "    if msg.get('cmd')=='auth_resume':\n"
-            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
-            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
-            "        with lock:\n"
-            "            for aid in msg.get('asset_ids',[]):\n"
-            "                repaired=os.path.exists(repair)\n"
-            "                send(aid, red if repaired else broken)\n"
-            "                if not repaired: unrepaired.append(aid)\n"
-            "    elif msg.get('cmd')=='shutdown': break\n");
-        QVERIFY(writeFile(mock, script));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        // Keeps reading while it waits: tiles ask one by one, in any order.
+        const QString mock = fakeSidecar(ui.dir.path(), kDeliverThumb + R"PY(
+lock, unrepaired, repair = threading.Lock(), [], here / 'repair'
+def mend():
+    while not repair.exists():
+        time.sleep(0.01)
+    with lock:
+        for aid in unrepaired:
+            deliver(aid, here / 'red.png')
+def fetch(msg):
+    if msg['tier'] == 'thumb':
+        with lock:
+            for aid in msg['asset_ids']:
+                repaired = repair.exists()
+                deliver(aid, here / ('red.png' if repaired else 'broken.png'))
+                if not repaired:
+                    unrepaired.append(aid)
+threading.Thread(target=mend, daemon=True).start()
+serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
+)PY");
+        QVERIFY(!mock.isEmpty());
         const auto seed = [&blue](const QString &data, const QString &root) {
             if (!seedCappedICloud(data, root))
                 return false;
@@ -1736,29 +1641,16 @@ private slots:
         UiHarness ui;
         QVERIFY(ui.init("scrubber-loop", "en", false, [](const QString &dataDir, const QString &) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-            if (!db.open())
-                return false;
-            chitra::SourceInfo icloud;
-            icloud.sourceId = "icloud";
-            icloud.kind = "icloud";
-            icloud.label = "iCloud Photos";
-            if (!db.upsertSource(icloud))
+            if (!addICloudSource(db))
                 return false;
             QVector<chitra::LightAsset> assets;
             for (int i = 0; i < 6; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = icloud.sourceId;
-                a.assetId = QString("loop-%1").arg(i);
+                chitra::LightAsset a = photo(QString("loop-%1").arg(i), i < 3 ? QDate(2026, 12, 5) : QDate(2026, 11, 5), i);
                 a.filename = a.assetId + ".HEIC";
-                const QDate day = i < 3 ? QDate(2026, 12, 5) : QDate(2026, 11, 5);
-                a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
-                a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
                 a.flags = (i == 0) ? chitra::FlagFavorite : chitra::FlagNone;
-                a.width = 96;
-                a.height = 72;
                 assets.push_back(a);
             }
-            return fixtures::seedAssets(db, icloud.sourceId, assets);
+            return fixtures::seedAssets(db, "icloud", assets);
         }));
         QCOMPARE(ui.backend->rowModel()->dateBuckets().size(), 2);
 
@@ -2918,67 +2810,23 @@ private slots:
         const QString green = ui.dir.filePath("green.png");
         const QString blue = ui.dir.filePath("blue.png");
         const QString release = ui.dir.filePath("release");
-        const QString mock = ui.dir.filePath("zoom-reassign-sync");
         QVERIFY(saveSolidPng(green, QColor("#208050")));
         QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
-            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
-            "blue, release = ") + QStringLiteral("'%1', '%2'\n").arg(blue, release).toUtf8() + QByteArray(
-            "for line in sys.stdin:\n"
-            "    msg=json.loads(line)\n"
-            "    if msg.get('cmd')=='auth_resume':\n"
-            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
-            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
-            "        while not os.path.exists(release): time.sleep(0.01)\n"
-            "        for aid in msg.get('asset_ids',[]):\n"
-            "            rel='thumbs/test/'+aid+'.png'\n"
-            "            target=cache/rel\n"
-            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
-            "            shutil.copy(blue,str(target)+'.tmp')\n"
-            "            os.replace(str(target)+'.tmp',target)\n"
-            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
-            "    elif msg.get('cmd')=='shutdown': break\n");
-        QVERIFY(writeFile(mock, script));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mock = heldThumbSidecar(ui.dir.path(), "blue.png");
+        QVERIFY(!mock.isEmpty());
 
         // One day of photos, newest first. Every third has a cached green thumbnail; the
         // rest must be fetched, and the mock sidecar holds those fetches. Whatever the
         // column count, a zoom-in step moves a cached photo's tile on to an uncached one.
         const int count = 60;
-        const auto seed = [&green, count](const QString &data, const QString &root) {
-            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
-            if (!db.open())
+        QStringList ids;
+        for (int i = 0; i < count; ++i)
+            ids << QStringLiteral("re-%1").arg(i);
+        const auto seed = [&](const QString &data, const QString &root) {
+            if (!seedThumbPhotos(data, ids))
                 return false;
-            chitra::SourceInfo src;
-            src.sourceId = "icloud";
-            src.kind = "icloud";
-            src.label = "iCloud Photos";
-            src.configJson = "{}";
-            if (!db.upsertSource(src))
-                return false;
-            QList<chitra::LightAsset> assets;
-            for (int i = 0; i < count; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = src.sourceId;
-                a.assetId = QStringLiteral("re-%1").arg(i);
-                a.filename = a.assetId + ".png";
-                a.localDay = 20261215;
-                a.captureEpochMs = 1797336000000LL - i * 60000LL;
-                a.width = 96;
-                a.height = 72;
-                a.thumbChecksum = "t-" + a.assetId;
-                assets.append(a);
-            }
-            if (!fixtures::seedAssets(db, src.sourceId, assets))
-                return false;
-            QFile gf(green);
-            if (!gf.open(QIODevice::ReadOnly))
-                return false;
-            const QByteArray bytes = gf.readAll();
-            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
             for (int i = 0; i < count; i += 3) {
-                if (cache.storeBytes(assets.at(i).thumbChecksum, chitra::CacheTier::Thumb, "png", bytes).isEmpty())
+                if (cacheThumb(data, root, ids.at(i), green).isEmpty())
                     return false;
             }
             return true;
@@ -3037,58 +2885,16 @@ private slots:
         const QString green = ui.dir.filePath("green.png");
         const QString blue = ui.dir.filePath("blue.png");
         const QString release = ui.dir.filePath("release");
-        const QString mock = ui.dir.filePath("zoom-delayed-sync");
         QVERIFY(saveSolidPng(green, QColor("#208050")));
         QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
-            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
-            "blue, release = ") + QStringLiteral("'%1', '%2'\n").arg(blue, release).toUtf8() + QByteArray(
-            "for line in sys.stdin:\n"
-            "    msg=json.loads(line)\n"
-            "    if msg.get('cmd')=='auth_resume':\n"
-            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
-            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
-            "        while not os.path.exists(release): time.sleep(0.01)\n"
-            "        for aid in msg.get('asset_ids',[]):\n"
-            "            rel='thumbs/test/'+aid+'.png'\n"
-            "            target=cache/rel\n"
-            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
-            "            shutil.copy(blue,str(target)+'.tmp')\n"
-            "            os.replace(str(target)+'.tmp',target)\n"
-            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
-            "    elif msg.get('cmd')=='shutdown': break\n");
-        QVERIFY(writeFile(mock, script));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mock = heldThumbSidecar(ui.dir.path(), "blue.png");
+        QVERIFY(!mock.isEmpty());
 
         QString cachedThumbPath;
-        const auto seed = [&green, &cachedThumbPath](const QString &data, const QString &root) {
-            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
-            if (!db.open())
+        const auto seed = [&](const QString &data, const QString &root) {
+            if (!seedThumbPhotos(data, {"hold-0"}))
                 return false;
-            chitra::SourceInfo src;
-            src.sourceId = "icloud";
-            src.kind = "icloud";
-            src.label = "iCloud Photos";
-            src.configJson = "{}";
-            if (!db.upsertSource(src))
-                return false;
-            chitra::LightAsset a;
-            a.sourceId = src.sourceId;
-            a.assetId = "hold-0";
-            a.filename = "hold-0.png";
-            a.localDay = 20261215;
-            a.captureEpochMs = 1797336000000LL;
-            a.width = 96;
-            a.height = 72;
-            a.thumbChecksum = "t-hold-0";
-            if (!fixtures::seedAssets(db, src.sourceId, {a}))
-                return false;
-            QFile gf(green);
-            if (!gf.open(QIODevice::ReadOnly))
-                return false;
-            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
-            cachedThumbPath = cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", gf.readAll());
+            cachedThumbPath = cacheThumb(data, root, "hold-0", green);
             return !cachedThumbPath.isEmpty();
         };
 
@@ -3153,58 +2959,16 @@ private slots:
         const QString green = ui.dir.filePath("green.png");
         const QString blue = ui.dir.filePath("blue.png");
         const QString release = ui.dir.filePath("release");
-        const QString mock = ui.dir.filePath("zoom-settle-exact-sync");
         QVERIFY(saveSolidPng(green, QColor("#208050"), 640, 480));
         QVERIFY(saveSolidPng(blue, QColor("#2050d0"), 640, 480));
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
-            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
-            "blue, release = ") + QStringLiteral("'%1', '%2'\n").arg(blue, release).toUtf8() + QByteArray(
-            "for line in sys.stdin:\n"
-            "    msg=json.loads(line)\n"
-            "    if msg.get('cmd')=='auth_resume':\n"
-            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
-            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
-            "        while not os.path.exists(release): time.sleep(0.01)\n"
-            "        for aid in msg.get('asset_ids',[]):\n"
-            "            rel='thumbs/test/'+aid+'.png'\n"
-            "            target=cache/rel\n"
-            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
-            "            shutil.copy(blue,str(target)+'.tmp')\n"
-            "            os.replace(str(target)+'.tmp',target)\n"
-            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
-            "    elif msg.get('cmd')=='shutdown': break\n");
-        QVERIFY(writeFile(mock, script));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mock = heldThumbSidecar(ui.dir.path(), "blue.png");
+        QVERIFY(!mock.isEmpty());
 
         QString cachedThumbPath;
-        const auto seed = [&green, &cachedThumbPath](const QString &data, const QString &root) {
-            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
-            if (!db.open())
+        const auto seed = [&](const QString &data, const QString &root) {
+            if (!seedThumbPhotos(data, {"exact-0"}, {640, 480}))
                 return false;
-            chitra::SourceInfo src;
-            src.sourceId = "icloud";
-            src.kind = "icloud";
-            src.label = "iCloud Photos";
-            src.configJson = "{}";
-            if (!db.upsertSource(src))
-                return false;
-            chitra::LightAsset a;
-            a.sourceId = src.sourceId;
-            a.assetId = "exact-0";
-            a.filename = "exact-0.png";
-            a.localDay = 20261215;
-            a.captureEpochMs = 1797336000000LL;
-            a.width = 640;
-            a.height = 480;
-            a.thumbChecksum = "t-exact-0";
-            if (!fixtures::seedAssets(db, src.sourceId, {a}))
-                return false;
-            QFile gf(green);
-            if (!gf.open(QIODevice::ReadOnly))
-                return false;
-            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
-            cachedThumbPath = cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", gf.readAll());
+            cachedThumbPath = cacheThumb(data, root, "exact-0", green);
             return !cachedThumbPath.isEmpty();
         };
 
@@ -4184,64 +3948,20 @@ private slots:
         const QString green = ui.dir.filePath("green.png");
         const QString blue = ui.dir.filePath("blue.png");
         const QString release = ui.dir.filePath("release");
-        const QString mock = ui.dir.filePath("zoom-grace-sync");
         QVERIFY(saveSolidPng(green, QColor("#208050")));
         QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\nimport json, os, shutil, sys, time\nfrom pathlib import Path\n"
-            "args=sys.argv[1:]\ncache=Path(args[args.index('--cache-dir')+1])\n"
-            "blue, release = ") + QStringLiteral("'%1', '%2'\n").arg(blue, release).toUtf8() + QByteArray(
-            "for line in sys.stdin:\n"
-            "    msg=json.loads(line)\n"
-            "    if msg.get('cmd')=='auth_resume':\n"
-            "        print(json.dumps({'event':'auth_state','state':'authenticated'}),flush=True)\n"
-            "    elif msg.get('cmd')=='fetch_assets' and msg.get('tier')=='thumb':\n"
-            "        while not os.path.exists(release): time.sleep(0.01)\n"
-            "        for aid in msg.get('asset_ids',[]):\n"
-            "            rel='thumbs/test/'+aid+'.png'\n"
-            "            target=cache/rel\n"
-            "            target.parent.mkdir(parents=True,exist_ok=True)\n"
-            "            shutil.copy(blue,str(target)+'.tmp')\n"
-            "            os.replace(str(target)+'.tmp',target)\n"
-            "            print(json.dumps({'event':'asset_ready','asset_id':aid,'tier':'thumb','rel_path':rel,'cache_key':'t-'+aid}),flush=True)\n"
-            "    elif msg.get('cmd')=='shutdown': break\n");
-        QVERIFY(writeFile(mock, script));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mock = heldThumbSidecar(ui.dir.path(), "blue.png");
+        QVERIFY(!mock.isEmpty());
 
         const int count = 60;
-        const auto seed = [&green, count](const QString &data, const QString &root) {
-            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
-            if (!db.open())
+        QStringList ids;
+        for (int i = 0; i < count; ++i)
+            ids << QStringLiteral("gr-%1").arg(i);
+        const auto seed = [&](const QString &data, const QString &root) {
+            if (!seedThumbPhotos(data, ids))
                 return false;
-            chitra::SourceInfo src;
-            src.sourceId = "icloud";
-            src.kind = "icloud";
-            src.label = "iCloud Photos";
-            src.configJson = "{}";
-            if (!db.upsertSource(src))
-                return false;
-            QList<chitra::LightAsset> assets;
-            for (int i = 0; i < count; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = src.sourceId;
-                a.assetId = QStringLiteral("gr-%1").arg(i);
-                a.filename = a.assetId + ".png";
-                a.localDay = 20261215;
-                a.captureEpochMs = 1797336000000LL - i * 60000LL;
-                a.width = 96;
-                a.height = 72;
-                a.thumbChecksum = "t-" + a.assetId;
-                assets.append(a);
-            }
-            if (!fixtures::seedAssets(db, src.sourceId, assets))
-                return false;
-            QFile gf(green);
-            if (!gf.open(QIODevice::ReadOnly))
-                return false;
-            const QByteArray bytes = gf.readAll();
-            chitra::CacheManager cache(&db, QDir(root).filePath("cache"));
             for (int i = 0; i < count; i += 3) {
-                if (cache.storeBytes(assets.at(i).thumbChecksum, chitra::CacheTier::Thumb, "png", bytes).isEmpty())
+                if (cacheThumb(data, root, ids.at(i), green).isEmpty())
                     return false;
             }
             return true;
@@ -4303,98 +4023,55 @@ private slots:
         const QString goError = ui.dir.filePath("go-error");
         const QString failRace = ui.dir.filePath("fail-race");
         const QString raceAsked = ui.dir.filePath("race-asked");
-        const QString mock = ui.dir.filePath("arrival-states-sync");
         QVERIFY(saveSolidPng(red, QColor("#d02040")));
         QVERIFY(saveSolidPng(blue, QColor("#2050d0")));
         QVERIFY(saveSolidPng(green, QColor("#208050")));
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, os, shutil, sqlite3, sys, threading, time\n"
-            "from pathlib import Path\n"
-            "args = sys.argv[1:]\n"
-            "db_path = Path(args[args.index('--db') + 1])\n"
-            "cache = Path(args[args.index('--cache-dir') + 1])\n"
-            "red, blue, green = ") + QStringLiteral("'%1', '%2', '%3'\n").arg(red, blue, green).toUtf8() + QByteArray(
-            "go_loading, go_error, fail_race, race_asked = ") + QStringLiteral("'%1', '%2', '%3', '%4'\n").arg(goLoading, goError, failRace, raceAsked).toUtf8() + QByteArray(
-            "lock = threading.Lock()\n"
-            "def emit(*objs):\n"
-            "    payload = ''.join(json.dumps(o) + '\\n' for o in objs)\n"
-            "    with lock:\n"
-            "        sys.stdout.write(payload)\n"
-            "        sys.stdout.flush()\n"
-            "def stage_cache(aid, src_png):\n"
-            "    rel = 'thumbs/test/' + aid + '.png'\n"
-            "    target = cache / rel\n"
-            "    target.parent.mkdir(parents=True, exist_ok=True)\n"
-            "    shutil.copy(src_png, str(target) + '.tmp')\n"
-            "    os.replace(str(target) + '.tmp', target)\n"
-            "    con = sqlite3.connect(str(db_path))\n"
-            "    con.execute('INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) VALUES (?, \"thumb\", ?, ?, 1)',\n"
-            "                ('t-' + aid, rel, target.stat().st_size))\n"
-            "    con.commit()\n"
-            "    con.close()\n"
-            "    return rel\n"
-            "def deliver(aid, src_png):\n"
-            "    rel = stage_cache(aid, src_png)\n"
-            "    emit({'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': aid, 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-' + aid})\n"
-            "started = set()\n"
-            "def handle_loading():\n"
-            "    while not os.path.exists(go_loading): time.sleep(0.01)\n"
-            "    deliver('arr-loading', red)\n"
-            "def handle_error():\n"
-            "    emit({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': 'arr-error', 'tier': 'thumb', 'reason': 'injected-error'})\n"
-            "    while not os.path.exists(go_error): time.sleep(0.01)\n"
-            "    deliver('arr-error', blue)\n"
-            "def handle_race():\n"
-            "    Path(race_asked).write_text('asked')\n"
-            "    while not os.path.exists(fail_race): time.sleep(0.01)\n"
-            "    rel = stage_cache('arr-race', green)\n"
-            "    # Write asset_failed and asset_ready together so SyncBridge reads both in one\n"
-            "    # GUI-thread pass: onAssetFailed drops the waiter and queues Image.Error, then\n"
-            "    # asset_ready emits assetThumbReady while the tile is still in Image.Loading.\n"
-            "    emit({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': 'arr-race', 'tier': 'thumb', 'reason': 'injected-race-error'},\n"
-            "         {'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': 'arr-race', 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-arr-race'})\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    if msg.get('cmd') == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
-            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'thumb':\n"
-            "        for aid in msg.get('asset_ids', []):\n"
-            "            if aid in started: continue\n"
-            "            started.add(aid)\n"
-            "            fn = {'arr-loading': handle_loading, 'arr-error': handle_error, 'arr-race': handle_race}.get(aid)\n"
-            "            if fn: threading.Thread(target=fn, daemon=True).start()\n"
-            "    elif msg.get('cmd') == 'shutdown':\n"
-            "        break\n");
-        QVERIFY(writeFile(mock, script));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mock = fakeSidecar(ui.dir.path(), kDeliverThumb + R"PY(
+import sqlite3
+def cached(aid, png):
+    rel = stage(aid, here / png)
+    con = sqlite3.connect(args[args.index('--db') + 1])
+    con.execute('INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) '
+                'VALUES (?, "thumb", ?, ?, 1)', ('t-' + aid, rel, (cache / rel).stat().st_size))
+    con.commit()
+    con.close()
+    return rel
+def wait_for(name):
+    while not (here / name).exists():
+        time.sleep(0.01)
+def failed(aid, reason):
+    return dict(event='asset_failed', asset_id=aid, tier='thumb', reason=reason)
+def loading():
+    wait_for('go-loading')
+    emit(**thumb_ready('arr-loading', cached('arr-loading', 'red.png')))
+def error():
+    emit(**failed('arr-error', 'injected-error'))
+    wait_for('go-error')
+    emit(**thumb_ready('arr-error', cached('arr-error', 'blue.png')))
+def race():
+    (here / 'race-asked').write_text('asked')
+    wait_for('fail-race')
+    rel = cached('arr-race', 'green.png')
+    # Write asset_failed and asset_ready together so SyncBridge reads both in one
+    # GUI-thread pass: onAssetFailed drops the waiter and queues Image.Error, then
+    # asset_ready emits assetThumbReady while the tile is still in Image.Loading.
+    emit_together(failed('arr-race', 'injected-race-error'), thumb_ready('arr-race', rel))
+started = set()
+def fetch(msg):
+    if msg['tier'] != 'thumb':
+        return
+    for aid in msg['asset_ids']:
+        if aid not in started:
+            started.add(aid)
+            run = {'arr-loading': loading, 'arr-error': error, 'arr-race': race}.get(aid)
+            if run:
+                threading.Thread(target=run, daemon=True).start()
+serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
+)PY");
+        QVERIFY(!mock.isEmpty());
 
         const auto seed = [](const QString &data, const QString &) {
-            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
-            if (!db.open())
-                return false;
-            chitra::SourceInfo src;
-            src.sourceId = "icloud";
-            src.kind = "icloud";
-            src.label = "iCloud Photos";
-            src.configJson = "{}";
-            if (!db.upsertSource(src))
-                return false;
-            QList<chitra::LightAsset> assets;
-            int idx = 0;
-            for (const QString &aid : {QString("arr-loading"), QString("arr-error"), QString("arr-race")}) {
-                chitra::LightAsset a;
-                a.sourceId = src.sourceId;
-                a.assetId = aid;
-                a.filename = aid + ".png";
-                a.localDay = 20261215;
-                a.captureEpochMs = 1797336000000LL - (idx++) * 60000LL;
-                a.width = 96;
-                a.height = 72;
-                a.thumbChecksum = "t-" + aid;
-                assets.append(a);
-            }
-            return fixtures::seedAssets(db, src.sourceId, assets);
+            return seedThumbPhotos(data, {"arr-loading", "arr-error", "arr-race"});
         };
 
         QVERIFY(ui.init("grid-arrival-states", "en", false, seed, mock, true));
@@ -4470,73 +4147,32 @@ private slots:
         const QString green = ui.dir.filePath("hero-green.png");
         const QString failRace = ui.dir.filePath("hero-fail-race");
         const QString raceAsked = ui.dir.filePath("hero-race-asked");
-        const QString mock = ui.dir.filePath("hero-race-sync");
         QVERIFY(saveSolidPng(green, QColor("#208050")));
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, os, shutil, sqlite3, sys, threading, time\n"
-            "from pathlib import Path\n"
-            "args = sys.argv[1:]\n"
-            "db_path = Path(args[args.index('--db') + 1])\n"
-            "cache = Path(args[args.index('--cache-dir') + 1])\n"
-            "green, fail_race, race_asked = ") + QStringLiteral("'%1', '%2', '%3'\n").arg(green, failRace, raceAsked).toUtf8() + QByteArray(
-            "lock = threading.Lock()\n"
-            "def emit(*objs):\n"
-            "    payload = ''.join(json.dumps(o) + '\\n' for o in objs)\n"
-            "    with lock:\n"
-            "        sys.stdout.write(payload)\n"
-            "        sys.stdout.flush()\n"
-            "def handle_hero():\n"
-            "    Path(race_asked).write_text('asked')\n"
-            "    while not os.path.exists(fail_race): time.sleep(0.01)\n"
-            "    rel = 'thumbs/test/hero-0.png'\n"
-            "    target = cache / rel\n"
-            "    target.parent.mkdir(parents=True, exist_ok=True)\n"
-            "    shutil.copy(green, str(target) + '.tmp')\n"
-            "    os.replace(str(target) + '.tmp', target)\n"
-            "    con = sqlite3.connect(str(db_path))\n"
-            "    con.execute('INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) VALUES (?, \"thumb\", ?, ?, 1)',\n"
-            "                ('t-hero-0', rel, target.stat().st_size))\n"
-            "    con.commit()\n"
-            "    con.close()\n"
-            "    emit({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': 'hero-0', 'tier': 'thumb', 'reason': 'injected-hero-race-error'},\n"
-            "         {'event': 'asset_ready', 'source_id': 'icloud', 'asset_id': 'hero-0', 'tier': 'thumb', 'rel_path': rel, 'cache_key': 't-hero-0'})\n"
-            "started = False\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    if msg.get('cmd') == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated'})\n"
-            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'thumb':\n"
-            "        if 'hero-0' in msg.get('asset_ids', []) and not started:\n"
-            "            started = True\n"
-            "            threading.Thread(target=handle_hero, daemon=True).start()\n"
-            "    elif msg.get('cmd') == 'shutdown':\n"
-            "        break\n");
-        QVERIFY(writeFile(mock, script));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mock = fakeSidecar(ui.dir.path(), kDeliverThumb + R"PY(
+import sqlite3
+def hero():
+    (here / 'hero-race-asked').write_text('asked')
+    while not (here / 'hero-fail-race').exists():
+        time.sleep(0.01)
+    rel = stage('hero-0', here / 'hero-green.png')
+    con = sqlite3.connect(args[args.index('--db') + 1])
+    con.execute('INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) '
+                'VALUES (?, "thumb", ?, ?, 1)', ('t-hero-0', rel, (cache / rel).stat().st_size))
+    con.commit()
+    con.close()
+    emit_together(dict(event='asset_failed', asset_id='hero-0', tier='thumb', reason='injected-hero-race-error'),
+                  thumb_ready('hero-0', rel))
+started = False
+def fetch(msg):
+    global started
+    if msg['tier'] == 'thumb' and 'hero-0' in msg['asset_ids'] and not started:
+        started = True
+        threading.Thread(target=hero, daemon=True).start()
+serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
+)PY");
+        QVERIFY(!mock.isEmpty());
 
-        const auto seed = [](const QString &data, const QString &) {
-            chitra::CatalogDb db(QDir(data).filePath("catalog.db"));
-            if (!db.open())
-                return false;
-            chitra::SourceInfo src;
-            src.sourceId = "icloud";
-            src.kind = "icloud";
-            src.label = "iCloud Photos";
-            src.configJson = "{}";
-            if (!db.upsertSource(src))
-                return false;
-            chitra::LightAsset a;
-            a.sourceId = src.sourceId;
-            a.assetId = "hero-0";
-            a.filename = "hero-0.png";
-            a.localDay = 20261215;
-            a.captureEpochMs = 1797336000000LL;
-            a.width = 96;
-            a.height = 72;
-            a.thumbChecksum = "t-hero-0";
-            return fixtures::seedAssets(db, src.sourceId, {a});
-        };
+        const auto seed = [](const QString &data, const QString &) { return seedThumbPhotos(data, {"hero-0"}); };
 
         QVERIFY(ui.init("hero-arrival-race", "en", false, seed, mock, true));
         QTRY_VERIFY(named(ui.root, "monthsList") && named(ui.root, "monthsList")->isVisible());

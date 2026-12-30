@@ -102,6 +102,25 @@ QString countingStarter(const QTemporaryDir &dir, int code) {
 
 } // namespace
 
+// Drops new files of these names, in the rig's files folder, on the Shared Album PARTY and confirms.
+static bool postToParty(AlbumRig &rig, std::initializer_list<const char *> names) {
+    chitra::Backend &backend = *rig.backend;
+    const auto ready = [&] { return backend.canPostFiles() && backend.sharedAlbums().size() == 2; };
+    if (!QTest::qWaitFor(ready) || !QDir().mkpath(rig.dir.filePath("files")))
+        return false;
+    QStringList paths;
+    for (const char *name : names) {
+        paths << rig.dir.filePath("files") + "/" + name;
+        if (!write(paths.last(), tinyJpeg()))
+            return false;
+    }
+    backend.uploads()->addPaths(paths, "PARTY");
+    if (!QTest::qWaitFor([&] { return backend.uploads()->confirmPost(); }))
+        return false;
+    backend.uploads()->confirm(true);
+    return true;
+}
+
 class SyncTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -353,32 +372,28 @@ exit 1
     void assetLinksFollowTheProtocol() {
         for (const bool offered : {true, false}) {
             QTemporaryDir dir;
-            const QString fakeSync = dir.filePath("fake-sync");
-            QVERIFY(write(fakeSync, QByteArray(
-                "#!/usr/bin/env python3\n"
-                "import json, sys\n"
-                "def emit(**obj):\n"
-                "    print(json.dumps(obj), flush=True)\n"
-                "for line in sys.stdin:\n"
-                "    msg = json.loads(line)\n"
-                "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
-                "        f.write(line)\n"
-                "    if msg['cmd'] == 'hello':\n"
-                "        emit(event='hello', id=msg['id'], ok=True") + (offered ? ", asset_links=True" : "") + QByteArray(")\n"
-                "        emit(event='auth_state', state='authenticated')\n"
-                "    elif msg['cmd'] == 'asset_link':\n"
-                "        answer = dict(event='asset_link', source_id='icloud', asset_id=msg['asset_id'], request_id=msg['request_id'])\n"
-                "        if msg['asset_id'] == 'bad':\n"
-                "            emit(error='record gone', **answer)\n"
-                "        else:\n"
-                "            emit(url='https://links.example/v?e=1', size=6000000000, expires=1798062180, **answer)\n"
-                "    elif msg['cmd'] == 'shutdown':\n"
-                "        break\n")));
-            QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            const QString logPath = dir.filePath("fake-sync.commands");
+            const QString sidecar = fakeSidecar(dir.path(), (offered ? "offered = {'asset_links': True}\n" : "offered = {}\n") + QByteArray(R"PY(
+for line in sys.stdin:
+    msg = json.loads(line)
+    note('fake-sync.commands', line.rstrip())
+    if msg['cmd'] == 'hello':
+        emit('hello', id=msg['id'], ok=True, **offered)
+        emit('auth_state', state='authenticated') # this source sends no auth_resume
+    elif msg['cmd'] == 'asset_link':
+        answer = dict(source_id='icloud', asset_id=msg['asset_id'], request_id=msg['request_id'])
+        if msg['asset_id'] == 'bad':
+            emit('asset_link', error='record gone', **answer)
+        else:
+            emit('asset_link', url='https://links.example/v?e=1', size=6000000000, expires=1798062180, **answer)
+    elif msg['cmd'] == 'shutdown':
+        break
+)PY"));
+            QVERIFY(!sidecar.isEmpty());
             chitra::CatalogDb db(dir.filePath("catalog.db"));
             QVERIFY(db.open());
             chitra::CacheManager cache(&db, dir.filePath("cache"), 1 << 20);
-            chitra::ICloudSource source(&db, &cache, dir.filePath("session"), standIn(fakeSync));
+            chitra::ICloudSource source(&db, &cache, dir.filePath("session"), sidecar);
             QSignalSpy links(&source, &chitra::ICloudSource::assetLink);
             source.start(false);
             QTRY_COMPARE(source.authState(), QString("authenticated")); // sent after hello
@@ -395,12 +410,7 @@ exit 1
                 QCOMPARE(links.at(1).at(1).toJsonObject(), (QJsonObject{{"error", "record gone"}}));
             }
             source.stop();
-            QList<QJsonObject> sent;
-            for (const QByteArray &line : readFile(fakeSync + ".commands").split('\n')) {
-                const QJsonObject command = QJsonDocument::fromJson(line).object();
-                if (command.value("cmd") == "asset_link")
-                    sent << command;
-            }
+            const QList<QJsonObject> sent = loggedCommands(logPath, "asset_link");
             QCOMPARE(sent.size(), offered ? 2 : 0);
             if (offered)
                 QCOMPARE(sent.at(0), (QJsonObject{{"cmd", "asset_link"}, {"id", request}, {"request_id", request}, {"asset_id", "vid"}}));
@@ -421,55 +431,31 @@ exit 1
             if (b.canAlbums()) on << "albums";
             return on;
         };
-        const auto readCommands = [](const QString &path) {
-            QList<QJsonObject> out;
-            for (const QByteArray &line : readFile(path).split('\n')) {
-                if (!line.trimmed().isEmpty())
-                    out << QJsonDocument::fromJson(line).object();
-            }
-            return out;
-        };
-
         QTemporaryDir dir;
         QVERIFY(QDir().mkpath(dir.filePath("data")));
         QVERIFY(QDir().mkpath(dir.filePath("cache")));
-        const QString fakeSync = dir.filePath("fake-sync");
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "KEYS = ['canFavorite', 'canHide', 'canDelete', 'canUpload', 'canAlbums']\n"
-            "log_path = sys.argv[0] + '.commands'\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "resumes = 0\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    with open(log_path, 'a') as f:\n"
-            "        f.write(json.dumps(msg) + '\\n')\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 2, 'ok': True})\n"
-            "        emit(dict({'event': 'capabilities'}, **{k: False for k in KEYS}))\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        resumes += 1\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "        # Malformed flags stay off, missing ones too, and unknown keys are ignored.\n"
-            "        emit({'event': 'capabilities', 'canFavorite': True, 'canDelete': True,\n"
-            "              'canHide': 'yes', 'canUpload': 1, 'canTeleport': True})\n"
-            "        if resumes == 2:\n"
-            "            sys.exit(3)\n"
-            "    elif cmd == 'sign_out':\n"
-            "        emit({'event': 'auth_state', 'state': 'needs_login', 'apple_id': '', 'hint': ''})\n"
-            "        emit(dict({'event': 'capabilities'}, **{k: False for k in KEYS}))\n"
-            "    elif cmd == 'shutdown':\n"
-            "        emit({'event': 'shutdown', 'ok': True})\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-
+        const QString logPath = dir.filePath("fake-sync.commands");
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+resumes = 0
+def off():
+    emit('capabilities', **{k: False for k in ['canFavorite', 'canHide', 'canDelete', 'canUpload', 'canAlbums']})
+def auth_resume(msg):
+    global resumes
+    resumes += 1
+    off()
+    auth()
+    # Malformed flags stay off, missing ones too, and unknown keys are ignored.
+    emit('capabilities', canFavorite=True, canDelete=True, canHide='yes', canUpload=1, canTeleport=True)
+    if resumes == 2:
+        sys.exit(3)
+def sign_out(msg):
+    auth('needs_login', apple_id='')
+    off()
+serve(log='fake-sync.commands', hello={'protocol': 2}, auth_resume=auth_resume, sign_out=sign_out)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         FakeFilePicker picker;
         {
@@ -482,7 +468,7 @@ exit 1
             QVERIFY(changed.count() >= 1);
 
             // The handshake names the current version and carries the switch.
-            const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
+            const QList<QJsonObject> sent = loggedCommands(logPath);
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("cmd").toString(), QString("hello"));
             QCOMPARE(sent.first().value("protocol").toInt(), 32);
@@ -501,12 +487,12 @@ exit 1
         }
 
         // With the switch off the hello says so; and that the server is to record what it does.
-        QVERIFY(QFile::remove(fakeSync + ".commands"));
+        QVERIFY(QFile::remove(logPath));
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n[diagnostics]\nrecord = true\n"));
         {
             chitra::Backend backend(opts, &picker);
             QTRY_COMPARE(backend.authState(), QString("authenticated"));
-            const QList<QJsonObject> sent = readCommands(fakeSync + ".commands");
+            const QList<QJsonObject> sent = loggedCommands(logPath);
             QVERIFY(!sent.isEmpty());
             QCOMPARE(sent.first().value("protocol").toInt(), 32);
             QCOMPARE(sent.first().value("icloud_writes"), QJsonValue(false));
@@ -514,20 +500,7 @@ exit 1
         }
 
         // A v1 sidecar answers hello without a version and never sends capabilities.
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    if msg.get('cmd') == 'hello':\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 1, 'ok': True})\n"
-            "    elif msg.get('cmd') == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "    elif msg.get('cmd') == 'shutdown':\n"
-            "        break\n")));
+        QVERIFY(!fakeSidecar(dir.path(), "serve(hello={'protocol': 1})\n").isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         {
             chitra::Backend backend(opts, &picker);
@@ -555,14 +528,7 @@ exit 1
                                 "for line in sys.stdin:\n"
                                 "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
                                 "        f.write(line)\n"));
-        const auto sentCommands = [&] {
-            QList<QJsonObject> sent;
-            for (const QByteArray &line : readFile(fakeSync + ".commands").split('\n')) {
-                if (!line.trimmed().isEmpty())
-                    sent << QJsonDocument::fromJson(line).object();
-            }
-            return sent;
-        };
+        const auto sentCommands = [&] { return loggedCommands(fakeSync + ".commands"); };
         QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         chitra::Backend::Options opts = backendOptions(dir);
         opts.syncExecutable = standIn(fakeSync);
@@ -593,15 +559,8 @@ exit 1
         {
             chitra::CatalogDb db(dir.filePath("data/catalog.db"));
             QVERIFY(db.open());
-            chitra::SourceInfo src;
-            src.sourceId = "icloud";
-            src.kind = "icloud";
-            QVERIFY(db.upsertSource(src));
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = "photo";
-            a.captureEpochMs = 1700000000000LL;
-            a.localDay = 20231114;
+            QVERIFY(db.upsertSource({"icloud", "icloud", {}, {}}));
+            auto a = fixtures::asset("photo", {}, 20231114, 1700000000000LL);
             QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
         }
         FakeFilePicker picker;
@@ -642,42 +601,27 @@ exit 1
         {
             chitra::CatalogDb db(dir.filePath("data/catalog.db"));
             QVERIFY(db.open());
-            chitra::SourceInfo src;
-            src.sourceId = "icloud";
-            src.kind = "icloud";
-            src.label = "iCloud Photos";
-            QVERIFY(db.upsertSource(src));
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = "clip";
-            a.filename = photo ? "IMG_0001.HEIC" : "IMG_0001.MOV";
-            a.captureEpochMs = 1700000000000LL;
-            a.localDay = 20231114;
-            a.flags = photo ? chitra::FlagNone : chitra::FlagVideo;
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            auto a = fixtures::asset("clip", photo ? "IMG_0001.HEIC" : "IMG_0001.MOV", 20231114, 1700000000000LL,
+                                     photo ? chitra::FlagNone : chitra::FlagVideo);
             QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
             QVERIFY(photo ? db.recordCacheEntry("icloud|clip", chitra::CacheTier::Display, "display/clip.png", 5, 1)
                           : db.recordCacheEntry("icloud|clip", chitra::CacheTier::Video, "video/clip.mov", 5, 1));
         }
-        const QString fakeSync = dir.filePath("fake-sync");
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys, time\n"
-            "def emit(**event): print(json.dumps(event), flush=True)\n"
-            "for line in sys.stdin:\n"
-            "    cmd = json.loads(line).get('cmd')\n"
-            "    if cmd == 'auth_resume':\n"
-            "        emit(event='auth_state', state='authenticated')\n"
-            "        emit(event='capabilities', canUpload=True)\n"
-            "    elif cmd == 'sign_out':\n"
-            "        time.sleep(0.3)\n" // what was being saved is done first
-            "        emit(event='capabilities')\n"
-            "        if json.loads(line).get('remove_library'): emit(event='library_cleared')\n"
-            "        emit(event='auth_state', state='needs_login')\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def auth_resume(msg):
+    auth(apple_id='')
+    emit('capabilities', canUpload=True)
+def sign_out(msg):
+    time.sleep(0.3) # what was being saved is done first
+    emit('capabilities')
+    if msg.get('remove_library'):
+        emit('library_cleared')
+    auth('needs_login', apple_id='')
+serve(auth_resume=auth_resume, sign_out=sign_out)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         QThreadPool *pool = nullptr;
         opts.onIoPool = [&](QThreadPool *p) { pool = p; };
@@ -742,34 +686,14 @@ exit 1
         {
             chitra::CatalogDb db(dir.filePath("data/catalog.db"));
             QVERIFY(db.open());
-            chitra::SourceInfo src;
-            src.sourceId = "icloud";
-            src.kind = "icloud";
-            src.label = "iCloud Photos";
-            QVERIFY(db.upsertSource(src));
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = "clip";
-            a.filename = "IMG_0001.MOV";
-            a.captureEpochMs = 1700000000000LL;
-            a.localDay = 20231114;
-            a.flags = chitra::FlagVideo;
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
+            auto a = fixtures::asset("clip", "IMG_0001.MOV", 20231114, 1700000000000LL, chitra::FlagVideo);
             QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
         }
-        const QString fakeSync = dir.filePath("fake-sync");
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "for line in sys.stdin:\n"
-            "    cmd = json.loads(line).get('cmd')\n"
-            "    if cmd == 'auth_resume':\n"
-            "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com'}), flush=True)\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path());
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("authenticated"));
@@ -795,37 +719,10 @@ exit 1
         QTemporaryDir dir;
         QVERIFY(QDir().mkpath(dir.filePath("data")));
         QVERIFY(QDir().mkpath(dir.filePath("cache")));
-        const QString fakeSync = dir.filePath("fake-sync");
-        const QString logPath = fakeSync + ".commands";
-        // Offline for the first two attempts; the third is slow and answers after the next command.
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
-            "log = sys.argv[0] + '.commands'\n"
-            "def auth(state):\n"
-            "    print(json.dumps({'event': 'auth_state', 'state': state, 'apple_id': 'test@example.com'}), flush=True)\n"
-            "waiting = False\n"
-            "for line in sys.stdin:\n"
-            "    cmd = json.loads(line)['cmd']\n"
-            "    with open(log, 'a') as f:\n"
-            "        f.write(cmd + '\\n')\n"
-            "    if cmd == 'auth_resume':\n"
-            "        waiting = open(log).read().count('auth_resume') == 3\n"
-            "        if not waiting:\n"
-            "            auth('offline')\n"
-            "            if os.path.exists(sys.argv[0] + '.stops'):\n"
-            "                break\n"
-            "    elif cmd == 'sync_start' and waiting:\n"
-            "        waiting = False\n"
-            "        auth('authenticated')\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString logPath = dir.filePath("fake-sync.commands");
         if (sidecarStops)
-            QVERIFY(write(fakeSync + ".stops", "1"));
-        const auto sent = [&logPath](const QByteArray &command) {
-            return int(readFile(logPath).split('\n').count(command));
-        };
+            QVERIFY(write(dir.filePath("fake-sync.stops"), "1"));
+        const auto sent = [&logPath](const QString &command) { return int(loggedCommands(logPath, command).size()); };
         // Offline again, and the sidecar process gone if this row stops it.
         const auto settledOffline = [&](chitra::Backend &backend, int hellos) {
             QTRY_COMPARE(backend.authState(), QString("offline"));
@@ -836,7 +733,24 @@ exit 1
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        // Offline for the first two attempts; the third is slow and answers after the next command.
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+waiting = False
+def auth_resume(msg):
+    global waiting
+    waiting = (here / 'fake-sync.commands').read_text().count('"auth_resume"') == 3
+    if not waiting:
+        auth('offline')
+        if (here / 'fake-sync.stops').exists():
+            sys.exit(0)
+def sync_start(msg):
+    global waiting
+    if waiting:
+        waiting = False
+        auth()
+serve(log='fake-sync.commands', auth_resume=auth_resume, sync_start=sync_start)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(sent("auth_resume"), 1);
@@ -870,8 +784,6 @@ exit 1
         QVERIFY(QDir().mkpath(dir.filePath("data")));
         QVERIFY(QDir().mkpath(dir.filePath("cache")));
         const QString sidecar = dir.filePath("deletions.py");
-        QVERIFY(QFile::copy(sourcePath("tests/deletions_sidecar.py"), sidecar));
-        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const QString dbPath = dir.filePath("data/catalog.db");
         {
             chitra::CatalogDb schema(dbPath);
@@ -896,7 +808,8 @@ exit 1
         const auto syncReports = [&](const QByteArray &events) { return write(dir.filePath("deletions.events"), events); };
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(sidecar);
+        opts.syncExecutable = copiedSidecar(dir, "deletions_sidecar.py", "deletions.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
         {
             chitra::Backend backend(opts, &picker);
@@ -960,11 +873,9 @@ exit 1
             "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-%';"
             "INSERT INTO pending_deletions (source_id, asset_id, held) SELECT source_id, asset_id, 1 FROM assets "
             "WHERE asset_id IN ('p-0000-000', 'p-0001-001', 's-0001-000');"));
-        const QString sidecar = dir.filePath("deletions.py");
-        QVERIFY(QFile::copy(sourcePath("tests/deletions_sidecar.py"), sidecar));
-        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(sidecar);
+        opts.syncExecutable = copiedSidecar(dir, "deletions_sidecar.py", "deletions.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         chitra::Backend backend(opts);
         const auto ids = [&] {
             QStringList out;
@@ -1009,35 +920,8 @@ exit 1
         QTemporaryDir dir;
         QVERIFY(QDir().mkpath(dir.filePath("data")));
         QVERIFY(QDir().mkpath(dir.filePath("cache")));
-        const QString fakeSync = dir.filePath("fake-sync");
-        const QString logPath = fakeSync + ".commands";
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
-            "        f.write(json.dumps(msg) + '\\n')\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 3, 'ok': True})\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        const auto commands = [&logPath](const QString &name) {
-            QList<QJsonObject> out;
-            for (const QByteArray &line : readFile(logPath).split('\n')) {
-                const QJsonObject obj = QJsonDocument::fromJson(line).object();
-                if (obj.value("cmd").toString() == name)
-                    out << obj;
-            }
-            return out;
-        };
+        const QString logPath = dir.filePath("fake-sync.commands");
+        const auto commands = [&logPath](const QString &name) { return loggedCommands(logPath, name); };
         // Commands reach the sidecar in order: once a second auth_resume is logged, any
         // sync_start sent for sign-in, focus or R before it is logged too.
         const auto expectNoSyncAfterFocusAndRefresh = [&](chitra::Backend &backend) {
@@ -1054,7 +938,10 @@ exit 1
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+serve(log='fake-sync.commands', hello={'protocol': 3})
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
 
         // Not paused: signing in starts an incremental sync, as before.
@@ -1099,37 +986,23 @@ exit 1
         QTemporaryDir dir;
         QVERIFY(QDir().mkpath(dir.filePath("data")));
         QVERIFY(QDir().mkpath(dir.filePath("cache")));
-        const QString fakeSync = dir.filePath("fake-sync");
-        const QString logPath = fakeSync + ".commands", configPath = dir.filePath("config.toml");
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "auth = {'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''}\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
-            "        f.write(json.dumps(msg) + '\\n')\n"
-            "    answers = {'hello': [{'event': 'hello', 'id': msg.get('id'), 'ok': True},\n"
-            "                         {'event': 'sync_progress', 'zone': 'PrimarySync', 'synced': 20, 'total': 80, 'phase': 'crawl'},\n"
-            "                         {'event': 'background_progress', 'phase': 'details', 'done': 3, 'total': 9}],\n"
-            "               'auth_resume': [auth]}\n"
-            "    for answer in answers.get(msg['cmd'], []):\n"
-            "        print(json.dumps(answer), flush=True)\n"
-            "    if msg['cmd'] == 'shutdown':\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString logPath = dir.filePath("fake-sync.commands"), configPath = dir.filePath("config.toml");
         const auto told = [&logPath](const QString &name, const QString &field) {
             QJsonArray values;
-            for (const QByteArray &line : readFile(logPath).split('\n')) {
-                const QJsonObject obj = QJsonDocument::fromJson(line).object();
-                if (obj.value("cmd").toString() == name)
-                    values << obj.value(field);
-            }
+            for (const QJsonObject &command : loggedCommands(logPath, name))
+                values << command.value(field);
             return values;
         };
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def auth_resume(msg):
+    emit('sync_progress', zone='PrimarySync', synced=20, total=80, phase='crawl')
+    emit('background_progress', phase='details', done=3, total=9)
+    auth()
+serve(log='fake-sync.commands', auth_resume=auth_resume)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         opts.configPath = configPath;
         FakeFilePicker picker;
         {
@@ -1178,47 +1051,8 @@ exit 1
         QTemporaryDir dir;
         QVERIFY(QDir().mkpath(dir.filePath("data")));
         QVERIFY(QDir().mkpath(dir.filePath("cache")));
-        const QString fakeSync = dir.filePath("fake-sync");
-        const QString logPath = fakeSync + ".commands";
-        // The first libraries_open finds iCloud still unreachable; the next one opens them.
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "KEYS = ['canFavorite', 'canHide', 'canDelete', 'canUpload', 'canAlbums']\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "def caps():\n"
-            "    emit({'event': 'capabilities', 'canFavorite': True, 'canHide': False, 'canDelete': True,\n"
-            "          'canUpload': True, 'canAlbums': opens >= 2})\n"
-            "opens = 0\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
-            "        f.write(json.dumps(msg) + '\\n')\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'protocol': 9, 'ok': True})\n"
-            "        emit(dict({'event': 'capabilities'}, **{k: False for k in KEYS}))\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "        caps()\n"
-            "    elif cmd == 'libraries_open':\n"
-            "        opens += 1\n"
-            "        if opens >= 2:\n"
-            "            caps()\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        const auto commands = [&logPath](const QString &name) {
-            QList<QJsonObject> out;
-            for (const QByteArray &line : readFile(logPath).split('\n')) {
-                const QJsonObject obj = QJsonDocument::fromJson(line).object();
-                if (obj.value("cmd").toString() == name)
-                    out << obj;
-            }
-            return out;
-        };
+        const QString logPath = dir.filePath("fake-sync.commands");
+        const auto commands = [&logPath](const QString &name) { return loggedCommands(logPath, name); };
         // Commands reach the sidecar in order: once this auth_resume is logged, everything
         // sent before it is logged too. Then wait out "resuming", or the next step sends nothing.
         int resumes = 1;
@@ -1232,7 +1066,23 @@ exit 1
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        // The first libraries_open finds iCloud still unreachable; the next one opens them.
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+opens = 0
+def caps():
+    emit('capabilities', canFavorite=True, canHide=False, canDelete=True, canUpload=True, canAlbums=opens >= 2)
+def auth_resume(msg):
+    emit('capabilities', **{k: False for k in ['canFavorite', 'canHide', 'canDelete', 'canUpload', 'canAlbums']})
+    auth()
+    caps()
+def libraries_open(msg):
+    global opens
+    opens += 1
+    if opens >= 2:
+        caps()
+serve(log='fake-sync.commands', hello={'protocol': 9}, auth_resume=auth_resume, libraries_open=libraries_open)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QSettings(dir.filePath("data/settings.ini"), QSettings::IniFormat).setValue("icloud/sync_paused", true);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         FakeFilePicker picker;
@@ -1324,11 +1174,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Album") && QDir().mkpath(files + "/Later"));
@@ -1490,11 +1338,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Seed") && QDir().mkpath(files + "/Pick")
@@ -1697,11 +1543,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Beach"));
@@ -1806,13 +1650,10 @@ exit 1
                         " ('icloud', 'SLIB', 'SLIB', 'SharedSync-A', 1757678200000, 20250912, 0, 0),"
                         " ('icloud_shared', 'SALB', 'SALB', '', 1757678200000, 20250912, 0, 0);"
                         "INSERT INTO pending_deletions (source_id, asset_id) VALUES ('icloud', 'HELD');"));
-        const QString script = dir.filePath("upload.py");
         const QString mode = dir.filePath("upload.mode");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const auto commands = [&] {
             QList<QJsonObject> out;
@@ -3437,11 +3278,9 @@ exit 1
                         " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travel'),"
                         " ('icloud-shared', 'SH1', '', 'shared', 'Family');"));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files));
@@ -3676,14 +3515,7 @@ exit 1
         AlbumRig rig;
         QVERIFY(rig.start("post_holds"));
         chitra::Backend &backend = *rig.backend;
-        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
-        const QString files = rig.dir.filePath("files");
-        QVERIFY(QDir().mkpath(files));
-        for (const char *name : {"a.jpg", "b.jpg"})
-            QVERIFY(write(files + "/" + name, tinyJpeg()));
-        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg"}, "PARTY");
-        QTRY_VERIFY(backend.uploads()->confirmPost());
-        backend.uploads()->confirm(true);
+        QVERIFY(postToParty(rig, {"a.jpg", "b.jpg"}));
         QTRY_VERIFY(rig.picker()->postingUploads());
         QVERIFY(rig.setMode("exit"));
         backend.refreshNow();
@@ -3700,14 +3532,8 @@ exit 1
         AlbumRig rig;
         QVERIFY(rig.start("post_batches"));
         chitra::Backend &backend = *rig.backend;
-        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
+        QVERIFY(postToParty(rig, {"a.jpg", "b.jpg", "c.jpg"}));
         const QString files = rig.dir.filePath("files");
-        QVERIFY(QDir().mkpath(files));
-        for (const char *name : {"a.jpg", "b.jpg", "c.jpg"})
-            QVERIFY(write(files + "/" + name, tinyJpeg()));
-        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg", files + "/c.jpg"}, "PARTY");
-        QTRY_VERIFY(backend.uploads()->confirmPost());
-        backend.uploads()->confirm(true);
         const QString failed("b.jpg couldn’t be posted to “Party”.");
         QTRY_COMPARE(rig.said.count(failed), 2); // after each batch
         QTest::qWait(100);
@@ -3729,14 +3555,7 @@ exit 1
         AlbumRig rig;
         QVERIFY(rig.start("post_full"));
         chitra::Backend &backend = *rig.backend;
-        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
-        const QString files = rig.dir.filePath("files");
-        QVERIFY(QDir().mkpath(files));
-        for (const char *name : {"a.jpg", "b.jpg", "c.jpg"})
-            QVERIFY(write(files + "/" + name, tinyJpeg()));
-        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg", files + "/c.jpg"}, "PARTY");
-        QTRY_VERIFY(backend.uploads()->confirmPost());
-        backend.uploads()->confirm(true);
+        QVERIFY(postToParty(rig, {"a.jpg", "b.jpg", "c.jpg"}));
         QTRY_COMPARE(backend.errorMessage(), QString("“Party” is full: 1 photos weren’t posted."));
         QVERIFY2(!rig.said.filter("later").size(), qPrintable(rig.said.join('|')));
         QVERIFY(!rig.picker()->posting());
@@ -3748,14 +3567,7 @@ exit 1
         AlbumRig rig;
         QVERIFY(rig.start("post_again"));
         chitra::Backend &backend = *rig.backend;
-        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
-        const QString files = rig.dir.filePath("files");
-        QVERIFY(QDir().mkpath(files));
-        for (const char *name : {"a.jpg", "b.jpg"})
-            QVERIFY(write(files + "/" + name, tinyJpeg()));
-        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg"}, "PARTY");
-        QTRY_VERIFY(backend.uploads()->confirmPost());
-        backend.uploads()->confirm(true);
+        QVERIFY(postToParty(rig, {"a.jpg", "b.jpg"}));
         const QString refused("a.jpg couldn’t be posted to “Party”.");
         QTRY_COMPARE(backend.errorMessage(), refused);
         QVERIFY(!rig.picker()->posting());
@@ -3771,14 +3583,7 @@ exit 1
         AlbumRig rig;
         QVERIFY(rig.start("post_waits"));
         chitra::Backend &backend = *rig.backend;
-        QTRY_VERIFY(backend.canPostFiles() && backend.sharedAlbums().size() == 2);
-        const QString files = rig.dir.filePath("files");
-        QVERIFY(QDir().mkpath(files));
-        for (const char *name : {"a.jpg", "b.jpg"})
-            QVERIFY(write(files + "/" + name, tinyJpeg()));
-        backend.uploads()->addPaths({files + "/a.jpg", files + "/b.jpg"}, "PARTY");
-        QTRY_VERIFY(backend.uploads()->confirmPost());
-        backend.uploads()->confirm(true);
+        QVERIFY(postToParty(rig, {"a.jpg", "b.jpg"}));
         QTRY_VERIFY2(rig.said.contains("1 photos will be posted to “Party” later."), qPrintable(rig.said.join('|')));
         QVERIFY2(!rig.said.filter("Posted").size(), qPrintable(rig.said.join('|')));
         QVERIFY(backend.errorMessage().isEmpty());
@@ -3843,12 +3648,9 @@ exit 1
         QVERIFY(execSql(dbPath, "UPDATE assets SET zone_name = 'SharedSync-1';"
                                 "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
                                 " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip');"));
-        const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString files = dir.filePath("files");
         QVERIFY(QDir().mkpath(files + "/Folder"));
@@ -3889,11 +3691,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         const QString mode = script.left(script.size() - 3) + ".mode";
         chitra::Backend backend(opts, new FakeFilePicker);
@@ -4228,12 +4028,9 @@ exit 1
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
-        const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n"));
         QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
 
@@ -4259,11 +4056,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
         QVERIFY(write(dir.filePath("a.jpg"), tinyJpeg()));
         const auto uploadedFiles = [&] {
@@ -4335,11 +4130,7 @@ exit 1
             chitra::CatalogDb db(dbPath);
             QVERIFY(db.open());
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = "older";
-            a.filename = "older.jpg";
-            a.localDay = 20250910;
+            auto a = fixtures::asset("older", "older.jpg", 20250910);
             a.captureEpochMs = 1757505600000LL; // 2025-09-10
             QVERIFY(fixtures::seedAssets(db, "icloud", {a}));
         }
@@ -4392,15 +4183,9 @@ exit 1
 
         QVector<chitra::LightAsset> assets;
         auto makeAsset = [&](const QString &id, const QString &name, qint64 ts, quint8 flags) {
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = id;
-            a.filename = name;
-            a.captureEpochMs = ts;
-            a.localDay = 20261210;
+            auto a = fixtures::asset(id, name, 20261210, ts, flags);
             a.width = 64;
             a.height = 48;
-            a.flags = flags;
             a.thumbChecksum = "th_" + id;
             a.originalChecksum = "orig_" + id;
             return a;
@@ -4411,49 +4196,25 @@ exit 1
         assets.push_back(makeAsset("photo-cached", "CACHED.JPG", 1796800002000LL, chitra::FlagNone));
         assets.push_back(makeAsset("photo-uncached", "UNCACHED.JPG", 1796800001000LL, chitra::FlagNone));
         QVERIFY(fixtures::seedAssets(db, "icloud", assets));
-        {
-            sqlite3 *raw = nullptr;
-            QCOMPARE(sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw), SQLITE_OK);
-            QCOMPARE(sqlite3_exec(raw, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-uncached';",
-                                  nullptr, nullptr, nullptr), SQLITE_OK);
-            sqlite3_close(raw);
-        }
+        QVERIFY(execSql(QDir(dataDir).filePath("catalog.db"),
+                        "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-uncached';"));
         QVERIFY(!cache.storeBytes("icloud|vid-cached", chitra::CacheTier::Video, "mp4", fakeMp4).isEmpty());
         QVERIFY(!cache.storeBytes("icloud|photo-cached", chitra::CacheTier::Display, "png", pngBytes).isEmpty());
         QVERIFY(!cache.storeBytes("orig_photo-cached", chitra::CacheTier::Original, "png", pngBytes).isEmpty());
 
         const QString fakeSync = dir.filePath("fake-signedout-sync.py");
         const QString stateFile = dir.filePath("auth_state.txt");
-        auto writeBytes = [](const QString &path, const QByteArray &data) {
-            QFile f(path);
-            return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
-        };
-        QVERIFY(writeBytes(stateFile, "needs_login"));
-        QVERIFY(writeBytes(fakeSync, QStringLiteral(
-            "#!/usr/bin/env python3\n"
-            "import json, pathlib, sys\n"
-            "state_file = pathlib.Path(%1)\n"
-            "def emit(o): sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
-            "for raw in sys.stdin:\n"
-            "    raw = raw.strip()\n"
-            "    if not raw: continue\n"
-            "    msg = json.loads(raw)\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        emit({'event': 'hello', 'protocol': 6, 'video_streaming': True})\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        st = state_file.read_text().strip()\n"
-            "        emit({'event': 'auth_state', 'state': st})\n"
-            "    elif cmd == 'open_video':\n"
-            "        emit({'event': 'video_stream_failed', 'request_id': msg.get('request_id'), 'source_id': 'icloud', 'asset_id': msg.get('asset_id')})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        emit({'event': 'shutdown', 'ok': True})\n"
-            "        break\n").arg(QString::fromUtf8(QJsonDocument(QJsonArray{stateFile}).toJson(QJsonDocument::Compact)).mid(1).chopped(1)).toUtf8()));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-
+        QVERIFY(write(stateFile, "needs_login"));
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def auth_resume(msg):
+    emit('auth_state', state=(here / 'auth_state.txt').read_text().strip())
+def open_video(msg):
+    emit('video_stream_failed', request_id=msg.get('request_id'), source_id='icloud', asset_id=msg.get('asset_id'))
+serve(hello={'protocol': 6, 'video_streaming': True}, auth_resume=auth_resume, open_video=open_video)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_COMPARE(backend.authState(), QString("needs_login"));
@@ -4579,8 +4340,8 @@ exit 1
             QCOMPARE(readFile(file), pixel);
             QVERIFY(write(file, "edited"));
         }
-        QCOMPARE(readFile(h.dir.filePath("cache/original/dd/ee/lib-photo.png")), pixel);
-        QCOMPARE(readFile(h.dir.filePath("cache/video/dd/ee/lib-video.png")), pixel);
+        QCOMPARE(readFile(h.dir.filePath("cache/original/lib-photo.png")), pixel);
+        QCOMPARE(readFile(h.dir.filePath("cache/video/lib-video.png")), pixel);
 
         // Signed out with nothing but the cached one here: that one goes, and one line says the rest didn't.
         DownloadHarness offline;
@@ -4604,12 +4365,9 @@ exit 1
                 return false;
             QVector<chitra::LightAsset> assets;
             for (int i = from; i < to; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = source;
-                a.assetId = QString("p%1").arg(i);
+                auto a = fixtures::asset(QString("p%1").arg(i), {}, 20251009, 1760000010000LL - i * 1000,
+                                         chitra::FlagNone, source);
                 a.filename = a.assetId + ".HEIC";
-                a.captureEpochMs = 1760000010000LL - i * 1000;
-                a.localDay = 20251009;
                 if (i == 1)
                     a.flags |= chitra::FlagFavorite;
                 assets.push_back(a);
@@ -4619,9 +4377,6 @@ exit 1
         QVERIFY(seed("icloud", 0, 503));
         QVERIFY(seed("upload", -1, 0)); // the newest: a file still on its way to iCloud
         QVERIFY(seed("icloud_shared", 600, 602)); // two photos of a Shared Album
-        const QString script = dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const auto mode = [&](const char *value) { return write(dir.filePath("favorite.mode"), value); };
         const auto sent = [&] {
             QList<QStringList> ids;
@@ -4633,7 +4388,8 @@ exit 1
         };
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "favorite_sidecar.py", "favorite.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QTRY_VERIFY(backend.canFavorite() && backend.canDelete());
@@ -5179,36 +4935,15 @@ exit 1
         QTemporaryDir dir;
         QVERIFY(QDir().mkpath(dir.filePath("data")));
         QVERIFY(QDir().mkpath(dir.filePath("cache")));
-        const QString fakeSync = dir.filePath("fake-sync");
-        const QString logPath = fakeSync + ".commands";
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "auth = {'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''}\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    with open(sys.argv[0] + '.commands', 'a') as f:\n"
-            "        f.write(json.dumps(msg) + '\\n')\n"
-            "    if msg['cmd'] == 'hello':\n"
-            "        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)\n"
-            "    elif msg['cmd'] == 'auth_resume':\n"
-            "        print(json.dumps(auth), flush=True)\n"
-            "    elif msg['cmd'] == 'shutdown':\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        const auto syncStarts = [&logPath]() {
-            QVector<QJsonObject> out;
-            for (const QByteArray &line : readFile(logPath).split('\n')) {
-                const QJsonObject obj = QJsonDocument::fromJson(line).object();
-                if (obj.value("cmd").toString() == "sync_start")
-                    out << obj;
-            }
-            return out;
-        };
+        const QString logPath = dir.filePath("fake-sync.commands");
+        const auto syncStarts = [&logPath] { return loggedCommands(logPath, "sync_start"); };
 
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+serve(log='fake-sync.commands')
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         // Initial authenticated sync is not focus-triggered.

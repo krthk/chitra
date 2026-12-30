@@ -64,6 +64,17 @@ private:
     QHash<quint64, chitra::MapTileResponse *> m_alive;
 };
 
+// One photo in San Francisco, its thumbnail cached.
+static bool seedGoldenGate(const QString &dataDir, const QString &rootDir) {
+    const QString thumb = QDir(rootDir).filePath("cache/thumbs/sf/01/sf1.png");
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!QDir().mkpath(QFileInfo(thumb).absolutePath()) || !saveSolidPng(thumb, QColor("#e8590c"), 160, 120) || !addICloudSource(db))
+        return false;
+    return fixtures::seedAssets(db, "icloud", {checksumAsset("icloud", "sf-1", "SF.JPG", "cs-sf1", 20260710, 1783641600000LL, {160, 120})})
+        && db.setAssetLocation("icloud", "sf-1", 37.7749, -122.4194)
+        && db.recordCacheEntry("cs-sf1", chitra::CacheTier::Thumb, "thumbs/sf/01/sf1.png", 1024, 1000);
+}
+
 class MapUiTests : public UiTestBase {
     Q_OBJECT
 
@@ -619,17 +630,7 @@ private slots:
             db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
 
             auto mk = [](const QString &aid, const QString &fname, const QString &cs, int day, qint64 ts) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = aid;
-                a.filename = fname;
-                a.thumbChecksum = cs;
-                a.editedChecksum = cs;
-                a.localDay = day;
-                a.captureEpochMs = ts;
-                a.width = 160;
-                a.height = 120;
-                return a;
+                return checksumAsset("icloud", aid, fname, cs, day, ts, {160, 120});
             };
             fixtures::seedAssets(db, "icloud", {
                 mk("sf-1", "GOLDEN_GATE.JPG", "cs-sf1", 20260710, 1783641600000LL),
@@ -918,33 +919,7 @@ private slots:
 
     void mapViewLightThemeBasemap() {
         UiHarness ui;
-        QVERIFY(ui.init("map-light", "en", /*light=*/true, [&](const QString &dataDir, const QString &rootDir) {
-            const QString cacheDir = QDir(rootDir).filePath("cache");
-            QDir().mkpath(cacheDir);
-            const QString sfPath = QDir(cacheDir).filePath("thumbs/sf/01/sf1.png");
-            QDir().mkpath(QFileInfo(sfPath).absolutePath());
-            if (!saveSolidPng(sfPath, QColor("#e8590c"), 160, 120))
-                return false;
-
-            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-            if (!db.open())
-                return false;
-            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = "sf-1";
-            a.filename = "SF.JPG";
-            a.thumbChecksum = "cs-sf1";
-            a.editedChecksum = "cs-sf1";
-            a.localDay = 20260710;
-            a.captureEpochMs = 1783641600000LL;
-            a.width = 160;
-            a.height = 120;
-            fixtures::seedAssets(db, "icloud", {a});
-            db.setAssetLocation("icloud", "sf-1", 37.7749, -122.4194);
-            db.recordCacheEntry("cs-sf1", chitra::CacheTier::Thumb, "thumbs/sf/01/sf1.png", 1024, 1000);
-            return true;
-        }));
+        QVERIFY(ui.init("map-light", "en", /*light=*/true, seedGoldenGate));
 
         click(ui.window, named(ui.root, "navMap"));
         QTRY_COMPARE(ui.backend->activeView(), QString("map"));
@@ -1287,32 +1262,7 @@ private slots:
         QFETCH(bool, light);
         UiHarness ui;
         QVERIFY(ui.init("map-search-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
-                        [&](const QString &dataDir, const QString &rootDir) {
-                            const QString cacheDir = QDir(rootDir).filePath("cache");
-                            QDir().mkpath(cacheDir);
-                            const QString sfPath = QDir(cacheDir).filePath("thumbs/sf/01/sf1.png");
-                            QDir().mkpath(QFileInfo(sfPath).absolutePath());
-                            if (!saveSolidPng(sfPath, QColor("#e8590c"), 160, 120))
-                                return false;
-                            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-                            if (!db.open())
-                                return false;
-                            db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
-                            chitra::LightAsset a;
-                            a.sourceId = "icloud";
-                            a.assetId = "sf-1";
-                            a.filename = "SF.JPG";
-                            a.thumbChecksum = "cs-sf1";
-                            a.editedChecksum = "cs-sf1";
-                            a.localDay = 20260710;
-                            a.captureEpochMs = 1783641600000LL;
-                            a.width = 160;
-                            a.height = 120;
-                            fixtures::seedAssets(db, "icloud", {a});
-                            db.setAssetLocation("icloud", "sf-1", 37.7749, -122.4194);
-                            db.recordCacheEntry("cs-sf1", chitra::CacheTier::Thumb, "thumbs/sf/01/sf1.png", 1024, 1000);
-                            return true;
-                        }));
+                        seedGoldenGate));
 
         click(ui.window, named(ui.root, "navMap"));
         QTRY_COMPARE(ui.backend->activeView(), QString("map"));
@@ -1469,16 +1419,7 @@ private slots:
             if (!db.open())
                 return false;
             db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = "geo-1";
-            a.filename = "paris.jpg";
-            a.thumbChecksum = "cs-geo1";
-            a.editedChecksum = "cs-geo1";
-            a.localDay = 20250601;
-            a.captureEpochMs = 1748779200000LL;
-            a.width = 400;
-            a.height = 300;
+            const auto a = checksumAsset("icloud", "geo-1", "paris.jpg", "cs-geo1", 20250601, 1748779200000LL, {400, 300});
             fixtures::seedAssets(db, "icloud", {a});
             db.setAssetLocation("icloud", "geo-1", 48.8566, 2.3522);
             db.recordCacheEntry("cs-geo1", chitra::CacheTier::Thumb, "thumbs/g1/01/geo1.png", 1024, 1000);

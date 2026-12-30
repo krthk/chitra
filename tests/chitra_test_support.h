@@ -439,6 +439,28 @@ inline bool writeConfig(const chitra::Backend::Options &opts, const QByteArray &
     return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(toml) == toml.size();
 }
 
+// Puts tests/<python> in dir as <name>, a stand-in chitra-sync: what to use as the sync executable.
+// Empty if it can't be written. upload_sidecar.py keeps its queue with chitra-sync's own db.py.
+inline QString copiedSidecar(const QTemporaryDir &dir, const char *python, const QString &name) {
+    qputenv("CHITRA_TEST_SYNC_SRC",
+            QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+    const QString script = dir.filePath(name);
+    return QFile::copy(sourcePath("tests/") + python, script)
+            && QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
+        ? standIn(script) : QString();
+}
+
+// The commands a stand-in sidecar logged, a line of JSON each: all of them, or those of one name.
+inline QList<QJsonObject> loggedCommands(const QString &path, const QString &name = {}) {
+    QList<QJsonObject> out;
+    for (const QByteArray &line : readFile(path).split('\n')) {
+        const QJsonObject command = QJsonDocument::fromJson(line).object();
+        if (!command.isEmpty() && (name.isEmpty() || command.value("cmd").toString() == name))
+            out << command;
+    }
+    return out;
+}
+
 // A signed-in library whose originals "a" to "f" download only when the test says so: the
 // sidecar ignores fetch_assets and acts on lines appended to a control file. "cached" has its
 // original on disk already.
@@ -459,12 +481,8 @@ struct ExportHarness {
             QVector<chitra::LightAsset> assets;
             qint64 capture = 1760000010000LL;
             for (const char *id : {"cached", "a", "b", "c", "d", "e", "f"}) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = id;
+                auto a = fixtures::asset(id, {}, 20251009, capture--);
                 a.filename = a.assetId + ".HEIC";
-                a.captureEpochMs = capture--;
-                a.localDay = 20251009;
                 assets.push_back(a);
             }
             chitra::CacheManager cache(&db, dir.filePath("cache"));
@@ -472,58 +490,13 @@ struct ExportHarness {
                 || cache.storeBytes("icloud|cached", chitra::CacheTier::Original, "heic", "original-cached").isEmpty())
                 return false;
         }
-        const QString fakeSync = dir.filePath("fake-sync");
-        if (!write(control(), "") || !write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys, threading, time\n"
-            "from pathlib import Path\n"
-            "args = sys.argv[1:]\n"
-            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
-            "control = Path(__file__).with_name('control')\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "def act(cmd, arg):\n"
-            "    if cmd == 'ready':\n"
-            "        rel = 'originals/dd/ee/' + arg + '.heic'\n"
-            "        p = cache_dir / rel\n"
-            "        p.parent.mkdir(parents=True, exist_ok=True)\n"
-            "        p.write_bytes(('original-' + arg).encode())\n"
-            "        emit({'event': 'asset_ready', 'asset_id': arg, 'tier': 'original', 'cache_key': 'icloud|' + arg, 'rel_path': rel})\n"
-            "    elif cmd == 'fail':\n"
-            "        emit({'event': 'asset_failed', 'asset_id': arg, 'tier': 'original', 'reason': 'CDN said no'})\n"
-            "    elif cmd == 'auth':\n"
-            "        emit({'event': 'auth_state', 'state': arg, 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "    elif cmd == 'crash':\n"
-            "        os._exit(3)\n"
-            "def follow():\n"
-            "    with control.open() as f:\n"
-            "        while True:\n"
-            "            line = f.readline()\n"
-            "            if line:\n"
-            "                act(*line.split())\n"
-            "            else:\n"
-            "                time.sleep(0.01)\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        threading.Thread(target=follow, daemon=True).start()\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        act('auth', 'authenticated')\n"
-            "    elif cmd == 'fetch_assets':\n"
-            "        with Path(__file__).with_name('fetches').open('a') as f:\n"
-            "            for aid in msg.get('asset_ids', []):\n"
-            "                f.write(f\"{msg.get('tier')} {aid}\\n\")\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n")))
-            return false;
-        if (!QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        if (!write(control(), ""))
             return false;
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+gated(lambda asset, tier: (('original-' + asset).encode(), '.heic'))
+)PY");
         opts.portalService = portalService;
         opts.openUrl = openUrl;
         if (!QDir().mkpath(opts.handoutDir))
@@ -976,76 +949,65 @@ inline bool seedICloudCatalog(const QString &dbPath, const QVector<SyncRow> &row
 // progress event. With idleFirst it sends only an 'idle', and that before the batch, as in a
 // backfill. Returns its launcher, or empty if it couldn't be written.
 inline QString writeBatchSidecar(const QTemporaryDir &dir, const QString &dbPath, bool idleFirst = false) {
-    const QString mock = dir.filePath("mock_sidecar.py");
-    const QString launcher = dir.filePath("chitra-sync");
-    const auto executable = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
-    const bool ok = write(mock, QByteArray(
-        "#!/usr/bin/env python3\n"
-        "import json, os, sqlite3, sys, threading, time\n"
-        "db_path, batch_dir = sys.argv[sys.argv.index('--db') + 1], sys.argv[sys.argv.index('--batches') + 1]\n"
-        "n = 1\n"
-        "def emit(o):\n"
-        "    sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
-        "for line in sys.stdin:\n"
-        "    msg = json.loads(line or '{}')\n"
-        "    cmd = msg.get('cmd')\n"
-        "    if cmd == 'auth_resume' and os.path.exists(os.path.join(batch_dir, 'unreachable')):\n"
-        "        emit({'event': 'auth_state', 'state': 'offline'})\n"
-        "    elif cmd == 'auth_resume' and os.path.exists(os.path.join(batch_dir, 'signed-out')):\n"
-        "        emit({'event': 'auth_state', 'state': 'needs_login'})\n"
-        "    elif cmd in ('auth_resume', 'auth_login'):\n"
-        "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
-        "    elif cmd == 'fetch_assets' and os.path.exists(os.path.join(batch_dir, 'has-thumbs')):\n"
-        "        cache = sys.argv[sys.argv.index('--cache-dir') + 1]\n"
-        "        for asset in msg['asset_ids']:\n"
-        "            rel = 'thumbs/' + asset\n"
-        "            os.makedirs(os.path.join(cache, 'thumbs'), exist_ok=True)\n"
-        "            open(os.path.join(cache, rel), 'w').close()\n"
-        "            con = sqlite3.connect(db_path, timeout=30)\n"
-        "            with con: con.execute(\"INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES (?, 'thumb', ?)\", ('icloud|' + asset, rel))\n"
-        "            con.close()\n"
-        "            emit({'event': 'asset_ready', 'asset_id': asset, 'tier': 'thumb', 'cache_key': 'icloud|' + asset, 'rel_path': rel})\n"
-        "    elif cmd == 'sign_out':\n"
-        "        if msg.get('remove_library'): emit({'event': 'library_cleared'})\n"
-        "        emit({'event': 'auth_state', 'state': 'needs_login'})\n"
-        "    elif cmd == 'sync_start':\n"
-        "        idle_first = '--idle-first' in sys.argv\n"
-        "        emit({'event': 'sync_progress', 'phase': 'idle' if idle_first else 'changes', 'synced': 0, 'total': 0})\n"
-        "        path = os.path.join(batch_dir, 'batch-%d.sql' % n)\n"
-        "        if os.path.exists(path):\n"
-        "            n += 1\n"
-        "            con = sqlite3.connect(db_path, isolation_level=None)\n"
-        "            con.executescript(open(path).read())\n"
-        "            con.close()\n"
-        "            emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
-        "        if not idle_first:\n"
-        "            emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
-        "        people = os.path.join(batch_dir, 'people.sql')\n" // these come after the idle
-        "        if os.path.exists(people):\n"
-        "            emit({'event': 'background_progress', 'phase': 'people', 'done': 0, 'total': 0})\n"
-        "            con = sqlite3.connect(db_path, isolation_level=None)\n"
-        "            con.executescript(open(people).read())\n"
-        "            con.close()\n"
-        "            os.remove(people)\n"
-        "            faces = os.path.exists(os.path.join(batch_dir, 'faces-pending'))\n" // a faces pass that goes on
-        "            emit({'event': 'background_progress', 'phase': 'faces' if faces else '', 'done': 0, 'total': 0})\n"
-        "            if faces and os.path.exists(os.path.join(batch_dir, 'faces-later')):\n" // ...until faces.sql comes
-        "                def faces_pass():\n"
-        "                    path = os.path.join(batch_dir, 'faces.sql')\n"
-        "                    while not os.path.exists(path): time.sleep(0.02)\n"
-        "                    con = sqlite3.connect(db_path, isolation_level=None)\n"
-        "                    con.executescript(open(path).read())\n"
-        "                    con.close()\n"
-        "                    os.remove(path)\n"
-        "                    emit({'event': 'background_progress', 'phase': '', 'done': 0, 'total': 0})\n"
-        "                threading.Thread(target=faces_pass, daemon=True).start()\n"
-        "    elif cmd == 'shutdown':\n"
-        "        break\n"))
-        && QFile::setPermissions(mock, executable)
-        && write(launcher, ("#!/bin/bash\nexec python3 '" + mock + "' --db '" + dbPath + "' --batches '"
-                            + dir.path() + (idleFirst ? "' --idle-first" : "'") + " \"$@\"\n").toUtf8())
-        && QFile::setPermissions(launcher, executable);
-    return ok ? standIn(launcher) : QString();
+    const QByteArray settings = "import sqlite3\ndb_path, idle_first = '" + dbPath.toUtf8() + "', " + (idleFirst ? "True" : "False") + "\n";
+    return fakeSidecar(dir.path(), settings + R"PY(
+def signed_in(msg):
+    emit('auth_state', state='authenticated', apple_id='qa@example.com')
+def auth_resume(msg):
+    if (here / 'unreachable').exists():
+        emit('auth_state', state='offline')
+    elif (here / 'signed-out').exists():
+        emit('auth_state', state='needs_login')
+    else:
+        signed_in(msg)
+def fetch(msg):
+    if not (here / 'has-thumbs').exists():
+        return
+    for asset in msg['asset_ids']:
+        rel = 'thumbs/' + asset
+        (cache / 'thumbs').mkdir(parents=True, exist_ok=True)
+        (cache / rel).write_bytes(b'')
+        con = sqlite3.connect(db_path, timeout=30)
+        with con: con.execute("INSERT OR IGNORE INTO cache_entries (cache_key, tier, rel_path) VALUES (?, 'thumb', ?)", ('icloud|' + asset, rel))
+        con.close()
+        emit('asset_ready', asset_id=asset, tier='thumb', cache_key='icloud|' + asset, rel_path=rel)
+def sign_out(msg):
+    if msg.get('remove_library'): emit('library_cleared')
+    emit('auth_state', state='needs_login')
+def run(path):
+    con = sqlite3.connect(db_path, isolation_level=None)
+    con.executescript(path.read_text())
+    con.close()
+def progress(phase):
+    emit('background_progress', phase=phase, done=0, total=0)
+def faces_pass():
+    path = here / 'faces.sql'
+    while not path.exists(): time.sleep(0.02)
+    run(path)
+    path.unlink()
+    progress('')
+n = 1
+def sync_start(msg):
+    global n
+    emit('sync_progress', phase='idle' if idle_first else 'changes', synced=0, total=0)
+    path = here / ('batch-%d.sql' % n)
+    if path.exists():
+        n += 1
+        run(path)
+        emit('catalog_batch', inserted=1, updated=0, deleted=0)
+    if not idle_first:
+        emit('sync_progress', phase='idle', synced=0, total=0)
+    people = here / 'people.sql' # these come after the idle
+    if people.exists():
+        progress('people')
+        run(people)
+        people.unlink()
+        faces = (here / 'faces-pending').exists() # a faces pass that goes on
+        progress('faces' if faces else '')
+        if faces and (here / 'faces-later').exists(): # ...until faces.sql comes
+            threading.Thread(target=faces_pass, daemon=True).start()
+serve(auth_resume=auth_resume, auth_login=signed_in, fetch_assets=fetch, sign_out=sign_out, sync_start=sync_start)
+)PY", QStringLiteral("mock_sidecar.py"));
 }
 
 
@@ -1080,13 +1042,8 @@ inline QStringList referenceRows(const QVector<chitra::LightAsset> &assets, int 
 }
 
 inline chitra::LightAsset lightAsset(const QString &id, int localDay, qint64 captureMs, bool favorite = false) {
-    chitra::LightAsset a;
-    a.sourceId = QStringLiteral("icloud");
-    a.assetId = id;
-    a.localDay = localDay;
-    a.captureEpochMs = captureMs;
+    auto a = fixtures::asset(id, {}, localDay, captureMs, favorite ? chitra::FlagFavorite : chitra::FlagNone);
     a.thumbChecksum = QStringLiteral("t-") + id;
-    a.flags = favorite ? chitra::FlagFavorite : chitra::FlagNone;
     return a;
 }
 
@@ -1343,41 +1300,17 @@ struct ViewportThumbFixture {
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVector<chitra::LightAsset> assets;
             for (int i = 1; i <= 6; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = QByteArray("p") + QByteArray::number(i);
+                auto a = fixtures::asset(QByteArray("p") + QByteArray::number(i), {}, 20251001 + (i - 1));
                 a.filename = a.assetId + ".HEIC";
-                a.localDay = 20251001 + (i - 1);
                 a.captureEpochMs = QDateTime(QDate(a.localDay / 10000, a.localDay / 100 % 100, a.localDay % 100),
                                              QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
                 assets.push_back(a);
             }
             QVERIFY(fixtures::seedAssets(db, "icloud", assets, {{"p3", cached}}));
         }
-        const QByteArray script = QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "def emit(o):\n"
-            "    sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    open(sys.argv[1], 'a').write(json.dumps(msg) + '\\n')\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        emit({'event': 'shutdown', 'ok': True}); break\n");
-        // The sidecar is started with the log path inserted as argv[1] by this wrapper.
-        const QString inner = dir.filePath("fake-inner.py");
-        QVERIFY(write(inner, script));
-        const QString wrapper = dir.filePath("fake-sync");
-        QVERIFY(write(wrapper, "#!/bin/sh\nexec python3 '" + inner.toUtf8() + "' '" + logPath().toUtf8() + "'\n"));
-        QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(wrapper);
+        opts.syncExecutable = fakeSidecar(dir.path(), "serve(log='sidecar_cmds.jsonl')\n");
     }
 
     QString logPath() const { return dir.filePath("sidecar_cmds.jsonl"); }
@@ -1615,22 +1548,19 @@ struct ProposalRig {
         opts = backendOptions(dir);
         if (!QDir().mkpath(opts.dataDir))
             return false;
-        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db"), script = dir.filePath("upload.py");
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
         {
             chitra::CatalogDb db(dbPath);
             if (!db.open())
                 return false;
         }
-        qputenv("CHITRA_TEST_SYNC_SRC",
-                QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
         if (!execSql(dbPath, "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos');"
                              "INSERT INTO assets (source_id, asset_id, master_id, zone_name, capture_epoch_ms, local_day)"
                              " VALUES ('icloud', 'P1', 'P1', 'PrimarySync', 1757678400000, 20250912),"
                              " ('icloud', 'P2', 'P2', 'PrimarySync', 1757678300000, 20250912);")
-            || !QFile::copy(sourcePath("tests/upload_sidecar.py"), script)
-            || !QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
+            || opts.syncExecutable.isEmpty()
             || !writeConfig(opts, "[icloud]\nwrites = true\n") || !setMode(mode))
             return false;
         backend = std::make_unique<chitra::Backend>(opts, new FakeFilePicker);
@@ -1656,7 +1586,6 @@ struct AlbumRig {
     QString dbPath() const { return QDir(opts.dataDir).filePath("catalog.db"); }
     bool start(const QByteArray &mode = {}, const QByteArray &extraSql = {}, bool writes = true) {
         opts = backendOptions(dir);
-        const QString script = dir.filePath("upload.py");
         if (!QDir().mkpath(opts.dataDir))
             return false;
         {
@@ -1664,10 +1593,8 @@ struct AlbumRig {
             if (!db.open())
                 return false;
         }
-        qputenv("CHITRA_TEST_SYNC_SRC",
-                QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
         const QByteArray sql =
             "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud Photos'),"
             " ('icloud_shared', 'icloud_shared', 'Shared'), ('upload', 'upload', 'Uploads');"
@@ -1692,8 +1619,7 @@ struct AlbumRig {
             "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES"
             " ('icloud', 'TRIP', 'P4'), ('icloud_shared', 'SH1', 'SALB');";
         if (!execSql(dbPath(), sql + extraSql)
-            || !QFile::copy(sourcePath("tests/upload_sidecar.py"), script)
-            || !QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
+            || opts.syncExecutable.isEmpty()
             || !writeConfig(opts, writes ? "[icloud]\nwrites = true\n" : "[icloud]\nwrites = false\n") || !setMode(mode))
             return false;
         backend = std::make_unique<chitra::Backend>(opts, new FakeFilePicker);

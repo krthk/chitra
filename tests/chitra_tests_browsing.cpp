@@ -771,12 +771,7 @@ private slots:
         snap->setSkeleton({{20250315, 3}, {20250310, 2}});
         QVector<chitra::LightAsset> assets;
         for (int i = 0; i < 5; ++i) {
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = QString("p%1").arg(i);
-            a.localDay = i < 3 ? 20250315 : 20250310;
-            a.captureEpochMs = 1000000 - i * 1000;
-            assets.push_back(a);
+            assets << fixtures::asset(QString("p%1").arg(i), {}, i < 3 ? 20250315 : 20250310, 1000000 - i * 1000);
         }
         chitra::GridPhotos loaded;
         for (int i = 0; i < 3; ++i) {
@@ -963,21 +958,15 @@ private slots:
         while (items.size() < kDated) {
             const int perDay = qMin(1 + (dayIndex * 37) % 120, kDated - int(items.size()));
             for (int k = 0; k < perDay; ++k) {
-                chitra::LightAsset a;
-                a.sourceId = QStringLiteral("icloud");
-                a.assetId = QString::number(items.size());
-                a.localDay = dayNumber(day);
-                a.captureEpochMs = qint64(dayIndex) * -86400000LL - k;
+                auto a = fixtures::asset(QString::number(items.size()), {}, dayNumber(day),
+                                         qint64(dayIndex) * -86400000LL - k);
                 items.push_back(std::move(a));
             }
             day = day.addDays(-1 - (dayIndex % 3));
             ++dayIndex;
         }
         for (int k = 0; k < kUndated; ++k) {
-            chitra::LightAsset a;
-            a.sourceId = QStringLiteral("icloud");
-            a.assetId = QStringLiteral("undated-%1").arg(k);
-            a.captureEpochMs = -k;
+            auto a = fixtures::asset(QStringLiteral("undated-%1").arg(k), {}, 0, -k);
             items.push_back(std::move(a));
         }
         chitra::PhotoRowModel model;
@@ -1485,15 +1474,11 @@ private slots:
         QVERIFY(QDir().mkpath(dir.filePath("data")));
         QVERIFY(QDir().mkpath(dir.filePath("cache")));
         const QString dbPath = dir.filePath("data/catalog.db");
-        chitra::LightAsset a;
-        a.sourceId = QStringLiteral("icloud");
-        a.assetId = QStringLiteral("p1");
-        a.filename = QStringLiteral("IMG_1.JPG");
+        auto a = fixtures::asset(QStringLiteral("p1"), QStringLiteral("IMG_1.JPG"), 20261205,
+                                 QDateTime(QDate(2026, 12, 5), QTime(14, 30), QTimeZone::UTC).toMSecsSinceEpoch());
         a.width = 4000;
         a.height = 3000;
-        a.captureEpochMs = QDateTime(QDate(2026, 12, 5), QTime(14, 30), QTimeZone::UTC).toMSecsSinceEpoch();
         a.addedEpochMs = QDateTime(QDate(2026, 12, 6), QTime(9, 0), QTimeZone::UTC).toMSecsSinceEpoch();
-        a.localDay = 20261205;
         {
             chitra::CatalogDb db(dbPath);
             QVERIFY(db.open());

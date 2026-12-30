@@ -384,37 +384,29 @@ private slots:
         QVERIFY(ui.snapshot("grid"));
 
         // Read-only: Del, Backspace and F do nothing, and the menu offers neither.
-        auto dialogOpen = [&] {
-            auto *d = ui.window->findChild<QObject *>("deleteDialog");
-            return d && d->property("opened").toBool();
-        };
-        auto menuOpen = [&] {
-            auto *p = ui.window->findChild<QObject *>("contextMenu");
-            return p && p->property("opened").toBool();
-        };
         ui.backend->setFocusedIndex(1);
         pressKey(ui.window, Qt::Key_Delete);
         pressKey(ui.window, Qt::Key_Backspace);
         pressKey(ui.window, Qt::Key_F);
         QTest::qWait(100);
-        QVERIFY(!dialogOpen());
+        QVERIFY(!popupOpen(ui, "deleteDialog"));
         QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
         pressKey(ui.window, Qt::Key_Menu);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         for (const char *item : {"contextMenuItem_delete", "contextMenuItem_favorite"})
             QVERIFY2(!named(ui.root, item) || !named(ui.root, item)->isVisible(), item);
         // What only reads the photo stays: iCloud still holds it.
         for (const char *item : {"contextMenuItem_openWith", "contextMenuItem_copy", "contextMenuItem_export"})
             QVERIFY2(named(ui.root, item) && named(ui.root, item)->isVisible(), item);
         pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         // The viewer opens it, and offers no delete there either.
         pressKey(ui.window, Qt::Key_Return);
         QTRY_VERIFY(ui.backend->viewerOpen());
         QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("2019-03-0"));
         pressKey(ui.window, Qt::Key_Delete);
         QTest::qWait(100);
-        QVERIFY(!dialogOpen());
+        QVERIFY(!popupOpen(ui, "deleteDialog"));
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!ui.backend->viewerOpen());
 
@@ -424,10 +416,10 @@ private slots:
         ui.backend->setFocusedIndex(0);
         const QString deleted = ui.backend->rowModel()->assetAt(0).value("assetId").toString();
         pressKey(ui.window, Qt::Key_Delete);
-        QTRY_VERIFY(dialogOpen());
+        QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
         // A photo deleted here joins the view at once, without a date until a sync brings one.
         click(ui.window, named(ui.root, "deleteConfirmButton"));
-        QTRY_VERIFY(!dialogOpen());
+        QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
         QTRY_COMPARE(row->property("count").toInt(), 4);
         click(ui.window, row);
         QTRY_COMPARE(ui.backend->totalCount(), 4);
@@ -798,19 +790,8 @@ private slots:
         });
         // A signed-in sidecar that never answers, so the display JPEGs these drags ask for
         // stay downloading.
-        const QString fakeSync = ui.dir.filePath("fake-sync");
-        QVERIFY(writeFile(fakeSync,
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    if msg.get('cmd') == 'hello':\n"
-            "        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)\n"
-            "    elif msg.get('cmd') == 'auth_resume':\n"
-            "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com', 'hint': ''}), flush=True)\n"
-            "    elif msg.get('cmd') == 'shutdown':\n"
-            "        break\n"));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString fakeSync = fakeSidecar(ui.dir.path(), "serve(auth_resume=lambda msg: auth(apple_id='qa@example.com'))\n");
+        QVERIFY(!fakeSync.isEmpty());
         QVERIFY(ui.init("workflow-drag-out-wait", "en", false, seedCachedICloudPhotos, fakeSync, true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         int launches = 0;
@@ -867,32 +848,21 @@ private slots:
             if (QTest::currentTestFailed())
                 ui.snapshot("failure");
         });
-        const QString fakeSync = ui.dir.filePath("fake-sync");
-        QVERIFY(writeFile(fakeSync,
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "from pathlib import Path\n"
-            "cache_dir = Path(sys.argv[sys.argv.index('--cache-dir') + 1])\n"
-            "def emit(obj):\n"
-            "    print(json.dumps(obj), flush=True)\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    if msg.get('cmd') == 'hello':\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
-            "    elif msg.get('cmd') == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com', 'hint': ''})\n"
-            "    elif msg.get('cmd') == 'fetch_assets' and msg.get('tier') == 'original':\n"
-            "        for aid in msg['asset_ids']:\n"
-            "            if aid == 'cloud-0':\n"
-            "                emit({'event': 'asset_failed', 'asset_id': aid, 'tier': 'original', 'reason': 'Download returned no data'})\n"
-            "                continue\n"
-            "            rel = 'originals/dd/ee/' + aid + '.heic'\n"
-            "            (cache_dir / rel).parent.mkdir(parents=True, exist_ok=True)\n"
-            "            (cache_dir / rel).write_bytes(aid.encode())\n"
-            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'original', 'cache_key': 'icloud|' + aid, 'rel_path': rel})\n"
-            "    elif msg.get('cmd') == 'shutdown':\n"
-            "        break\n"));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString fakeSync = fakeSidecar(ui.dir.path(), R"PY(
+def fetch(msg):
+    if msg['tier'] != 'original':
+        return
+    for asset in msg['asset_ids']:
+        if asset == 'cloud-0':
+            emit('asset_failed', asset_id=asset, tier='original', reason='Download returned no data')
+            continue
+        rel = f'originals/dd/ee/{asset}.heic'
+        (cache / rel).parent.mkdir(parents=True, exist_ok=True)
+        (cache / rel).write_bytes(asset.encode())
+        emit('asset_ready', asset_id=asset, tier='original', cache_key='icloud|' + asset, rel_path=rel)
+serve(auth_resume=lambda msg: auth(apple_id='qa@example.com'), fetch_assets=fetch)
+)PY");
+        QVERIFY(!fakeSync.isEmpty());
         QVERIFY(ui.init("workflow-export-failure", "en", false, seedCachedICloudPhotos, fakeSync, true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         for (const char *id : {"icloud|cloud-0", "icloud|cloud-1", "icloud|cloud-2"}) {
@@ -973,7 +943,6 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // 5. View-switch & reflow combinations: Favorites -> scrubber jump -> viewer step -> All Photos -> sidebar collapse -> scrubber jump.
     // #498: a control shows its tooltip under a resting pointer without setting hoverEnabled itself,
     // whatever the desktop's Qt theme says about hover. This platform's theme says no.
     void tooltipsDoNotNeedADesktopThemeWithHover() {
@@ -1049,9 +1018,6 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // 6. End-to-end iCloud UI states via mock JSONL sidecar:
-    //    needs_login -> Sign In dialog -> needs_2fa auto-open -> 2FA submit -> authenticated + sync progress
-    //    -> adp_blocked Retry -> Sign Out in Diagnostics, plus media glyphs and LIVE badges.
     // Adding to iCloud from the window (F3.7, Q29): a drop shows the hint, then the file as a
     // placeholder drawn from the file itself, with its badge and an Undo toast; Ctrl+Z, the
     // toast's Undo, a paste of image data and Ctrl+Shift+I all work from the keyboard. The
@@ -1413,24 +1379,19 @@ private slots:
     void uploadDropHintFollowsTheSharedAlbumList() {
         QFETCH(bool, replaces);
         UiHarness ui;
-        const QString script = ui.dir.filePath("sidecar.py");
-        QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
-                                  "import json, sys\n"
-                                  "def emit(obj):\n"
-                                  "    print(json.dumps(obj), flush=True)\n"
-                                  "resumes = 0\n"
-                                  "for line in sys.stdin:\n"
-                                  "    msg = json.loads(line)\n"
-                                  "    if msg.get('cmd') == 'hello':\n"
-                                  "        emit({'event': 'hello', 'id': msg['id'], 'protocol': 8, 'ok': True})\n"
-                                  "    elif msg.get('cmd') == 'auth_resume':\n"
-                                  "        resumes += 1\n"
-                                  "        if resumes == 1:\n"
-                                  "            emit({'event': 'auth_state', 'state': 'authenticated'})\n"
-                                  "            emit({'event': 'capabilities', 'canUpload': True, 'canAlbums': True})\n"
-                                  "        else:\n"
-                                  "            emit({'event': 'albums_updated'})\n"));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString script = fakeSidecar(ui.dir.path(), R"PY(
+resumes = 0
+def resume(msg):
+    global resumes
+    resumes += 1
+    if resumes == 1:
+        auth(apple_id='')
+        emit('capabilities', canUpload=True, canAlbums=True)
+    else:
+        emit('albums_updated')
+serve(auth_resume=resume)
+)PY");
+        QVERIFY(!script.isEmpty());
         QVERIFY(ui.init("upload-hint-list", "en", false, [&](const QString &dataDir, const QString &) {
             {
                 chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
@@ -1568,7 +1529,6 @@ private slots:
         settle(ui.window);
 
         // Everything is inside the dialog, and the dialog inside the window.
-        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); };
         const QRectF frame = sceneRect(qvariant_cast<QQuickItem *>(dialog->property("background")));
         QVERIFY(QRectF(QPointF(), QSizeF(size)).contains(frame));
         QRectF above;
@@ -3837,7 +3797,6 @@ private slots:
         ui.backend->albumProposal()->propose(QString(255, QChar(0x9F98)), ids, {}, [](const QString &) {});
         QTRY_VERIFY(dialog->property("opened").toBool());
         settle(ui.window);
-        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())); };
         const QRectF frame = sceneRect(qvariant_cast<QQuickItem *>(dialog->property("background")));
         QVERIFY(QRectF(0, 0, 720, 480).contains(frame));
         auto *title = named(ui.root, "albumProposalTitle");
@@ -3920,13 +3879,8 @@ private slots:
         const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
         auto seed = [](const QString &data, const QString &root) {
             if (!seedInfoCatalog(data, root)) return false;
-            sqlite3 *db = nullptr;
-            if (sqlite3_open(QDir(data).filePath("catalog.db").toUtf8().constData(), &db) != SQLITE_OK) return false;
-            const int result = sqlite3_exec(db,
-                "UPDATE masters SET item_type='video' WHERE master_id=(SELECT master_id FROM assets WHERE asset_id='info-1');",
-                nullptr, nullptr, nullptr);
-            sqlite3_close(db);
-            return result == SQLITE_OK;
+            return execCatalog(data,
+                "UPDATE masters SET item_type='video' WHERE master_id=(SELECT master_id FROM assets WHERE asset_id='info-1');");
         };
         QVERIFY(mode("hold"));
         QVERIFY(ui.init(QStringLiteral("workflow-favorite-%1-%2").arg(language, light ? "light" : "dark"),
@@ -4163,17 +4117,7 @@ private slots:
             db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0});
 
             auto mk = [](const QString &sid, const QString &aid, const QString &cs, int day, qint64 ts) {
-                chitra::LightAsset a;
-                a.sourceId = sid;
-                a.assetId = aid;
-                a.filename = aid + ".jpg";
-                a.thumbChecksum = cs;
-                a.editedChecksum = cs;
-                a.localDay = day;
-                a.captureEpochMs = ts;
-                a.width = 120;
-                a.height = 90;
-                return a;
+                return checksumAsset(sid, aid, aid + ".jpg", cs, day, ts, {120, 90});
             };
             fixtures::seedAssets(db, "icloud", {
                 mk("icloud", "all-only", "cs-all", 20260701, 1782864000000LL),
@@ -4451,17 +4395,7 @@ private slots:
             db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0});
 
             auto mk = [](const QString &sid, const QString &aid, const QString &cs, int day, qint64 ts) {
-                chitra::LightAsset a;
-                a.sourceId = sid;
-                a.assetId = aid;
-                a.filename = aid + ".jpg";
-                a.thumbChecksum = cs;
-                a.editedChecksum = cs;
-                a.localDay = day;
-                a.captureEpochMs = ts;
-                a.width = 80;
-                a.height = 80;
-                return a;
+                return checksumAsset(sid, aid, aid + ".jpg", cs, day, ts, {80, 80});
             };
             fixtures::seedAssets(db, "icloud", {
                 mk("icloud", "u-old1", "cs-a1", 20240101, 1704067200000LL),
@@ -4801,10 +4735,6 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 3);
 
         auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
-        auto menuOpen = [&]() -> bool {
-            auto *p = menuPopup();
-            return p && p->property("opened").toBool();
-        };
         auto checkMenuInWindow = [&](const char *where) {
             auto *popup = menuPopup();
             QVERIFY2(popup != nullptr, where);
@@ -4836,7 +4766,7 @@ private slots:
         QVERIFY(tile1);
 
         rightClick(ui.window, tile1);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         QCOMPARE(ui.backend->focusedIndex(), 1);
         checkMenuInWindow("gallery-single");
         auto *infoItem = named(ui.root, "contextMenuItem_info");
@@ -4857,7 +4787,7 @@ private slots:
 
         // Click Get Info -> closes menu and opens info drawer showing tile 1.
         click(ui.window, infoItem);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_VERIFY(ui.backend->info()->isOpen());
         QTRY_COMPARE(ui.backend->info()->details().value("key").toString(), QString("icloud|info-1"));
 
@@ -4865,12 +4795,12 @@ private slots:
         QQuickItem *tile0 = waitTile("icloud|info-0");
         QVERIFY(tile0);
         rightClick(ui.window, tile0);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         QCOMPARE(ui.backend->focusedIndex(), 0);
         favItem = named(ui.root, "contextMenuItem_favorite");
         QVERIFY(favItem && favItem->isVisible() && favItem->isEnabled());
         click(ui.window, favItem);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_COMPARE(ui.backend->favoritesCount(), 1);
         QVERIFY(ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
         QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
@@ -4880,9 +4810,9 @@ private slots:
         tile0 = waitTile("icloud|info-0");
         QVERIFY(tile0);
         rightClick(ui.window, tile0);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_copy"));
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_VERIFY(!QGuiApplication::clipboard()->image().isNull());
         const QColor copiedPixel = QGuiApplication::clipboard()->image().pixelColor(10, 10);
         QVERIFY2(copiedPixel.red() > 150 && copiedPixel.green() < 100, "Copied wrong photo pixels");
@@ -4892,9 +4822,9 @@ private slots:
         tile0 = waitTile("icloud|info-0");
         QVERIFY(tile0);
         rightClick(ui.window, tile0);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_export"));
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_VERIFY(ui.window->findChild<QObject *>("exportDialog")->property("opened").toBool());
         settle(ui.window);
         QCOMPARE(ui.backend->exporter()->photoCount(), 1);
@@ -4910,14 +4840,14 @@ private slots:
         QQuickItem *tile2 = waitTile("icloud|info-2");
         QVERIFY(tile0 && tile1 && tile2);
         rightClick(ui.window, tile0);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_select"));
         QTRY_COMPARE(ui.backend->selectedCount(), 1);
         click(ui.window, tile1, Qt::ControlModifier);
         QTRY_COMPARE(ui.backend->selectedCount(), 2);
 
         rightClick(ui.window, tile1);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         QCOMPARE(ui.backend->selectedCount(), 2);
         QVERIFY(!named(ui.root, "contextMenuItem_open"));
         for (const char *action : {"contextMenuItem_favorite", "contextMenuItem_copy", "contextMenuItem_export",
@@ -4926,7 +4856,7 @@ private slots:
         auto *clearSelItem = named(ui.root, "contextMenuItem_clearSelection");
         QVERIFY(clearSelItem && clearSelItem->isVisible());
         click(ui.window, clearSelItem);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_COMPARE(ui.backend->selectedCount(), 0);
 
         // Re-select 0 & 1, then right-click tile 2 (outside selection) -> clears selection and focuses tile 2.
@@ -4934,17 +4864,17 @@ private slots:
         click(ui.window, tile1, Qt::ControlModifier);
         QTRY_COMPARE(ui.backend->selectedCount(), 2);
         rightClick(ui.window, tile2);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         QCOMPARE(ui.backend->selectedCount(), 0);
         QCOMPARE(ui.backend->focusedIndex(), 2);
         QVERIFY(named(ui.root, "contextMenuItem_open"));
         pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
 
         // 5. Keyboard open (Shift+F10), arrow navigation, Enter to Open viewer on tile 0.
         ui.backend->setFocusedIndex(0);
         pressKey(ui.window, Qt::Key_F10, Qt::ShiftModifier);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         checkMenuInWindow("gallery-keyboard");
         auto *kbOpen = named(ui.root, "contextMenuItem_open");
         auto *kbInfo = named(ui.root, "contextMenuItem_info");
@@ -4955,7 +4885,7 @@ private slots:
         pressKey(ui.window, Qt::Key_Up);
         QTRY_VERIFY(kbOpen->hasActiveFocus());
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_VERIFY(ui.backend->viewerOpen());
         QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-0"));
 
@@ -4966,7 +4896,7 @@ private slots:
         QVERIFY(viewerCanvas);
         // Right-click near bottom-right corner to also verify viewport edge clamping.
         rightClick(ui.window, viewerCanvas, QPointF(viewerCanvas->width() - 12, viewerCanvas->height() - 12));
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         checkMenuInWindow("viewer-corner-clamp");
         QVERIFY(!named(ui.root, "contextMenuItem_open"));
         QVERIFY(named(ui.root, "contextMenuItem_info"));
@@ -4981,34 +4911,34 @@ private slots:
         auto *viewerZoom = named(ui.root, "viewerZoom");
         QVERIFY(viewerZoom && !viewerZoom->property("userZoomed").toBool());
         click(ui.window, named(ui.root, "contextMenuItem_zoomToggle"));
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_VERIFY(viewerZoom->property("userZoomed").toBool());
 
         // Keyboard Menu key in viewer opens menu; Escape closes only the menu (not zoom or viewer).
         pressKey(ui.window, Qt::Key_Menu);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QVERIFY(ui.backend->viewerOpen());
         QVERIFY(viewerZoom->property("userZoomed").toBool());
 
         rightClick(ui.window, viewerCanvas);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_zoomToggle"));
         QTRY_VERIFY(!viewerZoom->property("userZoomed").toBool());
 
         // Unfavorite from viewer context menu.
         rightClick(ui.window, viewerCanvas);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_favorite"));
         QTRY_COMPARE(ui.backend->favoritesCount(), 0);
         QVERIFY(!ui.backend->database()->getAsset("icloud", "info-0")->isFavorite());
 
         // Show in Places from viewer context menu.
         rightClick(ui.window, viewerCanvas);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_showOnMap"));
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_COMPARE(ui.backend->activeView(), QString("map"));
         QVERIFY(!ui.backend->viewerOpen());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
@@ -5024,16 +4954,10 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 3);
         QVERIFY(!ui.backend->canFavorite());
 
-        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
-        auto menuOpen = [&]() -> bool {
-            auto *p = menuPopup();
-            return p && p->property("opened").toBool();
-        };
-
         QQuickItem *tile0 = nullptr;
         QTRY_VERIFY((tile0 = ui.visibleTile("icloud|info-0")) != nullptr);
         rightClick(ui.window, tile0);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         QVERIFY(named(ui.root, "contextMenuItem_open"));
         QVERIFY(named(ui.root, "contextMenuItem_info"));
         QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
@@ -5044,12 +4968,12 @@ private slots:
         auto *viewerCanvas = named(ui.root, "viewerCanvas");
         QVERIFY(viewerCanvas);
         rightClick(ui.window, viewerCanvas);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         QVERIFY(named(ui.root, "contextMenuItem_info"));
         QVERIFY(!named(ui.root, "contextMenuItem_favorite"));
         QVERIFY(!named(ui.root, "contextMenuItem_delete"));
         pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QVERIFY(ui.backend->viewerOpen());
 
         // Del and Backspace do nothing when writes are off.
@@ -5077,14 +5001,8 @@ private slots:
         auto seed = [](const QString &data, const QString &root) {
             if (!seedInfoCatalog(data, root))
                 return false;
-            sqlite3 *db = nullptr;
-            if (sqlite3_open(QDir(data).filePath("catalog.db").toUtf8().constData(), &db) != SQLITE_OK)
-                return false;
-            const int result = sqlite3_exec(db,
-                "UPDATE masters SET item_type='video' WHERE master_id=(SELECT master_id FROM assets WHERE asset_id='info-1');",
-                nullptr, nullptr, nullptr);
-            sqlite3_close(db);
-            return result == SQLITE_OK;
+            return execCatalog(data,
+                "UPDATE masters SET item_type='video' WHERE master_id=(SELECT master_id FROM assets WHERE asset_id='info-1');");
         };
         QVERIFY(ui.init(QStringLiteral("workflow-delete-%1-%2").arg(language, light ? "light" : "dark"),
                         language, light, seed, script, true));
@@ -5092,31 +5010,9 @@ private slots:
         QTRY_VERIFY(ui.backend->canDelete());
         QTRY_COMPARE(ui.backend->totalCount(), 3);
 
-        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
-        auto menuOpen = [&]() -> bool {
-            auto *p = menuPopup();
-            return p && p->property("opened").toBool();
-        };
-        auto deleteDialog = [&]() -> QObject * { return ui.window->findChild<QObject *>("deleteDialog"); };
-        auto dialogOpen = [&]() -> bool {
-            auto *d = deleteDialog();
-            return d && d->property("opened").toBool();
-        };
         auto isDeletedInDb = [&](const char *assetId) -> bool {
-            sqlite3 *db = nullptr;
-            if (sqlite3_open(ui.dir.filePath("data/catalog.db").toUtf8().constData(), &db) != SQLITE_OK)
-                return false;
-            sqlite3_stmt *stmt = nullptr;
-            bool deleted = false;
-            if (sqlite3_prepare_v2(db, "SELECT is_deleted FROM assets WHERE source_id='icloud' AND asset_id=?1;",
-                                   -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, assetId, -1, SQLITE_STATIC);
-                if (sqlite3_step(stmt) == SQLITE_ROW)
-                    deleted = sqlite3_column_int(stmt, 0) != 0;
-                sqlite3_finalize(stmt);
-            }
-            sqlite3_close(db);
-            return deleted;
+            return queryCatalog(ui.dir.filePath("data"), QByteArray("SELECT is_deleted FROM assets WHERE source_id='icloud' AND asset_id='")
+                                                       + assetId + '\'') == "1";
         };
         auto waitTile = [&](const QString &key) -> QQuickItem * {
             settle(ui.window);
@@ -5134,12 +5030,12 @@ private slots:
         tile0 = waitTile("icloud|info-0");
         QVERIFY(tile0);
         rightClick(ui.window, tile0);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         auto *delMenuItem = named(ui.root, "contextMenuItem_delete");
         QVERIFY(delMenuItem && delMenuItem->isVisible() && delMenuItem->isEnabled());
         click(ui.window, delMenuItem);
-        QTRY_VERIFY(!menuOpen());
-        QTRY_VERIFY(dialogOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
+        QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
         auto *cancelBtn = named(ui.root, "deleteCancelButton");
         auto *confirmBtn = named(ui.root, "deleteConfirmButton");
         auto *dlgText = named(ui.root, "deleteDialogText");
@@ -5149,7 +5045,7 @@ private slots:
         QTRY_VERIFY(cancelBtn->hasActiveFocus());
         QVERIFY(ui.snapshot("delete-dialog"));
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_VERIFY(!dialogOpen());
+        QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
         QCOMPARE(ui.backend->totalCount(), 3);
         QVERIFY(!isDeletedInDb("info-0"));
         QVERIFY(!QFile::exists(ui.dir.filePath("favorite.commands")));
@@ -5157,11 +5053,11 @@ private slots:
         // 2. Held failure: disables concurrent writes while pending, preserves photo and DB on failure.
         QVERIFY(mode("hold-fail"));
         rightClick(ui.window, waitTile("icloud|info-0"));
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_delete"));
-        QTRY_VERIFY(dialogOpen());
+        QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
         click(ui.window, named(ui.root, "deleteConfirmButton"));
-        QTRY_VERIFY(!dialogOpen());
+        QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
         QTRY_VERIFY(ui.backend->deleteTarget().value("pending").toBool());
         QVERIFY(!ui.backend->deleteTarget().value("enabled").toBool());
         QVERIFY(!ui.backend->favoriteTarget().value("enabled").toBool());
@@ -5176,11 +5072,11 @@ private slots:
         QVERIFY(QFile::remove(ui.dir.filePath("favorite.release")));
         QVERIFY(mode("success"));
         rightClick(ui.window, waitTile("icloud|info-0"));
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_delete"));
-        QTRY_VERIFY(dialogOpen());
+        QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
         click(ui.window, named(ui.root, "deleteConfirmButton"));
-        QTRY_VERIFY(!dialogOpen());
+        QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
         QTRY_COMPARE(ui.backend->totalCount(), 2);
         QVERIFY(isDeletedInDb("info-0"));
         QCOMPARE(ui.backend->rowModel()->indexForKey("icloud|info-0"), -1);
@@ -5194,15 +5090,15 @@ private slots:
         auto *viewerCanvas = named(ui.root, "viewerCanvas");
         QVERIFY(viewerCanvas);
         rightClick(ui.window, viewerCanvas);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         QVERIFY(named(ui.root, "contextMenuItem_delete"));
         pressKey(ui.window, Qt::Key_Escape);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
 
         pressKey(ui.window, Qt::Key_Delete);
-        QTRY_VERIFY(dialogOpen());
+        QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
         click(ui.window, named(ui.root, "deleteConfirmButton"));
-        QTRY_VERIFY(!dialogOpen());
+        QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
         QTRY_COMPARE(ui.backend->totalCount(), 1);
         QVERIFY(isDeletedInDb("info-1"));
         QVERIFY(ui.backend->viewerOpen());
@@ -5210,9 +5106,9 @@ private slots:
 
         // 5. Deleting the last item in the viewer closes the viewer cleanly.
         pressKey(ui.window, Qt::Key_Delete);
-        QTRY_VERIFY(dialogOpen());
+        QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
         click(ui.window, named(ui.root, "deleteConfirmButton"));
-        QTRY_VERIFY(!dialogOpen());
+        QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
         QTRY_COMPARE(ui.backend->totalCount(), 0);
         QTRY_VERIFY(!ui.backend->viewerOpen());
         QVERIFY(isDeletedInDb("info-2"));
@@ -5247,28 +5143,14 @@ private slots:
             }
             return true;
         };
-        const QString reloadSidecar = ui.dir.filePath("reload-sidecar.py");
-        QVERIFY(writeFile(reloadSidecar,
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "def emit(o): print(json.dumps(o), flush=True)\n"
-            "for line in sys.stdin:\n"
-            "    m = json.loads(line)\n"
-            "    c = m.get('cmd')\n"
-            "    if c == 'hello': emit({'event': 'hello', 'id': m['id'], 'protocol': 6, 'ok': True})\n"
-            "    elif c == 'auth_resume': emit({'event': 'auth_state', 'state': 'authenticated'})\n"
-            "    elif c == 'sync_start': emit({'event': 'catalog_batch', 'inserted': 1, 'updated': 0, 'deleted': 0})\n"
-            "    elif c == 'shutdown': break\n"));
-        QVERIFY(QFile::setPermissions(reloadSidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString reloadSidecar = fakeSidecar(ui.dir.path(), R"PY(
+serve(auth_resume=lambda msg: auth(apple_id=''),
+      sync_start=lambda msg: emit('catalog_batch', inserted=1, updated=0, deleted=0))
+)PY");
+        QVERIFY(!reloadSidecar.isEmpty());
         QVERIFY(ui.init("context-menu-regressions", "en", false, seed, reloadSidecar, true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         QTRY_COMPARE(ui.backend->totalCount(), 3);
-
-        auto menuPopup = [&]() -> QObject * { return ui.window->findChild<QObject *>("contextMenu"); };
-        auto menuOpen = [&]() -> bool {
-            auto *p = menuPopup();
-            return p && p->property("opened").toBool();
-        };
 
         // 1. Viewer exports take the displayed photo even when a grid multi-selection exists.
         ui.backend->toggleSelected(0);
@@ -5284,9 +5166,9 @@ private slots:
         auto *viewerCanvas = named(ui.root, "viewerCanvas");
         QVERIFY(viewerCanvas);
         rightClick(ui.window, viewerCanvas);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_export"));
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         auto *exportDialog = ui.window->findChild<QObject *>("exportDialog");
         QTRY_VERIFY(exportDialog->property("opened").toBool());
         settle(ui.window);
@@ -5321,7 +5203,7 @@ private slots:
 
         // 2. Async menu rebuild while open preserves keyboard focus by action ID.
         pressKey(ui.window, Qt::Key_Menu);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         auto *infoItem = named(ui.root, "contextMenuItem_info");
         auto *zoomItem = named(ui.root, "contextMenuItem_zoomToggle");
         QVERIFY(infoItem && zoomItem);
@@ -5337,7 +5219,7 @@ private slots:
         auto *viewerZoom = named(ui.root, "viewerZoom");
         QVERIFY(viewerZoom && !viewerZoom->property("userZoomed").toBool());
         pressKey(ui.window, Qt::Key_Return);
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_VERIFY(viewerZoom->property("userZoomed").toBool());
         ui.backend->closeViewer();
         QTRY_VERIFY(!ui.backend->viewerOpen());
@@ -5351,7 +5233,7 @@ private slots:
         tile1 = ui.visibleTile("icloud|info-1");
         QVERIFY(tile1);
         rightClick(ui.window, tile1);
-        QTRY_VERIFY(menuOpen());
+        QTRY_VERIFY(popupOpen(ui, "contextMenu"));
         QCOMPARE(ui.backend->focusedIndex(), 1);
         {
             chitra::CatalogDb db(ui.dir.filePath("data/catalog.db"));
@@ -5371,9 +5253,9 @@ private slots:
         ui.backend->refreshNow();
         QTRY_COMPARE(ui.backend->totalCount(), 4);
         QTRY_COMPARE(ui.backend->rowModel()->indexForKey("icloud|info-1"), 2);
-        QVERIFY(menuOpen());
+        QVERIFY(popupOpen(ui, "contextMenu"));
         click(ui.window, named(ui.root, "contextMenuItem_open"));
-        QTRY_VERIFY(!menuOpen());
+        QTRY_VERIFY(!popupOpen(ui, "contextMenu"));
         QTRY_VERIFY(ui.backend->viewerOpen());
         QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("info-1"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
@@ -5529,20 +5411,8 @@ private slots:
             return true;
         };
         auto isDeletedInDb = [](const QString &dbPath, const char *assetId) -> bool {
-            sqlite3 *db = nullptr;
-            if (sqlite3_open(dbPath.toUtf8().constData(), &db) != SQLITE_OK)
-                return false;
-            sqlite3_stmt *stmt = nullptr;
-            bool deleted = false;
-            if (sqlite3_prepare_v2(db, "SELECT is_deleted FROM assets WHERE source_id='icloud' AND asset_id=?1;",
-                                   -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, assetId, -1, SQLITE_STATIC);
-                if (sqlite3_step(stmt) == SQLITE_ROW)
-                    deleted = sqlite3_column_int(stmt, 0) != 0;
-                sqlite3_finalize(stmt);
-            }
-            sqlite3_close(db);
-            return deleted;
+            return queryCatalog(QFileInfo(dbPath).path(), QByteArray("SELECT is_deleted FROM assets WHERE source_id='icloud' AND asset_id='")
+                                                       + assetId + '\'') == "1";
         };
 
         // Part A: Del blocked in Years; Places viewer index/dimensions/drawer & history pruning.
@@ -5556,18 +5426,13 @@ private slots:
             QTRY_VERIFY(ui.backend->canDelete());
             QTRY_COMPARE(ui.backend->totalCount(), 3);
 
-            auto dialogOpen = [&]() -> bool {
-                auto *d = ui.window->findChild<QObject *>("deleteDialog");
-                return d && d->property("opened").toBool();
-            };
-
             // 1. Del/Backspace shortcut is ignored in Years compressed view.
             ui.backend->setGridGranularity("years");
             QTRY_COMPARE(ui.backend->gridGranularity(), QString("years"));
             pressKey(ui.window, Qt::Key_Delete);
             pressKey(ui.window, Qt::Key_Backspace);
             QTest::qWait(80);
-            QVERIFY(!dialogOpen());
+            QVERIFY(!popupOpen(ui, "deleteDialog"));
 
             ui.backend->setGridGranularity("days");
             QTRY_COMPARE(ui.backend->gridGranularity(), QString("days"));
@@ -5580,22 +5445,22 @@ private slots:
             click(ui.window, geoTile0);
             QTRY_COMPARE(ui.backend->focusedIndex(), 0);
             pressKey(ui.window, Qt::Key_Backspace);
-            QTRY_VERIFY(dialogOpen());
+            QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
             pressKey(ui.window, Qt::Key_Escape);
-            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
 
             pressKey(ui.window, Qt::Key_Delete);
-            QTRY_VERIFY(dialogOpen());
+            QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
             pressKey(ui.window, Qt::Key_Escape);
-            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
 
             doubleClick(ui.window, geoTile0);
             QTRY_VERIFY(ui.backend->viewerOpen());
             QCOMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("geo-0"));
             pressKey(ui.window, Qt::Key_Backspace);
-            QTRY_VERIFY(dialogOpen());
+            QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
             pressKey(ui.window, Qt::Key_Escape);
-            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
             ui.backend->closeViewer();
             QTRY_VERIFY(!ui.backend->viewerOpen());
 
@@ -5613,9 +5478,9 @@ private slots:
             // 3. Hold delete of geo-0, step viewer right to geo-1 -> ack keeps viewer on geo-1 (does not jump to geo-2).
             QVERIFY(mode("hold"));
             pressKey(ui.window, Qt::Key_Delete);
-            QTRY_VERIFY(dialogOpen());
+            QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
             click(ui.window, named(ui.root, "deleteConfirmButton"));
-            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
             QTRY_VERIFY(ui.backend->deleteTarget().value("pending").toBool());
             pressKey(ui.window, Qt::Key_Right);
             QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("geo-1"));
@@ -5631,9 +5496,9 @@ private slots:
             QVERIFY(mode("success"));
             QTRY_COMPARE(ui.backend->viewerContentWidth(), 800);
             pressKey(ui.window, Qt::Key_Delete);
-            QTRY_VERIFY(dialogOpen());
+            QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
             click(ui.window, named(ui.root, "deleteConfirmButton"));
-            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
             QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("geo-2"));
             QTRY_COMPARE(ui.backend->viewerContentWidth(), 1200);
             QTRY_COMPARE(ui.backend->viewerContentHeight(), 900);
@@ -5647,9 +5512,9 @@ private slots:
             QTRY_COMPARE(ui.backend->totalCount(), 1);
             QTRY_VERIFY(ui.backend->deleteTarget().value("enabled").toBool());
             pressKey(ui.window, Qt::Key_Delete);
-            QTRY_VERIFY(dialogOpen());
+            QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
             click(ui.window, named(ui.root, "deleteConfirmButton"));
-            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
             QTRY_COMPARE(ui.backend->totalCount(), 0);
             QVERIFY(isDeletedInDb(ui.dir.filePath("data/catalog.db"), "geo-2"));
             QVERIFY(!ui.backend->mapController()->drawerOpen());
@@ -5671,17 +5536,12 @@ private slots:
             QTRY_VERIFY(ui.backend->canDelete());
             QTRY_COMPARE(ui.backend->totalCount(), 3);
 
-            auto dialogOpen = [&]() -> bool {
-                auto *d = ui.window->findChild<QObject *>("deleteDialog");
-                return d && d->property("opened").toBool();
-            };
-
             // Open confirmation dialog, then revoke capability via signOut -> dialog closes automatically.
             pressKey(ui.window, Qt::Key_Delete);
-            QTRY_VERIFY(dialogOpen());
+            QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
             ui.backend->signOut();
             QTRY_VERIFY(!ui.backend->canDelete());
-            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
             QCOMPARE(ui.backend->totalCount(), 3);
             QVERIFY(!isDeletedInDb(ui.dir.filePath("data/catalog.db"), "geo-0"));
             QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
@@ -5698,16 +5558,11 @@ private slots:
             QTRY_VERIFY(ui.backend->canDelete());
             QTRY_COMPARE(ui.backend->totalCount(), 3);
 
-            auto dialogOpen = [&]() -> bool {
-                auto *d = ui.window->findChild<QObject *>("deleteDialog");
-                return d && d->property("opened").toBool();
-            };
-
             QVERIFY(mode("crash"));
             pressKey(ui.window, Qt::Key_Delete);
-            QTRY_VERIFY(dialogOpen());
+            QTRY_VERIFY(popupOpen(ui, "deleteDialog"));
             click(ui.window, named(ui.root, "deleteConfirmButton"));
-            QTRY_VERIFY(!dialogOpen());
+            QTRY_VERIFY(!popupOpen(ui, "deleteDialog"));
             QTRY_VERIFY(!ui.backend->canDelete());
             QTRY_VERIFY(!ui.backend->errorMessage().isEmpty());
             QCOMPARE(ui.backend->totalCount(), 3);

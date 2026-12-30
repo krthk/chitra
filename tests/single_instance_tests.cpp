@@ -126,13 +126,9 @@ class SingleInstanceTests : public QObject {
             return false;
         QVector<chitra::LightAsset> assets;
         for (const char *id : {"ok", "bad", "slow", "a/b+c=%|d"}) {
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = QLatin1String(id);
-            a.filename = QStringLiteral("IMG.HEIC");
+            auto a = fixtures::asset(QLatin1String(id), QStringLiteral("IMG.HEIC"), 20260710,
+                                     1783641600000LL + assets.size() * 1000);
             a.originalChecksum = QStringLiteral("cs-") + QLatin1String(id);
-            a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
-            a.localDay = 20260710;
             a.width = 400;
             a.height = 300;
             assets.push_back(a);
@@ -142,64 +138,54 @@ class SingleInstanceTests : public QObject {
         if (!image.save(cacheDir + "/display/shown.png") || !fixtures::seedAssets(db, "icloud", assets)
             || !db.recordCacheEntry("icloud|a/b+c=%|d", chitra::CacheTier::Display, "display/shown.png", 1, 1))
             return false;
-        QFile sidecar(m_dataHome.filePath("fake-sync"));
-        return sidecar.open(QIODevice::WriteOnly)
-            && sidecar.write("#!/usr/bin/env python3\n"
-                             "import json, os, sys, time\n"
-                             "cache = os.path.join(os.environ['XDG_CACHE_HOME'], 'chitra')\n"
-                             "def emit(**obj):\n"
-                             "    print(json.dumps(obj), flush=True)\n"
-                             "for line in sys.stdin:\n"
-                             "    msg = json.loads(line)\n"
-                             "    cmd = msg.get('cmd')\n"
-                             "    if cmd == 'hello':\n"
-                             "        emit(event='hello', id=msg.get('id'), ok=True, asset_links=True)\n"
-                             "    elif cmd == 'auth_resume':\n"
-                             "        emit(event='auth_state', state='authenticated', apple_id='test@example.com', hint='')\n"
-                             "        emit(event='capabilities', canAlbums=True)\n"
-                             "    elif cmd == 'asset_link':\n"
-                             "        aid = msg['asset_id']\n"
-                             "        with open(os.path.join(os.environ['XDG_DATA_HOME'], 'link-commands'), 'a') as f:\n"
-                             "            f.write(aid + '\\n')\n"
-                             "        link = {'huge': dict(size=6000000000, expires=1798062180), 'clip': dict(size=19),\n"
-                             "                'raw': dict(size=52428801), 'big': dict(size=7000000000),\n"
-                             "                'mid': dict(size=2097152),\n"
-                             "                'late': dict(size=7000000000)}.get(aid)\n"
-                             "        while aid == 'late' and not os.path.exists(\n"
-                             "                os.path.join(os.environ['XDG_DATA_HOME'], 'link-release')):\n"
-                             "            time.sleep(0.02)\n"
-                             "        answer = dict(event='asset_link', source_id='icloud', asset_id=aid, request_id=msg['request_id'])\n"
-                             "        if link:\n"
-                             "            emit(url='https://links.example/' + aid, **link, **answer)\n"
-                             "        elif aid != 'stuck':\n"
-                             "            emit(error='record gone', **answer)\n"
-                             "    elif cmd in ('album_create', 'album_add'):\n"
-                             "        with open(os.path.join(os.environ['XDG_DATA_HOME'], 'album-commands'), 'a') as f:\n"
-                             "            f.write(' '.join([cmd, msg.get('title') or ' '.join(msg['asset_ids'])]) + '\\n')\n"
-                             "        while msg.get('title') == 'Slow' and not os.path.exists(\n"
-                             "                os.path.join(os.environ['XDG_DATA_HOME'], 'album-release')):\n"
-                             "            time.sleep(0.02)\n"
-                             "        if cmd == 'album_create':\n"
-                             "            emit(event='album_created', id=msg['id'], ok=True, album_id='ALBUM')\n"
-                             "        else:\n"
-                             "            emit(event='album_added', id=msg['id'], ok=True, added=msg['asset_ids'], failed=[])\n"
-                             "    elif cmd == 'fetch_assets' and msg['tier'] == 'original':\n"
-                             "        for aid in msg['asset_ids']:\n"
-                             "            asset = dict(source_id='icloud', asset_id=aid, tier='original')\n"
-                             "            name = {'ok': 'ok.heic', 'clip': 'clip.mov', 'raw': 'raw.dng'}.get(aid)\n"
-                             "            if name:\n"
-                             "                os.makedirs(os.path.join(cache, 'originals'), exist_ok=True)\n"
-                             "                with open(os.path.join(cache, 'originals', name), 'wb') as f:\n"
-                             "                    f.write(b'downloaded original')\n"
-                             "                    if aid == 'raw':\n"
-                             "                        f.truncate(50 * 1024 * 1024 + 1)\n"
-                             "                emit(event='asset_ready', cache_key='cs-' + aid, rel_path='originals/' + name, **asset)\n"
-                             "            elif aid == 'bad':\n"
-                             "                emit(event='asset_failed', reason='record gone', **asset)\n"
-                             "    elif cmd == 'shutdown':\n"
-                             "        break\n") > 0
-            && sidecar.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)
-            && standIn(sidecar.fileName()) == sidecarPath();
+        return fakeSidecar(m_dataHome.path(), R"PY(
+data = Path(os.environ['XDG_DATA_HOME'])
+cache = Path(os.environ['XDG_CACHE_HOME']) / 'chitra'
+def released(name):
+    while not (data / name).exists():
+        time.sleep(0.02)
+def auth_resume(msg):
+    auth()
+    emit('capabilities', canAlbums=True)
+def asset_link(msg):
+    aid = msg['asset_id']
+    note(data / 'link-commands', aid)
+    link = {'huge': dict(size=6000000000, expires=1798062180), 'clip': dict(size=19), 'raw': dict(size=52428801),
+            'big': dict(size=7000000000), 'mid': dict(size=2097152), 'late': dict(size=7000000000)}.get(aid)
+    if aid == 'late':
+        released('link-release')
+    answer = dict(source_id='icloud', asset_id=aid, request_id=msg['request_id'])
+    if link:
+        emit('asset_link', url='https://links.example/' + aid, **link, **answer)
+    elif aid != 'stuck':
+        emit('asset_link', error='record gone', **answer)
+def album(msg):
+    cmd = msg['cmd']
+    note(data / 'album-commands', ' '.join([cmd, msg.get('title') or ' '.join(msg['asset_ids'])]))
+    if msg.get('title') == 'Slow':
+        released('album-release')
+    if cmd == 'album_create':
+        emit('album_created', id=msg['id'], ok=True, album_id='ALBUM')
+    else:
+        emit('album_added', id=msg['id'], ok=True, added=msg['asset_ids'], failed=[])
+def fetch(msg):
+    if msg['tier'] != 'original':
+        return
+    for aid in msg['asset_ids']:
+        asset = dict(source_id='icloud', asset_id=aid, tier='original')
+        name = {'ok': 'ok.heic', 'clip': 'clip.mov', 'raw': 'raw.dng'}.get(aid)
+        if name:
+            (cache / 'originals').mkdir(parents=True, exist_ok=True)
+            with open(cache / 'originals' / name, 'wb') as f:
+                f.write(b'downloaded original')
+                if aid == 'raw':
+                    f.truncate(50 * 1024 * 1024 + 1)
+            emit('asset_ready', cache_key='cs-' + aid, rel_path='originals/' + name, **asset)
+        elif aid == 'bad':
+            emit('asset_failed', reason='record gone', **asset)
+serve(hello={'asset_links': True}, auth_resume=auth_resume, asset_link=asset_link, album_create=album,
+      album_add=album, fetch_assets=fetch)
+)PY") == sidecarPath();
     }
     QString sidecarPath() const { return m_dataHome.filePath("fake-sync.standin"); }
 
@@ -442,12 +428,8 @@ class SingleInstanceTests : public QObject {
             chitra::CatalogDb db(options.dataDir + "/catalog.db");
             QVector<chitra::LightAsset> assets;
             for (const char *id : {"p0", "p1", "p2", "held"}) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = QLatin1String(id);
-                a.filename = QStringLiteral("IMG.HEIC");
-                a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
-                a.localDay = 20260710;
+                auto a = fixtures::asset(QLatin1String(id), QStringLiteral("IMG.HEIC"), 20260710,
+                                         1783641600000LL + assets.size() * 1000);
                 a.width = a.height = 400;
                 assets.push_back(a);
             }
@@ -1306,12 +1288,8 @@ private slots:
             QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVector<chitra::LightAsset> assets;
             for (const QString &id : std::as_const(ids)) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = id;
-                a.filename = QStringLiteral("IMG.HEIC");
-                a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
-                a.localDay = 20260710;
+                auto a = fixtures::asset(id, QStringLiteral("IMG.HEIC"), 20260710,
+                                         1783641600000LL + assets.size() * 1000);
                 a.width = a.height = 400;
                 assets.push_back(a);
                 QVERIFY(writeFile(cacheDir + "/thumb/" + id, "0 0 0 1\nblurry"));
@@ -1473,12 +1451,8 @@ private slots:
             QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVector<chitra::LightAsset> assets;
             for (const QString &id : ids) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = id;
-                a.filename = QStringLiteral("IMG.HEIC");
-                a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
-                a.localDay = 20260710;
+                auto a = fixtures::asset(id, QStringLiteral("IMG.HEIC"), 20260710,
+                                         1783641600000LL + assets.size() * 1000);
                 a.width = a.height = 400;
                 assets.push_back(a);
             }
@@ -1630,12 +1604,8 @@ private slots:
             QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVector<chitra::LightAsset> assets;
             for (const QString &id : ids) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = id;
-                a.filename = QStringLiteral("IMG.HEIC");
-                a.captureEpochMs = 1783641600000LL + assets.size() * 1000;
-                a.localDay = 20260710;
+                auto a = fixtures::asset(id, QStringLiteral("IMG.HEIC"), 20260710,
+                                         1783641600000LL + assets.size() * 1000);
                 a.width = a.height = 400;
                 assets.push_back(a);
             }
@@ -1713,9 +1683,7 @@ private slots:
         {
             chitra::CatalogDb db(home.filePath("chitra/catalog.db"));
             QVERIFY(db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
-            chitra::LightAsset photo;
-            photo.sourceId = "icloud";
-            photo.assetId = "p";
+            auto photo = fixtures::asset("p");
             QVERIFY(fixtures::seedAssets(db, "icloud", {photo}));
         }
         const QString log = home.filePath("log"), hang = home.filePath("hang");

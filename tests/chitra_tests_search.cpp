@@ -2376,20 +2376,13 @@ private slots:
         QVERIFY(QDir().mkpath(opts.dataDir));
         QVERIFY(seedICloudCatalog(dbPath, syncRows("p", QDate(2026, 11, 30), 3, 1) + syncRows("s", QDate(2026, 11, 29), 2, 1)));
         QVERIFY(execSql(dbPath, "UPDATE assets SET zone_name = 'SharedSync-1' WHERE asset_id LIKE 's-%';"));
-        const QString sidecar = dir.filePath("fake-sync");
-        QVERIFY(write(sidecar, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "def emit(**event): print(json.dumps(event), flush=True)\n"
-            "for line in sys.stdin:\n"
-            "    cmd = json.loads(line).get('cmd')\n"
-            "    if cmd == 'auth_resume': emit(event='auth_state', state='authenticated')\n"
-            "    elif cmd == 'sign_out':\n"
-            "        emit(event='library_cleared')\n"
-            "        emit(event='auth_state', state='needs_login')\n"
-            "    elif cmd == 'shutdown': break\n")));
-        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        opts.syncExecutable = standIn(sidecar);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def sign_out(msg):
+    emit('library_cleared')
+    auth('needs_login', apple_id='')
+serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         opts.autoStartICloud = true;
         SearchWorker worker(opts.dataDir);
         worker.find({"p-0000-000", "p-0001-000", "p-0002-000", "s-0000-000", "s-0001-000"});
@@ -5289,25 +5282,22 @@ private slots:
             opts.program = QStringList{"python3", dir.filePath("program.py")} + opts.program;
         }
         opts.autoStartICloud = true;
-        opts.syncExecutable = dir.filePath("sidecar.py");
-        QVERIFY(write(opts.syncExecutable, "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "from pathlib import Path\n"
-            "def runs():\n" // #705: a process on its way out may vanish between two reads, fail one, or show as X
-            "    try:\n"
-            "        pid = Path('" + QDir(opts.dataDir).filePath("build-pid").toUtf8() + "').read_text().strip()\n"
-            "        return bool(pid) and Path('/proc', pid, 'stat').read_text().rsplit(')')[-1].split()[0] not in ('Z', 'X')\n"
-            "    except OSError:\n" // gone, or going (ESRCH)
-            "        return False\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    said = msg['cmd'] + (' while the build runs' if msg['cmd'] != 'auth_resume' and runs() else '')\n"
-            "    with Path(sys.argv[0]).with_name('commands').open('a') as log: log.write(said + '\\n')\n"
-            "    if msg['cmd'] == 'hello': print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 15}), flush=True)\n"
-            "    if msg['cmd'] == 'auth_resume': print(json.dumps({'event': 'auth_state', 'state': '" + state.toUtf8() + "', 'apple_id': 'qa@example.com'}), flush=True)\n"
-            "    if msg['cmd'] == 'shutdown': break\n"));
-        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-        opts.syncExecutable = standIn(opts.syncExecutable);
+        opts.syncExecutable = fakeSidecar(dir.path(), "state, build_pid = '" + state.toUtf8() + "', '"
+            + QDir(opts.dataDir).filePath("build-pid").toUtf8() + "'\n" R"PY(
+def runs(): # #705: a process on its way out may vanish between two reads, fail one, or show as X
+    try:
+        pid = Path(build_pid).read_text().strip()
+        return bool(pid) and Path('/proc', pid, 'stat').read_text().rsplit(')')[-1].split()[0] not in ('Z', 'X')
+    except OSError: # gone, or going (ESRCH)
+        return False
+for line in sys.stdin:
+    msg = json.loads(line)
+    note('commands', msg['cmd'] + (' while the build runs' if msg['cmd'] != 'auth_resume' and runs() else ''))
+    if msg['cmd'] == 'hello': emit('hello', id=msg.get('id'), ok=True, protocol=15)
+    if msg['cmd'] == 'auth_resume': auth(state, apple_id='qa@example.com')
+    if msg['cmd'] == 'shutdown': break
+)PY", QStringLiteral("sidecar.py"));
+        QVERIFY(!opts.syncExecutable.isEmpty());
         QVERIFY(QDir().mkpath(opts.dataDir));
         QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 3, 2)));
         SearchWorker worker(opts.dataDir);
@@ -5598,12 +5588,8 @@ private slots:
     void snapshotSliceDaysMatchesSqlBoundaries() {
         chitra::SnapshotPtr base = chitra::makeSnapshot();
         auto addPhoto = [&](const char *id, int localDay, qint64 ts) {
-            chitra::LightAsset a;
-            a.sourceId = QStringLiteral("icloud");
-            a.assetId = QString::fromLatin1(id);
+            auto a = fixtures::asset(QString::fromLatin1(id), {}, localDay, ts);
             a.filename = a.assetId + QStringLiteral(".jpg");
-            a.localDay = localDay;
-            a.captureEpochMs = ts;
             base->add(a);
         };
         addPhoto("d25b", 20250102, 1735800002000LL);

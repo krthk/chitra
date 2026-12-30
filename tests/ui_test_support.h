@@ -425,6 +425,16 @@ inline bool saveSolidPng(const QString &path, const QColor &color, int w = 96, i
     return image.save(path, "PNG");
 }
 
+inline QByteArray solidPngBytes(const QColor &color, int w = 160, int h = 120) {
+    QImage img(w, h, QImage::Format_RGB32);
+    img.fill(color);
+    QByteArray out;
+    QBuffer buffer(&out);
+    buffer.open(QIODevice::WriteOnly);
+    img.save(&buffer, "PNG");
+    return out;
+}
+
 class ScriptedPicker : public chitra::FilePicker {
 public:
     using FilePicker::FilePicker;
@@ -746,42 +756,66 @@ struct UiHarness {
     }
 };
 
+// Opens the catalog and adds the iCloud source.
+inline bool addICloudSource(chitra::CatalogDb &db) {
+    return db.open() && db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0});
+}
+
+// A 96x72 iCloud photo "<id>.png" taken at noon UTC on `day`, or that many seconds before.
+inline chitra::LightAsset photo(const QString &id, const QDate &day, int secondsBefore = 0) {
+    chitra::LightAsset a;
+    a.sourceId = "icloud";
+    a.assetId = id;
+    a.filename = id + ".png";
+    a.localDay = day.year() * 10000 + day.month() * 100 + day.day();
+    a.captureEpochMs = QDateTime(day, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - secondsBefore * 1000;
+    a.width = 96;
+    a.height = 72;
+    return a;
+}
+
+// Adds the photos "yyyy-MM-0"… of a month, newest first, all with the picture at `path`.
+inline void addMonth(QVector<chitra::LightAsset> &assets, QHash<QString, QString> &files, const QDate &date, int count,
+                     const QString &path) {
+    for (int i = 0; i < count; ++i) {
+        assets.push_back(photo(date.toString("yyyy-MM-") + QString::number(i), date, i));
+        files.insert(assets.last().assetId, path);
+    }
+}
+
+// Whether the window's popup of that name is open.
+inline bool popupOpen(const UiHarness &ui, const char *name) {
+    auto *popup = ui.window->findChild<QObject *>(name);
+    return popup && popup->property("opened").toBool();
+}
+
 inline bool seedMultiYearCatalog(const QString &dataDir, const QString &rootDir) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-    if (!db.open())
+    if (!addICloudSource(db))
         return false;
-    chitra::SourceInfo source;
-    source.sourceId = "icloud";
-    source.kind = "icloud";
-    source.label = "iCloud Photos";
-    source.configJson = "{}";
-    if (!db.upsertSource(source))
-        return false;
-
     QVector<chitra::LightAsset> assets;
     QHash<QString, QString> files;
     assets.reserve(108 * 6);
     for (QDate month(2018, 1, 15); month <= QDate(2026, 12, 15); month = month.addMonths(1)) {
-        const QString prefix = month.toString("yyyy-MM");
         const QColor color = (month == QDate(2019, 3, 15)) ? QColor("#d02040") : QColor("#208050");
-        const QString path = QDir(rootDir).filePath(prefix + ".png");
+        const QString path = QDir(rootDir).filePath(month.toString("yyyy-MM") + ".png");
         if (!saveSolidPng(path, color))
             return false;
-        for (int i = 0; i < 6; ++i) {
-            chitra::LightAsset a;
-            a.sourceId = source.sourceId;
-            a.assetId = prefix + "-" + QString::number(i);
-            a.filename = a.assetId + ".png";
-            a.localDay = month.year() * 10000 + month.month() * 100 + 15;
-            a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-            a.flags = i == 0 ? chitra::FlagFavorite : chitra::FlagNone;
-            a.width = 96;
-            a.height = 72;
-            files.insert(a.assetId, path);
-            assets.push_back(a);
-        }
+        addMonth(assets, files, month, 6, path);
+        assets[assets.size() - 6].flags = chitra::FlagFavorite;
     }
-    return fixtures::seedAssets(db, source.sourceId, assets, files);
+    return fixtures::seedAssets(db, "icloud", assets, files);
+}
+
+// Runs SQL on the catalog through its own connection, as the sidecar would.
+inline bool execCatalog(const QString &dataDir, const QByteArray &sql) {
+    sqlite3 *raw = nullptr;
+    if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
+        return false;
+    sqlite3_busy_timeout(raw, 5000);
+    const int rc = sqlite3_exec(raw, sql.constData(), nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    return rc == SQLITE_OK;
 }
 
 // A picture for cover crops: red, with a green band at the start of its longer side and a blue one at its
@@ -824,11 +858,7 @@ inline bool seedPeopleCatalog(const QString &dataDir, const QString &rootDir) {
             || !QFile::copy(sourcePath("fixtures/portraits/crop-") + name + ".jpg", folder + '/' + hash + ".jpg"))
             return false;
     }
-    sqlite3 *db = nullptr;
-    const bool ok = sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &db) == SQLITE_OK
-        && sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr) == SQLITE_OK;
-    sqlite3_close(db);
-    return ok;
+    return execCatalog(dataDir, sql.toUtf8());
 }
 
 // How many photos seedPeopleCatalog's people are in: John Adams in most, the Qs in ever fewer.
@@ -843,35 +873,14 @@ inline QMap<QString, int> peopleCounts() {
 // year's band on the fisheye rail is taller than the expanded-year height.
 inline bool seedFewYearsCatalog(const QString &dataDir, const QString &rootDir) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-    if (!db.open())
-        return false;
-    chitra::SourceInfo source;
-    source.sourceId = "icloud";
-    source.kind = "icloud";
-    source.label = "iCloud Photos";
-    source.configJson = "{}";
-    if (!db.upsertSource(source))
-        return false;
     const QString path = QDir(rootDir).filePath("few-years.png");
-    if (!saveSolidPng(path, QColor("#208050")))
+    if (!addICloudSource(db) || !saveSolidPng(path, QColor("#208050")))
         return false;
     QVector<chitra::LightAsset> assets;
     QHash<QString, QString> files;
-    for (QDate month(2023, 6, 15); month <= QDate(2025, 4, 15); month = month.addMonths(2)) {
-        for (int i = 0; i < 3; ++i) {
-            chitra::LightAsset a;
-            a.sourceId = source.sourceId;
-            a.assetId = month.toString("yyyy-MM") + "-" + QString::number(i);
-            a.filename = a.assetId + ".png";
-            a.localDay = month.year() * 10000 + month.month() * 100 + 15;
-            a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-            a.width = 96;
-            a.height = 72;
-            files.insert(a.assetId, path);
-            assets.push_back(a);
-        }
-    }
-    return fixtures::seedAssets(db, source.sourceId, assets, files);
+    for (QDate month(2023, 6, 15); month <= QDate(2025, 4, 15); month = month.addMonths(2))
+        addMonth(assets, files, month, 3, path);
+    return fixtures::seedAssets(db, "icloud", assets, files);
 }
 
 // A 68-year family archive (1960..2026 plus a sparse 1-photo oldest decade in 1954, spanning
@@ -879,24 +888,12 @@ inline bool seedFewYearsCatalog(const QString &dataDir, const QString &rootDir) 
 // marker months in multiple decades and a short oldest decade (< 1 viewport tall).
 inline bool seedTimelineYearsCatalog(const QString &dataDir, const QString &rootDir, int firstYear) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-    if (!db.open())
-        return false;
-    chitra::SourceInfo source;
-    source.sourceId = "icloud";
-    source.kind = "icloud";
-    source.label = "iCloud Photos";
-    source.configJson = "{}";
-    if (!db.upsertSource(source))
-        return false;
-
     const QString greenPath = QDir(rootDir).filePath("many-green.png");
     const QString bluePath = QDir(rootDir).filePath("many-blue.png");
     const QString redPath = QDir(rootDir).filePath("many-red.png");
     const QString purplePath = QDir(rootDir).filePath("many-purple.png");
-    if (!saveSolidPng(greenPath, QColor("#208050"))
-            || !saveSolidPng(bluePath, QColor("#2050d0"))
-            || !saveSolidPng(redPath, QColor("#d02040"))
-            || !saveSolidPng(purplePath, QColor("#9020c0")))
+    if (!addICloudSource(db) || !saveSolidPng(greenPath, QColor("#208050")) || !saveSolidPng(bluePath, QColor("#2050d0"))
+            || !saveSolidPng(redPath, QColor("#d02040")) || !saveSolidPng(purplePath, QColor("#9020c0")))
         return false;
 
     QVector<chitra::LightAsset> assets;
@@ -915,27 +912,14 @@ inline bool seedTimelineYearsCatalog(const QString &dataDir, const QString &root
                                 : QList<int>{4, 10};
         const int countPerMonth = (year == 1954) ? 1 : 3;
         for (int month : months) {
-            const QDate date(year, month, 15);
-            const QString prefix = date.toString("yyyy-MM");
             const QString path = (year == 2025 && month == 7) ? bluePath
                                : (year == 1994 && month == 6) ? redPath
                                : (year == 1975 && month == 9) ? purplePath
                                : greenPath;
-            for (int i = 0; i < countPerMonth; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = source.sourceId;
-                a.assetId = prefix + "-" + QString::number(i);
-                a.filename = a.assetId + ".png";
-                a.localDay = year * 10000 + month * 100 + 15;
-                a.captureEpochMs = QDateTime(date, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-                a.width = 96;
-                a.height = 72;
-                files.insert(a.assetId, path);
-                assets.push_back(a);
-            }
+            addMonth(assets, files, QDate(year, month, 15), countPerMonth, path);
         }
     }
-    return fixtures::seedAssets(db, source.sourceId, assets, files);
+    return fixtures::seedAssets(db, "icloud", assets, files);
 }
 
 inline bool seedManyYearsCatalog(const QString &dataDir, const QString &rootDir) {
@@ -946,19 +930,9 @@ inline bool seedManyYearsCatalog(const QString &dataDir, const QString &rootDir)
 // tests that decade collapse keys off populated year count vs rail height, not (maxYear - minYear).
 inline bool seedOutlierYearsCatalog(const QString &dataDir, const QString &rootDir) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-    if (!db.open())
-        return false;
-    chitra::SourceInfo source;
-    source.sourceId = "icloud";
-    source.kind = "icloud";
-    source.label = "iCloud Photos";
-    source.configJson = "{}";
-    if (!db.upsertSource(source))
-        return false;
-
     const QString greenPath = QDir(rootDir).filePath("outlier-green.png");
     const QString redPath = QDir(rootDir).filePath("outlier-red.png");
-    if (!saveSolidPng(greenPath, QColor("#208050")) || !saveSolidPng(redPath, QColor("#d02040")))
+    if (!addICloudSource(db) || !saveSolidPng(greenPath, QColor("#208050")) || !saveSolidPng(redPath, QColor("#d02040")))
         return false;
 
     QList<int> years = {1904, 1970};
@@ -967,162 +941,83 @@ inline bool seedOutlierYearsCatalog(const QString &dataDir, const QString &rootD
 
     QVector<chitra::LightAsset> assets;
     QHash<QString, QString> files;
-    for (int year : years) {
-        const QDate date(year, 5, 15);
-        const QString prefix = date.toString("yyyy-MM");
-        const QString path = (year == 1970) ? redPath : greenPath;
-        for (int i = 0; i < 3; ++i) {
-            chitra::LightAsset a;
-            a.sourceId = source.sourceId;
-            a.assetId = prefix + "-" + QString::number(i);
-            a.filename = a.assetId + ".png";
-            a.localDay = year * 10000 + 515;
-            a.captureEpochMs = QDateTime(date, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-            a.width = 96;
-            a.height = 72;
-            files.insert(a.assetId, path);
-            assets.push_back(a);
-        }
-    }
-    return fixtures::seedAssets(db, source.sourceId, assets, files);
+    for (int year : years)
+        addMonth(assets, files, QDate(year, 5, 15), 3, (year == 1970) ? redPath : greenPath);
+    return fixtures::seedAssets(db, "icloud", assets, files);
 }
 
 // 12 iCloud photos from Nov 2026 with blue cached thumbnails and no favorites.
 inline bool seedCachedICloudPhotos(const QString &dataDir, const QString &rootDir) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-    if (!db.open())
+    if (!addICloudSource(db))
         return false;
-    chitra::SourceInfo icloud;
-    icloud.sourceId = "icloud";
-    icloud.kind = "icloud";
-    icloud.label = "iCloud Photos";
-    if (!db.upsertSource(icloud))
-        return false;
-
-    QImage blue(96, 72, QImage::Format_RGB32);
-    blue.fill(QColor("#2050d0"));
-    QByteArray bluePng;
-    QBuffer buffer(&bluePng);
-    if (!buffer.open(QIODevice::WriteOnly) || !blue.save(&buffer, "PNG"))
-        return false;
+    const QByteArray bluePng = solidPngBytes(QColor("#2050d0"), 96, 72);
     chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
     QVector<chitra::LightAsset> cloud;
     for (int i = 0; i < 12; ++i) {
-        chitra::LightAsset a;
-        a.sourceId = icloud.sourceId;
-        a.assetId = QString("cloud-%1").arg(i);
+        chitra::LightAsset a = photo(QString("cloud-%1").arg(i), QDate(2026, 11, 15), i);
         a.filename = a.assetId + ".HEIC";
         a.thumbChecksum = "qa-thumb-" + a.assetId;
-        a.localDay = 20261115;
-        a.captureEpochMs = QDateTime(QDate(2026, 11, 15), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-        a.width = 96;
-        a.height = 72;
         if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", bluePng).isEmpty())
             return false;
         cloud.push_back(a);
     }
-
-    return fixtures::seedAssets(db, icloud.sourceId, cloud);
+    return fixtures::seedAssets(db, "icloud", cloud);
 }
 
 // iCloud photos "sel-000"… of one day, newest first, each with its own colour cached as thumbnail
 // and original; sel-001 is a favorite.
 inline bool seedSelectable(const QString &dataDir, const QString &rootDir, int count) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-    chitra::SourceInfo icloud;
-    icloud.sourceId = "icloud";
-    icloud.kind = "icloud";
-    icloud.label = "iCloud Photos";
-    if (!db.open() || !db.upsertSource(icloud))
+    if (!addICloudSource(db))
         return false;
     chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
     QVector<chitra::LightAsset> photos;
     for (int i = 0; i < count; ++i) {
-        chitra::LightAsset a;
-        a.sourceId = icloud.sourceId;
-        a.assetId = QString("sel-%1").arg(i, 3, 10, QLatin1Char('0'));
+        chitra::LightAsset a = photo(QString("sel-%1").arg(i, 3, 10, QLatin1Char('0')), QDate(2026, 11, 15), i);
         a.filename = a.assetId + ".PNG";
-        a.localDay = 20261115;
-        a.captureEpochMs = QDateTime(QDate(2026, 11, 15), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-        a.width = 96;
-        a.height = 72;
         if (i == 1)
             a.flags |= chitra::FlagFavorite;
         photos.push_back(a);
         if (i >= 40) // enough on screen; a large selection needs no pixels
             continue;
-        QImage image(96, 72, QImage::Format_RGB32);
-        image.fill(QColor::fromHsv(i * 9, 200, 200));
-        QByteArray png;
-        QBuffer buffer(&png);
-        if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
-            return false;
+        const QByteArray png = solidPngBytes(QColor::fromHsv(i * 9, 200, 200), 96, 72);
         for (const chitra::CacheTier tier : {chitra::CacheTier::Thumb, chitra::CacheTier::Original}) {
             if (cache.storeBytes(a.compositeKey(), tier, "png", png).isEmpty())
                 return false;
         }
     }
-    return fixtures::seedAssets(db, icloud.sourceId, photos);
+    return fixtures::seedAssets(db, "icloud", photos);
 }
 
 // #49 fixture: five years of iCloud photos (40 a month, ids "yyyy-MM-i") with no thumbnail on
 // disk, like the years the eager prefetch hasn't reached.
 inline bool seedUncachedICloudYears(const QString &dataDir, const QString &) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-    if (!db.open())
-        return false;
-    chitra::SourceInfo icloud;
-    icloud.sourceId = "icloud";
-    icloud.kind = "icloud";
-    icloud.label = "iCloud Photos";
-    if (!db.upsertSource(icloud))
+    if (!addICloudSource(db))
         return false;
     QVector<chitra::LightAsset> assets;
     for (QDate month(2021, 1, 15); month <= QDate(2025, 12, 15); month = month.addMonths(1)) {
         for (int i = 0; i < 40; ++i) {
-            chitra::LightAsset a;
-            a.sourceId = icloud.sourceId;
-            a.assetId = QString("%1-%2").arg(month.toString("yyyy-MM")).arg(i);
+            chitra::LightAsset a = photo(month.toString("yyyy-MM-") + QString::number(i), month, i);
             a.filename = a.assetId + ".HEIC";
             a.thumbChecksum = "t-" + a.assetId;
-            a.localDay = month.year() * 10000 + month.month() * 100 + 15;
-            a.captureEpochMs = QDateTime(month, QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
-            a.width = 96;
-            a.height = 72;
             assets.push_back(a);
         }
     }
-    return fixtures::seedAssets(db, icloud.sourceId, assets);
+    return fixtures::seedAssets(db, "icloud", assets);
 }
 
 // A signed-in sidecar that never answers a download and appends every command it gets to
 // <script>.jsonl, in the order the app sent them.
 inline QString recordingSidecar(const QString &directory) {
-    const QString file = QDir(directory).filePath("recording-sync");
-    const QByteArray script = R"PY(#!/usr/bin/env python3
-import json, sys
-from pathlib import Path
-log = Path(sys.argv[0]).with_suffix('.jsonl')
-for line in sys.stdin:
-    msg = json.loads(line)
-    with log.open('a') as out:
-        out.write(json.dumps(msg) + '\n')
-    cmd = msg.get('cmd')
-    if cmd == 'hello':
-        print(json.dumps({'event': 'hello', 'id': msg.get('id'), 'ok': True}), flush=True)
-    elif cmd == 'auth_resume':
-        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com', 'hint': ''}), flush=True)
-    elif cmd == 'shutdown':
-        break
-)PY";
-    if (!writeFile(file, script) || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
-        return QString();
-    return file;
+    return fakeSidecar(directory, "serve(log='recording-sync.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.com'))\n",
+                       "recording-sync");
 }
 
-// The commands recordingSidecar has logged so far (complete lines only).
-inline QList<QJsonObject> recordedCommands(const QString &sidecar) {
-    QFile log(QFileInfo(sidecar).path() + "/recording-sync.jsonl");
+// The commands a stand-in has logged to `path` so far (complete lines only).
+inline QList<QJsonObject> loggedCommands(const QString &path) {
+    QFile log(path);
     QList<QJsonObject> out;
     if (!log.open(QIODevice::ReadOnly))
         return out;
@@ -1131,6 +1026,11 @@ inline QList<QJsonObject> recordedCommands(const QString &sidecar) {
     for (const QByteArray &line : std::as_const(lines))
         out << QJsonDocument::fromJson(line).object();
     return out;
+}
+
+// The commands recordingSidecar has logged so far.
+inline QList<QJsonObject> recordedCommands(const QString &sidecar) {
+    return loggedCommands(QFileInfo(sidecar).path() + "/recording-sync.jsonl");
 }
 
 inline bool isThumbFetch(const QJsonObject &cmd, const QString &priority) {
@@ -1161,6 +1061,93 @@ inline QList<QJsonObject> caughtUpCommands(chitra::Backend *backend, const QStri
     return caughtUp;
 }
 
+// Python for a stand-in: deliver() stores a picture as a photo's thumbnail under its checksum
+// "t-<id>", atomically as the real sidecar does.
+inline const QByteArray kDeliverThumb = R"PY(
+import shutil
+def stage(aid, png):
+    rel = 'thumbs/test/' + aid + '.png'
+    target = cache / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(png, str(target) + '.tmp')
+    os.replace(str(target) + '.tmp', target)
+    return rel
+def thumb_ready(aid, rel):
+    return dict(event='asset_ready', asset_id=aid, tier='thumb', rel_path=rel, cache_key='t-' + aid)
+def deliver(aid, png):
+    emit(**thumb_ready(aid, stage(aid, png)))
+)PY";
+
+// A signed-in stand-in whose thumbnail fetches wait for a file "release" beside it, and then get
+// the picture `png`, a file beside it too.
+inline QString heldThumbSidecar(const QString &folder, const QByteArray &png) {
+    return fakeSidecar(folder, kDeliverThumb + R"PY(
+def fetch(msg):
+    if msg['tier'] != 'thumb':
+        return
+    while not (here / 'release').exists():
+        time.sleep(0.01)
+    for aid in msg['asset_ids']:
+        deliver(aid, here / ')PY" + png + R"PY(')
+serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
+)PY");
+}
+
+// iCloud photos of one day, newest first and a minute apart, with the thumbnail checksum "t-<id>"
+// and no thumbnail on disk.
+inline bool seedThumbPhotos(const QString &dataDir, const QStringList &ids, const QSize &size = {96, 72}) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!addICloudSource(db))
+        return false;
+    QVector<chitra::LightAsset> assets;
+    for (const QString &id : ids) {
+        chitra::LightAsset a = photo(id, QDate(2026, 12, 15), 60 * int(assets.size()));
+        a.width = size.width();
+        a.height = size.height();
+        a.thumbChecksum = "t-" + id;
+        assets << a;
+    }
+    return fixtures::seedAssets(db, "icloud", assets);
+}
+
+// Caches the picture at `png` as that photo's thumbnail; the cached file's path, empty on failure.
+inline QString cacheThumb(const QString &dataDir, const QString &rootDir, const QString &id, const QString &png) {
+    chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+    if (!db.open())
+        return {};
+    chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+    return cache.storeBytes("t-" + id, chitra::CacheTier::Thumb, "png", fixtures::readFile(png));
+}
+
+// Python for a stand-in that downloads when the test says so. put() copies `source` into the cache
+// whole, as the real one does, and says it is there; gate() waits for a file beside the script;
+// fetches() answers fetch_assets by running handle(asset, tier) on a thread for each.
+inline const QByteArray kPutOnGate = R"PY(
+import shutil
+def put(asset, tier, rel, source, key=None):
+    target = cache / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = cache / f'copying-{threading.get_ident()}'
+    shutil.copyfile(here / source, part)
+    part.replace(target)
+    emit('asset_ready', source_id='icloud', asset_id=asset, tier=tier, cache_key=key or 'icloud|' + asset, rel_path=rel)
+def gate(name, seconds=8):
+    for _ in range(int(seconds / 0.02)):
+        if (here / name).exists():
+            return True
+        time.sleep(0.02)
+    return False
+def fetches(handle):
+    def fetch(msg):
+        for asset in msg['asset_ids']:
+            threading.Thread(target=handle, args=(asset, msg['tier']), daemon=True).start()
+    return fetch
+def resume(msg):
+    auth(apple_id='')
+def synced(msg):
+    emit('sync_progress', phase='idle', synced=3, total=3)
+)PY";
+
 inline bool isGreenPixel(const QColor &c) { return c.green() > 100 && c.red() < 80 && c.blue() < 110; }
 
 inline bool isRedPixel(const QColor &c) { return c.red() > 150 && c.green() < 100 && c.blue() < 110; }
@@ -1171,14 +1158,7 @@ inline bool isYellowPixel(const QColor &c) { return c.red() > 180 && c.green() >
 // plus a second small photo so stepping can reset zoom.
 inline bool seedZoomCatalog(const QString &dataDir, const QString &rootDir) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-    if (!db.open())
-        return false;
-    chitra::SourceInfo source;
-    source.sourceId = "icloud";
-    source.kind = "icloud";
-    source.label = "iCloud Photos";
-    source.configJson = "{}";
-    if (!db.upsertSource(source))
+    if (!addICloudSource(db))
         return false;
 
     QImage big(2400, 1600, QImage::Format_RGB32);
@@ -1200,34 +1180,20 @@ inline bool seedZoomCatalog(const QString &dataDir, const QString &rootDir) {
     if (!big.save(bigPath, "PNG") || !saveSolidPng(smallPath, QColor("#208050")))
         return false;
 
-    chitra::LightAsset zoom;
-    zoom.sourceId = source.sourceId;
-    zoom.assetId = "zoom-0";
+    chitra::LightAsset zoom = photo("zoom-0", QDate(2024, 6, 15));
     zoom.filename = "zoom.png";
-    zoom.localDay = 20240615;
-    zoom.captureEpochMs = QDateTime(QDate(2024, 6, 15), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
     zoom.width = 2400;
     zoom.height = 1600;
-    chitra::LightAsset other = zoom;
-    other.assetId = "other-0";
+    chitra::LightAsset other = photo("other-0", QDate(2024, 6, 15), 1);
     other.filename = "other.png";
-    other.captureEpochMs -= 1000;
-    other.width = 96;
-    other.height = 72;
-    return fixtures::seedAssets(db, source.sourceId, {zoom, other}, {{zoom.assetId, bigPath}, {other.assetId, smallPath}});
+    return fixtures::seedAssets(db, "icloud", {zoom, other}, {{zoom.assetId, bigPath}, {other.assetId, smallPath}});
 }
 
 // Three iCloud photos on one day: the newest in Lisbon with an iPhone's EXIF in its thumbnail
 // (as Apple's derivatives keep it), the others without location or camera tags.
 inline bool seedInfoCatalog(const QString &dataDir, const QString &rootDir) {
     chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-    if (!db.open())
-        return false;
-    chitra::SourceInfo icloud;
-    icloud.sourceId = "icloud";
-    icloud.kind = "icloud";
-    icloud.label = "iCloud Photos";
-    if (!db.upsertSource(icloud))
+    if (!addICloudSource(db))
         return false;
     chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
 
@@ -1245,12 +1211,9 @@ inline bool seedInfoCatalog(const QString &dataDir, const QString &rootDir) {
     QVector<chitra::LightAsset> assets;
     const QList<QColor> colors{QColor("#d04040"), QColor("#40a060"), QColor("#4060d0")};
     for (int i = 0; i < 3; ++i) {
-        chitra::LightAsset a;
-        a.sourceId = "icloud";
-        a.assetId = QString("info-%1").arg(i);
+        chitra::LightAsset a = photo(QString("info-%1").arg(i), QDate(2025, 3, 15));
         a.filename = QString("IMG_48%1.HEIC").arg(21 + i);
         a.thumbChecksum = "t-" + a.assetId;
-        a.localDay = 20250315;
         a.captureEpochMs = QDateTime(QDate(2025, 3, 15), QTime(18, 42 - i), QTimeZone::UTC).toMSecsSinceEpoch();
         a.tzOffsetSec = -8 * 3600; // taken at 10:42 local: neither UTC nor this machine's time (#455)
         a.width = 4032;
@@ -1286,42 +1249,30 @@ inline QString rightEdgeOf(QQuickWindow *window, QQuickItem *picture) {
 
 // Drive the real backend at its external sidecar boundary; state and media stay synthetic.
 inline QString syncStatusSidecar(const QString &directory) {
-    const QString file = QDir(directory).filePath("sync-status.py");
-    const QByteArray paths = QJsonDocument(QJsonArray{QDir(directory).filePath("state.json"),
-                                                     QDir(directory).filePath("commands.jsonl")}).toJson(QJsonDocument::Compact);
-    const QByteArray script = "#!/usr/bin/env python3\nimport json, sys\nstate_path, log_path = " + paths + R"PY(
-def emit(obj):
-    print(json.dumps(obj), flush=True)
-for line in sys.stdin:
-    msg = json.loads(line)
-    with open(log_path, 'a') as log:
-        log.write(json.dumps(msg) + '\n')
-    with open(state_path) as source:
-        state = json.load(source)
-    cmd = msg.get('cmd')
-    def progress(phase=None):
-        emit({'event': 'sync_progress', 'phase': phase or state['phase'], 'synced': state.get('synced', 125480), 'total': 300000})
-        if 'background' in state:
-            emit({'event': 'background_progress', **state['background']})
-    if cmd == 'hello':
-        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 3})
-    elif cmd == 'auth_resume':
-        emit({'event': 'auth_state', 'state': state['auth'], 'apple_id': 'qa@example.com'})
-        progress()
-    elif cmd == 'sync_start':
-        for event in state.get('events', []):
-            emit(event)
-        progress()
-        if state.get('dies'):
-            sys.exit(1)
-    elif cmd == 'sync_stop' and not state.get('hold_stop', False):
-        progress('idle')
-    elif cmd == 'shutdown':
-        break
-)PY";
-    if (!writeFile(file, script) || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
-        return {};
-    return file;
+    return fakeSidecar(directory, R"PY(
+def state():
+    return json.loads((here / 'state.json').read_text())
+def progress(now, phase=None):
+    emit('sync_progress', phase=phase or now['phase'], synced=now.get('synced', 125480), total=300000)
+    if 'background' in now:
+        emit('background_progress', **now['background'])
+def resume(msg):
+    now = state()
+    emit('auth_state', state=now['auth'], apple_id='qa@example.com')
+    progress(now)
+def start(msg):
+    now = state()
+    for event in now.get('events', []):
+        emit(**event)
+    progress(now)
+    if now.get('dies'):
+        sys.exit(1)
+def stop(msg):
+    now = state()
+    if not now.get('hold_stop', False):
+        progress(now, 'idle')
+serve(log='commands.jsonl', auth_resume=resume, sync_start=start, sync_stop=stop)
+)PY", "sync-status");
 }
 
 inline bool syncStatusState(const QString &directory, const QString &auth, const QString &phase, bool holdStop = false, int synced = 125480,
@@ -1335,15 +1286,32 @@ inline bool syncStatusState(const QString &directory, const QString &auth, const
     return file.open(QIODevice::WriteOnly) && file.write(state) == state.size() && file.commit();
 }
 
-// Runs SQL on the catalog through its own connection, as the sidecar would.
-inline bool execCatalog(const QString &dataDir, const QByteArray &sql) {
-    sqlite3 *raw = nullptr;
-    if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
-        return false;
-    sqlite3_busy_timeout(raw, 5000);
-    const int rc = sqlite3_exec(raw, sql.constData(), nullptr, nullptr, nullptr);
-    sqlite3_close(raw);
-    return rc == SQLITE_OK;
+// An asset whose thumbnail is cached under `checksum`, edited or not.
+inline chitra::LightAsset checksumAsset(const QString &source, const QString &id, const QString &filename, const QString &checksum,
+                                        int day, qint64 epochMs, const QSize &size) {
+    chitra::LightAsset a;
+    a.sourceId = source;
+    a.assetId = id;
+    a.filename = filename;
+    a.thumbChecksum = a.editedChecksum = checksum;
+    a.localDay = day;
+    a.captureEpochMs = epochMs;
+    a.width = size.width();
+    a.height = size.height();
+    return a;
+}
+
+// The first column of a query's first row, on its own read-only connection; empty without one.
+inline QString queryCatalog(const QString &dataDir, const QByteArray &sql) {
+    sqlite3 *db = nullptr;
+    sqlite3_stmt *stmt = nullptr;
+    QString value;
+    if (sqlite3_open_v2(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK
+        && sqlite3_prepare_v2(db, sql.constData(), -1, &stmt, nullptr) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
+        value = QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)));
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return value;
 }
 
 // Gives a photo of iCloud a bandedPicture() four times as wide as high for its thumbnail.
@@ -1400,27 +1368,12 @@ inline qint64 storedNewCutoff(const QString &dataDir) {
 
 // A signed-in sidecar that reports a catalog change for every sync it is asked for.
 inline QString catalogBatchSidecar(const QString &directory) {
-    const QString file = QDir(directory).filePath("catalog-batch.py");
-    const QByteArray script = R"PY(#!/usr/bin/env python3
-import json, sys
-def emit(obj):
-    print(json.dumps(obj), flush=True)
-for line in sys.stdin:
-    msg = json.loads(line)
-    cmd = msg.get('cmd')
-    if cmd == 'hello':
-        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'protocol': 3})
-    elif cmd == 'auth_resume':
-        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})
-    elif cmd == 'sync_start':
-        emit({'event': 'catalog_batch'})
-        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 1, 'total': 1})
-    elif cmd == 'shutdown':
-        break
-)PY";
-    if (!writeFile(file, script) || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
-        return {};
-    return file;
+    return fakeSidecar(directory, R"PY(
+def start(msg):
+    emit('catalog_batch')
+    emit('sync_progress', phase='idle', synced=1, total=1)
+serve(auth_resume=lambda msg: auth(apple_id='qa@example.com'), sync_start=start)
+)PY", "catalog-batch");
 }
 
 // seedMultiYearCatalog as the iCloud library of the account that signed in first.
@@ -1433,79 +1386,43 @@ inline bool seedICloudLibrary(const QString &dataDir, const QString &rootDir) {
 // A sidecar whose cached session belongs to another account than the library. The first
 // clear_library fails, the next one works and the new account's only photo is synced.
 inline QString otherAccountSidecar(const QString &directory) {
-    const QString file = QDir(directory).filePath("other-account.py");
-    const QByteArray script = R"PY(#!/usr/bin/env python3
-import json, sqlite3, sys
-from pathlib import Path
-db = sys.argv[sys.argv.index('--db') + 1]
-log = Path(sys.argv[0]).with_suffix('.commands')
+    return fakeSidecar(directory, R"PY(
+import sqlite3
+db = args[args.index('--db') + 1]
 clears = 0
-def emit(event, **fields):
-    print(json.dumps({'event': event, **fields}), flush=True)
-def auth(state, apple_id='new@example.com'):
-    emit('auth_state', state=state, apple_id=apple_id)
-for line in sys.stdin:
-    msg = json.loads(line)
-    cmd = msg.get('cmd')
-    with log.open('a') as out:
-        out.write(cmd + '\n')
-    if cmd == 'hello':
-        emit('hello', id=msg.get('id'), ok=True, protocol=6)
-    elif cmd == 'auth_resume':
-        auth('account_mismatch')
-    elif cmd == 'sign_out':
-        auth('needs_login', '')
-    elif cmd == 'clear_library':
-        clears += 1
-        auth('clearing_library')
-        if clears == 1:
-            emit('error', code='clear_library', message='Could not clear the library: disk full')
-            auth('account_mismatch')
-            continue
-        with sqlite3.connect(db) as catalog:
-            catalog.execute("DELETE FROM assets WHERE source_id = 'icloud'")
-        emit('library_cleared')
-        auth('authenticated')
-    elif cmd == 'sync_start':
-        with sqlite3.connect(db) as catalog:
-            catalog.execute("INSERT OR IGNORE INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
-                            "local_day, added_epoch_ms) VALUES ('icloud', 'theirs', '', '', 1797336000000, 20261215, 2000)")
-        emit('catalog_batch')
-        emit('sync_progress', phase='idle', synced=1, total=1)
-    elif cmd == 'shutdown':
-        break
-)PY";
-    if (!writeFile(file, script) || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
-        return {};
-    return file;
+def clear(msg):
+    global clears
+    clears += 1
+    auth('clearing_library', 'new@example.com')
+    if clears == 1:
+        emit('error', code='clear_library', message='Could not clear the library: disk full')
+        auth('account_mismatch', 'new@example.com')
+        return
+    with sqlite3.connect(db) as catalog:
+        catalog.execute("DELETE FROM assets WHERE source_id = 'icloud'")
+    emit('library_cleared')
+    auth('authenticated', 'new@example.com')
+def start(msg):
+    with sqlite3.connect(db) as catalog:
+        catalog.execute("INSERT OR IGNORE INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, "
+                        "local_day, added_epoch_ms) VALUES ('icloud', 'theirs', '', '', 1797336000000, 20261215, 2000)")
+    emit('catalog_batch')
+    emit('sync_progress', phase='idle', synced=1, total=1)
+serve(log='other-account.commands', auth_resume=lambda msg: auth('account_mismatch', 'new@example.com'),
+      sign_out=lambda msg: auth('needs_login', ''), clear_library=clear, sync_start=start)
+)PY", "other-account");
 }
 
 // A sidecar that signs out (v11). Removing the library deletes its rows, reports 40 percent and
 // then waits until `finish` exists next to it.
 inline QString signOutSidecar(const QString &directory, const QString &state = QStringLiteral("authenticated")) {
-    const QString file = QDir(directory).filePath("sign-out.py");
-    const QByteArray script = R"PY(#!/usr/bin/env python3
-import json, sqlite3, sys, time
-from pathlib import Path
-db = sys.argv[sys.argv.index('--db') + 1]
-log = Path(sys.argv[0]).with_suffix('.commands')
-finish = Path(sys.argv[0]).with_name('finish')
-def emit(event, **fields):
-    print(json.dumps({'event': event, **fields}), flush=True)
-def auth(state, apple_id=''):
-    emit('auth_state', state=state, apple_id=apple_id)
-for line in sys.stdin:
-    msg = json.loads(line)
-    cmd = msg.get('cmd')
-    with log.open('a') as out:
-        out.write(cmd + (' remove' if msg.get('remove_library') else '') + '\n')
-    if cmd == 'hello':
-        emit('hello', id=msg.get('id'), ok=True, protocol=15)
-    elif cmd == 'auth_resume':
-        auth('@STATE@', 'qa@example.com')
-    elif cmd == 'sign_out' and msg.get('remove_library'):
-        auth('clearing_library')
-        with sqlite3.connect(db) as catalog:
+    return fakeSidecar(directory, QByteArray(R"PY(
+import sqlite3
+finish = here / 'finish'
+def sign_out(msg):
+    if msg.get('remove_library'):
+        auth('clearing_library', '')
+        with sqlite3.connect(args[args.index('--db') + 1]) as catalog:
             for table in ('upload_queue', 'assets', 'masters', 'albums'):
                 catalog.execute('DELETE FROM ' + table)
         emit('library_cleared')
@@ -1514,16 +1431,9 @@ for line in sys.stdin:
             time.sleep(0.02)
         if finish.read_text() == 'fail':
             emit('error', code='clear_library', reason='remove_library', message='disk trouble')
-        auth('needs_login')
-    elif cmd == 'sign_out':
-        auth('needs_login')
-    elif cmd == 'shutdown':
-        break
-)PY";
-    if (!writeFile(file, QByteArray(script).replace("@STATE@", state.toUtf8()))
-        || !QFile::setPermissions(file, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
-        return {};
-    return file;
+    auth('needs_login', '')
+serve(log='sign-out.commands', auth_resume=lambda msg: auth('@STATE@', 'qa@example.com'), sign_out=sign_out)
+)PY").replace("@STATE@", state.toUtf8()), "sign-out");
 }
 
 // Lets the removal the sign-out sidecar is in the middle of end, well or badly. The sidecar reads
@@ -1533,9 +1443,16 @@ inline bool finishSignOutRemoval(const QTemporaryDir &dir, const QByteArray &how
     return writeFile(part, how) && QFile::rename(part, dir.filePath("finish"));
 }
 
+// How often a stand-in logged `command`, " remove" after one that asks for the library to go.
+inline int timesSent(const QString &log, const QByteArray &command) {
+    int sent = 0;
+    for (const QJsonObject &cmd : loggedCommands(log))
+        sent += command == cmd.value("cmd").toString().toUtf8() + (cmd.value("remove_library").toBool() ? " remove" : "");
+    return sent;
+}
+
 inline int sentToSignOutSidecar(const QTemporaryDir &dir, const QByteArray &command) {
-    QFile log(dir.filePath("sign-out.commands"));
-    return log.open(QIODevice::ReadOnly) ? int(log.readAll().split('\n').count(command)) : 0;
+    return timesSent(dir.filePath("sign-out.commands"), command);
 }
 
 // F1.18 slideshow fixture: six iCloud photos on one day, newest first. s2's display image is
@@ -1550,23 +1467,9 @@ inline bool writeSlideshowConfig(const QString &rootDir) {
         && writeFile(QDir(rootDir).filePath("config/chitra/config.toml"), "[slideshow]\ninterval_s = 600\n");
 }
 
-inline QByteArray solidPngBytes(const QColor &color, int w = 160, int h = 120) {
-    QImage img(w, h, QImage::Format_RGB32);
-    img.fill(color);
-    QByteArray out;
-    QBuffer buffer(&out);
-    buffer.open(QIODevice::WriteOnly);
-    img.save(&buffer, "PNG");
-    return out;
-}
-
 inline chitra::LightAsset slideshowAsset(int i, quint8 flags = chitra::FlagNone) {
-    chitra::LightAsset a;
-    a.sourceId = "icloud";
-    a.assetId = QStringLiteral("s%1").arg(i);
+    chitra::LightAsset a = photo(QStringLiteral("s%1").arg(i), QDate(2026, 12, 10), i);
     a.filename = a.assetId + (flags & chitra::FlagVideo ? ".MOV" : ".PNG");
-    a.localDay = 20261210;
-    a.captureEpochMs = QDateTime(QDate(2026, 12, 10), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
     a.width = 160;
     a.height = 120;
     a.flags = flags;

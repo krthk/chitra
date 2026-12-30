@@ -222,9 +222,7 @@ private slots:
         chitra::InfoPanel info(lib.opts.dataDir, lib.opts.cacheDir, &settings);
         info.setOpen(true);
         const auto show = [&](int row) {
-            chitra::LightAsset asset;
-            asset.sourceId = "icloud";
-            asset.assetId = lib.id(row);
+            auto asset = fixtures::asset(lib.id(row));
             info.setSubject(asset, {}, true);
         };
         for (const int row : {0, 1, 2, 3, 1})
@@ -238,9 +236,7 @@ private slots:
 
         // Nor are neighbours, once the drawer is closed.
         const auto photo = [&](int row) {
-            chitra::LightAsset asset;
-            asset.sourceId = "icloud";
-            asset.assetId = lib.id(row);
+            auto asset = fixtures::asset(lib.id(row));
             return asset;
         };
         info.setSubject(photo(4), {photo(5), photo(6), photo(7)}, true);
@@ -259,9 +255,7 @@ private slots:
                                       "(source_id, person_id, full_name, detection_type) SELECT 'icloud', 'more-' || i, 'More ' || i, 1 FROM n;"
                                       "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'zoe', 'Zoe', 1);"));
         lib.index->nameFace("zoe", lib.id(0), QRect(1, 1, 2, 2), QSize(10, 10));
-        chitra::LightAsset asset;
-        asset.sourceId = "icloud";
-        asset.assetId = lib.id(0);
+        auto asset = fixtures::asset(lib.id(0));
         int asked = 0, cutShort = 0;
         for (int from = 1; from == 1 || asked >= from - 1; ++from) {
             chitra::InfoReader reader(lib.opts.dataDir, lib.opts.cacheDir);
@@ -488,9 +482,7 @@ private slots:
         chitra::InfoReader reader(lib.opts.dataDir, lib.opts.cacheDir);
         chitra::GridPhotos photos;
         for (int i = 0; i < chitra::InfoReader::kSummaryMost; ++i) {
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = i == 0 ? lib.id(0) : QString("none-%1").arg(i);
+            auto a = fixtures::asset(i == 0 ? lib.id(0) : QString("none-%1").arg(i));
             photos.add(a);
         }
         const auto noPlace = [](double, double) { return QString(); };

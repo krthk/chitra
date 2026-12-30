@@ -315,58 +315,16 @@ struct ConvertHarness {
     std::unique_ptr<chitra::Backend> backend;
 
     bool start(int assets) {
-        const QString script = dir.filePath("fake-sync");
-        if (!write(dir.filePath("control"), "") || !QDir(dir.path()).mkpath("remote") || !write(script, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, os, shutil, sys, threading, time\n"
-            "from pathlib import Path\n"
-            "args = sys.argv[1:]\n"
-            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
-            "here = Path(__file__).parent\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "def act(cmd, arg, tier='original'):\n"
-            "    if cmd == 'ready':\n"
-            "        src = next((here / 'remote').glob(tier + '-' + arg + '.*'))\n"
-            "        rel = tier + '/dd/ee/' + arg + src.suffix\n"
-            "        (cache_dir / rel).parent.mkdir(parents=True, exist_ok=True)\n"
-            "        shutil.copyfile(src, cache_dir / rel)\n"
-            "        emit({'event': 'asset_ready', 'asset_id': arg, 'tier': tier, 'cache_key': 'icloud|' + arg, 'rel_path': rel})\n"
-            "    elif cmd == 'fail':\n"
-            "        emit({'event': 'asset_failed', 'asset_id': arg, 'tier': tier, 'reason': 'CDN said no'})\n"
-            "    elif cmd == 'auth':\n"
-            "        emit({'event': 'auth_state', 'state': arg, 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "    elif cmd == 'crash':\n"
-            "        os._exit(3)\n"
-            "def follow():\n"
-            "    with (here / 'control').open() as f:\n"
-            "        while True:\n"
-            "            line = f.readline()\n"
-            "            if line:\n"
-            "                act(*line.split())\n"
-            "            else:\n"
-            "                time.sleep(0.01)\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        threading.Thread(target=follow, daemon=True).start()\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        act('auth', 'authenticated')\n"
-            "    elif cmd == 'fetch_assets':\n"
-            "        with (here / 'fetches').open('a') as f:\n"
-            "            for aid in msg.get('asset_ids', []):\n"
-            "                f.write(f\"{msg.get('tier')} {aid}\\n\")\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n")))
-            return false;
-        if (!QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        if (!write(dir.filePath("control"), "") || !QDir(dir.path()).mkpath("remote"))
             return false;
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def fetched(asset, tier):
+    src = next((here / 'remote').glob(tier + '-' + asset + '.*'))
+    return src.read_bytes(), src.suffix
+gated(fetched)
+)PY");
         backend = std::make_unique<chitra::Backend>(opts, &picker);
         return QTest::qWaitFor([&] {
             return backend->totalCount() == assets && backend->rowModel()->loadedCount() == assets
@@ -814,31 +772,18 @@ private slots:
         {
             chitra::CatalogDb db(dir.filePath("data/catalog.db"));
             QVERIFY(db.open());
-            chitra::SourceInfo src;
-            src.sourceId = QStringLiteral("icloud");
-            src.kind = QStringLiteral("icloud");
-            src.label = QStringLiteral("iCloud Photos");
-            QVERIFY(db.upsertSource(src));
+            QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
 
             chitra::CacheManager cache(&db, dir.filePath("cache"));
             QVERIFY(!cache.storeBytes("chk_evil", chitra::CacheTier::Original, "jpg", QByteArray("evil-bytes")).isEmpty());
             QVERIFY(!cache.storeBytes("chk_dotdot", chitra::CacheTier::Original, "jpg", QByteArray("dotdot-bytes")).isEmpty());
 
-            chitra::LightAsset a1;
-            a1.sourceId = QStringLiteral("icloud");
-            a1.assetId = QStringLiteral("asset-evil");
-            a1.filename = QStringLiteral("../../evil.jpg");
+            auto a1 = fixtures::asset(QStringLiteral("asset-evil"), QStringLiteral("../../evil.jpg"), 20261209,
+                                      1700000002000LL);
             a1.originalChecksum = QStringLiteral("chk_evil");
-            a1.captureEpochMs = 1700000002000LL;
-            a1.localDay = 20261209;
 
-            chitra::LightAsset a2;
-            a2.sourceId = QStringLiteral("icloud");
-            a2.assetId = QStringLiteral("asset-dotdot");
-            a2.filename = QStringLiteral("..");
+            auto a2 = fixtures::asset(QStringLiteral("asset-dotdot"), QStringLiteral(".."), 20261209, 1700000001000LL);
             a2.originalChecksum = QStringLiteral("chk_dotdot");
-            a2.captureEpochMs = 1700000001000LL;
-            a2.localDay = 20261209;
 
             QVERIFY(fixtures::seedAssets(db, QStringLiteral("icloud"), {a1, a2}));
         }
@@ -874,11 +819,7 @@ private slots:
         QVERIFY(db.open());
         chitra::CacheManager cache(&db, dir.filePath("cache"));
         const auto cloud = [](const char *id, const char *name, quint8 flags = chitra::FlagNone) {
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = id;
-            a.filename = name;
-            a.flags = flags;
+            auto a = fixtures::asset(id, name, 0, 0, flags);
             return a;
         };
 
@@ -1007,12 +948,8 @@ private slots:
         QVERIFY(db.open());
         chitra::CacheManager cache(&db, dir.filePath("cache"));
         const auto check = [&](const char *name, int flags, CacheTier tier, const char *fileName) {
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = name;
-            a.filename = name;
+            auto a = fixtures::asset(name, name, 0, 0, flags);
             a.originalChecksum = "orig";
-            a.flags = flags;
             const auto s = resolveSource(a, cache);
             QVERIFY2(s.path.isEmpty(), name);
             QVERIFY2(s.fetchTier == tier, name);
@@ -1174,14 +1111,7 @@ private slots:
             const char *rows[][2] = {{"cached", "IMG_0001.MOV"}, {"remote", "IMG_0002.MOV"}};
             qint64 capture = 1760000010000LL;
             for (const auto &row : rows) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = row[0];
-                a.filename = row[1];
-                a.flags = chitra::FlagVideo;
-                a.captureEpochMs = capture--;
-                a.localDay = 20251009;
-                assets.push_back(a);
+                assets << fixtures::asset(row[0], row[1], 20251009, capture--, chitra::FlagVideo);
             }
             QVERIFY(fixtures::seedAssets(db, "icloud", assets));
             chitra::CacheManager cache(&db, dir.filePath("cache"));
@@ -1191,38 +1121,16 @@ private slots:
             QVERIFY(!cache.storeBytes("icloud|remote", chitra::CacheTier::Display, "jpg", "poster").isEmpty());
         }
 
-        const QString fakeSync = dir.filePath("fake-sync");
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "from pathlib import Path\n"
-            "args = sys.argv[1:]\n"
-            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "    elif cmd == 'fetch_assets' and msg.get('tier') == 'video':\n"
-            "        for aid in msg.get('asset_ids', []):\n"
-            "            rel = 'video/dd/ee/' + aid + '.mp4'\n"
-            "            p = cache_dir / rel\n"
-            "            p.parent.mkdir(parents=True, exist_ok=True)\n"
-            "            p.write_bytes(('video-' + aid).encode())\n"
-            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'video', 'cache_key': 'icloud|' + aid, 'rel_path': rel})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        emit({'event': 'shutdown', 'ok': True})\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def fetch(msg):
+    if msg.get('tier') == 'video':
+        for asset in msg.get('asset_ids', []):
+            ready(asset, 'video', ('video-' + asset).encode(), suffix='.mp4')
+serve(fetch_assets=fetch)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 2);
@@ -1259,13 +1167,7 @@ private slots:
                                      {"slow", "IMG_0004.HEIC"}, {"bad", "IMG_0005.HEIC"}};
             qint64 capture = 1760000010000LL;
             for (const auto &row : rows) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = row[0];
-                a.filename = row[1];
-                a.captureEpochMs = capture--;
-                a.localDay = 20251009;
-                assets.push_back(a);
+                assets << fixtures::asset(row[0], row[1], 20251009, capture--);
             }
             QVERIFY(fixtures::seedAssets(db, "icloud", assets));
             chitra::CacheManager cache(&db, dir.filePath("cache"));
@@ -1273,43 +1175,22 @@ private slots:
             QVERIFY(!cache.storeBytes("icloud|c", chitra::CacheTier::Display, "jpg", "display-c").isEmpty());
         }
 
-        const QString fakeSync = dir.filePath("fake-sync");
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys, time\n"
-            "from pathlib import Path\n"
-            "args = sys.argv[1:]\n"
-            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "    elif cmd == 'fetch_assets' and msg.get('tier') == 'display':\n"
-            "        for aid in msg.get('asset_ids', []):\n"
-            "            if aid == 'bad':\n"
-            "                emit({'event': 'asset_failed', 'asset_id': aid, 'tier': 'display', 'reason': 'CDN said no'})\n"
-            "                continue\n"
-            "            if aid == 'slow':\n"
-            "                time.sleep(1.0)\n"
-            "            rel = 'display/dd/ee/' + aid + '.jpg'\n"
-            "            p = cache_dir / rel\n"
-            "            p.parent.mkdir(parents=True, exist_ok=True)\n"
-            "            p.write_bytes(('display-' + aid).encode())\n"
-            "            emit({'event': 'asset_ready', 'asset_id': aid, 'tier': 'display', 'cache_key': 'icloud|' + aid, 'rel_path': rel})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        emit({'event': 'shutdown', 'ok': True})\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def fetch(msg):
+    if msg.get('tier') != 'display':
+        return
+    for asset in msg.get('asset_ids', []):
+        if asset == 'bad':
+            emit('asset_failed', asset_id=asset, tier='display', reason='CDN said no')
+            continue
+        if asset == 'slow':
+            time.sleep(1.0)
+        ready(asset, 'display', ('display-' + asset).encode(), suffix='.jpg')
+serve(fetch_assets=fetch)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QCOMPARE(backend.totalCount(), 5);
@@ -1372,7 +1253,7 @@ private slots:
         backend.endDragGesture();
         QVERIFY(!backend.dragOutPreparing());
         QVERIFY(backend.noticeMessage().contains("Still downloading"));
-        QTRY_VERIFY(QFileInfo::exists(dir.filePath("cache/display/dd/ee/slow.jpg")));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("cache/display/slow.jpg")));
         QTest::qWait(300);
         QCOMPARE(launched.size(), 2);
         // It kept downloading, so the next drag of it goes out.
