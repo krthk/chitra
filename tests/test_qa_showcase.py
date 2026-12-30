@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sqlite3
 import struct
@@ -203,13 +204,23 @@ class ShowcaseTests(unittest.TestCase):
             session = Path(tmp) / "session"
             showcase.build_showcase_profile(root, session)
             self.assertEqual(showcase.launch_command(root, Path("chitra"), session), ["chitra"])
-            command = showcase.launch_command(root, Path("chitra"), session, proposal=2)
+            command = showcase.launch_command(root, Path("chitra"), session, proposal=("Two Coasts", (1, 3)))
             self.assertEqual(command[0], "dbus-run-session")
-            self.assertEqual(command[4:8], ["chitra", "propose", "album", "Golden Hour"])
+            self.assertEqual(command[4:8], ["chitra", "propose", "album", "Two Coasts"])
             with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
                 known = {row[0] for row in db.execute("SELECT asset_id FROM assets")}
-            self.assertEqual(len(command[8:]), 2)
+            self.assertEqual(command[8:], ["cc0-001", "cc0-003"])
             self.assertLessEqual(set(command[8:]), known)
+        manifest = json.loads((ROOT / "fixtures/cc0/manifest.json").read_text())["assets"]
+        for number in showcase.VIEW_PRESETS["proposal"]["proposal"][1]:
+            self.assertIn("Japan", manifest[number - 1]["place"])
+
+    def test_docs_makes_every_screenshot_of_the_readme(self):
+        showcase = load_showcase()
+        with patch.object(showcase, "capture_shot"):
+            made = {path.name for path in showcase.capture_docs_bundle(ROOT, Path("/bin/true"), ROOT / "docs")}
+        shown = set(re.findall(r"docs/([\w-]+\.png)", (ROOT / "README.md").read_text()))
+        self.assertEqual(shown | {"social-preview.png"}, made)
 
     def test_the_deleted_preset_moves_photos_to_recently_deleted_and_no_other_does(self):
         showcase = load_showcase()

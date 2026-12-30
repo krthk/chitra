@@ -1,9 +1,7 @@
-# Chitra — Architecture & MVP (v0.1) Design Document
+# Chitra — Architecture
 
-**Status:** Implemented (v0.1 MVP)  
-**Repository:** `chitra`  
-**Target Platform:** Linux desktop (Omarchy / Arch / Hyprland / Wayland)  
-**Target Scale:** 50,000+ photos & videos across `PrimarySync` + `SharedSync-*`, optimized for quickly viewing and grabbing recent iPhone photos
+**Target platform:** Linux desktop (Omarchy / Arch / Hyprland / Wayland)  
+**Target scale:** 300,000+ photos & videos across `PrimarySync` + `SharedSync-*`
 
 ---
 
@@ -39,7 +37,6 @@ Running `chitra probe` and `chitra probe --recheck` against a real iCloud accoun
 | **HEIC & Color Handling** | **Apple edited JPEG derivatives first; `kimageformats`/`libheif` in-process; Display P3 → sRGB via `QColorSpace`** | Spawning `ffmpeg` per image | Apple serves edited JPEG derivatives directly (thumbnail, medium and full size, on the `CPLAsset`; the `CPLMaster` has the photo as taken) for grid, viewer, clipboard and converted exports; "Export Original" is a raw byte copy. `ffmpeg` subprocesses add spawn latency and drop ICC/Display P3 profiles. |
 | **CloudKit Sync Strategy** | **Capture `syncToken` before newest-first crawl, then `changes/zone` incremental sync + tombstones** | Periodic `records/query` polling | `startRank` pagination drifts when new photos arrive and cannot detect deletions. `changes/zone` handles additions, edits, favorites, and tombstones cleanly (with stale-token full resync fallback). |
 | **Refresh Trigger** | **Window activation (focus) + manual `R`** | Periodic timer polling | Matches "I just took a photo on my phone and opened Chitra", avoids rate-limiting Apple auth, and follows Omarchy's event-driven rule. |
-| **Sidebar Scope (v0.1)** | **`All Photos` + `Favorites` + iCloud source** | Full user iCloud Albums (`CPLContainerRelation`) in v0.1 | User albums require separate per-album relation queries and nested folder trees; deferring to v0.2 accelerates shipping the core recent-photos workflow. |
 
 ---
 
@@ -139,10 +136,9 @@ Each subsystem's contracts, schema details, and lifecycle notes live in its own 
 
 ---
 
-## 5. Scope Boundary & Future Extensions
+## 5. Future Extensions
 
-The v0.1 boundaries (`CatalogDb` migrations, `PhotoRowModel`, lazy `Loader` subsystems, and the `chitra-sync` JSONL protocol) support future extensions without changing the core process architecture:
-- **Square vs. Aspect-ratio grid toggle** — `PhotoRowModel` already holds `width`/`height` per asset, so justified-row layout is a second layout mode inside `PhotoRowModel`.
-- **Further write actions (Hide, Delete/Trash, Album edits)** — adds mutating commands to the `chitra-sync` JSONL contract behind capability flags.
-- **Search & filtering** (date range, camera, filename, location) — SQLite FTS5 index alongside `ASSETS`.
-- **Optional Rust `chitra-sync` rewrite** — drop-in replacement implementing [Sidecar & Sync Engine](arch/sync.md)'s JSONL contract & [Catalog, Cache & Settings](arch/catalog-and-cache.md)'s SQLite schema.
+These fit the current process boundaries:
+- **Aspect-ratio grid**: `PhotoRowModel` already holds `width`/`height` per asset, so justified rows are a second layout mode inside it.
+- **Hide and unhide**: another mutating command in the `chitra-sync` JSONL contract, behind a capability flag.
+- **Optional Rust `chitra-sync` rewrite**: a drop-in replacement that implements [Sidecar & Sync Engine](arch/sync.md)'s JSONL contract & [Catalog, Cache & Settings](arch/catalog-and-cache.md)'s SQLite schema.

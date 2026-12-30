@@ -1,8 +1,38 @@
 # Changelog
 
-All notable changes to Chitra will be documented in this file.
+The main changes in each release. The [releases page](https://github.com/krthk/chitra/releases)
+lists every pull request.
 
 ## [Unreleased]
+
+### Added
+- Search by what a photo shows, the text in it, and who is in it, on this computer. Combine it with places,
+  dates, albums, media types and cameras.
+- A shelf of people, places, dates and recent searches under the search field.
+- People: everyone named in Apple Photos, with their photos.
+- `chitra search`, `info`, `albums`, `people`, `stats`, `export`, `show` and `sync` on the command line, and
+  `chitra mcp` for AI agents. An agent can propose an album for you to confirm.
+- Albums: create and delete them, add and remove library photos, and drag photos onto one in the sidebar.
+- Shared Albums: post photos and files to them, and take a post back.
+- Export as JPEG, PNG, TIFF or PDF, with size, quality and location options.
+- Towns down to about 500 people on the map, and search without accents or despite a typo.
+- Better covers for years, months, days and places.
+
+### Changed
+- A running sync, uploads and indexing finish after the window closes. Then nothing keeps running.
+- A simpler top bar, sidebar and Preferences, and shorter text throughout.
+
+## [0.2.0] - 2026-12-20
+
+### Added
+- Delete photos, add them by drop, paste or import, and see Recently Deleted. Changes to iCloud are on by default.
+- Media Types, Recently Added and Edited in the sidebar, and a switch between the Personal and Shared Library.
+- Slideshow, Go to Date, smooth grid zoom, Open With…, Preferences, `config.toml` and a sample library
+  (`chitra --demo`).
+- Large deletions from iCloud wait for you to confirm them.
+- 14 more languages.
+
+## [0.1.0] - 2026-12-14
 
 ### Added
 - Native C++17 / Qt 6 Quick desktop client for iCloud Photos with an out-of-process Python sidecar (`chitra-sync`).

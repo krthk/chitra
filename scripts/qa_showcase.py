@@ -89,8 +89,10 @@ VIEW_PRESETS: dict[str, dict] = {
                      "open_with": {"albumTitle": "Nordic Coast"}},
     # Searches: "found" is what the index holds for them (stage_search), by number in the manifest;
     # without it there is no index yet.
-    "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea",
-               "found": (74, 65, 71, 73, 76, 5, 98, 1, 91, 18, 75, 72, 8, 100, 35)},
+    # "search" is in the README: "found" is what the real model finds for it (`chitra index`, then
+    # `chitra search --text … --min-score 0.09` on this library).
+    "search": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "boats on a canal",
+               "found": (54, 59, 61, 57, 7, 56, 2, 58, 60)},
     # The same while it runs: the worker keeps its answer.
     "search-running": {"keys": "Return", "delay_ms": 2600, "info_open": False, "type": "sunset by the sea",
                        "held": (74, 65, 71)},
@@ -126,8 +128,9 @@ VIEW_PRESETS: dict[str, dict] = {
                         "index_runs": True, "index": {"index": "ok", "provider": "cuda", "pending": 12800}},
     "person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Eleanor", "people": True,
                "found": (32, 83, 4, 97, 96)},
-    # The sheet `chitra propose album` opens, for this many of the newest photos.
-    "proposal": {"keys": "", "delay_ms": 2000, "info_open": False, "proposal": 28},
+    # The sheet `chitra propose album` opens: the title, and the photos by number in the manifest.
+    "proposal": {"keys": "", "delay_ms": 2000, "info_open": False,
+                 "proposal": ("Spring in Japan", (3, 16, 20, 19, 22, 21, 24, 23, 25, 26))},
     # Add to Album (A), for three selected photos.
     "album-picker": {"keys": "X Right X Right X A", "delay_ms": 2000, "info_open": False},
     # And its question before posting them to a Shared Album (Weekend Table).
@@ -994,16 +997,14 @@ def ensure_binary(root: Path) -> Path:
     return build_dir / "chitra"
 
 
-def launch_command(root: Path, binary: Path, session: Path, *, proposal: int = 0) -> list[str]:
+def launch_command(root: Path, binary: Path, session: Path, *,
+                   proposal: tuple[str, tuple[int, ...]] | None = None) -> list[str]:
     """How a shot starts the app: directly, or through `chitra propose album` on a private bus."""
     if not proposal:
         return [str(binary)]
-    with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
-        ids = [row[0] for row in db.execute(
-            "SELECT asset_id FROM assets WHERE source_id='icloud' AND is_hidden=0 AND is_deleted=0 "
-            "ORDER BY capture_epoch_ms DESC LIMIT ?", (proposal,))]
+    title, photos = proposal
     return ["dbus-run-session", "--config-file", str(root / "tests/session-bus.conf"), "--",
-            str(binary), "propose", "album", "Golden Hour", *ids]
+            str(binary), "propose", "album", title, *(f"cc0-{number:03d}" for number in photos)]
 
 
 def capture_shot(
@@ -1072,7 +1073,7 @@ def capture_shot(
             (session / "activity").touch()
         if preset.get("index_runs"):
             env["CHITRA_LOOK_INDEX"] = "1"
-        proposal = preset.get("proposal", 0)
+        proposal = preset.get("proposal")
         proc = subprocess.run(launch_command(root, binary, session, proposal=proposal),
                               env=env, capture_output=True, text=True, timeout=45)
         # The app quits with the proposal unanswered, which the command reports as cancelled (3).
@@ -1100,11 +1101,14 @@ def capture_shot(
 def capture_docs_bundle(root: Path, binary: Path, out_dir: Path, *, offscreen: bool = True) -> list[Path]:
     """Regenerate README showcase screenshots and the 1280x640 GitHub Social Preview."""
     jobs = [
-        ("screenshot.png",       "grid",  "dark",  "1280x800", None,       1500),
-        ("screenshot-viewer.png","info",  "dark",  "1280x800", "Return",   1800),
-        ("screenshot-map.png",   "map",   "dark",  "1280x800", "P",        2200),
-        ("screenshot-light.png", "grid",  "light", "1280x800", None,       1500),
-        ("social-preview.png",   "grid",  "dark",  "1280x640", None,       1500),
+        ("screenshot.png",        "grid",         "dark",  "1280x800", None,      1500),
+        ("screenshot-search.png", "search",       "dark",  "1280x520", "+ + + +", 2200),
+        ("screenshot-shelf.png",  "search-shelf", "dark",  "1280x800", None,      2200),
+        ("screenshot-map.png",    "map",          "dark",  "1280x800", "P",       2200),
+        ("screenshot-viewer.png", "info",         "dark",  "1280x800", "Return",  1800),
+        ("screenshot-light.png",  "grid",         "light", "1280x800", None,      1500),
+        ("screenshot-album.png",  "proposal",     "dark",  "1280x800", None,      2000),
+        ("social-preview.png",    "grid",         "dark",  "1280x640", None,      1500),
     ]
     written = []
     for filename, view, theme, size, keys, delay_ms in jobs:

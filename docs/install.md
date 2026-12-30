@@ -8,6 +8,7 @@ Advanced Data Protection, turn on **Access iCloud Data on the Web** in your iClo
 settings.
 
 - [Install a release](#install-a-release)
+- [Set up search](#set-up-search)
 - [Update](#update)
 - [Remove](#remove)
 - [Build from source](#build-from-source)
@@ -90,6 +91,20 @@ your `PATH`), then choose **Sign in to iCloud**. On Omarchy, a package built wit
 `makepkg` takes the theme's colors at the next theme change, or right away with
 `omarchy-theme-set-icons`; the archive keeps Chitra's own colors.
 
+## Set up search
+
+To search by description, by the text in photos or by person, Chitra needs
+[`uv`](https://docs.astral.sh/uv/). The per-user install includes it. For the Arch package, add it:
+
+```bash
+sudo pacman -S --needed uv
+```
+
+Chitra then gets search ready in the background. It downloads about 1.2 GB of models and software, and up to
+2.4 GB more with an NVIDIA graphics card. Indexing a large library can take hours, and you can use
+Chitra meanwhile. [Getting search ready](guide/cli.md#getting-search-ready) says what it downloads and how to
+limit it.
+
 ## Update
 
 Run the same one-line command again, or repeat your manual install. It updates the Chitra you
@@ -100,8 +115,8 @@ Chitra's sync only works with the Python minor version it was installed with, su
 3.14. When Arch moves to the next one:
 
 - **Arch package:** `pacman` stops the system update because `chitra` needs the older
-  Python. Run `sudo pacman -R chitra`, update the system, then run `makepkg -sifC` next
-  to the `PKGBUILD`.
+  Python. Run `sudo pacman -R chitra`, update the system, then install Chitra again. If the newest
+  release still needs the older Python, [build the package](#manual-download) from its `PKGBUILD`.
 - **Archive:** run `install.sh` again after the update.
 
 ## Remove
