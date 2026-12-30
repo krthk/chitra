@@ -97,7 +97,7 @@ std::shared_ptr<const chitra::SearchNames> placeNames(const chitra::Backend::Opt
     for (const chitra::query::Names::Place &place : found.places) {
         names->add(place.names, {chitra::SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
         if (!place.members.isEmpty())
-            names->addGroup({place.region, place.members});
+            names->addGroup({place.region, place.names, place.members});
     }
     return names;
 }
@@ -2040,6 +2040,10 @@ private slots:
         QCOMPARE(typed("scot"), QString());
         QCOMPARE(typed("americas"), QString("Americas 1"));
         QCOMPARE(typed("east"), QString("East Asia 1"));
+        QCOMPARE(typed("eastern"), QString("East Asia 1")); // as it is also called
+        QCOMPARE(typed("eastrn"), QString());
+        // Once the towns are counted.
+        QTRY_COMPARE_WITH_TIMEOUT(ShelfLibrary::listed(shelf.guesses(), {"label", "guess"}), QString("East Asia eastern"), kWorkerMs);
         // Not one that every photo of the chips is in.
         using Chip = chitra::SearchChip;
         QTRY_VERIFY_WITH_TIMEOUT(!shelf.isCounting(), kWorkerMs);

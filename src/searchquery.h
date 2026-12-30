@@ -127,6 +127,7 @@ public:
     // A group of countries or states (Regions::Group), added as the others are.
     struct Group {
         int region;
+        QStringList names; // all it is called: "Eastern Asia" for East Asia
         QVector<int> members;
     };
     void addGroup(const Group &group) { m_groups << group; }

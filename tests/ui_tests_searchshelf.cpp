@@ -1031,6 +1031,22 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // A group of countries is found by what else it is called, and the pick takes all of that name.
+    void aGroupIsFoundByItsOtherName() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-group", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(openShelf(ui));
+        typeText(ui.window, "snow eastern as");
+        // By the last word, as every tile: Asia has it too.
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchShelfTile_place_1")
+                                     && accessibleName(named(ui.root, "searchShelfTile_place_1")).startsWith("East Asia"), kWorkerMs);
+        click(ui.window, named(ui.root, "searchShelfTile_place_1"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("place:East Asia"), kWorkerMs);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString("snow"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Typing finds any name in one, also where a list has no spaces between them.
     void recentSearchesAreFoundByEachName() {
         UiHarness ui;

@@ -669,13 +669,13 @@ QVariantList SearchSuggestions::findGroups(const QString &word) const {
     std::vector<Found> found;
     for (const SearchNames::Group &group : m_names->groups()) {
         const std::optional<SearchChip> chip = m_names->place(group.region);
-        if (!chip || !hasWordsStarting(foldWords(chip->label), word))
+        if (!chip || std::none_of(group.names.cbegin(), group.names.cend(), [&](const QString &name) { return hasWordsStarting(foldWords(name), word); }))
             continue;
         const query::Shelf::Group photos = m_answer->all.photosOf(group.members);
         if (photos.photos > 0 && photos.photos < m_answer->all.total)
             found.push_back({wholeAnswer().all.photosOf(group.members).photos, group.members.size(),
                              withCover({{QStringLiteral("id"), group.region}, {QStringLiteral("label"), chip->label},
-                                        {QStringLiteral("photos"), m_answer->guessed ? -1 : photos.photos}}, photos)});
+                                        {QStringLiteral("names"), group.names}, {QStringLiteral("photos"), m_answer->guessed ? -1 : photos.photos}}, photos)});
     }
     std::stable_sort(found.begin(), found.end(), [](const Found &a, const Found &b) {
         return std::tie(a.inWhole, a.members) > std::tie(b.inWhole, b.members); // the Americas before North America
@@ -692,8 +692,12 @@ QVariantList SearchSuggestions::findGuesses(const QString &word) const {
         QVariantMap tile;
     };
     std::vector<Guess> guesses;
-    const auto consider = [&](const QString &key, const char *kind, const auto &tileOf) {
-        const std::optional<NearWord> like = nearWord(key, word);
+    const auto consider = [&](const QStringList &keys, const char *kind, const auto &tileOf) {
+        std::optional<NearWord> like;
+        for (const QString &key : keys) {
+            if (const std::optional<NearWord> one = nearWord(key, word); one && (!like || one->typos < like->typos))
+                like = one;
+        }
         QVariantMap tile = like ? tileOf() : QVariantMap();
         if (tile.isEmpty())
             return;
@@ -703,14 +707,18 @@ QVariantList SearchSuggestions::findGuesses(const QString &word) const {
     };
     // In the order the shelf has them.
     for (const QVariant &person : m_people)
-        consider(foldWords(person.toMap().value(QStringLiteral("name")).toString()), "person", [&] { return person.toMap(); });
+        consider({foldWords(person.toMap().value(QStringLiteral("name")).toString())}, "person", [&] { return person.toMap(); });
     if (!has(m_chips, SearchChip::Place)) {
-        for (const QVariantList &places : {m_places, findGroups({})}) {
-            for (const QVariant &place : places)
-                consider(foldWords(place.toMap().value(QStringLiteral("label")).toString()), "place", [&] { return place.toMap(); });
+        for (const QVariant &place : m_places)
+            consider({foldWords(place.toMap().value(QStringLiteral("label")).toString())}, "place", [&] { return place.toMap(); });
+        for (const QVariant &group : findGroups({})) {
+            QStringList keys;
+            for (const QString &name : group.toMap().value(QStringLiteral("names")).toStringList())
+                keys << foldWords(name);
+            consider(keys, "place", [&] { return group.toMap(); });
         }
         for (const Town &town : m_towns)
-            consider(town.words, "place", [&] { return townTile(town); });
+            consider({town.words}, "place", [&] { return townTile(town); });
     }
     std::stable_sort(guesses.begin(), guesses.end(), [](const Guess &a, const Guess &b) { return a.typos < b.typos; });
     QVariantList tiles;

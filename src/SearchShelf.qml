@@ -339,7 +339,7 @@ FocusScope {
         }
         // The names it was found by, as the lists match them. A recent search is all of what is searched for.
         const labels = tile.kind === "person" ? [tile.data.name] : tile.kind === "year" ? [tile.data.year, tile.data.label]
-            : tile.kind === "place" ? [tile.data.label] : []
+            : tile.kind === "place" ? [tile.data.label].concat(tile.data.names || []) : []
         let typed = tile.kind === "recent" ? 0 : -1 // where the words it takes start: the most of them
         for (const label of typedWord !== "" ? labels : []) {
             const at = typedPartOf(label, tile.data.guess)

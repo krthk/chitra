@@ -106,7 +106,7 @@ SearchNames searchNames(const query::Names &found) {
     for (const query::Names::Place &place : found.places) {
         names.add(place.names, {SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
         if (!place.members.isEmpty())
-            names.addGroup({place.region, place.members});
+            names.addGroup({place.region, place.names, place.members});
     }
     // After them: where a country or state has a town's name, it is read first.
     for (const query::Names::Town &town : found.towns)
