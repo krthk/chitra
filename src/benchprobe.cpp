@@ -82,7 +82,8 @@ void countObject(QObject *object) {
 // A tile asks for its preview only once its thumbnail is 180 ms late, so these lookups follow
 // the machine's speed, not the code: counted apart (#863).
 bool isPreviewLookup(sqlite3_stmt *stmt, const char *sql) {
-    if (!std::strstr(sql, "FROM cache_entries"))
+    // Only CatalogDb::lookupCacheRelPath: other statements about previews are work to gate.
+    if (!std::strstr(sql, "SELECT rel_path FROM cache_entries WHERE cache_key = ?1 AND tier = ?2"))
         return false;
     char *bound = sqlite3_expanded_sql(stmt);
     const bool preview = bound && std::strstr(bound, "'preview'");
