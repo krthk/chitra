@@ -214,6 +214,13 @@ bool placeFile(const QString &src, const QString &dest, QString *error) {
     return false;
 }
 
+QByteArray copiedFiles(const QList<QUrl> &urls) {
+    QByteArray out = "copy";
+    for (const QUrl &url : urls)
+        out += '\n' + url.toEncoded();
+    return out;
+}
+
 QList<QUrl> stageFiles(const QVector<Source> &sources, const QString &dir, QString *error,
                        const std::function<bool()> &stop) {
     QList<QUrl> urls;

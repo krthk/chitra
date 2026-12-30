@@ -122,6 +122,13 @@ extern "C" int chitraBadAllocThrows(); // tests/throw_trace.cpp
 
 extern "C" __attribute__((noinline)) void chitraTestBlockingGuiOperation(unsigned long ms);
 
+// The one file on the clipboard, as a file manager reads it.
+inline QString copiedFile() {
+    const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+    const QList<QByteArray> lines = (mime ? mime->data("x-special/gnome-copied-files") : QByteArray()).split('\n');
+    return lines.size() == 2 && lines.first() == "copy" ? QUrl::fromEncoded(lines.last()).toLocalFile() : QString();
+}
+
 inline bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();

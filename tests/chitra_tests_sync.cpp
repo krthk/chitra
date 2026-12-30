@@ -4851,6 +4851,7 @@ exit 1
         QVERIFY(h.sidecar("ready icloud_shared sh-photo display"));
         QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
         QCOMPARE(QGuiApplication::clipboard()->image().pixelColor(4, 4), QColor(Qt::blue));
+        QCOMPARE(readFile(copiedFile()), readFile(h.dir.filePath("pixel.png"))); // no wait for the original
 
         backend.beginDragOut(0);
         QTRY_VERIFY(h.fetches().contains("original sh-photo"));

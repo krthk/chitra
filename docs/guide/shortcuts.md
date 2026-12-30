@@ -33,7 +33,7 @@ between fit and full detail.
 | Click the tick on a photo | Select or deselect it; while photos are selected, a click anywhere on a photo does |
 | `Shift+X` | Select the whole day of the focused photo, or deselect it when all of it is selected |
 | `Ctrl+A` | Select every photo in the view; `X` or `Ctrl+Click` takes one out again |
-| `Ctrl+C` | Copy photo to clipboard (a video, or several selected photos, are copied as files) |
+| `Ctrl+C` | Copy photo to clipboard, as a picture and for file managers as a file (a video, or several selected photos, are copied as files) |
 | `Ctrl+S` | Export photos as JPEG, PNG, TIFF, PDF, or Original (with quality, size, and EXIF/location privacy options) |
 | `Ctrl+Shift+S` | Export unmodified originals (without edits made in Photos) |
 | `Ctrl+O` | Open the current photo or video with another app |

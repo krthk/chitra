@@ -1921,6 +1921,28 @@ private slots:
         QCOMPARE(QFileInfo(copiedMime->urls().last().toLocalFile()).fileName(), QString("IMG_04999.JPG"));
     }
 
+    // Only the original of an edited photo is here: a copy of it would lack the edits.
+    void copyOfAnEditedPhotoIsNeverTheOriginal() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("data")));
+        const QString png = dir.filePath("o.png"), dbPath = dir.filePath("data/catalog.db");
+        QVERIFY(writeTestImage(png, Qt::blue, 32, 24));
+        QVERIFY(seedICloudCatalog(dbPath, syncRows("e", QDate(2026, 12, 1), 1, 1)));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET has_adjustments = 1, edited_checksum = 'edit';"));
+        {
+            chitra::CatalogDb db(dbPath);
+            QVERIFY(db.open());
+            chitra::CacheManager cache(&db, dir.filePath("cache"));
+            QVERIFY(!cache.storeBytes("o-e-0000-000", chitra::CacheTier::Original, "png", readFile(png)).isEmpty());
+        }
+        chitra::Backend backend(backendOptions(dir));
+        QTRY_COMPARE(backend.totalCount(), 1);
+        QGuiApplication::clipboard()->clear();
+        backend.copyAssetToClipboard(0);
+        QTRY_VERIFY(!backend.errorMessage().isEmpty() || !backend.noticeMessage().isEmpty());
+        QVERIFY(QGuiApplication::clipboard()->image().isNull());
+    }
+
     // #537: video open, clipboard copy (photo & video), open-with, export and drag-out resolve
     // original/edited checksums via CatalogDb::getAsset on m_ioPool with zero GUI-thread SQL,
     // and a newer clipboard copy supersedes one whose lookup is still queued.
@@ -2011,12 +2033,18 @@ private slots:
         QCOMPARE(trace.guiSql.load(), 0);
         QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
         QVERIFY(QGuiApplication::clipboard()->image().pixelColor(4, 4).red() > 180);
+        // A file manager gets the file too, but a chat or a document isn't offered it.
+        QCOMPARE(QFileInfo(copiedFile()).fileName(), QString("IMG_E.jpg"));
+        QCOMPARE(readFile(copiedFile()), editBytes);
+        QVERIFY(!QGuiApplication::clipboard()->mimeData()->hasUrls());
 
         backend.clearNotice();
         backend.copyAssetToClipboard(1);
         QCOMPARE(trace.guiSql.load(), 0);
         QTRY_COMPARE(backend.noticeMessage(), QString("Copied photo to clipboard"));
         QVERIFY(QGuiApplication::clipboard()->image().pixelColor(4, 4).blue() > 180);
+        QCOMPARE(QFileInfo(copiedFile()).fileName(), QString("IMG_O.JPG"));
+        QCOMPARE(readFile(copiedFile()), origPhotoBytes);
 
         backend.clearNotice();
         backend.copyAssetToClipboard(2);
@@ -2025,6 +2053,7 @@ private slots:
         const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
         QVERIFY(mime && mime->urls().size() == 1);
         QCOMPARE(readFile(mime->urls().first().toLocalFile()), origVideoBytes);
+        QCOMPARE(copiedFile(), mime->urls().first().toLocalFile());
 
         // 3. Superseded clipboard copy while m_ioPool is busy lands only the newer copy,
         // and cached video playback still opens without waiting for m_ioPool.

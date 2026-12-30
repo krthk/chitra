@@ -793,7 +793,8 @@ for the names of thousands of them.
 **Q80. Which file does each way out of Chitra give (#885)?** ✅ **Decided (2026-12-29):** Three rules instead of settings:
 - *Copy and drag* give the photo as you see it, in a format other apps accept. A drag, or a copy of several, hands over
   files as they are, so it is instant: the original of an unedited JPEG, PNG, GIF or WebP, else iCloud's JPEG with the
-  edits made in Photos. A copy of one photo is its picture, for pasting into a message or document. No setting:
+  edits made in Photos. A copy of one photo is its picture, for pasting into a message or document, and since
+  2026-12-29 its file too, which only file managers see (an owner report). No setting:
   `drag.format` (Q33) competed with the dialog's format and never applied to copying.
 - ***Export…*** (`Ctrl+S`) is the one place to choose format, size and privacy. It remembers the last choices as app state
   in `settings.ini`, not in `config.toml` (Q31), so the export presets of Q6 wait until someone needs them.

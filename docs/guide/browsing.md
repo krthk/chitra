@@ -155,9 +155,9 @@ opens Chitra's sign-in.
   several photos selected, all of them go: a copy puts them on the clipboard as files. The bar
   above selected photos has the same actions.
 - Other apps get the photo as you see it, in a format they accept. Copying one photo puts its
-  picture on the clipboard. Dragging, or copying several, gives files: a JPEG with your edits for
-  HEIC, RAW and edited photos, and the original for other JPEG, PNG, GIF and WebP photos. Use
-  Export for another format.
+  picture on the clipboard, and its file for pasting into a file manager. Dragging, or copying
+  several, gives files: a JPEG with your edits for HEIC, RAW and edited photos, and the original
+  for other JPEG, PNG, GIF and WebP photos. Use Export for another format.
 - **Export…** (`Ctrl+S`, or right-click a photo, selection, or sidebar album) saves **JPEG**,
   **PNG**, **TIFF**, **PDF** (one multi-page PDF or one file per photo, fitted to the photo or
   Letter/A4) or **Original**, and lets you pick the size, the quality, and whether the files
