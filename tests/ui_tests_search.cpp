@@ -2560,6 +2560,7 @@ private slots:
         QFETCH(int, width);
         UiHarness ui;
         QVERIFY(ui.init(QStringLiteral("search-fills-%1-%2").arg(language).arg(width), language, false, seedOneNewPhoto));
+        QVERIFY(keepNewPhotosUnseen(ui.window));
         QTRY_COMPARE(ui.backend->newPhotoCount(), 1);
         const int total = ui.backend->totalCount();
         ui.window->resize(width, 700);

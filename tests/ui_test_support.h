@@ -1366,6 +1366,13 @@ inline bool seedOneNewPhoto(const QString &dataDir, const QString &rootDir) {
                                 "UPDATE assets SET added_epoch_ms = 2000 WHERE asset_id = '2026-12-0';");
 }
 
+// The new photo stays new however long the test takes: two seconds at the top of All Photos count as having seen it,
+// and its badge then goes with the view.
+inline bool keepNewPhotosUnseen(QQuickWindow *window) {
+    auto *timer = window->findChild<QObject *>("newestSeenTimer");
+    return timer && timer->setProperty("interval", 3600 * 1000);
+}
+
 // A photo newer than everything in seedMultiYearCatalog, synced with its thumbnail.
 inline bool addNewestPhoto(const QString &dataDir, const QByteArray &id, int day, int addedMs) {
     const QString relPath = QStringLiteral("thumb/new-%1.png").arg(QString::fromUtf8(id));
