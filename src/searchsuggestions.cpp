@@ -707,9 +707,11 @@ void SearchSuggestions::startNearCount(const QVector<SearchChip> &towns) {
             if (generation != m_generation)
                 return;
             m_nearCounting = false;
-            if (!error.isEmpty()) { // and not again for every key
+            if (!error.isEmpty())
                 emit logged(QStringLiteral("Counting the photos near towns to offer under the search field failed: %1").arg(error));
+            if (groups.size() != towns.size()) { // that, or a sample library, which has no index to ask; not again for every key
                 m_nearFailed = answer;
+                m_near.removeIf([&](const NearCount &one) { return one.answer != answer; }); // no other count will replace them
             } else if (answer == m_answer) {
                 // Those of other chips stay until it is their turn.
                 m_near.removeIf([&](const NearCount &one) {

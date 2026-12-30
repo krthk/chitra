@@ -914,6 +914,29 @@ private slots:
         }
     }
 
+    // The sample library has no index: with quoted text, which needs one, nothing is counted, and it doesn't fail either.
+    void theSampleLibraryCountsNoTownsNearQuotedText() {
+        TownLibrary library;
+        QVERIFY(library.make());
+        library.opts.demo = true;
+        chitra::Backend backend(library.opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), int(library.rows.size()), kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        chitra::SearchSuggestions *shelf = search->suggestions();
+        shelf->setActive(true);
+        shelf->setTyped("bue");
+        QTRY_COMPARE_WITH_TIMEOUT(shelf->towns().size(), 1, kWorkerMs);
+        QSignalSpy logged(shelf, &chitra::SearchSuggestions::logged);
+        search->run("\"exit\"");
+        QTRY_COMPARE_WITH_TIMEOUT(shelf->towns().size(), 0, kWorkerMs);
+        shelf->setTyped("buel");
+        QTest::qWait(300); // a count, and not one after the other
+        QCOMPARE(shelf->towns().size(), 0);
+        QVERIFY(logged.size() <= 1);
+        backend.leaveSearch();
+        QTRY_COMPARE_WITH_TIMEOUT(shelf->towns().size(), 1, kWorkerMs);
+    }
+
     // The first towns that a word begins can all be near none of the chips' photos: those after them are tried too.
     // The tiles that are there stay where they are.
     void theShelfLooksPastTownsWithoutPhotosOfTheChips() {
