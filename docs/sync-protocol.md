@@ -1,4 +1,4 @@
-# Sync Protocol v31 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v32 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync`'s server, `sync/src/chitra_sync/hub.py` and `server.py`). The UI never talks to Apple;
@@ -65,7 +65,7 @@ catalog's photos, or look for downloads where this server puts none: it gets the
 | `hello` | Tells it of a sync under way (`sync_progress`, `background_progress`), without restarting it. Starts what waits for the app: held uploads, held deletions, an unfinished library removal, the sweep of partial files left by a process that was cut short | Only the reply, without `video_streaming` |
 | `auth_resume` | Also records the library's owner, moves the upload queue and opens the libraries, whoever resumed the session | Opens nothing: the first download or link does |
 | Receives | Every event but the answers to a guest's commands. Also `asset_ready` for what a guest had downloaded (v18): it is new in the cache, whose limit the app keeps | The answers to its own commands, `auth_state`, `sync_ended`, and `asset_ready`, `asset_failed` and `asset_progress` for what it asked for and hasn't cancelled |
-| Leaving | Its video and downloads stop. A running sync, the released uploads and a `shared_album_add` (v26) go on if `hello` said so (`work_after_close`, v19), syncing isn't paused, the session is usable and no library is being removed; else they stop too, but for [a sync that a command asked for](#a-guests-sync-v20). An upload or other write that is already running finishes in any case | Its downloads and links stop. A sync it asked for goes on (v21) |
+| Leaving | Its video and downloads stop. A running sync, the released uploads and a `shared_album_add` (v26) go on if `hello` said so (`work_after_close`, v19), syncing isn't paused, the session is usable and no library is being removed; else they stop too, but for [a sync that a command asked for](#a-guests-sync-v20). An upload that is already being sent finishes if the server stays. Every other change the user made (favorites, deletions, albums, posts taken out of a Shared Album, held deletions applied) is finished in any case, with all its requests, and keeps the server until then, whatever `work_after_close` and the pause say (#784) | Its downloads and links stop. A sync it asked for goes on (v21) |
 
 - Commands of all clients run one at a time, in the order they arrive. `id` and `request_id`
   belong to a connection: two clients may use the same ones.
@@ -83,6 +83,9 @@ catalog's photos, or look for downloads where this server puts none: it gets the
 **Lifetime.** `shutdown`, or the client's closing its end of the socket for writing, ends one connection. The server ends when its last
 client has gone and no work is left that may go on without one (see Leaving above), when no client comes within 10 s of its start, and on SIGTERM or SIGINT.
 It looks again when such work ends, not on a timer. If iCloud refuses the session meanwhile, whatever request it was, a guest's included, the work ends.
+A change the user made ends by itself: its requests have timeouts and few tries, and the first without an answer is its last. After a `sign_out` or
+`clear_library` nothing waits for it, and once the session is refused it sends nothing more. Nobody gets its answer, and an app that comes back
+meanwhile is served as usual, but for a `write_busy` where the two would take turns.
 A sign-in, held deletions and uploads still in their Undo window wait for the app. When it ends, it first
 removes the socket, then stops its work and exits within 2.5 s, whatever still hangs. A client
 that leaves waits for its `=N` and the end of the connection for up to 1.5 s, in which it first connects if it hadn't yet, so that what it sent (a `sign_out`) still arrives: the last one gets `=N` once the server has stopped its work, and the connection ends with the server's process, so a command doesn't end before its server (#771), unless work goes on: then it is let go at once, or after 2.5 s

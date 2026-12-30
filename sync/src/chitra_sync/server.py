@@ -296,7 +296,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         app_here: bool = True,
         on_settled: Callable[[], None] = lambda: None,
     ) -> None:
-        """``on_settled`` is called when a sync, the uploads or a shared_album_add have ended. ``outlet`` takes the events, by default ``out_stream``. ``app_here`` is False on a
+        """``on_settled`` is called when a sync, the uploads or a write have ended. ``outlet`` takes the events, by default ``out_stream``. ``app_here`` is False on a
         server that commands may use before the app does (hub.py), until the app says hello."""
         self._app_here = previous._app_here if previous else app_here
         # The `work_after_close` setting: finish the sync, the uploads and a shared_album_add when the app
@@ -346,6 +346,9 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         # The UI's `icloud.writes` switch, sent with `hello`. Off until the UI turns it on.
         self._icloud_writes = previous._icloud_writes if previous else False
         self._favorite_lock = threading.Lock()
+        # The user's changes under way (_start_write), but for posts to a Shared Album. Under _writes_lock.
+        self._writes_running = 0
+        self._writes_lock = threading.Lock()  # nothing is called while it is held
         self._asset_write_thread: threading.Thread | None = None
         self._album_delete_thread: threading.Thread | None = None
         self._album_remove_thread: threading.Thread | None = None
@@ -807,8 +810,10 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             self._sync_next_askers = [asker for asker in self._sync_next_askers if asker[0] is not client]
         if client is None:
             self._close_video()
-            # The writes it asked for finish, so the writes switch stays as it left it; a guest
-            # can send none.
+            # The writes it asked for finish (_start_write), so the writes switch stays as it left it; a
+            # guest can send none.
+            if self._writes_running:
+                self._log("Chitra has closed; the changes under way are finished first")
             if self._app_work_goes_on:
                 self._log("Chitra has closed; its sync, uploads and Shared Album posts go on")
                 recording.event("server", what="alone", sync=self._sync_running, uploads=self._uploader.busy())
@@ -826,11 +831,12 @@ class SyncServer(CloudKitReading, CloudKitWriting):
     def works_alone(self) -> bool:
         """Whether anything is left to do that needs no client: the one place that says so.
 
-        A sync that a guest asked for. After the app a sync with its passes, uploads that can be
-        sent, and a shared_album_add. Not what waits for the user (a sign-in, held deletions, an upload in its Undo window),
-        nor what only the window needs. Also right before client_left has run for the app.
+        A change that the user confirmed (_start_write). A sync that a guest asked for. After the app
+        a sync with its passes, uploads that can be sent, and a shared_album_add. Not what waits for
+        the user (a sign-in, held deletions, an upload in its Undo window), nor what only the window
+        needs. Also right before client_left has run for the app.
         """
-        return (self._sync_owed or (self._guest_passes_go_on and self._sync_running)
+        return (self._writes_running > 0 or self._sync_owed or (self._guest_passes_go_on and self._sync_running)
                 or (self._goes_on_without_app() if self._app_here else self._app_work_goes_on and self._has_work()))
 
     def _goes_on_without_app(self) -> bool:
@@ -2349,9 +2355,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         if type(revision) is not int:
             return
         self._applying = True
-        self._apply_thread = threading.Thread(target=self._write_apply_deletions, args=(revision,), daemon=True,
-                                              name="chitra-apply-deletions")
-        self._apply_thread.start()
+        self._apply_thread = self._start_write("chitra-apply-deletions", self._write_apply_deletions, revision)
 
     def _write_apply_deletions(self, revision: int) -> None:
         try:

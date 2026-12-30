@@ -49,6 +49,29 @@ POSTING_DIR = "posting"  # in the cache's folder: the file being posted
 class CloudKitWriting:
     """iCloud write orchestration mixed into SyncServer."""
 
+    def _start_write(self, name: str, write: Callable[..., None], *args: Any) -> threading.Thread:
+        """Run a change that the user has confirmed on a thread of its own. The server stays until it has
+        ended, also without the app and whatever `work_after_close` and the pause say (works_alone): it is
+        the rest of what was asked for, and it ends by itself, as each request and its tries do (#784)."""
+        def run() -> None:
+            try:
+                write(*args)
+            finally:
+                with self._writes_lock:
+                    self._writes_running -= 1
+                self._on_settled()  # last: with the app gone the server may end now
+
+        thread = threading.Thread(target=run, daemon=True, name=name)
+        with self._writes_lock:
+            self._writes_running += 1  # as the command is taken: before the app's leaving is
+        try:
+            thread.start()
+        except BaseException:
+            with self._writes_lock:
+                self._writes_running -= 1
+            raise
+        return thread
+
     def _start_asset_write(self, msg: dict[str, Any]) -> None:
         """``set_favorite`` or ``delete_asset``, for one photo or many."""
         deletion = msg["cmd"] == "delete_asset"
@@ -68,10 +91,8 @@ class CloudKitWriting:
                     code = "write_busy"
                 else:
                     self._asset_write_busy = True
-                    self._asset_write_thread = threading.Thread(
-                        target=self._write_assets, args=(reply, list(dict.fromkeys(ids))), daemon=True,
-                        name="chitra-asset-write")
-                    self._asset_write_thread.start()
+                    self._asset_write_thread = self._start_write(
+                        "chitra-asset-write", self._write_assets, reply, list(dict.fromkeys(ids)))
         if code:
             self._emit({**reply, "ok": False, "code": code, "done": [], "failed": []})
 
@@ -175,8 +196,7 @@ class CloudKitWriting:
                 return
             self._album_create_busy = True
         try:
-            threading.Thread(target=self._write_album_create, args=(reply,), daemon=True,
-                             name="chitra-album-create").start()
+            self._start_write("chitra-album-create", self._write_album_create, reply)
         except BaseException:
             with self._favorite_lock:
                 self._album_create_busy = False  # nothing was sent; the error goes back as command_failed
@@ -235,8 +255,7 @@ class CloudKitWriting:
         try:
             with self._waiting_lock:  # as the add is accepted: a Cancel Adding from now on covers it
                 cancels = self._waiting_cancels
-            threading.Thread(target=self._write_album_add, args=(reply, list(dict.fromkeys(ids)), cancels), daemon=True,
-                             name="chitra-album-add").start()
+            self._start_write("chitra-album-add", self._write_album_add, reply, list(dict.fromkeys(ids)), cancels)
         except BaseException:
             with self._favorite_lock:
                 self._album_add_busy = False  # nothing was sent; the error goes back as command_failed
@@ -479,11 +498,9 @@ class CloudKitWriting:
                     code = "album_unavailable"
                 else:
                     self._album_delete_busy = True
-                    worker = threading.Thread(
-                        target=self._write_album_delete, args=(reply,), daemon=True, name="chitra-album-delete")
                     try:
-                        worker.start()
-                        self._album_delete_thread = worker  # shutdown() waits for it
+                        self._album_delete_thread = self._start_write(  # shutdown() waits for it
+                            "chitra-album-delete", self._write_album_delete, reply)
                     except BaseException:
                         self._album_delete_busy = False  # nothing was sent; the error goes back as command_failed
                         raise
@@ -541,11 +558,9 @@ class CloudKitWriting:
                     code = "album_unavailable"
                 else:
                     self._album_add_busy = True
-                    worker = threading.Thread(target=self._write_album_remove, args=(reply, list(dict.fromkeys(ids))),
-                                              daemon=True, name="chitra-album-remove")
                     try:
-                        worker.start()
-                        self._album_remove_thread = worker  # shutdown() waits for it
+                        self._album_remove_thread = self._start_write(  # shutdown() waits for it
+                            "chitra-album-remove", self._write_album_remove, reply, list(dict.fromkeys(ids)))
                     except BaseException:
                         self._album_add_busy = False  # nothing was sent; the error goes back as command_failed
                         raise
@@ -954,12 +969,10 @@ class CloudKitWriting:
                     code = "write_busy"
                 else:
                     self._shared_album_remove_busy = True
-                    worker = threading.Thread(
-                        target=self._write_shared_album_remove, args=(reply, list(dict.fromkeys(ids))), daemon=True,
-                        name="chitra-shared-album-remove")
                     try:
-                        worker.start()
-                        self._shared_album_remove_thread = worker  # shutdown() waits for it
+                        self._shared_album_remove_thread = self._start_write(  # shutdown() waits for it
+                            "chitra-shared-album-remove", self._write_shared_album_remove, reply,
+                            list(dict.fromkeys(ids)))
                     except BaseException:
                         self._shared_album_remove_busy = False  # nothing was sent; goes back as command_failed
                         raise

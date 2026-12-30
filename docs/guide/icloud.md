@@ -20,7 +20,7 @@ battery is [low](cli.md#getting-search-ready). Then nothing of it is left runnin
 restarts nothing. Whatever needs you waits until you open it: signing in, deletions held for you to confirm,
 files added within the last seconds, which you could still undo, and photos that couldn't be put in their album,
 which you can retry. While syncing is paused,
-nothing goes on. New photos in iCloud are only looked for while Chitra is open, or when
+nothing goes on, but a change you just made to favorites, albums or deleted photos is always finished first. New photos in iCloud are only looked for while Chitra is open, or when
 [a command or an agent](cli.md#how-current-the-answers-are) asks about your library. Such a sync also finishes
 what Chitra reads after the photos, such as the people and the faces you confirmed in Apple Photos, and then gets
 the new photos ready for search, as after you close the window.
@@ -44,6 +44,7 @@ Work continues after the window closes (icloud.work_after_close).
   download photos) or `downloads` (they didn't help lately).
 - `chitra stop` ends the work, within a few seconds. The next start of Chitra goes on from there,
   except a post to a Shared Album: it ends, so check the album before posting the rest again.
+  A change to favorites, albums or deleted photos that was still being sent ends too: make it again for the rest.
   It leaves alone a sidecar that an open Chitra window is connected to: it then changes nothing, says so,
   and exits with 1.
 - To have the work end with the window, turn off **Finish work after closing** in Preferences.
