@@ -1693,8 +1693,12 @@ private slots:
             settle(ui.window);
         }
         QVERIFY(rail->property("calloutVisible").toBool());
+        // Let go once all is at rest: no frame is drawn by itself.
+        QSignalSpy frames(ui.window, &QQuickWindow::frameSwapped);
+        QTRY_VERIFY_WITH_TIMEOUT((frames.clear(), QTest::qWait(300), frames.isEmpty()), kWorkerMs);
         QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, sceneRect(rail).center().toPoint() - QPoint(402, 0));
         QTRY_VERIFY(!rail->property("calloutVisible").toBool());
+        QTRY_VERIFY(!rail->property("heatmapPeekHovered").toBool()); // which keeps the grid unfolded
         QTRY_COMPARE(rail->property("expandedYear").toInt(), -1);
         ui.backend->goBack(); // from this drag, then the one before
         QTRY_COMPARE(topOf(ui), QString("[2026-05-0]"));

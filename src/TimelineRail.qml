@@ -314,6 +314,8 @@ FocusScope {
                 root.fisheyeDragging = false
                 root.heatmapDragging = false
                 root.scrubbed = null
+                // Where the pointer is now is only looked up as a frame is drawn, and with all at rest none is due.
+                root.Window.window?.update()
             }
         }
     }
