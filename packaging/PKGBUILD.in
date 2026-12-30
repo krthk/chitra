@@ -24,11 +24,13 @@ depends=(
   'libde265'
   'sqlite'
   'python'
+  # Runs the photo index (search by what a photo shows, its text and its people), not only the build.
+  'uv'
 )
 optdepends=(
   'xdg-desktop-portal: file dialogs and the Open with app chooser (with a desktop portal backend)'
 )
-makedepends=('cmake' 'uv' 'tomlplusplus')
+makedepends=('cmake' 'tomlplusplus')
 checkdepends=('dbus' 'git' 'noto-fonts')
 # makepkg -i would also install the debug package, and removing chitra would leave it behind.
 options=('!debug')

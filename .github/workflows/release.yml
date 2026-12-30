@@ -187,6 +187,8 @@ jobs:
           built=$(bsdtar -xOf "$dir/chitra-${VERSION}-"*.pkg.tar.zst .PKGINFO | sed -n 's/^depend = //p' | sort -u)
           extra=$(comm -23 <(echo "$srcinfo") <(echo "$built"))
           if [ -n "$extra" ]; then echo "::error::.SRCINFO lists dependencies the package lacks: $extra"; exit 1; fi
+          # uv is on this machine for the build either way, so only the list shows that users get it for search.
+          grep -qx uv <<< "$built" || { echo "::error::the package doesn't depend on uv, which search runs"; exit 1; }
           (cd dist && sha256sum "chitra-${VERSION}-arch-x86_64.tar.gz" "chitra-${VERSION}-src.tar.gz" "chitra-${VERSION}-"*.pkg.tar.zst PKGBUILD > SHA256SUMS.txt)
 
       - name: Keep the release files
