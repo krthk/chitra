@@ -581,6 +581,7 @@ FocusScope {
                     root.selectDecadeForJump(Math.floor(hmYearRow.yearValue / 10) * 10)
                     root.jumpToYearRequested(hmYearRow.yearValue)
                 }
+                function scrub() { activateYear() }
 
                 Accessible.role: Accessible.Button
                 Accessible.name: String(hmYearRow.yearData.yearLabel || "")
@@ -1139,6 +1140,7 @@ FocusScope {
                                         root.pendingFocusDecade = decadeSlot.decadeValue
                                     root.jumpToYearRequested(Number(decadeSlot.modelData.maxYear || 0))
                                 }
+                                function scrub() { activateDecade(false) }
 
                                 Accessible.role: Accessible.Button
                                 Accessible.name: root.formatDecade(decadeSlot.decadeValue)
@@ -1642,6 +1644,7 @@ FocusScope {
                                         root.pendingFocusDecade = hmDecadeSlot.decadeValue
                                     root.jumpToYearRequested(Number(hmDecadeSlot.modelData.maxYear || 0))
                                 }
+                                function scrub() { activateDecade(false) }
 
                                 Accessible.role: Accessible.Button
                                 Accessible.name: root.formatDecade(hmDecadeSlot.decadeValue)

@@ -1606,6 +1606,26 @@ private slots:
             click(ui.window, named(rail, style + "Decade_1970"));
             QTRY_COMPARE(rail->property("activeDecade").toInt(), 1970);
             QTRY_COMPARE(rail->property("activeYear").toInt(), 1979);
+            QTRY_VERIFY(!rail->property("jumpInFlight").toBool());
+            settle(ui.window);
+            // A drag unfolds it too, on its way to the years in it.
+            const auto centerOf = [&](const QString &name) { return sceneRect(named(rail, name)).center().toPoint(); };
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, centerOf("timelineNearby"));
+            QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+            settle(ui.window);
+            QTest::mouseMove(ui.window, centerOf(style + "Decade_1990"));
+            QTRY_COMPARE(rail->property("activeDecade").toInt(), 1990);
+            settle(ui.window);
+            const QString year = (style == "timeline" ? "timelineYear_" : "heatmapYear_") + QString("1995");
+            QTRY_VERIFY(named(rail, year));
+            settle(ui.window);
+            QTest::mouseMove(ui.window, centerOf(year));
+            if (style == "heatmap")
+                QTRY_COMPARE(rail->property("activeYear").toInt(), 1995);
+            else
+                QTRY_COMPARE(rail->property("expandedYear").toInt(), 1995); // its months are next
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, centerOf(year));
+            settle(ui.window);
             ui.backend->moveFocusHome();
             pressChar(ui.window, 'T');
         }
