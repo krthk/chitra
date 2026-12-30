@@ -214,8 +214,9 @@ class ShowcaseTests(unittest.TestCase):
 
     def test_docs_makes_every_screenshot_of_the_readme_and_the_guide(self):
         showcase = load_showcase()
-        with patch.object(showcase, "capture_shot"):
-            made = {path.name for path in showcase.capture_docs_bundle(ROOT, Path("/bin/true"), ROOT / "docs")}
+        with patch.object(showcase, "capture_shot") as capture:
+            showcase.capture_docs_bundle(ROOT, Path("/bin/true"), ROOT / "docs")
+        made = {call.args[2].name for call in capture.call_args_list}
         pages = [ROOT / "README.md", *(ROOT / "docs/guide").glob("*.md")]
         shown = {name for page in pages for name in re.findall(r"/(screenshot[\w-]*\.png)", page.read_text())}
         self.assertEqual(shown | {"social-preview.png"}, made)
