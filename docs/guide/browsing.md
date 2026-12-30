@@ -20,7 +20,8 @@ opens Chitra's sign-in.
   places prefer a photo that shows the place. A country has another cover than its states, if there is a good one. Mark a photo as a favorite to make it the likely cover. New photos are
   judged once they are indexed. Albums keep the cover they have in iCloud
 - A timeline scrubber rail beside the grid, in two styles (`T`). Crowded years group
-  into decades, and the rail scrolls when even the decades can't fit.
+  into decades, and the rail scrolls when even the decades can't fit. Press on a month and drag along the rail
+  to go through the others.
 - Albums, folders, Shared Albums and iCloud Shared Library in the sidebar. On first
   sync, album and folder titles appear first, then their photos and memberships fill in.
   The order of the albums is at the end of the **My Albums** heading: Last Updated, Most
@@ -68,8 +69,8 @@ opens Chitra's sign-in.
     by town in the background after it opens and after each sync, so the towns of new photos come a little
     after the photos themselves.
     Below a town's photos, under a heading such as *Near Solvang*, come those taken within 25 km of its edge: the
-    closest town first, and the newest first in each. The other chips count for them too. They aren't by date, so the
-    timeline and **Go to Date** leave them out.
+    closest town first, and the newest first in each. The other chips count for them too. They aren't by date, so
+    **Go to Date** leaves them out, and the timeline ends in a stop of their own, **Nearby**, below the oldest year.
     A town that none of your photos is named after can still have some near it: `Buellton` is read as plain words, and
     *Near Buellton* is their other meaning, and a picture on the shelf as you type.
     A photo without a location (one a friend sent you, or from a camera without GPS) is in no place:

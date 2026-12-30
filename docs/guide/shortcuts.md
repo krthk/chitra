@@ -13,7 +13,7 @@ between fit and full detail.
 | `←` `→` `↑` `↓` / `H` `J` `K` `L` | Navigate photos; pan when a photo is zoomed |
 | `PgUp` / `PgDn` / `Home` / `End` | Jump by page or to start/end of the grid |
 | `g` `g` / `G` | Go to the top or the bottom of the grid (press `g` twice within a second, without moving in between) |
-| `[` / `]` | Go to the month above or below the focused photo (`AltGr+8` / `AltGr+9` on a Danish keyboard) |
+| `[` / `]` | Go to the month above or below the focused photo (`AltGr+8` / `AltGr+9` on a Danish keyboard); after a town’s oldest month come the photos near it |
 | Mouse wheel | Zoom a photo or the map at the cursor (in the viewer, drag pans while zoomed and double-click toggles fit and 100%) |
 | `Ctrl`+wheel / trackpad pinch | Resize gallery tiles continuously (zooming out past the densest tiles steps into Months and Years) |
 | `+` / `-` / `0` / `1` | Zoom gallery tiles, a photo, or the map: in, out, auto/fit, or 100% (`Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` also work in the gallery) |

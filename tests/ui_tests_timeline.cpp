@@ -1,4 +1,5 @@
 // Click-through UI tests: timeline. Run with `chitra_ui_tests TimelineUiTests [testFunction...]`.
+#include "townnames.h"
 #include "ui_test_support.h"
 
 class TimelineUiTests : public UiTestBase {
@@ -1380,6 +1381,434 @@ private slots:
                  qPrintable(QStringLiteral("callout right=%1 overlaps panel left=%2")
                                 .arg(calloutRect.right()).arg(panelRect.left())));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #915: a search for a town ends in the photos near it, and the timeline in a stop that leads there.
+    void timelineLeadsToTheNearbyPhotos_data() {
+        QTest::addColumn<QString>("style");
+        QTest::addColumn<char>("layout");
+        for (const QString &style : {QString("fisheye"), QString("heatmap")}) {
+            QTest::newRow(qPrintable(style + "-days")) << style << '3';
+            QTest::newRow(qPrintable(style + "-all")) << style << '4';
+        }
+    }
+
+    void timelineLeadsToTheNearbyPhotos() {
+        QFETCH(QString, style);
+        QFETCH(char, layout);
+        UiHarness ui;
+        // The town's own are of one month, which alone has no timeline.
+        searchSolvang(ui, "timeline-nearby-" + style + layout, "asset_id LIKE '2019-03-%'", "local_day > 20220000");
+        if (QTest::currentTestFailed())
+            return;
+        auto *rail = named(ui.root, "scrubberRail");
+        auto *area = named(ui.root, "gridArea");
+        QVERIFY(rail && area);
+        QTRY_VERIFY(rail->isVisible());
+        pressChar(ui.window, layout);
+        if (style == "heatmap")
+            pressChar(ui.window, 'T');
+        QTRY_COMPARE(ui.backend->timelineStyle(), style);
+        QTRY_COMPARE(topOf(ui), layout == '4' ? QString("2019-03-0") : QString("[2019-03-0]"));
+        settle(ui.window);
+        const auto stop = [&] { return named(rail, "timelineNearby"); };
+        auto *year = named(rail, style == "heatmap" ? "heatmapYear_2019" : "timelineYear_2019");
+        QVERIFY(stop() && year);
+        QVERIFY(inViewport(stop(), rail));
+        QVERIFY2(sceneRect(year).bottom() <= sceneRect(named(rail, "timelineNearbyDivider")).top(), "the years end above the stop");
+        QCOMPARE(stop()->height(), qreal(24));
+        QVERIFY(std::abs(stop()->width() - rail->width()) < 16);
+        QCOMPARE(QAccessible::queryAccessibleInterface(stop())->text(QAccessible::Name), QString("Near Solvang, 360 items"));
+        QCOMPARE(QAccessible::queryAccessibleInterface(stop())->role(), QAccessible::Button);
+        QCOMPARE(rail->property("activeYear").toInt(), 2019);
+        const QColor resting = stopColor(ui), accent = rail->property("themeObj").value<QObject *>()->property("accent").value<QColor>();
+        QVERIFY(!drawn(ui, stop(), accent));
+
+        // Hovered, it says whose they are and how many.
+        QTest::mouseMove(ui.window, sceneRect(stop()).center().toPoint());
+        QTRY_VERIFY(rail->property("calloutVisible").toBool());
+        QCOMPARE(rail->property("calloutDate").toString(), QString("Near Solvang"));
+        QCOMPARE(rail->property("calloutMeta").toString(), QString("360 items"));
+
+        click(ui.window, stop());
+        QTRY_COMPARE(topOf(ui), QString("[2026-12-0]"));
+        QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+        QCOMPARE(rail->property("activeMonth").toInt(), 0);
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "first photo near the town");
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2026-12-0"));
+        QTest::mouseMove(ui.window, sceneRect(area).center().toPoint());
+        QTRY_VERIFY(stopColor(ui) != resting);
+        QTRY_VERIFY(!rail->property("calloutVisible").toBool());
+        QVERIFY(drawn(ui, stop(), accent));
+        QVERIFY(ui.snapshot("active"));
+        QVERIFY(!named(ui.root, "denseDatePill")->isVisible()); // the heading itself is there
+
+        // Below the heading, the photos’ own dates aren't its business.
+        auto *grid = named(ui.root, "gridList");
+        auto *scroller = ui.window->findChild<QObject *>("gridWheelScroller");
+        wheel(ui.window, grid, -360);
+        QTRY_VERIFY(scrollStopped(scroller) && !topOf(ui).startsWith('['));
+        QCOMPARE(rail->property("activeYear").toInt(), -1);
+        QCOMPARE(area->property("activeMonthLabel").toString(), QString("Near Solvang"));
+        QCOMPARE(named(ui.root, "denseDatePill")->isVisible(), layout == '4');
+        if (layout == '4') {
+            auto *label = findItem(named(ui.root, "denseDatePill"), [](QQuickItem *item) { return item->property("text").isValid(); });
+            QCOMPARE(label->property("text").toString(), QString("Near Solvang"));
+        }
+
+        // One step of the history, there and back.
+        ui.backend->goBack();
+        QTRY_COMPARE(topOf(ui), layout == '4' ? QString("2019-03-0") : QString("[2019-03-0]"));
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
+        QCOMPARE(rail->property("activeMonth").toInt(), 3);
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "the town's own photo");
+        ui.backend->goForward();
+        QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+
+        // By keyboard, last on the rail.
+        for (const Qt::Key key : {Qt::Key_Return, Qt::Key_Space}) {
+            ui.backend->moveFocusHome();
+            QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
+            named(rail, style == "heatmap" ? "heatmapYear_2019" : "timelineYear_2019")->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, Qt::Key_Tab);
+            QTRY_VERIFY(stop()->hasActiveFocus());
+            pressKey(ui.window, key);
+            QTRY_COMPARE(topOf(ui), QString("[2026-12-0]"));
+            QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+            QVERIFY(stop()->hasActiveFocus());
+        }
+
+        // The wheel back up is in the town's own again.
+        for (int i = 0; i < 4 && rail->property("activeYear").toInt() < 0; ++i) {
+            wheel(ui.window, grid, 360);
+            QTRY_VERIFY(scrollStopped(scroller));
+        }
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2019);
+        QCOMPARE(rail->property("activeMonth").toInt(), 3);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Few of them can't bring their heading to the top. The stop they were reached by is the active one all the same,
+    // until the photos are scrolled. ] and [ go there and back.
+    void timelineKeepsTheNearbyStopWhenTheyAreFew() {
+        UiHarness ui;
+        searchSolvang(ui, "timeline-nearby-few", "local_day > 20250000", "asset_id IN ('2019-03-0', '2019-03-1')",
+                      catalogBatchSidecar(ui.dir.path()));
+        if (QTest::currentTestFailed())
+            return;
+        auto *rail = named(ui.root, "scrubberRail");
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(rail && grid);
+        QTRY_VERIFY(rail->isVisible() && named(rail, "timelineNearby"));
+        QTRY_COMPARE(rail->property("activeYear").toInt(), 2026);
+        const auto active = [&] { return qMakePair(rail->property("activeYear").toInt(), rail->property("activeMonth").toInt()); };
+        const auto nearby = qMakePair(-1, 0);
+
+        click(ui.window, named(rail, "timelineNearby"));
+        ui.verifyTileRenderedColor("icloud|2019-03-0", isRedPixel, "first photo near the town");
+        QTRY_VERIFY(!rail->property("jumpInFlight").toBool());
+        settle(ui.window);
+        QVERIFY(grid->property("atYEnd").toBool() && topOf(ui).contains("2025-"));
+        QCOMPARE(active(), nearby);
+        // Nor does a sync take it away.
+        QVERIFY(QMetaObject::invokeMethod(ui.backend.get(), "catalogUpdated"));
+        settle(ui.window);
+        QCOMPARE(active(), nearby);
+        // The wheel does, also where it can't move the photos any further.
+        wheel(ui.window, grid, -120);
+        QTRY_COMPARE(active().first, 2025);
+
+        // ] from the oldest month; there it ends. [ comes back.
+        QVERIFY(QMetaObject::invokeMethod(rail, "jumpToYearMonthRequested", Q_ARG(int, 2025), Q_ARG(int, 2), Q_ARG(QString, QString())));
+        QTRY_COMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2025-02-0"));
+        grid->forceActiveFocus();
+        pressChar(ui.window, ']');
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2025-01-0"));
+        QTRY_COMPARE(active(), qMakePair(2025, 1));
+        for (int i = 0; i < 2; ++i) {
+            pressChar(ui.window, ']');
+            QTRY_COMPARE(active(), nearby);
+            QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2019-03-0"));
+        }
+        pressChar(ui.window, '[');
+        QTRY_COMPARE(active(), qMakePair(2025, 1));
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), QString("icloud|2025-01-0"));
+
+        // A photo picked there is the stop's too, and one of the town's own is of its month.
+        click(ui.window, ui.visibleTile("icloud|2019-03-1"));
+        QCOMPARE(active(), nearby);
+        click(ui.window, ui.visibleTile("icloud|2025-01-0"));
+        QCOMPARE(active(), qMakePair(2025, 1));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Years and Months show the town's own photos only: the stop opens the last layout with single photos.
+    void timelineNearbyStopLeavesYearsAndMonths_data() {
+        QTest::addColumn<char>("tiles");
+        QTest::addColumn<QString>("cards");
+        QTest::newRow("days-months") << '3' << "months";
+        QTest::newRow("all-months") << '4' << "months";
+        QTest::newRow("all-years") << '4' << "years";
+    }
+
+    void timelineNearbyStopLeavesYearsAndMonths() {
+        QFETCH(char, tiles);
+        QFETCH(QString, cards);
+        UiHarness ui;
+        searchSolvang(ui, "timeline-nearby-cards", "local_day > 20250000 OR asset_id LIKE '2019-03-%'", "local_day BETWEEN 20200000 AND 20250000");
+        if (QTest::currentTestFailed())
+            return;
+        auto *rail = named(ui.root, "scrubberRail");
+        pressChar(ui.window, tiles);
+        const QString grid = ui.backend->gridGranularity();
+        QCOMPARE(grid, tiles == '3' ? QString("days") : QString("all"));
+        pressChar(ui.window, cards == "months" ? '2' : '1');
+        QTRY_COMPARE(ui.backend->gridGranularity(), cards);
+        QTRY_VERIFY(named(ui.root, cards + "List") && named(ui.root, cards + "List")->isVisible());
+        QTRY_VERIFY(rail->isVisible() && named(rail, "timelineNearby"));
+        settle(ui.window);
+        click(ui.window, named(rail, "timelineNearby"));
+        QTRY_COMPARE(ui.backend->gridGranularity(), grid);
+        QTRY_COMPARE(topOf(ui), QString("[2024-12-0]"));
+        QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+        ui.verifyTileRenderedColor("icloud|2024-12-0", isGreenPixel, "first photo near the town");
+        ui.backend->goBack();
+        QTRY_COMPARE(ui.backend->gridGranularity(), cards);
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Years in decades: the oldest one, next to the stop, is open then, and every year stays above the stop.
+    void timelineNearbyStopBelowDecades() {
+        UiHarness ui;
+        searchSolvang(ui, "timeline-nearby-decades", "asset_id NOT LIKE '1994-06-%'", "asset_id LIKE '1994-06-%'", {}, seedManyYearsCatalog);
+        if (QTest::currentTestFailed())
+            return;
+        useDefaultWindowSize(ui.window);
+        auto *rail = named(ui.root, "scrubberRail");
+        QTRY_VERIFY(rail->isVisible() && rail->property("decadeCollapsed").toBool());
+        for (const QString &style : {QString("timeline"), QString("heatmap")}) {
+            QTRY_COMPARE(rail->property("activeDecade").toInt(), 2020);
+            settle(ui.window);
+            auto *oldest = named(rail, style + "Decade_1950");
+            auto *stop = named(rail, "timelineNearby");
+            QVERIFY(oldest && stop && inViewport(stop, rail));
+            QVERIFY(inViewport(oldest, rail) && sceneRect(oldest).bottom() <= sceneRect(stop).top());
+            click(ui.window, stop);
+            ui.verifyTileRenderedColor("icloud|1994-06-0", isRedPixel, "first photo near the town");
+            QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+            QCOMPARE(rail->property("activeDecade").toInt(), 1950);
+            QTRY_VERIFY(!rail->property("jumpInFlight").toBool());
+            settle(ui.window);
+            QVERIFY(ui.snapshot(style));
+            // A decade chosen from there is in charge again.
+            click(ui.window, named(rail, style + "Decade_1970"));
+            QTRY_COMPARE(rail->property("activeDecade").toInt(), 1970);
+            QTRY_COMPARE(rail->property("activeYear").toInt(), 1979);
+            QTRY_VERIFY(!rail->property("jumpInFlight").toBool());
+            settle(ui.window);
+            // A drag unfolds it too, on its way to the years in it.
+            const auto centerOf = [&](const QString &name) { return sceneRect(named(rail, name)).center().toPoint(); };
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, centerOf("timelineNearby"));
+            QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+            settle(ui.window);
+            QTest::mouseMove(ui.window, centerOf(style + "Decade_1990"));
+            QTRY_COMPARE(rail->property("activeDecade").toInt(), 1990);
+            settle(ui.window);
+            const QString year = (style == "timeline" ? "timelineYear_" : "heatmapYear_") + QString("1995");
+            QTRY_VERIFY(named(rail, year));
+            settle(ui.window);
+            QTest::mouseMove(ui.window, centerOf(year));
+            if (style == "heatmap")
+                QTRY_COMPARE(rail->property("activeYear").toInt(), 1995);
+            else
+                QTRY_COMPARE(rail->property("expandedYear").toInt(), 1995); // its months are next
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, centerOf(year));
+            settle(ui.window);
+            ui.backend->moveFocusHome();
+            pressChar(ui.window, 'T');
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Held down, the pointer goes along the timeline and the photos follow: over the months, past the oldest year to
+    // the ones nearby, and back. It is one step of the history.
+    void timelineDragReachesTheNearbyPhotos_data() {
+        QTest::addColumn<QString>("style");
+        QTest::newRow("ribbon") << "fisheye";
+        QTest::newRow("grid") << "heatmap";
+    }
+
+    void timelineDragReachesTheNearbyPhotos() {
+        QFETCH(QString, style);
+        UiHarness ui;
+        searchSolvang(ui, "timeline-nearby-drag", "local_day > 20250000", "local_day BETWEEN 20200000 AND 20250000");
+        if (QTest::currentTestFailed())
+            return;
+        auto *rail = named(ui.root, "scrubberRail");
+        QTRY_VERIFY(rail->isVisible() && named(rail, "timelineNearby"));
+        if (style == "heatmap")
+            pressChar(ui.window, 'T');
+        QTRY_COMPARE(ui.backend->timelineStyle(), style);
+        settle(ui.window);
+        const auto active = [&] { return qMakePair(rail->property("activeYear").toInt(), rail->property("activeMonth").toInt()); };
+        const auto centerOf = [&](QQuickItem *item) { return sceneRect(item).center().toPoint(); };
+        // A few moves on the way, as a hand makes them.
+        const auto dragTo = [&](const std::function<QQuickItem *()> &target) {
+            for (int i = 0; i < 3; ++i) {
+                QTest::mouseMove(ui.window, centerOf(target()) + QPoint(i, 0));
+                settle(ui.window);
+            }
+        };
+        auto *june = ui.scrollScrubberToMonth(2025, 6);
+        QVERIFY(june);
+        settle(ui.window);
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, centerOf(june));
+        QTRY_COMPARE(active(), qMakePair(2025, 6));
+        QTRY_COMPARE(topOf(ui), QString("[2025-06-0]"));
+        dragTo([&] { return ui.findMonthDelegate(2025, 3); });
+        QTRY_COMPARE(active(), qMakePair(2025, 3));
+        QTRY_COMPARE(topOf(ui), QString("[2025-03-0]"));
+        dragTo([&] { return named(rail, "timelineNearby"); });
+        QTRY_COMPARE(active(), qMakePair(-1, 0));
+        QTRY_COMPARE(topOf(ui), QString("[2024-12-0]"));
+        QCOMPARE(rail->property("calloutDate").toString(), QString("Near Solvang"));
+        if (style == "fisheye") // unfolds the year on the way
+            dragTo([&] { return named(rail, "timelineYear_2026"); });
+        QTRY_VERIFY(ui.findMonthDelegate(2026, 5));
+        dragTo([&] { return ui.findMonthDelegate(2026, 5); });
+        QTRY_COMPARE(active(), qMakePair(2026, 5));
+        QTRY_COMPARE(topOf(ui), QString("[2026-05-0]"));
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, centerOf(ui.findMonthDelegate(2026, 5)));
+        settle(ui.window);
+        // Released, the pointer only points.
+        dragTo([&] { return ui.findMonthDelegate(2026, 9); });
+        QCOMPARE(active(), qMakePair(2026, 5));
+        // A drag that ends beside the rail leaves nothing of it over the photos.
+        QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, centerOf(ui.findMonthDelegate(2026, 5)));
+        settle(ui.window);
+        for (int i = 0; i < 3; ++i) {
+            QTest::mouseMove(ui.window, sceneRect(rail).center().toPoint() - QPoint(400 + i, 0));
+            settle(ui.window);
+        }
+        QVERIFY(rail->property("calloutVisible").toBool());
+        QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, sceneRect(rail).center().toPoint() - QPoint(402, 0));
+        QTRY_VERIFY(!rail->property("calloutVisible").toBool());
+        QTRY_COMPARE(rail->property("expandedYear").toInt(), -1);
+        ui.backend->goBack(); // from this drag, then the one before
+        QTRY_COMPARE(topOf(ui), QString("[2026-05-0]"));
+        ui.backend->goBack();
+        QTRY_COMPARE(topOf(ui), QString("[2026-12-0]"));
+        QCOMPARE(ui.backend->activeView(), QString("search"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void timelineNearbyStopIsMirrored() {
+        UiHarness ui;
+        searchSolvang(ui, "timeline-nearby-ar", "asset_id LIKE '2019-03-%'", "local_day > 20220000", {}, seedMultiYearCatalog, "ar");
+        if (QTest::currentTestFailed())
+            return;
+        auto *rail = named(ui.root, "scrubberRail");
+        QTRY_VERIFY(rail->isVisible() && named(rail, "timelineNearby"));
+        settle(ui.window);
+        auto *stop = named(rail, "timelineNearby");
+        QVERIFY(sceneRect(stop).right() < ui.window->width() / 4.0);
+        auto *label = findItem(stop, [](QQuickItem *item) { return item->property("text").isValid(); });
+        QCOMPARE(label->property("text").toString(), QString::fromUtf8("في الجوار"));
+        QCOMPARE(label->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignRight));
+        click(ui.window, stop);
+        QTRY_COMPARE(topOf(ui), QString("[2026-12-0]"));
+        QTRY_COMPARE(rail->property("activeYear").toInt(), -1);
+        ui.verifyTileRenderedColor("icloud|2026-12-0", isGreenPixel, "first photo near the town");
+        QVERIFY(ui.snapshot("active"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Without photos nearby, in all photos or a search, nothing is built and the years have the room they had.
+    void timelineHasNoNearbyStopWithoutThem() {
+        UiHarness ui;
+        searchSolvang(ui, "timeline-nearby-none", "local_day BETWEEN 20190000 AND 20210000", "0");
+        if (QTest::currentTestFailed())
+            return;
+        auto *rail = named(ui.root, "scrubberRail");
+        const auto verifyNone = [&] {
+            QTRY_VERIFY(rail->isVisible());
+            QVERIFY(!named(rail, "timelineNearby") && !named(rail, "timelineNearbyDivider"));
+            QCOMPARE(rail->property("usableRailHeight").toReal(), rail->height() - 38);
+        };
+        verifyNone();
+        settle(ui.window);
+        // The oldest year ends where the rail does.
+        QVERIFY(std::abs(sceneRect(named(rail, "timelineYear_2019")).bottom() - (sceneRect(rail).bottom() - 6)) < 1.5);
+        ui.backend->setView("all");
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        verifyNone();
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+private:
+    // A search for Solvang, California: `own` are its photos, and `around` those of Santa Ynez, 5 km away (SQL).
+    static void searchSolvang(UiHarness &ui, const QString &prefix, const QByteArray &own, const QByteArray &around,
+                              const QString &sidecar = {},
+                              const std::function<bool(const QString &, const QString &)> &seed = seedMultiYearCatalog,
+                              const QString &language = "en") {
+        QVERIFY(ui.init(prefix, language, false, [&](const QString &dataDir, const QString &rootDir) {
+            return seed(dataDir, rootDir)
+                && execCatalog(dataDir, "UPDATE assets SET latitude = 34.596, longitude = -120.138 WHERE " + own + ";"
+                                        "UPDATE assets SET latitude = 34.615, longitude = -120.080 WHERE " + around + ";");
+        }, sidecar, !sidecar.isEmpty()));
+        QTRY_VERIFY(ui.backend->totalCount() > 0);
+        chitra::TownNames *towns = ui.backend->townNames();
+        QSignalSpy wereNamed(towns, &chitra::TownNames::changed);
+        towns->setDelay(0);
+        towns->consider();
+        QTRY_VERIFY_WITH_TIMEOUT(wereNamed.count() == 1 && towns->isIdle(), kWorkerMs);
+        pressChar(ui.window, '/');
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "searchInput"), kWorkerMs);
+        typeText(ui.window, "solvang");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->activeView() == "search" && !ui.backend->property("viewLoading").toBool()
+                                     && ui.backend->totalCount() > 0,
+                                 kWorkerMs);
+        QTRY_VERIFY(!topOf(ui).isEmpty());
+        settle(ui.window);
+        named(ui.root, "gridArea")->forceActiveFocus(); // out of the field
+    }
+
+    // The row at the top of the photos: its first one, or [the first below it] for a heading.
+    static QString topOf(const UiHarness &ui) {
+        auto *grid = named(ui.root, "gridList");
+        QQuickItem *item = nullptr;
+        int row = -1;
+        QMetaObject::invokeMethod(grid, "indexAt", Q_RETURN_ARG(int, row), Q_ARG(qreal, 16), Q_ARG(qreal, grid->property("contentY").toReal() + 8));
+        QMetaObject::invokeMethod(grid, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row));
+        if (!item)
+            return {};
+        const chitra::PhotoRowModel *model = ui.backend->rowModel();
+        const auto shown = model->rowAt(row);
+        const QString id = model->compositeKeyAt(shown.startIndex).section('|', 1);
+        return shown.isHeader ? '[' + id + ']' : id;
+    }
+
+    // The stop's own color, beside its word.
+    static QColor stopColor(const UiHarness &ui) {
+        ui.window->update();
+        const QImage frame = grabScene(ui.window);
+        const QRectF rect = sceneRect(named(ui.root, "timelineNearby"));
+        return frame.pixelColor((QPointF(rect.right() - 2, rect.center().y()) * frame.devicePixelRatio()).toPoint());
+    }
+
+    static bool drawn(const UiHarness &ui, QQuickItem *item, const QColor &color) {
+        ui.window->update();
+        const QImage part = cropScene(grabScene(ui.window), sceneRect(item).toAlignedRect());
+        for (int y = 0; y < part.height(); ++y) {
+            for (int x = 0; x < part.width(); ++x) {
+                if (sameColor(part.pixelColor(x, y), color, 30))
+                    return true;
+            }
+        }
+        return false;
     }
 };
 

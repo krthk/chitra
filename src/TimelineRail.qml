@@ -23,9 +23,14 @@ FocusScope {
     required property string languageKey
     property bool photosOnly: false
     property real surfaceScale: 1.0
+    // The photos near a searched town, which aren't by date: a last stop below the years (#915). 0: no such stop.
+    property string nearbyTitle: ""
+    property int nearbyCount: 0
+    readonly property bool nearbyActive: activeYear < 0
 
     signal jumpToYearMonthRequested(int year, int month, string label)
     signal jumpToYearRequested(int year)
+    signal jumpToNearbyRequested()
     signal toggleStyleRequested()
     signal toggleHeatmapPinnedRequested()
 
@@ -100,8 +105,10 @@ FocusScope {
         return groups
     }
 
+    readonly property int nearbyBandHeight: Math.round(24 * surfaceScale)
+    readonly property int nearbyReserve: nearbyCount > 0 ? nearbyBandHeight + 3 + 4 : 0 // divider, gap and the column's spacing
     // Usable vertical budget below the top toggle row (derived from root.height to avoid layout loops).
-    readonly property real usableRailHeight: Math.max(0, root.height - 38)
+    readonly property real usableRailHeight: Math.max(0, root.height - 38 - nearbyReserve)
     // Use the same Label font and localized glyphs as the rows, including fallback fonts.
     Label {
         id: ribbonMonthMeasure
@@ -143,6 +150,8 @@ FocusScope {
                     return root.selectedDecade
             }
         }
+        if (root.nearbyActive)
+            return buckets[buckets.length - 1].decade // the one next to it
         if (root.activeYear > 0) {
             const target = Math.floor(root.activeYear / 10) * 10
             for (let i = 0; i < buckets.length; ++i) {
@@ -270,13 +279,62 @@ FocusScope {
         const mapped = item.mapToItem(root, 0, item.height / 2)
         calloutY = Math.max(26, Math.min(root.height - 26, mapped.y))
         calloutDate = dateText
-        calloutMeta = count <= 0 ? qsTr("No photos")
-            : root.photosOnly ? qsTr("%Ln photos", "", count) : qsTr("%Ln items", "", count)
+        calloutMeta = countText(count)
         calloutVisible = true
+    }
+
+    function countText(count) {
+        const _lang = root.languageKey
+        return count <= 0 ? qsTr("No photos")
+            : root.photosOnly ? qsTr("%Ln photos", "", count) : qsTr("%Ln items", "", count)
     }
 
     function hideCallout() {
         calloutVisible = false
+    }
+
+    // The month or stop a drag last went to.
+    property Item scrubbed: null
+
+    // A press on one of them goes on as a drag along the rail. Its own area keeps the pointer, so the others don't
+    // see it pass, and goes away when the year it is in folds up: the drag is followed here, over them.
+    Item {
+        anchors.fill: root.isHeatmap ? heatmapPanel : root
+        z: 1000
+        PointHandler {
+            target: null
+            acceptedButtons: Qt.LeftButton
+            onPointChanged: {
+                if (active && (root.fisheyeDragging || root.heatmapDragging))
+                    root.scrubTo(point.scenePosition)
+            }
+            onActiveChanged: {
+                if (active)
+                    return
+                root.fisheyeDragging = false
+                root.heatmapDragging = false
+                root.scrubbed = null
+            }
+        }
+    }
+
+    function scrubTo(scenePosition) {
+        const panel = root.isHeatmap ? heatmapPanel : fisheyeRoot
+        const at = panel.mapFromItem(null, scenePosition.x, scenePosition.y)
+        // Beside the rail the drag goes on, and past its end it stays on the last stop.
+        const point = panel.mapToItem(root, Math.max(8, Math.min(panel.width - 8, at.x)),
+                                      Math.max(8, Math.min(panel.height - 8, at.y)))
+        let stop = null
+        for (let item = panel; item;) {
+            if (typeof item.scrub === "function")
+                stop = item
+            const inside = item.mapFromItem(root, point.x, point.y)
+            item = item.childAt(inside.x, inside.y)
+        }
+        if (stop && stop !== root.scrubbed) {
+            root.scrubbed = stop
+            stop.scrub()
+        }
     }
 
     // Shared Ribbon year band (used both in flat mode and inside the unpacked active decade).
@@ -304,6 +362,13 @@ FocusScope {
                 root.expandedYear = yearValue
             root.selectDecadeForJump(Math.floor(yearValue / 10) * 10)
             root.jumpToYearRequested(yearValue)
+        }
+
+        function scrub() {
+            if (root.granularity === "years" || !allowInlineExpand)
+                activateYear()
+            else
+                root.expandedYear = yearValue
         }
 
         objectName: "timelineYear_" + yearValue
@@ -415,6 +480,11 @@ FocusScope {
                             ? Math.max(3, Math.round((Number(mData.count || 0) / Math.max(1, Number(yearBand.yearData.maxMonthCount || 1))) * 18))
                             : 0
 
+                        function scrub() {
+                            root.showCallout(feMonthRow, String(mData.fullLabel || mData.label), Number(mData.count || 0))
+                            root.jumpToYearMonthRequested(Number(mData.year), Number(mData.month), String(mData.label))
+                        }
+
                         objectName: "timelineMonth_" + mData.year + "_" + mData.month
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -461,18 +531,14 @@ FocusScope {
                             id: feMonthMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            onEntered: {
-                                root.showCallout(feMonthRow, String(feMonthRow.mData.fullLabel || feMonthRow.mData.label), Number(feMonthRow.mData.count || 0))
-                                if (root.fisheyeDragging)
-                                    root.jumpToYearMonthRequested(Number(feMonthRow.mData.year), Number(feMonthRow.mData.month), String(feMonthRow.mData.label))
-                            }
+                            onEntered: root.showCallout(feMonthRow, String(feMonthRow.mData.fullLabel || feMonthRow.mData.label), Number(feMonthRow.mData.count || 0))
                             onPressed: {
                                 // Emitted before dragging starts: the press is the jump, the drag scrubs.
                                 root.selectDecadeForJump(Math.floor(Number(feMonthRow.mData.year) / 10) * 10)
                                 root.jumpToYearMonthRequested(Number(feMonthRow.mData.year), Number(feMonthRow.mData.month), String(feMonthRow.mData.label))
+                                root.scrubbed = feMonthRow
                                 root.fisheyeDragging = true
                             }
-                            onReleased: root.fisheyeDragging = false
                         }
                     }
                 }
@@ -515,6 +581,7 @@ FocusScope {
                     root.selectDecadeForJump(Math.floor(hmYearRow.yearValue / 10) * 10)
                     root.jumpToYearRequested(hmYearRow.yearValue)
                 }
+                function scrub() { activateYear() }
 
                 Accessible.role: Accessible.Button
                 Accessible.name: String(hmYearRow.yearData.yearLabel || "")
@@ -578,6 +645,12 @@ FocusScope {
                             ? (0.24 + 0.76 * Math.pow(Number(modelData.count || 0) / Math.max(1, Number(hmYearRow.yearData.maxMonthCount || 1)), 0.7))
                             : 0.0
 
+                        function scrub() {
+                            root.showCallout(hmCell, String(modelData.fullLabel || modelData.label), Number(modelData.count || 0))
+                            if (hasPhotos)
+                                root.jumpToYearMonthRequested(Number(modelData.year), Number(modelData.month), String(modelData.label))
+                        }
+
                         objectName: "heatmapMonth_" + modelData.year + "_" + modelData.month
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -598,18 +671,97 @@ FocusScope {
                             id: hmCellMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            onEntered: {
-                                root.showCallout(hmCell, String(hmCell.modelData.fullLabel || hmCell.modelData.label), Number(hmCell.modelData.count || 0))
-                                if (root.heatmapDragging && hmCell.hasPhotos)
-                                    root.jumpToYearMonthRequested(Number(hmCell.modelData.year), Number(hmCell.modelData.month), String(hmCell.modelData.label))
-                            }
+                            onEntered: root.showCallout(hmCell, String(hmCell.modelData.fullLabel || hmCell.modelData.label), Number(hmCell.modelData.count || 0))
                             onPressed: {
                                 root.selectDecadeForJump(Math.floor(Number(hmCell.modelData.year) / 10) * 10)
                                 root.jumpToYearMonthRequested(Number(hmCell.modelData.year), Number(hmCell.modelData.month), String(hmCell.modelData.label))
+                                root.scrubbed = hmCell
                                 root.heatmapDragging = true
                             }
-                            onReleased: root.heatmapDragging = false
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // The last stop, in either style. Not built without photos nearby.
+    component NearbyStop: Loader {
+        active: false
+        visible: active
+        Layout.fillWidth: true
+        Layout.preferredHeight: root.nearbyBandHeight + 3
+        sourceComponent: Item {
+            Rectangle {
+                objectName: "timelineNearbyDivider"
+                width: parent.width
+                height: 1
+                color: root.themeObj.colors.selection || root.themeObj.background
+            }
+            Rectangle {
+                id: nearbyBand
+                objectName: "timelineNearby"
+                readonly property bool lit: root.nearbyActive || activeFocus || nearbyMouse.containsMouse
+
+                function activate() {
+                    root.selectDecadeForJump(-1)
+                    root.jumpToNearbyRequested()
+                }
+                function scrub() {
+                    root.showCallout(nearbyBand, root.nearbyTitle, root.nearbyCount)
+                    activate()
+                }
+
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: root.nearbyBandHeight
+                radius: Math.min(5, root.themeObj.radius)
+                color: root.nearbyActive ? root.themeObj.colors.selection
+                    : nearbyMouse.containsMouse ? (root.themeObj.colors.lighter_background || root.themeObj.colors.selection)
+                    : "transparent"
+                border.width: activeFocus ? 1 : 0
+                border.color: root.themeObj.accent
+                activeFocusOnTab: true
+
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("%1, %2").arg(root.nearbyTitle).arg(root.countText(root.nearbyCount))
+                Accessible.onPressAction: activate()
+
+                Keys.onReturnPressed: (event) => { event.accepted = true; activate() }
+                Keys.onEnterPressed: (event) => { event.accepted = true; activate() }
+                Keys.onSpacePressed: (event) => { event.accepted = true; activate() }
+
+                Label {
+                    anchors.fill: parent
+                    anchors.leftMargin: 4
+                    anchors.rightMargin: 4
+                    horizontalAlignment: Text.AlignLeft
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 8
+                    text: {
+                        const _lang = root.languageKey
+                        return qsTr("Nearby")
+                    }
+                    font.pixelSize: root.yearLabelPx
+                    font.bold: nearbyBand.lit
+                    color: nearbyBand.lit ? root.themeObj.accent : (root.themeObj.colors.muted || root.themeObj.foreground)
+                }
+
+                MouseArea {
+                    id: nearbyMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onEntered: root.showCallout(nearbyBand, root.nearbyTitle, root.nearbyCount)
+                    onPressed: {
+                        nearbyBand.activate()
+                        root.scrubbed = nearbyBand
+                        if (root.isHeatmap)
+                            root.heatmapDragging = true
+                        else
+                            root.fisheyeDragging = true
                     }
                 }
             }
@@ -638,9 +790,9 @@ FocusScope {
 
         // Tracks pointer exit cleanly so the expanded year collapses when leaving the rail.
         HoverHandler {
-            id: fisheyeHover
-            onHoveredChanged: {
-                if (!hovered && !root.fisheyeDragging) {
+            readonly property bool left: !hovered && !root.fisheyeDragging // a drag can end beside the rail
+            onLeftChanged: {
+                if (left) {
                     root.expandedYear = -1
                     root.hideCallout()
                 }
@@ -988,6 +1140,7 @@ FocusScope {
                                         root.pendingFocusDecade = decadeSlot.decadeValue
                                     root.jumpToYearRequested(Number(decadeSlot.modelData.maxYear || 0))
                                 }
+                                function scrub() { activateDecade(false) }
 
                                 Accessible.role: Accessible.Button
                                 Accessible.name: root.formatDecade(decadeSlot.decadeValue)
@@ -1085,6 +1238,8 @@ FocusScope {
                     }
                 }
             }
+
+            NearbyStop { active: root.nearbyCount > 0 && !root.isHeatmap }
         }
     }
 
@@ -1108,11 +1263,9 @@ FocusScope {
         border.color: root.themeObj.accent
 
         HoverHandler {
-            onHoveredChanged: {
-                root.heatmapPeekHovered = hovered
-                if (!hovered && !root.heatmapDragging)
-                    root.hideCallout()
-            }
+            readonly property bool left: !hovered && !root.heatmapDragging
+            onHoveredChanged: root.heatmapPeekHovered = hovered
+            onLeftChanged: if (left) root.hideCallout()
         }
 
         ColumnLayout {
@@ -1308,7 +1461,7 @@ FocusScope {
                     spacing: root.decadeBuckets.length > 6 ? 1 : 2
 
                     // Derive the budget from the rail, never from the layout sized by these hints.
-                    readonly property real availableHeight: Math.max(0, root.height - 42 - (heatmapPanel.expanded ? 18 : 0))
+                    readonly property real availableHeight: Math.max(0, root.height - 42 - root.nearbyReserve - (heatmapPanel.expanded ? 18 : 0))
                     readonly property int decadeCount: root.decadeBuckets.length
                     readonly property int otherDecadeCount: Math.max(1, decadeCount - 1)
                     readonly property int collapsedRowMinH: decadeCount > 10 ? 11 : (decadeCount > 6 ? 12 : 16)
@@ -1489,6 +1642,7 @@ FocusScope {
                                         root.pendingFocusDecade = hmDecadeSlot.decadeValue
                                     root.jumpToYearRequested(Number(hmDecadeSlot.modelData.maxYear || 0))
                                 }
+                                function scrub() { activateDecade(false) }
 
                                 Accessible.role: Accessible.Button
                                 Accessible.name: root.formatDecade(hmDecadeSlot.decadeValue)
@@ -1584,6 +1738,8 @@ FocusScope {
                     }
                 }
             }
+
+            NearbyStop { active: root.nearbyCount > 0 && root.isHeatmap }
         }
     }
 
