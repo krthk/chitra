@@ -949,7 +949,7 @@ FocusScope {
         HoverHandler {
             readonly property bool left: !hovered && !root.dragging // a drag can end beside the rail
             onLeftChanged: {
-                if (left) {
+                if (left && !root.isHeatmap) { // a drag along the other style ends here too
                     root.expandedYear = -1
                     root.hideCallout()
                 }
@@ -1230,7 +1230,7 @@ FocusScope {
         HoverHandler {
             readonly property bool left: !hovered && !root.dragging
             onHoveredChanged: root.heatmapPeekHovered = hovered
-            onLeftChanged: if (left) root.hideCallout()
+            onLeftChanged: if (left && root.isHeatmap) root.hideCallout()
         }
 
         ColumnLayout {

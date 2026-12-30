@@ -5,8 +5,11 @@ import QtQuick.Controls
 
 Button {
     id: button
+    property bool tall: false // painted over its whole height, not less Material's insets
     property color textColor: highlighted ? theme.accentForeground : theme.foreground
     implicitHeight: 34
+    topInset: tall ? 0 : 6
+    bottomInset: topInset
     leftPadding: 12
     rightPadding: 12
     topPadding: 0

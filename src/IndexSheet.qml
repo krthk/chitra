@@ -132,6 +132,7 @@ Item {
         SecondaryButton {
             id: cancelButton
             objectName: "indexCancelButton"
+            tall: true
             text: startButton.visible ? qsTr("Cancel") : qsTr("Close")
             onClicked: root.closeRequested()
         }
@@ -139,6 +140,7 @@ Item {
         PrimaryButton {
             id: startButton
             objectName: "indexStartButton"
+            tall: true
             visible: !root.ready || (root.problem === "" && !root.nothing)
             enabled: root.canStart
             opacity: enabled ? 1 : 0.5

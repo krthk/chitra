@@ -47,6 +47,8 @@ private slots:
         auto *goButton = named(ui.root, "goToDateButton");
         auto *cancelButton = named(ui.root, "goToDateCancelButton");
         QVERIFY(field && hint && goButton && cancelButton);
+        for (const auto *button : {goButton, cancelButton}) // painted over all of it
+            QCOMPARE(button->property("background").value<QQuickItem *>()->height(), 34.0);
         QTRY_VERIFY(field->hasActiveFocus());
 
         // Typing goes to the box, not to the bare-key shortcuts (S would hide the sidebar).

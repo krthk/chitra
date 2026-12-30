@@ -670,6 +670,7 @@ Item {
             // Creates the file with every setting commented out when there is none (Q34).
             SecondaryButton {
                 objectName: "preferencesOpenConfig"
+                tall: true
                 text: qsTr("Open Config File")
                 Accessible.description: qsTr("Opens config.toml in your text editor")
                 onClicked: {
@@ -680,6 +681,7 @@ Item {
 
             SecondaryButton {
                 objectName: "preferencesCloseButton"
+                tall: true
                 text: qsTr("Close")
                 onClicked: root.closeRequested()
             }

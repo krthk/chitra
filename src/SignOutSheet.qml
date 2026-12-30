@@ -211,6 +211,7 @@ Item {
         // Removing is the plain button in red, and Cancel the default, as when deleting a photo.
         SecondaryButton {
             objectName: "removeLibraryButton"
+            tall: true
             visible: root.removeOnly
             text: qsTr("Remove")
             textColor: theme.colors.red
@@ -219,12 +220,14 @@ Item {
         SecondaryButton {
             id: cancelButton
             objectName: "signOutCancelButton"
+            tall: true
             highlighted: root.removeOnly
             text: qsTr("Cancel")
             onClicked: root.closeRequested()
         }
         PrimaryButton {
             objectName: "signOutConfirmButton"
+            tall: true
             visible: !root.removeOnly
             text: root.removeChosen ? qsTr("Sign Out and Remove") : qsTr("Sign Out")
             onClicked: root.confirm()

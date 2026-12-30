@@ -135,11 +135,13 @@ Item {
         SheetButtonRow {
             SecondaryButton {
                 objectName: "albumProposalCancelButton"
+                tall: true
                 text: qsTr("Cancel")
                 onClicked: root.proposal.cancel()
             }
             PrimaryButton {
                 objectName: "albumProposalCreateButton"
+                tall: true
                 text: qsTr("Create Album")
                 enabled: root.blocked === ""
                 opacity: enabled ? 1 : 0.5

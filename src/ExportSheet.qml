@@ -66,6 +66,7 @@ Item {
                 objectName: choices.namePrefix + "_" + modelData.value
                 text: modelData.text
                 font.pixelSize: 13 // so the sizes fit in one row
+                font.bold: chosen
                 enabled: !modelData.disabled
                 chosen: choices.current === modelData.value
                 onClicked: root.exporter[choices.setting] = modelData.value

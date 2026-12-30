@@ -12,7 +12,6 @@ Item {
     readonly property string granularity: backend.gridGranularity
     property var yearSummaries: backend.yearSummaries // the tests set both
     property var monthSummaries: backend.monthSummaries
-    readonly property CardList shownList: granularity === "years" ? yearsList : granularity === "months" ? monthsList : null
     property bool photosOnly: false
     property real surfaceScale: 1.0
 
@@ -200,11 +199,16 @@ Item {
 
     // The card that `matches`, while its row is on screen.
     function visibleCard(matches) {
-        const row = rowWith(shownList.rows, matches)
-        const item = row >= 0 ? shownList.itemAtIndex(row) : null
-        const top = shownList.contentY
-        return item && item.y < top + shownList.height && item.y + item.height > top
-            ? shownList.rows[row].cards.find(matches) : null
+        const list = shownList()
+        const row = rowWith(list.rows, matches)
+        const item = row >= 0 ? list.itemAtIndex(row) : null
+        return item && item.y < list.contentY + list.height && item.y + item.height > list.contentY
+            ? list.rows[row].cards.find(matches) : null
+    }
+
+    // Not a property: the rows of a view are there before a binding on granularity has followed it.
+    function shownList(): CardList {
+        return granularity === "years" ? yearsList : granularity === "months" ? monthsList : null
     }
 
     function syncActiveFromView(isRetry) {
@@ -215,7 +219,8 @@ Item {
             Qt.callLater(root.restoreAfterRepack)
             return
         }
-        const row = shownList && shownList.count > 0 ? shownList.rows[probeIndex(shownList, isRetry === true)] : undefined
+        const list = shownList()
+        const row = list && list.count > 0 ? list.rows[probeIndex(list, isRetry === true)] : undefined
         if (!row)
             return
         // A requested date stays active while its row is on screen: it may sit
@@ -247,12 +252,12 @@ Item {
     }
 
     function undoRecentTouchpadScroll(windowMs) {
-        shownList?.wheel.undoRecentTouchpadScroll(windowMs)
-        shownList?.cancelFlick()
+        shownList()?.wheel.undoRecentTouchpadScroll(windowMs)
+        shownList()?.cancelFlick()
     }
 
     function focalDateAt(localX, localY) {
-        const list = shownList
+        const list = shownList()
         if (list && list.count > 0) {
             const x = Math.max(0, Math.min(list.width - 1, localX - list.x))
             const y = list.contentY + Math.max(0, Math.min(list.height - 1, localY - list.y))

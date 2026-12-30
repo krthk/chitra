@@ -69,11 +69,13 @@ Item {
         SheetButtonRow {
             SecondaryButton {
                 objectName: "goToDateCancelButton"
+                tall: true
                 text: qsTr("Cancel")
                 onClicked: root.closeRequested()
             }
             PrimaryButton {
                 objectName: "goToDateButton"
+                tall: true
                 text: qsTr("Go")
                 enabled: root.reading.valid && !backend.viewLoading
                 opacity: enabled ? 1 : 0.5

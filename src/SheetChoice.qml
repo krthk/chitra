@@ -20,7 +20,7 @@ AbstractButton {
         color: option.chosen ? theme.accent : (option.down ? theme.colors.selection : "transparent")
         opacity: option.enabled ? 1 : 0.5
         border.width: option.activeFocus ? 2 : 1
-        border.color: option.activeFocus ? theme.foreground : (option.chosen ? theme.accent : theme.colors.selection)
+        border.color: option.activeFocus ? theme.foreground : option.chosen ? theme.accent : option.hovered ? theme.colors.muted : theme.colors.selection
     }
     contentItem: Label {
         id: label
