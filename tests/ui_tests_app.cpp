@@ -1964,10 +1964,13 @@ for line in sys.stdin:
             QList<QSizeF> frames[2];
             for (auto &sizes : frames) {
                 ui.root->forceActiveFocus();
-                const auto watch = connect(ui.window, &QQuickWindow::afterRendering, this, [&] {
+                // As each frame is taken over, while this thread waits for it. A queued signal could tell of a
+                // frame from before the dialog opened, where a thread of its own renders (on a GPU).
+                const auto watch = connect(ui.window, &QQuickWindow::afterSynchronizing, this, [&] {
                     if (dialog->property("visible").toBool())
                         sizes << QSizeF(dialog->property("width").toReal(), dialog->property("height").toReal());
-                });
+                }, Qt::DirectConnection);
+                const auto unwatch = qScopeGuard([&] { disconnect(watch); });  // also when a check fails
                 QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
                 // Before any event is handled: the content is already there.
                 QVERIFY2(loaderOf(d)->property("item").value<QObject *>(), qPrintable(d[0]));
@@ -1980,7 +1983,6 @@ for line in sys.stdin:
                 ui.snapshot(d[0]);
                 pressKey(ui.window, Qt::Key_Escape);
                 QTRY_VERIFY2(!dialog->property("visible").toBool(), qPrintable(d[0]));
-                disconnect(watch);
             }
             // The Diagnostics text grows as cache numbers and log lines arrive.
             if (d[0] != "debugDialog")
