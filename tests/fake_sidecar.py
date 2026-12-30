@@ -20,8 +20,14 @@ _lock = threading.Lock()
 
 
 def emit(event, **fields):
+    emit_together({"event": event, **fields})
+
+
+def emit_together(*events):
+    """In one write, so that the app reads them in one go."""
     with _lock:
-        print(json.dumps({"event": event, **fields}), flush=True)
+        sys.stdout.write("".join(json.dumps(event) + "\n" for event in events))
+        sys.stdout.flush()
 
 
 def auth(state="authenticated", apple_id="test@example.com", **fields):

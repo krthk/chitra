@@ -190,16 +190,7 @@ private slots:
 
         // The video and a Live Photo play their bundled clips.
         const auto keyWhere = [&](const char *where) {
-            sqlite3 *db = nullptr;
-            sqlite3_open_v2(QDir(ui.dir.filePath("data")).filePath("catalog.db").toUtf8().constData(),
-                            &db, SQLITE_OPEN_READONLY, nullptr);
-            sqlite3_stmt *stmt = nullptr;
-            sqlite3_prepare_v2(db, QByteArray("SELECT asset_id FROM assets WHERE ") + where + " LIMIT 1", -1, &stmt, nullptr);
-            const QString id = sqlite3_step(stmt) == SQLITE_ROW
-                ? QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0))) : QString();
-            sqlite3_finalize(stmt);
-            sqlite3_close(db);
-            return "icloud|" + id;
+            return "icloud|" + queryCatalog(ui.dir.filePath("data"), QByteArray("SELECT asset_id FROM assets WHERE ") + where + " LIMIT 1");
         };
         ui.backend->openViewerForKeys({keyWhere("media_kinds & 1")});
         QTRY_VERIFY(ui.backend->viewerOpen());
@@ -589,8 +580,7 @@ private slots:
         QFETCH(QString, language);
         QFETCH(bool, light);
         const auto sent = [](const QTemporaryDir &dir, const QByteArray &command) {
-            QFile log(dir.filePath("other-account.commands"));
-            return log.open(QIODevice::ReadOnly) ? log.readAll().split('\n').count(command) : 0;
+            return timesSent(dir.filePath("other-account.commands"), command);
         };
         for (const auto key : {Qt::Key_Return, Qt::Key_Escape}) {
             QTemporaryDir script;
@@ -1500,12 +1490,7 @@ private slots:
     // map, album changes. The window still works: no empty Undo, no errors from what isn't there.
     void aLibraryThatDidNotOpenLeavesAWorkingWindow() {
         const auto seedTooNew = [](const QString &dataDir, const QString &) {
-            sqlite3 *raw = nullptr;
-            if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
-                return false;
-            const int rc = sqlite3_exec(raw, "PRAGMA user_version = 1000000;", nullptr, nullptr, nullptr);
-            sqlite3_close(raw);
-            return rc == SQLITE_OK;
+            return execCatalog(dataDir, "PRAGMA user_version = 1000000;");
         };
         UiHarness ui;
         QVERIFY(ui.init("library-not-open", "en", false, seedTooNew));
@@ -1721,19 +1706,12 @@ private slots:
         const TestRecording recording;
         const QString &dir = recording.dir;
         UiHarness ui;
-        const QString script = ui.dir.filePath("sidecar.py");
-        QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
-                                  "import json, sys\n"
-                                  "def emit(obj):\n"
-                                  "    print(json.dumps(obj), flush=True)\n"
-                                  "answers = {'auth_resume': 'needs_login', 'auth_login': 'needs_2fa', 'auth_2fa': 'authenticated'}\n"
-                                  "for line in sys.stdin:\n"
-                                  "    msg = json.loads(line)\n"
-                                  "    if msg.get('cmd') == 'hello':\n"
-                                  "        emit({'event': 'hello', 'id': msg['id'], 'protocol': 8, 'ok': True})\n"
-                                  "    elif msg.get('cmd') in answers:\n"
-                                  "        emit({'event': 'auth_state', 'state': answers[msg['cmd']]})\n"));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString script = fakeSidecar(ui.dir.path(), R"PY(
+def answer(state):
+    return lambda msg: auth(state, '')
+serve(auth_resume=answer('needs_login'), auth_login=answer('needs_2fa'), auth_2fa=answer('authenticated'))
+)PY");
+        QVERIFY(!script.isEmpty());
         QVERIFY(ui.init("recording-secrets", "en", false, seedMultiYearCatalog, script, true));
         QVERIFY(ui.backend->recording());
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
@@ -1833,27 +1811,18 @@ private slots:
     void signInAndCodeAreSentAsTyped() {
         QFETCH(bool, byButton);
         UiHarness ui;
-        const QString script = ui.dir.filePath("sidecar.py");
-        QVERIFY(writeFile(script, "#!/usr/bin/env python3\n"
-                                  "import json, sys\n"
-                                  "def emit(obj):\n"
-                                  "    print(json.dumps(obj), flush=True)\n"
-                                  "answers = {'auth_resume': 'needs_login', 'auth_login': 'needs_2fa', 'auth_2fa': 'authenticated'}\n"
-                                  "for line in sys.stdin:\n"
-                                  "    msg = json.loads(line)\n"
-                                  "    with open(__file__ + '.commands', 'a') as log:\n"
-                                  "        log.write(line)\n"
-                                  "    if msg.get('cmd') == 'hello':\n"
-                                  "        emit({'event': 'hello', 'id': msg['id'], 'protocol': 8, 'ok': True})\n"
-                                  "    elif msg.get('cmd') in answers:\n"
-                                  "        emit({'event': 'auth_state', 'state': answers[msg['cmd']]})\n"));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString script = fakeSidecar(ui.dir.path(), R"PY(
+def answer(state):
+    return lambda msg: auth(state, '')
+serve(log='sidecar.commands', auth_resume=answer('needs_login'), auth_login=answer('needs_2fa'),
+      auth_2fa=answer('authenticated'))
+)PY");
+        QVERIFY(!script.isEmpty());
         QVERIFY(ui.init("sign-in-typed", "en", false, seedMultiYearCatalog, script, true));
         QTRY_COMPARE(ui.backend->authState(), QString("needs_login"));
         const auto sent = [&](const QString &cmd) {
             QList<QJsonObject> out;
-            for (const QByteArray &line : fixtures::readFile(script + ".commands").split('\n')) {
-                const QJsonObject o = QJsonDocument::fromJson(line).object();
+            for (const QJsonObject &o : loggedCommands(ui.dir.filePath("sidecar.commands"))) {
                 if (o.value("cmd").toString() == cmd)
                     out << o;
             }
@@ -1933,98 +1902,48 @@ private slots:
         QTemporaryDir scriptDir;
         QVERIFY(scriptDir.isValid());
         const QString cmdLogPath = scriptDir.filePath("commands.jsonl");
-        const QString mockPath = scriptDir.filePath("mock_sidecar.py");
-        const QByteArray mockScript = QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "log_path = ") + QStringLiteral("\"%1\"\n").arg(cmdLogPath).toUtf8() + QByteArray(
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "resumes = 0\n"
-            "for line in sys.stdin:\n"
-            "    line = line.strip()\n"
-            "    if not line:\n"
-            "        continue\n"
-            "    msg = json.loads(line)\n"
-            "    with open(log_path, 'a') as f:\n"
-            "        f.write(json.dumps(msg) + '\\n')\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'auth_resume':\n"
-            "        resumes += 1\n"
-            "        if resumes == 1:\n"
-            "            emit({'event': 'auth_state', 'state': 'needs_login'})\n"
-            "        else:\n"
-            "            emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
-            "    elif cmd == 'auth_login':\n"
-            "        emit({'event': 'auth_state', 'state': 'needs_2fa', 'apple_id': msg.get('apple_id', '')})\n"
-            "    elif cmd == 'auth_2fa':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'})\n"
-            "        emit({'event': 'sync_progress', 'phase': 'crawl', 'synced': 50, 'total': 100})\n"
-            "    elif cmd == 'sync_start':\n"
-            "        if resumes == 1:\n"
-            "            emit({'event': 'sync_progress', 'phase': 'crawl', 'synced': 50, 'total': 100})\n"
-            "            emit({'event': 'auth_state', 'state': 'adp_blocked', 'hint': 'ADP blocks web access'})\n"
-            "    elif cmd == 'sync_stop':\n"
-            "        emit({'event': 'sync_progress', 'phase': 'idle', 'synced': 0, 'total': 0})\n"
-            "    elif cmd == 'sign_out':\n"
-            "        emit({'event': 'auth_state', 'state': 'needs_login'})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n");
-        QVERIFY(writeFile(mockPath, mockScript));
-        QVERIFY(QFile::setPermissions(mockPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString mockPath = fakeSidecar(scriptDir.path(), R"PY(
+resumes = 0
+def resume(msg):
+    global resumes
+    resumes += 1
+    if resumes == 1:
+        auth('needs_login', '')
+    else:
+        auth(apple_id='qa@example.com')
+def two_factor(msg):
+    auth(apple_id='qa@example.com')
+    emit('sync_progress', phase='crawl', synced=50, total=100)
+def sync_start(msg):
+    if resumes == 1:
+        emit('sync_progress', phase='crawl', synced=50, total=100)
+        auth('adp_blocked', '', hint='ADP blocks web access')
+serve(log='commands.jsonl', auth_resume=resume, auth_2fa=two_factor, sync_start=sync_start,
+      auth_login=lambda msg: auth('needs_2fa', msg.get('apple_id', '')),
+      sync_stop=lambda msg: emit('sync_progress', phase='idle', synced=0, total=0),
+      sign_out=lambda msg: auth('needs_login', ''))
+)PY");
+        QVERIFY(!mockPath.isEmpty());
 
         auto seedBadges = [](const QString &dataDir, const QString &rootDir) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-            if (!db.open())
-                return false;
-            chitra::SourceInfo source;
-            source.sourceId = "icloud";
-            source.kind = "icloud";
-            source.label = "iCloud Photos";
-            source.configJson = "{}";
-            if (!db.upsertSource(source))
-                return false;
             const QString pngPath = QDir(rootDir).filePath("sample.png");
-            if (!saveSolidPng(pngPath, QColor("#208050")))
+            if (!addICloudSource(db) || !saveSolidPng(pngPath, QColor("#208050")))
                 return false;
-            QVector<chitra::LightAsset> assets;
-            chitra::LightAsset vid;
-            vid.sourceId = source.sourceId;
-            vid.assetId = "vid-1";
+            const QDate day(2026, 12, 1);
+            chitra::LightAsset vid = photo("vid-1", day);
             vid.filename = "clip.mov";
-            vid.localDay = 20261201;
-            vid.captureEpochMs = 1796126400000LL;
             vid.flags = chitra::FlagVideo;
-            vid.width = 96;
-            vid.height = 72;
-            assets.push_back(vid);
-
             // A favorite video with a known runtime: the widest badge text next to the heart.
-            chitra::LightAsset timed = vid;
-            timed.assetId = "vid-2";
+            chitra::LightAsset timed = photo("vid-2", day, 50);
             timed.filename = "long.mov";
-            timed.captureEpochMs = 1796126350000LL;
             timed.flags = chitra::FlagVideo | chitra::FlagFavorite;
-            assets.push_back(timed);
-
-            chitra::LightAsset live;
-            live.sourceId = source.sourceId;
-            live.assetId = "live-1";
+            chitra::LightAsset live = photo("live-1", day, 100);
             live.filename = "live.heic";
-            live.localDay = 20261201;
-            live.captureEpochMs = 1796126300000LL;
             live.flags = chitra::FlagLivePhoto | chitra::FlagFavorite;
-            live.width = 96;
-            live.height = 72;
-            assets.push_back(live);
-            chitra::LightAsset still = live;
-            still.assetId = "photo-1";
+            chitra::LightAsset still = photo("photo-1", day, 101);
             still.filename = "still.heic";
-            still.captureEpochMs -= 1000;
-            still.flags = chitra::FlagNone;
-            assets.push_back(still);
-            if (!fixtures::seedAssets(db, source.sourceId, assets, {{live.assetId, pngPath}, {still.assetId, pngPath}}))
+            if (!fixtures::seedAssets(db, "icloud", {vid, timed, live, still}, {{live.assetId, pngPath}, {still.assetId, pngPath}}))
                 return false;
             // The videos are not downloaded; only their thumbnails are cached.
             chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
@@ -2032,15 +1951,8 @@ private slots:
                 if (cache.storeBytes(video.compositeKey(), chitra::CacheTier::Thumb, "png", fixtures::readFile(pngPath)).isEmpty())
                     return false;
             // Mark live-1 as is_live_photo=1 (as iCloud sidecar does in catalog.db) so the LIVE badge renders.
-            sqlite3 *raw = nullptr;
-            if (sqlite3_open(QDir(dataDir).filePath("catalog.db").toUtf8().constData(), &raw) != SQLITE_OK)
-                return false;
-            const int rc = sqlite3_exec(raw,
-                                        "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-1';"
-                                        "UPDATE assets SET duration_ms = 3725000 WHERE asset_id = 'vid-2';",
-                                        nullptr, nullptr, nullptr);
-            sqlite3_close(raw);
-            return rc == SQLITE_OK;
+            return execCatalog(dataDir, "UPDATE assets SET is_live_photo = 1 WHERE asset_id = 'live-1';"
+                                        "UPDATE assets SET duration_ms = 3725000 WHERE asset_id = 'vid-2';");
         };
 
         UiHarness ui;

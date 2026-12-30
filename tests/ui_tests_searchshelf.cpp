@@ -23,6 +23,11 @@ bool seedShelfCatalog(const QString &dataDir, const QString &rootDir) {
                                 "UPDATE assets SET latitude = 45.42, longitude = -75.7 WHERE asset_id IN ('2020-05-0', '2020-05-1');");
 }
 
+// The harness on the shelf's library, with its photos in.
+bool startShelf(UiHarness &ui, const QString &name) {
+    return ui.init(name, "en", false, seedShelfCatalog) && QTest::qWaitFor([&] { return ui.backend->totalCount() == 648; });
+}
+
 // Adams is in five photos, Jefferson in three (two of them with Adams), Washington in one.
 void seedFaces(SearchWorker &worker) {
     worker.faces("p-adams", {"2019-03-0", "2019-03-1", "2020-05-0", "2025-12-0", "2026-01-0"});
@@ -132,8 +137,7 @@ private slots:
     // A month's picture in the date picker is cropped around its photo's point.
     void datePicturesCropAroundTheirFocus() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-focus", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-focus"));
         QQuickItem *shelf = openShelf(ui);
         QVERIFY(shelf);
         click(ui.window, named(ui.root, "searchShelfTile_dates_0"));
@@ -186,8 +190,7 @@ private slots:
     // them. One Esc closes it and hands the keyboard to the photos; so does a click into them.
     void shelfOpensUnderTheBarAndMovesThePhotos() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-open", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-open"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(!named(ui.root, "searchShelfLoader")->property("active").toBool()); // nothing until the field is used
@@ -260,8 +263,7 @@ private slots:
     // stays, now with those in photos with them, each with the chosen face. "and" joins two people.
     void pickingAPersonShowsTheirPhotosAndWhoIsWithThem() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-person", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-person"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -305,8 +307,7 @@ private slots:
     // A word typed and found by a tile becomes its chip; "or" joins two places, nothing joins chips of other kinds.
     void typedWordsNarrowTheTilesAndChipsSayHowTheyCombine() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-places", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-places"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -335,8 +336,7 @@ private slots:
     // photos.
     void typingBringsUpTheTownsOfPhotos() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-towns", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-towns"));
         chitra::TownNames *towns = ui.backend->townNames();
         QSignalSpy wereNamed(towns, &chitra::TownNames::changed);
         towns->setDelay(0);
@@ -449,8 +449,7 @@ private slots:
     // the grid shows exactly their photos. The wheel scrolls the row; a click on a month shows its days.
     void datesAcrossNewYearByDraggingPictures() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-dates", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-dates"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QQuickItem *shelf = openShelf(ui);
@@ -595,8 +594,7 @@ private slots:
     // Along the timeline: a drag over whole months chooses them, and an edge of the chosen stretch moves.
     void datesByDraggingTheTimeline() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-timeline", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-timeline"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -655,8 +653,7 @@ private slots:
     // are in reach, the one nearer the pointer moves (#710).
     void timelineEdgesGoByThePointer() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-timeline-edges", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-timeline-edges"));
         QVERIFY(openShelf(ui));
         click(ui.window, named(ui.root, "searchShelfTile_dates_0"));
         auto *timeline = named(ui.root, "searchDatesTimeline");
@@ -770,8 +767,7 @@ private slots:
     // Down from the field into the shelf, Right, Enter picks, Up goes back; Dates… and its levels by keyboard.
     void shelfByKeyboard() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-keys", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-keys"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -854,8 +850,7 @@ private slots:
     // for nothing again.
     void aPickRingsNoPhotoUntilEnter() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-ring", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-ring"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -890,8 +885,7 @@ private slots:
     // A search comes back as a recent search, which picks it again, and goes with Delete or its menu.
     void recentSearchesComeBackAndGo() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-recent", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-recent"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -945,8 +939,7 @@ private slots:
     // them, and a pick moves no tile while the shelf is open.
     void everySearchComesBack() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-recent-single", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-recent-single"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         worker.find({"2021-07-0"}); // snow
@@ -1016,8 +1009,7 @@ private slots:
     // A name is found with a hyphen for its space, and the pick takes all that was typed for it.
     void aHyphenFindsANameWithASpace() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-hyphen", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-hyphen"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1034,8 +1026,7 @@ private slots:
     // A group of countries is found by what else it is called, and the pick takes all of that name.
     void aGroupIsFoundByItsOtherName() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-group", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-group"));
         QVERIFY(openShelf(ui));
         typeText(ui.window, "snow eastern as");
         // By the last word, as every tile: Asia has it too.
@@ -1071,8 +1062,7 @@ private slots:
     // As many tiles as fit: the first of every kind before a second of any, people first after that.
     void tilesFillTheWidth() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-width", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-width"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         for (const char *described : {"snow", "beach"}) { // recent searches among them
@@ -1174,8 +1164,7 @@ private slots:
     // the photos wait for the second where they were.
     void doubleClickOnAPhotoOpensIt() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-dclick", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-dclick"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1268,8 +1257,7 @@ private slots:
     // The chips stay, and a click in the field opens it again.
     void aPressOnTheFaceNoteClosesTheShelf() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-note", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-note"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1288,8 +1276,7 @@ private slots:
     // Presses on the field, how it is read and the shelf leave it open, and so does the wheel over the photos.
     void aPressInTheSearchKeepsTheShelfOpen() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-inside", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-inside"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QQuickItem *shelf = openShelf(ui);
@@ -1366,8 +1353,7 @@ private slots:
     // Two quick clicks on a tile pick it once: not also what comes under the pointer after the first.
     void twoClicksOnATilePickOneThing() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-twice", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-twice"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QStyleHints *hints = QGuiApplication::styleHints();
@@ -1399,8 +1385,7 @@ private slots:
     // Where they can't fit, the newest stay, each whole, with no "and" or "×" cut off at the start.
     void manyChipsAllShowWhole() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-chips", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-chips"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         ui.window->resize(1280, 800);
@@ -1458,8 +1443,7 @@ private slots:
     // A chip's × leaves the keyboard in the field, with the shelf: the next Backspace is the field's, not Delete Photo.
     void removingAChipKeepsTheKeyboardInTheField() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-remove-chip", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-remove-chip"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1502,8 +1486,7 @@ private slots:
     // the other with no event loop between them, so that the search a pick starts can't answer before the next one.
     void aPickOnItsWayIsNotEnded() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-pick-on-its-way", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-pick-on-its-way"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1555,8 +1538,7 @@ private slots:
     // the tiles under the pointer (#710).
     void aRemovedLibraryWaitsForWholeLists() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-forgotten", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-forgotten"));
         QQuickItem *shelf = openShelf(ui);
         QVERIFY(shelf);
         chitra::SearchSuggestions *lists = suggestions(ui);
@@ -1607,8 +1589,7 @@ private slots:
     // Typing while the keyboard is in the shelf goes on in the field, Backspace too.
     void typingInTheShelfGoesToTheField() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-type", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-type"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1657,8 +1638,7 @@ private slots:
     // the field takes the key (#710).
     void editingKeysInTheShelfGoToTheField() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-paste", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-paste"));
         QVERIFY(openShelf(ui));
         auto *input = named(ui.root, "searchInput");
         QGuiApplication::clipboard()->setText("sunset");
@@ -1676,8 +1656,7 @@ private slots:
     // of the shelf opened again after a change, which comes after the keyboard went into the old tiles (#738).
     void anEmptiedShelfGivesBackTheKeyboard() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-emptied", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-emptied"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QQuickItem *shelf = openShelf(ui);
@@ -1785,8 +1764,7 @@ private slots:
     // shortcut, as the closed shelf says, and the answer takes it from nobody.
     void enterHandsOverTheKeyboardBeforeTheAnswer() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-slow", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-slow"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1814,8 +1792,7 @@ private slots:
     // Esc over results takes back what was changed and not searched for: the field says again what the photos are of.
     void escTakesBackAnEditOfTheSearchShown() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-revert", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-revert"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1843,8 +1820,7 @@ private slots:
     // What was typed after a pick, or after Enter, goes with Esc; the search still running for them goes on.
     void escKeepsTheSearchThatRuns() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-esc-running", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-esc-running"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1888,8 +1864,7 @@ private slots:
     // So does going back to another view.
     void escFromAReadingGoesToThePhotos() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-esc-reading", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-esc-reading"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1925,8 +1900,7 @@ private slots:
     // Tab leaves the date picker for the photos as it does the tiles, from its months and its days: not to its Back.
     void tabLeavesTheDatePicker() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-tab-dates", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-tab-dates"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         for (const bool days : {false, true}) {
@@ -1952,8 +1926,7 @@ private slots:
     // for a moment: a press on the bar used to leave it in the field, out of sight.
     void aMenuAfterTheSearchLeavesTheShelfClosed() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-menu", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-menu"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -1977,8 +1950,7 @@ private slots:
     // rail. The shelf is a stop only on the way out of the field.
     void tabGoesThereAndBack() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-tab", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-tab"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -2008,8 +1980,7 @@ private slots:
     // Wherever the keyboard is in the search, letters go to the text: on a chip too, where they went nowhere.
     void lettersOnAChipGoToTheField() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-chip-type", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-chip-type"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -2038,8 +2009,7 @@ private slots:
     // where the layout has them at the end.
     void thePhotosSlideForTheShelf() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-slide", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-slide"));
         ui.window->setProperty("shelfSlideMs", 400);
         auto *area = named(ui.root, "gridArea"), *photos = named(ui.root, "gridViewportClip");
         settle(ui.window);
@@ -2075,8 +2045,7 @@ private slots:
     void thePhotosDontSlideWithoutAnimations() {
         UiHarness ui;
         ui.desktopAnimations = false;
-        QVERIFY(ui.init("shelf-no-slide", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-no-slide"));
         ui.window->setProperty("shelfSlideMs", 400);
         auto *area = named(ui.root, "gridArea");
         settle(ui.window);
@@ -2099,8 +2068,7 @@ private slots:
     // doesn't have its chip yet (#710).
     void shiftClickGoesOnFromAPickOnItsWay() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-shift-pending", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-shift-pending"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -2140,8 +2108,7 @@ private slots:
     // While another window has the keyboard the shelf stays as it was, and the photos where they were.
     void shelfStaysWhileTheWindowIsInTheBackground() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-inactive", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-inactive"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QQuickItem *shelf = openShelf(ui);
@@ -2172,8 +2139,7 @@ private slots:
     // Few tiles take more room each, their names on a line of their own over the count.
     void tilesShowTheirNames() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-names", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-names"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         useDefaultWindowSize(ui.window);
@@ -2198,8 +2164,7 @@ private slots:
     // In a narrow window the shelf sits right on the photos, without the empty row the view switcher keeps.
     void narrowWindowHasNoBandUnderTheShelf() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-narrow", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-narrow"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         ui.window->resize(760, 740);
@@ -2215,8 +2180,7 @@ private slots:
     // never run into each other, also where the first year began late.
     void datePickerKeyboardAndTimeline() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-picker", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-picker"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         worker.faces("p-washington", {"2021-11-0", "2022-02-0", "2024-06-0"}); // from November
@@ -2287,8 +2251,7 @@ private slots:
     // Jefferson), and leaves the words before them (#710).
     void aPickTakesTheWordsThatFoundIt() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-words", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-words"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -2311,8 +2274,7 @@ private slots:
     // show their face, and none is left of a library removed since (#710).
     void togetherTilesShowWhoWasOpenedFromPeople() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-faces", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-faces"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         ui.backend->openPerson("p-adams", "John Adams");
@@ -2388,8 +2350,7 @@ private slots:
     // description again (#710).
     void aPickKeepsWhatWasTypedOverTheDescription() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-typed-over", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-typed-over"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         worker.find({"2019-03-0", "2021-07-0", "2022-02-0"}); // snow
@@ -2414,8 +2375,7 @@ private slots:
     // as a button (#710).
     void dateChipOpensThePickerByKeyboard() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-date-chip", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-date-chip"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -2455,8 +2415,7 @@ private slots:
     // Esc closed the shelf: it stays closed when the window comes back from the background (#710).
     void escClosesTheShelfAlsoAfterAnotherWindow() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-esc-inactive", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-esc-inactive"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QQuickItem *shelf = openShelf(ui);
@@ -2487,8 +2446,7 @@ private slots:
     // month. Only a second click where the first was is that of a double-click (#710).
     void clicksElsewhereAreClicksOfTheirOwn() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-clicks", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-clicks"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         // Long enough for whatever this machine does in between.
@@ -2534,8 +2492,7 @@ private slots:
     // (#710).
     void shiftChoosesFromTheRowShown() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-anchor", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-anchor"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -2562,8 +2519,7 @@ private slots:
     // A day chosen by a screen reader is where the keyboard is now: Shift and an arrow choose from there (#710).
     void shiftChoosesFromADayPressed() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-anchor-press", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-anchor-press"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -2597,8 +2553,7 @@ private slots:
     // it (#710).
     void aRecentPickedAfterErasedWordsShowsItsDescription() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-recent-typed", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-recent-typed"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         worker.find({"2019-03-0", "2021-07-0", "2022-02-0"}); // snow
@@ -2630,8 +2585,7 @@ private slots:
     // sight and the keyboard's stay where they were (#710, #738).
     void aRecountKeepsTheDatesInSight() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-recount", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-recount"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
@@ -2676,8 +2630,7 @@ private slots:
 
     void shelfScalesOnLargeMonitor() {
         UiHarness ui;
-        QVERIFY(ui.init("shelf-large-monitor", "en", false, seedShelfCatalog));
-        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        QVERIFY(startShelf(ui, "shelf-large-monitor"));
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         ui.window->resize(2080, 1386);

@@ -80,13 +80,7 @@ private slots:
             if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
                 return false;
             chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
-            QImage image(160, 120, QImage::Format_RGB32);
-            image.fill(QColor("#208050"));
-            QByteArray bytes;
-            QBuffer buffer(&bytes);
-            buffer.open(QIODevice::WriteOnly);
-            if (!image.save(&buffer, "PNG"))
-                return false;
+            const QByteArray bytes = solidPngBytes(QColor("#208050"));
             const QString path = cache.storeBytes("filmstrip-green", chitra::CacheTier::Thumb, "png", bytes);
             if (path.isEmpty())
                 return false;

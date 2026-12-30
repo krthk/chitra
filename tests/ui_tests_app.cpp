@@ -203,8 +203,6 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // 4. Diagnostics dialog controls (SpinBox, Clear Cache), shortcut suppression while dialog open,
-    //    help overlay, sidebar toggle reflow, and keyboard navigation combinations.
     // Preferences (Q31): an in-window sheet loaded on first open, one control per setting,
     // keyboard-first, saving to config.toml as you go.
     void applicationMenu_data() {
@@ -359,7 +357,6 @@ private slots:
         QTRY_VERIFY(menu->property("opened").toBool());
         settle(ui.window);
         auto *content = named(menu->property("contentItem").value<QQuickItem *>(), "contextMenuColumn");
-        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
         QList<QQuickItem *> entries;
         for (QQuickItem *row : content->childItems()) {
             if (auto *entry = findItem(row, [](QQuickItem *i) {
@@ -520,7 +517,6 @@ private slots:
             ui.window->resize(720, 480);
             QTRY_COMPARE(ui.root->width(), 720.0);
         }
-        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
         const auto check = [&](const char *menuName, int chords) {
             auto *menu = ui.window->findChild<QObject *>(menuName);
             QTRY_VERIFY(menu && menu->property("opened").toBool());
@@ -1702,28 +1698,21 @@ private slots:
         QFETCH(QSize, size);
 
         QTemporaryDir script;
-        const QString sidecar = QDir(script.path()).filePath("chatty-sync.py");
         // A full log (200 entries), each too long for one line, and one unbroken word.
-        QVERIFY(writeFile(sidecar, R"PY(#!/usr/bin/env python3
-import json, sys
+        const QString sidecar = fakeSidecar(script.path(), R"PY(
 for n in range(220):
     print(f'entry {n} ' + 'Batch resolve failed for PrimarySync: connection timed out ' * 3, file=sys.stderr)
 print('w' * 400, file=sys.stderr)
 print('newest entry', file=sys.stderr, flush=True)
-for line in sys.stdin:
-    cmd = json.loads(line).get('cmd')
-    if cmd == 'hello':
-        print(json.dumps({'event': 'hello', 'protocol': 3, 'ok': True}), flush=True)
-    elif cmd == 'auth_resume':
-        print(json.dumps({'event': 'auth_state', 'state': 'authenticated'}), flush=True)
-        print(json.dumps({'event': 'capabilities', 'canAlbums': True, 'canSharedAlbums': True}), flush=True)
-    elif cmd == 'sync_start':
-        print('tall entry ' + 'x' * 1500, file=sys.stderr, flush=True)
-        print(json.dumps({'event': 'sync_progress', 'phase': 'idle', 'synced': 1, 'total': 1}), flush=True)
-    elif cmd == 'shutdown':
-        break
-)PY"));
-        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+def resume(msg):
+    auth(apple_id='')
+    emit('capabilities', canAlbums=True, canSharedAlbums=True)
+def sync_start(msg):
+    print('tall entry ' + 'x' * 1500, file=sys.stderr, flush=True)
+    emit('sync_progress', phase='idle', synced=1, total=1)
+serve(auth_resume=resume, sync_start=sync_start)
+)PY");
+        QVERIFY(!sidecar.isEmpty());
 
         UiHarness ui;
         QVERIFY(ui.init("dialogs-fit-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
@@ -1966,7 +1955,6 @@ for line in sys.stdin:
         QVERIFY(sections->width() <= 160 && settings->width() > 1.5 * sections->width());
         // And every setting's text has room for words, beside its control or above it, and every
         // control is clear of the edge.
-        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
         QStringList rows;
         const std::function<void(QQuickItem *)> visit = [&](QQuickItem *item) {
             if (!item->isVisible())
@@ -2003,7 +1991,6 @@ for line in sys.stdin:
         const QSize size(480, 480);
         ui.window->resize(size);
         QTRY_COMPARE(ui.root->size().toSize(), size);
-        const auto sceneRect = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
         const QList<std::pair<QString, int>> dialogs = { // and how many buttons it has
             {"signInDialog", 2}, {"twoFactorDialog", 2}, {"accountDialog", 2}, {"uploadConfirmDialog", 2},
             {"deleteDialog", 3}, {"deleteAlbumDialog", 2}, {"removePostsDialog", 2}, {"goToDateDialog", 2}, {"aboutDialog", 1}};
@@ -2295,9 +2282,6 @@ for line in sys.stdin:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // 13f. Keyboard shortcuts overlay (?) also uses WheelScroller inside its Popup:
-    //      touchpad sub-pixel swipes and mouse-wheel notches scroll it smoothly, leave
-    //      the photo grid behind it untouched, and stop active motion when closed.
     void helpOverlayQuestionMarkShowsAndHides() {
         UiHarness ui;
         QVERIFY(ui.init("help-toggle", "en", false, seedMultiYearCatalog));
