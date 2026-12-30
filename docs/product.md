@@ -145,6 +145,13 @@ These budgets are **product requirements**, not aspirations. They are measured b
 | — | Online vector map, e.g. MapLibre + OpenFreeMap (#1) | **Dropped** | Q7, Q38: the offline basemap is the only map; no new dependency or network use |
 | — | Date-range filter on the Places map (#42) | **Dropped** | Q38 |
 | — | Configurable keyboard shortcuts (from #20) | **Dropped** | Q38 |
+| — | Quick review mode (#37) | **Dropped** | Q85: a niche workflow, which an agent can do through the command line and MCP server |
+| — | Sharing photos as an iCloud link (#40) | **Dropped** | Q85: nobody knows whether iCloud's web API can make them. Evidence that it can reopens this |
+| — | HDR display (#45) and a panorama viewer (#46) | **Dropped** | Q85: low priority from the start |
+| F4.1 | "On this day" strip (#32) | **Dropped** | Q85: Info leads to photos from the same place in other years |
+| F2.10 | Library health page (#31) | **Dropped** | Q85: no concrete problem behind it |
+| — | Pinned saved searches (#228) | **Dropped** | Q85: the search shelf keeps recent searches |
+| — | Visual goldens in CI (#59) | **Dropped** | Q85: too much work and upkeep for what they catch |
 
 ---
 
@@ -325,7 +332,7 @@ exactly, never by heuristics. Library gains Recently Added (last 30 days); Utili
 gain Edited. Rows that wait on other work arrive with it: Pinned saved searches
 (after search, #14), On This Computer (#26), On This Day (#32), Hidden and
 Recently Deleted (#23, #24), Duplicates (#30) and Library Health (#31). Recently
-Viewed is not offered.
+Viewed is not offered. Q85 later dropped pinned searches, On This Day and Library Health.
 Follow-ups decided the same day: Portrait comes from bit `0x2` of
 `adjustmentRenderType` (it matched `DEPTH` membership exactly in samples of two
 libraries); upgraded catalogs keep the one-off `records/lookup` backfill rather than a
@@ -438,7 +445,7 @@ menu in the sidebar header, containing Preferences, Keyboard Shortcuts, Diagnost
 Chitra. Remove the dedicated footer gear row. Keep the existing shortcuts, iCloud status controls,
 and access in demo/offline states. Native implementation: #326.
 
-**Q38. Backlog cleanup (2026-12-17).** ✅ **Decided (2026-12-17):** Kept every
+**Q38. Backlog cleanup (2026-12-17).** ✅ **Decided (2026-12-17), partly reversed by Q85:** Kept every
 feature idea not listed here, including quick review (#37), the command palette (#38),
 iCloud links (#40), Shared Library contributors (#43), compare with original (#39),
 HDR (#45), panoramas (#46), the justified grid (#12), visual goldens (#59), the
@@ -822,5 +829,12 @@ direction the camera looked in, the photos from there that day and in other year
 get a summary: people, albums and cameras. **Find Similar Photos** goes in the menus, not in Info. Condition: no slowdown
 that matters, so nothing is read while the panel is closed, stepping through photos stays as fast, and a summary of more
 than 10,000 photos keeps to dates and places. People in videos wait. Not chosen: sunset and light, and altitude.
+
+**Q85. Backlog cleanup (2026-12-30).** ✅ **Decided (2026-12-30):** The backlog keeps only what is worth working
+through. Dropped, though Q38 kept them: quick review (#37), iCloud links (#40), HDR (#45), panoramas (#46), visual goldens
+(#59) and On this day (#32). Dropped as well: the library health page (#31), pinned searches (#228), and a setting for
+scheduled syncs (#622), as the guide shows how to run `chitra sync` from your own timer. Lifting the MCP read limit (#516) is
+closed until MCP can carry large files. Edge cases that were never reproduced and correct themselves, and test failures seen
+once, were closed too; one that comes back is reopened with its evidence.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
