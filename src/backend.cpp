@@ -1213,6 +1213,10 @@ void Backend::attachSource(ICloudSource *source) {
                     m_previews->refresh();
                 if (phase == QLatin1String("idle") && isBusyPhase(prevPhase))
                     m_autoIndex->consider();
+                // What a pass over photos synced long ago stored (who added them, the direction) comes with no batch.
+                // It runs between two idles.
+                if (phase == QLatin1String("idle"))
+                    forgetInfo(false);
                 if (phase == QLatin1String("idle")
                     && (std::exchange(m_batchSinceIdle, false) || isBusyPhase(prevPhase))) {
                     m_reloadCoalesceTimer.stop();
@@ -3209,7 +3213,7 @@ void Backend::updateAutoIndex() {
 // Someone looks for what the index doesn't have, although there was nothing left to do for it.
 void Backend::doubtIndex(const QString &problem) {
     static const QStringList kMissing{QStringLiteral("no-index"), QStringLiteral("other-version"), QStringLiteral("no-runtime"),
-                                      QStringLiteral("no-text"), QStringLiteral("no-faces")};
+                                      QStringLiteral("no-text"), QStringLiteral("no-faces"), QStringLiteral("not-indexed")};
     if (kMissing.contains(problem))
         m_autoIndex->doubt();
 }
@@ -3261,6 +3265,17 @@ void Backend::openTogether(const QVariantList &people) {
 
 void Backend::openTown(const QString &town, int firstDay, int lastDay) {
     search()->openTown(town, firstDay, lastDay);
+}
+
+bool Backend::canFindSimilar(const QString &compositeKey) const {
+    // Shared Albums, files still uploading and what was deleted aren't in the index.
+    return m_hasIndex && !m_opts.demo && m_activeView != QLatin1String("deleted") && compositeKey.startsWith(QLatin1String("icloud|"));
+}
+
+void Backend::findSimilar(const QString &compositeKey) {
+    const qsizetype bar = compositeKey.indexOf(QLatin1Char('|'));
+    if (canFindSimilar(compositeKey))
+        search()->openSimilar(compositeKey.left(bar), compositeKey.mid(bar + 1));
 }
 
 void Backend::openTextLink(const QString &address) {
@@ -3354,7 +3369,7 @@ void Backend::commitSearch() {
     const bool dated = !result->hits || !result->hits->ranked;
     // Days of a few photos each: the years and months the user may have been in say little.
     const bool toDays = dated && (m_gridGranularity == QLatin1String("years") || m_gridGranularity == QLatin1String("months"));
-    if (m_activeView == QLatin1String("search")) { // a search changed is still one step of history
+    if (m_activeView == QLatin1String("search") && !result->opened) { // a search changed is still one step of history
         switchGridView(m_activeView, {}, {}, {}, {}, result);
         emit viewChanged();
     } else {

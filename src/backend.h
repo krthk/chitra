@@ -520,6 +520,10 @@ public:
     // link that a photo's text has.
     Q_INVOKABLE void openTogether(const QVariantList &people);
     Q_INVOKABLE void openTown(const QString &town, int firstDay, int lastDay);
+    // From the menu of a photo or video ("source|id"): a search for those most like it (#932). canFindSimilar() says
+    // whether to offer it, from what is known without looking: not whether this one has been indexed.
+    Q_INVOKABLE bool canFindSimilar(const QString &compositeKey) const;
+    Q_INVOKABLE void findSimilar(const QString &compositeKey);
     Q_INVOKABLE void openTextLink(const QString &url);
     Q_INVOKABLE void toggleAlbumFolder(const QString &albumId);
     Q_INVOKABLE void openMap();

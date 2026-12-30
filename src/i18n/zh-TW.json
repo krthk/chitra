@@ -514,6 +514,7 @@
   "Favorites": "喜好項目",
   "File": "檔案",
   "Filter shortcuts": "篩選快速鍵",
+  "Find Similar Photos": "尋找相似照片",
   "Finding faces: %1 of %2": "正在尋找臉孔：%1 / %2",
   "Finish work after closing": "關閉後完成剩餘工作",
   "Finished indexing": "索引已完成",
@@ -845,6 +846,7 @@
   "Signing in again downloads the library from iCloud.": "再次登入時會從 iCloud 下載圖庫。",
   "Signing in to iCloud…": "正在登入 iCloud…",
   "Signs out and keeps the old library": "登出並保留舊圖庫",
+  "Similar to this photo": "與此照片相似",
   "Size": "大小",
   "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
     "other": "已略過 %1 以及另外 %Ln 個檔案：iCloud 不接受這些檔案類型。"
@@ -940,6 +942,7 @@
   "This file is still uploading to iCloud.": "此檔案仍在傳送至 iCloud。",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "這會釋放 %1。您的照片仍保留在 iCloud 中，再次登入時會下載圖庫。",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "這張照片尚未下載，而且無法連線至 iCloud。",
+  "This photo isn’t indexed yet": "此照片尚未索引",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "此照片圖庫由較新版本的 Chitra 建立（結構描述 %1；此版本最高支援 %2）。請更新 Chitra 以開啟它。圖庫未變更。",
   "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "這會將其從您所有裝置上的 iCloud 照片圖庫中移除。您可以在 30 天內從 iCloud.com 或 Apple 裝置上的「最近刪除」將它復原。",
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "這會將它們從您所有裝置上的 iCloud 照片圖庫中移除。您可以在 30 天內從 iCloud.com 或 Apple 裝置上的「最近刪除」將它們復原。",

@@ -605,6 +605,7 @@
   "Favorites": "Favorieten",
   "File": "Bestand",
   "Filter shortcuts": "Toetscombinaties filteren",
+  "Find Similar Photos": "Zoek vergelijkbare foto’s",
   "Finding faces: %1 of %2": "Gezichten zoeken: %1 van %2",
   "Finish work after closing": "Werk afmaken na sluiten",
   "Finished indexing": "Klaar met indexeren",
@@ -947,6 +948,7 @@
   "Signing in again downloads the library from iCloud.": "Als je weer inlogt, wordt de bibliotheek uit iCloud gedownload.",
   "Signing in to iCloud…": "Inloggen op iCloud…",
   "Signs out and keeps the old library": "Logt uit en bewaart de oude bibliotheek",
+  "Similar to this photo": "Lijkt op deze foto",
   "Size": "Grootte",
   "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
     "one": "%1 en %Ln andere overgeslagen: iCloud ondersteunt dit bestandstype niet.",
@@ -1046,6 +1048,7 @@
   "This file is still uploading to iCloud.": "Dit bestand is nog onderweg naar iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Dit maakt %1 vrij. Je foto's blijven in iCloud en de bibliotheek wordt gedownload als je weer inlogt.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Deze foto is niet gedownload en iCloud is niet bereikbaar.",
+  "This photo isn’t indexed yet": "Deze foto is nog niet geïndexeerd",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Deze fotobibliotheek is gemaakt met een nieuwere versie van Chitra (schema %1; deze versie ondersteunt tot %2). Werk Chitra bij om haar te openen. De bibliotheek is niet gewijzigd.",
   "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Dit verwijdert het item uit je iCloud-foto's-bibliotheek op al je apparaten. Je kunt het 30 dagen lang herstellen via Recent verwijderd op iCloud.com of een Apple apparaat.",
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Dit verwijdert ze uit je iCloud-foto's-bibliotheek op al je apparaten. Je kunt ze 30 dagen lang herstellen via Recent verwijderd op iCloud.com of een Apple apparaat.",

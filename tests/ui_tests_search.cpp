@@ -1879,6 +1879,150 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #932: from each menu of a photo, those most like it, and back to it.
+    void similarPhotosFromTheMenus_data() {
+        QTest::addColumn<QString>("from");
+        QTest::newRow("a photo in the grid") << "grid";
+        QTest::newRow("the photo in the viewer") << "viewer";
+        QTest::newRow("More in the viewer") << "more";
+    }
+    void similarPhotosFromTheMenus() {
+        QFETCH(QString, from);
+        UiHarness ui;
+        std::unique_ptr<SearchWorker> index; // there before the window
+        QVERIFY(ui.init("similar-" + from, "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            index = std::make_unique<SearchWorker>(dataDir);
+            return seedMultiYearCatalog(dataDir, rootDir);
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker &worker = *index;
+        // As close to 0.6 as they are like the photo.
+        worker.find({"2020-05-0", "2019-03-0", "2018-01-5", "2026-11-3", "2026-12-1"}, {0.9, 0.58, 0.1, 0.7, 0.6});
+        const QStringList like{"icloud|2019-03-0", "icloud|2026-11-3", "icloud|2020-05-0", "icloud|2018-01-5"};
+        const QString photo = "icloud|2026-12-1";
+        auto *menu = ui.window->findChild<QObject *>("contextMenu");
+        QVERIFY(menu);
+        QQuickItem *tile = nullptr;
+        QTRY_VERIFY((tile = ui.visibleTile(photo)));
+        if (from != "grid") {
+            ui.backend->openViewer(ui.backend->rowModel()->indexForKey(photo));
+            QTRY_VERIFY(ui.backend->viewerOpen());
+            QTRY_VERIFY(named(ui.root, "viewerImage") && named(ui.root, "viewerImage")->property("showingCurrent").toBool());
+        }
+        settle(ui.window);
+        if (from == "more")
+            click(ui.window, named(ui.root, "viewerMoreButton"));
+        else
+            rightClick(ui.window, from == "grid" ? tile : named(ui.root, "viewerCanvas"));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(!ui.backend->existingSearch()); // the menu has asked for nothing
+        auto *item = named(ui.root, "contextMenuItem_findSimilar");
+        QVERIFY(item && item->isVisible() && item->isEnabled());
+        QCOMPARE(QAccessible::queryAccessibleInterface(item)->text(QAccessible::Name), QString("Find Similar Photos"));
+        ui.snapshot("menu");
+        click(ui.window, item);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QCOMPARE(shownKeys(ui), like);
+        QTRY_VERIFY(!ui.backend->viewerOpen() && ui.visibleTile(like[0]));
+        QTRY_COMPARE(middleOf(ui, like[0]), QColor("#d02040")); // the one red photo first
+        QCOMPARE(textOf(ui, "photoCountLabel"), QString("4 items"));
+
+        // The chip has the photo's picture, and nothing of it is typed.
+        QQuickItem *chip = nullptr;
+        QTRY_VERIFY((chip = named(ui.root, "searchChip0")));
+        QCOMPARE(QAccessible::queryAccessibleInterface(chip)->text(QAccessible::Name), QString("Similar to this photo"));
+        auto *picture = named(chip, "searchChipPicture");
+        QVERIFY(picture);
+        QTRY_COMPARE(pixelAt(ui, picture, {picture->width() / 2, picture->height() / 2}), QColor("#208050"));
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString());
+        ui.snapshot("found");
+
+        pressKey(ui.window, Qt::Key_Left, Qt::AltModifier);
+        QTRY_COMPARE(ui.backend->activeView(), QString("all"));
+        if (from == "grid") {
+            QCOMPARE(ui.backend->rowModel()->compositeKeyAt(ui.backend->focusedIndex()), photo);
+            QTRY_VERIFY(ringed(ui, photo));
+        } else {
+            QTRY_VERIFY(ui.backend->viewerOpen());
+            QCOMPARE(ui.backend->viewerAsset().value("compositeKey").toString(), photo);
+        }
+        QCOMPARE(worker.asked(), QStringList());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #932: other parts beside the photo, the chip taken away by keyboard, and the photos it isn't offered for.
+    void similarPhotosChipAndWhereItIsOffered() {
+        UiHarness ui;
+        std::unique_ptr<SearchWorker> index; // there before the window
+        QVERIFY(ui.init("similar-chip", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            index = std::make_unique<SearchWorker>(dataDir);
+            return seedMultiYearCatalog(dataDir, rootDir);
+        }));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker &worker = *index;
+        worker.find({"2019-03-0", "2019-03-1", "2018-01-5", "2026-12-1"}, {0.7, 0.1, 0.9, 0.6});
+        auto *menu = ui.window->findChild<QObject *>("contextMenu");
+        const auto offered = [&](QQuickItem *tile) {
+            rightClick(ui.window, tile);
+            [&] { QTRY_VERIFY(menu->property("opened").toBool()); }();
+            settle(ui.window);
+            auto *item = named(ui.root, "contextMenuItem_findSimilar");
+            const bool there = item && item->isVisible();
+            pressKey(ui.window, Qt::Key_Escape);
+            [&] { QTRY_VERIFY(!menu->property("visible").toBool()); }();
+            return there;
+        };
+        QTRY_VERIFY(ui.visibleTile("icloud|2026-12-1"));
+        settle(ui.window);
+        QVERIFY(offered(ui.visibleTile("icloud|2026-12-2"))); // whether it was indexed takes a read to know
+        click(ui.window, ui.visibleTile("icloud|2026-12-1"), Qt::ControlModifier);
+        click(ui.window, ui.visibleTile("icloud|2026-12-2"), Qt::ControlModifier);
+        QTRY_VERIFY(ui.backend->selectedCount() > 1);
+        QVERIFY(!offered(ui.visibleTile("icloud|2026-12-1"))); // for one photo only
+        ui.backend->clearSelection();
+
+        ui.backend->findSimilar("icloud|2026-12-1");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("search"), kWorkerMs);
+        QCOMPARE(shownKeys(ui), QStringList({"icloud|2019-03-0", "icloud|2018-01-5", "icloud|2019-03-1"}));
+        // A year beside it, and gone again with Backspace; then the photo, which leaves no words.
+        pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_End);
+        typeText(ui.window, "2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(shownKeys(ui), QStringList({"icloud|2019-03-0", "icloud|2019-03-1"}), kWorkerMs);
+        auto *chips = named(ui.root, "searchChips");
+        QTRY_COMPARE(chips->property("count").toInt(), 2);
+        pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_End);
+        pressKey(ui.window, Qt::Key_Backspace);
+        QTRY_COMPARE(chips->property("count").toInt(), 1);
+        auto *input = named(ui.root, "searchInput");
+        QCOMPARE(input->property("text").toString(), QString("2019"));
+        pressKey(ui.window, Qt::Key_Home);
+        pressKey(ui.window, Qt::Key_Backspace);
+        QTRY_COMPARE(chips->property("count").toInt(), 0);
+        QCOMPARE(input->property("text").toString(), QString("2019"));
+        QCOMPARE(worker.asked(), QStringList());
+        // A year turned back into text is a description, which has an order of its own, with that photo in it.
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(shownKeys(ui), QStringList({"icloud|2018-01-5", "icloud|2019-03-0", "icloud|2026-12-1", "icloud|2019-03-1"}), kWorkerMs);
+        QCOMPARE(worker.asked().size(), 1);
+
+        // One the index doesn't have: a line says so, with what to do about it.
+        ui.backend->findSimilar("icloud|2026-12-2");
+        QTRY_COMPARE_WITH_TIMEOUT(textOf(ui, "searchStateTitle"), QString("This photo isn\u2019t indexed yet"), kWorkerMs);
+        QCOMPARE(ui.backend->totalCount(), 0);
+        settle(ui.window);
+        QCOMPARE(textOf(ui, "searchStateText"), QString());
+        auto *more = named(ui.root, "searchStateIndexButton");
+        QVERIFY(more && more->isVisible());
+        QCOMPARE(more->property("text").toString(), QString("Index More Photos\u2026"));
+        ui.snapshot("not-indexed");
+        QCOMPARE(worker.asked().size(), 1); // not for this one
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void searchSaysWhyThereAreNoPhotos_data() {
         QTest::addColumn<QString>("code");
         QTest::addColumn<QString>("heading");

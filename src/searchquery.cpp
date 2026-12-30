@@ -205,20 +205,22 @@ std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, 
 // Which group of the bar a chip is in, in its order.
 int groupOf(SearchChip::Kind kind) {
     switch (kind) {
-    case SearchChip::Person:
+    case SearchChip::Similar:
         return 0;
-    case SearchChip::Place:
+    case SearchChip::Person:
         return 1;
-    case SearchChip::Date:
+    case SearchChip::Place:
         return 2;
+    case SearchChip::Date:
+        return 3;
     case SearchChip::Album:
     case SearchChip::MediaType:
     case SearchChip::Camera:
-        return 3;
+        return 4;
     case SearchChip::Words:
         break;
     }
-    return 4;
+    return 5;
 }
 
 struct Token {
@@ -444,12 +446,18 @@ bool SearchNames::anyStarts(const QString &word) const {
     return std::any_of(m_called.keyBegin(), m_called.keyEnd(), [&](const QString &key) { return hasWordsStarting(key, word); });
 }
 
-const SearchChip *SearchQuery::date() const {
-    for (const SearchChip &chip : chips) {
-        if (chip.kind == SearchChip::Date)
-            return &chip;
-    }
-    return nullptr;
+const SearchChip *SearchQuery::first(SearchChip::Kind kind) const {
+    const auto found = std::find_if(chips.cbegin(), chips.cend(), [kind](const SearchChip &chip) { return chip.kind == kind; });
+    return found == chips.cend() ? nullptr : &*found;
+}
+
+SearchQuery SearchQuery::settled() const {
+    SearchQuery query = *this;
+    if (std::any_of(chips.cbegin(), chips.cend(), [](const SearchChip &chip) { return chip.kind == SearchChip::Place && !chip.isNoLocation(); }))
+        query.chips.removeIf([](const SearchChip &chip) { return chip.isNoLocation(); });
+    if (!text.isEmpty())
+        query.chips.removeIf([](const SearchChip &chip) { return chip.kind == SearchChip::Similar; });
+    return query;
 }
 
 bool SearchQuery::isViewFilter() const {

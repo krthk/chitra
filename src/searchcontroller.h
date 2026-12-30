@@ -8,7 +8,7 @@
 // One search runs at a time. A newer one, or anything that makes its answer unwanted, stops it,
 // and what still arrives from it is dropped.
 //
-// The chips are in groups, as the bar shows them (groupChips()): people, places, dates, the rest, quoted
+// The chips are in groups, as the bar shows them (groupChips()): the photo to be like, people, places, dates, the rest, quoted
 // words. People must all be in a photo, and so must every other chip, but places: a photo in any of them
 // will do. The shelf under the field (`suggestions`) offers chips to pick, which pick*() add, and searches
 // that found photos, which pickRecent() runs again.
@@ -37,9 +37,10 @@ class SearchSuggestions;
 
 class SearchController : public QObject {
     Q_OBJECT
-    // What is searched for: [{"kind": "person"|"date"|"words"|"place"|"album"|"kind"|"camera", "label"}], and the description.
+    // What is searched for: [{"kind": "person"|"date"|"words"|"place"|"album"|"kind"|"camera"|"similar", "label"}], and the
+    // description.
     // "No location" is a place chip (SearchChip::kNoLocation).
-    // A date also has its "firstDay" and "lastDay" (yyyymmdd).
+    // A date also has its "firstDay" and "lastDay" (yyyymmdd), and "similar" the photo ("photo", as "source|id").
     Q_PROPERTY(QVariantList chips READ chips NOTIFY queryChanged)
     Q_PROPERTY(QString text READ text NOTIFY queryChanged)
     // How what is typed is read, as Enter would search for it: [{"kind", "label", "part"}], in the order
@@ -130,6 +131,8 @@ public:
     void openPerson(const QString &personId, const QString &name);
     // Those with all of these people in them: each {id, name}.
     void openTogether(const QVariantList &people);
+    // Those most like one photo, by the vectors the index has: no model is asked (#932).
+    void openSimilar(const QString &source, const QString &id);
     // Those named after a town, taken on these days (local_day).
     void openTown(const QString &town, int firstDay, int lastDay);
 
@@ -177,6 +180,7 @@ signals:
 private:
     void start(const QString &text, QVector<SearchChip> chips);
     void start(SearchQuery query);
+    void open(SearchQuery query); // the same, as SearchResult::opened
     void loadNames();
     bool wantsNames() const; // something is typed, or the shelf is open
     void namesLoaded(std::shared_ptr<const SearchNames> names, const QString &error);
@@ -186,7 +190,7 @@ private:
     void drop(); // what runs, for the one that takes its place: `running` stays as it is
     void setQuery(const SearchQuery &query);
     void setRunning(bool running);
-    void findInIndex(const QByteArray &described); // what the worker made of the description, if there is one
+    void findInIndex(const QByteArray &answer); // what the worker made of the description, if there is one
     // On m_pool's thread.
     void findInCatalog();
     void showHits(int generation, const query::Found &found, bool ranked, const QString &nearbyTown, const QString &error, qsizetype unlocated = 0,
@@ -219,6 +223,7 @@ private:
     SearchResultPtr m_shown;
     bool m_running = false;
     bool m_runsWithChips = false; // or may: they are in the field a little later
+    bool m_opened = false; // by open(): what runs
     bool m_again = false;
     SearchResultPtr m_found; // told with found(), and not shown yet
     std::atomic<int> m_generation = 0; // changed on the GUI thread only

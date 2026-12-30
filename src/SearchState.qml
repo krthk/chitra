@@ -20,11 +20,12 @@ ColumnLayout {
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
     readonly property bool needsSetup: ["no-index", "other-version", "no-runtime"].includes(problem)
-    readonly property bool needsIndex: needsSetup || problem === "no-text" || problem === "no-faces"
+    readonly property bool needsIndex: needsSetup || problem === "no-text" || problem === "no-faces" || problem === "not-indexed"
     // "" when the index is only made when asked for; else AutoIndex.state.
     readonly property string autoState: !backendRef || backendRef.autoIndex.state === "off" ? "" : backendRef.autoIndex.state
     readonly property bool showsCommand: needsIndex && autoState === ""
-    readonly property string shownProblem: !needsIndex ? problem
+    // (Of one photo that isn't indexed yet the heading says so, whatever goes on; the rest is below it.)
+    readonly property string shownProblem: !needsIndex || problem === "not-indexed" ? problem
         : autoState === "" ? (action.running ? "auto-working" : problem)
         : autoState === "failed" && backendRef.autoIndex.failure === "" ? "no-uv"
         : action.why !== "" ? "auto-held"
@@ -52,6 +53,7 @@ ColumnLayout {
         case "other-version": return qsTr("Your photos need indexing again after an update")
         case "no-text": return qsTr("Your photos haven’t been indexed for text yet")
         case "no-faces": return qsTr("Your photos haven’t been indexed for faces yet")
+        case "not-indexed": return qsTr("This photo isn’t indexed yet")
         case "no-picture": return qsTr("Can’t recognize %1 yet").arg(root.person)
         case "no-uv": return qsTr("Search needs uv")
         case "no-runtime": return qsTr("Search needs to be set up again")
@@ -73,6 +75,7 @@ ColumnLayout {
         case "other-version": return qsTr("Your photos stay on this computer.")
         case "no-text":
         case "no-faces": return qsTr("Your photos stay on this computer.")
+        case "not-indexed": return action.why
         case "no-picture": return qsTr("Chitra needs this person’s face picture from iCloud. It arrives as your library syncs.")
         case "no-uv": return qsTr("Chitra indexes your photos with uv, a free tool that isn’t installed yet. Install it with your package manager, then try again.")
         case "no-runtime": return qsTr("Some search files are missing and need to be downloaded again.")
@@ -97,6 +100,7 @@ ColumnLayout {
 
     Label {
         objectName: "searchStateText"
+        visible: text !== ""
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap

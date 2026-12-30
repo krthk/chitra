@@ -106,6 +106,7 @@ verified CC0 1.0 with stripped upstream EXIF and checked by
 ./bin/qa shot --view preferences                        # the Preferences sheet
 ./bin/qa shot --view search --view search-person --view search-typing --view search-running --view search-no-index  # results by description and by person, how typed words are read, a search under way, and no index yet
 ./bin/qa shot --view search-shelf --view search-dates --theme both  # the shelf under the search field, and its date picker
+./bin/qa shot --view similar-menu --view similar        # Find Similar Photos in a photo's menu, and what it finds
 ./bin/qa shot --view index-setup --view index-more --view index-progress  # setting up search, looking at more photos, and how far it is
 ./bin/qa shot --view index-notice --view index-notice-total               # the notice when search gets ready by itself, before and after the total is known
 ./bin/qa shot --view people --view people-indexing --view person  # People (painted portraits), also during an index run, and the photos of one of them

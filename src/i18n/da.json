@@ -605,6 +605,7 @@
   "Favorites": "Favoritter",
   "File": "Fil",
   "Filter shortcuts": "Filtrér genveje",
+  "Find Similar Photos": "Find lignende fotos",
   "Finding faces: %1 of %2": "Finder ansigter: %1 af %2",
   "Finish work after closing": "Gør arbejdet færdigt efter lukning",
   "Finished indexing": "Færdig med at indeksere",
@@ -947,6 +948,7 @@
   "Signing in again downloads the library from iCloud.": "Når du logger ind igen, hentes biblioteket fra iCloud.",
   "Signing in to iCloud…": "Logger ind på iCloud…",
   "Signs out and keeps the old library": "Logger ud og beholder det gamle bibliotek",
+  "Similar to this photo": "Ligner dette foto",
   "Size": "Størrelse",
   "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
     "one": "Sprang %1 og %Ln anden over: iCloud tager ikke imod disse filtyper.",
@@ -1046,6 +1048,7 @@
   "This file is still uploading to iCloud.": "Filen er stadig på vej til iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Det frigør %1. Dine fotos bliver i iCloud, og biblioteket hentes, når du logger ind igen.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Fotoet er ikke hentet, og iCloud kan ikke nås.",
+  "This photo isn’t indexed yet": "Dette foto er ikke indekseret endnu",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Dette fotobibliotek blev lavet af en nyere version af Chitra (skema %1; denne version understøtter op til %2). Opdater Chitra for at åbne det. Biblioteket blev ikke ændret.",
   "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Dette fjerner elementet fra dit iCloud Fotos-bibliotek på tværs af dine enheder. Du kan gendanne det fra Senest slettet på iCloud.com eller en Apple-enhed i 30 dage.",
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Dette fjerner dem fra dit iCloud Fotos-bibliotek på tværs af dine enheder. Du kan gendanne dem fra Senest slettet på iCloud.com eller en Apple-enhed i 30 dage.",

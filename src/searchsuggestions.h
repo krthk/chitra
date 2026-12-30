@@ -128,7 +128,7 @@ public:
     Q_INVOKABLE QString folded(const QString &text) const; // foldWords(): how the shelf compares names too
 
     // From SearchController.
-    void setChips(const QVector<SearchChip> &chips);
+    void setChips(QVector<SearchChip> chips);
     void setText(const QString &text) { m_text = text; } // the description beside them
     void setLibrary(Library library);
     void setNamed(const QVector<NamedPerson> &named);

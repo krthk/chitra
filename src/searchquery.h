@@ -23,13 +23,14 @@
 namespace chitra {
 
 struct SearchChip {
-    enum Kind { Person, Date, Words, Place, Album, MediaType, Camera };
+    enum Kind { Person, Date, Words, Place, Album, MediaType, Camera, Similar };
     Kind kind = Person;
     QString label;     // as shown: "Anna", "June 2021", "green market"
     QString typed;     // what the user wrote for it, to turn it back into text
     // Person: any of these people, by their full names, or one by id (openPerson). Album: any of these
     // ids, which share the title. Camera: its "make model". Place: its Regions::key(), which outlasts its id, or
-    // a town's name; for kNearTown as it is shown, "Springfield, Missouri".
+    // a town's name; for kNearTown as it is shown, "Springfield, Missouri". Similar: the photo that the others are
+    // compared with, its source and its id.
     QStringList names;
     int firstDay = 0;  // Date: the days it covers, as local_day (yyyymmdd)
     int lastDay = 0;
@@ -56,8 +57,8 @@ struct SearchChip {
 // A word as names are compared, without case or accents: "Anna," and "Anna's" are Anna.
 QString nameWord(const QString &token);
 
-// The chips in the order the bar shows them (#697): people, places, dates, then albums, kinds and cameras,
-// then quoted words; within a group in the order they came.
+// The chips in the order the bar shows them (#697): the photo to be like, people, places, dates, then albums, kinds and
+// cameras, then quoted words; within a group in the order they came.
 void groupChips(QVector<SearchChip> *chips);
 
 // The Date chip for these days (local_day, yyyymmdd): a day, month or year, or a stretch of them, described by
@@ -73,9 +74,18 @@ struct SearchQuery {
     QString text;              // describes the picture; empty: only exact parts
 
     bool isEmpty() const { return chips.isEmpty() && text.isEmpty(); }
-    const SearchChip *date() const;
+    const SearchChip *date() const { return first(SearchChip::Date); }
+    // The photo that those found are ranked by their likeness to (#932), as a description ranks them.
+    const SearchChip *similar() const { return first(SearchChip::Similar); }
+    bool isRanked() const { return !text.isEmpty() || similar(); }
+    // Without what the rest of it leaves no room for: "No location" beside a place, as no photo is in both, and the
+    // photo to be like beside a description, as both would rank.
+    SearchQuery settled() const;
     // Dates, favorites and one kind of photo, which every view can be held to: no list of photos needed.
     bool isViewFilter() const;
+
+private:
+    const SearchChip *first(SearchChip::Kind kind) const;
 };
 
 // The towns near photos that no photo is named after (#894), by name. There can be tens of thousands, so their names
@@ -212,6 +222,7 @@ struct SearchResult {
     qsizetype unlocated = 0; // a description with a place: how many photos without a location match it too
     PhotoLook look{}; // the cover's, when the index was read
     QString absentPlace{}; // one the description names that no photo is in, as it is shown: "Zürich"
+    bool opened = false; // from a photo or a person, and not made of the search shown: a step of history of its own
 };
 using SearchResultPtr = std::shared_ptr<const SearchResult>;
 

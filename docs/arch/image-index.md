@@ -373,7 +373,7 @@ selection, viewer, Info and export every view has. `SearchController` is created
    sync batch or a change of the albums, the counts or the language: at once while the field is typed in (the line follows), else
    when it is next used. A search that no line was shown for waits for them.
 2. For a description, [a helper](#the-description-helper-561) that the first one starts gives the vector. It is a
-   `QProcess` of the GUI process, which only writes to it and collects its output. Text in photos and people alone start nothing.
+   `QProcess` of the GUI process, which only writes to it and collects its output. Text in photos, people and a photo to be like start nothing.
    It is started from the GUI thread because the kernel's SIGTERM on the parent's death follows
    the thread that forked.
 3. `Catalog::match`, on the search's own thread, finds the photos in [the index](#reading-the-index-559-560), and `CatalogLoader` reads them
@@ -393,6 +393,14 @@ selection, viewer, Info and export every view has. `SearchController` is created
    `showUnlocated()` runs the search shown with one "No location" place chip (`SearchChip::kNoLocation`) for its
    places (#664).
 
+   **Find Similar Photos** (#932) is a search with one `SearchChip::Similar`, the photo's source and id. It ranks like a
+   description, by the vector the index has for the photo (`IndexReader::storedVector`), without the photo itself and with no
+   least score, as `chitra search --like` does; so it starts no helper. The other chips filter it. A description ranks
+   too, so a search that has both keeps the description (`SearchQuery::settled`). The shelf counts as if the chip weren't
+   there, Backspace leaves no words for it, and it is no recent search, as the photo may be deleted.
+   `Backend::canFindSimilar` decides whether a menu offers it from memory alone: a photo of the library, and an index file when the catalog was last
+   read. One without a vector yet ends as `IndexProblem::NotIndexed`, and is searched for again when a build ends.
+
    A description is also checked there for a place that no photo is in (#914, `SearchResult::absentPlace`, the QML's
    `search.absentPlace`). `placeNamesIn` takes what may name one: all of the description, or what follows a place's
    preposition, by the rule a town is read by. A name that `SearchNames` has a place for has photos there.
@@ -411,7 +419,7 @@ A newer search, `Esc` or going anywhere else raises the
 generation, so what still arrives is dropped. A failure shows as a search without photos and
 `SearchState.qml` says why.
 
-With a description the snapshot is `ranked`: the best 200 in rank order, as one group without a
+With a description or a photo to be like the snapshot is `ranked`: the best 200 in rank order, as one group without a
 day, which the row model lays out dense and without the timeline. `gridGranularity` reads
 `all` for as long as it is shown; the user's own choice is untouched. Without one, the photos
 go by date like any view.
@@ -501,7 +509,8 @@ person chosen) until those places are full, and at most the first `kMaxNearCount
 with each batch, behind those there. One with the name of another town
 or place of the library says its state or country. The command line knows neither: its `--place` keeps its meaning.
 
-A search is one step of the history however often it changes. The grid it began from is parked
+A search is one step of the history however often it changes. One opened from a photo or
+a person (`SearchController::open`: its people, its town, those similar to it) is a step of its own, also over results. The grid it began from is parked
 (its snapshot, kept only while the search is open), so `Esc` puts it back at once on the same row
 even at 300k photos, and then reads what the catalog reported meanwhile.
 

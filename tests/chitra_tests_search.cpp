@@ -6326,6 +6326,305 @@ private slots:
         QVERIFY(shown().contains("icloud|new-2"));
         QVERIFY(!fromLibrary());
     }
+
+    // #932: the photos most like one, by the vectors the index has. Each photo's is an angle here, and "like" is close
+    // to the angle of this one, so the order is not that of a description (the smallest first), nor by date.
+    void similarPhotosAreRankedByLikeness() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 6), 6, 2);
+        const auto id = [&](int row) { return rows[row].id; };
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'p1', 'Ben', 1);"
+                                "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + id(9).toUtf8() + "';"));
+        SearchWorker worker(opts.dataDir);
+        const auto at = [](double degrees) { return std::cos(degrees * M_PI / 180); };
+        // Row 4 is the photo asked about. The hidden one is the most like it, row 0 is less like it than a description
+        // may be to be shown, and rows 10 and 11 aren't indexed.
+        const QMap<int, double> angles{{0, 135}, {1, 45}, {2, 0}, {3, 30}, {4, 40}, {5, 62}, {6, 41}, {7, 10}, {8, 54}, {9, 40}};
+        QStringList ids;
+        QList<double> scores;
+        for (auto it = angles.cbegin(); it != angles.cend(); ++it) {
+            ids << id(it.key());
+            scores << at(*it);
+        }
+        worker.find(ids, scores);
+        worker.people({{"p1", 0}});
+        worker.faces("p1", {id(5), id(3), id(1), id(4)});
+        chitra::Backend backend(opts, nullptr);
+        chitra::PhotoRowModel *model = backend.rowModel();
+        QTRY_COMPARE_WITH_TIMEOUT(model->loadedCount(), 11, kWorkerMs);
+        const auto shown = [&] {
+            QStringList out;
+            for (int i = 0; i < model->totalAssets(); ++i)
+                out << model->compositeKeyAt(i);
+            return out;
+        };
+        const auto photos = [&](const QList<int> &which) {
+            QStringList out;
+            for (int row : which)
+                out << "icloud|" + id(row);
+            return out;
+        };
+        const auto chips = [&] {
+            QStringList out;
+            for (const QVariant &chip : backend.search()->chips())
+                out << chip.toMap()["kind"].toString() + ':' + chip.toMap()["label"].toString();
+            return out.join(", ");
+        };
+
+        // Whether it is offered says nothing of the photo, and asks nothing.
+        QVERIFY(backend.canFindSimilar("icloud|" + id(4)) && backend.canFindSimilar("icloud|" + id(10)));
+        QVERIFY(!backend.canFindSimilar("icloud_shared|" + id(4)) && !backend.canFindSimilar("upload|1") && !backend.canFindSimilar(""));
+        QVERIFY(!backend.existingSearch());
+
+        backend.setFocusedIndex(4);
+        backend.findSimilar("icloud|" + id(4));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        QCOMPARE(shown(), photos({6, 1, 3, 8, 5, 7, 2, 0})); // without the photo itself
+        chitra::SearchController *search = backend.search();
+        QCOMPARE(chips(), QString("similar:Similar to this photo"));
+        QCOMPARE(search->chips().first().toMap()["photo"].toString(), "icloud|" + id(4));
+        QVERIFY(search->isRanked() && !search->isCapped());
+        QCOMPARE(search->problem(), QString());
+        QCOMPARE(search->unlocated(), 0);
+        // As `chitra search --like` has them.
+        {
+            QString error;
+            chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+            chitra::IndexReader index(opts.dataDir);
+            chitra::query::IndexSearch like;
+            like.withoutId = id(4);
+            QVERIFY(catalog.open(&error) && index.open(false) && index.storedVector("icloud", id(4), &like.vector));
+            QStringList listed;
+            for (const QJsonValue &photo : catalog.search({}, {}, index, like, &error)["assets"].toArray())
+                listed << "icloud|" + photo["id"].toString();
+            QCOMPARE(listed, shown());
+        }
+
+        // Others narrow it, in the same order; the photo's chip is before them.
+        search->run("Ben");
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), photos({1, 3, 5}), kWorkerMs);
+        QCOMPARE(chips(), QString("similar:Similar to this photo, person:Ben"));
+        search->run("January 5, 2025");
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), photos({3}), kWorkerMs);
+        search->removeChip(2, "");
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), photos({1, 3, 5}), kWorkerMs);
+        search->removeChip(0, ""); // now they are Ben's, by date
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), photos({1, 3, 4, 5}), kWorkerMs);
+        QCOMPARE(chips(), QString("person:Ben"));
+
+        // Of another photo: another search, not a part of this one. Backspace takes the chip and leaves no words.
+        backend.findSimilar("icloud|" + id(2));
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), photos({7, 3, 4, 6, 1, 8, 5, 0}), kWorkerMs);
+        QCOMPARE(chips(), QString("similar:Similar to this photo"));
+        QCOMPARE(search->takeLastChipAsText(), QString());
+        QCOMPARE(chips(), QString());
+        backend.revertSearch();
+        QCOMPARE(chips(), QString("similar:Similar to this photo"));
+
+        // No model for any of it. A description ranks too, and takes the chip's place.
+        QCOMPARE(worker.asked(), QStringList());
+        QCOMPARE(worker.helpers(), QList<qint64>());
+        search->run("Ben dogs");
+        QTRY_COMPARE_WITH_TIMEOUT(chips(), QString("person:Ben"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), photos({3, 4, 1, 5}), kWorkerMs);
+        QCOMPARE(search->text(), QString("dogs"));
+        QCOMPARE(worker.asked().size(), 1);
+
+        // One step of history for each photo, however often its search changed: back at what the second was opened from,
+        // and then at the photo the first began with.
+        backend.goBack();
+        QTRY_COMPARE_WITH_TIMEOUT(shown(), photos({1, 3, 4, 5}), kWorkerMs);
+        QCOMPARE(chips(), QString("person:Ben"));
+        backend.goBack();
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(model->compositeKeyAt(backend.focusedIndex()), "icloud|" + id(4));
+
+        // It isn't kept as a recent search, which would outlive the photo.
+        QStringList recents;
+        for (const QVariant &recent : search->suggestions()->recents())
+            recents << recent.toMap()["names"].toStringList().join('+');
+        QCOMPARE(recents, QStringList({"Ben+dogs", "Ben"}));
+    }
+
+    // From the viewer, and only the best of many.
+    void similarPhotosFromTheViewer() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 6), 105, 2);
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        SearchWorker worker(opts.dataDir);
+        QStringList ids;
+        QList<double> scores;
+        for (const SyncRow &row : rows) {
+            scores << std::cos(double(ids.size()) / 210);
+            ids << row.id;
+        }
+        worker.find(ids, scores);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 210, kWorkerMs);
+        backend.openViewer(209);
+        backend.findSimilar(backend.viewerAsset()["compositeKey"].toString());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("search"), kWorkerMs);
+        QVERIFY(!backend.viewerOpen());
+        QCOMPARE(backend.totalCount(), chitra::SearchController::kMaxRanked);
+        QVERIFY(backend.search()->isCapped());
+        QCOMPARE(backend.rowModel()->compositeKeyAt(0), "icloud|" + ids[208]);
+        QCOMPARE(backend.rowModel()->compositeKeyAt(199), "icloud|" + ids[9]);
+        backend.goBack();
+        QTRY_VERIFY(backend.viewerOpen());
+        QCOMPARE(backend.viewerAsset()["compositeKey"].toString(), "icloud|" + ids[209]);
+    }
+
+    // What is opened from a photo found by a search is a step of its own: Back is that photo, or where it is in the
+    // grid, and then what was before the search. Changing the search is none.
+    void openedFromResultsGoesBackToThem() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 6), 4, 3);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath,
+                                "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'p1', 'Ben', 1);"));
+        SearchWorker worker(opts.dataDir);
+        worker.names({});
+        worker.nameFace("p1", rows[1].id, QRect(1, 1, 2, 2), QSize(10, 10));
+        QStringList ids;
+        QList<double> scores;
+        for (const SyncRow &row : rows) {
+            scores << 1 - ids.size() / 100.0;
+            ids << row.id;
+        }
+        worker.find(ids, scores);
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), int(rows.size()), kWorkerMs);
+        const auto chips = [&] {
+            QStringList out;
+            for (const QVariant &chip : backend.search()->chips())
+                out << chip.toMap()["kind"].toString();
+            return out;
+        };
+        const auto shown = [&](const char *kind) {
+            return backend.activeView() == "search" && !backend.search()->isRunning() && !backend.viewerOpen() && chips() == QStringList{kind};
+        };
+        backend.search()->run("2025");
+        QTRY_VERIFY_WITH_TIMEOUT(shown("date"), kWorkerMs);
+        const QString photo = "icloud|" + ids[1];
+        const auto at = [&] { return backend.rowModel()->indexForKey(photo); };
+        const std::pair<const char *, std::function<void()>> opened[] = {
+            {"similar", [&] { backend.findSimilar(photo); }},
+            {"person", [&] { backend.openPerson("p1", "Ben"); }},
+        };
+        for (const auto &[kind, open] : opened) {
+            backend.openViewer(at());
+            open();
+            QTRY_VERIFY_WITH_TIMEOUT(shown(kind), kWorkerMs);
+            backend.search()->rerun(); // the same again
+            QTRY_VERIFY_WITH_TIMEOUT(shown(kind), kWorkerMs);
+            backend.goBack();
+            QTRY_VERIFY(backend.viewerOpen());
+            QCOMPARE(backend.viewerAsset()["compositeKey"].toString(), photo);
+            QCOMPARE(chips(), QStringList{"date"});
+            backend.goBack(); // out of the photo
+            QTRY_VERIFY(shown("date") && backend.totalCount() == rows.size() && at() >= 0);
+
+            backend.setFocusedIndex(at());
+            open();
+            QTRY_VERIFY_WITH_TIMEOUT(shown(kind), kWorkerMs);
+            backend.goBack();
+            QTRY_VERIFY(shown("date") && backend.totalCount() == rows.size() && at() >= 0);
+            QTRY_COMPARE(backend.focusedIndex(), at());
+        }
+        backend.goBack();
+        QTRY_COMPARE(backend.activeView(), QString("all"));
+    }
+
+    // The shelf counts for a photo to be like as for a description: as if it weren't there.
+    void similarPhotosLeaveTheShelfAlone() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 6), 6, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'p1', 'Ben', 1);"));
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[0].id, rows[1].id, rows[2].id});
+        worker.people({{"p1", 2}});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 12, kWorkerMs);
+        chitra::SearchSuggestions *shelf = backend.search()->suggestions();
+        shelf->setActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+        const QVariantList people = shelf->people();
+        const int counts = shelf->countsBegun();
+        QCOMPARE(people.size(), 1);
+        backend.findSimilar("icloud|" + rows[2].id);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 2, kWorkerMs);
+        QVERIFY(shelf->isReady());
+        QCOMPARE(shelf->countsBegun(), counts);
+        QCOMPARE(shelf->people(), people);
+        // And a pick goes beside it.
+        QVERIFY(backend.search()->pickPerson("Ben"));
+        QCOMPARE(backend.search()->pickedChips(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.search()->chips().size(), 2, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.search()->isRunning(), kWorkerMs);
+        QCOMPARE(backend.rowModel()->compositeKeyAt(0), "icloud|" + rows[1].id);
+        QCOMPARE(backend.totalCount(), 2);
+        // A description typed before the pick takes the photo's place at once.
+        QVERIFY(backend.search()->pickDates(20250106, 20250106, "dogs"));
+        QCOMPARE(backend.search()->pickedChips(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.search()->text(), QString("dogs"), kWorkerMs);
+        QCOMPARE(backend.search()->chips().first().toMap()["kind"].toString(), QString("person"));
+    }
+
+    void similarPhotosSayWhyThereAreNone() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 6), 2, 2);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        const QString key = "icloud|" + rows[1].id;
+        {
+            chitra::Backend backend(opts, nullptr); // no index: not offered
+            QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
+            QVERIFY(!backend.canFindSimilar(key));
+            backend.findSimilar(key);
+            QVERIFY(!backend.existingSearch());
+        }
+        SearchWorker worker(opts.dataDir);
+        worker.find({rows[0].id, rows[2].id});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
+        backend.findSimilar(key);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.search()->problem(), QString("not-indexed"), kWorkerMs);
+        QCOMPARE(backend.activeView(), QString("search"));
+        QCOMPARE(backend.totalCount(), 0);
+        // Indexed since: the same search finds them.
+        worker.find({rows[0].id, rows[1].id, rows[2].id}, {1, 0.8, 0.7});
+        backend.search()->rerun();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 2, kWorkerMs);
+        QCOMPARE(backend.rowModel()->compositeKeyAt(0), "icloud|" + rows[2].id);
+        QCOMPARE(backend.search()->problem(), QString());
+        // Not of what was deleted, whatever the index has.
+        backend.leaveSearch();
+        backend.setView("deleted");
+        QTRY_COMPARE_WITH_TIMEOUT(backend.activeView(), QString("deleted"), kWorkerMs);
+        QVERIFY(!backend.canFindSimilar(key));
+        backend.setView("all");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.activeView() == "all" && backend.canFindSimilar(key), kWorkerMs);
+        // The index went while the app ran.
+        worker.removeIndex();
+        backend.findSimilar(key);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.search()->problem(), QString("no-index"), kWorkerMs);
+        QCOMPARE(worker.asked(), QStringList());
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(SearchTests, 2)

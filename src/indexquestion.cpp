@@ -20,6 +20,8 @@ IndexProblem indexProblemOf(const QString &code) {
         return IndexProblem::NoFaces;
     if (code == QLatin1String("no_face_crops"))
         return IndexProblem::NoPicture;
+    if (code == QLatin1String("not_indexed"))
+        return IndexProblem::NotIndexed;
     if (code == QLatin1String("unknown_person")) // renamed since the name was read: nobody matches
         return IndexProblem::None;
     return IndexProblem::Failed;
@@ -33,6 +35,7 @@ QString indexProblemKey(IndexProblem problem) {
     case IndexProblem::NoText: return QStringLiteral("no-text");
     case IndexProblem::NoFaces: return QStringLiteral("no-faces");
     case IndexProblem::NoPicture: return QStringLiteral("no-picture");
+    case IndexProblem::NotIndexed: return QStringLiteral("not-indexed");
     case IndexProblem::NoUv: return QStringLiteral("no-uv");
     case IndexProblem::NoRuntime: return QStringLiteral("no-runtime");
     case IndexProblem::SampleLibrary: return QStringLiteral("sample-library");
