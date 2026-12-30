@@ -53,6 +53,11 @@ opens Chitra's sign-in.
 
 - **Search** with `/`, `Ctrl+F` or a click in the search field: describe a photo, or type a person, a place, a date,
   a camera or the words in it. [Searching your photos](search.md) has the details.
+- **Find Similar Photos** in the right-click menu of a photo or video, and under **More** in the viewer: those that
+  look most like it, best first, at most 200. It opens as a search with a *Similar to this photo* chip, so you can add
+  people, places and dates to it. Plain words put photos in an order of their own and take the chip's place. Go back
+  (`Alt`+`Left`) for the photo you came from. It is there once Chitra has begun to index your photos, but not in Shared
+  Albums or Recently Deleted. These searches aren't kept as recent ones.
 - **People** in the sidebar: everyone you named in iCloud Photos, with their picture and in how
   many photos Chitra finds them, most first. Move with the arrow keys; `Enter` or a click shows
   someone's photos, and `Esc` comes back to the same place.
@@ -79,7 +84,7 @@ opens Chitra's sign-in.
 - Play videos and Live Photos.
 - The bar above a photo holds the way back, its place and date, and icons for favorite, copy,
   export, photo info and **More**, which opens the same menu as a right-click on
-  the photo. The heart is there with [changes to iCloud](icloud.md#making-changes-in-icloud) on.
+  the photo, with [**Find Similar Photos**](#find-photos). The heart is there with [changes to iCloud](icloud.md#making-changes-in-icloud) on.
 - See what is known about a photo in the Info panel (`I`, or the **i** above the photos):
   - Where and when it was taken, and for a photo of a Shared Library who added it. In a library synced before Chitra
     could show that, the names come in over the next syncs.

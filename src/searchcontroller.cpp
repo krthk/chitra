@@ -66,7 +66,7 @@ QString townOf(const SearchQuery &query) {
 }
 
 const char *kindKey(SearchChip::Kind kind) {
-    static constexpr const char *kKeys[] = {"person", "date", "words", "place", "album", "kind", "camera"};
+    static constexpr const char *kKeys[] = {"person", "date", "words", "place", "album", "kind", "camera", "similar"};
     return kKeys[kind];
 }
 
@@ -194,6 +194,8 @@ QVariantList SearchController::chips() const {
         if (chip.kind == SearchChip::Date) { // the date picker opens on them
             entry.insert(QStringLiteral("firstDay"), chip.firstDay);
             entry.insert(QStringLiteral("lastDay"), chip.lastDay);
+        } else if (chip.kind == SearchChip::Similar) {
+            entry.insert(QStringLiteral("photo"), chip.names.join(QLatin1Char('|')));
         }
         list << entry;
     }
@@ -373,8 +375,8 @@ QString SearchController::takeLastChipAsText() {
     emit superseded();
     const SearchChip chip = query.chips.takeLast();
     // A chip from the shelf, or from a recent search kept before chips had them, may have no typed words: its name then.
-    // "No location" was never typed, and goes.
-    const QString words = chip.isNoLocation() ? QString() : chip.typed.simplified().isEmpty() ? chip.label : chip.typed;
+    // "No location" and a photo to be like were never typed, and go.
+    const QString words = chip.isNoLocation() || chip.kind == SearchChip::Similar ? QString() : chip.typed.simplified().isEmpty() ? chip.label : chip.typed;
     if (chip.kind != SearchChip::Words && !words.isEmpty()) { // quotes say what is meant: those are read again
         // It goes in front of the text.
         for (SearchTurn &turn : m_turns)
@@ -404,6 +406,7 @@ QVariantMap SearchController::pickedDates() const {
 }
 
 bool SearchController::pick(SearchQuery query) {
+    query = query.settled();
     groupChips(&query.chips);
     const SearchQuery &before = picked();
     if (query.text == before.text && query.chips.size() == before.chips.size()
@@ -492,6 +495,10 @@ void SearchController::openTogether(const QVariantList &people) {
         query.chips.append(SearchChip{SearchChip::Person, name, name, {p.value(QStringLiteral("id")).toString()}});
     }
     start(query);
+}
+
+void SearchController::openSimilar(const QString &source, const QString &id) {
+    start(SearchQuery{{SearchChip{SearchChip::Similar, tr("Similar to this photo"), {}, {source, id}}}, {}});
 }
 
 void SearchController::openTown(const QString &town, int firstDay, int lastDay) {
@@ -585,8 +592,7 @@ void SearchController::start(const QString &text, QVector<SearchChip> chips) {
 }
 
 void SearchController::start(SearchQuery query) {
-    if (hasPlace(query)) // typed after "No location", in its place: no photo is in both
-        query.chips.removeIf([](const SearchChip &chip) { return chip.isNoLocation(); });
+    query = query.settled();
     drop();
     setRunning(true);
     m_runsWithChips = !query.chips.isEmpty();
@@ -596,7 +602,7 @@ void SearchController::start(SearchQuery query) {
         QString error;
         // Only a description needs the worker, for its vector.
         const bool asks = !query.text.isEmpty(), byWords = has(query, SearchChip::Words);
-        const bool indexed = asks || byWords || has(query, SearchChip::Person);
+        const bool indexed = asks || byWords || has(query, SearchChip::Person) || query.similar();
         IndexQuestion::Prepared prepared;
         bool nobody = false; // goes by that name any more: no photo matches
         if (indexed && paths.sampleLibrary) {
@@ -672,19 +678,26 @@ query::IndexSearch SearchController::lookedFor(const QVector<SearchChip> &chips)
     return wanted;
 }
 
-void SearchController::findInIndex(const QByteArray &described) {
+void SearchController::findInIndex(const QByteArray &answer) {
     query::IndexSearch wanted;
     wanted.words = quoted(m_query);
     wanted.people = people(m_query);
     wanted.description = m_query.text;
     // No floor when quoted text is searched for too: that has already narrowed the photos, so the
-    // description only orders them.
-    if (wanted.words.isEmpty())
+    // description only orders them. Nor for a photo to be like, as `chitra search --like` has none.
+    const bool described = !m_query.text.isEmpty();
+    if (described && wanted.words.isEmpty())
         wanted.minScore = query::kMinDescriptionScore;
-    const bool ranked = !m_query.text.isEmpty();
+    const bool ranked = m_query.isRanked();
+    QStringList like; // the source and id of that photo
+    if (const SearchChip *photo = m_query.similar()) {
+        like = photo->names;
+        wanted.withoutId = like.value(1);
+    }
     // A photo without a location is in no place: how many of those match a description too (#664).
-    const bool placed = ranked && hasPlace(m_query);
-    m_pool.start([this, generation = m_generation.load(), ranked, placed, town = townOf(m_query), filters = filters(), wanted, described, names = m_names, paths = m_paths]() mutable {
+    const bool placed = described && hasPlace(m_query);
+    m_pool.start([this, generation = m_generation.load(), ranked, described, placed, town = townOf(m_query), filters = filters(), wanted, like, answer,
+                  names = m_names, paths = m_paths]() mutable {
         QString error;
         query::Found found;
         qsizetype unlocated = 0;
@@ -693,7 +706,8 @@ void SearchController::findInIndex(const QByteArray &described) {
         IndexReader index(paths.dataDir);
         index.setStop([this, generation] { return generation != m_generation; });
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
-        if (index.open(!wanted.words.isEmpty()) && (!ranked || index.describedVector(described, &wanted.vector)) && catalog.open(&error)) {
+        if (index.open(!wanted.words.isEmpty()) && (!described || index.describedVector(answer, &wanted.vector))
+            && (like.isEmpty() || index.storedVector(like.value(0), like.value(1), &wanted.vector)) && catalog.open(&error)) {
             found = catalog.find(filters, &index, wanted, ranked ? kMaxRanked : std::numeric_limits<int>::max(),
                                  [this, generation] { return generation != m_generation; }, &error);
             if (placed && error.isEmpty()) {
@@ -704,7 +718,7 @@ void SearchController::findInIndex(const QByteArray &described) {
                 unlocated = catalog.match(filters, index, wanted, 1, &error).total;
             }
             // A place no photo is in is only described (#914). One that could be a chip has photos.
-            if (ranked && names) {
+            if (described && names) {
                 for (const QString &name : placeNamesIn(wanted.description)) {
                     if (!names->hasPlace(name))
                         absent = catalog.absentPlaceCalled(name, &error);
@@ -799,8 +813,8 @@ void SearchController::endWith(SearchResult result) {
     }
     result.library = m_library;
     // Something to search for again, from the shelf, once it found photos. Those of a filter for the view
-    // (no hits) are found as the grid reads them: viewFiltered().
-    if (result.problem == IndexProblem::None && result.hits && !result.cover.isEmpty())
+    // (no hits) are found as the grid reads them: viewFiltered(). A photo to be like is not kept: it may be deleted.
+    if (result.problem == IndexProblem::None && result.hits && !result.cover.isEmpty() && !result.query.similar())
         suggestions()->remember(result.query, result.cover, result.look);
     m_found = std::make_shared<const SearchResult>(std::move(result));
     emit found(SearchResultPtr(m_found)); // a copy: whoever gets it may stop this

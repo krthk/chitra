@@ -1345,6 +1345,14 @@ ApplicationWindow {
             shortcut: shared ? "Del" : ""
         }
     }
+    function similarMenuItem() {
+        const _lang = translator.language
+        return {
+            id: "findSimilar",
+            visible: backend.canFindSimilar(photoContextMenu.targetCompositeKey),
+            text: qsTr("Find Similar Photos")
+        }
+    }
     function selectionDeleteText(target) {
         const _lang = translator.language
         if (target.tooMany)
@@ -1421,6 +1429,7 @@ ApplicationWindow {
             return [
                 { id: "open", text: qsTr("Open"), shortcut: "Enter" },
                 { id: "info", text: infoText, shortcut: "I" },
+                win.similarMenuItem(),
                 { separator: true },
                 {
                     id: "favorite",
@@ -1467,6 +1476,7 @@ ApplicationWindow {
             return [
                 { id: "info", text: infoText, shortcut: "I" },
                 { id: "showOnMap", visible: hasLocation, text: qsTr("Show in Places") },
+                win.similarMenuItem(),
                 { separator: true },
                 {
                     id: "favorite",
@@ -1542,6 +1552,12 @@ ApplicationWindow {
                                ? backend.info?.details : ({})
             if (viewerInfo.latitude !== undefined && viewerInfo.longitude !== undefined)
                 backend.showOnMap(viewerInfo.latitude, viewerInfo.longitude)
+        } else if (actionId === "findSimilar") {
+            if (gridSingle && resolvedIdx < 0)
+                return
+            if (gridSingle)
+                backend.setFocusedIndex(resolvedIdx) // where Back returns to
+            backend.findSimilar(photoContextMenu.targetCompositeKey)
         } else if (actionId === "favorite") {
             if (gridSingle) {
                 if (resolvedIdx < 0)

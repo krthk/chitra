@@ -514,6 +514,7 @@
   "Favorites": "お気に入り",
   "File": "ファイル",
   "Filter shortcuts": "ショートカットを絞り込む",
+  "Find Similar Photos": "似た写真を検索",
   "Finding faces: %1 of %2": "顔を検出中: %1 / %2",
   "Finish work after closing": "閉じた後も処理を完了",
   "Finished indexing": "インデックス作成が完了しました",
@@ -845,6 +846,7 @@
   "Signing in again downloads the library from iCloud.": "もう一度サインインすると、ライブラリがiCloudからダウンロードされます。",
   "Signing in to iCloud…": "iCloudにサインイン中…",
   "Signs out and keeps the old library": "サインアウトして古いライブラリを残します",
+  "Similar to this photo": "この写真に似た写真",
   "Size": "サイズ",
   "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
     "other": "%1 と他 %Ln 件をスキップしました: iCloudはこの種類のファイルに対応していません。"
@@ -940,6 +942,7 @@
   "This file is still uploading to iCloud.": "このファイルはiCloudへ送信中です。",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "%1を解放します。写真はiCloudに残り、もう一度サインインするとライブラリがダウンロードされます。",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "この写真は未ダウンロードで、iCloudに接続できません。",
+  "This photo isn’t indexed yet": "この写真はまだインデックスされていません",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "この写真ライブラリは新しいバージョンの Chitra で作成されました（スキーマ %1、このバージョンは最大 %2 まで対応）。開くには Chitra をアップデートしてください。ライブラリは変更されていません。",
   "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "すべてのデバイスのiCloud写真ライブラリから削除されます。30日間は iCloud.com またはAppleデバイスの「最近削除した項目」から復元できます。",
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "これらはすべてのデバイスのiCloud写真ライブラリから削除されます。30日間は iCloud.com またはAppleデバイスの「最近削除した項目」から復元できます。",

@@ -696,6 +696,7 @@
   "Favorites": "Favoritos",
   "File": "Arquivo",
   "Filter shortcuts": "Filtrar atalhos",
+  "Find Similar Photos": "Buscar Fotos Semelhantes",
   "Finding faces: %1 of %2": "Procurando rostos: %1 de %2",
   "Finish work after closing": "Concluir tarefas depois de fechar",
   "Finished indexing": "Indexação concluída",
@@ -1049,6 +1050,7 @@
   "Signing in again downloads the library from iCloud.": "Ao iniciar sessão novamente, a fototeca é baixada do iCloud.",
   "Signing in to iCloud…": "Iniciando sessão no iCloud…",
   "Signs out and keeps the old library": "Finaliza a sessão e mantém a fototeca antiga",
+  "Similar to this photo": "Semelhantes a esta foto",
   "Size": "Tamanho",
   "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
     "one": "%1 e %Ln outro ignorados: o iCloud não aceita esses tipos de arquivo.",
@@ -1152,6 +1154,7 @@
   "This file is still uploading to iCloud.": "Este arquivo ainda está a caminho do iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Isso libera %1. Suas fotos continuam no iCloud e, ao iniciar sessão novamente, a fototeca é baixada.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Esta foto não foi baixada e não há como acessar o iCloud.",
+  "This photo isn’t indexed yet": "Esta foto ainda não foi indexada",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Esta fototeca foi criada por uma versão mais recente do Chitra (esquema %1; esta versão suporta até %2). Atualize o Chitra para abri-la. A fototeca não foi alterada.",
   "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Isso remove o item da sua fototeca do Fotos do iCloud em todos os seus dispositivos. Você pode recuperá-lo em Apagados no iCloud.com ou em um dispositivo Apple por 30 dias.",
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Isso as remove da sua fototeca do Fotos do iCloud em todos os seus dispositivos. Você pode recuperá-las em Apagados no iCloud.com ou em um dispositivo Apple por 30 dias.",

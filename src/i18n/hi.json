@@ -605,6 +605,7 @@
   "Favorites": "पसंदीदा",
   "File": "फ़ाइल",
   "Filter shortcuts": "शॉर्टकट फ़िल्टर करें",
+  "Find Similar Photos": "मिलती-जुलती फ़ोटो खोजें",
   "Finding faces: %1 of %2": "चेहरे खोजे जा रहे हैं: %2 में से %1",
   "Finish work after closing": "बंद करने के बाद काम पूरा करें",
   "Finished indexing": "इंडेक्सिंग पूरी हुई",
@@ -947,6 +948,7 @@
   "Signing in again downloads the library from iCloud.": "फिर से साइन इन करने पर लाइब्रेरी iCloud से डाउनलोड होगी।",
   "Signing in to iCloud…": "iCloud में साइन इन हो रहा है…",
   "Signs out and keeps the old library": "साइन आउट करता है और पुरानी लाइब्रेरी रखता है",
+  "Similar to this photo": "इस फ़ोटो से मिलती-जुलती",
   "Size": "आकार",
   "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
     "one": "%1 और %Ln अन्य को छोड़ा गया: iCloud इस प्रकार की फ़ाइलें स्वीकार नहीं करता।",
@@ -1046,6 +1048,7 @@
   "This file is still uploading to iCloud.": "यह फ़ाइल अभी iCloud पर भेजी जा रही है।",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "इससे %1 जगह ख़ाली होगी। आपके फ़ोटो iCloud में बने रहेंगे और फिर से साइन इन करने पर लाइब्रेरी डाउनलोड होगी।",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "यह फ़ोटो डाउनलोड नहीं है, और iCloud तक पहुँच नहीं हो पा रही।",
+  "This photo isn’t indexed yet": "यह फ़ोटो अभी इंडेक्स नहीं हुई है",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "यह फ़ोटो लाइब्रेरी Chitra के नए संस्करण से बनी है (स्कीमा %1; यह संस्करण %2 तक समर्थन करता है)। इसे खोलने के लिए Chitra अपडेट करें। लाइब्रेरी में कोई बदलाव नहीं किया गया।",
   "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "यह इसे आपके सभी डिवाइस पर आपकी iCloud फ़ोटो लाइब्रेरी से हटा देता है। आप इसे 30 दिनों तक iCloud.com या किसी Apple डिवाइस पर हाल ही में डिलीट किए गए से पुनर्प्राप्त कर सकते हैं।",
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "यह इन्हें आपके सभी डिवाइस पर आपकी iCloud फ़ोटो लाइब्रेरी से हटा देता है। आप इन्हें 30 दिनों तक iCloud.com या किसी Apple डिवाइस पर हाल ही में डिलीट किए गए से पुनर्प्राप्त कर सकते हैं।",

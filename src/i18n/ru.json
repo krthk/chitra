@@ -787,6 +787,7 @@
   "Favorites": "Избранное",
   "File": "Файл",
   "Filter shortcuts": "Фильтр сочетаний клавиш",
+  "Find Similar Photos": "Найти похожие фото",
   "Finding faces: %1 of %2": "Поиск лиц: %1 из %2",
   "Finish work after closing": "Завершать работу после закрытия",
   "Finished indexing": "Индексация завершена",
@@ -1151,6 +1152,7 @@
   "Signing in again downloads the library from iCloud.": "При следующем входе медиатека загрузится из iCloud.",
   "Signing in to iCloud…": "Вход в iCloud…",
   "Signs out and keeps the old library": "Выполняет выход и сохраняет старую медиатеку",
+  "Similar to this photo": "Похожие на это фото",
   "Size": "Размер",
   "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
     "one": "Пропущены %1 и ещё %Ln файл: iCloud не поддерживает файлы этого типа.",
@@ -1258,6 +1260,7 @@
   "This file is still uploading to iCloud.": "Этот файл ещё отправляется в iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Это освободит %1. Ваши фото останутся в iCloud, а при следующем входе медиатека загрузится снова.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Это фото не загружено, а iCloud недоступен.",
+  "This photo isn’t indexed yet": "Это фото ещё не проиндексировано",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Эта медиатека создана более новой версией Chitra (схема %1; эта версия поддерживает до %2). Обновите Chitra, чтобы открыть её. Медиатека не изменялась.",
   "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Объект будет удалён из медиатеки Фото iCloud на всех ваших устройствах. Его можно восстановить из раздела «Недавно удалённые» на iCloud.com или устройстве Apple в течение 30 дней.",
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "Они будут удалены из медиатеки Фото iCloud на всех ваших устройствах. Их можно восстановить из раздела «Недавно удалённые» на iCloud.com или устройстве Apple в течение 30 дней.",

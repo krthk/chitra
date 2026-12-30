@@ -139,10 +139,12 @@ void SearchSuggestions::setActive(bool active) {
         findTowns();
 }
 
-void SearchSuggestions::setChips(const QVector<SearchChip> &chips) {
+void SearchSuggestions::setChips(QVector<SearchChip> chips) {
+    // It ranks, as the description does, and leaves no photo out.
+    chips.removeIf([](const SearchChip &chip) { return chip.kind == SearchChip::Similar; });
     if (same(chips, m_chips))
         return;
-    m_chips = chips;
+    m_chips = std::move(chips);
     findChosenFace();
     refresh();
     findTowns(); // none once a place is chosen

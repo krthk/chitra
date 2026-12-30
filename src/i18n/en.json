@@ -605,6 +605,7 @@
   "Favorites": "Favorites",
   "File": "File",
   "Filter shortcuts": "Filter shortcuts",
+  "Find Similar Photos": "Find Similar Photos",
   "Finding faces: %1 of %2": "Finding faces: %1 of %2",
   "Finish work after closing": "Finish work after closing",
   "Finished indexing": "Finished indexing",
@@ -947,6 +948,7 @@
   "Signing in again downloads the library from iCloud.": "Signing in again downloads the library from iCloud.",
   "Signing in to iCloud…": "Signing in to iCloud…",
   "Signs out and keeps the old library": "Signs out and keeps the old library",
+  "Similar to this photo": "Similar to this photo",
   "Size": "Size",
   "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
     "one": "Skipped %1 and %Ln other: iCloud doesn’t take these kinds of file.",
@@ -1046,6 +1048,7 @@
   "This file is still uploading to iCloud.": "This file is still uploading to iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "This photo isn’t downloaded, and iCloud can’t be reached.",
+  "This photo isn’t indexed yet": "This photo isn’t indexed yet",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.",
   "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.",
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.",

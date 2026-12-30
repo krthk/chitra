@@ -3209,7 +3209,7 @@ void Backend::updateAutoIndex() {
 // Someone looks for what the index doesn't have, although there was nothing left to do for it.
 void Backend::doubtIndex(const QString &problem) {
     static const QStringList kMissing{QStringLiteral("no-index"), QStringLiteral("other-version"), QStringLiteral("no-runtime"),
-                                      QStringLiteral("no-text"), QStringLiteral("no-faces")};
+                                      QStringLiteral("no-text"), QStringLiteral("no-faces"), QStringLiteral("not-indexed")};
     if (kMissing.contains(problem))
         m_autoIndex->doubt();
 }
@@ -3261,6 +3261,17 @@ void Backend::openTogether(const QVariantList &people) {
 
 void Backend::openTown(const QString &town, int firstDay, int lastDay) {
     search()->openTown(town, firstDay, lastDay);
+}
+
+bool Backend::canFindSimilar(const QString &compositeKey) const {
+    // Shared Albums, files still uploading and what was deleted aren't in the index.
+    return m_hasIndex && !m_opts.demo && m_activeView != QLatin1String("deleted") && compositeKey.startsWith(QLatin1String("icloud|"));
+}
+
+void Backend::findSimilar(const QString &compositeKey) {
+    const qsizetype bar = compositeKey.indexOf(QLatin1Char('|'));
+    if (canFindSimilar(compositeKey))
+        search()->openSimilar(compositeKey.left(bar), compositeKey.mid(bar + 1));
 }
 
 void Backend::openTextLink(const QString &address) {

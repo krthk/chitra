@@ -102,6 +102,10 @@ VIEW_PRESETS: dict[str, dict] = {
     "search-shelf": {"keys": "", "delay_ms": 2200, "info_open": False, "type": " ", "people": True},
     "search-dates": {"keys": "", "delay_ms": 2600, "info_open": False, "type": " ", "people": True, "open": "searchDates"},
     "search-person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Anna", "found": (32, 83, 4, 97, 96)},
+    # Find Similar Photos (#932), of the newest photo: in its menu, and what it finds.
+    "similar-menu": {"keys": "Menu Down Down", "delay_ms": 1400, "info_open": False, "found": (1, 98, 35, 30, 34, 4)},
+    "similar": {"keys": "Menu Down Down Return", "delay_ms": 1800, "info_open": False,
+                "found": (1, 98, 35, 30, 34, 4, 17, 96, 97, 99, 100, 32, 33, 82, 8, 74)},
     "search-no-index": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "sunset by the sea"},
     # Setting it up: the sheet that asks, and the iCloud menu while it runs ("index": what the worker's
     # status says is here).
@@ -1085,8 +1089,8 @@ def capture_shot(
             env["CHITRA_LOOK_TYPE"] = preset["type"]
         if preset.get("search"):
             env["CHITRA_LOOK_SEARCH"] = preset["search"]
-            if not preset.get("people"):
-                env.update(stage_search(root, session, preset.get("found")))
+        if (preset.get("search") or preset.get("found")) and not preset.get("people"):
+            env.update(stage_search(root, session, preset.get("found")))
         if preset.get("held"):
             env.update(stage_search(root, session, preset["held"]))
             (session / "index-worker/hold").touch()

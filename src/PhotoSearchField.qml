@@ -54,9 +54,13 @@ FocusScope {
     // (In a narrow bar the chips keep most of it: one whole chip says more than room to type.)
     readonly property real chipRoom: Math.max(0, hasText ? Math.max(width - typingRoom - 30, Math.min(width * 0.65, width - 80))
                                                          : width - 30) // and the spacing, the clear button
-    // The longest a chip's name is shown: a date in whole, anything else shorter.
+    // The longest a chip's name is shown: a date and what Chitra says itself in whole, anything else shorter.
     function chipLabelMax(kind) {
-        return kind === "date" ? 240 : 150
+        return kind === "date" || kind === "similar" ? 240 : 150
+    }
+    // What the picture in front of the name takes, of a photo to be like.
+    function chipPictureWidth(chip) {
+        return chip.kind === "similar" ? 23 : 0
     }
     function chipText(chip) {
         return chip.kind === "words" ? "“" + chip.label + "”" : chip.label
@@ -67,7 +71,8 @@ FocusScope {
         const chips = search ? search.chips : []
         let total = 0
         for (let i = 0; i < chips.length; ++i)
-            total += (i > 0 ? chipList.spacing : 0) + joinWidth(i) + Math.min(Math.ceil(chipMetrics.advanceWidth(chipText(chips[i]))), chipLabelMax(chips[i].kind)) + 29
+            total += (i > 0 ? chipList.spacing : 0) + joinWidth(i) + Math.min(Math.ceil(chipMetrics.advanceWidth(chipText(chips[i]))), chipLabelMax(chips[i].kind))
+                     + chipPictureWidth(chips[i]) + 29
         return total
     }
     function joinWidth(index) {
@@ -348,7 +353,7 @@ FocusScope {
         const _lang = root.languageKey
         const forms = {
             person: qsTr("Person: %1"), date: qsTr("Date: %1"), words: qsTr("Text in photos: %1"), place: qsTr("Place: %1"),
-            album: qsTr("Album: %1"), kind: qsTr("Kind: %1"), camera: qsTr("Camera: %1")
+            album: qsTr("Album: %1"), kind: qsTr("Kind: %1"), camera: qsTr("Camera: %1"), similar: "%1"
         }
         return forms[chip.kind].arg(chip.label)
     }
@@ -494,13 +499,28 @@ FocusScope {
                         anchors.centerIn: parent
                         spacing: 5
 
+                        Loader {
+                            active: chip.modelData.kind === "similar"
+                            visible: active
+                            anchors.verticalCenter: parent.verticalCenter
+                            sourceComponent: CoverImage {
+                                objectName: "searchChipPicture"
+                                width: root.chipPictureWidth(chip.modelData) - chipRow.spacing
+                                height: width
+                                source: "image://chitra/thumb/" + encodeURIComponent(chip.modelData.photo)
+                                sourceSize: Qt.size(64, 64)
+                                asynchronous: true
+                                Accessible.ignored: true
+                            }
+                        }
+
                         // A date's name opens the date picker on its days, by keyboard too.
                         T.Button {
                             id: chipOpen
                             readonly property bool date: chip.modelData.kind === "date"
                             objectName: "searchChipOpen" + chip.index
                             // The "×" after it fits too.
-                            implicitWidth: Math.min(chipLabel.implicitWidth, root.chipLabelMax(chip.modelData.kind), Math.max(0, root.chipRoom - 29))
+                            implicitWidth: Math.min(chipLabel.implicitWidth, root.chipLabelMax(chip.modelData.kind), Math.max(0, root.chipRoom - 29 - root.chipPictureWidth(chip.modelData)))
                             implicitHeight: chipLabel.implicitHeight
                             padding: 0
                             focusPolicy: date ? Qt.TabFocus : Qt.NoFocus

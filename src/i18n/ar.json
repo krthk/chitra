@@ -969,6 +969,7 @@
   "Favorites": "المفضلة",
   "File": "الملف",
   "Filter shortcuts": "تصفية الاختصارات",
+  "Find Similar Photos": "البحث عن صور مشابهة",
   "Finding faces: %1 of %2": "جارٍ البحث عن الوجوه: %1 من %2",
   "Finish work after closing": "إكمال العمل بعد الإغلاق",
   "Finished indexing": "انتهت الفهرسة",
@@ -1355,6 +1356,7 @@
   "Signing in again downloads the library from iCloud.": "عند تسجيل الدخول مجددًا تُنزَّل المكتبة من iCloud.",
   "Signing in to iCloud…": "جارٍ تسجيل الدخول إلى iCloud…",
   "Signs out and keeps the old library": "يسجّل الخروج ويحتفظ بالمكتبة القديمة",
+  "Similar to this photo": "مشابهة لهذه الصورة",
   "Size": "الحجم",
   "Skipped %1 and %Ln others: iCloud doesn’t take these kinds of file.": {
     "zero": "تم تخطي %1 و%Ln آخرين: لا يقبل iCloud هذه الأنواع من الملفات.",
@@ -1470,6 +1472,7 @@
   "This file is still uploading to iCloud.": "هذا الملف لا يزال في طريقه إلى iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "يوفّر هذا %1. تبقى صورك في iCloud، وتُنزَّل المكتبة عند تسجيل الدخول مجددًا.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "هذه الصورة غير منزّلة، ولا يمكن الوصول إلى iCloud.",
+  "This photo isn’t indexed yet": "لم تُفهرس هذه الصورة بعد",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "أُنشئت مكتبة الصور هذه بإصدار أحدث من Chitra (المخطط %1؛ هذا الإصدار يدعم حتى %2). حدّث Chitra لفتحها. لم يتم تغيير المكتبة.",
   "This removes it from your iCloud Photos library across your devices. You can recover it from Recently Deleted on iCloud.com or an Apple device for 30 days.": "سيزيله هذا من مكتبة صور iCloud على جميع أجهزتك. يمكنك استرداده من المحذوفة مؤخرًا على iCloud.com أو جهاز Apple لمدة 30 يومًا.",
   "This removes them from your iCloud Photos library across your devices. You can recover them from Recently Deleted on iCloud.com or an Apple device for 30 days.": "سيزيلها هذا من مكتبة صور iCloud على جميع أجهزتك. يمكنك استردادها من المحذوفة مؤخرًا على iCloud.com أو جهاز Apple لمدة 30 يومًا.",

@@ -21,6 +21,7 @@ enum class IndexProblem {
     NoText,       // no photo's text has been read yet
     NoFaces,      // nor looked at for faces
     NoPicture,    // no reference picture of the person here
+    NotIndexed,   // the photo to find others like has no vector yet
     NoUv,         // uv isn't installed
     NoRuntime,    // uv no longer has what the worker needs
     SampleLibrary,
