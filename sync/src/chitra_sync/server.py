@@ -2333,7 +2333,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         applied, newly_held = self.db.settle_deletions()
         if applied:
             self._note_catalog_change(0, 0, applied)
-        self._drop_faces_of_gone_photos()
+        self._drop_rows_of_gone_photos()
         if newly_held:
             self._log(f"Mass-delete guard: holding {newly_held} deletions")
         # Photos iCloud reports live again leave the held set on their own.
@@ -2358,7 +2358,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             self.db.apply_held_deletions(revision, lambda n: self._note_catalog_change(0, 0, n))
         except Exception as exc:  # the steps before it are committed, the rest stays held
             self._log(f"Could not apply the held deletions: {exc}")
-        self._drop_faces_of_gone_photos()  # no sync need follow
+        self._drop_rows_of_gone_photos()  # no sync need follow
         self._flush_catalog_batch()
         self._emit({"event": "albums_updated"})  # their counts
         if self._retired or self._stop_event.is_set():  # the successor announces what is left
@@ -2370,13 +2370,14 @@ class SyncServer(CloudKitReading, CloudKitWriting):
     # ------------------------------------------------------------------
     # catalog_batch coalescing
     # ------------------------------------------------------------------
-    def _drop_faces_of_gone_photos(self) -> None:
-        """Drop the faces of photos deleted for good. The photos' deletion is what changed: the
-        app hears of the rows, and whoever waits for the sync's answer doesn't count them."""
+    def _drop_rows_of_gone_photos(self) -> None:
+        """Drop the faces and contributors of photos deleted for good. The photos' deletion is what
+        changed: the app hears of the faces, and whoever waits for the sync's answer doesn't count them."""
         try:
             dropped = self.db.drop_faces_of_gone_photos()
+            self.db.drop_contributors_of_gone_photos()
         except sqlite3.Error as exc:  # the next settling tries again
-            self._log(f"Could not drop the faces of deleted photos: {exc}")
+            self._log(f"Could not drop what is stored of deleted photos: {exc}")
             return
         self._note_catalog_change(0, dropped, counted=False)
 

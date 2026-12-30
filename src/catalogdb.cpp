@@ -1505,6 +1505,27 @@ CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const
     return out;
 }
 
+QVector<CatalogDb::Contributor> CatalogDb::loadContributors(const QString &sourceId, const QString &assetId) const {
+    QMutexLocker locker(&m_mutex);
+    QVector<Contributor> out;
+    sqlite3_stmt *stmt = nullptr;
+    if (!m_db || sqlite3_prepare_v2(m_db,
+                           "SELECT trim(m.given_name || ' ' || m.family_name) AS name, m.is_me FROM assets a "
+                           "CROSS JOIN asset_contributors c ON c.asset_row = a.rowid "
+                           "CROSS JOIN library_members m ON m.member = c.member "
+                           "WHERE a.source_id = ?1 AND a.asset_id = ?2 AND name != '' ORDER BY c.member;",
+                           -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    const QByteArray s = sourceId.toUtf8();
+    const QByteArray a = assetId.toUtf8();
+    sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, a.constData(), a.size(), SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out.push_back({columnText(stmt, 0), sqlite3_column_int(stmt, 1) != 0});
+    sqlite3_finalize(stmt);
+    return out;
+}
+
 std::optional<GeoBounds> CatalogDb::geoBounds(Library library) const {
     QMutexLocker locker(&m_mutex);
     if (!m_db)

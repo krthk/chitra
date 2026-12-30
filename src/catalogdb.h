@@ -138,6 +138,13 @@ public:
     };
     AssetExtras loadAssetExtras(const QString &sourceId, const QString &assetId, bool withAlbums = true) const;
 
+    // Who added a Shared Library photo (#43), nearly always one: those whose name iCloud gave. Read on demand too.
+    struct Contributor {
+        QString name; // plain text from iCloud
+        bool isMe = false;
+    };
+    QVector<Contributor> loadContributors(const QString &sourceId, const QString &assetId) const;
+
     // Grid index reads (F0.8), run by CatalogLoader on its own connection. beginRead/endRead
     // wrap several reads in one WAL snapshot so the day skeleton, counts and rows agree.
     bool beginRead();

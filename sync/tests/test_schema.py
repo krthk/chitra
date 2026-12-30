@@ -511,6 +511,27 @@ class MigrateTests(unittest.TestCase):
                 finally:
                     catalog.close()
 
+    def test_contributors_step_leaves_every_synced_zone_its_pass_and_its_share_record_to_read(self) -> None:
+        for start in (V01, 27):
+            with self.subTest(start):
+                db = self.tmp / f"contributors-from-{start}.db"
+                schema.migrate(db, migrations=migration_set(self.tmp, start))
+                conn = sqlite3.connect(str(db))
+                conn.executescript(SAMPLE_ROWS + """
+                    INSERT INTO sync_zones (source_id, zone_name, sync_token, initial_crawl_done)
+                        VALUES ('icloud', 'SharedSync-1A2B', 'tok', 1);
+                """)
+                conn.commit()
+                conn.close()
+                before = data_dump(db)
+                self.assertIn(28, schema.migrate(db).applied)
+                self.assertEqual(data_dump(db), before)
+                self.assertEqual(query(db, "SELECT (SELECT COUNT(*) FROM asset_contributors),"
+                                           " (SELECT COUNT(*) FROM library_members)"), [(0, 0)])
+                self.assertEqual(query(db, "SELECT sync_token, initial_crawl_done, contributors_backfilled,"
+                                           " contributors_backfill_rowid, members_read FROM sync_zones"),
+                                 [("tok", 1, 0, 0, 0)])
+
     def test_revision_step_moves_with_each_row_of_what_the_app_shows(self) -> None:
         # Which tables those are is checked against the app's reads by everyTableTheAppShowsMovesTheRevision.
         for start in (V01, 25):

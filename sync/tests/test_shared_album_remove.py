@@ -381,6 +381,10 @@ class SharedAlbumRemoveTests(unittest.TestCase):
     def test_an_upgraded_catalog_reads_each_shared_album_once_and_keeps_its_posts_until_then(self) -> None:
         self.srv.shutdown()
         with contextlib.closing(sqlite3.connect(self.root / "catalog.db")) as db, db:
+            db.execute("DROP TABLE library_members")  # 028
+            db.execute("DROP TABLE asset_contributors")
+            for column in ("contributors_backfilled", "contributors_backfill_rowid", "members_read"):
+                db.execute(f"ALTER TABLE sync_zones DROP COLUMN {column}")
             db.execute("ALTER TABLE assets DROP COLUMN edited_thumb_checksum")  # 027
             db.execute("ALTER TABLE sync_zones DROP COLUMN edits_backfilled")
             db.execute("ALTER TABLE sync_zones DROP COLUMN edits_backfill_rowid")

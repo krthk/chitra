@@ -31,6 +31,11 @@ serves them (``desiredRecordTypes``), a page can hold none of them though more i
 a query for them fails. The filtered feed also reports every deletion in the zone, of
 whatever type, and ``records/lookup`` returns a face crop by name (both seen live).
 
+A Shared Library's zone can say who added each photo (``contributors``, of its CPLAsset record) and
+have a share record that lists its members (``set_share``), with the personal data and keys iCloud
+sends in it, so that a test can look for them where they must not be. Assumed, not checked against a
+live account: the delta reports a change of the share record like any other.
+
 The faces confirmed in a photo are bytes in its CPLAsset record (``set_faces``), which the filtered
 feed serves too; a photo is in it once something about it changed, as in the photo delta.
 """
@@ -51,7 +56,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import requests
-from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord, CKZoneChangesZone
+from pyicloud.common.cloudkit.models import CKErrorItem, CKRecord, CKTombstoneRecord, CKZoneChangesZone
 from pyicloud.services.photos import PhotoAsset
 from pyicloud.services.photos.exceptions import PhotosApiError
 from pyicloud.session import PyiCloudSession
@@ -115,6 +120,7 @@ def _field(name: str, value: Any) -> dict[str, Any]:
     """A record's field as iCloud sends it. A value of a field ending in "Enc" is base64 already."""
     kind = ("ENCRYPTED_BYTES" if name.endswith("Enc") or name == "faces"
             else "TIMESTAMP" if name in ("assetDate", "addedDate", "dateExpunged", "lastSharedDate")
+            else "REFERENCE_LIST" if name == "contributors"
             else "REFERENCE" if name.endswith("Ref") else "ASSETID" if isinstance(value, dict)
             else "INT64" if isinstance(value, int) else "STRING")
     return {"type": kind, "value": value}
@@ -143,6 +149,13 @@ class _FakeClient:
     def lookup(self, *, record_names: list[str], zone_id: Any, desired_keys: Any = None) -> Any:
         del zone_id
         zone = self._zone
+        if record_names == ["cloudkit.zoneshare"]:
+            zone.rpc("share", 1)
+            if isinstance(zone.share, Exception):
+                raise zone.share
+            return SimpleNamespace(records=[
+                CKErrorItem(recordName=record_names[0], serverErrorCode=zone.share) if isinstance(zone.share, str)
+                else CKRecord.model_validate(zone.share)])
         zone.rpc("lookup", len(record_names))
         records: list[Any] = []
         for rn in record_names:
@@ -396,6 +409,9 @@ class FakeZone:
         self.crop_urls_expired_up_to = 0
         self.crop_status: dict[str, int] = {}  # crop -> the HTTP error its file answers with
         self.crop_requests: list[str] = []  # crops whose file was asked for
+        self.contributors: dict[int, list[str]] = {}  # by key: the userRecordNames of who added the photo
+        # The share record, or what a lookup of it gives instead: a serverErrorCode or an exception.
+        self.share: dict[str, Any] | str | Exception = "NOT_FOUND"
         self.shared_masters: dict[int, int] = {}  # a duplicated photo's key -> the key whose master it uses
         self.edits_without_files: set[int] = set()  # photos marked as edited whose files iCloud doesn't have
         self.edited_urls = 0  # numbers the links of the files as edited, of which each record has new ones
@@ -654,6 +670,25 @@ class FakeZone:
                 self.faces[name] = faces
             self.changes.append((name, "CPLAsset", False))
 
+    def set_share(self, members: dict[str, tuple[str | None, str | None] | None], me: str = "") -> None:
+        """The share record lists these members, userRecordName -> given and family name, or None without
+        ``nameComponents``; the user is ``me``."""
+        def participant(user: str) -> dict[str, Any]:
+            identity: dict[str, Any] = {"userRecordName": user, "lookupInfo": {
+                "emailAddress": f"mail-of{user}@example.com", "phoneNumber": f"phone-of{user}"}}
+            if (name := members.get(user)) is not None:
+                identity["nameComponents"] = {k: v for k, v in zip(("givenName", "familyName"), name) if v is not None}
+            return {"participantId": f"participant-of{user}", "userIdentity": identity, "type": "USER",
+                    "acceptanceStatus": "ACCEPTED", "outOfNetworkPrivateKey": f"key-of{user}"}
+
+        with self.lock:
+            self.share = {"recordName": "cloudkit.zoneshare", "recordType": "cloudkit.share", "fields": {},
+                          "shortGUID": "share-guid", "shortTokenHash": "share-token",
+                          "participants": [participant(user) for user in members]}
+            if me:
+                self.share["currentUserParticipant"] = participant(me)
+            self.changes.append(("cloudkit.zoneshare", "cloudkit.share", False))
+
     def touch_stand_ins(self, names: list[str]) -> None:
         """Apple's devices changed the Personal Library's stand-ins of these Shared Library
         photos, as they keep doing (#793). A stand-in has no master, so a lookup finds no photo
@@ -716,6 +751,9 @@ class FakeZone:
             if self.is_video(key):
                 fields["duration"] = round(self.video_duration_sec(key) * 1000)
             fields |= self.subtype_fields(key) | self.asset_details.get(key, {})
+            if key in self.contributors:
+                fields["contributors"] = [{"recordName": user, "action": "NONE", "zoneID": {"zoneName": self.name}}
+                                          for user in self.contributors[key]]
             if name in self.faces:
                 fields["faces"] = base64.b64encode(self.faces[name]).decode()
         else:

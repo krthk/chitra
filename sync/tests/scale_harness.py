@@ -23,6 +23,7 @@ a small-scale version of the same checks (test_sync_scale.py).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import multiprocessing as mp
@@ -245,6 +246,12 @@ def db_active_names(db_path: Path, zone: str = "PrimarySync") -> set[str]:
     return {r[0] for r in rows}
 
 
+def catalog_mb(db_path: Path) -> float:
+    with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
+        pages, size = (conn.execute(f"PRAGMA {name}").fetchone()[0] for name in ("page_count", "page_size"))
+    return round(pages * size / 1048576.0, 1)
+
+
 def txn_stats(srv: SyncServer) -> dict[str, Any]:
     stats = getattr(srv.db, "txn_stats", None)
     return stats() if callable(stats) else {}
@@ -278,11 +285,14 @@ def _phase(label: str, srv: SyncServer, db_path: Path, fn: Any) -> dict[str, Any
 # Scenarios
 # --------------------------------------------------------------------------
 def scenario_crawl(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
-    zone = FakeZone(count=args.assets)
+    zone = FakeZone("SharedSync-Scale" if args.shared else "PrimarySync", count=args.assets)
+    if args.shared:
+        zone.set_share({f"_{n:032x}": (f"Member {n}", None) for n in range(2)}, me=f"_{0:032x}")
+        zone.contributors = {k: [f"_{k % 2:032x}"] for k in range(args.assets)}
     srv, sink, _ = make_server(tmp, [zone])
     try:
         res = _phase("crawl", srv, tmp / "catalog.db", lambda: srv._run_sync("incremental"))
-        names = db_active_names(tmp / "catalog.db")
+        names = db_active_names(tmp / "catalog.db", zone.name)
         live = zone.live_names()
         res.update({
             "assets": args.assets,
@@ -292,6 +302,7 @@ def scenario_crawl(args: argparse.Namespace, tmp: Path) -> dict[str, Any]:
             "missing": len(live - names),
             "extra": len(names - live),
             "assets_per_s": round(args.assets / max(res["wall_s"], 1e-9)),
+            "catalog_mb": catalog_mb(tmp / "catalog.db"),
         })
         return res
     finally:
@@ -554,6 +565,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--assets", type=int, default=300_000)
     p.add_argument("--scenarios", default="crawl,resume,delta,massdelete,backfill")
+    p.add_argument("--shared", action="store_true",
+                   help="crawl: a Shared Library, whose records say which of two members added each photo")
     p.add_argument("--delta", type=int, default=50_000, help="changes in the delta scenario")
     p.add_argument("--mass-delete", type=int, default=150_000, help="permanent removals in massdelete")
     p.add_argument("--typed-masters", action="store_true",

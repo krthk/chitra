@@ -280,6 +280,10 @@ class AlbumMembersTests(unittest.TestCase):
                 self.srv = None
                 before = self.stored()
                 self.sql("ALTER TABLE albums DROP COLUMN members_pending")
+                self.sql("DROP TABLE library_members")  # 028
+                self.sql("DROP TABLE asset_contributors")
+                for column in ("contributors_backfilled", "contributors_backfill_rowid", "members_read"):
+                    self.sql(f"ALTER TABLE sync_zones DROP COLUMN {column}")
                 self.sql("ALTER TABLE assets DROP COLUMN edited_thumb_checksum")  # 027
                 self.sql("ALTER TABLE sync_zones DROP COLUMN edits_backfilled")
                 self.sql("ALTER TABLE sync_zones DROP COLUMN edits_backfill_rowid")

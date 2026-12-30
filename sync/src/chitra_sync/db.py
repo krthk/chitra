@@ -126,6 +126,45 @@ def _upsert_details(cur: sqlite3.Cursor, rows: Iterable[tuple[str, str, AssetDet
                     [(sid, aid, *(getattr(d, c) for c in _DETAIL_COLUMNS)) for sid, aid, d in rows])
 
 
+def _store_contributors(cur: sqlite3.Cursor, photos: dict[str, tuple[str, tuple[str, ...]]]) -> None:
+    """Make each of these photos, ``asset_id -> (zone_name, user ids)``, have exactly these contributors.
+
+    A user no photo or share record has named before gets a row without a name, and has the zone's
+    share record read (``members_read``)."""
+    if (not any(users for _, users in photos.values())
+            and cur.execute("SELECT 1 FROM asset_contributors LIMIT 1").fetchone() is None):
+        return  # no Shared Library: nothing to look up for each photo of the Personal one
+    stored: dict[str, tuple[int, set[int]]] = {}
+    for asset_id, row, member in cur.execute(
+            "SELECT a.asset_id, a.rowid, c.member FROM json_each(?) j"
+            " CROSS JOIN assets a ON a.source_id = 'icloud' AND a.asset_id = j.value"
+            " LEFT JOIN asset_contributors c ON c.asset_row = a.rowid", (json.dumps(list(photos)),)):
+        members = stored.setdefault(asset_id, (row, set()))[1]
+        if member is not None:
+            members.add(member)
+    numbers: dict[str, int] = {}
+    for zone_name, users in photos.values():
+        for user in users:
+            if user in numbers:
+                continue
+            known = cur.execute("SELECT member FROM library_members WHERE user_id = ?", (user,)).fetchone()
+            if known is None:
+                cur.execute("INSERT INTO library_members (user_id) VALUES (?)", (user,))
+                numbers[user] = cur.lastrowid
+                cur.execute("UPDATE sync_zones SET members_read = 0 WHERE source_id = 'icloud' AND zone_name = ?",
+                            (zone_name,))
+            else:
+                numbers[user] = known[0]
+    gone: list[tuple[int, int]] = []
+    new: list[tuple[int, int]] = []
+    for asset_id, (row, before) in stored.items():
+        now = {numbers[user] for user in photos[asset_id][1]}
+        gone += [(row, member) for member in before - now]
+        new += [(row, member) for member in now - before]
+    cur.executemany("DELETE FROM asset_contributors WHERE asset_row = ? AND member = ?", gone)
+    cur.executemany("INSERT INTO asset_contributors (asset_row, member) VALUES (?, ?)", new)
+
+
 @dataclass
 class AssetRow:
     source_id: str
@@ -158,6 +197,7 @@ class AssetRow:
     in_recently_deleted: bool = False  # deleted, and iCloud still holds it in Recently Deleted
     expunge_epoch_ms: int = 0  # the record's dateExpunged as sent; 0 = not sent
     details: AssetDetails | None = None  # None for Shared Albums, whose records have none
+    contributors: tuple[str, ...] | None = None  # who added it (028), by userRecordName; None: not known, keep what is stored
 
 
 @dataclass
@@ -205,6 +245,9 @@ class ZoneState:
     people_sync_token: str | None = None
     faces_backfilled: bool = False
     faces_sync_token: str | None = None
+    contributors_backfilled: bool = False
+    contributors_backfill_rowid: int = 0
+    members_read: bool = False
 
 
 @dataclass(frozen=True)
@@ -243,6 +286,15 @@ class AssetFace:
     center_y: float  # from the top
     size: float
     not_person_id: str = ""
+
+
+@dataclass(frozen=True)
+class LibraryMember:
+    """A member of a Shared Library, of whom only this is kept (028)."""
+
+    user_id: str
+    given_name: str
+    family_name: str
 
 
 # Of an assets row ``a``: the photo is gone for good. Deleted and not in Recently Deleted, as the
@@ -439,6 +491,7 @@ class SyncDatabase:
         mine = "source_id IN ('icloud', 'icloud_shared')"
         with self._write() as cur:
             cur.execute(f"DELETE FROM sync_zones WHERE {mine}")
+            cur.execute("DELETE FROM library_members")
             cur.execute(f"DELETE FROM albums WHERE {mine}")
             cur.execute("DELETE FROM pending_deletions")
             cur.execute("DELETE FROM sources WHERE source_id = 'icloud_shared'")
@@ -449,6 +502,8 @@ class SyncDatabase:
             cur.execute("DELETE FROM shared_posts_waiting")  # nor to be posted
             for table in ("album_assets", "assets", "masters"):
                 cur.execute(f"DELETE FROM {table} WHERE source_id = 'upload'")
+        # Before the assets: another photo may get the rowid of one that is gone.
+        self._delete_in_chunks("asset_contributors", "1", key="asset_row, member")
         for table in ("album_assets", "assets", "masters"):
             self._delete_in_chunks(table, mine)
         self._delete_in_chunks("asset_details", mine, key="source_id, asset_id")  # WITHOUT ROWID
@@ -516,7 +571,8 @@ class SyncDatabase:
                 SELECT zone_name, sync_token, total_remote_count, initial_crawl_done,
                        last_sync_epoch_ms, crawl_offset, media_kinds_backfilled, media_kinds_backfill_rowid,
                        details_backfilled, details_backfill_rowid, people_backfilled, people_sync_token,
-                       faces_backfilled, faces_sync_token, edits_backfilled, edits_backfill_rowid
+                       faces_backfilled, faces_sync_token, edits_backfilled, edits_backfill_rowid,
+                       contributors_backfilled, contributors_backfill_rowid, members_read
                 FROM sync_zones WHERE source_id = ? AND zone_name = ?
                 """,
                 (source_id, zone_name),
@@ -540,6 +596,9 @@ class SyncDatabase:
             faces_sync_token=row["faces_sync_token"],
             edits_backfilled=bool(row["edits_backfilled"]),
             edits_backfill_rowid=int(row["edits_backfill_rowid"] or 0),
+            contributors_backfilled=bool(row["contributors_backfilled"]),
+            contributors_backfill_rowid=int(row["contributors_backfill_rowid"] or 0),
+            members_read=bool(row["members_read"]),
         )
 
     def upsert_zone_state(
@@ -554,6 +613,7 @@ class SyncDatabase:
         media_kinds_backfilled: bool | None = None,
         details_backfilled: bool | None = None,
         edits_backfilled: bool | None = None,
+        contributors_backfilled: bool | None = None,
         source_id: str = "icloud",
     ) -> None:
         now_ms = int(time.time() * 1000)
@@ -572,15 +632,17 @@ class SyncDatabase:
             "excluded.details_backfilled" if details_backfilled is not None else "sync_zones.details_backfilled"
         )
         edits_expr = "excluded.edits_backfilled" if edits_backfilled is not None else "sync_zones.edits_backfilled"
+        contributors_expr = ("excluded.contributors_backfilled" if contributors_backfilled is not None
+                             else "sync_zones.contributors_backfilled")
         with self._write() as cur:
             cur.execute(
                 f"""
                 INSERT INTO sync_zones (
                     source_id, zone_name, sync_token, total_remote_count,
                     initial_crawl_done, last_sync_epoch_ms, crawl_offset, media_kinds_backfilled,
-                    details_backfilled, edits_backfilled
+                    details_backfilled, edits_backfilled, contributors_backfilled
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, zone_name) DO UPDATE SET
                     sync_token = {token_expr},
                     total_remote_count = excluded.total_remote_count,
@@ -589,7 +651,8 @@ class SyncDatabase:
                     crawl_offset = {offset_expr},
                     media_kinds_backfilled = {kinds_expr},
                     details_backfilled = {details_expr},
-                    edits_backfilled = {edits_expr}
+                    edits_backfilled = {edits_expr},
+                    contributors_backfilled = {contributors_expr}
                 """,
                 (
                     source_id,
@@ -599,12 +662,13 @@ class SyncDatabase:
                     1 if initial_crawl_done else 0,
                     now_ms,
                     int(crawl_offset or 0),
-                    # A zone first written by this code stores every asset's kinds, details
-                    # and edits as it crawls; only rows migrations 008, 017 and 027 found
-                    # need the backfills.
+                    # A zone first written by this code stores every asset's kinds, details,
+                    # edits and contributors as it crawls; only rows migrations 008, 017, 027
+                    # and 028 found need the backfills.
                     0 if media_kinds_backfilled is False else 1,
                     0 if details_backfilled is False else 1,
                     0 if edits_backfilled is False else 1,
+                    0 if contributors_backfilled is False else 1,
                 ),
             )
 
@@ -828,6 +892,8 @@ class SyncDatabase:
             )
             asset_changes = _rows_written(cur) - before_assets
             _upsert_details(cur, [(r.source_id, r.asset_id, r.details) for r in batch if r.details is not None])
+            _store_contributors(cur, {r.asset_id: (r.zone_name, r.contributors)
+                                      for r in batch if r.contributors is not None})
 
             if zone_name is not None and crawl_offset is not None:
                 now_ms = int(time.time() * 1000)
@@ -1871,6 +1937,50 @@ class SyncDatabase:
                 """,
                 (int(last_rowid), 1 if done else 0, source_id, zone_name),
             )
+
+    # Who added the photos of a Shared Library (028, #43)
+    def store_backfilled_contributors(self, contributors: dict[str, tuple[str, ...]], *, zone_name: str,
+                                      last_rowid: int, done: bool = False) -> None:
+        """Store ``asset_id -> user ids`` and advance the zone's cursor in one transaction."""
+        with self._write() as cur:
+            _store_contributors(cur, {asset_id: (zone_name, users) for asset_id, users in contributors.items()})
+            cur.execute(
+                """
+                UPDATE sync_zones
+                SET contributors_backfill_rowid = MAX(contributors_backfill_rowid, ?),
+                    contributors_backfilled = CASE WHEN ? THEN 1 ELSE contributors_backfilled END
+                WHERE source_id = 'icloud' AND zone_name = ?
+                """,
+                (int(last_rowid), 1 if done else 0, zone_name),
+            )
+
+    def owe_members(self, zone_name: str) -> None:
+        """Have the zone's share record read."""
+        with self._write() as cur:
+            cur.execute("UPDATE sync_zones SET members_read = 0 WHERE source_id = 'icloud' AND zone_name = ?",
+                        (zone_name,))
+
+    def store_members(self, zone_name: str, members: Iterable[LibraryMember], me: str) -> None:
+        """What the zone's share record says of its members; ``me``: the user's own id, or "".
+        Somebody it doesn't list, or no longer names, keeps the name stored before."""
+        with self._write() as cur:
+            cur.executemany(
+                """
+                INSERT INTO library_members (user_id, given_name, family_name) VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET given_name = excluded.given_name, family_name = excluded.family_name
+                """,
+                [astuple(m) for m in members if m.given_name or m.family_name])
+            if me:
+                cur.execute("UPDATE library_members SET is_me = (user_id = ?1) WHERE is_me != (user_id = ?1)", (me,))
+            cur.execute("UPDATE sync_zones SET members_read = 1 WHERE source_id = 'icloud' AND zone_name = ?",
+                        (zone_name,))
+
+    def drop_contributors_of_gone_photos(self) -> None:
+        """As drop_faces_of_gone_photos, but from the few photos deleted to their rows: most photos
+        of a Shared Library have some."""
+        with self._write() as cur:
+            cur.execute("DELETE FROM asset_contributors WHERE asset_row IN"
+                        f" (SELECT a.rowid FROM assets a WHERE a.source_id = 'icloud' AND {_GONE_FOR_GOOD})")
 
     # People and their face crops (019). All of them are the iCloud library's.
     def owe_people(self, zone_name: str, *, from_start: bool = False) -> None:

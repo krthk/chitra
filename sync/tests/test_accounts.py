@@ -424,7 +424,8 @@ class AccountMismatchTests(AccountTestCase):
         self.assertFalse(any(path.exists() for path in (backup, *index)))
         self.assertNotIn(b"alice-A0000007", b"".join(p.read_bytes() for p in self.root.glob("catalog.db*")))
         self.assertEqual(self.stored(), {"scan"})
-        for name in ("sync_zones", "albums", "album_assets", "asset_details", "people", "face_crops", "asset_faces"):
+        for name in ("sync_zones", "albums", "album_assets", "asset_details", "people", "face_crops", "asset_faces",
+                     "asset_contributors", "library_members"):
             self.assertEqual(self.table(name), [], name)
 
         self.sync()
@@ -455,12 +456,12 @@ class AccountMismatchTests(AccountTestCase):
     def test_an_interrupted_clear_asks_again_and_loses_nothing_the_owner_can_sync(self) -> None:
         original = SyncDatabase._delete_in_chunks
 
-        def die_after_half_the_assets(db, table, where):
+        def die_after_half_the_assets(db, table, where, **key):
             if table == "assets":
                 with db._write() as cur:
                     cur.execute("DELETE FROM assets WHERE rowid IN (SELECT rowid FROM assets LIMIT 60)")
                 raise OSError("disk went away")
-            original(db, table, where)
+            original(db, table, where, **key)
 
         self.sign_in_as_bob()
         with patch.object(SyncDatabase, "_delete_in_chunks", die_after_half_the_assets):
@@ -542,6 +543,8 @@ class RemoveLibraryTests(AccountTestCase):
         self.wait(lambda: self.srv._downloader.fetches_pending() == 0, "the downloads to finish")
         with self.srv.db._write() as cur:  # the town the app named a photo after (#744)
             cur.execute("INSERT INTO asset_towns SELECT rowid, 36.97, -122.03, 'Santa Cruz' FROM assets")
+            cur.execute("INSERT INTO library_members (user_id, given_name) VALUES ('_alice-user', 'IMG_Ada')")  # as #43 does
+            cur.execute("INSERT INTO asset_contributors SELECT rowid, 1 FROM assets")
         # What else holds parts of the library: upgrade backups, pasted images, staged copies, the image index.
         backup = schema.backup_dir_for(self.root / "catalog.db") / "catalog-20260101-000000-000-v7.db"
         self.leftovers = [backup, self.root / "pasted/Pasted image.png", self.root / "cache/drag/1/copy.jpg",
@@ -570,7 +573,8 @@ class RemoveLibraryTests(AccountTestCase):
         self.assertFalse((self.root / "library-removal").exists())
         self.assertEqual(self.session_files(), [])
         for name in ("sources", "assets", "masters", "albums", "album_assets", "asset_details", "sync_zones",
-                     "cache_entries", "people", "face_crops", "asset_faces", "asset_towns"):
+                     "cache_entries", "people", "face_crops", "asset_faces", "asset_towns",
+                     "asset_contributors", "library_members"):
             self.assertEqual([r for r in self.table(name) if r[0] != "upload"], [], name)
         self.srv.db.close()  # settles the WAL, as quitting does
         # Many SQLite builds zero deleted rows by themselves (SECURE_DELETE) and hide a missing

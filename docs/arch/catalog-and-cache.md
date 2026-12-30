@@ -17,6 +17,8 @@ erDiagram
     PEOPLE ||--o{ FACE_CROPS : "shown in"
     ASSETS ||--o{ ASSET_FACES : "shows"
     ASSETS ||--o| ASSET_TOWNS : "named after"
+    ASSETS ||--o{ ASSET_CONTRIBUTORS : "added by"
+    LIBRARY_MEMBERS ||--o{ ASSET_CONTRIBUTORS : "added"
     ALBUMS ||--o{ ALBUM_ADDS_WAITING : "awaits"
     ALBUMS ||--o{ UPLOAD_QUEUE : "receives"
     ALBUMS ||--o{ SHARED_POSTS_WAITING : "awaits"
@@ -126,6 +128,19 @@ erDiagram
         text town "The city of Basemap::nearestPlaceName, or empty"
     }
 
+    ASSET_CONTRIBUTORS {
+        int asset_row PK "assets.rowid: Who added a photo, below (028)"
+        int member PK "library_members.member"
+    }
+
+    LIBRARY_MEMBERS {
+        int member PK
+        text user_id "iCloud's userRecordName, unique"
+        text given_name "Both names empty while no share record has named them"
+        text family_name
+        int is_me "1 for the user of this library"
+    }
+
     PENDING_DELETIONS {
         text source_id PK
         text asset_id PK "A live photo iCloud reports deleted (015)"
@@ -232,7 +247,8 @@ This pass, then the one for [asset details](#asset-details-migration-017), run l
 sync, after `idle`, and give way: a sync requested meanwhile is queued, the pass stops at its
 next batch with the cursor saved, and goes on at the end of that sync. The iCloud menu shows them
 (`background_progress`), but they never count as a sync. The [people](#people-and-face-crops-migration-019)
-and [faces](#faces-confirmed-in-apple-photos-migration-020) passes come after them. Both ask only for the
+and [faces](#faces-confirmed-in-apple-photos-migration-020) passes come after them, and the one for
+[who added a photo](#who-added-a-shared-library-photo-migration-028) last. All ask only for the
 fields they read. pyicloud rejects a whole response over one value it can't parse, so an
 unrelated field could otherwise fail the same batch at every sync. Media types show in the
 sidebar, so their pass still sends `catalog_batch`. The UI reads those like any other batch,
@@ -349,6 +365,41 @@ faces for a photo already gone for good, though the Personal zone's record of a 
 photo may outlive it. A deletion in the faces' feed takes a record's faces at once if no photo
 that is live or in Recently Deleted has its name: faces can come before their photo does, so rows without a photo are
 otherwise kept. Removing or replacing the library deletes them all.
+
+### Who added a Shared Library photo (migration 028)
+
+`asset_contributors` says who added each photo of an iCloud Shared Library (#43), and
+`library_members` who they are. A photo's `CPLAsset` names its `contributors` by `userRecordName`
+(nearly always one, sometimes two); the zone's share record, `cloudkit.zoneshare`, lists the members
+with their names and says which one is the user. Of that record only this is kept: no email address,
+phone number, token or key. Neither names nor ids are logged. "Added by" is what the field's name
+and its matching the members suggest; `created.userRecordName` is no substitute, as it needn't name
+a member. So a zone whose records lack the field stores nothing. A contributor no share record has
+named has a row without a name, and `CatalogDb::loadContributors` leaves them out.
+
+A row is two small integers: 3.1 MB for 300,000 photos, where the photo's id and the user's would
+take some ten times that. It goes by the photo's rowid, like a town's; a rowid is given again only after a
+row of `assets` is deleted, which happens to uploads' placeholders and when the library is removed,
+after these rows.
+
+**Reading.** The crawl, `changes/zone` and the lookups name no fields, so the records they bring
+already hold `contributors`: new and changed photos cost no request. As with details, the UI isn't
+told of a change to these rows alone. Shared Library zones synced before 028 get their rows from a
+resumable `records/lookup` pass like that for details, the last of all, with 50 assets in a request
+and one request at a time: 6,000 for 300,000 photos. It is tracked in
+`sync_zones.contributors_backfilled` / `contributors_backfill_rowid`, and shown as the `details`
+phase of `background_progress`.
+
+The share record is looked up while `sync_zones.members_read` is 0, once a sync at most, after the
+zones are read and before the passes. Migration 028 and a crawl leave it so, and it is set back to 0
+when the photo delta reports the share record, or a photo names somebody new. A lookup that fails or
+is refused is asked again by the next sync, and ends neither the sync nor the session: iCloud may
+refuse that record alone. An answer that there is none counts as read.
+
+**Deleting.** A photo's rows go when it is gone for good, at the same moment as its
+[faces](#faces-confirmed-in-apple-photos-migration-020), so the mass-delete guard holds them too. A
+member stays, with the last name known, when they leave the library or the share record no longer
+names them. Removing or replacing the library deletes both tables' rows.
 
 ### Schema Migrations (F0.3)
 

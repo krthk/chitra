@@ -46,6 +46,7 @@ from .db import (
 )
 from .downloader import PRIO_EAGER_NEWEST
 from .records import (
+    CONTRIBUTORS_KEYS,
     DETAIL_KEYS,
     EDIT_KEYS,
     FACES_KEYS,
@@ -54,18 +55,22 @@ from .records import (
     MEDIA_KINDS_NOT_FROM_ASSET,
     MEDIA_KIND_KEYS,
     PEOPLE_KEYS,
+    SHARED_LIBRARY_ZONES,
+    SHARE_RECORD,
     _asset_details,
     _asset_record_kinds,
     _asset_to_row,
     _cache_plan_for_info,
     _coerce_epoch_ms,
     _confirmed_faces,
+    _contributors,
     _decode_b64_text,
     _extract_master_ref_name,
     _extract_record_download_url,
     _face_crop_row,
     _field_val,
     _has_row_fields,
+    _library_members,
     _master_record_kinds,
     _parse_relation_record_name,
     _person_row,
@@ -860,7 +865,7 @@ class CloudKitReading:
                     return
                 zone_id = getattr(lib, "zone_id", None)
                 zone_name = str(zone_id["zoneName"]) if isinstance(zone_id, dict) and "zoneName" in zone_id else str(lib_key)
-                is_shared = zone_name.startswith("SharedSync") or getattr(lib, "scope", "") == "shared-library"
+                is_shared = zone_name.startswith(SHARED_LIBRARY_ZONES) or getattr(lib, "scope", "") == "shared-library"
                 has_shared_library = has_shared_library or is_shared
                 if primary_zone_lib is None and not is_shared:
                     primary_zone_lib = (zone_name, lib)
@@ -982,6 +987,7 @@ class CloudKitReading:
                 self._recently_deleted_stale(zone_name)
                 self.db.owe_people(zone_name)  # a crawl doesn't see what changed since the last token
                 self.db.owe_faces(zone_name)
+                self.db.owe_members(zone_name)
                 self._zone_step("crawl", zone_name, self._crawl_zone_newest_first,
                                 zone_name, lib, mode=mode, existing_state=state)
                 refreshed = self.db.get_zone_state(zone_name)
@@ -1094,18 +1100,26 @@ class CloudKitReading:
                         read_since_ms=self._run_began_ms if (every_zone_read and not self._sync_failure
                                                              and self._scope_unlisted is None) else 0)
 
+            shared_zones = [zone for zone in crawled_zones if zone[0].startswith(SHARED_LIBRARY_ZONES)]
+            for zone in shared_zones:
+                if not zone[2].members_read and not self._sync_stopping():
+                    self._zone_step("members", zone[0], self._read_library_members, *zone[:2])
+
             # Edits, media types, then details, for zones crawled before they were stored
             # (migrations 027, 008 and 017). Edits first: those photos show without them until then
             # (#678). Media types next: the sidebar counts them.
             # Then the people (019), for a new library and whenever some changed. Last the faces
-            # confirmed in photos (020), for a new library and whenever photos changed.
+            # confirmed in photos (020), for a new library and whenever photos changed. After
+            # them, who added the photos of a Shared Library crawled before that was stored (028).
             owe_edits = [zone for zone in crawled_zones if not zone[2].edits_backfilled]
             owe_kinds = [zone for zone in crawled_zones if not zone[2].media_kinds_backfilled]
             owe_details = [zone for zone in crawled_zones if not zone[2].details_backfilled]
             owe_people = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE
                           and (self._face_crops_lost(zone[0]) or not zone[2].people_backfilled)]
             owe_faces = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE and not zone[2].faces_backfilled]
-            if (owe_edits or owe_kinds or owe_details or owe_people or owe_faces) and not self._sync_stopping():
+            owe_contributors = [zone for zone in shared_zones if not zone[2].contributors_backfilled]
+            if (owe_edits or owe_kinds or owe_details or owe_people or owe_faces
+                    or owe_contributors) and not self._sync_stopping():
                 with self._state_lock:
                     self._sync_backfilling = True
                 # The library is up to date: the UI must not show it syncing for this. It hears
@@ -1120,12 +1134,15 @@ class CloudKitReading:
                      [(name, state.details_backfill_rowid) for name, _, state in owe_details]),
                     ("people", self._backfill_people, owe_people, []),
                     ("faces", self._backfill_faces, owe_faces, []),
+                    ("contributors", self._backfill_zone_contributors, owe_contributors,
+                     [(name, state.contributors_backfill_rowid) for name, _, state in owe_contributors]),
                 ]
                 idle = False
                 for phase, backfill, owed, counted in passes:
                     if not owed:
                         continue
-                    self._begin_background(phase, counted)
+                    # To the user, who added a photo is one of its details.
+                    self._begin_background("details" if phase == "contributors" else phase, counted)
                     if not idle:
                         self._emit_sync_progress("", 0, 0, "idle", force=True)
                         idle = True
@@ -1209,6 +1226,7 @@ class CloudKitReading:
         # moves past the changes that named them. None: every album.
         reread: set[str] | None = set()
         people_changed = False
+        share_changed = False
 
         def _forget(name: str) -> None:
             """The photo no longer waits, and its records are not held: memory must not grow with the delta."""
@@ -1226,10 +1244,13 @@ class CloudKitReading:
             albums_dirty = True
 
         def _flush() -> None:
-            nonlocal reread, people_changed, stand_ins
+            nonlocal reread, people_changed, share_changed, stand_ins
             if people_changed:  # stored before the token moves past them; read after the sync
                 self.db.owe_people(zone_name)
                 people_changed = False
+            if share_changed:  # likewise
+                self.db.owe_members(zone_name)
+                share_changed = False
             if reread is None or reread:
                 self.db.mark_album_members_pending(reread)
                 reread = set()
@@ -1334,6 +1355,9 @@ class CloudKitReading:
                 records_read += 1
                 self._note_seen(1)
                 if not rec_name:
+                    continue
+                if rec_name == SHARE_RECORD:
+                    share_changed = True
                     continue
                 # A deletion or an error carries no record type: recognise album records by their name.
                 if rec_type in ("CPLAlbum", "CPLContainerRelation") or (
@@ -1921,10 +1945,11 @@ class CloudKitReading:
                 crawl_offset=max(offset, total),
                 preserve_sync_token=preserve_token,
                 # A resumed pre-upgrade crawl holds rows the old parser stored without
-                # kinds, details or edits. Finishing later pages must not discard their repair.
+                # kinds, details, edits or contributors. Finishing later pages must not discard their repair.
                 media_kinds_backfilled=not (existing_state and not existing_state.media_kinds_backfilled),
                 details_backfilled=not (existing_state and not existing_state.details_backfilled),
                 edits_backfilled=not (existing_state and not existing_state.edits_backfilled),
+                contributors_backfilled=not (existing_state and not existing_state.contributors_backfilled),
             )
             if rewinds:
                 self._log(f"Crawl of {zone_name} rewound {rewinds} time(s) over remote deletions")
@@ -3213,3 +3238,82 @@ class CloudKitReading:
                     self.db.faces_done(zone_name)
         finally:
             self._note_catalog_change(0, changed)
+
+    # ------------------------------------------------------------------
+    # Who added the photos of a Shared Library (028, #43)
+    # ------------------------------------------------------------------
+    def _read_library_members(self, zone_name: str, lib: Any) -> None:
+        """Look up the zone's share record, for the names of its members: one request, and the next
+        sync asks again if it fails.
+
+        No failure is taken for the session's, not even a refusal: the photos were just read under
+        it, so iCloud may refuse this record alone, which must not sign the user out. Nor is one
+        logged in full, as the record holds personal data.
+        """
+        client = getattr(_all_photos(lib), "_client", None)
+        if client is None or not hasattr(client, "lookup"):
+            return
+        self._run_pages += 1
+        try:
+            resp = client.lookup(record_names=[SHARE_RECORD],
+                                 zone_id=_make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name))
+            share = next(iter(getattr(resp, "records", None) or ()), None)
+        except Exception as exc:
+            self._log(f"Reading the members of {zone_name} failed: {type(exc).__name__}")
+            self._ended_short()
+            return
+        code = getattr(share, "serverErrorCode", None)
+        if share is None or (code and code != "NOT_FOUND"):
+            self._log(f"Reading the members of {zone_name} failed: {code or 'no answer'}")
+            self._ended_short()
+            return
+        self.db.store_members(zone_name, *_library_members(share))  # none of a record that isn't there
+
+    def _backfill_zone_contributors(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Look up every asset of the zone once for who added it, as many records at a time as the
+        details pass asks for. Resumes and gives way like that one, and the UI isn't told either.
+
+        An asset whose record didn't come back is passed over.
+        """
+        client = getattr(_all_photos(lib), "_client", None)
+        cursor_rowid = state.contributors_backfill_rowid
+        if client is None or not hasattr(client, "lookup"):
+            self.db.store_backfilled_contributors({}, zone_name=zone_name, last_rowid=cursor_rowid, done=True)
+            return
+
+        zone_id_req = _make_zone_id_req(getattr(lib, "zone_id", None), fallback_zone_name=zone_name)
+        limit = LOOKUP_BATCH_ASSETS * 2  # no masters
+        stored = 0
+        done = False
+        while not done and not self._sync_stopping() and self._sync_next_mode is None:
+            self._run_pages += 1
+            batch = self.db.list_assets_for_details(zone_name, cursor_rowid, limit)
+            contributors: dict[str, tuple[str, ...]] = {}
+            if batch:
+                try:
+                    resp = client.lookup(record_names=[aid for _, aid, _ in batch], zone_id=zone_id_req,
+                                         desired_keys=CONTRIBUTORS_KEYS)
+                except Exception as exc:
+                    if not self._sync_lost_session(exc):
+                        self._log(f"Contributors backfill lookup failed in {zone_name}: {exc}")
+                    self._ended_short()
+                    return
+                for rec in getattr(resp, "records", None) or []:
+                    code = getattr(rec, "serverErrorCode", None)
+                    if code in RETRYABLE_RECORD_ERRORS:
+                        # Before the cursor moves, so the next sync looks this batch up again.
+                        self._log(f"Contributors backfill paused in {zone_name}: records/lookup {code}")
+                        self._ended_short()
+                        return
+                    if not code and not getattr(rec, "deleted", None):
+                        contributors[str(getattr(rec, "recordName", ""))] = _contributors(rec)
+                cursor_rowid = batch[-1][0]
+
+            done = len(batch) < limit
+            self.db.store_backfilled_contributors(contributors, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
+            self._step_background(len(batch))
+            self.db.pace_bulk_write()
+            stored += len(contributors)
+
+        if stored:
+            self._log(f"Backfilled who added {stored} item(s) in {zone_name}")
