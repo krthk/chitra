@@ -48,7 +48,7 @@ An Omarchy, Hyprland, or Linux desktop user whose photos come from an iPhone and
 |---|---|---|---|
 | J1 | **See it:** fast browsing and viewing | Grid, Years/Months/Days views, timeline rail, viewer zoom/pan, video & Live Photos, info panel, slideshow | Justified grid, compare edited vs original |
 | J2 | **Find it:** get to any photo in seconds | Search by description, person, place, date, camera and the text in photos; People, Places, Media Types, go to date, albums, Shared Albums, Shared Library | Better ranking in large libraries |
-| J3 | **Grab it:** get photos into other apps | Copy, drag, export (JPEG, PNG, TIFF, PDF, original), Open with…, command line and MCP server | Wallpaper |
+| J3 | **Grab it:** get photos into other apps | Copy, drag, export (JPEG, PNG, TIFF, PDF, original), Open with…, command line and MCP server | — |
 | J4 | **Tidy it:** changes that sync with iCloud | Favorite and delete (to Recently Deleted), one or many at a time; create and delete albums, add and remove photos, post to Shared Albums; a read-only Recently Deleted view. All behind the write switch | Hide, restore from Recently Deleted, rename albums |
 | J5 | **Keep it:** your library survives on disk | Optimize Storage cache, mass-delete guard | Download Originals mode, export the whole library |
 | J6 | **Add to it:** get files into iCloud | Drop, paste or import files into the library, an album or a Shared Album | Upload from the file manager (low priority) |

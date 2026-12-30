@@ -20,6 +20,8 @@ lists every pull request.
 
 ### Changed
 - A running sync, uploads and indexing finish after the window closes. Then nothing keeps running.
+- `/` over the results of a search starts a new one.
+- The Arch package installs `uv`, so search works without setup.
 - A simpler top bar, sidebar and Preferences, and shorter text throughout.
 
 ## [0.2.0] - 2026-12-20
