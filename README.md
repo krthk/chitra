@@ -35,21 +35,27 @@ photos it has already cached.
 
 - **Your whole library at a glance.** Years, Months, Days and All Photos views, with
   a timeline to fly through a decade and smooth `Ctrl`+wheel or pinch zoom.
-- **Find any photo in seconds.** Describe it, or search for a person, a place, a date or
-  the words in it. Browse albums, Shared Albums and media types, or **Places**, an offline
-  map of where you took your photos.
+- **Find any photo in seconds.** Type what it shows (“boats on a canal”), a person you
+  named in Apple Photos, a place, a date or the words in it, or mix them. The searching
+  happens on your computer.
+- **Ask your AI agent.** Chitra has a built-in [MCP server](docs/guide/cli.md#use-chitra-from-your-agent):
+  Claude Code, Codex and other agents can search your library, look at photos and export
+  them. They can suggest an album too, and Chitra creates it only if you confirm.
+- **See where you’ve been.** **Places** puts your photos on a map that works offline.
 - **A viewer worth using.** HEIC, zoom to full detail, videos and Live Photos, camera
   and exposure info, and a fullscreen slideshow.
-- **Get photos out, fast.** Copy, drag into any app, export as JPEG, PNG, TIFF, PDF or
-  the original, or **Open With…** your editor of choice.
-- **Tidy up without reaching for your phone.** Favorite photos, delete them, sort them
-  into albums, and add new ones by dropping files on the window. Changes sync to iCloud.
+- **Get photos out, fast.** Copy, drag into any app, or **Open With…** your editor of
+  choice. Export as JPEG, PNG, TIFF, PDF or the original, at the size you pick and
+  without the location if you like.
+- **Tidy up without reaching for your phone.** Favorite and delete photos, make albums
+  and drag photos into them, post to Shared Albums, and add new photos by dropping files
+  on the window. Changes sync to iCloud.
+- **Scriptable.** Search, export and sync from the
+  [command line](docs/guide/cli.md), with JSON output.
 - **Keyboard-first.** Everything has a key (`H` `J` `K` `L` included); press `?` for the
   full list. Works just as well with a mouse.
 - **At home on your desktop.** Follows the live Omarchy theme in light and dark, and
   its icon changes with the theme. Available in 16 languages, including Arabic.
-- **Works with your AI agent.** Claude Code or Codex can search your library and suggest
-  albums for you to approve.
 
 The [user guide](docs/guide.md) covers each of these in detail.
 
