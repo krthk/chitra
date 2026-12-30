@@ -21,8 +21,34 @@ Rectangle {
     property string languageKey: "en"
     property real surfaceScale: 1.0
 
+    property bool fileOpen: false
+
     signal copyCoordinates()
     signal showOnMap(real latitude, real longitude)
+    signal copyText(string text)
+    signal openLink(string url)
+    signal openPerson(string id, string name)
+    signal openTogether(var people)
+    signal openAlbum(string sourceId, string albumId)
+    signal openTown(string town, int firstDay, int lastDay)
+    signal fileToggled()
+
+    // The person pointed at or focused, whose face the viewer outlines: {key, name, box, aspect}, or null.
+    readonly property var litPerson: litRow >= 0 && litRow < people.length && people[litRow].box
+        ? ({ key: shown.key, name: people[litRow].name, box: people[litRow].box, aspect: shown.boxAspect }) : null
+    // Pointing goes before the focus, which has its outline again once the pointer is gone.
+    readonly property int litRow: pointedRow >= 0 ? pointedRow : focusedRow
+    property int pointedRow: -1
+    property int focusedRow: -1
+    // Return and Space are for the focused control, but the text has no use for them.
+    readonly property bool textFocused: photoText.activeFocus
+
+    // The lists of `shown`, which keep their rows (and the focus in one) when the details come again with the same ones.
+    property var people: []
+    property var links: []
+    property var albums: []
+    property var years: []
+    property var cameras: []
 
     readonly property bool hasSubject: !!shown && shown.key !== undefined
     readonly property bool multi: hasSubject && !!shown.multi
@@ -31,12 +57,21 @@ Rectangle {
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
     readonly property color line: themeObj ? themeObj.colors.selection : "#333"
+    readonly property color accent: themeObj ? themeObj.accent : "gold"
     readonly property int cornerRadius: themeObj ? themeObj.radius : 6
 
     function follow() {
         const partial = !!details && details.multi === false && !details.ready
-        if (!partial || !shown.key)
-            shown = details
+        if (partial && shown.key)
+            return
+        if (!details || details.key !== shown.key)
+            photoText.expanded = false
+        shown = details
+        for (const list of ["people", "links", "albums", "years", "cameras"]) {
+            const next = details?.[list] || []
+            if (JSON.stringify(next) !== JSON.stringify(root[list]))
+                root[list] = next
+        }
     }
     onDetailsChanged: follow()
     Component.onCompleted: follow()
@@ -59,6 +94,136 @@ Rectangle {
         color: root.line
     }
 
+    // Something to press in the panel. By pointer it leaves the keyboard where it was.
+    component PanelButton: Button {
+        id: panelButton
+        focusPolicy: Qt.TabFocus
+        padding: 0
+        leftPadding: 0
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
+        topInset: 0
+        bottomInset: 0
+        font.pixelSize: 13
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
+        onActiveFocusChanged: if (activeFocus) root.reveal(panelButton)
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        background: Rectangle {
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: Math.min(6, root.cornerRadius)
+            color: panelButton.down || panelButton.hovered ? root.line : "transparent"
+            opacity: panelButton.down || !panelButton.hovered ? 1 : 0.5
+            border.width: panelButton.activeFocus ? 1 : 0
+            border.color: root.accent
+        }
+    }
+
+    // One that leads somewhere, as text in the accent color.
+    component LinkButton: PanelButton {
+        id: linkButton
+        contentItem: Label {
+            textFormat: Text.PlainText
+            text: linkButton.text
+            font: linkButton.font
+            color: root.accent
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    component CopyButton: PanelButton {
+        id: copyButton
+        text: { const _lang = root.languageKey; return qsTr("Copy") }
+        implicitHeight: 24
+        leftPadding: 8
+        rightPadding: 8
+        font.pixelSize: 11
+        background: Rectangle {
+            radius: Math.min(4, root.cornerRadius)
+            color: copyButton.down ? root.line : "transparent"
+            border.color: copyButton.activeFocus ? root.accent : root.line
+        }
+        contentItem: Label {
+            text: copyButton.text
+            font: copyButton.font
+            color: root.fg
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    // A person or an album: its picture, its name and how many photos.
+    component SubjectRow: PanelButton {
+        id: subjectRow
+        required property var modelData
+        required property int index
+        property bool round: false
+        property string count: ""
+        readonly property int side: round ? 34 : 26
+        text: modelData.name
+        Accessible.description: count
+        Layout.fillWidth: true
+        implicitHeight: side + 6
+        contentItem: RowLayout {
+            spacing: 10
+            Rectangle {
+                visible: subjectRow.round || picture.source.toString() !== ""
+                Layout.preferredWidth: subjectRow.side
+                Layout.preferredHeight: subjectRow.side
+                radius: subjectRow.round ? width / 2 : 0
+                color: root.line
+                Label {
+                    anchors.centerIn: parent
+                    visible: subjectRow.round && picture.status !== Image.Ready
+                    textFormat: Text.PlainText
+                    text: Array.from(subjectRow.text)[0]?.toLocaleUpperCase() ?? ""
+                    font.pixelSize: 15
+                    color: root.muted
+                }
+                Image {
+                    id: picture
+                    objectName: "picture"
+                    anchors.fill: parent
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    source: subjectRow.modelData.picture
+                    sourceSize: Qt.size(96, 96)
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: subjectRow.text
+                font: subjectRow.font
+                color: root.fg
+                horizontalAlignment: Text.AlignLeft // by its picture from right to left too, whatever the name's letters
+                elide: Text.ElideRight
+            }
+            Label {
+                objectName: "count"
+                visible: text !== ""
+                text: subjectRow.count
+                font: subjectRow.font
+                color: root.muted
+            }
+        }
+    }
+
+    // Scrolls to what the keyboard reached.
+    function reveal(item) {
+        const top = item.mapToItem(body, 0, 0).y - 8
+        const bottom = top + item.height + 16
+        if (top < flick.contentY)
+            flick.contentY = Math.max(0, top)
+        else if (bottom > flick.contentY + flick.height)
+            flick.contentY = Math.min(Math.max(0, flick.contentHeight - flick.height), bottom - flick.height)
+    }
+
     component InfoRow: RowLayout {
         id: infoRow
         property string label: ""
@@ -67,6 +232,7 @@ Rectangle {
         Layout.fillWidth: true
         spacing: 12
         Label {
+            textFormat: Text.PlainText
             text: infoRow.label
             color: root.muted
             font.pixelSize: 13
@@ -227,6 +393,8 @@ Rectangle {
                 Label {
                     objectName: "infoTitle"
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignLeft
                     text: root.shown.place || root.shown.dateText || ""
                     color: root.fg
                     font.pixelSize: 15
@@ -250,14 +418,193 @@ Rectangle {
                     color: root.muted
                     font.pixelSize: 12
                 }
+            }
+
+            // ---- People: in the photo, or in most of those selected ----
+            ColumnLayout {
+                objectName: "infoPeople"
+                visible: root.people.length > 0
+                Layout.fillWidth: true
+                spacing: 2
+                Divider {}
+                RowLayout {
+                    Layout.fillWidth: true
+                    SectionTitle {
+                        Layout.fillWidth: true
+                        text: { const _lang = root.languageKey; return qsTr("People") }
+                    }
+                    LinkButton {
+                        objectName: "infoTogether"
+                        visible: !root.multi && root.people.length > 1
+                        text: { const _lang = root.languageKey; return qsTr("Together") }
+                        font.pixelSize: 12
+                        onClicked: root.openTogether(root.people)
+                    }
+                }
+                Repeater {
+                    model: root.people
+                    delegate: SubjectRow {
+                        id: personRow
+                        objectName: "infoPerson"
+                        round: true
+                        count: { const _lang = root.languageKey; return modelData.count > 0 ? qsTr("in %Ln", "", modelData.count) : "" }
+                        onClicked: root.openPerson(modelData.id, modelData.name)
+                        onHoveredChanged: {
+                            if (hovered)
+                                root.pointedRow = index
+                            else if (root.pointedRow === index)
+                                root.pointedRow = -1
+                        }
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                root.focusedRow = index
+                            else if (root.focusedRow === index)
+                                root.focusedRow = -1
+                        }
+                        Component.onDestruction: {
+                            if (root && root.pointedRow === personRow.index)
+                                root.pointedRow = -1
+                            if (root && root.focusedRow === personRow.index)
+                                root.focusedRow = -1
+                        }
+                    }
+                }
+            }
+
+            // ---- Text the index read in it ----
+            ColumnLayout {
+                objectName: "infoTextSection"
+                visible: !!root.shown.text && !root.multi
+                Layout.fillWidth: true
+                spacing: 4
+                Divider {}
+                RowLayout {
+                    Layout.fillWidth: true
+                    SectionTitle {
+                        Layout.fillWidth: true
+                        text: { const _lang = root.languageKey; return qsTr("Text") }
+                    }
+                    CopyButton {
+                        objectName: "infoCopyText"
+                        Accessible.name: { const _lang = root.languageKey; return qsTr("Copy text") }
+                        onClicked: root.copyText(root.shown.text)
+                    }
+                }
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: photoText.expanded ? photoText.contentHeight : photoText.cut
+                    clip: !photoText.expanded
+                    TextEdit {
+                        id: photoText
+                        objectName: "infoText"
+                        // The most that can fit in the lines shown: a page of text takes long to lay out.
+                        readonly property int glance: 1000
+                        readonly property int lines: 6
+                        readonly property string all: root.multi ? "" : root.shown.text || ""
+                        property bool expanded: false
+                        readonly property bool longer: lineCount > lines || (!expanded && all.length > glance)
+                        // The height of the first lines, which aren't all as high as each other.
+                        readonly property real cut: {
+                            let bottom = contentHeight
+                            if (lineCount > lines) {
+                                bottom = 0
+                                for (let i = 0; i < lines; ++i) {
+                                    const line = positionToRectangle(positionAt(0, bottom + 1))
+                                    bottom = line.y + line.height
+                                }
+                            }
+                            return bottom
+                        }
+                        width: parent.width
+                        textFormat: TextEdit.PlainText
+                        text: expanded ? all : all.slice(0, glance)
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        color: root.fg
+                        selectionColor: root.accent
+                        selectedTextColor: root.themeObj ? root.themeObj.accentForeground : "black"
+                        font.pixelSize: 13
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: all
+                        // Ctrl+C is the selected text's, and else the photo's as everywhere.
+                        Keys.onShortcutOverride: event => {
+                            event.accepted = (event.matches(StandardKey.Copy) && selectedText !== "") || event.matches(StandardKey.SelectAll)
+                        }
+                        Keys.onPressed: event => {
+                            if (event.matches(StandardKey.Copy) && selectedText !== "") {
+                                root.copyText(selectedText)
+                                event.accepted = true
+                            } else if (event.matches(StandardKey.SelectAll)) {
+                                selectAll()
+                                event.accepted = true
+                            }
+                        }
+                    }
+                }
+                LinkButton {
+                    objectName: "infoTextMore"
+                    visible: photoText.longer
+                    font.pixelSize: 12
+                    text: { const _lang = root.languageKey; return photoText.expanded ? qsTr("Show Less") : qsTr("Show All") }
+                    onClicked: photoText.expanded = !photoText.expanded
+                }
+                Repeater {
+                    model: root.links
+                    delegate: LinkButton {
+                        id: link
+                        required property var modelData
+                        objectName: "infoLink"
+                        // All of an address that is cut off: its end may be what tells where it leads.
+                        ToolTip.visible: (hovered || activeFocus) && link.width < link.implicitWidth
+                        ToolTip.delay: 300
+                        ToolTip.text: text
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: implicitWidth
+                        implicitHeight: 22
+                        text: modelData.label
+                        Accessible.role: Accessible.Link
+                        onClicked: root.openLink(modelData.url)
+                    }
+                }
+            }
+
+            // ---- Albums ----
+            ColumnLayout {
+                objectName: "infoAlbums"
+                visible: root.albums.length > 0
+                Layout.fillWidth: true
+                spacing: 2
+                Divider {}
+                SectionTitle { text: { const _lang = root.languageKey; return qsTr("Albums") } }
+                Repeater {
+                    model: root.albums
+                    delegate: SubjectRow {
+                        objectName: "infoAlbum"
+                        count: {
+                            const _lang = root.languageKey
+                            const n = modelData.count
+                            return root.multi && n === root.shown.count ? qsTr("all %Ln", "", n) : n.toLocaleString(Qt.locale(), "f", 0)
+                        }
+                        onClicked: root.openAlbum(modelData.source, modelData.id)
+                    }
+                }
+            }
+
+            // ---- Place ----
+            ColumnLayout {
+                objectName: "infoPlace"
+                visible: root.hasLocation && !root.multi
+                Layout.fillWidth: true
+                spacing: 6
+                Divider { Layout.bottomMargin: 2 }
+                SectionTitle { text: { const _lang = root.languageKey; return qsTr("Place") } }
 
                 // Offline basemap around the photo; a click opens Places there.
                 Item {
                     id: mapThumb
                     objectName: "infoMap"
-                    visible: root.hasLocation
                     Layout.fillWidth: true
-                    Layout.topMargin: 6
                     Layout.preferredHeight: root.surfaceScale > 1.0
                         ? Math.round(104 + (Math.max(104, Math.min(180, flick.width * 0.45)) - 104) * Math.min(1, (root.surfaceScale - 1.0) / 0.25))
                         : 104
@@ -299,13 +646,36 @@ Rectangle {
                         opacity: mapThumb.front === mapB ? 1 : 0
                         onLoaded: if (mapThumb.next === mapB) mapThumb.front = mapB
                     }
+                    // Where the camera looked. North is up on the map.
+                    Canvas {
+                        objectName: "infoDirection"
+                        visible: root.shown.direction !== undefined
+                        width: 88
+                        height: 88
+                        x: mapThumb.width / 2 - 44
+                        y: mapThumb.height / 2 - 44
+                        rotation: root.shown.direction || 0
+                        readonly property color tint: root.accent
+                        onTintChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d")
+                            ctx.reset()
+                            ctx.fillStyle = Qt.rgba(tint.r, tint.g, tint.b, 0.45)
+                            ctx.beginPath()
+                            ctx.moveTo(44, 44)
+                            ctx.arc(44, 44, 44, -Math.PI / 2 - 0.42, -Math.PI / 2 + 0.42)
+                            ctx.closePath()
+                            ctx.fill()
+                        }
+                    }
                     Rectangle {
+                        objectName: "infoPin"
                         width: 12
                         height: 12
                         radius: 6
                         x: mapThumb.width / 2 - 6
                         y: mapThumb.height / 2 - 6
-                        color: root.themeObj ? root.themeObj.accent : "gold"
+                        color: root.accent
                         border.color: root.themeObj ? root.themeObj.background : "black"
                         border.width: 2
                     }
@@ -320,7 +690,6 @@ Rectangle {
                 }
 
                 RowLayout {
-                    visible: root.hasLocation
                     Layout.fillWidth: true
                     spacing: 8
                     Label {
@@ -331,31 +700,43 @@ Rectangle {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                     }
-                    Button {
-                        id: copyGps
+                    CopyButton {
                         objectName: "infoCopyGps"
-                        text: { const _lang = root.languageKey; return qsTr("Copy") }
-                        focusPolicy: Qt.NoFocus
-                        implicitHeight: 24
-                        leftPadding: 8
-                        rightPadding: 8
-                        topPadding: 0
-                        bottomPadding: 0
-                        font.pixelSize: 11
-                        background: Rectangle {
-                            radius: Math.min(4, root.cornerRadius)
-                            color: copyGps.down ? root.line : "transparent"
-                            border.color: root.line
-                        }
-                        contentItem: Label {
-                            text: copyGps.text
-                            font: copyGps.font
-                            color: root.fg
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
                         Accessible.name: qsTr("Copy coordinates")
                         onClicked: root.copyCoordinates()
+                    }
+                }
+
+                LinkButton {
+                    objectName: "infoThatDay"
+                    visible: root.shown.thatDay > 1
+                    implicitHeight: 22
+                    text: { const _lang = root.languageKey; return qsTr("%Ln photos here that day", "", root.shown.thatDay || 0) }
+                    onClicked: root.openTown(root.shown.town, root.shown.day, root.shown.day)
+                }
+                Flow {
+                    objectName: "infoYears"
+                    visible: root.years.length > 0
+                    Layout.fillWidth: true
+                    spacing: 6 // also between the lines, so the rest of the gap in one is padding
+                    Label {
+                        height: 22
+                        rightPadding: 6
+                        text: { const _lang = root.languageKey; return qsTr("Also here in") }
+                        color: root.muted
+                        font.pixelSize: 13
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    Repeater {
+                        model: root.years
+                        delegate: LinkButton {
+                            required property int modelData
+                            objectName: "infoYear"
+                            implicitHeight: 22
+                            rightPadding: 6
+                            text: String(modelData)
+                            onClicked: root.openTown(root.shown.town, modelData * 10000 + 101, modelData * 10000 + 1231)
+                        }
                     }
                 }
             }
@@ -370,6 +751,7 @@ Rectangle {
                 SectionTitle { text: { const _lang = root.languageKey; return qsTr("Camera") } }
                 Label {
                     textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignLeft
                     text: root.shown.camera || ""
                     visible: text !== ""
                     color: root.fg
@@ -379,6 +761,7 @@ Rectangle {
                 }
                 Label {
                     textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignLeft
                     text: root.shown.lens || ""
                     visible: text !== ""
                     color: root.muted
@@ -432,61 +815,91 @@ Rectangle {
                 }
             }
 
-            // ---- File ----
+            // ---- Cameras of those selected ----
+            ColumnLayout {
+                objectName: "infoCameras"
+                visible: root.cameras.length > 0
+                Layout.fillWidth: true
+                spacing: 3
+                Divider {}
+                SectionTitle { text: { const _lang = root.languageKey; return qsTr("Cameras") } }
+                Repeater {
+                    model: root.cameras
+                    delegate: InfoRow {
+                        required property var modelData
+                        objectName: "infoCameraRow"
+                        label: modelData.name
+                        value: modelData.count.toLocaleString(Qt.locale(), "f", 0)
+                    }
+                }
+            }
+
+            // ---- File: its name, and the rest on demand ----
             ColumnLayout {
                 visible: root.hasSubject && !root.multi
                 Layout.fillWidth: true
                 spacing: 3
                 Divider {}
-                SectionTitle { text: { const _lang = root.languageKey; return qsTr("File") } }
-                Label {
-                    objectName: "infoFilename"
-                    textFormat: Text.PlainText
-                    text: root.shown.filename || ""
-                    visible: text !== ""
-                    color: root.fg
-                    font.pixelSize: 13
+                PanelButton {
+                    id: fileButton
+                    objectName: "infoFile"
                     Layout.fillWidth: true
-                    wrapMode: Text.WrapAnywhere
-                }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Size") } value: root.shown.sizeText || "" }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Format") } value: root.shown.formatText || "" }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Duration") } value: root.shown.durationText || "" }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Added") } value: root.shown.addedText || "" }
-                InfoRow {
-                    label: { const _lang = root.languageKey; return qsTr("Status") }
-                    value: {
-                        const _lang = root.languageKey
-                        const d = root.shown
-                        const f = []
-                        if (d.isFavorite) f.push(qsTr("Favorite"))
-                        if (d.isLivePhoto) f.push(qsTr("Live Photo"))
-                        if (d.isEdited) f.push(qsTr("Edited"))
-                        return f.join(", ")
+                    implicitHeight: 24
+                    text: { const _lang = root.languageKey; return root.shown.filename || qsTr("File") }
+                    Accessible.description: fileMore.text
+                    onClicked: root.fileToggled()
+                    contentItem: RowLayout {
+                        spacing: 12
+                        Label {
+                            objectName: "infoFilename"
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            horizontalAlignment: Text.AlignLeft
+                            text: fileButton.text
+                            color: root.fg
+                            font: fileButton.font
+                            elide: Text.ElideMiddle
+                        }
+                        Label {
+                            id: fileMore
+                            text: { const _lang = root.languageKey; return root.fileOpen ? qsTr("Less") : qsTr("Details") }
+                            color: root.muted
+                            font: fileButton.font
+                        }
                     }
                 }
-            }
-
-            // ---- Library ----
-            ColumnLayout {
-                visible: root.hasSubject && !root.multi && (!!root.shown.library || !!root.shown.albums)
-                Layout.fillWidth: true
-                spacing: 3
-                Divider {}
-                SectionTitle { text: { const _lang = root.languageKey; return qsTr("Library") } }
-                Label {
-                    objectName: "infoLibrary"
-                    text: {
-                        const _lang = root.languageKey
-                        if (root.shown.library === "shared") return qsTr("Shared Library")
-                        if (root.shown.library === "personal") return qsTr("Personal Library")
-                        return ""
+                ColumnLayout {
+                    objectName: "infoFileDetails"
+                    visible: root.fileOpen
+                    Layout.fillWidth: true
+                    spacing: 3
+                    InfoRow { label: { const _lang = root.languageKey; return qsTr("Size") } value: root.shown.sizeText || "" }
+                    InfoRow { label: { const _lang = root.languageKey; return qsTr("Format") } value: root.shown.formatText || "" }
+                    InfoRow { label: { const _lang = root.languageKey; return qsTr("Duration") } value: root.shown.durationText || "" }
+                    InfoRow { label: { const _lang = root.languageKey; return qsTr("Added") } value: root.shown.addedText || "" }
+                    InfoRow {
+                        label: { const _lang = root.languageKey; return qsTr("Status") }
+                        value: {
+                            const _lang = root.languageKey
+                            const d = root.shown
+                            const f = []
+                            if (d.isFavorite) f.push(qsTr("Favorite"))
+                            if (d.isLivePhoto) f.push(qsTr("Live Photo"))
+                            if (d.isEdited) f.push(qsTr("Edited"))
+                            return f.join(", ")
+                        }
                     }
-                    visible: text !== ""
-                    color: root.fg
-                    font.pixelSize: 13
+                    InfoRow {
+                        objectName: "infoLibrary"
+                        label: { const _lang = root.languageKey; return qsTr("Library") }
+                        value: {
+                            const _lang = root.languageKey
+                            if (root.shown.library === "shared") return qsTr("Shared Library")
+                            if (root.shown.library === "personal") return qsTr("Personal Library")
+                            return ""
+                        }
+                    }
                 }
-                InfoRow { label: { const _lang = root.languageKey; return qsTr("Albums") } value: root.shown.albums || "" }
             }
         }
     }

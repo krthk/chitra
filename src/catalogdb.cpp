@@ -53,40 +53,6 @@ QString viewFilterSql(const CatalogFilter &filter, QLatin1String prefix) {
 
 namespace {
 
-// The photos' keys as json_each() reads them: [["source_id","asset_id"],...]. Written directly, so that a search's read
-// of 174,000 photos spends 7 ms on it rather than 100 with QJsonDocument (#864), and nothing is kept between reads.
-std::string keysJson(const PhotoKeys &keys) {
-    std::string out;
-    out.reserve(size_t(keys.size()) * 48 + 2);
-    const auto quoted = [&out](std::string_view text) {
-        out += '"';
-        for (const char c : text) {
-            if (c == '"' || c == '\\') {
-                out += '\\';
-                out += c;
-            } else if (static_cast<unsigned char>(c) < 0x20) {
-                static constexpr char hex[] = "0123456789abcdef";
-                out += "\\u00";
-                out += hex[c >> 4];
-                out += hex[c & 15];
-            } else {
-                out += c;
-            }
-        }
-        out += '"';
-    };
-    out += '[';
-    for (qsizetype at = 0; at < keys.size(); ++at) {
-        out += at == 0 ? "[" : ",[";
-        quoted(keys.source(at));
-        out += ',';
-        quoted(keys.id(at));
-        out += ']';
-    }
-    out += ']';
-    return out;
-}
-
 QString columnText(sqlite3_stmt *stmt, int col) {
     const unsigned char *text = sqlite3_column_text(stmt, col);
     return text ? QString::fromUtf8(reinterpret_cast<const char *>(text)) : QString();
@@ -816,7 +782,7 @@ bool CatalogDb::streamGridAssets(const CatalogFilter &filter, qint64 afterRowid,
     sqlite3_stmt *stmt = nullptr;
     if (!readOkLocked(sqlite3_prepare_v2(m_db, sqlUtf8.constData(), int(sqlUtf8.size()), &stmt, nullptr)))
         return false;
-    const std::string hits = filter.hits ? keysJson(filter.hits->keys) : std::string();
+    const std::string hits = filter.hits ? filter.hits->keys.json() : std::string();
     if (filter.hits)
         sqlite3_bind_text(stmt, 5, hits.data(), int(hits.size()), SQLITE_STATIC); // stmt is done with before hits is
     const QByteArray srcUtf8 = filter.sourceId.toUtf8();
@@ -1100,7 +1066,7 @@ QString CatalogDb::mergedInto(const QHash<QString, QString> &targets, const QStr
     return id;
 }
 
-QVector<NamedPerson> CatalogDb::loadNamedPeople() const {
+QVector<NamedPerson> CatalogDb::loadNamedPeople(QHash<QString, QString> *merged) const {
     QMutexLocker locker(&m_mutex);
     QVector<NamedPerson> out;
     sqlite3_stmt *stmt = nullptr;
@@ -1128,8 +1094,11 @@ QVector<NamedPerson> CatalogDb::loadNamedPeople() const {
     QHash<QString, QStringList> sources;
     for (auto it = targets.cbegin(); it != targets.cend(); ++it) {
         if (!it->isEmpty()) {
-            if (const QString into = mergedInto(targets, it.key()); into != it.key())
+            if (const QString into = mergedInto(targets, it.key()); into != it.key()) {
                 sources[into] << it.key();
+                if (merged)
+                    merged->insert(it.key(), into);
+            }
         }
     }
     if (!readOkLocked(sqlite3_prepare_v2(m_db,
@@ -1249,7 +1218,10 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library li
     // per album instead, taking hundreds of ms on large multi-album libraries (#perf).
     QString sql = QStringLiteral(
         "SELECT al.source_id, al.album_id, al.zone_name, al.kind, al.title, al.parent_id, "
-        "       al.position, al.sort_ascending, al.cover_asset_id, "
+        "       al.position, al.sort_ascending, "
+        // Not the picture of a photo that was hidden or deleted since.
+        "       CASE WHEN EXISTS (SELECT 1 FROM assets v WHERE v.source_id = al.source_id AND v.asset_id = al.cover_asset_id "
+        "                         AND (v.is_deleted = 1 OR v.is_hidden = 1)) THEN '' ELSE al.cover_asset_id END, "
         "       CASE WHEN al.kind = 'folder' THEN 0 ELSE COALESCE(c.n, 0) END, "
         "       CASE WHEN al.kind = 'folder' THEN 0 ELSE COALESCE(c.last_ms, 0) END, "
         "       al.updated_epoch_ms, al.can_post "
@@ -1458,51 +1430,6 @@ int CatalogDb::countGeoAssets(Library library) const {
         count = sqlite3_column_int(stmt, 0);
     readOkLocked(sqlite3_finalize(stmt));
     return count;
-}
-
-CatalogDb::AssetExtras CatalogDb::loadAssetExtras(const QString &sourceId, const QString &assetId,
-                                                 bool withAlbums) const {
-    QMutexLocker locker(&m_mutex);
-    AssetExtras out;
-    if (!m_db)
-        return out;
-    const QByteArray s = sourceId.toUtf8();
-    const QByteArray a = assetId.toUtf8();
-
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(m_db,
-                           "SELECT latitude, longitude, edited_checksum FROM assets WHERE source_id = ?1 AND asset_id = ?2 LIMIT 1;",
-                           -1, &stmt, nullptr) != SQLITE_OK)
-        return out;
-    sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, a.constData(), a.size(), SQLITE_TRANSIENT);
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
-        out.found = true;
-        if (sqlite3_column_type(stmt, 0) != SQLITE_NULL && sqlite3_column_type(stmt, 1) != SQLITE_NULL) {
-            out.latitude = sqlite3_column_double(stmt, 0);
-            out.longitude = sqlite3_column_double(stmt, 1);
-        }
-        out.editedChecksum = columnText(stmt, 2);
-    }
-    sqlite3_finalize(stmt);
-    if (!out.found || !withAlbums)
-        return out;
-
-    // idx_album_assets_asset covers (source_id, asset_id).
-    if (sqlite3_prepare_v2(m_db,
-                           "SELECT al.title FROM album_assets aa "
-                           "JOIN albums al ON al.source_id = aa.source_id AND al.album_id = aa.album_id "
-                           "WHERE aa.source_id = ?1 AND aa.asset_id = ?2 AND al.is_deleted = 0 "
-                           "  AND al.kind != 'folder' AND al.title != '' "
-                           "ORDER BY al.title COLLATE NOCASE;",
-                           -1, &stmt, nullptr) != SQLITE_OK)
-        return out;
-    sqlite3_bind_text(stmt, 1, s.constData(), s.size(), SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, a.constData(), a.size(), SQLITE_TRANSIENT);
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-        out.albumTitles.push_back(columnText(stmt, 0));
-    sqlite3_finalize(stmt);
-    return out;
 }
 
 QVector<CatalogDb::Contributor> CatalogDb::loadContributors(const QString &sourceId, const QString &assetId) const {

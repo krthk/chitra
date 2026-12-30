@@ -67,6 +67,9 @@
   "%Ln photos deleted": {
     "other": "已删除 %Ln 张照片"
   },
+  "%Ln photos here that day": {
+    "other": "当天在此处的 %Ln 张照片"
+  },
   "%Ln photos in view": {
     "other": "当前视图中有 %Ln 张照片"
   },
@@ -216,6 +219,7 @@
   "All available photos are indexed.": "所有可用照片均已索引。",
   "Allow changes to iCloud": "允许更改 iCloud",
   "Already in “%1”.": "已在“%1”中。",
+  "Also here in": "其他年份也在此处",
   "Animated": "动图",
   "Another app wants to create this album in iCloud with %Ln items.": {
     "other": "另一个程序请求在 iCloud 中创建此相簿，包含 %Ln 个项目。"
@@ -245,6 +249,7 @@
   "Cache limit": "缓存上限",
   "Camera": "相机",
   "Camera: %1": "相机：%1",
+  "Cameras": "相机",
   "Cancel": "取消",
   "Cancel Adding": "取消添加",
   "Cancel signs you out and keeps the old library, so you can still browse it offline.": "“取消”会退出当前登录并保留旧图库，以便你仍可离线浏览。",
@@ -309,6 +314,7 @@
   },
   "Copied coordinates": "已复制坐标",
   "Copied photo to clipboard": "已将照片复制到剪贴板",
+  "Copied text": "已拷贝文本",
   "Copied video to clipboard": "已将视频复制到剪贴板",
   "Copy": "复制",
   "Copy %Ln Photos": {
@@ -317,6 +323,7 @@
   "Copy Diagnostics": "复制诊断信息",
   "Copy coordinates": "复制坐标",
   "Copy photo or video to clipboard": "将照片或视频复制到剪贴板",
+  "Copy text": "拷贝文本",
   "Couldn’t add these files to iCloud.": "无法将这些文件添加到 iCloud。",
   "Couldn’t clear the old library. See Diagnostics for details.": "无法清除旧图库。详情请查看“诊断”。",
   "Couldn’t connect Chitra to %1 or %2.": "无法将 Chitra 连接到 %1 或 %2。",
@@ -347,6 +354,7 @@
   "Couldn’t open %1. %2": "无法打开 %1。%2",
   "Couldn’t open %1. Is there an app for text files?": "无法打开 %1。是否已安装文本文件应用？",
   "Couldn’t open the file picker: %1": "无法打开文件选择器：%1",
+  "Couldn’t open the link. Is there an app for it?": "无法打开链接。是否有可打开它的 App？",
   "Couldn’t play this video.": "无法播放此视频。",
   "Couldn’t play this video. %1": "无法播放此视频。%1",
   "Couldn’t prepare the photos for dragging.": "无法准备要拖移的照片。",
@@ -402,6 +410,7 @@
   "Delete…": "删除…",
   "Deselect": "取消选择",
   "Deselect Day": "取消选择当天",
+  "Details": "详细信息",
   "Diagnostics": "诊断",
   "Diagnostics & Cache": "诊断与缓存",
   "Diagnostics and cache": "诊断与缓存",
@@ -566,6 +575,7 @@
   "Large (2048 px)": "大 (2048 px)",
   "Larger, smaller or automatic thumbnails": "放大、缩小缩略图或设为自动",
   "Last Updated": "上次更新",
+  "Less": "收起",
   "Letter": "信纸",
   "Library": "图库",
   "Library on this computer": "这台电脑上的图库",
@@ -689,6 +699,7 @@
   "Photos with a location appear here as your library syncs.": "随着图库同步，带位置信息的照片会显示在这里。",
   "Photos you open still download": "打开的照片仍会下载",
   "Pinned": "已固定",
+  "Place": "地点",
   "Place: %1": "地点：%1",
   "Places": "地点",
   "Play": "播放",
@@ -803,7 +814,9 @@
   "Shared Albums": "共享相簿",
   "Shared Library": "共享图库",
   "Show": "显示",
+  "Show All": "显示全部",
   "Show Both Libraries": "显示两个图库",
+  "Show Less": "显示更少",
   "Show account and sync details": "显示账户和同步详情",
   "Show in Places": "在“地点”中显示",
   "Show newest photos": "显示最新照片",
@@ -890,6 +903,7 @@
   "Syncing your library…": "正在同步你的图库…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "同步、上传和索引会在后台完成，之后 Chitra 退出。",
   "TIFF": "TIFF",
+  "Text": "文本",
   "Text in photos: %1": "照片中的文字：%1",
   "That code isn’t right. Try again.": "验证码不正确。请重试。",
   "The app chooser couldn’t be opened.": "无法打开应用选择器。",
@@ -931,6 +945,7 @@
   "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "%1 起的缩略图会保留。更早的缩略图会在查看时重新下载。",
   "Time-lapse": "延时摄影",
   "Today": "今天",
+  "Together": "合影",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "这些照片中有太多尚未下载，无法直接拖移。请减少拖移数量，或使用“导出”。",
   "Too many photos to copy at once. Export them instead.": "照片太多，无法一次拷贝。请改用导出。",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "可以试试日期、地点、相簿或视频等类型。在你自己的图库中，还可以按照片内容搜索。",
@@ -994,6 +1009,9 @@
   "Zoom the map": "缩放地图",
   "Zoom to Fit": "缩放以适合窗口",
   "Zoom to fit, then close": "缩放以适合窗口，再关闭",
+  "all %Ln": {
+    "other": "全部 %Ln 张"
+  },
   "and": "且",
   "and %1": "且 %1",
   "iCloud Photos for Linux": "适用于 Linux 的 iCloud 照片",
@@ -1019,6 +1037,9 @@
   "iCloud sign-in expired": "iCloud 登录已过期",
   "iCloud status: %1": "iCloud 状态：%1",
   "iCloud sync unavailable": "iCloud 同步不可用",
+  "in %Ln": {
+    "other": "%Ln 张"
+  },
   "or": "或",
   "or %1": "或 %1",
   "photos of “%1”": "“%1”的照片",

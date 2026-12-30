@@ -400,6 +400,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | File | Class | Domain |
 |---|---|---|
 | `tests/chitra_tests_browsing.cpp` | `BrowsingTests` | selection, go to date, history, info panel, EXIF |
+| `tests/chitra_tests_info.cpp` | `InfoTests` | what Info says of a photo or a selection: people, text, albums, town |
 | `tests/chitra_tests_catalog.cpp` | `CatalogTests` | catalog queries, row model, loader, albums, library filter |
 | `tests/chitra_tests_cli.cpp` | `CliTests` | command line, MCP, regions |
 | `tests/chitra_tests_export.cpp` | `ExportTests` | export, drag out, Open with, portals |
@@ -420,6 +421,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/ui_tests_sync.cpp` | `SyncUiTests` | sign-in and out, sync status, held deletions |
 | `tests/ui_tests_timeline.cpp` | `TimelineUiTests` | the timeline rail |
 | `tests/ui_tests_viewer.cpp` | `ViewerUiTests` | viewer, video, Info drawer, slideshow |
+| `tests/ui_tests_info.cpp` | `InfoUiTests` | Info drawer: people and the outline of their face, text, albums, map, summary |
 
 Add the test as a private slot of that class, with its `name_data()` beside it. Helpers,
 harnesses and fake services that classes share are in `tests/chitra_test_support.h` and

@@ -85,6 +85,10 @@
     "one": "%Ln foto verwijderd",
     "other": "%Ln foto's verwijderd"
   },
+  "%Ln photos here that day": {
+    "one": "%Ln foto hier die dag",
+    "other": "%Ln foto’s hier die dag"
+  },
   "%Ln photos in view": {
     "one": "%Ln foto in beeld",
     "other": "%Ln foto's in beeld"
@@ -273,6 +277,7 @@
   "All available photos are indexed.": "Alle beschikbare foto’s zijn geïndexeerd.",
   "Allow changes to iCloud": "Wijzigingen in iCloud toestaan",
   "Already in “%1”.": "Staat al in “%1”.",
+  "Also here in": "Ook hier in",
   "Animated": "Geanimeerd",
   "Another app wants to create this album in iCloud with %Ln items.": {
     "one": "Een ander programma vraagt om dit album met %Ln onderdeel in iCloud aan te maken.",
@@ -305,6 +310,7 @@
   "Cache limit": "Cachelimiet",
   "Camera": "Camera",
   "Camera: %1": "Camera: %1",
+  "Cameras": "Camera’s",
   "Cancel": "Annuleer",
   "Cancel Adding": "Toevoegen annuleren",
   "Cancel signs you out and keeps the old library, so you can still browse it offline.": "“Annuleer” logt je uit en bewaart de oude bibliotheek, zodat je die offline kunt blijven bekijken.",
@@ -373,6 +379,7 @@
   },
   "Copied coordinates": "Coördinaten gekopieerd",
   "Copied photo to clipboard": "Foto gekopieerd naar klembord",
+  "Copied text": "Tekst gekopieerd",
   "Copied video to clipboard": "Video gekopieerd naar klembord",
   "Copy": "Kopieer",
   "Copy %Ln Photos": {
@@ -382,6 +389,7 @@
   "Copy Diagnostics": "Kopieer diagnostiek",
   "Copy coordinates": "Kopieer coördinaten",
   "Copy photo or video to clipboard": "Kopieer foto of video naar klembord",
+  "Copy text": "Kopieer tekst",
   "Couldn’t add these files to iCloud.": "Kan deze bestanden niet toevoegen aan iCloud.",
   "Couldn’t clear the old library. See Diagnostics for details.": "Kan de oude bibliotheek niet wissen. Zie Diagnostiek voor details.",
   "Couldn’t connect Chitra to %1 or %2.": "Kan Chitra niet verbinden met %1 of %2.",
@@ -415,6 +423,7 @@
   "Couldn’t open %1. %2": "Kan %1 niet openen. %2",
   "Couldn’t open %1. Is there an app for text files?": "Kan %1 niet openen. Is er een app voor tekstbestanden?",
   "Couldn’t open the file picker: %1": "Kan bestandskiezer niet openen: %1",
+  "Couldn’t open the link. Is there an app for it?": "Kan de link niet openen. Is er een app voor?",
   "Couldn’t play this video.": "Kan deze video niet afspelen.",
   "Couldn’t play this video. %1": "Kan deze video niet afspelen. %1",
   "Couldn’t prepare the photos for dragging.": "Kan de foto's niet voorbereiden om te slepen.",
@@ -476,6 +485,7 @@
   "Delete…": "Verwijder…",
   "Deselect": "Deselecteer",
   "Deselect Day": "Deselecteer dag",
+  "Details": "Details",
   "Diagnostics": "Diagnostiek",
   "Diagnostics & Cache": "Diagnostiek & cache",
   "Diagnostics and cache": "Diagnostiek en cache",
@@ -656,6 +666,7 @@
   "Large (2048 px)": "Groot (2048 px)",
   "Larger, smaller or automatic thumbnails": "Grotere, kleinere of automatische miniaturen",
   "Last Updated": "Laatst bijgewerkt",
+  "Less": "Minder",
   "Letter": "Letter",
   "Library": "Bibliotheek",
   "Library on this computer": "Bibliotheek op deze computer",
@@ -780,6 +791,7 @@
   "Photos with a location appear here as your library syncs.": "Foto’s met een locatie verschijnen hier terwijl je bibliotheek synchroniseert.",
   "Photos you open still download": "Foto’s die je opent worden nog gedownload",
   "Pinned": "Vastgezet",
+  "Place": "Plaats",
   "Place: %1": "Plaats: %1",
   "Places": "Plaatsen",
   "Play": "Speel af",
@@ -904,7 +916,9 @@
   "Shared Albums": "Gedeelde albums",
   "Shared Library": "Gedeelde bibliotheek",
   "Show": "Tonen",
+  "Show All": "Toon alles",
   "Show Both Libraries": "Toon beide bibliotheken",
+  "Show Less": "Toon minder",
   "Show account and sync details": "Toon account- en synchronisatiedetails",
   "Show in Places": "Toon in Plaatsen",
   "Show newest photos": "Toon nieuwste foto's",
@@ -995,6 +1009,7 @@
   "Syncing your library…": "Je bibliotheek synchroniseren…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "Synchronisatie, uploads en indexeren worden op de achtergrond afgemaakt, daarna sluit Chitra af.",
   "TIFF": "TIFF",
+  "Text": "Tekst",
   "Text in photos: %1": "Tekst in foto’s: %1",
   "That code isn’t right. Try again.": "Die code klopt niet. Probeer het opnieuw.",
   "The app chooser couldn’t be opened.": "Kan de appkiezer niet openen.",
@@ -1036,6 +1051,7 @@
   "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "Miniaturen vanaf %1 blijven bewaard. Oudere worden opnieuw gedownload als je ze bekijkt.",
   "Time-lapse": "Time-lapse",
   "Today": "Vandaag",
+  "Together": "Samen",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Te veel van deze foto's moeten nog worden gedownload om ze te slepen. Sleep er minder of gebruik Exporteer.",
   "Too many photos to copy at once. Export them instead.": "Te veel foto’s om in één keer te kopiëren. Exporteer ze in plaats daarvan.",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Probeer een datum, een plaats, een album of een type, zoals video’s. In je eigen bibliotheek kun je ook zoeken op wat er op je foto’s staat.",
@@ -1101,6 +1117,10 @@
   "Zoom the map": "In- of uitzoomen op de kaart",
   "Zoom to Fit": "Passend maken",
   "Zoom to fit, then close": "Passend zoomen, daarna sluiten",
+  "all %Ln": {
+    "one": "alle %Ln",
+    "other": "alle %Ln"
+  },
   "and": "en",
   "and %1": "en %1",
   "iCloud Photos for Linux": "iCloud-foto's voor Linux",
@@ -1129,6 +1149,10 @@
   "iCloud sign-in expired": "iCloud-aanmelding verlopen",
   "iCloud status: %1": "iCloud-status: %1",
   "iCloud sync unavailable": "iCloud-synchronisatie niet beschikbaar",
+  "in %Ln": {
+    "one": "in %Ln",
+    "other": "in %Ln"
+  },
   "or": "of",
   "or %1": "of %1",
   "photos of “%1”": "foto’s van ‘%1’",

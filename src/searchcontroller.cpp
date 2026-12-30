@@ -481,7 +481,27 @@ void SearchController::showUnlocated() {
 }
 
 void SearchController::openPerson(const QString &personId, const QString &name) {
-    start(SearchQuery{{SearchChip{SearchChip::Person, name, name, {personId}}}, {}});
+    openTogether({QVariantMap{{QStringLiteral("id"), personId}, {QStringLiteral("name"), name}}});
+}
+
+void SearchController::openTogether(const QVariantList &people) {
+    SearchQuery query;
+    for (const QVariant &person : people) {
+        const QVariantMap p = person.toMap();
+        const QString name = p.value(QStringLiteral("name")).toString();
+        query.chips.append(SearchChip{SearchChip::Person, name, name, {p.value(QStringLiteral("id")).toString()}});
+    }
+    start(query);
+}
+
+void SearchController::openTown(const QString &town, int firstDay, int lastDay) {
+    if (town.isEmpty() || !dateOf(firstDay).isValid() || !dateOf(lastDay).isValid())
+        return;
+    // As the search field calls it, once it has read the towns.
+    const std::optional<SearchChip> known = m_names ? m_names->town(town) : std::nullopt;
+    SearchChip place = known.value_or(SearchChip{SearchChip::Place, town, {}, {town}, 0, 0, SearchChip::kTown});
+    place.typed = place.label;
+    start(SearchQuery{{place, dateChip(firstDay, lastDay, QLocale())}, {}});
 }
 
 void SearchController::rerun() {

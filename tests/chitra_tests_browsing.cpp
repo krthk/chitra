@@ -107,7 +107,14 @@ private slots:
         d = info->details();
         QCOMPARE(d.value("place").toString(), QString("Lisbon"));
         QCOMPARE(d.value("gpsText").toString(), QString("38.7139° N, 9.1334° W"));
-        QCOMPARE(d.value("albums").toString(), QString("Lisbon 2025")); // not the folder, not the deleted album
+        QVERIFY(!d.contains("albums") && !d.contains("camera")); // for the drawer
+        info->setOpen(true);
+        QVERIFY(!info->details().value("ready").toBool());
+        QTRY_VERIFY(info->details().value("ready").toBool());
+        d = info->details();
+        QCOMPARE(d.value("place").toString(), QString("Lisbon"));
+        QCOMPARE(d.value("albums").toList().size(), 1); // not the folder, not the deleted album
+        QCOMPARE(d.value("albums").toList().first().toMap().value("name").toString(), QString("Lisbon 2025"));
         QCOMPARE(d.value("camera").toString(), QString("Apple iPhone 16 Pro"));
         QCOMPARE(d.value("shutter").toString(), QString("1/120 s"));
 
@@ -136,6 +143,7 @@ private slots:
         QTRY_COMPARE(info->details().value("camera").toString(), QString("Apple iPhone 16 Pro"));
 
         // Closing the viewer with the drawer closed stops describing anything.
+        info->setOpen(false);
         backend.closeViewer();
         QVERIFY(info->details().isEmpty());
     }
@@ -513,7 +521,7 @@ private slots:
         QThreadPool pool;
         {
             chitra::SettingsStore settings(dir.filePath("settings.ini"), &pool);
-            chitra::InfoPanel info(nullptr, nullptr, &settings);
+            chitra::InfoPanel info({}, {}, &settings);
             QVERIFY(!info.isOpen());
             info.setPeekHoldMs(60 * 60 * 1000); // every release is a tap
             info.keyPressed();
@@ -538,7 +546,7 @@ private slots:
             QVERIFY(info.isOpen());
         }
         chitra::SettingsStore settings(dir.filePath("settings.ini"), &pool);
-        chitra::InfoPanel again(nullptr, nullptr, &settings);
+        chitra::InfoPanel again({}, {}, &settings);
         QVERIFY(again.isOpen()); // remembered across launches
     }
 
@@ -1504,8 +1512,10 @@ private slots:
         QTRY_COMPARE(backend.totalCount(), 1);
         backend.openViewer(0);
         chitra::InfoPanel *info = backend.info();
+        info->setOpen(true);
+        const auto album = [&] { return info->details().value("albums").toList().value(0).toMap().value("name").toString(); };
         QTRY_VERIFY(info->details().value(QStringLiteral("ready")).toBool());
-        QCOMPARE(info->details().value(QStringLiteral("albums")).toString(), QString("Trips"));
+        QCOMPARE(album(), QString("Trips"));
         const QString enDate = info->details().value(QStringLiteral("dateText")).toString();
         const QString enViewerDate = backend.viewerAsset().value(QStringLiteral("dateText")).toString();
 
@@ -1521,7 +1531,7 @@ private slots:
         QVERIFY2(jaDate.contains(QStringLiteral("2026")), qPrintable(jaDate));
         QVERIFY2(jaViewerDate != enViewerDate, qPrintable(enViewerDate + " vs " + jaViewerDate));
         QVERIFY(info->details().value(QStringLiteral("ready")).toBool());
-        QCOMPARE(info->details().value(QStringLiteral("albums")).toString(), QString("Trips"));
+        QCOMPARE(album(), QString("Trips"));
 
         chitra::LightAsset b = a;
         b.assetId = QStringLiteral("p2");

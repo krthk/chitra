@@ -149,6 +149,7 @@ ApplicationWindow {
                                                  || sidebar.takesReturn(activeFocusItem)
                                                  || sidebarResizeHandle.activeFocus
                                                  || scrubberRail.activeFocus || unlocatedButton.activeFocus
+                                                 || (infoDrawer.activeFocus && !(infoDrawer.item as InfoPanel)?.textFocused)
     function focusVisibleContent() {
         if (win.inPeople && win.activePeopleView) {
             win.activePeopleView.takeFocus()
@@ -166,6 +167,8 @@ ApplicationWindow {
         firstGPressMs = 0
         if (scrubberRail && scrubberRail.activeFocus
                 && (!activeFocusItem || activeFocusItem === scrubberRail))
+            win.focusVisibleContent()
+        else if (infoDrawer && activeFocusItem === infoDrawer) // the same, with a row of the Info panel
             win.focusVisibleContent()
     }
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened || applicationMenu.opened
@@ -5272,6 +5275,7 @@ ApplicationWindow {
                     setVideoMuted: win.setVideoMuted
                     dragGhost: dragOutGhost
                     dropArea: uploadDrop
+                    litPerson: (infoDrawer.item as InfoPanel)?.litPerson ?? null
                     onLeaveRequested: win.leaveViewer()
                     onMoreMenuToggled: function(button) { win.toggleViewerMoreMenu(button) }
                     onContextMenuRequested: function(sceneX, sceneY, fromKeyboard) {
@@ -5331,8 +5335,24 @@ ApplicationWindow {
                     lightTheme: theme.light
                     languageKey: translator.language
                     surfaceScale: win.surfaceScale
+                    fileOpen: Boolean(backend.info?.fileOpen)
                     onCopyCoordinates: backend.copyInfoCoordinates()
                     onShowOnMap: (latitude, longitude) => backend.showOnMap(latitude, longitude)
+                    onCopyText: text => backend.copyInfoText(text)
+                    onOpenLink: url => backend.openTextLink(url)
+                    onOpenPerson: (id, name) => backend.openPerson(id, name)
+                    onOpenTogether: people => backend.openTogether(people)
+                    onOpenAlbum: (sourceId, albumId) => backend.openAlbum(sourceId, albumId)
+                    onOpenTown: (town, firstDay, lastDay) => backend.openTown(town, firstDay, lastDay)
+                    onFileToggled: if (backend.info) backend.info.fileOpen = !backend.info.fileOpen
+                }
+                // A focused control that goes, with the next photo's details, takes no more keys.
+                Connections {
+                    target: infoDrawer.activeFocus ? win.activeFocusItem : null
+                    function onVisibleChanged() {
+                        if (win.activeFocusItem && !win.activeFocusItem.visible)
+                            win.focusVisibleContent()
+                    }
                 }
             }
         }

@@ -7,6 +7,7 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QRectF>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -144,7 +145,26 @@ public:
     bool hasStoredNames(bool *has);
     bool readNamedPeopleOf(const QHash<QByteArray, QString> &personNames, const QString &source, const QString &id,
                            QVector<PhotoPerson> *out);
+    struct NamedFace {
+        QString person; // id, as the build named the face: also of somebody merged into another since
+        double score = 0;
+        QRectF box; // in shares of the picture, upright; null when that isn't known
+    };
+    struct PhotoFaces {
+        QVector<NamedFace> faces; // in no order
+        double aspect = 0;        // width by height of the picture; 0: unknown
+        // What they were found in, for telling whether the photo changed since: as in IsCurrent.
+        qint64 imageKey = 0;
+        QString largerKey;
+    };
+    // The faces with a stored name in one photo, those of one person each by itself.
+    bool readNamedFaces(const QString &source, const QString &id, PhotoFaces *out);
+    // Calls `found` for each face with a stored name in `photos` (PhotoKeys::json()), by photo.
+    bool eachNamedFace(const std::string &photos, const std::function<void(qint64 photo, const QString &person)> &found);
+    // face_photos.image_key for the key of a photo's thumbnail: its checksum, or "source|asset".
+    static qint64 imageKeyOf(QByteArrayView thumbKey);
     bool hasFaces(bool *has);
+    bool hasText(bool *has); // some of the photos' text was read
 
     bool storedVector(const QString &source, const QString &id, QByteArray *vector);
 

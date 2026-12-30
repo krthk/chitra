@@ -342,7 +342,13 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_mapController.get(), &MapController::mapThumbnailsNeeded,
             this, &Backend::requestMapThumbnails);
 
-    m_info = std::make_unique<InfoPanel>(&m_db, &m_cache, m_settings.get());
+    m_info = std::make_unique<InfoPanel>(m_opts.dataDir, m_opts.cacheDir, m_settings.get());
+    m_info->setLibrary(m_library);
+    m_info->setAlbumCounter([this](const QString &sourceId, const QString &albumId) {
+        const auto album = std::find_if(m_albums.cbegin(), m_albums.cend(),
+                                        [&](const AlbumInfo &a) { return a.albumId == albumId && a.sourceId == sourceId; });
+        return album == m_albums.cend() ? -1 : album->itemCount;
+    });
     // The viewer header shows the place, so the subject follows a step at once (no frame with
     // stale text); selections can be large, so their summary is coalesced.
     connect(this, &Backend::viewerChanged, this, &Backend::updateInfoSubject);
@@ -350,7 +356,8 @@ void Backend::initialize(bool autoStartICloud) {
     connect(this, &Backend::viewChanged, this, &Backend::updateInfoSubject);
     connect(m_info.get(), &InfoPanel::openChanged, this, &Backend::updateInfoSubject);
     connect(this, &Backend::selectionChanged, this, &Backend::scheduleInfoUpdate);
-    connect(this, &Backend::catalogUpdated, this, &Backend::scheduleInfoUpdate);
+    // A selection's summary stays through a sync's batches: it is read again when people or albums change.
+    connect(this, &Backend::catalogUpdated, this, [this] { forgetInfo(false); });
     connect(this, &Backend::assetThumbReady, m_info.get(), &InfoPanel::thumbnailArrived);
     connect(this, &Backend::assetThumbReady, &m_thumbWatchers, &ThumbWatchers::arrived);
 
@@ -363,6 +370,7 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_townNames.get(), &TownNames::changed, this, [this] {
         if (m_search)
             m_search->catalogChanged(); // the towns it can read
+        forgetInfo();
     });
     if (m_opts.nameTowns)
         m_townNames->consider();
@@ -890,8 +898,7 @@ void Backend::initialize(bool autoStartICloud) {
         emit albumWaitingChanged();
     });
     connect(m_icloudSource.get(), &ICloudSource::albumsChanged, this, [this] {
-        if (m_info)
-            m_info->albumsChanged();
+        forgetInfo();
         if (m_loader)
             m_loader->startAlbumsRead(m_library);
         // While photos leave the open album, the answer right behind this one reads it again.
@@ -1610,6 +1617,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         const QStringList before = names(m_albums);
         m_albums = std::move(msg.albums);
         dropDeletedAlbums(); // this read may have begun before the deletion
+        if (m_info)
+            m_info->albumsCounted();
         if (m_search && names(m_albums) != before)
             m_search->catalogChanged();
         ++m_coverLookup; // what is still being looked up is for the list before
@@ -1756,6 +1765,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         m_namedPeople = counts.people;
         if (m_search)
             m_search->setNamed(m_namedPeople);
+        forgetInfo();
         if (m_people) {
             m_people->setNamed(m_namedPeople);
             if (m_activeView == QLatin1String("people") || m_people->isOpening())
@@ -2330,6 +2340,15 @@ void Backend::scheduleInfoUpdate() {
             updateInfoSubject();
         },
         Qt::QueuedConnection);
+}
+
+void Backend::forgetInfo(bool summary) {
+    if (!m_info)
+        return;
+    m_info->forget(summary);
+    if (summary)
+        m_infoSelectionRevision = -1;
+    scheduleInfoUpdate();
 }
 
 void Backend::updateInfoSubject() {
@@ -2964,6 +2983,8 @@ QString Backend::library() const {
 
 void Backend::saveLibrary(Library library) {
     m_library = library;
+    if (m_info)
+        m_info->setLibrary(library);
     if (m_search)
         m_search->setLibrary(library);
     if (m_people)
@@ -3040,6 +3061,11 @@ void Backend::openAlbum(const QString &sourceId, const QString &albumId) {
     if (m_activeView == QLatin1String("album") && m_activeAlbumSourceId == src && m_activeAlbumId == albumId) {
         cancelSearch(); // staying is a choice too
         emit searchLeft();
+        if (m_viewerOpen) { // from the Info panel
+            const NavEntry leaving = captureNav();
+            closeViewer();
+            commitNavigation(leaving);
+        }
         return;
     }
     QString title = albumId;
@@ -3157,6 +3183,7 @@ IndexJob *Backend::indexJob() {
                 m_people->refresh(); // also for Esc from one of them
             if (m_search)
                 m_search->indexChanged(); // the shelf's people
+            forgetInfo();
             // The covers of Years and Months on screen stay; the next to be made have the new scores.
             m_hasIndex = true; // it may have made one
             const bool waiting = m_looksState == Looks::Reading;
@@ -3226,6 +3253,24 @@ void Backend::showPeople() {
 
 void Backend::openPerson(const QString &personId, const QString &name) {
     search()->openPerson(personId, name);
+}
+
+void Backend::openTogether(const QVariantList &people) {
+    search()->openTogether(people);
+}
+
+void Backend::openTown(const QString &town, int firstDay, int lastDay) {
+    search()->openTown(town, firstDay, lastDay);
+}
+
+void Backend::openTextLink(const QString &address) {
+    // It comes from a photo: nothing that would start a program or open a file.
+    const QUrl url(address, QUrl::StrictMode);
+    static const QStringList kSchemes{QStringLiteral("http"), QStringLiteral("https"), QStringLiteral("mailto")};
+    if (!url.isValid() || !kSchemes.contains(url.scheme()))
+        return;
+    if (!openInDefaultApp(url))
+        setError(tr("Couldn’t open the link. Is there an app for it?"));
 }
 
 QObject *Backend::searchObject() {
@@ -3499,6 +3544,13 @@ void Backend::showOnMap(double latitude, double longitude) {
 void Backend::copyInfoCoordinates() {
     if (m_info && m_info->copyCoordinates())
         setNotice(tr("Copied coordinates"));
+}
+
+void Backend::copyInfoText(const QString &text) {
+    auto *mime = new QMimeData;
+    mime->setText(text); // and never as HTML, whatever it looks like
+    QGuiApplication::clipboard()->setMimeData(mime);
+    setNotice(tr("Copied text"));
 }
 
 void Backend::openMapView(bool autoFit) {

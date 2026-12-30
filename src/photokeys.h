@@ -17,6 +17,9 @@ public:
     qsizetype size() const { return qsizetype(m_ends.size()); }
     std::string_view source(qsizetype at) const { return text(2 * at); }
     std::string_view id(qsizetype at) const { return text(2 * at + 1); }
+    // As SQLite's json_each() reads them: [["source_id","asset_id"],...]. Written directly, so that a search's read of
+    // 174,000 photos spends 7 ms on it rather than 100 with QJsonDocument (#864), and nothing is kept between reads.
+    std::string json() const;
     // Its position, -1: not one of them. index() first, and again after more were added. The guess is
     // looked at first: the worker goes by date too, so it is mostly the one after the last.
     void index();

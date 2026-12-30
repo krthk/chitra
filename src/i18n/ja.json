@@ -67,6 +67,9 @@
   "%Ln photos deleted": {
     "other": "写真 %Ln 枚を削除しました"
   },
+  "%Ln photos here that day": {
+    "other": "この日にここで撮った写真 %Ln 枚"
+  },
   "%Ln photos in view": {
     "other": "表示中の写真 %Ln 枚"
   },
@@ -216,6 +219,7 @@
   "All available photos are indexed.": "利用可能な写真はすべてインデックス済みです。",
   "Allow changes to iCloud": "iCloudへの変更を許可",
   "Already in “%1”.": "すでに「%1」にあります。",
+  "Also here in": "ほかにここで撮った年",
   "Animated": "アニメーション",
   "Another app wants to create this album in iCloud with %Ln items.": {
     "other": "別のプログラムが、%Ln 項目を含むこのアルバムをiCloudに作成しようとしています。"
@@ -245,6 +249,7 @@
   "Cache limit": "キャッシュ上限",
   "Camera": "カメラ",
   "Camera: %1": "カメラ: %1",
+  "Cameras": "カメラ",
   "Cancel": "キャンセル",
   "Cancel Adding": "追加をキャンセル",
   "Cancel signs you out and keeps the old library, so you can still browse it offline.": "「キャンセル」を選ぶとサインアウトし、古いライブラリを残すためオフラインで引き続き閲覧できます。",
@@ -309,6 +314,7 @@
   },
   "Copied coordinates": "座標をコピーしました",
   "Copied photo to clipboard": "写真をクリップボードにコピーしました",
+  "Copied text": "テキストをコピーしました",
   "Copied video to clipboard": "ビデオをクリップボードにコピーしました",
   "Copy": "コピー",
   "Copy %Ln Photos": {
@@ -317,6 +323,7 @@
   "Copy Diagnostics": "診断情報をコピー",
   "Copy coordinates": "座標をコピー",
   "Copy photo or video to clipboard": "写真またはビデオをクリップボードにコピー",
+  "Copy text": "テキストをコピー",
   "Couldn’t add these files to iCloud.": "これらのファイルをiCloudに追加できませんでした。",
   "Couldn’t clear the old library. See Diagnostics for details.": "古いライブラリを消去できませんでした。詳細は「診断」をご覧ください。",
   "Couldn’t connect Chitra to %1 or %2.": "Chitra を %1 にも %2 にも接続できませんでした。",
@@ -347,6 +354,7 @@
   "Couldn’t open %1. %2": "%1 を開けませんでした。%2",
   "Couldn’t open %1. Is there an app for text files?": "%1 を開けませんでした。テキストファイル用のアプリはありますか？",
   "Couldn’t open the file picker: %1": "ファイル選択ダイアログを開けませんでした: %1",
+  "Couldn’t open the link. Is there an app for it?": "リンクを開けませんでした。開けるアプリはありますか？",
   "Couldn’t play this video.": "このビデオを再生できませんでした。",
   "Couldn’t play this video. %1": "このビデオを再生できませんでした。%1",
   "Couldn’t prepare the photos for dragging.": "ドラッグ用に写真を準備できませんでした。",
@@ -402,6 +410,7 @@
   "Delete…": "削除…",
   "Deselect": "選択解除",
   "Deselect Day": "この日の選択を解除",
+  "Details": "詳細",
   "Diagnostics": "診断",
   "Diagnostics & Cache": "診断とキャッシュ",
   "Diagnostics and cache": "診断とキャッシュ",
@@ -566,6 +575,7 @@
   "Large (2048 px)": "大 (2048 px)",
   "Larger, smaller or automatic thumbnails": "サムネイルを大きく・小さく・自動にする",
   "Last Updated": "最終更新",
+  "Less": "閉じる",
   "Letter": "レター",
   "Library": "ライブラリ",
   "Library on this computer": "このコンピュータのライブラリ",
@@ -689,6 +699,7 @@
   "Photos with a location appear here as your library syncs.": "ライブラリが同期されると、位置情報のある写真がここに表示されます。",
   "Photos you open still download": "開いた写真は引き続きダウンロードされます",
   "Pinned": "固定",
+  "Place": "場所",
   "Place: %1": "場所: %1",
   "Places": "場所",
   "Play": "再生",
@@ -803,7 +814,9 @@
   "Shared Albums": "共有アルバム",
   "Shared Library": "共有ライブラリ",
   "Show": "表示",
+  "Show All": "すべて表示",
   "Show Both Libraries": "両方のライブラリを表示",
+  "Show Less": "表示を減らす",
   "Show account and sync details": "アカウントと同期の詳細を表示",
   "Show in Places": "場所で表示",
   "Show newest photos": "最新の写真を表示",
@@ -890,6 +903,7 @@
   "Syncing your library…": "ライブラリを同期中…",
   "Syncing, uploads and indexing finish in the background, then Chitra quits.": "同期、アップロード、インデックス作成をバックグラウンドで完了してから、Chitraが終了します。",
   "TIFF": "TIFF",
+  "Text": "テキスト",
   "Text in photos: %1": "写真内のテキスト: %1",
   "That code isn’t right. Try again.": "コードが正しくありません。もう一度お試しください。",
   "The app chooser couldn’t be opened.": "アプリ選択ダイアログを開けませんでした。",
@@ -931,6 +945,7 @@
   "Thumbnails from %1 onward are kept. Older ones download again as you view them.": "%1 以降のサムネイルは保持されます。それより古いものは、表示するときに再ダウンロードされます。",
   "Time-lapse": "タイムラプス",
   "Today": "今日",
+  "Together": "一緒の写真",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "ドラッグするには未ダウンロードの写真が多すぎます。点数を減らすか、「書き出す」を使用してください。",
   "Too many photos to copy at once. Export them instead.": "写真が多すぎて一度にコピーできません。代わりに書き出してください。",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "日付、場所、アルバム、またはビデオなどの種類で試してください。自分のライブラリなら、写真の内容でも検索できます。",
@@ -994,6 +1009,9 @@
   "Zoom the map": "地図を拡大／縮小",
   "Zoom to Fit": "ウィンドウに合わせる",
   "Zoom to fit, then close": "ウインドウに合わせてから閉じる",
+  "all %Ln": {
+    "other": "%Ln 枚すべて"
+  },
   "and": "かつ",
   "and %1": "かつ %1",
   "iCloud Photos for Linux": "Linux 向け iCloud 写真",
@@ -1019,6 +1037,9 @@
   "iCloud sign-in expired": "iCloudのサインインの期限が切れました",
   "iCloud status: %1": "iCloudステータス: %1",
   "iCloud sync unavailable": "iCloud同期を利用できません",
+  "in %Ln": {
+    "other": "%Ln 枚"
+  },
   "or": "または",
   "or %1": "または %1",
   "photos of “%1”": "「%1」の写真",

@@ -30,6 +30,7 @@ Item {
     required property var setVideoMuted
     required property var dragGhost
     required property var dropArea
+    required property var litPerson // InfoPanel's: whose face to outline, or null
 
     signal leaveRequested()
     signal moreMenuToggled(Item button)
@@ -644,6 +645,67 @@ Item {
                     sourceSize: outSize
                     visible: viewerZoom.detailSlot === 1 && status === Image.Ready && wanted !== ""
                     onStatusChanged: viewerZoom.noteDetailReady(1)
+                }
+
+                // The face of the person pointed at in the Info panel. Its box is of the picture the index looked at, so
+                // it is left out over one of another shape, and while a video or clip plays.
+                Loader {
+                    id: faceOutline
+                    objectName: "viewerFaceOutline"
+                    readonly property var person: viewerPage.litPerson
+                    active: Boolean(person) && person.key === viewerZoom.photoKey && !viewerPage.viewerIsVideo
+                            && !backend.viewerLivePlaying && !backend.slideshowRunning
+                            && (viewerImage.showingCurrent || viewerThumb.visible)
+                            && Math.abs(person.aspect * viewerZoom.contentH / viewerZoom.contentW - 1) < 0.03
+                    z: 3
+                    x: person ? viewerZoom.originX + person.box.x * viewerZoom.contentW * viewerZoom.zoomScale : 0
+                    y: person ? viewerZoom.originY + person.box.y * viewerZoom.contentH * viewerZoom.zoomScale : 0
+                    width: person ? person.box.width * viewerZoom.contentW * viewerZoom.zoomScale : 0
+                    height: person ? person.box.height * viewerZoom.contentH * viewerZoom.zoomScale : 0
+                    sourceComponent: Item {
+                        Rectangle { // against a photo of the accent's color
+                            anchors.fill: parent
+                            anchors.margins: -3
+                            color: "transparent"
+                            radius: Math.min(9, theme.radius)
+                            border.width: 4
+                            border.color: theme.background
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: -2
+                            color: "transparent"
+                            radius: Math.min(8, theme.radius)
+                            border.width: 2
+                            border.color: theme.accent
+                        }
+                        Rectangle {
+                            objectName: "viewerFaceName"
+                            // Beneath the face, or above where that is out of view.
+                            readonly property bool under: faceOutline.y + faceOutline.height + height + 8 <= viewerZoom.height
+                            width: Math.min(viewerZoom.width, faceName.implicitWidth + 16)
+                            height: 24
+                            x: Math.max(-faceOutline.x, Math.min(viewerZoom.width - faceOutline.x - width, (parent.width - width) / 2))
+                            y: under ? parent.height + 6 : -height - 6
+                            radius: Math.min(6, theme.radius)
+                            color: theme.colors.lighter_background || theme.background
+                            border.width: 1
+                            border.color: theme.colors.selection || theme.accent
+                            Label {
+                                id: faceName
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                textFormat: Text.PlainText
+                                text: faceOutline.person?.name ?? ""
+                                font.pixelSize: 12
+                                color: theme.foreground
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
                 }
 
                 Rectangle {
