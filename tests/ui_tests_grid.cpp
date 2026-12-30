@@ -1220,6 +1220,186 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         QCOMPARE(edge(second), focused);
     }
 
+    void tilesDrawInsideThemselves_data() {
+        QTest::addColumn<QString>("language");
+        QTest::newRow("en") << "en";
+        QTest::newRow("ru") << "ru"; // long day counts
+        QTest::newRow("ar") << "ar"; // right to left
+    }
+
+    // A clip on each tile makes the scene graph draw every tile in a batch of its own (#962), so tiles have
+    // none: what they show has to fit by itself. Every kind of tile, at every size, in the item tree and on
+    // the pixels: the gaps between the photos show the page.
+    void tilesDrawInsideThemselves() {
+        QFETCH(QString, language);
+        const auto seed = [](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!db.open() || !addICloudSource(db))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            const QList<QSize> shapes = {{96, 72}, {400, 100}, {100, 400}}; // ordinary, panorama, tall
+            QVector<chitra::LightAsset> assets;
+            QHash<QString, QString> files;
+            for (int i = 0; i < 72; ++i) {
+                const QSize shape = shapes.at(i % 3);
+                chitra::LightAsset a = photo(QStringLiteral("t%1").arg(i), QDate(2026, 12, 15), i);
+                a.width = shape.width();
+                a.height = shape.height();
+                a.flags = std::array{chitra::FlagNone, chitra::FlagVideo, chitra::FlagNone /* live, below */, chitra::FlagFavorite}[i / 3 % 4];
+                if (i % 5 == 0)
+                    a.flags |= chitra::FlagFavorite;
+                if (i % 4 != 3) { // the others keep their placeholder
+                    const QString path = QDir(rootDir).filePath(QStringLiteral("shape-%1.png").arg(i % 3));
+                    if (!saveSolidPng(path, QColor("#208050"), shape.width(), shape.height()))
+                        return false;
+                    if (a.isVideo()) { // seedAssets caches a video's file as the video, and no poster
+                        a.thumbChecksum = "poster-" + a.assetId;
+                        if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", fixtures::readFile(path)).isEmpty())
+                            return false;
+                    } else {
+                        files.insert(a.assetId, path);
+                    }
+                }
+                assets.push_back(a);
+            }
+            const qint64 expiry = QDateTime(QDate::currentDate().addDays(28), QTime(12, 0)).toMSecsSinceEpoch();
+            return fixtures::seedAssets(db, "icloud", assets, files)
+                && execCatalog(dataDir,
+                    "UPDATE assets SET duration_ms = 39599000 WHERE master_id IN (SELECT master_id FROM masters WHERE item_type = 'video');" // 10:59:59
+                    "UPDATE assets SET is_live_photo = 1 WHERE substr(asset_id, 2) / 3 % 4 = 2;"
+                    "UPDATE sources SET last_opened_epoch_ms = 1000;"
+                    "UPDATE assets SET added_epoch_ms = CASE WHEN substr(asset_id, 2) % 7 = 0 THEN 2000 ELSE 500 END;"
+                    "UPDATE assets SET is_deleted = 1, in_recently_deleted = 1, expunge_epoch_ms = " + QByteArray::number(expiry)
+                    + " WHERE substr(asset_id, 2) + 0 >= 36;");
+        };
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(ui.init("tile-bounds-" + language, language, false, seed));
+        QVERIFY(keepNewPhotosUnseen(ui.window));
+        auto *gridArea = named(ui.root, "gridArea");
+        auto *grid = named(ui.root, "gridList");
+        QVERIFY(gridArea && grid);
+        const QColor page = ui.theme->background();
+        // These float over the grid.
+        const QList<QQuickItem *> labels = {named(ui.root, "gridZoomHud"), named(ui.root, "denseDatePill")};
+        QVERIFY(!labels.contains(nullptr));
+
+        QSet<QString> drawn; // the kinds of content the checks below have seen
+        // What a tile shows beyond its own edges, and tiles that clip.
+        const auto outside = [&](QQuickItem *tile) {
+            QStringList wrong;
+            if (tile->clip())
+                wrong << "clips";
+            const std::function<void(QQuickItem *)> visit = [&](QQuickItem *item) {
+                for (QQuickItem *child : item->childItems()) {
+                    if (!child->isVisible() || child->opacity() <= 0)
+                        continue;
+                    // A text draws its content, which can be larger than the item. A Loader draws nothing
+                    // itself, and an emptied one keeps the size of what it held.
+                    const qreal w = qMax(child->width(), child->property("contentWidth").toReal());
+                    const qreal h = child->height();
+                    const QRectF area = child->mapRectToItem(tile, QRectF((child->width() - w) / 2, 0, w, h));
+                    if (!area.isEmpty() && !child->property("sourceComponent").isValid()
+                        && !tile->boundingRect().adjusted(-0.01, -0.01, 0.01, 0.01).contains(area))
+                        wrong << QStringLiteral("%1 at %2,%3 %4x%5").arg(child->objectName().isEmpty()
+                                     ? QString::fromLatin1(child->metaObject()->className()) : child->objectName())
+                                     .arg(area.x()).arg(area.y()).arg(area.width()).arg(area.height());
+                    if (!child->objectName().isEmpty())
+                        drawn.insert(child->objectName());
+                    visit(child);
+                }
+            };
+            visit(tile);
+            return wrong;
+        };
+        const auto check = [&](const QString &where) {
+            QTRY_VERIFY(!gridArea->property("zoomBusy").toBool());
+            QString wrong;
+            QTRY_VERIFY2(([&] {
+                wrong.clear();
+                const QImage frame = grabScene(ui.window);
+                const qreal gap = gridArea->property("tileGap").toReal();
+                QList<QQuickItem *> tiles;
+                findItem(grid, [&](QQuickItem *i) {
+                    if (i->property("compositeKey").isValid() && i->property("isFocused").isValid() && inViewport(i, grid))
+                        tiles << i;
+                    return false;
+                });
+                if (tiles.isEmpty())
+                    return false;
+                for (QQuickItem *tile : tiles) {
+                    const QString key = tile->property("compositeKey").toString();
+                    // A photo still loading at this size draws nothing yet, or what it was before.
+                    auto *thumb = named(tile, "tileThumbnail");
+                    if (key.mid(8).toInt() % 4 != 3
+                        && (!thumb || thumb->property("status").toInt() != 1 || thumb->opacity() < 1
+                            || thumb->property("renderedKey").toString() != key))
+                        wrong += key + ": not loaded; ";
+                    for (const QString &what : outside(tile))
+                        wrong += key + ": " + what + "; ";
+                    const QRectF r = tile->mapRectToScene(tile->boundingRect());
+                    for (qreal at = 0.05; at < 1; at += 0.1) {
+                        for (const QPointF &p : {QPointF(r.right() + gap / 2, r.y() + r.height() * at),
+                                                 QPointF(r.x() + r.width() * at, r.bottom() + gap / 2)}) {
+                            const QPoint px = (p * frame.devicePixelRatio()).toPoint();
+                            const bool covered = std::any_of(labels.begin(), labels.end(), [&](QQuickItem *label) {
+                                return label->isVisible() && sceneRect(label).contains(p);
+                            });
+                            if (!covered && sceneRect(grid).contains(p) && frame.rect().contains(px) && frame.pixelColor(px) != page)
+                                wrong += QStringLiteral("%1: %2 in the gap at %3,%4; ").arg(key, frame.pixelColor(px).name())
+                                             .arg(p.x() - r.x()).arg(p.y() - r.y());
+                        }
+                    }
+                }
+                return wrong.isEmpty();
+            })(), qPrintable(QStringLiteral("%1, tiles of %2 px: %3").arg(where).arg(gridArea->property("tileSize").toInt()).arg(wrong.left(1500))));
+        };
+        const auto everySize = [&](const QString &where) {
+            QSet<int> tiers;
+            for (int step = 0; step < 14; ++step)
+                pressChar(ui.window, '+');
+            for (;;) {
+                tiers.insert(gridArea->property("chromeTier").toInt());
+                check(where);
+                if (QTest::currentTestFailed())
+                    return;
+                const int columns = gridArea->property("computedColumns").toInt();
+                if (columns >= gridArea->property("maxColumns").toInt())
+                    break; // one step more opens Months
+                pressChar(ui.window, '-');
+                QTRY_VERIFY(gridArea->property("computedColumns").toInt() > columns);
+            }
+            QCOMPARE(tiers, QSet<int>({0, 1, 2}));
+        };
+
+        for (const char *view : {"days", "all"}) {
+            ui.backend->setGridGranularity(view);
+            QTRY_VERIFY(ui.visibleTile("icloud|t0"));
+            ui.backend->clearSelection();
+            for (int i = 1; i < 36; i += 2)
+                ui.backend->toggleSelected(i);
+            ui.backend->setFocusedIndex(2);
+            everySize(view);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        ui.backend->clearSelection();
+        ui.backend->setView("deleted");
+        QTRY_VERIFY(ui.visibleTile("icloud|t36"));
+        everySize("deleted");
+        if (QTest::currentTestFailed())
+            return;
+        for (const char *kind : {"tileThumbnail", "tilePhotoPlaceholder", "tileMediaOverlay", "tileKindBadge",
+                                 "tileFavoriteBadge", "tileNewDot", "tileDaysLeftBadge"})
+            QVERIFY2(drawn.contains(kind), kind);
+        // The placeholders' photos aren't downloaded, on purpose.
+        ui.warnings.removeIf([](const QString &w) { return w.contains("QML LoadingThumbnail: "); });
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // Day headers build no tiles, and a tile row reused as a header and back shows its own photos.
     void dayHeadersBuildNoTiles() {
         UiHarness ui;
