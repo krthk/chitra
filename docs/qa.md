@@ -43,13 +43,9 @@ agent would benefit from that feedback before finishing the feature set:
 ./bin/qa try --prepare-only        # prepare a runnable preview without opening it
 ```
 
-Once focused tests give reasonable confidence, prepare a preview and offer it
-early for interaction, layout, keyboard/mouse feel or desktop behavior changes.
-Keep doing independent work while the owner tries it. This is a normal option,
-not a required approval: lack of feedback does not block completion, opening a PR
-or landing it unless the owner asks to hold off on merging. Required CI checks
-and review-comment resolution still apply. Do not run
-performance benchmarks while someone is interacting with a preview.
+[AGENTS.md](../AGENTS.md#plan--implement--verify--ship--hand-off) says when to offer
+a preview; it is never a required approval. Do not run performance benchmarks while
+someone is interacting with one.
 
 The command builds only the app and existing fixture generator. Each invocation
 gets a private `build/qa/try-*/` profile and a copy of that build, so a subsequent
@@ -147,9 +143,8 @@ the image in seconds: `podman run --rm --userns=keep-id -v "$PWD:$PWD" -w "$PWD/
 CI caches the downloaded packages (`/var/cache/pacman/pkg`) so a job rarely needs
 archive.archlinux.org. The floating `archlinux:base` image moves, so which packages must
 be downgraded to the snapshot moves too; the setup step logs how many packages the
-cache lacked, and a push to `master` saves a new cache whenever it was missing any.
-After each `master` run, `trim-caches` deletes all but the most recently used caches of
-each kind, to stay under GitHub's 10 GB limit.
+cache lacked, and a push to `master` saves a new cache whenever it was missing any
+([what is cached](qa-performance.md#ci-caches)).
 If setup fails, the next step probes the archive and logs the HTTP status and timings.
 
 Locally the image is built with podman (docker works too) from `ci/Containerfile` and
@@ -200,14 +195,7 @@ together; `pr` and `sanitizer` run again on every `master` push to catch that, w
 merge conflict or a concrete integration risk requires it, such as intervening changes
 to the same sync-write contract or migration sequence. Branch age, being behind
 `master`, or overlapping filenames alone do not justify another integration cycle.
-Follow [Finish and converge](../AGENTS.md#finish-and-converge): babysit the PR for
-CI failures and PR comments, batch necessary changes, reuse verification evidence
-that remains valid, and land it with `bin/land <pr>` once required checks pass on
-the final head, review comments are adequately addressed, and no owner-only
-blocker (such as `perf-approved` or an open decision) remains—unless the owner
-asked to hold off on merging or a workflow-specific policy restricts
-auto-merging (such as the usage-recording agent in `docs/product.md` Q64), in
-which case still monitor and address PR comments, just don't land it yet.
+[Finish and converge](../AGENTS.md#finish-and-converge) says when to land a green PR.
 
 **Skipped gates.** On a PR, a lightweight `plan` job checks `scripts/qa_scope.py`
 and existing `qa-green` caches before booting any Arch container, so skipped gates finish
@@ -271,7 +259,7 @@ or scenario change, push a branch carrying a temporary A/A workflow (one commit
 compared with itself 10× per part) and run `bench/calibrate.py` on its artifacts; show
 the owner the table before committing new noise. Run the bench on a quiet machine,
 not alongside other builds or the sanitizer profile; `bench.json` records the load average.
-Timing sensitivity, cost and acceptance evidence are in [qa-performance.md](qa-performance.md).
+Timing sensitivity and the CI cache design are in [qa-performance.md](qa-performance.md).
 Its 300k fixture (`build/chitra_bench_fixture`) is a performance workload: an iCloud
 source with realistic mix (video, Live Photos, shared zone, clustered dates) and
 pooled JPEG thumbnails. The release profile's 25k scale fixture in
@@ -290,32 +278,13 @@ HOME/XDG directories and software rendering; `desktop` preserves the live
 Wayland/GPU display while still isolating HOME/XDG data/cache/config; `live-probe`
 is strictly opt-in and only runs `chitra probe --recheck --json` with redacted output.
 `live-probe --recently-deleted` then runs `sync/src/chitra_sync/deleted_probe.py`, which reads
-how iCloud lists Recently Deleted in each zone (#24) and writes nothing: its report holds field
-names, CloudKit types and yes/no answers only (`recently-deleted-probe.json`). Put a few photos
-in Recently Deleted first.
-`live-probe --uploads` then runs the upload probe (`sync/src/chitra_sync/upload_probe.py`),
-the only check that writes to iCloud, so only the owner starts it. It reuses the cached
-session, uploads the synthetic files in `fixtures/upload-probe/` (made unique per run) to
-the Personal library, checks duplicates, read-back records, Live Photo pairing and a test
-album, then moves its photos to Recently Deleted and deletes its album. It adds its photo to
-the album straight after the upload; if iCloud refuses, it adds it after the read-back as the
-upload queue does (resends included), then changes one thing per try (the record without
-`zoneID`, a non-atomic batch that names the record's own error), and tries once more at the
-end of the run. It stops at the first that iCloud takes, and records each try's code and timing
-under `album_add`. A second photo (the PNG) is only added as the queue does, after its
-read-back. The probe then waits up to 5 minutes for the album's listing to show each photo
-(`album_member_listed:jpeg` and `:png`), counts what each album index holds of its own album
-(`album_indexes`), and compares its relation, album and photo records with those of up to 20
-members of up to 10 of the owner's albums (`photos_fields`: read-only, field names and types
-only, never a value) (#303). It writes a
-redacted `upload-probe.json` (no Apple ID, record names or real dates) and lists anything
-it could not clean up. After an album create or upload whose outcome is unclear, it looks
-for the album or file by its run-unique name, for as long as it waits for a new album to
-list, and cleans up what it finds; what it doesn't find, or can't settle, goes under
-`manual`, and a format whose upload got no clear answer is reported `unclear`, not
-`rejected`. A step that hits something unexpected fails on its own; its traceback (frames
-and exception types, no messages) goes to `upload-probe.log`. It refuses to run in CI or
-offline.
+how iCloud lists Recently Deleted in each zone (#24) and writes nothing
+(`recently-deleted-probe.json`). Put a few photos in Recently Deleted first.
+`live-probe --uploads` then runs `sync/src/chitra_sync/upload_probe.py`, the only check that
+writes to iCloud, so only the owner starts it: it uploads synthetic files and a test album and
+cleans them up afterwards. What it couldn't clean up is listed under `manual` in the redacted
+`upload-probe.json`; a failed step's traceback goes to `upload-probe.log`. It refuses to run in
+CI or offline. Each script's docstring says what it checks.
 Commands have timeouts; failure stops later checks, which are marked NOT_RUN. No
 automatic retry or interactive login occurs. Existing `bin/test` remains usable.
 

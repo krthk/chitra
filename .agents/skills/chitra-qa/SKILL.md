@@ -31,44 +31,20 @@ Reuse the existing harness before adding an automation framework or test API.
 
 ## Optional owner preview
 
-For interaction, visual design, mouse/keyboard feel or native desktop behavior,
-offer a runnable synthetic preview once focused checks pass, early enough for the
-owner to shape the feature. Use `./bin/qa try --prepare-only` (65k scale library
-with CC0 photos) or `./bin/qa try --showcase --prepare-only` (100-item CC0 library
-with playable videos, Live Photos, synthetic EXIF and a healthy mock sidecar), or
-omit `--prepare-only` to open it when requested. For clean before/after PR
-screenshots in dark and light themes, use `./bin/qa shot --view ... --theme both`
-(see [the QA guide](../../../docs/qa.md#deterministic-pr-and-documentation-screenshots-binqa-shot)).
-
-Give the owner the launcher, branch/commit and dirty state, fixture summary and a
-few concrete things to try. Keep working independently while feedback is pending.
-The trial is optional: record tried/pending/N/A, and do not hold completion, a PR
-or landing it for a reply unless the owner explicitly asks to hold off on merging.
-It does not replace automated tests or authorize installing the checkout over the
-personal app. See [the workflow](../../../docs/qa.md#optional-interactive-preview).
+Offer one early for interaction, layout, input-feel or desktop behaviour changes,
+as [AGENTS.md](../../../AGENTS.md#plan--implement--verify--ship--hand-off) says; it
+never gates the PR. Commands and what to hand over are in
+[the workflow](../../../docs/qa.md#optional-interactive-preview).
 
 ## Before handoff
 
-For application changes, run `./bin/test`, push, and let CI run `pr`, `sanitizer`,
-`bench-runtime` and `bench-static` on the PR. Babysit the PR once published:
-watch CI (`gh pr checks <pr> --watch`), monitor PR comments
-(`gh pr view <pr> --json reviews,comments` and
-`gh api --paginate repos/{owner}/{repo}/pulls/<pr>/comments`), fix CI failures,
-and address review comments; all four required gates must pass before a merge. Follow
-[Finish and converge](../../../AGENTS.md#finish-and-converge) for review feedback,
-branch updates, and the stopping rule. Batch necessary fixes and reuse verification
-evidence that remains valid; do not repeat checks solely because handoff is next.
-Required checks must still pass on the final head. Each QA job uploads a scorecard
-and checks for unexpected `QSKIP`s in the pinned container. To debug a CI-only failure,
-reproduce it with `./bin/qa --container <profile>` (podman or docker; the first run builds
-the image from `ci/`). Don't run it as a routine second gate:
-several agents share the development machine. Once CI is green, PR comments are
-adequately addressed, and no owner-only blocker (such as `perf-approved` or an
-open `needs-decision` issue) remains, land the PR with `bin/land <pr>` by
-default without waiting for further input (never by pushing to `master`), unless
-the owner asked to hold off on merging or a workflow-specific policy restricts
-auto-merging (such as the usage-recording agent in `docs/product.md` Q64)—in
-which case still monitor and address PR comments, just don't land it yet.
+For application changes, run `./bin/test`, push, and babysit the PR until it lands:
+[Plan → implement → verify → ship → hand off](../../../AGENTS.md#plan--implement--verify--ship--hand-off)
+has the steps and
+[Finish and converge](../../../AGENTS.md#finish-and-converge) the rules for review
+feedback, landing and stopping. To debug a CI-only failure, reproduce it with
+`./bin/qa --container <profile>` (podman or docker; the first run builds the image
+from `ci/`), not as a routine second gate.
 
 Read `build/qa/<run>/scorecard.md` first. If everything passes, stop there; open
 `results.json`, logs or `ctest.xml` only for a failure, and search or tail them
@@ -80,25 +56,19 @@ against an ASan/UBSan build: `python3 scripts/qa_hunt.py --build <dir> Class::fu
 functions it changes.
 
 Screenshots are evidence for visual review, not automatically approved layouts.
-For PR screenshots of visible UI changes, default to the CC0 showcase pack via
-`./bin/qa shot --view ... --theme both` (or the `showcase-*.png` captured
-automatically by `./bin/qa pr` and `./bin/qa release`), reserving solid-color
-`chitra_ui_tests` PNGs for automated pixel assertions and debugging. Never attach
-screenshots of a real photo library.
-A failure blocks a passing QA claim; missing tools or skipped checks are gaps.
-Open PNGs only when the change affects what is drawn: at most 3, covering the
-changed screens, checked for clipping, overlap, focus and contrast. Open more
-only to investigate a visible defect or when the release checklist requires it.
-Report which ones you opened; the rest are not visually reviewed.
+Take PR screenshots of visible UI changes as
+[step 4](../../../AGENTS.md#plan--implement--verify--ship--hand-off) says, keeping
+solid-color `chitra_ui_tests` PNGs for pixel assertions and debugging. Open at most
+3, only when the change affects what is drawn, checked for clipping, overlap, focus
+and contrast (more only to investigate a visible defect or when the release
+checklist requires it), and report which ones: the rest are not visually reviewed.
 
 Report the acceptance criteria covered, command/result, commit and dirty state,
 artifact location, and remaining failures or NOT_RUN checks. Fix, verify the
-focused regression, then rerun the gate after source changes. Never erase a
-failure by retrying without investigation: report what the check observed
-("terminated by SIGTERM", "timed out during setup"), claim an infrastructure cause
-only with supporting evidence, and rerun once only after a documented transient
-cause or a corrective action, keeping both attempts. Small documentation-only work needs
-content/link review instead of application tests.
+focused regression, then rerun the gate after source changes. A failure blocks a
+passing QA claim, and missing tools or skipped checks are gaps: investigate and
+report them as [the testing rules](../../../AGENTS.md#testing-pyramid-what-to-run-when)
+say. Documentation-only work needs content/link review instead of application tests.
 
 ## Release and deeper checks
 
