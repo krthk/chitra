@@ -692,13 +692,14 @@ private slots:
         QCOMPARE(input->property("text").toString(), QString("2020"));
 
         // Kept: what is typed adds to them.
-        for (const auto key : {Qt::Key_End, Qt::Key_Home, Qt::Key_Left, Qt::Key_Right}) {
+        for (const auto key : {Qt::Key_Up, Qt::Key_Down, Qt::Key_End, Qt::Key_Home, Qt::Key_Left, Qt::Key_Right}) {
             QVERIFY(begin());
-            pressKey(ui.window, key);
+            pressKey(ui.window, key); // Down goes on to the shelf, where typing goes on in the field
             QVERIFY(!all());
             QVERIFY(chipColor() != selected);
             typeText(ui.window, " 2019 ");
             QCOMPARE(chips(), QString("Rose, Japan"));
+            QVERIFY(input->property("text").toString().contains(text) && input->property("text").toString().contains("2019"));
         }
         pressKey(ui.window, Qt::Key_Return);
         QVERIFY(ends());

@@ -612,6 +612,9 @@ FocusScope {
                 if (root.allSelected) {
                     if ([Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End].includes(event.key)) {
                         root.allSelected = false
+                    } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                        root.allSelected = false
+                        deselect() // which these don't do themselves
                     } else if (length === 0 && ([Qt.Key_Backspace, Qt.Key_Delete].includes(event.key) || event.matches(StandardKey.Cut))) {
                         event.accepted = true // there are only chips to erase, which the text knows nothing of
                         root.textEdited()
