@@ -323,6 +323,8 @@ class DemoModeTests(unittest.TestCase):
                 result = subprocess.run([BINARY, word], env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(f"'{word}' is not a command", result.stderr)
+                self.assertIn("Usage:", result.stderr)
+                self.assertEqual(result.stdout, "")  # which a script reads as the answer
 
     def test_help_lists_demo(self):
         result = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=30)

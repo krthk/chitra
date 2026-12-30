@@ -87,8 +87,8 @@ QString findSyncExecutable(const QString &appDir) {
     return QStandardPaths::findExecutable("chitra-sync");
 }
 
-static void printUsage() {
-    std::printf(
+static void printUsage(std::FILE *out) {
+    std::fprintf(out,
         "chitra " CHITRA_VERSION " — Unofficial iCloud Photos client for Linux\n"
         "\n"
         "Usage:\n"
@@ -160,7 +160,7 @@ int run(int argc, char *argv[]) {
     const QString cmd = args.value(1);
 
     if (cmd == "--help" || cmd == "-h") {
-        printUsage();
+        printUsage(stdout);
         return 0;
     }
     if (cmd == "--version" || cmd == "-v") {
@@ -213,7 +213,7 @@ int run(int argc, char *argv[]) {
         std::fprintf(stderr, "chitra: unknown option '%s'\n\n", qPrintable(cmd));
     else
         std::fprintf(stderr, "chitra: '%s' is not a command, and there is no such file\n\n", qPrintable(cmd));
-    printUsage();
+    printUsage(stderr);
     return 2;
 }
 
