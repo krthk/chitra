@@ -8,6 +8,7 @@
 #include "infopanel.h"
 #include "peoplecontroller.h"
 #include "searchcontroller.h"
+#include "searchsuggestions.h"
 
 class SearchUiTests : public UiTestBase {
     Q_OBJECT
@@ -694,7 +695,13 @@ private slots:
         // Kept: what is typed adds to them.
         for (const auto key : {Qt::Key_Up, Qt::Key_Down, Qt::Key_End, Qt::Key_Home, Qt::Key_Left, Qt::Key_Right}) {
             QVERIFY(begin());
-            pressKey(ui.window, key); // Down goes on to the shelf, where typing goes on in the field
+            if (key == Qt::Key_Down) { // on to the shelf, once that is loaded, where typing goes on in the field
+                waitForSearchShelf(ui.window, ui.root);
+                QTRY_VERIFY_WITH_TIMEOUT(search->suggestions()->isReady(), kWorkerMs);
+                settle(ui.window);
+            }
+            pressKey(ui.window, key);
+            QCOMPARE(input->hasActiveFocus(), key != Qt::Key_Down);
             QVERIFY(!all());
             QVERIFY(chipColor() != selected);
             typeText(ui.window, key == Qt::Key_Down ? "2019 " : " 2019 "); // on the shelf, a space first picks a picture
