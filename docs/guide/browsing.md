@@ -103,7 +103,7 @@ opens Chitra's sign-in.
   `Shift`+`Tab` and press `Enter`.
 
   Every search that found photos is a recent search: a person, a place or a description is enough. One that only
-  narrows the one before (you add a person, or more words) takes its place. The last 12 show, newest first, over results
+  narrows the one before (you add a person, or more words) takes its place; another place beside one finds more, so both stay. The last 12 show, newest first, over results
   too, without the one shown, and while you type only those with a word that starts with your last one. A pick brings
   back all of that search, and the tiles stay where they are until the shelf next opens. Remove a
   recent search with `Del` or its right-click menu. Typing while the keyboard is in the shelf goes on in the

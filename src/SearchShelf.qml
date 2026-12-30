@@ -217,7 +217,7 @@ FocusScope {
 
     // The tiles that fit, by kind.
     readonly property var recentItems: suggestions
-        ? suggestions.recents.filter(recent => root.matches(recent.label.replace(/[\u201c\u201d]/g, ""))) : []
+        ? suggestions.recents.filter(recent => recent.names.some(name => root.matches(name))) : []
     readonly property var peopleItems: suggestions ? suggestions.people.filter(person => root.matches(person.name)) : []
     // Then the few towns that what is typed finds (#744): there can be thousands.
     readonly property var placeItems: suggestions ? suggestions.places.filter(place => root.matches(place.label)).concat(suggestions.towns)

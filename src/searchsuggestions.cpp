@@ -768,8 +768,9 @@ QVariantList SearchSuggestions::recents() const {
     QVariantList list;
     for (const Recent &recent : m_listed) {
         // As the bar has them: "and" between people, "or" between places, the groups in a list.
-        QStringList people, places, parts;
+        QStringList people, places, parts, names;
         for (const SearchChip &chip : recent.query.chips) {
+            names << chip.label;
             if (chip.kind == SearchChip::Person)
                 people << chip.label;
             else if (chip.kind == SearchChip::Place)
@@ -787,8 +788,10 @@ QVariantList SearchSuggestions::recents() const {
             if (chip.kind != SearchChip::Person && chip.kind != SearchChip::Place)
                 parts << (chip.kind == SearchChip::Words ? QStringLiteral("“%1”").arg(chip.label) : chip.label);
         }
-        if (!recent.query.text.isEmpty())
+        if (!recent.query.text.isEmpty()) {
             parts << recent.query.text;
+            names << recent.query.text;
+        }
         query::Shelf::Group picture;
         if (m_library == Library::Both || m_libraryCovers.contains(recent.cover)) {
             picture.cover = recent.cover;
@@ -796,7 +799,7 @@ QVariantList SearchSuggestions::recents() const {
             picture.focusY = recent.focusY;
         }
         list << withCover({{QStringLiteral("label"), locale.createSeparatedList(parts)}, {QStringLiteral("chips"), recent.query.chips.size()},
-                           {QStringLiteral("index"), list.size()}}, picture);
+                           {QStringLiteral("index"), list.size()}, {QStringLiteral("names"), names}}, picture);
     }
     return list;
 }
@@ -834,10 +837,15 @@ void SearchSuggestions::remember(const SearchQuery &query, const QString &cover,
     }
     // What only narrows the search before takes its place.
     const std::optional<SearchQuery> before = std::exchange(m_saved, query);
-    const bool narrows = before && query.text.startsWith(before->text)
-        && std::all_of(before->chips.cbegin(), before->chips.cend(), [&](const SearchChip &chip) {
-               return std::any_of(query.chips.cbegin(), query.chips.cend(), [&](const SearchChip &other) { return other.sameAs(chip); });
-           });
+    const auto hasAllOf = [](const SearchQuery &some, const SearchQuery &all, bool onlyPlaces) {
+        return std::all_of(all.chips.cbegin(), all.chips.cend(), [&](const SearchChip &chip) {
+            return (onlyPlaces && chip.kind != SearchChip::Place)
+                || std::any_of(some.chips.cbegin(), some.chips.cend(), [&](const SearchChip &other) { return other.sameAs(chip); });
+        });
+    };
+    // Another place beside one widens it: photos in either are found.
+    const bool narrows = before && query.text.startsWith(before->text) && hasAllOf(query, *before, false)
+        && (!has(before->chips, SearchChip::Place) || hasAllOf(*before, query, true));
     const auto narrowed = [&](const Recent &other) { return narrows && sameQuery(other.query, *before); };
     m_libraryCovers.insert(recent.cover); // the search found it in the library chosen
     if (!m_recentsLoaded) {
@@ -948,7 +956,8 @@ void SearchSuggestions::loadRecents() {
                 recents << recent;
         }
         QMetaObject::invokeMethod(this, [this, recents, epoch] {
-            m_recents = epoch == m_recentsEpoch ? recents.mid(0, kMaxRecents) : QVector<Recent>(); // the library may have gone since
+            if (epoch == m_recentsEpoch) // the library may have gone since
+                std::for_each(recents.crbegin(), recents.crend(), [this](const Recent &recent) { addRecent(recent); });
             m_recentsLoaded = true;
             for (const Recent &recent : std::as_const(m_early))
                 addRecent(recent);

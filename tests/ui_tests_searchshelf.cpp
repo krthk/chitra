@@ -985,6 +985,27 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // Typing finds any name in one, also where a list has no spaces between them.
+    void recentSearchesAreFoundByEachName() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-recent-ja", "ja", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        using Chip = chitra::SearchChip;
+        suggestions(ui)->remember({{Chip{Chip::Person, "Anna", "Anna", {"Anna"}}, Chip{Chip::Person, "Ben", "Ben", {"Ben"}},
+                                    Chip{Chip::Words, "exit", "exit", {}}}, {}}, {});
+        QVERIFY(openShelf(ui));
+        QTRY_VERIFY(tilesShown(ui).contains("recent"));
+        QVERIFY(!suggestions(ui)->recents().first().toMap().value("label").toString().contains(' '));
+        for (const char *typed : {"ann", "ben", "exi"}) {
+            pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+            typeText(ui.window, typed);
+            QTRY_VERIFY2(suggestions(ui)->typed() == typed && tilesShown(ui).contains("recent"), typed);
+        }
+        typeText(ui.window, "x");
+        QTRY_VERIFY(!tilesShown(ui).contains("recent"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // As many tiles as fit: the first of every kind before a second of any, people first after that.
     void tilesFillTheWidth() {
         UiHarness ui;

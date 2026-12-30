@@ -466,6 +466,24 @@ private slots:
         QCOMPARE(ShelfLibrary::listed(shelf.recents(), {"chips"}), QString("0, 1"));
     }
 
+    // Saved before that was so, they become one when they are read.
+    void savedSearchesThatReadTheSameBecomeOne() {
+        QTemporaryDir dir;
+        const auto anna = [](const char *id, const char *cover) {
+            return QStringLiteral("{\"text\":\"\",\"cover\":\"%1\",\"chips\":[{\"kind\":0,\"label\":\"Anna\",\"names\":[\"%2\"]}]}").arg(cover, id);
+        };
+        {
+            QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+            settings.setValue("search/recents", "[" + anna("p-anna", "icloud|new") + ",{\"text\":\"beach\",\"cover\":\"\",\"chips\":[]}," + anna("Anna", "icloud|old") + "]");
+        }
+        chitra::SearchSuggestions shelf({dir.path(), dir.path(), false});
+        QSignalSpy loaded(&shelf, &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(loaded.wait(kWorkerMs));
+        QCOMPARE(shelf.recents().size(), 2);
+        QCOMPARE(shelf.recent(0)->query.chips.value(0).names, QStringList{"p-anna"}); // the newer one, in its place
+        QCOMPARE(shelf.recent(1)->query.text, QString("beach"));
+    }
+
     void recentSearchesAreKept() {
         ShelfLibrary library;
         QVERIFY(library.make());
@@ -540,6 +558,9 @@ private slots:
         QTest::addColumn<QString>("searches"); // "|": the field was emptied
         QTest::addColumn<QString>("listed");
         QTest::newRow("one more person") << "Anna;Anna Ben" << "Anna Ben";
+        QTest::newRow("a place beside someone") << "Anna;Anna @Japan" << "Anna @Japan";
+        QTest::newRow("someone beside a place") << "@Japan;Anna @Japan" << "Anna @Japan";
+        QTest::newRow("another place, which widens it") << "@Japan;@Japan @Canada" << "@Japan @Canada; @Japan";
         QTest::newRow("another year") << "Anna 2019;Anna 2020" << "Anna 2020; Anna 2019";
         QTest::newRow("a longer description") << "beach;beach shells" << "beach shells";
         QTest::newRow("another description") << "beach;sunset" << "sunset; beach";
@@ -554,12 +575,14 @@ private slots:
     void aNarrowingSearchTakesThePlaceOfTheOneBefore() {
         QFETCH(QString, searches);
         QFETCH(QString, listed);
-        // Capitalized words and years are chips, the rest is the description.
+        // Capitalized words, places with an @ and years are chips, the rest is the description.
         const auto query = [](const QString &typed) {
             chitra::SearchQuery out;
             QStringList text;
             for (const QString &word : typed.split(' ')) {
-                if (word.at(0).isUpper())
+                if (word.startsWith('@'))
+                    out.chips << chitra::SearchChip{chitra::SearchChip::Place, word, word, {word}};
+                else if (word.at(0).isUpper())
                     out.chips << chitra::SearchChip{chitra::SearchChip::Person, word, word, {word}};
                 else if (word.at(0).isDigit())
                     out.chips << chitra::dateChip(word.toInt() * 10000 + 101, word.toInt() * 10000 + 1231, QLocale());

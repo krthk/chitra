@@ -83,10 +83,10 @@ class SearchSuggestions : public QObject {
     // for, oldest first, of the same photos as `months`. "label" is the day of the month, "name" the day with its
     // month ("Sep 12"), and its year on the first day of each year in the list ("Jan 1, 2026").
     Q_PROPERTY(QVariantList days READ days NOTIFY daysChanged)
-    // [{"label", "cover", "chips", "index"}]: searches that found photos, newest first, at most 12, kept between runs.
+    // [{"label", "cover", "chips", "index", "names"}]: searches that found photos, newest first, at most 12, kept between runs.
     // While active they are those there were when it became so, but the search then shown, and lose only what
     // forgetRecent() removes: a tile doesn't move under the pointer. "index" is what forgetRecent() and recent() take.
-    // "label" lists their chips and description; "chips" is how many chips there were. Each count
+    // "label" lists their chips and description, and "names" has each; "chips" is how many chips there were. Each count
     // checks the pictures: one hidden or deleted since goes (""). One in the other library than that chosen shows none
     // until it is chosen again, and is kept.
     Q_PROPERTY(QVariantList recents READ recents NOTIFY recentsChanged)
@@ -134,7 +134,7 @@ public:
     // What a search found photos for. `cover`: a photo it found, as "source|id". Unless
     // it is the best match of a description, the best photo that the count for the same chips finds takes its place.
     // From an empty field to the next (endSearch()), a search that only narrows the one remembered before (all its
-    // chips, and its description or a longer one) takes its place.
+    // chips, no other place beside its places, and its description or a longer one) takes its place.
     void remember(const SearchQuery &query, const QString &cover, const PhotoLook &look = {}); // look: the cover's
     void endSearch();
     // The library was removed: nothing of it stays, here or in settings.ini.

@@ -421,7 +421,7 @@ but a year or more without photos is one bar, and never more than `kMaxBars`, ho
 thread only builds the lists from the answer. Each count checks the pictures of the recent searches, dropping one hidden
 or deleted since. Every search that found photos is kept in
 `settings.ini` (`search/recents`, at most `kMaxRecents`): from one empty field to the next, one that only narrows the
-one before (all its chips, and its description or a longer one) takes its place. While the shelf is open, `recents`
+one before (all its chips, no other place beside its places, and its description or a longer one) takes its place. While the shelf is open, `recents`
 is the list as it was when it opened, without the search shown, so that no tile moves under the pointer; only
 `forgetRecent` takes from it. The file is read and written on a thread of their own; a place in one is kept by its name
 (`Regions::key`), as its id in the regions file may change when the file is built again, and a town (`SearchChip::kTown`)
