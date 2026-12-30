@@ -467,7 +467,8 @@ public:
     int sidebarWidth() const { return m_sidebarWidth; }
     void setSidebarWidth(int width);
     Q_INVOKABLE void resetSidebarWidth();
-    Q_INVOKABLE QVariantMap computeGridLayout(bool dense, double usableWidth, double screenWidth, double dpr, double zoom) const;
+    Q_INVOKABLE QVariantMap computeGridLayout(bool dense, double usableWidth, double screenWidth, double dpr, double zoom,
+                                              int heldColumns = 0) const;
     Q_INVOKABLE int steppedGridColumns(int currentColumns, int dir, int minColumns, int maxColumns,
                                        int autoColumns) const;
     Q_INVOKABLE double zoomForGridColumns(bool dense, int columns, double usableWidth, double screenWidth, double dpr) const;

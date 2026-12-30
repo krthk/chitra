@@ -496,7 +496,6 @@ public:
                     m_zoomSetColsMs = elapsed;
             }
             m_resetStartNs = 0;
-            m_columnsChangedNs = nowNs();
         });
         if (m_grid)
             connect(m_grid, SIGNAL(movingChanged()), this, SLOT(onMovingChanged()));
@@ -919,7 +918,7 @@ private:
         if (m_resizeIndex > 0 && m_resizeCallNs > 0) {
             QMutexLocker lock(&m_mutex);
             for (const Frame &f : std::as_const(m_frames)) {
-                if (f.swapNs > m_resizeCallNs && f.swapNs > m_columnsChangedNs) {
+                if (f.startNs > m_resizeCallNs) { // the photos stretch at once; the columns follow at rest
                     m_resizeFrameMs.push_back(ms(f.swapNs - m_resizeCallNs));
                     break;
                 }
@@ -931,7 +930,6 @@ private:
             QTimer::singleShot(2000, this, &Probe::startIdle);
             return;
         }
-        m_columnsChangedNs = 0;
         m_resizeCallNs = nowNs();
         m_window->resize(sizes[m_resizeIndex++]);
         QTimer::singleShot(600, this, &Probe::nextResize);
@@ -1056,6 +1054,7 @@ private:
             return;
         }
         m_savedZoomState = true;
+        m_gridArea->setProperty("coverSupported", false); // or a step waits for a frame before it lays out
         m_savedGranularity = m_backend->gridGranularity();
         m_savedDaysZoom = m_backend->daysTileZoom();
         m_savedAllZoom = m_backend->allTileZoom();
@@ -1537,7 +1536,6 @@ private:
     int m_resizeIndex = 0;
     qint64 m_resizeCallNs = 0;
     qint64 m_resetStartNs = 0;
-    qint64 m_columnsChangedNs = 0;
     QVector<double> m_layoutMs;
     QVector<double> m_resizeFrameMs;
 

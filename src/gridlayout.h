@@ -62,7 +62,8 @@ int decodeBucketForPixels(int physicalPixels);
 int settledDecodePixelsForPixels(int physicalPixels);
 
 // Complete grid metrics for the given viewport, monitor, mode, and relative zoom factor.
-Metrics computeMetrics(bool dense, double usableWidth, double screenWidth, double dpr, double zoom);
+// `heldColumns` > 0 keeps that count, within the limits, whatever fits: the tiles stretch instead.
+Metrics computeMetrics(bool dense, double usableWidth, double screenWidth, double dpr, double zoom, int heldColumns = 0);
 
 // Next column count when stepping zoom in (dir > 0 -> larger tiles / fewer columns)
 // or out (dir < 0 -> smaller tiles / more columns). Returns 0 when already at the limit.
