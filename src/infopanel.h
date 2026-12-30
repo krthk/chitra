@@ -53,8 +53,8 @@ public:
     bool isFileOpen() const { return m_fileOpen; }
     void setFileOpen(bool open);
 
-    // The reverse geocoder lives in the map tile provider, which QML owns. Null detaches it
-    // (and waits for any lookup using it).
+    // The reverse geocoder lives in the map tile provider, which QML owns. Null detaches it: the
+    // app quits, so what is being read is stopped first.
     void setBasemap(Basemap *basemap);
 
     // What to describe. `active` is false when nothing is on screen that needs details
@@ -87,6 +87,7 @@ public:
     Q_INVOKABLE void keyReleased();
     // Tests make taps and holds deterministic with 0 (every release is a hold) or a large value.
     void setPeekHoldMs(int ms) { m_peekHoldMs = ms; }
+    void waitForReads() { m_pool.waitForDone(); } // for tests; what was read arrives with the next events
     // Whether a photo's slow details are already read (read-ahead has reached it).
     bool isCached(const QString &compositeKey) const { return m_fetched.contains(compositeKey); }
     // Puts the subject's coordinates on the clipboard; false when it has none.
@@ -139,7 +140,7 @@ private:
     std::atomic<Basemap *> m_basemap{nullptr};
     QThreadPool m_pool;
 
-    bool m_open = false;
+    std::atomic<bool> m_open{false}; // read by the worker
     bool m_fileOpen = false;
     QVariantMap m_details;
     QString m_subjectKey;             // single photo shown, or empty

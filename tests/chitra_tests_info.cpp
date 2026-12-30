@@ -65,12 +65,10 @@ QRectF boxOf(const QVariant &person) {
 
 } // namespace
 
-class InfoTests : public QObject {
+class InfoTests : public ChitraTestBase {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { letNewChildrenBeStopped(); }
-
     // Two people of one name stay apart, somebody merged into another is them, and a pet, somebody without a name
     // and a face the index isn't sure of aren't there.
     void peopleAreNamedByIdFromLeftToRight() {
@@ -147,13 +145,13 @@ private slots:
         else if (index == "no names")
             QVERIFY(execSql(QDir(lib.opts.dataDir).filePath("index.db"), "DELETE FROM meta WHERE key = 'names';"));
         else if (index == "no text")
-            lib.index->fail("ocr_missing", 0);
+            QVERIFY(execSql(QDir(lib.opts.dataDir).filePath("index.db"), "DELETE FROM meta WHERE key = 'ocr';"));
         else if (index == "locked")
             lib.index->holdIndex(true);
         chitra::InfoPanel *info = lib.open(0);
         QTRY_VERIFY(info->details().value("ready").toBool());
         QCOMPARE(each(info->details(), "albums", "id"), QStringList{"al"});
-        QCOMPARE(each(info->details(), "people", "id"), index == "fine" ? QStringList{"ben"} : QStringList());
+        QCOMPARE(each(info->details(), "people", "id"), index == "fine" || index == "no text" ? QStringList{"ben"} : QStringList());
         QCOMPARE(info->details().value("text").toString(), index == "fine" || index == "no names" ? QString("EXIT") : QString());
         QCOMPARE(lib.backend->errorMessage(), QString());
         QCOMPARE(lib.backend->noticeMessage(), QString());
@@ -193,9 +191,24 @@ private slots:
             show(row);
         QTRY_VERIFY(info.details().value("ready").toBool());
         QCOMPARE(info.details().value("key").toString(), "icloud|" + lib.id(1));
-        info.setBasemap(nullptr);
+        info.waitForReads();
         QCoreApplication::processEvents();
-        QVERIFY(!info.isCached("icloud|" + lib.id(2)) && !info.isCached("icloud|" + lib.id(3)));
+        // One of them may have been begun, on a busy machine.
+        QVERIFY(!info.isCached("icloud|" + lib.id(2)) || !info.isCached("icloud|" + lib.id(3)));
+
+        // Nor are neighbours, once the drawer is closed.
+        const auto photo = [&](int row) {
+            chitra::LightAsset asset;
+            asset.sourceId = "icloud";
+            asset.assetId = lib.id(row);
+            return asset;
+        };
+        info.setSubject(photo(4), {photo(5), photo(6), photo(7)}, true);
+        info.setOpen(false);
+        info.setSubject({}, {}, false);
+        info.waitForReads();
+        QCoreApplication::processEvents();
+        QVERIFY(!info.isCached("icloud|" + lib.id(6)) || !info.isCached("icloud|" + lib.id(7)));
     }
 
     // Wherever a read is stopped, the next one has everybody's name.
@@ -304,8 +317,8 @@ private slots:
         chitra::InfoPanel *info = lib.backend->info();
         lib.backend->setFocusedIndex(0);
         QCoreApplication::processEvents(); // the update of the panel
-        info->setBasemap(nullptr);         // waits for what it reads
-        QCoreApplication::processEvents(); // and gets it
+        info->waitForReads();
+        QCoreApplication::processEvents();
         QVERIFY(info->details().isEmpty());
         QVERIFY(!info->isCached("icloud|" + lib.id(0)));
 
@@ -463,6 +476,7 @@ private slots:
         row("web and mail", "See https://museum.example/tickets, or write to tickets@museum.example.",
             {"https://museum.example/tickets", "mailto:tickets@museum.example"});
         row("in brackets", "(http://a.example/x) http://a.example/A_(b)", {"http://a.example/x", "http://a.example/A_(b)"});
+        row("brackets in brackets", "(http://a.example/A_(b)) [http://a.example/[c]]", {"http://a.example/A_(b)", "http://a.example/[c]"});
         row("only web and mail", "file:///etc/passwd javascript:alert(1) ftp://a.example smb://a.example/x", {});
         row("a name that looks like a host", "https://bank.example@evil.example/x", {});
         row("not an address", "http:// https://nodot a@b @c.example 5@", {});

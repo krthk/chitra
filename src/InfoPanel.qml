@@ -36,7 +36,10 @@ Rectangle {
     // The person pointed at or focused, whose face the viewer outlines: {key, name, box, aspect}, or null.
     readonly property var litPerson: litRow >= 0 && litRow < people.length && people[litRow].box
         ? ({ key: shown.key, name: people[litRow].name, box: people[litRow].box, aspect: shown.boxAspect }) : null
-    property int litRow: -1
+    // Pointing goes before the focus, which has its outline again once the pointer is gone.
+    readonly property int litRow: pointedRow >= 0 ? pointedRow : focusedRow
+    property int pointedRow: -1
+    property int focusedRow: -1
     // Return and Space are for the focused control, but the text has no use for them.
     readonly property bool textFocused: photoText.activeFocus
 
@@ -446,14 +449,24 @@ Rectangle {
                         round: true
                         count: { const _lang = root.languageKey; return modelData.count > 0 ? qsTr("in %Ln", "", modelData.count) : "" }
                         onClicked: root.openPerson(modelData.id, modelData.name)
-                        readonly property bool lit: hovered || activeFocus
-                        onLitChanged: {
-                            if (lit)
-                                root.litRow = index
-                            else if (root.litRow === index)
-                                root.litRow = -1
+                        onHoveredChanged: {
+                            if (hovered)
+                                root.pointedRow = index
+                            else if (root.pointedRow === index)
+                                root.pointedRow = -1
                         }
-                        Component.onDestruction: if (root && root.litRow === personRow.index) root.litRow = -1
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                root.focusedRow = index
+                            else if (root.focusedRow === index)
+                                root.focusedRow = -1
+                        }
+                        Component.onDestruction: {
+                            if (root && root.pointedRow === personRow.index)
+                                root.pointedRow = -1
+                            if (root && root.focusedRow === personRow.index)
+                                root.focusedRow = -1
+                        }
                     }
                 }
             }
@@ -539,8 +552,13 @@ Rectangle {
                 Repeater {
                     model: root.links
                     delegate: LinkButton {
+                        id: link
                         required property var modelData
                         objectName: "infoLink"
+                        // All of an address that is cut off: its end may be what tells where it leads.
+                        ToolTip.visible: (hovered || activeFocus) && link.width < link.implicitWidth
+                        ToolTip.delay: 300
+                        ToolTip.text: text
                         Layout.fillWidth: true
                         Layout.maximumWidth: implicitWidth
                         implicitHeight: 22

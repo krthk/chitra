@@ -120,12 +120,10 @@ struct Faces {
 
 } // namespace
 
-class InfoUiTests : public QObject {
+class InfoUiTests : public UiTestBase {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { letNewChildrenBeStopped(); }
-
     // Pointing at a person shows their face in the photo: fitted, zoomed and moved, in a photo stored on its side,
     // and by a picture of another size than the one shown.
     void pointingAtAPersonOutlinesTheirFace() {
@@ -203,6 +201,11 @@ private slots:
         for (int i = 0; i < 40 && !f.row("infoPerson", 1)->hasActiveFocus(); ++i)
             pressKey(f.ui.window, Qt::Key_Tab);
         QVERIFY(f.row("infoPerson", 1)->hasActiveFocus());
+        QTRY_VERIFY(f.outlines(kBen));
+        // Pointing at somebody else shows them for as long as it lasts.
+        f.hover(f.row("infoPerson", 0));
+        QTRY_VERIFY(f.outlines(kAnna));
+        QTest::mouseMove(f.ui.window, QPoint(300, 20));
         QTRY_VERIFY(f.outlines(kBen));
 
         pressKey(f.ui.window, Qt::Key_Return);

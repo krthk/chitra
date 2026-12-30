@@ -148,12 +148,15 @@ void InfoPanel::setFileOpen(bool open) {
 }
 
 void InfoPanel::persistOpen() {
-    m_settings->setValue(kOpenKey, m_open);
+    m_settings->setValue(kOpenKey, m_open.load());
 }
 
 void InfoPanel::setBasemap(Basemap *basemap) {
-    if (!basemap)
+    if (!basemap) {
+        forget();
+        ++m_selectionGeneration;
         m_pool.waitForDone();
+    }
     m_basemap.store(basemap);
 }
 
@@ -266,8 +269,8 @@ QVariantList InfoPanel::linksIn(const QString &text) {
         } else {
             QString web = match.captured(QStringLiteral("web"));
             // The end of the sentence it stands in, not of the address.
-            while (QStringLiteral(".,;:!?'’*…").contains(web.back()) || (web.endsWith(QLatin1Char(')')) && !web.contains(QLatin1Char('(')))
-                   || (web.endsWith(QLatin1Char(']')) && !web.contains(QLatin1Char('['))))
+            while (QStringLiteral(".,;:!?'’*…").contains(web.back()) || (web.endsWith(QLatin1Char(')')) && web.count(QLatin1Char(')')) > web.count(QLatin1Char('(')))
+                   || (web.endsWith(QLatin1Char(']')) && web.count(QLatin1Char(']')) > web.count(QLatin1Char('['))))
                 web.chop(1);
             url = QUrl(web, QUrl::StrictMode);
             // A name before the host is there to look like another host.
@@ -369,12 +372,12 @@ void InfoPanel::request(const LightAsset &a, int priority) {
         return;
     const QString asked = priority == kReadAhead ? readAhead : first;
     m_inFlight.insert(asked);
-    m_pool.start([this, a, key, asked, library = m_library, full = m_open, generation = m_fetchGeneration.load(),
+    m_pool.start([this, a, key, asked, library = m_library, full = m_open.load(), generation = m_fetchGeneration.load(),
                   first = priority != kReadAhead, shown = m_shownGeneration.load()] {
         // `this` outlives the job: the destructor and setBasemap(nullptr) wait for the pool.
         if (generation != m_fetchGeneration.load())
             return; // still queued when something changed: a burst of changes reads the photo once
-        if (first && shown != m_shownGeneration.load()) {
+        if ((first && shown != m_shownGeneration.load()) || (full && !m_open)) { // passed, or the drawer closed
             QMetaObject::invokeMethod(this, [this, key, asked, generation] {
                 if (generation != m_fetchGeneration.load())
                     return;
@@ -627,9 +630,11 @@ void InfoPanel::setSelection(const GridPhotos &photos) {
         known.insert(QStringLiteral("people"), countsList(summary.people));
         known.insert(QStringLiteral("albums"), countsList(summary.albums));
         known.insert(QStringLiteral("cameras"), countsList(summary.cameras));
-        QMetaObject::invokeMethod(this, [this, stopped, known] {
-            if (!stopped())
-                publish(known);
+        QMetaObject::invokeMethod(this, [this, stopped, known]() mutable {
+            if (stopped())
+                return;
+            known.insert(QStringLiteral("dateRange"), dayRangeText(m_selectionFirstDay, m_selectionLastDay)); // the language may be another now
+            publish(known);
         }, Qt::QueuedConnection);
     }, kShownFirst);
 }
