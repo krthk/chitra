@@ -270,7 +270,7 @@ Rules that keep this cheap and honest:
   `Translator::formatYearMonth`). Layouts must stay RTL-safe (the release matrix
   renders Arabic RTL).
 - **Every new shortcut** appears in the `?` overlay and the shortcut table in
-  [docs/guide.md](docs/guide.md#keyboard-and-mouse).
+  [docs/guide/shortcuts.md](docs/guide/shortcuts.md#keyboard-and-mouse).
   Keyboard-first: new controls need keyboard operation and focus handling.
 - Follow the live Omarchy theme (dark *and* light) and window rounding via the
   theme object; avoid new hard-coded UI colors (map cartography and test fixtures
@@ -280,7 +280,7 @@ Rules that keep this cheap and honest:
 - User settings live in `~/.config/chitra/config.toml` with `CHITRA_*` env overrides;
   add one by adding an entry to `config::schema()` (`src/config.cpp`), its label and
   section in `PreferencesSheet.qml` (a UI test fails without one), and the settings
-  table in `docs/guide.md`. `settings.ini` in the data directory holds the app's own
+  table in [docs/guide/settings.md](docs/guide/settings.md#configuration). `settings.ini` in the data directory holds the app's own
   state only. Offer new behaviour toggles in `config.toml` rather than inventing a new mechanism.
 - Sidecar protocol (JSON lines over the library's socket) changes must update `docs/sync-protocol.md`
   (and [docs/arch/sync.md](docs/arch/sync.md) if the summary changes) and both ends' contract tests.
@@ -288,7 +288,7 @@ Rules that keep this cheap and honest:
   (`backend.canFavorite` …), never a hard-coded `true`.
 - Match the surrounding style. Don't introduce new `-Wall -Wextra` warnings;
   `qmllint` runs in the QA gate. Test helpers stay in `tests/`, not `src/`.
-- User-facing docs: update `docs/guide.md` (features, shortcuts, settings),
+- User-facing docs: update the relevant `docs/guide/*.md` page (features, shortcuts, settings),
   `docs/install.md` (install, update, removal), the README only when a headline
   feature or the install command changes (it is the landing page; keep it short),
   and the matching `docs/arch/*.md` file (or `docs/architecture.md` for process-boundary changes) when a contract changes; close the issue (`Closes #N`) when you
