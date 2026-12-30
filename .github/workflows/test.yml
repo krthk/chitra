@@ -158,15 +158,13 @@ jobs:
           decide_one bench_runtime build/qa-green-bench-runtime "$BR_UNCHANGED" "$BR_GREEN"
           decide_one bench_static build/qa-green-bench-static "$BS_UNCHANGED" "$BS_GREEN"
 
-  # ---- PR: sharded pr (2 shards) ----
-  pr-shard:
-    name: QA (pr shard ${{ matrix.shard }}/2)
+  # ---- PR: build once, then sharded pr (2 shards) ----
+  pr-build:
+    name: QA (pr build)
     needs: [plan]
     if: github.event_name == 'pull_request' && needs.plan.outputs.pr_run == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
+    outputs:
+      artifact_name: ${{ steps.pack.outputs.artifact_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     container: ${{ needs.plan.outputs.container_image }}
@@ -212,18 +210,21 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Trust the checkout for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Restore compiler cache
+        id: compiler
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
-          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+          key: ccache-pr-${{ env.CCACHE_GROUP }}-${{ github.event.pull_request.number }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-pr-${{ env.CCACHE_GROUP }}-${{ github.event.pull_request.number }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+            ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       - name: Create non-root test user
         run: |
@@ -232,7 +233,136 @@ jobs:
           chown -R tester .
 
       - name: Reset compiler cache stats
-        run: su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --zero-stats'
+        id: ccache_start
+        run: |
+          echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+          su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --zero-stats'
+
+      - name: Sync chitra-sync Python sidecar environment
+        run: su tester -c 'cd sync && uv sync --frozen --no-editable'
+
+      - name: Build PR test binaries
+        run: su tester -c './bin/qa pr --build-only'
+
+      - name: Show compiler cache stats and decide whether to save PR ccache
+        id: ccache_save
+        if: always() && !cancelled() && steps.ccache_start.outcome == 'success'
+        env:
+          CCACHE_START_EPOCH: ${{ steps.ccache_start.outputs.epoch }}
+        run: |
+          su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --show-stats --verbose'
+          misses=$(su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --print-stats' | awk '$1 == "cache_miss" { print $2 + 0 }')
+          echo "PR ccache misses: ${misses:-0}"
+          if [ "${misses:-0}" -ge 5 ]; then
+            age=$(( $(date +%s) - CCACHE_START_EPOCH + 5 ))
+            su tester -c "CCACHE_DIR=\"\$PWD/build/ccache\" ccache --evict-older-than ${age}s --show-stats"
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save PR compiler cache
+        if: success() && steps.ccache_save.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ccache
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
+
+      - name: Pack PR test binaries for shards
+        id: pack
+        run: |
+          su tester -c 'tar -C build/qa-pr -I "zstd -1 -T0" -cf build/qa-pr-bundle.tar.zst \
+            chitra chitra_tests chitra_ui_tests chitra_single_instance_tests \
+            chitra_migration_tests chitra_test_runner_tests chitra_bench_tests \
+            CTestTestfile.cmake cmake_install.cmake .qa-build-identity.json demo'
+          ls -lh build/qa-pr-bundle.tar.zst
+          printf 'artifact_name=qa-pr-build-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload PR test binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact_name }}
+          path: build/qa-pr-bundle.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Preserve QA build evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-pr-build-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 7
+
+  pr-shard:
+    name: QA (pr shard ${{ matrix.shard }}/2)
+    needs: [plan, pr-build]
+    if: github.event_name == 'pull_request' && needs.plan.outputs.pr_run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: ${{ needs.plan.outputs.container_image }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch CI environment definition
+        if: needs.plan.outputs.prebaked != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore pinned packages
+        if: needs.plan.outputs.prebaked != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/pacman/pkg
+          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}
+          restore-keys: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      - name: Install pinned Arch snapshot
+        id: setup
+        if: needs.plan.outputs.prebaked != 'true'
+        run: |
+          mkdir -p /var/cache/pacman/pkg
+          ci/setup-arch.sh
+          echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+
+      - name: Probe the Arch archive after a failed setup
+        if: failure() && steps.setup.outcome == 'failure'
+        run: |
+          for i in 1 2 3; do
+            date -u +%T
+            curl -sS -I --max-time 15 -o /dev/null -w 'archive.archlinux.org: HTTP %{http_code}, connect %{time_connect}s, total %{time_total}s\n' \
+              "https://archive.archlinux.org/repos/$(tr -d '[:space:]' < ci/arch-snapshot)/core/os/x86_64/core.db" || true
+            sleep 5
+          done
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Trust the checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Download PR test binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.pr-build.outputs.artifact_name }}
+          path: build
+
+      - name: Unpack PR test binaries and create non-root test user
+        run: |
+          useradd -m tester
+          mkdir -p build/qa-pr
+          tar -C build/qa-pr -I zstd -xf build/qa-pr-bundle.tar.zst
+          rm -f build/qa-pr-bundle.tar.zst
+          chown -R tester .
 
       - name: Sync chitra-sync Python sidecar environment
         run: su tester -c 'cd sync && uv sync --frozen --no-editable'
@@ -240,11 +370,7 @@ jobs:
       - name: Run application QA gate
         env:
           SHARD: ${{ matrix.shard }}
-        run: su tester -c "./bin/qa pr --shard ${SHARD}/2"
-
-      - name: Show compiler cache stats
-        if: always()
-        run: su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --show-stats --verbose'
+        run: su tester -c "./bin/qa pr --skip-build --shard ${SHARD}/2"
 
       - name: Preserve QA evidence
         if: always()
@@ -255,17 +381,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # ---- PR: sharded sanitizer (3 shards) ----
-  sanitizer-shard:
-    name: QA (sanitizer shard ${{ matrix.shard }}/3)
+  # ---- PR: build once, then sharded sanitizer (3 shards) ----
+  sanitizer-build:
+    name: QA (sanitizer build)
     needs: [plan]
     if: github.event_name == 'pull_request' && needs.plan.outputs.sanitizer_run == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
+    outputs:
+      artifact_name: ${{ steps.pack.outputs.artifact_name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     container: ${{ needs.plan.outputs.container_image }}
     defaults:
       run:
@@ -309,18 +433,21 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Trust the checkout for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Restore compiler cache
+        id: compiler
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
-          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+          key: ccache-pr-${{ env.CCACHE_GROUP }}-${{ github.event.pull_request.number }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-pr-${{ env.CCACHE_GROUP }}-${{ github.event.pull_request.number }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+            ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       - name: Create non-root test user
         run: |
@@ -329,7 +456,136 @@ jobs:
           chown -R tester .
 
       - name: Reset compiler cache stats
-        run: su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --zero-stats'
+        id: ccache_start
+        run: |
+          echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+          su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --zero-stats'
+
+      - name: Sync chitra-sync Python sidecar environment
+        run: su tester -c 'cd sync && uv sync --frozen --no-editable'
+
+      - name: Build sanitizer test binaries
+        run: su tester -c './bin/qa sanitizer --build-only'
+
+      - name: Show compiler cache stats and decide whether to save PR ccache
+        id: ccache_save
+        if: always() && !cancelled() && steps.ccache_start.outcome == 'success'
+        env:
+          CCACHE_START_EPOCH: ${{ steps.ccache_start.outputs.epoch }}
+        run: |
+          su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --show-stats --verbose'
+          misses=$(su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --print-stats' | awk '$1 == "cache_miss" { print $2 + 0 }')
+          echo "PR ccache misses: ${misses:-0}"
+          if [ "${misses:-0}" -ge 5 ]; then
+            age=$(( $(date +%s) - CCACHE_START_EPOCH + 5 ))
+            su tester -c "CCACHE_DIR=\"\$PWD/build/ccache\" ccache --evict-older-than ${age}s --show-stats"
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save PR compiler cache
+        if: success() && steps.ccache_save.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ccache
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
+
+      - name: Pack sanitizer test binaries for shards
+        id: pack
+        run: |
+          su tester -c 'tar -C build/qa-sanitizer -I "zstd -1 -T0" -cf build/qa-sanitizer-bundle.tar.zst \
+            chitra chitra_tests chitra_ui_tests chitra_single_instance_tests \
+            chitra_migration_tests chitra_test_runner_tests chitra_bench_tests \
+            CTestTestfile.cmake cmake_install.cmake .qa-build-identity.json demo'
+          ls -lh build/qa-sanitizer-bundle.tar.zst
+          printf 'artifact_name=qa-sanitizer-build-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload sanitizer test binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact_name }}
+          path: build/qa-sanitizer-bundle.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Preserve QA build evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-sanitizer-build-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 7
+
+  sanitizer-shard:
+    name: QA (sanitizer shard ${{ matrix.shard }}/3)
+    needs: [plan, sanitizer-build]
+    if: github.event_name == 'pull_request' && needs.plan.outputs.sanitizer_run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ${{ needs.plan.outputs.container_image }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch CI environment definition
+        if: needs.plan.outputs.prebaked != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore pinned packages
+        if: needs.plan.outputs.prebaked != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/pacman/pkg
+          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}
+          restore-keys: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+
+      - name: Install pinned Arch snapshot
+        id: setup
+        if: needs.plan.outputs.prebaked != 'true'
+        run: |
+          mkdir -p /var/cache/pacman/pkg
+          ci/setup-arch.sh
+          echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+
+      - name: Probe the Arch archive after a failed setup
+        if: failure() && steps.setup.outcome == 'failure'
+        run: |
+          for i in 1 2 3; do
+            date -u +%T
+            curl -sS -I --max-time 15 -o /dev/null -w 'archive.archlinux.org: HTTP %{http_code}, connect %{time_connect}s, total %{time_total}s\n' \
+              "https://archive.archlinux.org/repos/$(tr -d '[:space:]' < ci/arch-snapshot)/core/os/x86_64/core.db" || true
+            sleep 5
+          done
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Trust the checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Download sanitizer test binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.sanitizer-build.outputs.artifact_name }}
+          path: build
+
+      - name: Unpack sanitizer test binaries and create non-root test user
+        run: |
+          useradd -m tester
+          mkdir -p build/qa-sanitizer
+          tar -C build/qa-sanitizer -I zstd -xf build/qa-sanitizer-bundle.tar.zst
+          rm -f build/qa-sanitizer-bundle.tar.zst
+          chown -R tester .
 
       - name: Sync chitra-sync Python sidecar environment
         run: su tester -c 'cd sync && uv sync --frozen --no-editable'
@@ -339,11 +595,7 @@ jobs:
           # Shard 1 repeats the test functions the PR changes on a starved core (scripts/qa_hunt.py).
           CHITRA_HUNT_BASE: HEAD^1
           SHARD: ${{ matrix.shard }}
-        run: su tester -c "./bin/qa sanitizer --shard ${SHARD}/3"
-
-      - name: Show compiler cache stats
-        if: always()
-        run: su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --show-stats --verbose'
+        run: su tester -c "./bin/qa sanitizer --skip-build --shard ${SHARD}/3"
 
       - name: Preserve QA evidence
         if: always()
@@ -604,7 +856,7 @@ jobs:
   # ---- Stable required status check aggregators (one check per name on both PRs and master) ----
   pr-gate:
     name: QA (pr, Arch Linux)
-    needs: [plan, pr-shard, master-pr]
+    needs: [plan, pr-build, pr-shard, master-pr]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -615,6 +867,7 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           PR_RUN: ${{ needs.plan.outputs.pr_run }}
           PR_WHY: ${{ needs.plan.outputs.pr_why }}
+          BUILD_RESULT: ${{ needs.pr-build.result }}
           SHARD_RESULT: ${{ needs.pr-shard.result }}
           MASTER_RESULT: ${{ needs.master-pr.result }}
         run: |
@@ -629,11 +882,15 @@ jobs:
             fi
             printf '**pr**: Master validation passed.\n' >> "$GITHUB_STEP_SUMMARY"
           elif [ "$PR_RUN" = "true" ]; then
+            if [ "$BUILD_RESULT" != "success" ]; then
+              printf 'PR build failed (%s)\n' "$BUILD_RESULT" >&2
+              exit 1
+            fi
             if [ "$SHARD_RESULT" != "success" ]; then
               printf 'PR shards failed (%s)\n' "$SHARD_RESULT" >&2
               exit 1
             fi
-            printf '**pr**: Passed across 2 shards.\n' >> "$GITHUB_STEP_SUMMARY"
+            printf '**pr**: Built once and passed across 2 shards.\n' >> "$GITHUB_STEP_SUMMARY"
           else
             printf '**pr**: %s\n' "$PR_WHY" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -653,7 +910,7 @@ jobs:
 
   sanitizer-gate:
     name: QA (sanitizer, Arch Linux)
-    needs: [plan, sanitizer-shard, master-sanitizer]
+    needs: [plan, sanitizer-build, sanitizer-shard, master-sanitizer]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -664,6 +921,7 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           SAN_RUN: ${{ needs.plan.outputs.sanitizer_run }}
           SAN_WHY: ${{ needs.plan.outputs.sanitizer_why }}
+          BUILD_RESULT: ${{ needs.sanitizer-build.result }}
           SHARD_RESULT: ${{ needs.sanitizer-shard.result }}
           MASTER_RESULT: ${{ needs.master-sanitizer.result }}
         run: |
@@ -678,11 +936,15 @@ jobs:
             fi
             printf '**sanitizer**: Master validation passed.\n' >> "$GITHUB_STEP_SUMMARY"
           elif [ "$SAN_RUN" = "true" ]; then
+            if [ "$BUILD_RESULT" != "success" ]; then
+              printf 'Sanitizer build failed (%s)\n' "$BUILD_RESULT" >&2
+              exit 1
+            fi
             if [ "$SHARD_RESULT" != "success" ]; then
               printf 'Sanitizer shards failed (%s)\n' "$SHARD_RESULT" >&2
               exit 1
             fi
-            printf '**sanitizer**: Passed across 3 shards.\n' >> "$GITHUB_STEP_SUMMARY"
+            printf '**sanitizer**: Built once and passed across 3 shards.\n' >> "$GITHUB_STEP_SUMMARY"
           else
             printf '**sanitizer**: %s\n' "$SAN_WHY" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -801,7 +1063,9 @@ jobs:
         with:
           path: build/ccache
           key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+          restore-keys: |
+            ccache-pr-${{ env.CCACHE_GROUP }}-${{ github.event.pull_request.number }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+            ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       - name: Create non-root test user
         run: |
@@ -1007,7 +1271,9 @@ jobs:
         with:
           path: build/ccache
           key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+          restore-keys: |
+            ccache-pr-${{ env.CCACHE_GROUP }}-${{ github.event.pull_request.number }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+            ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       - name: Create non-root test user
         run: |
@@ -1138,6 +1404,15 @@ jobs:
               gh cache delete "$id" && echo "deleted $key" || echo "could not delete $key"
             done
           }
+          keep_newest_any_ref() {
+            gh cache list --key "$2" --sort last_accessed_at --order desc \
+              --limit 1000 --json id,key --jq ".[$1:][] | \"\(.id) \(.key)\"" |
+            while read -r id key; do
+              gh cache delete "$id" && echo "deleted $key" || echo "could not delete $key"
+            done
+          }
           keep_newest 2 arch-
           keep_newest 3 ccache-master-release-
           keep_newest 3 ccache-master-sanitizer-
+          keep_newest_any_ref 4 ccache-pr-release-
+          keep_newest_any_ref 4 ccache-pr-sanitizer-

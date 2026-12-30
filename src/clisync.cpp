@@ -34,12 +34,13 @@
 
 namespace cli {
 
+using chitra::BackendOptions;
+using chitra::defaultBackendOptions;
+
 namespace {
 
-using chitra::Backend;
-
 // What keeps a sync from being any use, that is known without asking anybody.
-QString whyNoSync(const Backend::Options &paths) {
+QString whyNoSync(const BackendOptions &paths) {
     const QDir data(paths.dataDir);
     if (!paths.autoStartICloud)
         return QStringLiteral("offline");
@@ -69,7 +70,7 @@ QString failedLately(const QString &dataDir) {
 
 // Whether the passes after a sync go on without the window, as they do once it has closed (#707). Not
 // when the settings can't be read: they may say no.
-bool workAfterClose(const Backend::Options &paths) {
+bool workAfterClose(const BackendOptions &paths) {
     QString error;
     const chitra::config::Values config = chitra::config::resolve(chitra::config::readText(paths.configPath, &error));
     return error.isEmpty() && !config.readFailed && config.value(QStringLiteral("icloud.work_after_close")).toBool();
@@ -77,7 +78,7 @@ bool workAfterClose(const Backend::Options &paths) {
 
 // Has chitra-sync sync the library, whoever leaves. Waits for nothing. The process id of what asks for it; 0 if
 // it couldn't be started.
-qint64 startSync(const Backend::Options &paths) {
+qint64 startSync(const BackendOptions &paths) {
     QProcess sidecar;
     sidecar.setProgram(paths.syncExecutable);
     QStringList arguments{QStringLiteral("sync"), QStringLiteral("--db"), QDir(paths.dataDir).filePath(QStringLiteral("catalog.db")),
@@ -97,7 +98,7 @@ qint64 startSync(const Backend::Options &paths) {
     return !paths.syncExecutable.isEmpty() && sidecar.startDetached(&pid) ? pid : 0;
 }
 
-QString startIfDue(const Backend::Options &paths, std::optional<qint64> syncedMs, qint64 *starter) {
+QString startIfDue(const BackendOptions &paths, std::optional<qint64> syncedMs, qint64 *starter) {
     if (syncedMs && isRecent(*syncedMs / 1000))
         return QStringLiteral("current");
     if (const QString why = whyNoSync(paths); !why.isEmpty())
@@ -145,7 +146,7 @@ struct Outcome {
 // a server that runs; none is started.
 class SyncGuest {
 public:
-    explicit SyncGuest(const Backend::Options &paths, bool joinOnly = false)
+    explicit SyncGuest(const BackendOptions &paths, bool joinOnly = false)
         : m_db(QDir(paths.dataDir).filePath(QStringLiteral("catalog.db"))), m_cache(&m_db, paths.cacheDir),
           m_source(&m_db, &m_cache, paths.sessionDir, paths.syncExecutable),
           m_record(chitra::rec::configured(paths.configPath)) {
@@ -220,7 +221,7 @@ QJsonValue isoTime(std::optional<qint64> epochMs) {
 
 } // namespace
 
-QJsonObject freshness(const Backend::Options &paths, chitra::query::Catalog &catalog) {
+QJsonObject freshness(const BackendOptions &paths, chitra::query::Catalog &catalog) {
     const std::optional<qint64> synced = catalog.lastSyncMs();
     qint64 starter = 0;
     const QString sync = startIfDue(paths, synced, &starter);
@@ -229,7 +230,7 @@ QJsonObject freshness(const Backend::Options &paths, chitra::query::Catalog &cat
     return {{QStringLiteral("synced_at"), isoTime(synced)}, {QStringLiteral("sync"), sync}};
 }
 
-bool waitForSync(const Backend::Options &paths, qint64 starter, int stopFd) {
+bool waitForSync(const BackendOptions &paths, qint64 starter, int stopFd) {
     // It ends once the server has taken the request or turned it down, which then shows.
     if (starter > 0) {
         if (const chitra::Fd process(int(::syscall(SYS_pidfd_open, pid_t(starter), 0))); process.fd >= 0) {
@@ -309,7 +310,7 @@ int runSync(const QStringList &args) {
             return usageError(command, QStringLiteral("--timeout is from 1 to 86400 seconds"));
     }
 
-    const Backend::Options paths = Backend::defaultOptions();
+    const BackendOptions paths = defaultBackendOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
     if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone)) // also: chitra-sync then has nothing to migrate

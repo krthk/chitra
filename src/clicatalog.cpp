@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdio>
 
-#include "backend.h"
+#include "backendoptions.h"
 #include "catalogquery.h"
 #include "clisync.h"
 #include "indexreader.h"
@@ -498,7 +498,7 @@ int runCatalogCommand(const QStringList &args) {
         }
     }
 
-    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    const chitra::BackendOptions paths = chitra::defaultBackendOptions();
     query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
     if (!catalog.open(&error, query::Catalog::Upgrade::WhenAlone))

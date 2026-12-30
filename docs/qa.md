@@ -219,9 +219,12 @@ in seconds:
 | `sync/src/`, or `tests/*.cpp` and other `tests/*.py` | Both bench gates: the bench runs the app without the sidecar or any test |
 | Anything else, or a PR into a branch other than `master` | Nothing |
 
-On PRs, `pr` runs across 2 parallel shards and `sanitizer` across 3 parallel shards
-(`bin/qa <profile> --shard K/N`, using `ctest -I K,,N`; shard 1 also runs non-ctest checks),
-aggregated into the same four required status checks (`QA (pr, Arch Linux)`, etc.).
+On PRs, `pr` and `sanitizer` each build once (`bin/qa <profile> --build-only`, saving a
+PR-scoped `ccache` when a cold build has ≥5 misses so follow-up pushes stay warm) and
+upload the runnable test binaries to parallel shards (2 for `pr`, 3 for `sanitizer`)
+running `bin/qa <profile> --skip-build --shard K/N` (`ctest -I K,,N`; shard 1 also runs
+non-ctest checks), aggregated into the same four required status checks (`QA (pr, Arch
+Linux)`, etc.).
 When a pre-baked `ghcr.io/<owner>/<repo>/ci:snap-<digest>` image built by
 `.github/workflows/ci-image.yml` exists and is publicly pullable for `ci/` (if newly
 created as private, set the package visibility to Public once in GitHub Packages

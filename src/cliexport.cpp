@@ -24,7 +24,7 @@
 #include <functional>
 #include <optional>
 
-#include "backend.h"
+#include "backendoptions.h"
 #include "catalogquery.h"
 #include "clifetch.h"
 #include "clisync.h"
@@ -109,7 +109,7 @@ private:
         const QString target = link ? m_dir.filePath(QStringLiteral(".chitra-export-%1").arg(QCoreApplication::applicationPid()))
                                     : path;
         QString copyError;
-        chitra::Backend::copyBytesAtomically(file.path, target, &copyError);
+        chitra::copyBytesAtomically(file.path, target, &copyError);
         if (link && copyError.isEmpty()
             && std::rename(QFile::encodeName(target).constData(), QFile::encodeName(path).constData()) != 0) {
             copyError = qt_error_string();
@@ -362,7 +362,7 @@ int runExport(const QStringList &args) {
             return usageError(command, QStringLiteral("--timeout is from 1 to 86400 seconds"));
     }
 
-    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    const chitra::BackendOptions paths = chitra::defaultBackendOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
     if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone))
@@ -429,7 +429,7 @@ int runShow(const QStringList &args) {
         return usageError(command, QStringLiteral("give one photo id"));
     const QString id = parser.positionalArguments().constFirst();
 
-    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    const chitra::BackendOptions paths = chitra::defaultBackendOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
     if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone))

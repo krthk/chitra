@@ -52,7 +52,7 @@ void askedToStop(int) {
 }
 
 // Whether a run after a sync has something to do now, that it may.
-bool due(const Backend::Options &options) {
+bool due(const BackendOptions &options) {
     // The app looks for itself after a sync. Either may be missing: the session bus, or the app's connection.
     if (SingleInstance::isRunning()
         || syncserver::report(options.dataDir).value_or(QJsonObject()).value(QStringLiteral("app")).toBool())
@@ -64,7 +64,7 @@ bool due(const Backend::Options &options) {
 
 } // namespace
 
-std::optional<config::Values> allowed(const Backend::Options &options) {
+std::optional<config::Values> allowed(const BackendOptions &options) {
     const QDir data(options.dataDir);
     if (!options.autoIndex || options.demo || data.exists(QStringLiteral("library-removal"))) // chitra-sync's marker
         return std::nullopt;
@@ -82,12 +82,12 @@ void start(const QStringList &program) {
     startDetached(QStringList(program) << QStringLiteral("index-after-close"), kStartMs); // it says so once it holds the lock
 }
 
-void startAfterSync(const Backend::Options &options) {
+void startAfterSync(const BackendOptions &options) {
     if (options.startIndexAfterClose && allowed(options) && due(options))
         options.startIndexAfterClose();
 }
 
-void startWhenSynced(const Backend::Options &options, qint64 starter) {
+void startWhenSynced(const BackendOptions &options, qint64 starter) {
     // The rest once it has ended: not here, where the server may take seconds to answer whether the app is open.
     if (options.startIndexAfterClose && allowed(options))
         startDetached(QStringList(options.program) << QStringLiteral("index-after-close") << QStringLiteral("--after-sync")
@@ -97,7 +97,7 @@ void startWhenSynced(const Backend::Options &options, qint64 starter) {
 
 int run(const QStringList &args) {
     QCoreApplication *const app = QCoreApplication::instance(); // qApp says it is a QGuiApplication
-    const Backend::Options options = Backend::defaultOptions();
+    const BackendOptions options = defaultBackendOptions();
     std::optional<config::Values> config = allowed(options);
     if (!config || ::pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
         return 0;

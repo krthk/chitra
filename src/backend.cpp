@@ -133,38 +133,6 @@ QStringList assetIds(const QVector<AssetLocator> &assets) {
 
 } // namespace
 
-Backend::Options Backend::defaultOptions() {
-    Options opts;
-    const QString dataBase = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    const QString cacheBase = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
-    opts.dataDir = QDir(dataBase).filePath(QStringLiteral("chitra"));
-    opts.cacheDir = QDir(cacheBase).filePath(QStringLiteral("chitra"));
-    opts.sessionDir = QDir(opts.dataDir).filePath(QStringLiteral("icloud-session"));
-    opts.syncExecutable = cli::findSyncExecutable(QCoreApplication::applicationDirPath());
-    opts.autoStartICloud = qEnvironmentVariable("CHITRA_OFFLINE") != QLatin1String("1");
-    opts.configPath = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
-                          .filePath(QStringLiteral("chitra/config.toml"));
-    opts.sampleLibrary = demo::findSampleLibrary(QCoreApplication::applicationDirPath());
-    opts.portalService = QStringLiteral("org.freedesktop.portal.Desktop");
-    opts.handoutDir = handout::defaultRoot();
-    opts.program = {QCoreApplication::applicationFilePath()};
-    // It downloads: never in a run that is to stay off the network (QA), nor in the bench below.
-    opts.autoIndex = opts.autoStartICloud;
-    opts.nameTowns = true;
-    // The bench harness must never start the sidecar, so never touches the network.
-    if (qEnvironmentVariableIsSet("CHITRA_BENCH")) {
-        opts.syncExecutable.clear();
-        opts.autoStartICloud = false;
-        opts.autoIndex = false;
-    }
-    if (opts.autoIndex)
-        opts.startIndexAfterClose = [program = opts.program] { indexafterclose::start(program); };
-    // A stand-in, for tests with real processes.
-    if (const QString supplies = qEnvironmentVariable("CHITRA_POWER_SUPPLIES"); !supplies.isEmpty())
-        opts.powerSupplies = supplies;
-    return opts;
-}
-
 Backend::Backend(QObject *parent)
     : Backend(defaultOptions(), nullptr, parent) {}
 
@@ -2780,6 +2748,8 @@ void Backend::runCacheLimitEnforce() {
                     self->m_thumbKeptSinceDay = cap.keptSinceDay;
                     emit self->cacheChanged();
                 }
+                if (usage.ok && cap.error.isEmpty())
+                    self->m_initialCacheLimitEnforced = true;
                 self->applyCacheStats(usage, limit);
                 if (evicted > 0) {
                     self->appendDebugLog(
@@ -2835,6 +2805,12 @@ void Backend::clearOriginalsCache() {
 void Backend::refreshCacheStats() {
     if (!m_db.isOpen())
         return;
+    // Never deliver a pre-eviction measurement before startup enforcement completes (and retry
+    // enforcement if an earlier startup pass failed).
+    if (!m_opts.demo && !m_initialCacheLimitEnforced) {
+        runCacheLimitEnforce();
+        return;
+    }
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<Backend> self(this);
     const QString dbPath = m_db.dbPath();
@@ -2863,10 +2839,12 @@ void Backend::applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit 
             emit cacheChanged();
         return;
     }
-    m_previewStorageAvailable = usage.previewBytes < limit.limitBytes;
-    if (m_previews)
-        m_previews->setEnabled(m_previewStorageAvailable && !m_previewWindowHidden && !m_syncPaused
-                              && m_authState == QLatin1String("authenticated"));
+    if (m_initialCacheLimitEnforced) {
+        m_previewStorageAvailable = usage.previewBytes < limit.limitBytes;
+        if (m_previews)
+            m_previews->setEnabled(m_previewStorageAvailable && !m_previewWindowHidden && !m_syncPaused
+                                  && m_authState == QLatin1String("authenticated"));
+    }
     if (!limitChanged && usage.thumbBytes == m_lastThumbBytes && usage.thumbFiles == m_thumbFiles
         && usage.previewBytes == m_lastPreviewBytes && usage.previewFiles == m_previewFiles
         && usage.originalsBytes == m_lastOriginalsBytes)
@@ -2877,6 +2855,10 @@ void Backend::applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit 
     m_previewFiles = usage.previewFiles;
     m_lastOriginalsBytes = usage.originalsBytes;
     emit cacheChanged();
+}
+
+bool Backend::previewPreparationEnabled() const {
+    return m_previews && m_previews->isEnabled();
 }
 
 // Last values summed off the GUI thread (refreshCacheStats or a cache-limit pass).
@@ -6470,46 +6452,6 @@ QVector<QPair<LightAsset, QString>> Backend::claimExportPaths(const QVector<Ligh
         }
     }
     return items;
-}
-
-void Backend::copyBytesAtomically(const QString &srcPath, const QString &destPath, QString *errorOut) {
-    QFile in(srcPath);
-    if (!in.open(QIODevice::ReadOnly)) {
-        if (errorOut)
-            *errorOut = in.errorString();
-        return;
-    }
-
-    QSaveFile out(destPath);
-    out.setDirectWriteFallback(false);
-    if (!out.open(QIODevice::WriteOnly)) {
-        if (errorOut)
-            *errorOut = out.errorString();
-        return;
-    }
-
-    constexpr qint64 kChunk = 256 * 1024;
-    while (!in.atEnd()) {
-        const QByteArray chunk = in.read(kChunk);
-        if (chunk.isEmpty()) {
-            if (in.error() != QFileDevice::NoError) {
-                out.cancelWriting();
-                if (errorOut)
-                    *errorOut = in.errorString();
-                return;
-            }
-            break;
-        }
-        if (out.write(chunk) != chunk.size()) {
-            out.cancelWriting();
-            if (errorOut)
-                *errorOut = out.errorString();
-            return;
-        }
-    }
-
-    if (!out.commit() && errorOut)
-        *errorOut = out.errorString();
 }
 
 namespace {

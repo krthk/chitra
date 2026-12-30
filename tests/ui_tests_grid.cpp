@@ -925,7 +925,8 @@ private slots:
         auto *diagnostics = ui.window->findChild<QObject *>("debugDialog");
         QVERIFY(diagnostics);
         QTRY_VERIFY(diagnostics->property("opened").toBool());
-        QTRY_COMPARE(ui.backend->thumbnailFiles(), 8);
+        // Refetched old-* thumbnails wait for m_budgetTimer (3s) + ThumbnailCap::enforce to evict them back.
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->thumbnailFiles(), 8, 15000);
         auto *label = named(ui.root, "thumbnailDiskLabel");
         QVERIFY(label);
         // The UI formats dates in the active locale, including Arabic digits.

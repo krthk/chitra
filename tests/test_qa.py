@@ -1,5 +1,6 @@
 """Check the gate itself cannot turn failures, blank renders, or stale evidence into PASS."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import struct
@@ -189,6 +190,54 @@ class QaGateTests(unittest.TestCase):
         for bad in ("0/2", "3/2", "1/0", "1", "a/b"):
             with self.assertRaises(ValueError, msg=bad):
                 qa.parse_shard(bad)
+
+    def test_skip_build_argument_validation(self):
+        qa_script = Path(__file__).resolve().parents[1] / "scripts/qa.py"
+        both = subprocess.run([sys.executable, str(qa_script), "pr", "--build-only", "--skip-build"],
+                              capture_output=True, text=True)
+        self.assertEqual(both.returncode, 2)
+        self.assertIn("cannot be combined", both.stderr)
+
+        wrong_profile = subprocess.run([sys.executable, str(qa_script), "bench-runtime", "--skip-build"],
+                                       capture_output=True, text=True)
+        self.assertEqual(wrong_profile.returncode, 2)
+        self.assertIn("only applies to pr, release, and sanitizer", wrong_profile.stderr)
+
+        missing = subprocess.run(
+            [sys.executable, str(qa_script), "pr", "--skip-build",
+             "--build-root", str(self.root / "empty-build"), "--output", str(self.root / "out")],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("requires an existing configured build", missing.stderr)
+
+    def test_verify_build_identity_rejects_missing_or_stale_builds(self):
+        build = self.root / "qa-pr"
+        build.mkdir()
+        expected = qa.build_identity("pr", "abc123", "digest-1", "/repo/sync/.venv/bin/python")
+        self.assertIn("existing configured build", qa.verify_build_identity(build, expected))
+
+        (build / "CTestTestfile.cmake").write_text("# ctest\n", encoding="utf-8")
+        self.assertIn(qa.BUILD_IDENTITY_FILE, qa.verify_build_identity(build, expected))
+
+        identity_path = build / qa.BUILD_IDENTITY_FILE
+        identity_path.write_text("{not-json", encoding="utf-8")
+        self.assertIn("could not read", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(qa.build_identity("pr", "older", "digest-1", "/repo/sync/.venv/bin/python")), encoding="utf-8")
+        self.assertIn("stale build", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(qa.build_identity("pr", "abc123", "digest-2", "/repo/sync/.venv/bin/python")), encoding="utf-8")
+        self.assertIn("stale build", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(qa.build_identity("sanitizer", "abc123", "digest-1", "/repo/sync/.venv/bin/python")), encoding="utf-8")
+        self.assertIn("stale build", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(qa.build_identity("pr", "abc123", "digest-1", "/other/.venv/bin/python")), encoding="utf-8")
+        self.assertIn("stale build", qa.verify_build_identity(build, expected))
+
+        identity_path.write_text(json.dumps(expected), encoding="utf-8")
+        self.assertIsNone(qa.verify_build_identity(build, expected))
 
     def test_shard_expected_reports_check_only_that_shards_suites_and_hidpi(self):
         req = frozenset({"chitra_tests__catalog.xml", "chitra_ui_tests__grid_1.xml", "chitra_migration_tests.xml"})

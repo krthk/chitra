@@ -61,7 +61,7 @@ QString whyNoSession(const QString &authState) {
     return QStringLiteral("iCloud can't be used now (%1): %2").arg(authState, kOpenChitra);
 }
 
-Fetcher::Fetcher(const chitra::Backend::Options &paths, bool makeWay) : m_paths(paths), m_makeWay(makeWay) {
+Fetcher::Fetcher(const chitra::BackendOptions &paths, bool makeWay) : m_paths(paths), m_makeWay(makeWay) {
     // As the app does it: soon after a download, not for every one.
     m_cacheLimit.setSingleShot(true);
     m_cacheLimit.setInterval(3000);

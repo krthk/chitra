@@ -298,6 +298,10 @@ def run_in_container(root: Path, profile: str, args) -> int:
     (container_build / "fontconfig").mkdir(parents=True, exist_ok=True)
     qa_args = [profile, "--build-root", str(container_build), "--venv", str(container_build / "sync-venv/bin/python"),
                "--jobs", str(args.jobs)]
+    if args.build_only:
+        qa_args.append("--build-only")
+    if args.skip_build:
+        qa_args.append("--skip-build")
     if args.shard:
         qa_args += ["--shard", args.shard]
     if args.output:
@@ -512,6 +516,32 @@ def write_report(artifacts, report):
     (artifacts / "scorecard.md").write_text("\n".join(lines))
 
 
+BUILD_IDENTITY_FILE = ".qa-build-identity.json"
+
+
+def build_identity(profile: str, commit: str, tree_digest: str, venv: Path | str) -> dict[str, str]:
+    return {"profile": profile, "commit": commit, "tree_digest": tree_digest, "venv": str(venv)}
+
+
+def verify_build_identity(build: Path, expected: dict[str, str]) -> str | None:
+    """Return an error message if `build` does not match the current source identity, else None."""
+    if not (build / "CTestTestfile.cmake").is_file():
+        return f"--skip-build requires an existing configured build at {build}"
+    identity_path = build / BUILD_IDENTITY_FILE
+    if not identity_path.is_file():
+        return f"--skip-build requires {BUILD_IDENTITY_FILE} in {build} (rebuild without --skip-build)"
+    try:
+        recorded = json.loads(identity_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return f"--skip-build could not read {identity_path}: {exc}"
+    if recorded != expected:
+        return (
+            f"--skip-build refuses stale build at {build}: "
+            f"recorded {recorded!r} != current {expected!r} (rebuild without --skip-build)"
+        )
+    return None
+
+
 def parse_shard(spec: str) -> tuple[int, int]:
     match = re.fullmatch(r"(\d+)/(\d+)", spec)
     if not match:
@@ -536,6 +566,8 @@ def main():
     parser.add_argument("--build-root", type=Path, help="Where profile build trees go (default: build/)")
     parser.add_argument("--venv", type=Path, help="Sidecar Python (default: sync/.venv/bin/python)")
     parser.add_argument("--build-only", action="store_true", help="Stop after configure and build")
+    parser.add_argument("--skip-build", action="store_true",
+                        help="Skip configure and build, reusing an existing build directory (pr, release, sanitizer)")
     parser.add_argument("--shard", help="Run ctest shard K/N (for example 1/2); shard 1 also runs non-ctest checks")
     parser.add_argument("--uploads", action="store_true",
                         help="live-probe: also upload synthetic files to iCloud, check them, and delete them (#235)")
@@ -548,6 +580,10 @@ def main():
         parser.error("--recently-deleted only goes with the live-probe profile, on this host")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.build_only and args.skip_build:
+        parser.error("--build-only and --skip-build cannot be combined")
+    if args.skip_build and args.profile not in ("pr", "release", "sanitizer"):
+        parser.error("--skip-build only applies to pr, release, and sanitizer profiles")
     shard: tuple[int, int] | None = None
     if args.shard:
         if args.profile not in ("pr", "release", "sanitizer"):
@@ -590,8 +626,17 @@ def main():
     bench_env = {k: v for k, v in os.environ.items() if k.startswith(("CHITRA_BENCH_", "GITHUB_"))}
     build = build_dir_for_profile(root, args.profile, build_root)
     generator = cmake_generator()
-    drop_tree_of_other_generator(build, generator)
     venv_python = args.venv.absolute() if args.venv else root / "sync/.venv/bin/python"
+    expected_identity = build_identity(args.profile, report["commit"], start_tree_digest, venv_python)
+    if args.skip_build:
+        err = verify_build_identity(build, expected_identity)
+        if err:
+            parser.error(err)
+    else:
+        drop_tree_of_other_generator(build, generator)
+        # Invalidate any prior marker before rebuilding so an interrupted/failed rebuild cannot
+        # leave a stale build looking valid for --skip-build.
+        (build / BUILD_IDENTITY_FILE).unlink(missing_ok=True)
     ccache = shutil.which("ccache")
     lint = shutil.which("qmllint") or "/usr/lib/qt6/bin/qmllint"
 
@@ -767,10 +812,13 @@ def main():
                     ))
 
         test_reports = build / "test-reports"
+        test_reports.mkdir(parents=True, exist_ok=True)
         for stale in test_reports.glob("*.xml"):
             stale.unlink()  # a previous run's verdicts must not count for this one
         if args.build_only:
             steps = [step for step in steps if step[0] in ("configure", "build", "base-build")]
+        elif args.skip_build:
+            steps = [step for step in steps if step[0] not in ("configure", "build")]
         failed = False
         try:
             for name, command in steps:
@@ -778,6 +826,10 @@ def main():
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
                 result = execute_step(name, command, root, env, artifacts, timeout=step_timeout(name, suite_limit))
+                if name == "build" and result["status"] == "PASS":
+                    (build / BUILD_IDENTITY_FILE).write_text(
+                        json.dumps(expected_identity, sort_keys=True) + "\n", encoding="utf-8"
+                    )
                 if name == "tests":
                     record_suite_times(result, artifacts / "ctest.xml", suite_limit)
                     for warning in result.get("warnings", []):
@@ -801,6 +853,8 @@ def main():
             )
             if report["tree_changed_during_run"]:
                 report["steps"].append({"name": "source-stability", "status": "FAIL", "log": "working-tree.txt"})
+                if not args.skip_build:
+                    (build / BUILD_IDENTITY_FILE).unlink(missing_ok=True)
             write_report(artifacts, report)
     for step in report["steps"]:
         log = artifacts / step["log"] if step.get("log") else None

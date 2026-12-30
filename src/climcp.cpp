@@ -32,7 +32,8 @@
 #include <utility>
 
 #include "albumproposal.h"
-#include "backend.h"
+#include "backendoptions.h"
+#include "catalogdb.h"
 #include "buildinfo.h"
 #include "catalogdb.h"
 #include "catalogquery.h"
@@ -325,7 +326,7 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         ids << id.toString();
     ids.removeDuplicates();
 
-    const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+    const chitra::BackendOptions paths = chitra::defaultBackendOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
     QString error;
     if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone))
@@ -905,7 +906,7 @@ private:
             return fail(id, InvalidParams,
                         QStringLiteral("uri must be chitra://asset/{id}/{size}, with size thumb, preview, "
                                        "medium or original"));
-        const chitra::Backend::Options paths = chitra::Backend::defaultOptions();
+        const chitra::BackendOptions paths = chitra::defaultBackendOptions();
         chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
         if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone))
             return fail(id, InternalError, error);
@@ -1010,7 +1011,7 @@ int serve(bool readOnly) {
     // uses it, or there is none yet, each tool asks again and says why it can't answer. An upgrade that ran and
     // failed ends the server; one that a tool ran and that failed answers every later call with its error
     // (CatalogDb::upgradeAndOpenReadOnly), as a try would take a backup each time.
-    const QString dataDir = chitra::Backend::defaultOptions().dataDir;
+    const QString dataDir = chitra::defaultBackendOptions().dataDir;
     chitra::CatalogDb catalog(QDir(dataDir).filePath(QStringLiteral("catalog.db")));
     if (QString error; !catalog.upgradeAndOpenReadOnly(&error, [&] { return chitra::whatElseUsesTheLibrary(dataDir); })
         && catalog.migrationOutcome().status == chitra::MigrationOutcome::Status::Failed
