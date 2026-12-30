@@ -15,6 +15,7 @@ hand. A row that pins an answer that looks wrong says so with ``# #728: looks wr
 
 from __future__ import annotations
 
+import contextlib
 import io
 import itertools
 import tempfile
@@ -28,6 +29,7 @@ from unittest.mock import patch
 from pyicloud.exceptions import PyiCloudPCSTimeoutException
 
 from chitra_sync import server as server_mod
+from chitra_sync import writing as writing_mod
 from chitra_sync.server import SyncServer
 
 BOTH = (False, True)
@@ -109,8 +111,11 @@ class LifecycleTables(unittest.TestCase):
         self.replace(self.srv, "_stop_sync", lambda: self.stops.append(True))
 
     def no_threads(self) -> Any:
-        """While it lasts, a thread server.py makes is kept in self.threads.made and never runs."""
-        return patch.object(server_mod, "threading", self.threads)
+        """While it lasts, a thread server.py or writing.py makes is kept in self.threads.made and never runs."""
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch.object(server_mod, "threading", self.threads))
+        stack.enter_context(patch.object(writing_mod, "threading", self.threads))
+        return stack
 
     def replace(self, target: Any, name: str, new: Any) -> None:
         patcher = patch.object(target, name, new)

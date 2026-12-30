@@ -21,6 +21,7 @@ from pyicloud.services.photos.shared_streams import PhotoStreamLibrary
 
 from chitra_sync import records as records_mod
 from chitra_sync import server as server_mod
+from chitra_sync import writing as writing_mod
 from chitra_sync.db import sharded_rel_path
 from chitra_sync.server import SyncServer
 from test_libraries import CloudKitHosts
@@ -140,7 +141,7 @@ class SharedAlbumRig(unittest.TestCase):
         self.srv = self.start_server()
         self.list_albums()
         for name, value in (("SHARED_POST_POLL_S", 0.0), ("SHARED_POST_WAIT_S", 120.0)):
-            patcher = patch.object(server_mod, name, value)
+            patcher = patch.object(writing_mod, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         self.forget()
@@ -553,7 +554,7 @@ class SharedAlbumAddTests(SharedAlbumRig):
         self.photo("P1")
         self.photo("P2")
         self.hosts.jobs["P1.jpg"] = ["IN_PROGRESS"] * 9
-        with patch.object(server_mod, "SHARED_POST_WAIT_S", 0.0):
+        with patch.object(writing_mod, "SHARED_POST_WAIT_S", 0.0):
             reply = self.add("P1", "P2")
         self.assertEqual((reply["added"], self.codes(reply)), (["P2"], {"P1": "not_confirmed"}))
         self.assertEqual(self.sent_names(), ["P1.jpg", "P2.jpg"])
@@ -563,7 +564,7 @@ class SharedAlbumAddTests(SharedAlbumRig):
             self.photo(name)
         for name, wait, on in (("a new word", 120.0, lambda _: None), ("its own word", 120.0, lambda _: None),
                                ("never listed", 0.0, self.nth(2, (200, [])))):
-            with self.subTest(name), patch.object(server_mod, "SHARED_POST_WAIT_S", wait):
+            with self.subTest(name), patch.object(writing_mod, "SHARED_POST_WAIT_S", wait):
                 self.forget()
                 self.hosts.jobs["P2.jpg"] = {"a new word": ["PAUSED"], "its own word": ["UNKNOWN"]}.get(name, [])
                 self.hosts.on["webuploadstatus"] = on
@@ -575,8 +576,8 @@ class SharedAlbumAddTests(SharedAlbumRig):
     def test_a_video_gets_more_time_than_a_photo(self) -> None:
         self.photo("P1")
         self.photo("V1", "v.mov", video=True)
-        real, waits = server_mod.wait_for_jobs, []
-        with patch.object(server_mod, "wait_for_jobs",
+        real, waits = writing_mod.wait_for_jobs, []
+        with patch.object(writing_mod, "wait_for_jobs",
                           side_effect=lambda *a, **kw: waits.append(kw["timeout_s"]) or real(*a, **kw)):
             self.add("P1", "V1")
         self.assertEqual(waits, [120.0, 900.0])

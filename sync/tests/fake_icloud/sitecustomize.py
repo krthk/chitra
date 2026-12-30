@@ -40,7 +40,7 @@ if "server" in sys.orig_argv:
 
     from pyicloud.services.photos.exceptions import PhotosAuthError
 
-    from chitra_sync import db, hub, server, uploads
+    from chitra_sync import db, hub, server, uploads, writing
 
     home = Path(os.environ["FAKE_ICLOUD"])
 
@@ -189,8 +189,8 @@ if "server" in sys.orig_argv:
     _Service.photos = property(photos)
     server.PyiCloudService = apple.service
     server._original_link = link
-    server.post_file, server.wait_for_jobs = post_file, wait_for_jobs
-    server._files_to_post = lambda _asset, _video: [("", ".jpg")]
+    writing.post_file, writing.wait_for_jobs = post_file, wait_for_jobs
+    writing._files_to_post = lambda _asset, _video: [("", ".jpg")]
     server.SyncServer._open_url_download = lambda self, asset, _url: Download(asset.asset_id)
     server.SyncServer._run_sync = run_sync
     server.SyncServer._sync_for_guest = sync_for_guest

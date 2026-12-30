@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from chitra_sync import reading as reading_mod
 from chitra_sync import server as server_mod
+from chitra_sync import writing as writing_mod
 from chitra_sync.db import AlbumRow
 from chitra_sync.server import SyncServer
 from test_server import _FakeAsset, _FakeLibrary, _FakeService
@@ -356,7 +357,7 @@ class AlbumDiscoveryTests(unittest.TestCase):
             self.srv._icloud_writes = True
             self.srv._shared_stream_lib = self.api.photos._shared_library
             with patch.object(self.srv, "_list_shared_albums", return_value=[RemovableAlbum()]), \
-                 patch.object(server_mod, "delete_assets", return_value={"shared-p1": True}):
+                 patch.object(writing_mod, "delete_assets", return_value={"shared-p1": True}):
                 self.srv._write_shared_album_remove(
                     {"event": "shared_album_removed", "id": 2, "album_id": "sa-1"}, ["shared-p1"])
             self.assertEqual(self.srv.db.get_album_sync_tags("icloud_shared").get("sa-1"), "tag-1")
