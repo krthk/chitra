@@ -807,4 +807,10 @@ Not chosen: keeping the setting and applying it to copying too; a location setti
 some of the formats a drag carries; and dragging with the dialog's last choices, which would convert photos while the
 button is held. If dragging a HEIC or RAW original is missed, a modifier key held during the drag comes before a setting.
 
+**Q81. Does `/` over a search's results start another search or add to it (#916)?** ✅ **Decided (2026-12-30):** Another
+one, as in a browser's address bar: `/` and `Ctrl+F` select chips and text alike, and what is typed takes their place.
+`End`, an arrow key or a click in the field first, or a pick from the shelf, adds to the search; `Esc` brings it back. Not
+chosen: selecting only the text, as before, so that a new search needed the field cleared first; and a second `/` for the
+chips.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

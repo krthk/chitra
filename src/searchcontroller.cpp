@@ -385,6 +385,15 @@ QString SearchController::takeLastChipAsText() {
     return words;
 }
 
+void SearchController::startOver() {
+    m_turns.clear();
+    if (picked().chips.isEmpty() && !(m_running && m_runsWithChips))
+        return;
+    stop();
+    emit superseded();
+    setQuery({});
+}
+
 const SearchQuery &SearchController::picked() const {
     return m_picked ? *m_picked : m_query;
 }
@@ -552,6 +561,7 @@ void SearchController::start(const QString &text, QVector<SearchChip> chips) {
     setRunning(true);
     emit superseded();
     m_waiting = Waiting{text, std::move(chips)};
+    m_runsWithChips = true; // the words can be names
 }
 
 void SearchController::start(SearchQuery query) {
@@ -559,6 +569,7 @@ void SearchController::start(SearchQuery query) {
         query.chips.removeIf([](const SearchChip &chip) { return chip.isNoLocation(); });
     drop();
     setRunning(true);
+    m_runsWithChips = !query.chips.isEmpty();
     emit superseded();
     const int generation = m_generation;
     m_pool.start([this, generation, query = std::move(query), paths = m_paths] {

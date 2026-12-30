@@ -380,6 +380,37 @@ private slots:
         QCOMPARE(find("picnic"), QString("5"));
     }
 
+    // #916: another search typed before the chips of the one that runs are in the field: they don't come later, among its
+    // words. One without chips has nothing to bring, and goes on.
+    void startingOverStopsChipsOnTheirWay() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), syncRows("s", QDate(2025, 1, 3), 3, 1)));
+        SearchWorker worker(opts.dataDir);
+        worker.find({});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 3, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        search->run("dogs"); // the names are read by the end of it
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+        backend.leaveSearch();
+
+        search->run("2025");
+        QVERIFY(search->isRunning() && search->chips().isEmpty());
+        search->startOver();
+        QVERIFY(!search->isRunning());
+        QTest::qWait(200);
+        QCOMPARE(search->chips(), QVariantList());
+        QVERIFY(backend.activeView() != "search");
+
+        search->run("cats");
+        search->startOver();
+        QVERIFY(search->isRunning());
+        QTRY_VERIFY_WITH_TIMEOUT(!search->isRunning(), kWorkerMs);
+        QCOMPARE(search->text(), QString("cats"));
+    }
+
     // #914: a country, a group or a major city that no photo is in is named; what is found stays as it was.
     void searchNamesThePlaceNoPhotoIsIn() {
         QTemporaryDir dir;

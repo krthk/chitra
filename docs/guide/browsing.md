@@ -128,7 +128,10 @@ opens Chitra's sign-in.
   Names, dates and quoted words become chips, and everything has to match: `Anna 2019 snow`. Several
   people must all be in the photo; several places mean any of them. The bar says so: *and* between
   people, *or* between places.
-  Remove one with its `×`, or press `Backspace` before the text to turn the last one back
+  Over results, `/` and `Ctrl+F` select all of the search, as in a browser's address bar: type another, or press
+  `Backspace` to empty the field (`Esc` brings the search back). To add to it instead, press `End` or click in the
+  field first, or choose from the shelf.
+  Remove a chip with its `×`, or press `Backspace` before the text to turn the last one back
   into words; a name or date turned back this way counts as a plain word until you turn it
   back where the bar says how it is read: click it, or reach it with `Shift`+`Tab` and press `Enter`.
   `Esc` ends the search and goes back to where you were. Descriptions, quoted

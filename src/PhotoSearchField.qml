@@ -20,9 +20,14 @@ FocusScope {
     readonly property color fg: themeObj ? themeObj.foreground : "white"
     readonly property color muted: themeObj ? (themeObj.colors.muted || themeObj.foreground) : "gray"
     readonly property color accent: themeObj ? themeObj.accent : "#4DA3FF"
+    readonly property color selectedFg: themeObj ? themeObj.accentForeground : "black"
     // Typed in since the last search: not to be replaced by what that one was for.
     property bool edited: false
     property bool arriving: false // the grid is about to show a search's photos
+
+    // Chips and text are selected alike (#916), as in a browser's address bar: what is typed is another search. A pick
+    // adds to them.
+    property bool allSelected: false
 
     property bool clearing: false
     // What is typed is not searched for yet: the bar shows how it is read (SearchReading).
@@ -92,6 +97,7 @@ FocusScope {
     function focusText() {
         input.forceActiveFocus(Qt.ShortcutFocusReason)
         input.selectAll()
+        allSelected = false
     }
 
     function focusInput() {
@@ -173,6 +179,7 @@ FocusScope {
     }
     // The pick searches for that: the field shows it, and then what is searched for.
     function pickedFrom(at) {
+        allSelected = false
         if (!edited)
             return
         const rest = typedBefore(at).replace(/\s+$/, "")
@@ -211,7 +218,7 @@ FocusScope {
     }
 
     // Esc: what was typed since the last search goes, and the field says again what the photos are of. A search that
-    // still runs was asked for before that and goes on (a chip taken back to its words has stopped it already).
+    // still runs was asked for before that and goes on (chips taken back to words, or typed over, have stopped it already).
     function revert() {
         if (!edited)
             return
@@ -230,6 +237,7 @@ FocusScope {
     }
 
     function removeChip(index) {
+        allSelected = false
         // The keyboard stays in the field when it was in the search (the chip's button is about to go), and with the
         // photos when it was there: a click on a chip's × opens no shelf.
         if (inUse)
@@ -264,6 +272,10 @@ FocusScope {
 
     function textEdited() {
         edited = true
+        if (allSelected) {
+            allSelected = false
+            search.startOver()
+        }
         search.read(input.text)
         typed()
     }
@@ -288,8 +300,11 @@ FocusScope {
     }
 
     function showQuery() {
-        if (!edited)
-            input.text = search.text
+        if (edited)
+            return
+        input.text = search.text
+        if (allSelected) // the answer to the last search came: it is all still to be replaced
+            input.selectAll()
     }
 
     // What is typed isn't being edited any more, and how it is read goes. The keyboard first: it would be left nowhere.
@@ -302,6 +317,7 @@ FocusScope {
 
     function clear() {
         dropReading()
+        allSelected = false
         input.text = ""
         entered = false
         clearing = true // whoever clears it says where the keyboard goes
@@ -430,6 +446,13 @@ FocusScope {
             Accessible.role: Accessible.List
             Accessible.name: qsTr("Search")
 
+            PointHandler { // a press on a chip or beside one, as on the text (a chip's buttons take theirs)
+                onActiveChanged: {
+                    if (active)
+                        root.allSelected = false
+                }
+            }
+
             delegate: Row {
                 id: chipCell
                 required property var modelData
@@ -458,10 +481,12 @@ FocusScope {
                     width: chipRow.implicitWidth + 12
                     height: 22
                     radius: Math.min(5, root.themeObj ? root.themeObj.radius : 5)
-                    color: root.themeObj ? root.themeObj.colors.selection : "#333"
+                    color: root.allSelected ? root.accent : root.themeObj ? root.themeObj.colors.selection : "#333"
                     border.width: chipRemove.activeFocus || chipOpen.activeFocus ? 1 : 0
                     border.color: root.accent
                     Accessible.role: Accessible.ListItem
+                    Accessible.selectable: true
+                    Accessible.selected: root.allSelected
                     Accessible.name: root.spokenChip(index)
 
                     Row {
@@ -486,6 +511,7 @@ FocusScope {
                             Keys.onReturnPressed: clicked()
                             Keys.onEnterPressed: clicked()
                             Keys.onBacktabPressed: event => event.accepted = chip.index === 0 && root.focusReading()
+                            onPressed: root.allSelected = false
                             onClicked: {
                                 if (date)
                                     root.openDates(chip.modelData, activeFocus)
@@ -500,7 +526,7 @@ FocusScope {
                                 elide: Text.ElideRight
                                 font.pixelSize: 12
                                 font.underline: chipOpen.activeFocus
-                                color: root.fg
+                                color: root.allSelected ? root.selectedFg : root.fg
                                 Accessible.ignored: true
 
                                 PlainToolTip {
@@ -539,7 +565,7 @@ FocusScope {
                             contentItem: Text {
                                 text: "×"
                                 font.pixelSize: 13
-                                color: chipRemove.hovered || chipRemove.activeFocus ? root.fg : root.muted
+                                color: root.allSelected ? root.selectedFg : chipRemove.hovered || chipRemove.activeFocus ? root.fg : root.muted
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                                 Accessible.ignored: true
@@ -563,7 +589,7 @@ FocusScope {
             font.pixelSize: 13
             color: root.fg
             selectionColor: root.accent
-            selectedTextColor: root.themeObj ? root.themeObj.accentForeground : "black"
+            selectedTextColor: root.selectedFg
             Accessible.role: Accessible.EditableText
             Accessible.name: qsTr("Search photos")
             Accessible.description: {
@@ -577,9 +603,24 @@ FocusScope {
             onActiveFocusChanged: {
                 if (activeFocus)
                     root.search.prepare()
+                else if (focusReason !== Qt.ActiveWindowFocusReason && focusReason !== Qt.PopupFocusReason) // as the text's selection
+                    root.allSelected = false
             }
+            onPressed: root.allSelected = false
             onAccepted: root.submit()
             Keys.onPressed: event => {
+                if (root.allSelected) {
+                    if ([Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End].includes(event.key)) {
+                        root.allSelected = false
+                    } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                        root.allSelected = false
+                        deselect() // which these don't do themselves
+                    } else if (length === 0 && ([Qt.Key_Backspace, Qt.Key_Delete].includes(event.key) || event.matches(StandardKey.Cut))) {
+                        event.accepted = true // there are only chips to erase, which the text knows nothing of
+                        root.textEdited()
+                        return
+                    }
+                }
                 if (event.key === Qt.Key_Backspace && cursorPosition === 0 && selectedText === "" && chipList.count > 0) {
                     event.accepted = true
                     root.unchip()
