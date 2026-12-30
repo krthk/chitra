@@ -2088,6 +2088,21 @@ for line in sys.stdin:
         settle(ui.window);
         QVERIFY(view.contains(rectOf("contextMenuItem_appPreferences")));
 
+        // The window gets shorter under the open menu: the focused item stays in sight.
+        pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Down);
+        settle(ui.window);
+        auto *third = named(scroll, "contextMenuItem_appConnectAgents");
+        QVERIFY(third->hasActiveFocus());
+        ui.window->resize(480, 100);
+        QTRY_COMPARE(ui.root->height(), 100.0);
+        settle(ui.window);
+        QVERIFY(third->hasActiveFocus());
+        QVERIFY(scroll->mapRectToScene(scroll->boundingRect()).contains(rectOf("contextMenuItem_appConnectAgents")));
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        settle(ui.window);
+
         wheelAt(ui.window, view.center().toPoint(), -120 * 4);
         QTRY_VERIFY(view.contains(rectOf("contextMenuItem_appQuit")));
         settle(ui.window);

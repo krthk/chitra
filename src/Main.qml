@@ -40,7 +40,7 @@ ApplicationWindow {
     // A tiled window can be too narrow for the photos between the sidebar and the Info panel:
     // the sidebar is then away for as long as the panel is open.
     readonly property bool sidebarShown: sidebarOpen
-        && !(infoDrawer.active && width < sidebarMinWidth + infoDrawerWidth + 260)
+        && !(infoDrawer.active && width < sidebarMinWidth + infoDrawerWidth + photosMinWidth)
     function toggleSidebar() {
         const show = !sidebarShown
         sidebarOpen = show
@@ -61,10 +61,13 @@ ApplicationWindow {
         ? Math.max(240, Math.min(300, width * 0.24))
         : Math.min(360, 300 + (surfaceScale - 1.0) * 180))
     readonly property int sidebarMinWidth: 180
+    // What the photos keep between the sidebar and the Info panel: the bar above them, or two
+    // of the smallest tiles beside a pinned Heatmap. Includes the sidebar's divider.
+    readonly property int photosMinWidth: Math.max(260, gridArea.scrubberWidth + 121)
     // Beside the Info panel in a narrow window, a widened sidebar gives way to the photos. The
     // width the user chose stays saved, and comes back with the room.
     readonly property int sidebarMaxWidth: Math.min(400, Math.round(width * 0.4),
-        infoDrawer.active ? Math.max(sidebarMinWidth, width - infoDrawerWidth - 260) : 400)
+        infoDrawer.active ? Math.max(sidebarMinWidth, width - infoDrawerWidth - photosMinWidth) : 400)
     readonly property int autoSidebarWidth: Math.round(Math.max(220, Math.min(296, width * 0.135)))
     property int sidebarDragWidth: 0
     readonly property int effectiveSidebarWidth: {
@@ -2199,7 +2202,10 @@ ApplicationWindow {
                                     objectName: "viewLibraryLabel"
                                     // Where a search has so little room, the sidebar says it too, if it is there.
                                     visible: !win.selecting && !barRow.typingInNarrow && !(barRow.searchInTiny && win.sidebarShown) && win.viewLibrary !== "both"
+                                    Layout.fillWidth: barRow.searchInTiny
+                                    Layout.maximumWidth: Math.ceil(implicitWidth)
                                     text: win.libraryName(win.viewLibrary)
+                                    elide: Text.ElideRight
                                     font.pixelSize: 13
                                     color: theme.colors.muted || theme.foreground
                                 }

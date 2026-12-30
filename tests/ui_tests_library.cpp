@@ -5911,6 +5911,22 @@ private slots:
             QTRY_COMPARE(sidebar->width(), qreal(qRound(width * 0.4)));
         }
 
+        // A pinned Heatmap takes more of the photos' room.
+        ui.backend->setTimelineStyle("heatmap");
+        ui.backend->setHeatmapPinned(true);
+        QTRY_VERIFY(area->property("scrubberWidth").toInt() > 150);
+        ui.backend->info()->setOpen(true);
+        for (const int width : {720, 700}) {
+            ui.window->resize(width, 480);
+            QTRY_COMPARE(ui.root->width(), qreal(width));
+            settle(ui.window);
+            QCOMPARE(sidebar->isVisible(), width == 720);
+            QVERIFY2(tilesFit(), qPrintable(QStringLiteral("%1 wide in %2").arg(area->width()).arg(width)));
+        }
+        ui.backend->info()->setOpen(false);
+        ui.backend->setHeatmapPinned(false);
+        ui.backend->setTimelineStyle("ribbon");
+
         // Narrower still, the sidebar and the panel take turns.
         ui.window->resize(620, 480);
         QTRY_COMPARE(ui.root->width(), 620.0);

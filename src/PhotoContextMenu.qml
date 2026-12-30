@@ -363,6 +363,8 @@ Popup {
         interactive: scrolls
         boundsBehavior: Flickable.StopAtBounds
         readonly property bool scrolls: contentHeight > height
+        // Return must not press an item that a shorter window took out of sight.
+        onHeightChanged: root.restoreFocusedAction()
 
         WheelScroller {
             id: menuWheel

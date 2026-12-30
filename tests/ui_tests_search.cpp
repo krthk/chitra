@@ -1628,6 +1628,20 @@ private slots:
         QVERIFY(bar.width() < 300); // what this is about
         if (personal) // said by the sidebar alone
             QVERIFY(!named(ui.root, "viewLibraryLabel")->isVisible() && ui.window->property("sidebarOpen").toBool());
+        if (personal) { // without the sidebar the name is back in the bar, cut rather than pushing the rest out
+            ui.window->resize(520, 600);
+            QTRY_VERIFY(!named(ui.root, "sidebar")->isVisible());
+            settle(ui.window);
+            const QRectF tile = sceneRect(named(ui.root, "gridBar")).adjusted(15, 0, -15, 0);
+            const QRectF label = sceneRect(named(ui.root, "viewLibraryLabel")), field = sceneRect(named(ui.root, "searchBox"));
+            QVERIFY(named(ui.root, "viewLibraryLabel")->isVisible());
+            QVERIFY(tile.contains(label) && tile.contains(field) && tile.contains(sceneRect(named(ui.root, "gridInfoButton"))));
+            QVERIFY(!label.intersects(field) && field.width() >= 120);
+            QVERIFY(ui.snapshot("tile"));
+            ui.window->resize(720, 600);
+            QTRY_VERIFY(named(ui.root, "sidebar")->isVisible());
+            settle(ui.window);
+        }
         QVERIFY2(box.width() >= 120, qPrintable(QString::number(box.width())));
         QVERIFY(bar.contains(box) && bar.contains(info) && !box.intersects(info));
         QVERIFY(input->isVisible());
