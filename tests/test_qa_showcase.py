@@ -415,6 +415,9 @@ class ShowcaseTests(unittest.TestCase):
         showcase = load_showcase()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / "build").mkdir()
+            (root / "build/CMakeCache.txt").write_text("# cached\n")
+            (root / "build/chitra").write_bytes(b"old-binary")
             with patch.object(showcase.subprocess, "run") as mock_run:
                 result = showcase.ensure_binary(root)
             self.assertEqual(result, root / "build/chitra")

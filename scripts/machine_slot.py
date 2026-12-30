@@ -21,6 +21,9 @@ COMPILE_MB = 1600  # the largest test files peak here, at any optimization level
 RESERVE_MB = 4096  # left free for the desktop, links and tests
 TEST_RUNS = 2
 POLL_SECONDS = 0.3
+# If memory runs out anyway, the kernel should end a compiler, not the user's browser. Also how a
+# compiler that holds a slot is told from any other.
+OOM_SCORE = "900"
 
 
 def available_mb() -> int:
@@ -31,15 +34,19 @@ def available_mb() -> int:
     return 0
 
 
-def compilers_mb() -> int:
-    """Resident memory of the compilers already running."""
+def compilers_mb(proc: str = "/proc") -> int:
+    """Resident memory of the running compilers that hold a slot. Others (an older checkout's,
+    another project's) hold none, so what they use is simply not there for ours."""
     pages = 0
-    for pid in filter(str.isdigit, os.listdir("/proc")):
+    for pid in filter(str.isdigit, os.listdir(proc)):
         try:
-            with open(f"/proc/{pid}/comm") as f:
+            with open(f"{proc}/{pid}/comm") as f:
                 if f.read().strip() != "cc1plus":
                     continue
-            with open(f"/proc/{pid}/statm") as f:
+            with open(f"{proc}/{pid}/oom_score_adj") as f:
+                if f.read().strip() != OOM_SCORE:
+                    continue
+            with open(f"{proc}/{pid}/statm") as f:
                 pages += int(f.read().split()[1])
         except (OSError, IndexError):
             continue  # it ended meanwhile
@@ -115,9 +122,8 @@ def main() -> int:
     os.set_inheritable(lock, True)
     os.nice(10)
     try:
-        # If memory runs out anyway, the kernel should end a compiler, not the user's browser.
         with open("/proc/self/oom_score_adj", "w") as f:
-            f.write("900")
+            f.write(OOM_SCORE)
     except OSError:
         pass
     os.execvp(command[0], command)

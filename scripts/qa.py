@@ -91,14 +91,14 @@ def drop_tree_of_other_generator(build: Path, generator: str) -> None:
         shutil.rmtree(build)
 
 
-def cmake_configure_command(root: Path, build: Path, profile: str, ccache: str | None = None,
+def cmake_configure_command(root: Path, build: Path, profile: str, launcher: str | None = None,
                             generator: str = "Unix Makefiles", pinned: bool = False) -> list:
     build_type = "Debug" if profile == "sanitizer" else "Release"
     cmd = ["cmake", "-S", root, "-B", build, "-G", generator, f"-DCMAKE_BUILD_TYPE={build_type}"]
     if pinned:  # CI's container has every test's Python packages: none may skip for want of one
         cmd.append("-DCHITRA_REQUIRE_NAMING_TESTS=ON")
-    if ccache:
-        cmd.append(f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}")
+    if launcher:
+        cmd.append(f"-DCMAKE_CXX_COMPILER_LAUNCHER={launcher}")
     if profile == "sanitizer":
         # -O1 keeps Q_ASSERT, the debug GUI-thread watchdog, and clean ASan stack traces while
         # avoiding -O0's ~2x runtime penalty on hosted runners. -g1 keeps file:line and inlined
@@ -144,19 +144,25 @@ def record_suite_times(step: dict, junit: Path, suite_limit: int) -> None:
         for name, seconds in times if seconds > SUITE_BUDGET_WARNING * suite_limit]
 
 
-def share_machine(env: dict, slots: str | None, ccache: str | None, root: Path) -> dict:
-    """On a machine that several checkouts share (machine_slot.py): each compile waits for a slot,
-    and every checkout uses the user's own ccache. CI keeps the cache it saves in build/ccache."""
-    if not (slots and ccache):
-        return env
-    if " " not in str(root):  # ccache splits its prefix at spaces
-        env["CCACHE_PREFIX"] = env["CCACHE_PREFIX_CPP"] = str(root / "scripts/machine_slot.py")
-    if not os.environ.get(CONTAINER_FLAG):
-        # Asked for here, as the steps' HOME is a sandbox without the user's ccache settings.
-        for variable, key in (("CCACHE_DIR", "cache_dir"), ("CCACHE_MAXSIZE", "max_size")):
-            env.setdefault(variable, subprocess.check_output([ccache, "--get-config", key], text=True).strip())
-        env.setdefault("CCACHE_NOHASHDIR", "1")
-    return env
+def compiler_launcher(slots: str | None, ccache: str | None, root: Path) -> str | None:
+    """What CMake puts before each compiler. On a machine that several checkouts share, it waits
+    for a slot (machine_slot.py), also when `cmake --build` runs in the tree later."""
+    if not slots:
+        return ccache
+    slot = str(root / "scripts/machine_slot.py")
+    if not ccache:
+        return slot
+    if " " in slot:  # ccache splits its prefix at spaces
+        return f"{slot};{ccache}"
+    return f"env;CCACHE_PREFIX={slot};CCACHE_PREFIX_CPP={slot};{ccache}"
+
+
+def users_ccache(ccache: str) -> dict:
+    """The user's own cache, which every checkout on the machine shares. Asked for here, as the
+    steps' HOME is a sandbox without the user's ccache settings."""
+    def setting(key):
+        return subprocess.check_output([ccache, "--get-config", key], text=True).strip()
+    return {"CCACHE_DIR": setting("cache_dir"), "CCACHE_MAXSIZE": setting("max_size"), "CCACHE_NOHASHDIR": "1"}
 
 
 def step_timeout(name: str, suite_limit: int) -> int:
@@ -690,11 +696,13 @@ def main():
             else:
                 env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
 
-        configure = cmake_configure_command(root, build, args.profile, ccache, generator,
-                                            pinned=report["environment"]["pinned"]) + [f"-DCHITRA_SYNC_PYTHON={venv_python}"]
         slots = machine_slot.slot_folder()
+        launcher = compiler_launcher(slots, ccache, root)
+        configure = cmake_configure_command(root, build, args.profile, launcher, generator,
+                                            pinned=report["environment"]["pinned"]) + [f"-DCHITRA_SYNC_PYTHON={venv_python}"]
         if ccache:
-            share_machine(env, slots, ccache, root)
+            if slots and not os.environ.get(CONTAINER_FLAG):
+                env = {**users_ccache(ccache), **env}
             # One cache shared by every profile; HOME is a throwaway sandbox here.
             env.setdefault("CCACHE_DIR", str(build_root / "ccache"))
             env.setdefault("CCACHE_BASEDIR", str(root))
@@ -743,7 +751,7 @@ def main():
                                         "--mode", base["mode"], "--context", context,
                                         "--out", artifacts / "bench.json"]))
             else:
-                base_cmake = [f"-DCMAKE_CXX_COMPILER_LAUNCHER={ccache}"] if ccache else []
+                base_cmake = [f"-DCMAKE_CXX_COMPILER_LAUNCHER={launcher}"] if launcher else []
                 steps = [
                     ("configure", configure),
                     ("build", ["cmake", "--build", build, "--target", "chitra", "chitra_bench_fixture",

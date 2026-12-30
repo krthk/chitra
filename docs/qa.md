@@ -180,7 +180,7 @@ that the kernel frees however a process ends:
 - **Compilers:** as many as fit in free memory at 1.6 GB each (what the largest test files take)
   with 4 GB left over, at most half the CPUs, and always at least one. The slot is part of the
   compiler launcher that `bin/build` and `bin/qa` configure, so `cmake --build` in those
-  directories waits too, whatever its `-j`. Cache hits don't wait. If memory runs out anyway,
+  directories waits too, whatever its `-j`. A cache hit that needs no preprocessing doesn't wait. If memory runs out anyway,
   the kernel ends a compiler first.
 - **Test runs:** two `ctest` runs from `bin/test` or `bin/qa` at once.
 

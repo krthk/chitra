@@ -18,28 +18,23 @@ import qa  # noqa: E402
 GB = 1024
 HANG_GUARD = 60
 
-# Takes a slot in a folder of the test's own, says so, and holds it until its input closes.
-HOLDER = """
-import sys
-sys.path.insert(0, sys.argv[1])
-import machine_slot
-machine_slot.POLL_SECONDS = 0.01
-limit = int(sys.argv[4])
-machine_slot.take_slot(sys.argv[2], "compile", int(sys.argv[3]), lambda: limit)
-print("in", flush=True)
-sys.stdin.read()
-"""
-
 # The whole program, on a folder of the test's own: the machine's real slots may all be taken, one
-# of them by the run this test is in.
+# of them by the run this test is in. Four slots, and as many compilers at once as the test says.
 PROGRAM = """
 import sys
 sys.path.insert(0, sys.argv.pop(1))
 import machine_slot
-folder = sys.argv.pop(1)
+folder, limit = sys.argv.pop(1), int(sys.argv.pop(1))
+machine_slot.POLL_SECONDS = 0.01
 machine_slot.slot_folder = lambda: folder or None
+machine_slot.os.cpu_count = lambda: 8
+machine_slot.compile_limit = lambda *_: limit
 sys.exit(machine_slot.main())
 """
+
+
+def program(folder, limit, *command):
+    return [sys.executable, "-c", PROGRAM, str(ROOT / "scripts"), folder, str(limit), *command]
 
 
 class MachineSlotTests(unittest.TestCase):
@@ -48,9 +43,10 @@ class MachineSlotTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = temp.name
 
-    def holder(self, slots, limit):
-        process = subprocess.Popen([sys.executable, "-c", HOLDER, str(ROOT / "scripts"), self.folder,
-                                    str(slots), str(limit)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def compiler(self, limit):
+        """Stands in for one: says when it runs, and runs until its input closes."""
+        process = subprocess.Popen(program(self.folder, limit, "sh", "-c", "echo in; read line"),
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(process.communicate)
         self.addCleanup(process.kill)
         return process
@@ -77,10 +73,22 @@ class MachineSlotTests(unittest.TestCase):
         self.assertEqual(machine_slot.compile_limit(available=0, compilers=0, cpus=24), 1)
         self.assertEqual(machine_slot.compile_limit(available=100 * GB, compilers=0, cpus=1), 1)
 
+    def test_only_compilers_that_hold_a_slot_are_credited(self):
+        def process(pid, name, score, mb):
+            folder = Path(self.folder, str(pid))
+            folder.mkdir()
+            (folder / "comm").write_text(name + "\n")
+            (folder / "oom_score_adj").write_text(score + "\n")
+            (folder / "statm").write_text(f"0 {mb * 1024 * 1024 // os.sysconf('SC_PAGE_SIZE')} 0\n")
+        process(1, "cc1plus", machine_slot.OOM_SCORE, 700)
+        process(2, "cc1plus", "200", 5000)  # another project's, or an older checkout's
+        process(3, "chrome", "300", 5000)
+        self.assertEqual(machine_slot.compilers_mb(self.folder), 700)
+
     def test_one_more_than_the_limit_waits_and_a_killed_holder_frees_its_slot(self):
-        first, second = self.holder(4, 2), self.holder(4, 2)
+        first, second = self.compiler(2), self.compiler(2)
         self.assertEqual([first.stdout.readline(), second.stdout.readline()], ["in\n", "in\n"])
-        third = self.holder(4, 2)
+        third = self.compiler(2)
         self.assertTrue(self.waits(third), "two of four slots are held, and the limit is two")
         first.send_signal(signal.SIGKILL)
         self.assertEqual(third.stdout.readline(), "in\n")
@@ -88,8 +96,7 @@ class MachineSlotTests(unittest.TestCase):
     def test_the_command_runs_with_its_own_exit_code(self):
         for tests in ([], ["--tests"]):
             for folder in (self.folder, ""):
-                code = subprocess.run([sys.executable, "-c", PROGRAM, str(ROOT / "scripts"), folder, *tests,
-                                       sys.executable, "-c", "exit(7)"], timeout=HANG_GUARD).returncode
+                code = subprocess.run(program(folder, 1, *tests, "sh", "-c", "exit 7"), timeout=HANG_GUARD).returncode
                 self.assertEqual(code, 7)
 
     def test_ci_never_waits(self):
@@ -97,28 +104,25 @@ class MachineSlotTests(unittest.TestCase):
             self.assertIsNone(machine_slot.slot_folder())
 
 
-# The preprocessor too: ccache runs it on its own first, and dozens at once also fill the memory.
-SLOTTED = dict.fromkeys(("CCACHE_PREFIX", "CCACHE_PREFIX_CPP"), "/repo/scripts/machine_slot.py")
-
-
 class SharedMachineTests(unittest.TestCase):
-    def ask(self, command, text):
-        return {"cache_dir": "/cache/ccache\n", "max_size": "9.0 GiB\n"}[command[-1]]
-
-    def test_qa_builds_wait_for_slots_and_use_the_users_ccache(self):
-        with patch.object(qa.subprocess, "check_output", side_effect=self.ask), patch.dict(os.environ):
-            os.environ.pop(qa.CONTAINER_FLAG, None)
-            env = qa.share_machine({}, "/slots", "/usr/bin/ccache", Path("/repo"))
-        self.assertEqual(env, {**SLOTTED, "CCACHE_DIR": "/cache/ccache",
-                               "CCACHE_MAXSIZE": "9.0 GiB", "CCACHE_NOHASHDIR": "1"})
-
-    def test_the_container_waits_too_but_keeps_its_own_ccache(self):
-        with patch.dict(os.environ, {qa.CONTAINER_FLAG: "1"}):
-            env = qa.share_machine({"CCACHE_DIR": "/c"}, "/slots", "/usr/bin/ccache", Path("/repo"))
-        self.assertEqual(env, {**SLOTTED, "CCACHE_DIR": "/c"})
+    def test_every_qa_tree_waits_for_slots(self):
+        launcher = qa.compiler_launcher
+        slot = "/repo/scripts/machine_slot.py"
+        # The preprocessor too: ccache runs it on its own first, and dozens at once also fill the memory.
+        self.assertEqual(launcher("/slots", "/bin/ccache", Path("/repo")),
+                         f"env;CCACHE_PREFIX={slot};CCACHE_PREFIX_CPP={slot};/bin/ccache")
+        self.assertEqual(launcher("/slots", None, Path("/repo")), slot)
+        self.assertEqual(launcher("/slots", "/bin/ccache", Path("/my repo")), "/my repo/scripts/machine_slot.py;/bin/ccache")
 
     def test_ci_builds_are_left_alone(self):
-        self.assertEqual(qa.share_machine({}, None, "/usr/bin/ccache", Path("/repo")), {})
+        self.assertEqual(qa.compiler_launcher(None, "/bin/ccache", Path("/repo")), "/bin/ccache")
+        self.assertIsNone(qa.compiler_launcher(None, None, Path("/repo")))
+
+    def test_qa_builds_use_the_users_ccache(self):
+        settings = {"cache_dir": "/cache/ccache\n", "max_size": "9.0 GiB\n"}
+        with patch.object(qa.subprocess, "check_output", side_effect=lambda command, **_: settings[command[-1]]):
+            self.assertEqual(qa.users_ccache("/bin/ccache"), {
+                "CCACHE_DIR": "/cache/ccache", "CCACHE_MAXSIZE": "9.0 GiB", "CCACHE_NOHASHDIR": "1"})
 
 
 if __name__ == "__main__":

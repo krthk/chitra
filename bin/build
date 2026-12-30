@@ -26,12 +26,13 @@ ccache_bin=$(command -v ccache || true)
 # up its memory together. It is part of the launcher, so `cmake --build build` waits too.
 slot="$root/scripts/machine_slot.py"
 if [[ -n "$ccache_bin" && "$root" != *";"* ]]; then
-    prefix=""
-    # Behind ccache, so a cache hit never waits. ccache splits its prefix at spaces.
-    [[ "$root" == *" "* ]] || prefix="CCACHE_PREFIX=$slot;CCACHE_PREFIX_CPP=$slot;"
+    # Behind ccache, so a direct cache hit doesn't wait. ccache splits its prefix at spaces: there
+    # the slot goes in front.
+    gate="CCACHE_PREFIX=$slot;CCACHE_PREFIX_CPP=$slot"
+    [[ "$root" == *" "* ]] && gate="$slot"
     # Embed CCACHE_BASEDIR/CCACHE_NOHASHDIR in the launcher so direct `cmake --build`
     # calls also share chitra_core objects across git worktrees in the user's ccache.
-    cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=env;CCACHE_BASEDIR=$root;CCACHE_NOHASHDIR=1;${prefix}$ccache_bin")
+    cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=env;CCACHE_BASEDIR=$root;CCACHE_NOHASHDIR=1;$gate;$ccache_bin")
 elif [[ -n "$ccache_bin" ]]; then
     cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=$ccache_bin")
 else
