@@ -439,6 +439,7 @@ private slots:
     void newPhotosBadgeJumpsFromAnyView() {
         UiHarness ui;
         QVERIFY(ui.init("new-photos-jump", "en", false, seedOneNewPhoto));
+        QVERIFY(keepNewPhotosUnseen(ui.window));
         const QString first = QStringLiteral("icloud|2026-12-0");
         auto *badge = named(ui.root, "newPhotosBadge");
         QVERIFY(badge);
@@ -461,6 +462,7 @@ private slots:
         QCOMPARE(ui.backend->activeView(), QString("all"));
         QVERIFY(!ui.backend->viewerOpen());
         QTRY_VERIFY(ui.visibleTile(first));
+        timer->setProperty("interval", 100);
         QTRY_COMPARE(storedNewCutoff(ui.dir.filePath("data")), 2000);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
