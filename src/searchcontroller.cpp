@@ -146,6 +146,7 @@ SearchSuggestions *SearchController::suggestions() {
         m_suggestions->setLibrary(m_library);
         m_suggestions->setNamed(m_named);
         m_suggestions->setNames(m_names);
+        m_suggestions->setText(m_query.text);
         m_suggestions->setChips(m_query.chips);
         connect(m_suggestions.get(), &SearchSuggestions::logged, this, &SearchController::logged);
         connect(m_suggestions.get(), &SearchSuggestions::activeChanged, this, [this] {
@@ -498,8 +499,9 @@ void SearchController::setQuery(const SearchQuery &query) {
     m_query = query;
     groupChips(&m_query.chips);
     if (m_suggestions) {
+        m_suggestions->setText(m_query.text);
         m_suggestions->setChips(m_query.chips);
-        if (m_query.chips.isEmpty()) // the next chip begins another search, with a recent search of its own
+        if (m_query.isEmpty()) // what comes next is another search, with a recent search of its own
             m_suggestions->endSearch();
     }
     emit queryChanged();
@@ -722,7 +724,7 @@ void SearchController::showHits(int generation, const query::Found &found, bool 
 }
 
 void SearchController::viewFiltered(const SearchResultPtr &result, const QString &cover) {
-    if (result && !result->hits && result->query.chips.size() >= 2 && result->problem == IndexProblem::None && !cover.isEmpty())
+    if (result && !result->hits && result->problem == IndexProblem::None && !cover.isEmpty())
         suggestions()->remember(result->query, cover);
 }
 
@@ -750,7 +752,7 @@ void SearchController::endWith(SearchResult result) {
     result.library = m_library;
     // Something to search for again, from the shelf, once it found photos. Those of a filter for the view
     // (no hits) are found as the grid reads them: viewFiltered().
-    if (result.query.chips.size() >= 2 && result.problem == IndexProblem::None && result.hits && !result.cover.isEmpty())
+    if (result.problem == IndexProblem::None && result.hits && !result.cover.isEmpty())
         suggestions()->remember(result.query, result.cover, result.look);
     m_found = std::make_shared<const SearchResult>(std::move(result));
     emit found(SearchResultPtr(m_found)); // a copy: whoever gets it may stop this

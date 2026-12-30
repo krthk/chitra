@@ -419,8 +419,11 @@ are there (#738). People and places keep the order of the last answer
 without chips (Q63); the first count with chips counts that too. The count also makes the date picker's timeline: months,
 but a year or more without photos is one bar, and never more than `kMaxBars`, however far apart the dates are. The main
 thread only builds the lists from the answer. Each count checks the pictures of the recent searches, dropping one hidden
-or deleted since. Searches of two chips or more are kept in
-`settings.ini` (`search/recents`), read and written on a thread of their own; a place in one is kept by its name
+or deleted since. Every search that found photos is kept in
+`settings.ini` (`search/recents`, at most `kMaxRecents`): from one empty field to the next, one that only narrows the
+one before (all its chips, and its description or a longer one) takes its place. While the shelf is open, `recents`
+is the list as it was when it opened, without the search shown, so that no tile moves under the pointer; only
+`forgetRecent` takes from it. The file is read and written on a thread of their own; a place in one is kept by its name
 (`Regions::key`), as its id in the regions file may change when the file is built again, and a town (`SearchChip::kTown`)
 by its name alone. Towns stay out of `places` and its count, as there can be thousands: the shelf passes the last
 word typed to `typed`, and the first one for these chips counts the towns on the counting thread

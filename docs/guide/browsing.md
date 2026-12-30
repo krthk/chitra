@@ -92,7 +92,7 @@ opens Chitra's sign-in.
   plain word. `Enter` in the field searches for what the bar says.
 
   While the field is in use, a shelf of pictures opens under the bar, and the photos move down for it:
-  your recent searches of two chips or more (one for each search, as you last left it with photos found), the
+  your recent searches, the
   people you named (those in most photos first), places, years and **Dates…**. As many fit as the window is wide, and while you type only the names that start
   with the last word you typed are left. Towns come up only as you type, those your photos are named after before those with photos near them: with nothing typed the places are countries and states. A click adds the chip, in place of the words that found it, and searches at
   once, with the rest of what you typed, and the shelf stays for the next one. People and places keep their places whatever you choose; after someone,
@@ -100,7 +100,12 @@ opens Chitra's sign-in.
   months as pictures in one row across the years (the wheel scrolls it), with a timeline of the whole
   library under it: click a month for its days, or drag across pictures or along the timeline to choose
   a stretch, also over New Year (`Shift`+click extends it). Click a date chip to choose again, or reach it with
-  `Shift`+`Tab` and press `Enter`. Remove a
+  `Shift`+`Tab` and press `Enter`.
+
+  Every search that found photos is a recent search: a person, a place or a description is enough. One that only
+  narrows the one before (you add a person, or more words) takes its place. The last 12 show, newest first, over results
+  too, without the one shown, and while you type only those with a word that starts with your last one. A pick brings
+  back all of that search, and the tiles stay where they are until the shelf next opens. Remove a
   recent search with `Del` or its right-click menu. Typing while the keyboard is in the shelf goes on in the
   field.
 

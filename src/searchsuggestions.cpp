@@ -66,6 +66,13 @@ bool sameQuery(const SearchQuery &a, const SearchQuery &b) {
     return a.text == b.text && same(a.chips, b.chips);
 }
 
+// Whether their tiles say the same, as for someone opened in People and their name typed: one is enough.
+bool readsSame(const SearchQuery &a, const SearchQuery &b) {
+    return fold(a.text) == fold(b.text)
+        && std::equal(a.chips.cbegin(), a.chips.cend(), b.chips.cbegin(), b.chips.cend(),
+                      [](const SearchChip &x, const SearchChip &y) { return x.kind == y.kind && x.label == y.label; });
+}
+
 bool has(const QVector<SearchChip> &chips, SearchChip::Kind kind) {
     return std::any_of(chips.cbegin(), chips.cend(), [kind](const SearchChip &chip) { return chip.kind == kind; });
 }
@@ -116,6 +123,8 @@ void SearchSuggestions::setActive(bool active) {
     if (std::exchange(m_active, active) == active)
         return;
     emit activeChanged();
+    if (m_active && publishRecents())
+        emit recentsChanged();
     if (!m_active) {
         stopCount(); // counted again when it opens: the lists are still old
         return;
@@ -386,7 +395,7 @@ void SearchSuggestions::take(std::shared_ptr<const Answer> answer) {
     m_outdated = m_old = false;
     // A recent search's picture that is hidden or deleted now goes; what was remembered since wasn't checked.
     bool covered = false;
-    for (Recent &recent : m_recents) {
+    const auto update = [&](Recent &recent) {
         if (!recent.cover.isEmpty() && m_answer->checkedCovers.contains(recent.cover) && !m_answer->visibleCovers.contains(recent.cover)) {
             recent.cover.clear();
             recent.focusX = recent.focusY = -1;
@@ -396,9 +405,11 @@ void SearchSuggestions::take(std::shared_ptr<const Answer> answer) {
             m_libraryCovers.insert(recent.cover); // counted in the library chosen
             covered = true;
         }
-    }
+    };
+    std::for_each(m_recents.begin(), m_recents.end(), update);
     if (covered)
         saveRecents();
+    std::for_each(m_listed.begin(), m_listed.end(), update); // the same pictures, in their places
     // One in the other library is kept, and not shown.
     bool shown = false;
     for (const QString &key : m_answer->checkedCovers) {
@@ -755,7 +766,7 @@ void SearchSuggestions::startTownCount() {
 QVariantList SearchSuggestions::recents() const {
     const QLocale locale;
     QVariantList list;
-    for (const Recent &recent : m_recents) {
+    for (const Recent &recent : m_listed) {
         // As the bar has them: "and" between people, "or" between places, the groups in a list.
         QStringList people, places, parts;
         for (const SearchChip &chip : recent.query.chips) {
@@ -784,13 +795,14 @@ QVariantList SearchSuggestions::recents() const {
             picture.focusX = recent.focusX;
             picture.focusY = recent.focusY;
         }
-        list << withCover({{QStringLiteral("label"), locale.createSeparatedList(parts)}, {QStringLiteral("chips"), recent.query.chips.size()}}, picture);
+        list << withCover({{QStringLiteral("label"), locale.createSeparatedList(parts)}, {QStringLiteral("chips"), recent.query.chips.size()},
+                           {QStringLiteral("index"), list.size()}}, picture);
     }
     return list;
 }
 
 const SearchSuggestions::Recent *SearchSuggestions::recent(int index) const {
-    return index >= 0 && index < m_recents.size() ? &m_recents[index] : nullptr;
+    return index >= 0 && index < m_listed.size() ? &m_listed[index] : nullptr;
 }
 
 bool SearchSuggestions::takeBestCover(Recent &recent) const {
@@ -810,8 +822,8 @@ bool SearchSuggestions::takeBestCover(Recent &recent) const {
 }
 
 void SearchSuggestions::remember(const SearchQuery &query, const QString &cover, const PhotoLook &look) {
-    if (query.chips.size() < 2)
-        return; // one chip is a tile already
+    if (query.isEmpty())
+        return;
     Recent recent{query, cover, look.focusX, look.focusY};
     if (!takeBestCover(recent) && query.text.isEmpty()) {
         // Searched for again, maybe with the shelf closed: the best photo it had, rather than the first, until a count
@@ -820,20 +832,24 @@ void SearchSuggestions::remember(const SearchQuery &query, const QString &cover,
         if (again != m_recents.cend() && !again->cover.isEmpty() && (m_library == Library::Both || m_libraryCovers.contains(again->cover)))
             recent = *again;
     }
-    // One recent search for each search: this one's last state in place of the one before.
+    // What only narrows the search before takes its place.
     const std::optional<SearchQuery> before = std::exchange(m_saved, query);
+    const bool narrows = before && query.text.startsWith(before->text)
+        && std::all_of(before->chips.cbegin(), before->chips.cend(), [&](const SearchChip &chip) {
+               return std::any_of(query.chips.cbegin(), query.chips.cend(), [&](const SearchChip &other) { return other.sameAs(chip); });
+           });
+    const auto narrowed = [&](const Recent &other) { return narrows && sameQuery(other.query, *before); };
     m_libraryCovers.insert(recent.cover); // the search found it in the library chosen
     if (!m_recentsLoaded) {
-        if (before)
-            m_early.removeIf([&](const Recent &other) { return sameQuery(other.query, *before); });
+        m_early.removeIf(narrowed);
         m_early << recent;
         return;
     }
-    if (before)
-        m_recents.removeIf([&](const Recent &other) { return sameQuery(other.query, *before); });
+    m_recents.removeIf(narrowed);
     addRecent(recent);
     saveRecents();
-    emit recentsChanged();
+    if (!m_active && publishRecents()) // an open shelf keeps its tiles where they are
+        emit recentsChanged();
 }
 
 void SearchSuggestions::endSearch() {
@@ -841,10 +857,21 @@ void SearchSuggestions::endSearch() {
 }
 
 void SearchSuggestions::addRecent(const Recent &recent) {
-    m_recents.removeIf([&](const Recent &other) { return sameQuery(other.query, recent.query); });
+    m_recents.removeIf([&](const Recent &other) { return readsSame(other.query, recent.query); });
     m_recents.prepend(recent);
     if (m_recents.size() > kMaxRecents)
         m_recents.resize(kMaxRecents);
+}
+
+bool SearchSuggestions::publishRecents() {
+    QVector<Recent> list = m_recents;
+    if (m_active) // the search shown is no search to go back to
+        list.removeIf([this](const Recent &recent) { return readsSame(recent.query, {m_chips, m_text}); });
+    const bool same = std::equal(list.cbegin(), list.cend(), m_listed.cbegin(), m_listed.cend(), [](const Recent &a, const Recent &b) {
+        return sameQuery(a.query, b.query) && a.cover == b.cover && a.focusX == b.focusX && a.focusY == b.focusY;
+    });
+    m_listed = std::move(list);
+    return !same;
 }
 
 void SearchSuggestions::forgetRecents(const QString &dataDir) {
@@ -859,7 +886,8 @@ void SearchSuggestions::forgetLibrary() {
     ++m_recentsEpoch;
     m_saved.reset();
     m_early.clear();
-    const bool hadRecents = !std::exchange(m_recents, {}).isEmpty();
+    m_recents.clear();
+    const bool hadRecents = !std::exchange(m_listed, {}).isEmpty();
     forgetRecents(m_paths.dataDir);
     if (hadRecents)
         emit recentsChanged();
@@ -887,9 +915,10 @@ void SearchSuggestions::forgetLibrary() {
 }
 
 void SearchSuggestions::forgetRecent(int index) {
-    if (index < 0 || index >= m_recents.size())
+    if (index < 0 || index >= m_listed.size())
         return;
-    m_recents.remove(index);
+    const SearchQuery query = m_listed.takeAt(index).query;
+    m_recents.removeIf([&](const Recent &other) { return readsSame(other.query, query); });
     saveRecents();
     emit recentsChanged();
 }
@@ -915,7 +944,7 @@ void SearchSuggestions::loadRecents() {
                 }
                 recent.query.chips << chip;
             }
-            if (known && recent.query.chips.size() >= 2)
+            if (known && !recent.query.isEmpty())
                 recents << recent;
         }
         QMetaObject::invokeMethod(this, [this, recents, epoch] {
@@ -925,6 +954,7 @@ void SearchSuggestions::loadRecents() {
                 addRecent(recent);
             if (!std::exchange(m_early, {}).isEmpty())
                 saveRecents();
+            publishRecents();
             emit recentsChanged();
             if ((m_outdated || m_old) && !m_counting)
                 startCount(); // the shelf opened before they were here

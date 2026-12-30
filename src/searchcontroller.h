@@ -11,7 +11,7 @@
 // The chips are in groups, as the bar shows them (groupChips()): people, places, dates, the rest, quoted
 // words. People must all be in a photo, and so must every other chip, but places: a photo in any of them
 // will do. The shelf under the field (`suggestions`) offers chips to pick, which pick*() add, and searches
-// that ended with two chips or more, which pickRecent() runs again.
+// that found photos, which pickRecent() runs again.
 
 #pragma once
 
