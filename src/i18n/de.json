@@ -239,6 +239,8 @@
     "one": "%Ln Foto wurde zu „%1“ hinzugefügt.",
     "other": "%Ln Fotos wurden zu „%1“ hinzugefügt."
   },
+  "Added by %1": "Hinzugefügt von %1",
+  "Added by you": "Von dir hinzugefügt",
   "Added to “%1”; %Ln photos were left out.": {
     "one": "Zu „%1“ hinzugefügt; %Ln Foto wurde ausgelassen.",
     "other": "Zu „%1“ hinzugefügt; %Ln Fotos wurden ausgelassen."

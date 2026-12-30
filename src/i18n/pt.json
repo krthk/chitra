@@ -290,6 +290,8 @@
     "many": "%Ln fotografias foram adicionadas a “%1”.",
     "other": "%Ln fotografias foram adicionadas a “%1”."
   },
+  "Added by %1": "Adicionado por %1",
+  "Added by you": "Adicionado por si",
   "Added to “%1”; %Ln photos were left out.": {
     "one": "Adicionado a “%1”; %Ln fotografia foi deixada de fora.",
     "many": "Adicionado a “%1”; %Ln fotografias foram deixadas de fora.",

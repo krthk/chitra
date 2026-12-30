@@ -418,6 +418,24 @@ Rectangle {
                     color: root.muted
                     font.pixelSize: 12
                 }
+                Label {
+                    objectName: "infoAddedBy"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
+                    text: {
+                        const _lang = root.languageKey
+                        const members = root.shown.addedBy || []
+                        if (members.length === 0)
+                            return ""
+                        return members.length === 1 && members[0].me ? qsTr("Added by you")
+                                                                     : qsTr("Added by %1").arg(members.map(m => m.name).join(", "))
+                    }
+                    visible: text !== ""
+                    color: root.muted
+                    font.pixelSize: 12
+                }
             }
 
             // ---- People: in the photo, or in most of those selected ----

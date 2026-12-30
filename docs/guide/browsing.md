@@ -81,6 +81,8 @@ opens Chitra's sign-in.
   export, photo info and **More**, which opens the same menu as a right-click on
   the photo. The heart is there with [changes to iCloud](icloud.md#making-changes-in-icloud) on.
 - See what is known about a photo in the Info panel (`I`, or the **i** above the photos):
+  - Where and when it was taken, and for a photo of a Shared Library who added it. In a library synced before Chitra
+    could show that, the names come in over the next syncs.
   - **People** Chitra found in it, once photos are indexed. Point at a name to see whose face it is; click it
     for all photos of that person, or **Together** for those with everyone in this one. People in videos aren't shown.
   - **Text** in the photo, to select and copy, with buttons for the web and email addresses in it.

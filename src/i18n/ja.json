@@ -188,6 +188,8 @@
   "Added %Ln photos to “%1”.": {
     "other": "写真 %Ln 枚を「%1」に追加しました。"
   },
+  "Added by %1": "%1さんが追加",
+  "Added by you": "自分が追加",
   "Added to “%1”; %Ln photos were left out.": {
     "other": "「%1」に追加しました。%Ln枚の写真は除外されました。"
   },

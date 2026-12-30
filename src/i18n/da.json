@@ -239,6 +239,8 @@
     "one": "%Ln foto blev føjet til “%1”.",
     "other": "%Ln fotos blev føjet til “%1”."
   },
+  "Added by %1": "Tilføjet af %1",
+  "Added by you": "Tilføjet af dig",
   "Added to “%1”; %Ln photos were left out.": {
     "one": "Tilføjet til “%1”; %Ln billede blev udeladt.",
     "other": "Tilføjet til “%1”; %Ln billeder blev udeladt."

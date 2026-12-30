@@ -188,6 +188,8 @@
   "Added %Ln photos to “%1”.": {
     "other": "已将 %Ln 张照片添加到“%1”。"
   },
+  "Added by %1": "由%1添加",
+  "Added by you": "由你添加",
   "Added to “%1”; %Ln photos were left out.": {
     "other": "已添加到“%1”；%Ln 张照片未添加。"
   },

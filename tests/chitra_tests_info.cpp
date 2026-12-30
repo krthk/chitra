@@ -97,6 +97,28 @@ private slots:
         QVERIFY(!info->details().contains("people"));
     }
 
+    // Who added a photo to a Shared Library (#43): each by name, and nobody whose name isn't known.
+    void aSharedPhotoSaysWhoAddedIt() {
+        InfoLibrary lib;
+        QVERIFY(lib.make());
+        const auto by = [&](int row, int member) {
+            return "INSERT INTO asset_contributors SELECT rowid, " + QByteArray::number(member) + " FROM assets" + lib.where(row);
+        };
+        QVERIFY(execSql(lib.dbPath(), "INSERT INTO library_members (member, user_id, given_name, family_name, is_me) VALUES "
+                                      "(1, '_ada', 'Ada', 'Example', 0), (2, '_bo', 'Bo', '', 1), (3, '_eve', '', '', 0);"
+                                          + by(0, 1) + by(1, 2) + by(2, 1) + by(2, 2) + by(3, 3)));
+        chitra::InfoPanel *info = lib.open(0);
+        const QList<QPair<QStringList, QStringList>> expected{{{"Ada Example"}, {"false"}}, {{"Bo"}, {"true"}},
+                                                              {{"Ada Example", "Bo"}, {"false", "true"}}, {{}, {}}, {{}, {}}};
+        for (int row = 0; row < expected.size(); ++row) {
+            QTRY_COMPARE(info->details().value("key").toString(), "icloud|" + lib.id(row));
+            QTRY_VERIFY(info->details().value("ready").toBool());
+            QCOMPARE(each(info->details(), "addedBy", "name"), expected[row].first);
+            QCOMPARE(each(info->details(), "addedBy", "me"), expected[row].second);
+            lib.backend->stepViewer(1);
+        }
+    }
+
     // A photo edited since the index looked at it still has its people, but not where they are in it.
     void aPhotoEditedSinceHasNoPlacesForItsFaces() {
         InfoLibrary lib;
