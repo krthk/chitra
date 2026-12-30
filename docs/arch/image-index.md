@@ -445,7 +445,8 @@ name alone.
 photos, before the countries and states, so that `america` is first read as all of the Americas. The shelf keeps groups out
 of `places`: `towns` starts with those the typed word finds, counted by adding up their members in the answer it has, without
 a read. When a typed word of four letters or more begins no name at all, `guesses` has the closest three people, places and towns: one typo in
-four to seven letters, two from eight (`nearWord()`). They are only offered: the field never reads a word as a name it
+four to seven letters, two from eight (`nearWord()`). Towns that photos are only near come after those, if there is room: they
+are counted later, and tiles don't move. They are only offered: the field never reads a word as a name it
 doesn't match, and picking one takes the word.
 
 **Towns** (#744). The info panel names a photo after the nearest city or town of the offline map within 90 km
