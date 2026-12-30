@@ -369,6 +369,7 @@ Popup {
         onMovementStarted: letGo()
         function letGo() {
             root.focusedActionId = ""
+            root.openedByKeyboard = false // or its first item would be focused again
             contentColumn.forceActiveFocus(Qt.PopupFocusReason)
         }
 

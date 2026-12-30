@@ -2062,14 +2062,14 @@ for line in sys.stdin:
         ui.window->resize(size);
         QTRY_COMPARE(ui.root->size().toSize(), size);
         auto *menu = ui.window->findChild<QObject *>("applicationMenu");
-        const auto open = [&] {
-            click(ui.window, named(ui.root, "applicationMenuButton"));
+        const auto open = [&](bool keyboard = false) {
+            QMetaObject::invokeMethod(ui.window, "toggleApplicationMenu", Q_ARG(QVariant, keyboard));
             const bool opened = QTest::qWaitFor([&] {
                 return menu->property("opened").toBool() && menu->property("opacity").toDouble() == 1.0; });
             settle(ui.window);
             return opened;
         };
-        QVERIFY(open());
+        QVERIFY(open(true));
         auto *scroll = menu->property("contentItem").value<QQuickItem *>();
         const auto rectOf = [&](const char *name) {
             auto *item = named(scroll, name);
@@ -2089,6 +2089,12 @@ for line in sys.stdin:
         QTRY_VERIFY(!view.intersects(rectOf("contextMenuItem_appQuit")));
         settle(ui.window);
         QVERIFY(!named(scroll, "contextMenuItem_appQuit")->hasActiveFocus());
+        ui.window->resize(480, 140); // which focuses nothing again
+        QTRY_COMPARE(ui.root->height(), 140.0);
+        settle(ui.window);
+        ui.window->resize(size);
+        QTRY_COMPARE(ui.root->size().toSize(), size);
+        settle(ui.window);
         pressKey(ui.window, Qt::Key_Return);
         settle(ui.window);
         QVERIFY(menu->property("opened").toBool());
