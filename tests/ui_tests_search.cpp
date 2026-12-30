@@ -526,6 +526,7 @@ private slots:
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(waited(ui), 1., kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->search()->text(), QString("dogs"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
         pressKey(ui.window, Qt::Key_Escape);
         QVERIFY(!ui.backend->search()->isRunning());
         QCOMPARE(waited(ui), 0.);
@@ -534,6 +535,7 @@ private slots:
         QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString());
         QCOMPARE(textOf(ui, "photoCountLabel"), QString("6 items"));
         worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.answered(), 1, kWorkerMs);
         QTest::qWait(50); // time enough to show what nobody waits for any more
         QCOMPARE(shownKeys(ui), shown);
         QTRY_VERIFY(ringed(ui, shown.first()));
