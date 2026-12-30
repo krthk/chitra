@@ -417,6 +417,9 @@ private slots:
         QCOMPARE(absent("switzerland"), QString("Switzerland"));
         QCOMPARE(absent("europe"), QString("Europe"));
         QCOMPARE(absent("new-zealand"), QString("New Zealand"));
+        QCOMPARE(absent("america"), QString("Americas")); // not the country, as a search for it is read
+        for (const char *typed : {"zurich:", "(zurich)", "in zurich\u3002"})
+            QCOMPARE(absent(QString::fromUtf8(typed)), zurich);
         QCOMPARE(absent("sunset in the netherlands, at night"), QString("Netherlands"));
         // Words, states, smaller towns, and a name that nothing introduces.
         for (const char *words : {"sunset", "rivers", "texas", "bavaria", "orange", "winterthur", "beach zurich", "zurich beach"}) {
@@ -438,12 +441,15 @@ private slots:
         QCOMPARE(found(), QStringList());
 
         // A sync brought some, and the search shown runs again before the names are read again.
+        worker.find(ranked, {0.3, 0.25, 0.2});
         QCOMPARE(absent("switzerland"), QString("Switzerland"));
         QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 46.95, longitude = 7.45;"));
         search->rerun();
         QVERIFY(ran());
         QCOMPARE(search->text(), QString("switzerland"));
         QCOMPARE(search->absentPlace(), QString());
+        QCOMPARE(search->problem(), QString());
+        QCOMPARE(found(), ranked); // the photos are there, and the search didn't fail over them
         QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 35.68, longitude = 139.69;"));
 
         // Photos only near a city, here over the border from it: plain words, with the chip a turn away.

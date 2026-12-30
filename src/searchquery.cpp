@@ -556,8 +556,10 @@ QStringList placeNamesIn(const QString &description) {
             if (!says || !meantAsPlace(tokens, ends, from, count, alone))
                 continue;
             QString name = words.join(QLatin1Char(' '));
-            while (!name.isEmpty() && QStringLiteral(",;.!?").contains(name.back()))
+            while (!name.isEmpty() && name.back().isPunct()) // as nameWord()
                 name.chop(1);
+            while (!name.isEmpty() && name.front().isPunct())
+                name.remove(0, 1);
             names << name;
         }
     }

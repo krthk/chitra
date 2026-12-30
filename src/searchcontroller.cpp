@@ -676,7 +676,7 @@ void SearchController::findInIndex(const QByteArray &described) {
             if (ranked && names) {
                 for (const QString &name : placeNamesIn(wanted.description)) {
                     if (!names->hasPlace(name))
-                        absent = catalog.absentPlaceCalled(name, [this, generation] { return generation != m_generation; }, &error);
+                        absent = catalog.absentPlaceCalled(name, &error);
                     if (!absent.isEmpty())
                         break;
                 }

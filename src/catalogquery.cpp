@@ -431,14 +431,15 @@ QJsonObject Catalog::areaOf(int id, const QVector<int> &others) {
     return area;
 }
 
-QString Catalog::absentPlaceCalled(const QString &name, const std::function<bool()> &stopped, QString *error) {
+QString Catalog::absentPlaceCalled(const QString &name, QString *error) {
     // The photos are asked, as names() may be of before a sync, and doesn't know the towns near all of them.
     Filters there;
     QString shown;
     for (const int id : m_regions->find(name)) { // never a state, whose names are often words
         if (const Regions::Region region = m_regions->region(id); !region.isState()) {
             there.regions << id;
-            shown = shown.isEmpty() ? region.name : shown;
+            if (shown.isEmpty() || region.isGroup()) // as names() has them: "america" is all of the Americas first
+                shown = region.name;
         }
     }
     if (shown.isEmpty()) {
@@ -449,8 +450,12 @@ QString Catalog::absentPlaceCalled(const QString &name, const std::function<bool
         there.radiusKm = city->reachKm + kNearbyKm;
         shown = city->name;
     }
-    const bool none = match(there, stopped, error).total == 0;
-    return error->isEmpty() && none ? shown : QString();
+    const ReadTransaction transaction(*m_db);
+    Scope scope;
+    if (!resolve(there, &scope, error))
+        return {};
+    Statement one(m_db->handle(), QStringLiteral("SELECT 1 FROM %1 WHERE %2 LIMIT 1").arg(scope.from, scope.where), scope.values);
+    return !one.next() && one.check(error) ? shown : QString(); // not checked after a row, as more may follow
 }
 
 // What a name means, best first: a country or a group of them or of states, a major city, a state, another city on the offline
