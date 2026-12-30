@@ -54,7 +54,7 @@ photos it has already cached.
 The [user guide](docs/guide.md) covers each of these in detail.
 
 | Search by description | Viewer and photo info |
-|---|---|
+|:---:|:---:|
 | ![Photos of canals and harbors, found by searching for “boats on a canal”](docs/screenshot-search.png) | ![The photo viewer with its information panel open](docs/screenshot-viewer.png) |
 | **Places, an offline map** | **Light theme** |
 | ![The Places map with clusters of photos](docs/screenshot-map.png) | ![Chitra in the light theme](docs/screenshot-light.png) |
