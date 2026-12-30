@@ -17,6 +17,7 @@ import time
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine_slot  # noqa: E402
 import qa_bench_base  # noqa: E402
 
 PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe", "bench", "bench-runtime", "bench-static")
@@ -143,6 +144,21 @@ def record_suite_times(step: dict, junit: Path, suite_limit: int) -> None:
         for name, seconds in times if seconds > SUITE_BUDGET_WARNING * suite_limit]
 
 
+def share_machine(env: dict, slots: str | None, ccache: str | None, root: Path) -> dict:
+    """On a machine that several checkouts share (machine_slot.py): each compile waits for a slot,
+    and every checkout uses the user's own ccache. CI keeps the cache it saves in build/ccache."""
+    if not (slots and ccache):
+        return env
+    if " " not in str(root):  # ccache splits its prefix at spaces
+        env["CCACHE_PREFIX"] = env["CCACHE_PREFIX_CPP"] = str(root / "scripts/machine_slot.py")
+    if not os.environ.get(CONTAINER_FLAG):
+        # Asked for here, as the steps' HOME is a sandbox without the user's ccache settings.
+        for variable, key in (("CCACHE_DIR", "cache_dir"), ("CCACHE_MAXSIZE", "max_size")):
+            env.setdefault(variable, subprocess.check_output([ccache, "--get-config", key], text=True).strip())
+        env.setdefault("CCACHE_NOHASHDIR", "1")
+    return env
+
+
 def step_timeout(name: str, suite_limit: int) -> int:
     """Seconds a whole step may run. Every suite has its own hang guard (suite_timeout), but
     on a machine with few cores they queue: run one after another, the `pr` suites together
@@ -247,6 +263,7 @@ def container_run_command(runtime: str, image: str, root: Path, git_common_dir: 
     cmd = [runtime, "run", "--rm", "--init", "-w", str(root),
            "-v", f"{root}:{root}",
            "-v", f"{container_build / 'fontconfig'}:/var/cache/fontconfig",
+           *(["-v", f"{slots}:{slots}"] if (slots := machine_slot.slot_folder()) else []),
            "-e", "HOME=/tmp", "-e", f"{CONTAINER_FLAG}=1",
            "-e", f"CCACHE_DIR={container_build / 'ccache'}",
            "-e", f"UV_CACHE_DIR={container_build / 'uv-cache'}",
@@ -675,7 +692,9 @@ def main():
 
         configure = cmake_configure_command(root, build, args.profile, ccache, generator,
                                             pinned=report["environment"]["pinned"]) + [f"-DCHITRA_SYNC_PYTHON={venv_python}"]
+        slots = machine_slot.slot_folder()
         if ccache:
+            share_machine(env, slots, ccache, root)
             # One cache shared by every profile; HOME is a throwaway sandbox here.
             env.setdefault("CCACHE_DIR", str(build_root / "ccache"))
             env.setdefault("CCACHE_BASEDIR", str(root))
@@ -825,7 +844,12 @@ def main():
                 if failed:
                     report["steps"].append({"name": name, "status": "NOT_RUN", "log": ""})
                     continue
-                result = execute_step(name, command, root, env, artifacts, timeout=step_timeout(name, suite_limit))
+                limit = step_timeout(name, suite_limit)
+                if slots and name in ("build", "base-build", "tests"):
+                    limit *= 6  # these wait for other checkouts' builds and tests
+                    if name == "tests":
+                        command = [root / "scripts/machine_slot.py", "--tests", *command]
+                result = execute_step(name, command, root, env, artifacts, timeout=limit)
                 if name == "build" and result["status"] == "PASS":
                     (build / BUILD_IDENTITY_FILE).write_text(
                         json.dumps(expected_identity, sort_keys=True) + "\n", encoding="utf-8"

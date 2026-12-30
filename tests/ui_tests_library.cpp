@@ -328,7 +328,7 @@ private slots:
     void recentlyDeletedRowShowsDeletedPhotosReadOnly() {
         UiHarness ui;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const auto failureShot = qScopeGuard([&] {
             if (QTest::currentTestFailed())
@@ -1059,9 +1059,9 @@ private slots:
     void uploadDropPasteImportAndUndoInTheWindow() {
         UiHarness ui;
         const QString script = ui.dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         QVERIFY(ui.init("upload", "en", false, {}, script, true));
         QTRY_VERIFY(ui.backend->canUpload());
         QVERIFY(named(ui.root, "importButton")->isVisible());
@@ -1135,9 +1135,9 @@ private slots:
         QTRY_COMPARE(pasted.entryList(QDir::Files).size(), 0);
 
         // Ctrl+Shift+I opens the picker; its files are added.
-        ui.picker.nextFiles = {QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"),
-                               QFINDTESTDATA("../fixtures/cc0/002-copenhagen-nyhavn.jpg"),
-                               QFINDTESTDATA("../fixtures/cc0/004-emerald-alpine-lake.jpg")};
+        ui.picker.nextFiles = {sourcePath("fixtures/cc0/001-matterhorn-sunset.jpg"),
+                               sourcePath("fixtures/cc0/002-copenhagen-nyhavn.jpg"),
+                               sourcePath("fixtures/cc0/004-emerald-alpine-lake.jpg")};
         pressKey(ui.window, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE(ui.backend->totalCount(), 3);
         QTRY_VERIFY(toast->isVisible());
@@ -1159,9 +1159,9 @@ private slots:
     void uploadDropOnASidebarAlbumAddsToItAndSharedAlbumsSayWhy() {
         UiHarness ui;
         const QString script = ui.dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         QVERIFY(ui.init("upload-album", "en", false, [](const QString &dataDir, const QString &) {
             {
                 chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
@@ -1177,7 +1177,7 @@ private slots:
                                " ('icloud_shared', 'PARTY', '', 'shared', 'Party', 1);");
         }, script, true));
         QTRY_VERIFY(ui.backend->canUpload() && ui.backend->canAlbums() && ui.backend->canSharedAlbums());
-        const QString photo = QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg");
+        const QString photo = sourcePath("fixtures/cc0/001-matterhorn-sunset.jpg");
         const auto uploads = [&] {
             QList<QJsonObject> out;
             for (const QByteArray &line : fixtures::readFile(script.left(script.size() - 3) + ".commands").split('\n')) {
@@ -1342,9 +1342,9 @@ private slots:
         QFETCH(QString, title);
         UiHarness ui;
         const QString script = ui.dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         QVERIFY(ui.init("upload-long-title", "en", false, [&](const QString &dataDir, const QString &) {
             {
                 chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
@@ -1366,7 +1366,7 @@ private slots:
         const QRectF window(QPointF(0, 0), QSizeF(720, 480));
 
         QMimeData mime;
-        mime.setUrls({QUrl::fromLocalFile(QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"))});
+        mime.setUrls({QUrl::fromLocalFile(sourcePath("fixtures/cc0/001-matterhorn-sunset.jpg"))});
         const QPointF at(ui.window->width() / 2.0, ui.window->height() / 2.0);
         QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(ui.window, &enter);
@@ -1449,7 +1449,7 @@ private slots:
         QTRY_VERIFY(!ui.backend->viewLoading());
 
         QMimeData mime;
-        mime.setUrls({QUrl::fromLocalFile(QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"))});
+        mime.setUrls({QUrl::fromLocalFile(sourcePath("fixtures/cc0/001-matterhorn-sunset.jpg"))});
         const QPointF at(ui.window->width() / 2.0, ui.window->height() / 2.0);
         QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(ui.window, &enter);
@@ -1490,9 +1490,9 @@ private slots:
         UiHarness ui;
         const auto failureShot = qScopeGuard([&] { if (QTest::currentTestFailed()) ui.snapshot("failure"); });
         const QString script = ui.dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         // 40 photos, each its own colour.
         const auto colorOf = [](int i) { return QColor::fromHsv(i * 9, 200, 220); };
         QVERIFY(ui.init("album-proposal-" + QString::fromLatin1(QTest::currentDataTag()), language, light,
@@ -1677,8 +1677,8 @@ private slots:
     // The upload sidecar, which allows albums and logs every write, for ui.init().
     static QString albumSidecar(const UiHarness &ui) {
         const QString script = ui.dir.filePath("upload.py");
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
-        return QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script)
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        return QFile::copy(sourcePath("tests/upload_sidecar.py"), script)
                 && QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
             ? script : QString();
     }
@@ -2914,8 +2914,8 @@ private slots:
             return;
         QTRY_VERIFY(ui.backend->canPostFiles() && ui.backend->sharedAlbums().size() == 6);
         QVERIFY(writeFile(ui.dir.filePath("upload.mode"), "post_holds"));
-        ui.backend->uploads()->addPaths({QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"),
-                                         QFINDTESTDATA("../fixtures/cc0/002-copenhagen-nyhavn.jpg")}, "PARTY");
+        ui.backend->uploads()->addPaths({sourcePath("fixtures/cc0/001-matterhorn-sunset.jpg"),
+                                         sourcePath("fixtures/cc0/002-copenhagen-nyhavn.jpg")}, "PARTY");
         auto *dialog = ui.window->findChild<QObject *>("uploadConfirmDialog");
         QTRY_VERIFY(dialog && dialog->property("opened").toBool());
         QTRY_VERIFY(named(ui.root, "uploadConfirmAddButton")->hasActiveFocus());
@@ -3807,9 +3807,9 @@ private slots:
     void albumProposalTitleCannotDisplaceTheButtons() {
         UiHarness ui;
         const QString script = ui.dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         QVERIFY(ui.init("album-proposal-title", "en", false, [](const QString &dataDir, const QString &) {
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
             if (!db.open() || !db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}))
@@ -3859,9 +3859,9 @@ private slots:
         UiHarness ui;
         ui.icloudWrites = false;
         const QString script = ui.dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         QVERIFY(ui.init("upload-off", "en", false, {}, script, true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
         QVERIFY(!named(ui.root, "importButton")->isVisible());
@@ -3890,7 +3890,7 @@ private slots:
         ui.icloudWrites = false;
         const QString script = ui.dir.filePath("favorite.py");
         // "../tests" also resolves from build/: makepkg maps __FILE__ to a path that doesn't exist.
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         QVERIFY(ui.init("favorite-disabled", "en", false, seedInfoCatalog, script, true));
         QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
@@ -3915,7 +3915,7 @@ private slots:
         QFETCH(bool, light);
         UiHarness ui;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
         auto seed = [](const QString &data, const QString &root) {
@@ -4331,7 +4331,7 @@ private slots:
             QQuickItem *row = named(ui.root, "sharedAlbum_0");
             QVERIFY(row);
             QMimeData mime;
-            mime.setUrls({QUrl::fromLocalFile(QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg"))});
+            mime.setUrls({QUrl::fromLocalFile(sourcePath("fixtures/cc0/001-matterhorn-sunset.jpg"))});
             QDragEnterEvent enter(row->mapToScene(QPointF(row->width() / 2, row->height() / 2)), Qt::CopyAction, &mime,
                                   Qt::LeftButton, Qt::NoModifier);
             QCoreApplication::sendEvent(ui.window, &enter);
@@ -4775,7 +4775,7 @@ private slots:
         QFETCH(bool, light);
         UiHarness ui;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         auto seed = [](const QString &data, const QString &root) {
             if (!seedInfoCatalog(data, root))
@@ -5018,7 +5018,7 @@ private slots:
         UiHarness ui;
         ui.icloudWrites = false;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         QVERIFY(ui.init("context-menu-writes-off", "en", false, seedInfoCatalog, script, true));
         QTRY_COMPARE(ui.backend->totalCount(), 3);
@@ -5071,7 +5071,7 @@ private slots:
         QFETCH(bool, light);
         UiHarness ui;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const auto mode = [&](const char *value) { return writeFile(ui.dir.filePath("favorite.mode"), value); };
         auto seed = [](const QString &data, const QString &root) {
@@ -5549,7 +5549,7 @@ private slots:
         {
             UiHarness ui;
             const QString script = ui.dir.filePath("favorite.py");
-            QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+            QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
             QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
             const auto mode = [&](const char *v) { return writeFile(ui.dir.filePath("favorite.mode"), v); };
             QVERIFY(ui.init("delete-places-regressions", "en", false, seedGeo, script, true));
@@ -5665,7 +5665,7 @@ private slots:
         {
             UiHarness ui;
             const QString script = ui.dir.filePath("favorite.py");
-            QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+            QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
             QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
             QVERIFY(ui.init("delete-crash-and-revoke", "en", false, seedGeo, script, true));
             QTRY_VERIFY(ui.backend->canDelete());
@@ -5691,7 +5691,7 @@ private slots:
         {
             UiHarness ui;
             const QString script = ui.dir.filePath("favorite.py");
-            QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+            QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
             QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
             const auto mode = [&](const char *v) { return writeFile(ui.dir.filePath("favorite.mode"), v); };
             QVERIFY(ui.init("delete-sidecar-crash", "en", false, seedGeo, script, true));

@@ -1,5 +1,6 @@
 // Core tests: sync. Run with `chitra_tests SyncTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "source_dir.h"
 #include "albumpicker.h"
 #include "albumproposal.h"
 #include "infopanel.h"
@@ -869,7 +870,7 @@ exit 1
         QVERIFY(QDir().mkpath(dir.filePath("data")));
         QVERIFY(QDir().mkpath(dir.filePath("cache")));
         const QString sidecar = dir.filePath("deletions.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), sidecar));
+        QVERIFY(QFile::copy(sourcePath("tests/deletions_sidecar.py"), sidecar));
         QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const QString dbPath = dir.filePath("data/catalog.db");
         {
@@ -960,7 +961,7 @@ exit 1
             "INSERT INTO pending_deletions (source_id, asset_id, held) SELECT source_id, asset_id, 1 FROM assets "
             "WHERE asset_id IN ('p-0000-000', 'p-0001-001', 's-0001-000');"));
         const QString sidecar = dir.filePath("deletions.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/deletions_sidecar.py"), sidecar));
+        QVERIFY(QFile::copy(sourcePath("tests/deletions_sidecar.py"), sidecar));
         QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(sidecar);
@@ -1323,9 +1324,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
@@ -1489,9 +1490,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
@@ -1696,9 +1697,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
@@ -1807,9 +1808,9 @@ exit 1
                         "INSERT INTO pending_deletions (source_id, asset_id) VALUES ('icloud', 'HELD');"));
         const QString script = dir.filePath("upload.py");
         const QString mode = dir.filePath("upload.mode");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
@@ -3436,9 +3437,9 @@ exit 1
                         " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travel'),"
                         " ('icloud-shared', 'SH1', '', 'shared', 'Family');"));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
@@ -3843,9 +3844,9 @@ exit 1
                                 "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
                                 " ('icloud', 'TRIP', 'PrimarySync', 'album', 'Trip');"));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
@@ -3888,9 +3889,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
@@ -4228,9 +4229,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = false\n"));
@@ -4258,9 +4259,9 @@ exit 1
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true;
         opts.syncExecutable = standIn(script);
         QVERIFY(writeConfig(opts, "[icloud]\nwrites = true\n"));
@@ -4619,7 +4620,7 @@ exit 1
         QVERIFY(seed("upload", -1, 0)); // the newest: a file still on its way to iCloud
         QVERIFY(seed("icloud_shared", 600, 602)); // two photos of a Shared Album
         const QString script = dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         const auto mode = [&](const char *value) { return write(dir.filePath("favorite.mode"), value); };
         const auto sent = [&] {
@@ -4978,7 +4979,7 @@ exit 1
             const QString file = entry.value("file").toString();
             const QString copied = dir.filePath("cache/demo/" + file);
             const QImage demoImage(copied);
-            const QImage original(QStringLiteral(CHITRA_SOURCE_DIR "/fixtures/cc0/") + file);
+            const QImage original(sourcePath("fixtures/cc0/") + file);
             QVERIFY2(!demoImage.isNull() && demoImage == original, qPrintable(file));
             QVERIFY2(chitra::ExifReader::readFile(copied).hasCamera(), qPrintable(file));
             if (entry.contains("video_file")) {

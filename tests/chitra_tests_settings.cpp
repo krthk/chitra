@@ -1146,7 +1146,7 @@ private slots:
     }
 
     void englishCatalogListsEveryString() {
-        const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
+        const QString sources = QFileInfo(sourcePath("src/Main.qml")).absolutePath();
         QStringList problems;
         const QMap<QString, bool> used = translatables(sources, &problems);
         const QJsonObject english = readCatalog(sources + "/i18n/en.json");
@@ -1337,9 +1337,9 @@ private slots:
     }
 
     void catalogsMatchTheEnglishOne() {
-        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QString folder = QFileInfo(sourcePath("src/i18n/en.json")).absolutePath();
         const QJsonObject english = readCatalog(folder + "/en.json");
-        QFile desktopFile(QFileInfo(QFINDTESTDATA("../share/chitra.desktop")).absoluteFilePath());
+        QFile desktopFile(QFileInfo(sourcePath("share/chitra.desktop")).absoluteFilePath());
         QVERIFY(desktopFile.open(QIODevice::ReadOnly));
         const QString desktopText = QString::fromUtf8(desktopFile.readAll());
         QStringList problems;
@@ -1900,9 +1900,9 @@ private slots:
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
         const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true; // online, as the app runs
         opts.syncExecutable = standIn(script);
         const QByteArray savedOffline = qgetenv("CHITRA_OFFLINE"); // the QA runner sets it

@@ -22,6 +22,7 @@
 #include <tuple>
 
 #include "cachemanager.h"
+#include "source_dir.h"
 
 // For every wait on the worker: a Python process, which can take long to start while other tests run.
 inline constexpr int kWorkerMs = 30000;
@@ -37,7 +38,7 @@ inline void letNewChildrenBeStopped() { std::signal(SIGTERM, SIG_DFL); }
 class SearchWorker {
 public:
     explicit SearchWorker(const QString &dataDir) : m_dir(dataDir) {
-        qputenv("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/search_worker.py\" \"" + m_dir.path().toUtf8() + '"');
+        qputenv("CHITRA_INDEX_WORKER", "python3 \"" + sourcePath("tests/search_worker.py").toUtf8() + "\" \"" + m_dir.path().toUtf8() + '"');
         qputenv("CHITRA_INDEX_MODEL", "fake 1 4");
         qputenv("CHITRA_INDEX_FACE_MODEL", "fake-faces 32 0.46");
         makeIndex();
@@ -248,7 +249,7 @@ public:
     }
     // For Backend::Options::program: this stand-in, as `chitra`.
     static QStringList program(const QString &dataDir) {
-        return {QStringLiteral("python3"), QStringLiteral(CHITRA_SOURCE_DIR "/tests/search_worker.py"), dataDir};
+        return {QStringLiteral("python3"), sourcePath("tests/search_worker.py"), dataDir};
     }
     void hold(bool on) {
         if (on)

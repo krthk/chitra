@@ -1,5 +1,6 @@
 // Click-through UI tests: search. Run with `chitra_ui_tests SearchUiTests [testFunction...]`.
 #include "albumpicker.h"
+#include "source_dir.h"
 #include "ui_test_support.h"
 #include "recorder.h"
 #include "recordprobe.h"
@@ -45,9 +46,9 @@ private slots:
     void searchResultsGoIntoAnAlbum() {
         UiHarness ui;
         const QString script = ui.dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         QVERIFY(ui.init("search-album", "en", false, [](const QString &dataDir, const QString &rootDir) {
             return seedMultiYearCatalog(dataDir, rootDir)
                 && execCatalog(dataDir, "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES"
@@ -305,7 +306,7 @@ private slots:
     void aSlowSearchDimsThePhotosAndKeepsThemFromActing() {
         UiHarness ui;
         const QString script = ui.dir.filePath("favorite.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/favorite_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/favorite_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         QVERIFY(ui.init("search-slow", "en", false, seedMultiYearCatalog, script, true));
         QTRY_COMPARE(ui.backend->totalCount(), 648);
@@ -1598,9 +1599,9 @@ private slots:
         QString sidecar;
         if (upload) {
             sidecar = ui.dir.filePath("upload.py");
-            QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), sidecar));
+            QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), sidecar));
             QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-            qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+            qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         }
         QVERIFY(ui.init(QStringLiteral("search-narrow-%1").arg(QTest::currentDataTag()), language, false, [](const QString &dataDir, const QString &rootDir) {
             return seedNamesCatalog(dataDir, rootDir)
@@ -2176,7 +2177,7 @@ private slots:
     static bool showsFace(UiHarness &ui, const QString &person, const QString &fixture) {
         auto *cell = named(ui.root, qPrintable("person_" + person));
         auto *face = cell ? named(cell, "face") : nullptr;
-        const QImage frame = grabScene(ui.window), crop(CHITRA_SOURCE_DIR "/fixtures/portraits/crop-" + fixture + ".jpg");
+        const QImage frame = grabScene(ui.window), crop(sourcePath("fixtures/portraits/crop-") + fixture + ".jpg");
         if (!face || frame.isNull() || crop.isNull())
             return false;
         const QImage small = crop.scaled(face->width(), face->width(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
@@ -2635,9 +2636,9 @@ private slots:
         QFETCH(QSize, size);
         UiHarness ui;
         const QString script = ui.dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         QVERIFY(ui.init(QStringLiteral("quiet-bar-%1-%2").arg(language).arg(size.width()), language, false,
                         seedMultiYearCatalog, script, true));
         QTRY_VERIFY(ui.backend->canUpload());
@@ -2687,7 +2688,7 @@ private slots:
         click(ui.window, info);
         QTRY_VERIFY(!ui.backend->info()->property("open").toBool());
 
-        ui.picker.nextFiles = {QFINDTESTDATA("../fixtures/cc0/001-matterhorn-sunset.jpg")};
+        ui.picker.nextFiles = {sourcePath("fixtures/cc0/001-matterhorn-sunset.jpg")};
         click(ui.window, add);
         QTRY_COMPARE(ui.backend->totalCount(), 649);
         // An icon's tooltip is its only visible name: it must not wait for a desktop theme

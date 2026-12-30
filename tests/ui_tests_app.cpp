@@ -507,9 +507,9 @@ private slots:
         const bool rtl = language == "ar";
         UiHarness ui;
         const QString script = ui.dir.filePath("upload.py");
-        QVERIFY(QFile::copy(QFINDTESTDATA("../tests/upload_sidecar.py"), script));
+        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
         QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         QVERIFY(ui.init("menu-caps-" + language, language, light, [](const QString &data, const QString &root) {
             return seedInfoCatalog(data, root)
                 && execCatalog(data, "INSERT INTO albums (source_id, album_id, zone_name, kind, title)"
@@ -2573,7 +2573,7 @@ for line in sys.stdin:
         const QStringList all = favorite + remove + upload + QStringList{"Shift+L"};
         const auto sidecar = [](UiHarness &ui, const char *name) {
             const QString script = ui.dir.filePath("sidecar.py");
-            return QFile::copy(QFINDTESTDATA(QString("../tests/") + name), script)
+            return QFile::copy(sourcePath("tests/") + name, script)
                     && QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)
                 ? script : QString();
         };
@@ -2618,7 +2618,7 @@ for line in sys.stdin:
             UiHarness ui;
             const QString script = sidecar(ui, "upload_sidecar.py");
             QVERIFY(!script.isEmpty());
-            qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(QFINDTESTDATA("../sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
+            qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
             QVERIFY(ui.init("shortcuts-upload", "en", false, {}, script, true));
             QTRY_VERIFY(ui.backend->canUpload());
             QCOMPARE(listed(ui, all), upload);

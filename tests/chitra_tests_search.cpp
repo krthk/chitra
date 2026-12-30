@@ -1,5 +1,6 @@
 // Core tests: search. Run with `chitra_tests SearchTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "source_dir.h"
 #include "autoindex.h"
 #include "basemap.h"
 #include "descriptionhelper.h"
@@ -2960,11 +2961,11 @@ private slots:
         worker.removeIndex();
         qputenv("CHITRA_INDEX_FACE_MODEL", "fake-faces 4 0.9");
         QProcess make;
-        make.start("python3", {CHITRA_SOURCE_DIR "/tests/search_library.py", dir.path()});
+        make.start("python3", {sourcePath("tests/search_library.py"), dir.path()});
         QVERIFY(make.waitForFinished(kWorkerMs));
         QVERIFY2(make.exitCode() == 0, (make.readAllStandardOutput() + make.readAllStandardError()).constData());
         const QString data = dir.filePath("data"), cache = dir.filePath("cache");
-        QFile file(CHITRA_SOURCE_DIR "/tests/search_answers.json");
+        QFile file(sourcePath("tests/search_answers.json"));
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QJsonObject answers = QJsonDocument::fromJson(file.readAll()).object();
         QString error;

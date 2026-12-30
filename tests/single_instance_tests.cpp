@@ -23,6 +23,7 @@
 #include <QtTest>
 
 #include "autoindex.h"
+#include "source_dir.h"
 #include "backend.h"
 #include "cachemanager.h"
 #include "clicatalog.h"
@@ -249,8 +250,8 @@ class SingleInstanceTests : public QObject {
 
     static bool makeFetchSidecar(const QString &path) {
         QFile script(path);
-        const QByteArray text = "#!/bin/sh\nCHITRA_TEST_SIDECAR=\"$0\" exec '" CHITRA_SYNC_PYTHON "' '" CHITRA_SOURCE_DIR
-                                "/tests/fetch_sidecar.py' \"$@\"\n";
+        const QByteArray text = "#!/bin/sh\nCHITRA_TEST_SIDECAR=\"$0\" exec '" + QByteArray(kSyncPython) + "' '"
+            + sourcePath("tests/fetch_sidecar.py").toUtf8() + "' \"$@\"\n";
         return script.open(QIODevice::WriteOnly) && script.write(text) == text.size()
             && script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     }
@@ -420,7 +421,7 @@ class SingleInstanceTests : public QObject {
             set("XDG_DATA_HOME", home.path().toUtf8());
             set("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
             set("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
-            set("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+            set("CHITRA_INDEX_WORKER", "python3 \"" + sourcePath("tests/index_worker.py").toUtf8() + '"');
             set("CHITRA_INDEX_MODEL", "fake 1 4");
             set("CHITRA_SYNC_BIN", sidecar.toUtf8());
             set("CHITRA_OFFLINE", "0");
@@ -1285,7 +1286,7 @@ private slots:
         qputenv("XDG_DATA_HOME", home.path().toUtf8());
         qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
         qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
-        qputenv("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        qputenv("CHITRA_INDEX_WORKER", "python3 \"" + sourcePath("tests/index_worker.py").toUtf8() + '"');
         qputenv("ASKED", home.filePath("asked").toUtf8());
         const QString cacheDir = home.filePath("cache/chitra");
         QVERIFY(QDir().mkpath(home.filePath("chitra")) && QDir().mkpath(cacheDir + "/thumb") && QDir().mkpath(cacheDir + "/display"));
@@ -1455,7 +1456,7 @@ private slots:
         qputenv("XDG_DATA_HOME", home.path().toUtf8());
         qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
         qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
-        qputenv("CHITRA_INDEX_WORKER", "python3 \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        qputenv("CHITRA_INDEX_WORKER", "python3 \"" + sourcePath("tests/index_worker.py").toUtf8() + '"');
         qputenv("CHITRA_INDEX_MODEL", "fake 1 4");
         const QDir cache(home.filePath("cache/chitra"));
         QVERIFY(QDir().mkpath(home.filePath("chitra")) && cache.mkpath("files"));
@@ -1594,7 +1595,7 @@ private slots:
     // #679: the faces found in thumbnails `--fetch-thumbnails` downloads are named before it ends, so a search by name
     // finds them; the builds of the photos fetched, a batch at a time, name nothing.
     void indexFetchNamesTheFacesItFinds() {
-        if (!*CHITRA_NAMING_PYTHON)
+        if (!*kNamingPython)
             QSKIP("No Python with numpy for the worker's naming (CMakeLists.txt, CHITRA_NAMING_PYTHON)");
         LibraryHome home;
         QVERIFY(home.isValid());
@@ -1610,7 +1611,7 @@ private slots:
         qputenv("XDG_DATA_HOME", home.path().toUtf8());
         qputenv("XDG_CACHE_HOME", home.filePath("cache").toUtf8());
         qputenv("XDG_CONFIG_HOME", home.filePath("config").toUtf8());
-        qputenv("CHITRA_INDEX_WORKER", "\"" CHITRA_NAMING_PYTHON "\" \"" CHITRA_SOURCE_DIR "/tests/index_worker.py\"");
+        qputenv("CHITRA_INDEX_WORKER", '"' + QByteArray(kNamingPython) + "\" \"" + sourcePath("tests/index_worker.py").toUtf8() + '"');
         qputenv("CHITRA_INDEX_MODEL", "fake 1 4");
         qputenv("CHITRA_INDEX_FACE_MODEL", "fake-faces 4 0.46");
         qputenv("INDEX_NAMES", "1");

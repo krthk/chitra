@@ -1019,13 +1019,8 @@ def overlay_cc0_pool(root: Path, cache_dir: Path) -> int:
 
 
 def ensure_binary(root: Path) -> Path:
-    build_dir = root / "build"
-    build_dir.mkdir(exist_ok=True)
-    if not (build_dir / "CMakeCache.txt").is_file():
-        subprocess.run(["cmake", "-S", str(root), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"], check=True)
-    subprocess.run(["cmake", "--build", str(build_dir), "--target", "chitra",
-                    "-j", str(min(os.cpu_count() or 2, 8))], check=True)
-    return build_dir / "chitra"
+    subprocess.run([str(root / "bin/build"), "chitra"], check=True)
+    return root / "build/chitra"
 
 
 def launch_command(root: Path, binary: Path, session: Path, *, proposal: int = 0) -> list[str]:

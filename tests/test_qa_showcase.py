@@ -411,20 +411,14 @@ class ShowcaseTests(unittest.TestCase):
             self.assertIn("not written", str(ctx.exception))
             self.assertEqual(existing.read_bytes(), b"stale-png-bytes")
 
-    def test_ensure_binary_runs_incremental_build_even_when_binary_exists(self):
+    def test_ensure_binary_builds_even_when_the_binary_exists(self):
         showcase = load_showcase()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build_dir = root / "build"
-            build_dir.mkdir()
-            (build_dir / "CMakeCache.txt").write_text("# cached\n")
-            (build_dir / "chitra").write_bytes(b"old-binary")
             with patch.object(showcase.subprocess, "run") as mock_run:
                 result = showcase.ensure_binary(root)
-            self.assertEqual(result, build_dir / "chitra")
-            self.assertEqual(mock_run.call_count, 1)
-            cmd = mock_run.call_args.args[0]
-            self.assertEqual(cmd[:3], ["cmake", "--build", str(build_dir)])
+            self.assertEqual(result, root / "build/chitra")
+            mock_run.assert_called_once_with([str(root / "bin/build"), "chitra"], check=True)
 
     def test_qa_bundle_rejects_blank_png_and_accepts_rich_renders(self):
         showcase = load_showcase()

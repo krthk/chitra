@@ -1,5 +1,6 @@
 // Core tests: catalog. Run with `chitra_tests CatalogTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "source_dir.h"
 #include "indexjob.h"
 #include "mapcontroller.h"
 #include "previewpreparation.h"
@@ -1556,7 +1557,7 @@ private slots:
             QVERIFY2(read.contains(shown), shown); // the reads above did reach every part
         // What the app reads anywhere: every table named in its source.
         QString source;
-        QDirIterator files(QStringLiteral(CHITRA_SOURCE_DIR "/src"), {"*.cpp", "*.h"}, QDir::Files);
+        QDirIterator files(sourcePath("src"), {"*.cpp", "*.h"}, QDir::Files);
         while (files.hasNext()) {
             QFile file(files.next());
             QVERIFY(file.open(QIODevice::ReadOnly));
