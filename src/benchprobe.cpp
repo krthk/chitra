@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 
 #include <dlfcn.h>
@@ -62,6 +63,7 @@ namespace {
 // Deterministic work counters (installEarly). Atomic: SQLite runs on worker threads too.
 std::atomic<qint64> g_guiObjects{0};
 std::atomic<qint64> g_sqlStatements{0};
+std::atomic<qint64> g_previewLookups{0}; // not in g_sqlStatements
 std::atomic<bool> g_countersInstalled{false};
 thread_local bool t_guiThread = false;
 using AddQObjectHook = void (*)(QObject *);
@@ -77,8 +79,21 @@ void countObject(QObject *object) {
         g_previousAddHook(object);
 }
 
-int countStatement(unsigned, void *, void *, void *) {
-    g_sqlStatements.fetch_add(1, std::memory_order_relaxed);
+// A tile asks for its preview only once its thumbnail is 180 ms late, so these lookups follow
+// the machine's speed, not the code: counted apart (#863).
+bool isPreviewLookup(sqlite3_stmt *stmt, const char *sql) {
+    // Only CatalogDb::lookupCacheRelPath: other statements about previews are work to gate.
+    if (!std::strstr(sql, "SELECT rel_path FROM cache_entries WHERE cache_key = ?1 AND tier = ?2"))
+        return false;
+    char *bound = sqlite3_expanded_sql(stmt);
+    const bool preview = bound && std::strstr(bound, "'preview'");
+    sqlite3_free(bound);
+    return preview;
+}
+
+int countStatement(unsigned, void *, void *stmt, void *sql) {
+    const bool preview = isPreviewLookup(static_cast<sqlite3_stmt *>(stmt), static_cast<const char *>(sql));
+    (preview ? g_previewLookups : g_sqlStatements).fetch_add(1, std::memory_order_relaxed);
     return 0;
 }
 
@@ -113,6 +128,7 @@ struct Counters {
     qint64 qobjects = 0;
     qint64 sql = 0;
     qint64 atNs = 0;
+    qint64 previews = 0;
 };
 
 qint64 nowNs() {
@@ -516,7 +532,8 @@ private:
         if (g_countersInstalled.load())
             m_checkpoints.push_back({QString::fromLatin1(stage),
                                      Counters{g_guiObjects.load(std::memory_order_relaxed),
-                                              g_sqlStatements.load(std::memory_order_relaxed), nowNs()}});
+                                              g_sqlStatements.load(std::memory_order_relaxed), nowNs(),
+                                              g_previewLookups.load(std::memory_order_relaxed)}});
         memoryCheckpoint(stage);
         if (m_details)
             m_liveObjects.insert(QString::fromLatin1(stage), liveObjects({m_window, m_engine, m_backend, qApp}));
@@ -1315,6 +1332,7 @@ private:
         for (const auto &[stage, at] : m_checkpoints) {
             counts.insert(stage, QJsonObject{{QStringLiteral("qobjects"), double(at.qobjects - previous.qobjects)},
                                              {QStringLiteral("sql_statements"), double(at.sql - previous.sql)},
+                                             {QStringLiteral("preview_lookups"), double(at.previews - previous.previews)},
                                              {QStringLiteral("elapsed_ms"), ms(at.atNs - previous.atNs)}});
             previous = at;
         }
