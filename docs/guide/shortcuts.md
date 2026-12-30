@@ -55,6 +55,6 @@ between fit and full detail.
 | `D` | Diagnostics and cache usage |
 | `!` | Mark that something just felt wrong, while [recording](settings.md#recording-how-chitra-performs) is on |
 | `Ctrl+,` | Preferences |
-| `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search or leave People (in the search field or its suggestions: go back to the photos, and once more to end the search) |
+| `Esc` | Fit a zoomed photo, then close the viewer, clear selection, or end a search or leave People (in the search field or its suggestions: go back to the photos, and once more to end the search; while a search runs: stop it) |
 | `?` | Show or hide the shortcuts |
 | `Q` | Quit |

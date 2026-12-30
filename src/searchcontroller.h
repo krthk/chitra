@@ -173,6 +173,7 @@ private:
     SearchReading readNow(const QString &text, const QVector<SearchChip> &chips) const;
     void setReading(const SearchReading &reading);
     void stop();
+    void drop(); // what runs, for the one that takes its place: `running` stays as it is
     void setQuery(const SearchQuery &query);
     void setRunning(bool running);
     void findInIndex(const QByteArray &described); // what the worker made of the description, if there is one

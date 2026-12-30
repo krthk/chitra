@@ -14,6 +14,7 @@ Item {
     property string languageKey: "en"
     property var backendRef: null
     property real surfaceScale: 1.0
+    property bool inert: false // a search runs: the faces take no clicks and no keys, but scroll
     signal indexRequested()
     signal personOpened(string personId, string name)
 
@@ -58,14 +59,14 @@ Item {
         grid.forceActiveFocus(Qt.OtherFocusReason)
     }
     function open(index) {
-        if (index < 0 || index >= grid.count)
+        if (inert || index < 0 || index >= grid.count)
             return
         moveTo(index)
         const person = grid.model[index]
         root.personOpened(person.id, person.name)
     }
     function moveTo(index) {
-        if (grid.count === 0)
+        if (inert || grid.count === 0)
             return
         grid.currentIndex = Math.max(0, Math.min(grid.count - 1, index))
         wheel.stop()

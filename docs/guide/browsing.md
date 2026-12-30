@@ -104,11 +104,16 @@ opens Chitra's sign-in.
   recent search with `Del` or its right-click menu. Typing while the keyboard is in the shelf goes on in the
   field.
 
-  The open shelf means that what you type is searched for; with it closed, keys are the photos' shortcuts. `Enter`
-  searches and goes to the photos. One `Esc`, wherever you are in the search, goes back to them too, and takes back
+  The open shelf means that what you type is searched for; with it closed, keys are the photos' shortcuts, and
+  the current photo has a ring. `Enter` searches and goes to the photos; when none match, you are back in the field to
+  try other words. One `Esc`, wherever you are in the search, goes back to the photos too, and takes back
   what you typed and didn't search for; another `Esc` ends the search. `Tab` or `↓` goes from the field to the shelf
   and on to the photos, `Shift`+`Tab` or `↑` back. A click anywhere outside the bar and the shelf also closes it, and
   does what it does there; a double-click on a photo opens the photo the first click was on. Signing out and removing the library forgets your recent searches too.
+
+  When a search takes longer than a moment, the photos from before it dim and the bar says *Searching…*. Until its photos
+  are there you can scroll, but clicks and shortcuts don't act on the old ones. `Esc` over the photos stops it: a search you
+  were refining comes back as it was.
 
   Names, dates and quoted words become chips, and everything has to match: `Anna 2019 snow`. Several
   people must all be in the photo; several places mean any of them. The bar says so: *and* between

@@ -392,7 +392,13 @@ selection, viewer, Info and export every view has. `SearchController` is created
    `showUnlocated()` runs the search shown with one "No location" place chip (`SearchChip::kNoLocation`) for its
    places (#664).
 
-**Nothing changes until that first part arrives**: view, layout and photos switch in one turn.
+**The old photos stay until that first part arrives**: view, layout and photos switch in one turn.
+Until then they are inert (`win.photosInert` in `Main.qml`, #911): a MouseArea over the grid takes the buttons but not the
+wheel, and the shortcuts that act on photos go by `win.photoKeys`. The timeline still works, and a jump there ends the
+search. After 200 ms `win.searchWait` rises from 0 to 1: one rectangle in the background color dims grid and timeline,
+"Searching…" takes the count's place and the icon pulses. It is back at 0 in the turn the answer is shown. `running` stays true
+when a search takes the place of one that runs, so nothing lights up in between. The current photo's ring shows only
+while keys go to it (`win.ringShown`): not with the keyboard in the search, the shelf open or a search running.
 A newer search, `Esc` or going anywhere else raises the
 generation, so what still arrives is dropped. A failure shows as a search without photos and
 `SearchState.qml` says why.
