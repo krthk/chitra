@@ -262,6 +262,16 @@ private slots:
         QCOMPARE(edit->property("text").toString(), text);
         QCOMPARE(edit->property("textFormat").toInt(), int(Qt::PlainText));
 
+        // Below everything else, also the file's details.
+        for (const bool open : {false, true}) {
+            f.ui.backend->info()->setFileOpen(open);
+            auto *above = named(f.ui.root, open ? "infoFileDetails" : "infoFile");
+            auto *section = named(f.ui.root, "infoTextSection");
+            QTRY_VERIFY(above->isVisible() && above->height() > 0
+                        && section->mapToScene(QPointF()).y() >= above->mapToScene(QPointF(0, above->height())).y());
+        }
+        f.ui.backend->info()->setFileOpen(false);
+
         // The first six lines, and then all.
         QQuickItem *more = named(f.ui.root, "infoTextMore");
         waitForPlaced(f.ui.window, more);

@@ -489,107 +489,6 @@ Rectangle {
                 }
             }
 
-            // ---- Text the index read in it ----
-            ColumnLayout {
-                objectName: "infoTextSection"
-                visible: !!root.shown.text && !root.multi
-                Layout.fillWidth: true
-                spacing: 4
-                Divider {}
-                RowLayout {
-                    Layout.fillWidth: true
-                    SectionTitle {
-                        Layout.fillWidth: true
-                        text: { const _lang = root.languageKey; return qsTr("Text") }
-                    }
-                    CopyButton {
-                        objectName: "infoCopyText"
-                        Accessible.name: { const _lang = root.languageKey; return qsTr("Copy text") }
-                        onClicked: root.copyText(root.shown.text)
-                    }
-                }
-                Item {
-                    Layout.fillWidth: true
-                    implicitHeight: photoText.expanded ? photoText.contentHeight : photoText.cut
-                    clip: !photoText.expanded
-                    TextEdit {
-                        id: photoText
-                        objectName: "infoText"
-                        // The most that can fit in the lines shown: a page of text takes long to lay out.
-                        readonly property int glance: 1000
-                        readonly property int lines: 6
-                        readonly property string all: root.multi ? "" : root.shown.text || ""
-                        property bool expanded: false
-                        readonly property bool longer: lineCount > lines || (!expanded && all.length > glance)
-                        // The height of the first lines, which aren't all as high as each other.
-                        readonly property real cut: {
-                            let bottom = contentHeight
-                            if (lineCount > lines) {
-                                bottom = 0
-                                for (let i = 0; i < lines; ++i) {
-                                    const line = positionToRectangle(positionAt(0, bottom + 1))
-                                    bottom = line.y + line.height
-                                }
-                            }
-                            return bottom
-                        }
-                        width: parent.width
-                        textFormat: TextEdit.PlainText
-                        text: expanded ? all : all.slice(0, glance)
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextEdit.Wrap
-                        color: root.fg
-                        selectionColor: root.accent
-                        selectedTextColor: root.themeObj ? root.themeObj.accentForeground : "black"
-                        font.pixelSize: 13
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: all
-                        // Ctrl+C is the selected text's, and else the photo's as everywhere.
-                        Keys.onShortcutOverride: event => {
-                            event.accepted = (event.matches(StandardKey.Copy) && selectedText !== "") || event.matches(StandardKey.SelectAll)
-                        }
-                        Keys.onPressed: event => {
-                            if (event.matches(StandardKey.Copy) && selectedText !== "") {
-                                root.copyText(selectedText)
-                                event.accepted = true
-                            } else if (event.matches(StandardKey.SelectAll)) {
-                                selectAll()
-                                event.accepted = true
-                            }
-                        }
-                    }
-                }
-                LinkButton {
-                    objectName: "infoTextMore"
-                    visible: photoText.longer
-                    font.pixelSize: 12
-                    text: { const _lang = root.languageKey; return photoText.expanded ? qsTr("Show Less") : qsTr("Show All") }
-                    onClicked: photoText.expanded = !photoText.expanded
-                }
-                Repeater {
-                    model: root.links
-                    delegate: LinkButton {
-                        id: link
-                        required property var modelData
-                        objectName: "infoLink"
-                        // All of an address that is cut off: its end may be what tells where it leads.
-                        PlainToolTip {
-                            visible: (link.hovered || link.activeFocus) && link.width < link.implicitWidth
-                            delay: 300
-                            themeObj: root.themeObj
-                            text: link.text
-                        }
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: implicitWidth
-                        implicitHeight: 22
-                        text: modelData.label
-                        Accessible.role: Accessible.Link
-                        onClicked: root.openLink(modelData.url)
-                    }
-                }
-            }
-
             // ---- Albums ----
             ColumnLayout {
                 objectName: "infoAlbums"
@@ -919,6 +818,107 @@ Rectangle {
                             if (root.shown.library === "personal") return qsTr("Personal Library")
                             return ""
                         }
+                    }
+                }
+            }
+
+            // ---- Text the index read in it: last, as it can be long ----
+            ColumnLayout {
+                objectName: "infoTextSection"
+                visible: !!root.shown.text && !root.multi
+                Layout.fillWidth: true
+                spacing: 4
+                Divider {}
+                RowLayout {
+                    Layout.fillWidth: true
+                    SectionTitle {
+                        Layout.fillWidth: true
+                        text: { const _lang = root.languageKey; return qsTr("Text") }
+                    }
+                    CopyButton {
+                        objectName: "infoCopyText"
+                        Accessible.name: { const _lang = root.languageKey; return qsTr("Copy text") }
+                        onClicked: root.copyText(root.shown.text)
+                    }
+                }
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: photoText.expanded ? photoText.contentHeight : photoText.cut
+                    clip: !photoText.expanded
+                    TextEdit {
+                        id: photoText
+                        objectName: "infoText"
+                        // The most that can fit in the lines shown: a page of text takes long to lay out.
+                        readonly property int glance: 1000
+                        readonly property int lines: 6
+                        readonly property string all: root.multi ? "" : root.shown.text || ""
+                        property bool expanded: false
+                        readonly property bool longer: lineCount > lines || (!expanded && all.length > glance)
+                        // The height of the first lines, which aren't all as high as each other.
+                        readonly property real cut: {
+                            let bottom = contentHeight
+                            if (lineCount > lines) {
+                                bottom = 0
+                                for (let i = 0; i < lines; ++i) {
+                                    const line = positionToRectangle(positionAt(0, bottom + 1))
+                                    bottom = line.y + line.height
+                                }
+                            }
+                            return bottom
+                        }
+                        width: parent.width
+                        textFormat: TextEdit.PlainText
+                        text: expanded ? all : all.slice(0, glance)
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        color: root.fg
+                        selectionColor: root.accent
+                        selectedTextColor: root.themeObj ? root.themeObj.accentForeground : "black"
+                        font.pixelSize: 13
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: all
+                        // Ctrl+C is the selected text's, and else the photo's as everywhere.
+                        Keys.onShortcutOverride: event => {
+                            event.accepted = (event.matches(StandardKey.Copy) && selectedText !== "") || event.matches(StandardKey.SelectAll)
+                        }
+                        Keys.onPressed: event => {
+                            if (event.matches(StandardKey.Copy) && selectedText !== "") {
+                                root.copyText(selectedText)
+                                event.accepted = true
+                            } else if (event.matches(StandardKey.SelectAll)) {
+                                selectAll()
+                                event.accepted = true
+                            }
+                        }
+                    }
+                }
+                LinkButton {
+                    objectName: "infoTextMore"
+                    visible: photoText.longer
+                    font.pixelSize: 12
+                    text: { const _lang = root.languageKey; return photoText.expanded ? qsTr("Show Less") : qsTr("Show All") }
+                    onClicked: photoText.expanded = !photoText.expanded
+                }
+                Repeater {
+                    model: root.links
+                    delegate: LinkButton {
+                        id: link
+                        required property var modelData
+                        objectName: "infoLink"
+                        // All of an address that is cut off: its end may be what tells where it leads.
+                        PlainToolTip {
+                            visible: (link.hovered || link.activeFocus) && link.width < link.implicitWidth
+                            delay: 300
+                            themeObj: root.themeObj
+                            text: link.text
+                        }
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: implicitWidth
+                        implicitHeight: 22
+                        text: modelData.label
+                        Accessible.role: Accessible.Link
+                        onClicked: root.openLink(modelData.url)
                     }
                 }
             }
