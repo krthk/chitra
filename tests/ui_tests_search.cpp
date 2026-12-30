@@ -588,6 +588,150 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #916: "/" over results selects chips and text alike, and what is typed is another search. The arrows, a click and a
+    // pick keep them, and Esc brings them back.
+    void slashStartsAnotherSearch_data() {
+        QTest::addColumn<bool>("described");
+        QTest::newRow("chips") << false;
+        QTest::newRow("chips and text") << true;
+    }
+
+    void slashStartsAnotherSearch() {
+        QFETCH(bool, described);
+        UiHarness ui;
+        QVERIFY(ui.init("search-anew", "en", false, seedNamesCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.find({"2019-03-2", "2019-03-0"});
+        worker.faces("p1", {"2019-03-0", "2019-03-2", "2021-07-3"});
+        auto *search = ui.backend->search();
+        const QString text = described ? "dogs" : "";
+        const auto chips = [&] {
+            QStringList out;
+            for (const QVariant &chip : search->chips())
+                out << chip.toMap().value("label").toString();
+            return out.join(", ");
+        };
+        const auto all = [&] { return named(ui.root, "searchFieldLoader")->property("item").value<QQuickItem *>()->property("allSelected").toBool(); };
+        const auto chipColor = [&] { return named(ui.root, "searchChip0")->property("color").value<QColor>(); };
+        const auto ends = [&] { return QTest::qWaitFor([&] { return ui.backend->activeView() == "search" && !search->isRunning(); }, kWorkerMs); };
+        // The search all of these start from.
+        const auto begin = [&] {
+            clearSearch(ui.window, ui.root);
+            if (!QTest::qWaitFor([&] { return ui.backend->activeView() == "all"; }, kWorkerMs))
+                return false;
+            pressChar(ui.window, '/');
+            typeText(ui.window, described ? "dogs rose japan" : "rose japan");
+            pressKey(ui.window, Qt::Key_Return);
+            if (!ends() || chips() != "Rose, Japan" || search->text() != text)
+                return false;
+            pressChar(ui.window, '/');
+            return QTest::qWaitFor([&] { return named(ui.root, "searchInput")->hasActiveFocus(); }, kWorkerMs) && all();
+        };
+        pressChar(ui.window, '/'); // the field is there from its first use
+        auto *input = named(ui.root, "searchInput");
+        QVERIFY(input);
+
+        // Typed: only that is searched for.
+        QVERIFY(begin());
+        QCOMPARE(input->property("selectedText").toString(), text);
+        const QColor selected = chipColor();
+        QCOMPARE(selected, input->property("selectionColor").value<QColor>());
+        QCOMPARE(ui.backend->totalCount(), 2);
+        typeText(ui.window, "2020");
+        QCOMPARE(input->property("text").toString(), QString("2020"));
+        QCOMPARE(chips(), QString());
+        QVERIFY(!all());
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(ends());
+        QCOMPARE(chips(), QString("2020"));
+        QCOMPARE(ui.backend->totalCount(), 72); // all of that year, not only hers in Japan
+        const QStringList year = shownKeys(ui);
+        QVERIFY(!year.isEmpty() && std::all_of(year.cbegin(), year.cend(), [](const QString &key) { return key.startsWith("icloud|2020-"); }));
+
+        // Typed, and thought better of: the photos and what they are of are the same.
+        QVERIFY(begin());
+        const QStringList before = shownKeys(ui);
+        typeText(ui.window, "2");
+        QCOMPARE(chips(), QString());
+        QCOMPARE(shownKeys(ui), before);
+        while (input->hasActiveFocus() || input->property("text").toString() == "2")
+            pressKey(ui.window, Qt::Key_Escape);
+        QCOMPARE(chips(), QString("Rose, Japan"));
+        QCOMPARE(input->property("text").toString(), text);
+        QCOMPARE(shownKeys(ui), before);
+
+        // Typed over while a search with chips runs: they do not join it when it is done, as it stops.
+        QVERIFY(begin());
+        pressKey(ui.window, Qt::Key_End);
+        worker.holdIndex(true);
+        typeText(ui.window, " 2019");
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(search->isRunning());
+        pressChar(ui.window, '/');
+        QTRY_VERIFY(input->hasActiveFocus() && all());
+        typeText(ui.window, "2020");
+        QVERIFY(!search->isRunning());
+        worker.holdIndex(false);
+        QCOMPARE(chips(), QString());
+        QCOMPARE(input->property("text").toString(), QString("2020"));
+
+        // Erased.
+        for (const auto key : {Qt::Key_Backspace, Qt::Key_Delete}) {
+            QVERIFY(begin());
+            pressKey(ui.window, key);
+            QCOMPARE(chips(), QString());
+            QCOMPARE(input->property("text").toString(), QString());
+            QVERIFY(input->hasActiveFocus());
+        }
+        // Pasted over.
+        QVERIFY(begin());
+        QGuiApplication::clipboard()->setText("2020");
+        QTest::keySequence(ui.window, QKeySequence::Paste);
+        QCOMPARE(chips(), QString());
+        QCOMPARE(input->property("text").toString(), QString("2020"));
+
+        // Kept: what is typed adds to them.
+        for (const auto key : {Qt::Key_End, Qt::Key_Home, Qt::Key_Left, Qt::Key_Right}) {
+            QVERIFY(begin());
+            pressKey(ui.window, key);
+            QVERIFY(!all());
+            QVERIFY(chipColor() != selected);
+            typeText(ui.window, " 2019 ");
+            QCOMPARE(chips(), QString("Rose, Japan"));
+        }
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(ends());
+        QCOMPARE(chips(), QString("Rose, Japan, 2019"));
+        QVERIFY(begin());
+        click(ui.window, input);
+        QVERIFY(!all());
+        QCOMPARE(chips(), QString("Rose, Japan"));
+        // Beside the text too, on the bar's icon.
+        QVERIFY(begin());
+        click(ui.window, named(ui.root, "searchIcon"));
+        QVERIFY(input->hasActiveFocus());
+        QVERIFY(!all());
+        QCOMPARE(chips(), QString("Rose, Japan"));
+        // Another window for a moment changes nothing.
+        QVERIFY(begin());
+        QWindow other;
+        other.show();
+        other.requestActivate();
+        QTRY_VERIFY(!input->hasActiveFocus());
+        ui.window->requestActivate();
+        QTRY_VERIFY(input->hasActiveFocus());
+        QCOMPARE(input->property("selectedText").toString(), text);
+        QVERIFY(all());
+        // A pick adds, and what is typed after it does too.
+        QVERIFY(search->pickDates(20190301, 20190331));
+        QMetaObject::invokeMethod(named(ui.root, "searchFieldLoader")->property("item").value<QQuickItem *>(), "pickedFrom", Q_ARG(QVariant, -1));
+        QVERIFY(ends());
+        QCOMPARE(search->chips().size(), 3);
+        QVERIFY(!all());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // The recording keeps the search's chips, not only its words: a chip added or removed
     // while the words stay empty is a new search in the record.
     void recordingKeepsSearchChips() {
@@ -608,6 +752,7 @@ private slots:
         QTRY_VERIFY(named(ui.root, "searchChip0"));
         worker.find({"2019-03-1", "2019-04-1"});
         pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_End); // beside the chips there are
         typeText(ui.window, "\"exit\"");
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 2, kWorkerMs);
@@ -665,6 +810,7 @@ private slots:
         // Text in photos as well.
         worker.find({"2019-03-1", "2019-04-1"});
         pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_End); // beside the chips there are
         typeText(ui.window, "\"exit\"");
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 1, kWorkerMs);
@@ -681,6 +827,7 @@ private slots:
         QVERIFY(!ui.root->property("searchShelfOpen").toBool() && !ui.window->property("searchShelfOpen").toBool());
         // Backspace: back to its words, to edit; then to nothing, which ends the search.
         pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_End); // beside the chips there are
         pressKey(ui.window, Qt::Key_Backspace);
         QTRY_COMPARE_WITH_TIMEOUT(chips(), 0, kWorkerMs);
         QCOMPARE(text(), QString("\"exit\""));
@@ -1197,6 +1344,7 @@ private slots:
         pressKey(ui.window, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(shown(), QStringList({"2019-03-0", "2019-03-1", "2019-03-2"}), kWorkerMs);
         pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_End); // beside the chips there are
         pressKey(ui.window, Qt::Key_Backspace);
         QCOMPARE(readingShown(ui), QString("photos of “japan”"));
         pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);

@@ -266,7 +266,7 @@ ApplicationWindow {
         return qsTr("Search photos")
     }
 
-    // "/" and Ctrl+F. Places has a search of its own.
+    // Places has a search of its own.
     function focusSearch() {
         if (win.inMap) {
             if (win.activeMapView)
@@ -275,6 +275,13 @@ ApplicationWindow {
         }
         searchFieldLoader.used = true
         win.searchField.focusText()
+    }
+
+    // "/" and Ctrl+F: what is typed is another search.
+    function startSearch() {
+        win.focusSearch()
+        if (!win.inMap)
+            win.searchField.allSelected = true
     }
 
     function takeKeyboardFromSearch() {
@@ -856,7 +863,7 @@ ApplicationWindow {
     }
     // Closing it again with Ctrl+, is the sheet's own shortcut: a modal sheet blocks this one.
     Shortcut { sequence: "Ctrl+,"; enabled: !win.typing; onActivated: preferencesDialog.open() }
-    Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.typing && !backend.viewerOpen && !win.removingLibrary; onActivated: win.focusSearch() }
+    Shortcut { sequences: ["/", "Ctrl+F"]; enabled: !win.typing && !backend.viewerOpen && !win.removingLibrary; onActivated: win.startSearch() }
     Shortcut { sequence: "Ctrl+G"; enabled: !win.typing && !win.rankedSearch && !backend.viewerOpen && !win.inMap && !backend.viewLoading && backend.totalCount > 0; onActivated: goToDateDialog.open() }
     Shortcut { sequence: "1"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "years" }
     Shortcut { sequence: "2"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "months" }

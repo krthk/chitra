@@ -1825,6 +1825,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 2, kWorkerMs);
         pressChar(ui.window, '/');
         QTRY_VERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        pressKey(ui.window, Qt::Key_End); // beside the chips there are
         pressKey(ui.window, Qt::Key_Backspace); // the date, back as words
         QCOMPARE(chipsOf(ui), QString("person:John Adams"));
         typeText(ui.window, "x");
@@ -1869,11 +1870,13 @@ private slots:
         QVERIFY2(person.startsWith("person:"), qPrintable(person));
 
         pressChar(ui.window, '/');
+        pressKey(ui.window, Qt::Key_End); // beside the chips there are
         typeText(ui.window, "2019");
         worker.holdIndex(true);
         pressKey(ui.window, Qt::Key_Return);
         pressChar(ui.window, '/');
         QTRY_VERIFY(input->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_End); // beside the chips there are
         typeAndEscape();
         if (QTest::currentTestFailed())
             return;
@@ -2564,6 +2567,7 @@ private slots:
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
         QVERIFY(openShelf(ui));
+        pressKey(ui.window, Qt::Key_End); // beside the chips there are
         QVERIFY(ui.backend->search()->pickDates(20251115, 20260115)); // the days of November to January
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QStringLiteral("date:Nov 15, 2025 \u2013 Jan 15, 2026"), kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);

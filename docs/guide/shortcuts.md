@@ -18,7 +18,7 @@ between fit and full detail.
 | `Ctrl`+wheel / trackpad pinch | Resize gallery tiles continuously (zooming out past the densest tiles steps into Months and Years) |
 | `+` / `-` / `0` / `1` | Zoom gallery tiles, a photo, or the map: in, out, auto/fit, or 100% (`Ctrl++` / `Ctrl+=` / `Ctrl+-` / `Ctrl+0` also work in the gallery) |
 | `1` / `2` / `3` / `4` | Switch Years / Months / Days / All Photos views (in grid) |
-| `/` or `Ctrl+F` | [Search](browsing.md#find-photos) your photos, or places when in Places |
+| `/` or `Ctrl+F` | [Search](browsing.md#find-photos) your photos, or places when in Places. Over results: type another search, or press `End` first to add to it |
 | `↓` or `Tab` in the search field | Go to the suggestions under the bar, and from there to the photos |
 | `←` `→`, `Enter`, `↑` in the shelf | Move between suggestions, choose one, go back to the field (typing goes on in the field) |
 | `Del` in the shelf | Remove a recent search |

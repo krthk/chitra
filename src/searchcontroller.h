@@ -101,6 +101,9 @@ public:
     // Backspace before the text: the last chip as the words it came from. They stay words, not
     // a chip again, for as long as they stand in the text.
     Q_INVOKABLE QString takeLastChipAsText();
+    // Another search is typed in place of this one, chips and all. One that still runs goes on, unless it has chips,
+    // which would come before what is typed.
+    Q_INVOKABLE void startOver();
     // How many chips those three start from: the field's, or a pick's that is not in the field yet.
     Q_INVOKABLE int pickedChips() const { return int(picked().chips.size()); }
     // Their date: {"firstDay", "lastDay"}, or {} without one. Shift and the picker go on from a pick's.
@@ -211,6 +214,7 @@ private:
     std::optional<Waiting> m_waiting; // for the names, to search
     SearchResultPtr m_shown;
     bool m_running = false;
+    bool m_runsWithChips = false; // or may: they are in the field a little later
     bool m_again = false;
     SearchResultPtr m_found; // told with found(), and not shown yet
     std::atomic<int> m_generation = 0; // changed on the GUI thread only
