@@ -383,9 +383,12 @@ qint64 CacheManager::decodedBytes(const QString &filePath, const QSize &targetSi
 
 qint64 CacheManager::readBytes(const QImageReader &reader, const QSize &scaled) {
     const QSize size = scaled.isValid() && reader.supportsOption(QImageIOHandler::ScaledSize) ? scaled : reader.size();
+    if (!size.isValid())
+        return 0; // Qt's JPEG reader gives no format then, but whatever was in memory
     const QImage::Format format = reader.imageFormat();
-    const int bits = format == QImage::Format_Invalid ? 32 : QImage::toPixelFormat(format).bitsPerPixel();
-    return size.isValid() ? qint64(size.width()) * size.height() * bits / 8 : 0;
+    const bool known = format > QImage::Format_Invalid && format < QImage::NImageFormats;
+    const int bits = known ? QImage::toPixelFormat(format).bitsPerPixel() : 32;
+    return qint64(size.width()) * size.height() * bits / 8;
 }
 
 QImage CacheManager::decodeImage(const QString &filePath, const QSize &targetSize, Qt::AspectRatioMode scaleMode) {

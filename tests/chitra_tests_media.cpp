@@ -274,6 +274,24 @@ private slots:
         QVERIFY(repaired.pixelColor(80, 60).red() > 240);
     }
 
+    // Qt leaves the pixel format of a JPEG without a readable header uninitialized.
+    void damagedImagesAreRefused() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("bad.jpg");
+        for (const QByteArray &bytes : {QByteArray("\xFF\xD8\xFF\xE0 not a photo"), QByteArray("\xFF\xD8\xFF\xD9", 4)}) {
+            QVERIFY(write(path, bytes));
+            for (int i = 0; i < 50; ++i) {
+                for (size_t size = 16; size <= 1024; size += 16) { // what the reader gets isn't zero
+                    void *used = malloc(size);
+                    memset(used, 0x55, size);
+                    asm volatile("" : : "r"(used) : "memory"); // or the compiler drops it
+                    free(used);
+                }
+                QVERIFY(chitra::CacheManager::decodeImage(path, {64, 64}).isNull());
+            }
+        }
+    }
+
     void previewDecodePriorityAndChecksumPathCache() {
         // Previews run ahead of cached full thumbnails and behind viewer display images.
         QVERIFY(chitra::ThumbImageProvider::decodePriority(chitra::CacheTier::Display)
