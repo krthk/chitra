@@ -88,6 +88,9 @@ public:
 
 private:
     bool ensureOpen(QString *error);
+    bool ensureOpen(int generation); // or posts that load's failure
+    Message message(Message::Kind kind, int generation) const;
+    void postDone(int generation, bool consistent = true);
     bool cancelled(int generation) const { return generation < m_minGeneration.load(); }
     CatalogCounts readCounts(const CatalogFilter &filter, int total, qint64 newCutoffMs, qint64 recentSinceMs);
     void post(Message &&msg);

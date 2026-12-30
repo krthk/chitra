@@ -1,8 +1,6 @@
-// Remove from Album (#33, #669): takes photos out of the open album. In the user's own albums that
-// happens at once, the photos stay in the library, and the notice offers to put them back. A post
-// of a Shared Album goes for everyone in it and can't be put back, so RemovePostsSheet.qml asks
-// first. Each removal is one command, sent once: whatever happens to the answer, nothing is sent
-// again. See docs/architecture.md, "Removing photos from an album".
+// Remove from Album (#33, #669). From the user's own albums at once, with a notice that offers to put the photos
+// back. A post of a Shared Album goes for everyone in it and can't be put back, so RemovePostsSheet.qml asks first.
+// Each removal is sent once, whatever happens to the answer. See docs/architecture.md, "Removing photos from an album".
 
 #pragma once
 

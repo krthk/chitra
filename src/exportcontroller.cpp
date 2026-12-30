@@ -1,10 +1,8 @@
 #include "exportcontroller.h"
 
 #include <QMetaObject>
-#include <QPointer>
 #include <QThreadPool>
 
-#include <memory>
 #include <utility>
 
 #include "catalogdb.h"
@@ -29,21 +27,17 @@ ExportController::ExportController(QThreadPool *pool, CatalogDb *db, SettingsSto
       m_db(db),
       m_settings(settings),
       m_hooks(std::move(hooks)) {
-    if (m_settings) {
-        m_options.format = exporting::formatFromId(m_settings->value(kFormatKey, QStringLiteral("jpeg")).toString());
-        m_savedFormat = m_options.format;
-        m_options.jpegQuality = qBound(1, m_settings->value(kQualityKey, 92).toInt(), 100);
-        m_options.maxEdgePx = qMax(0, m_settings->value(kMaxEdgeKey, 0).toInt());
-        m_options.pdfPageSize = exporting::pdfPageFromId(m_settings->value(kPdfPageKey, QStringLiteral("fit")).toString());
-        m_options.combinePdf = m_settings->value(kPdfCombineKey, true).toBool();
-        m_options.includeMetadata = m_settings->value(kMetadataKey, true).toBool();
-        m_options.includeLocation = m_settings->value(kLocationKey, true).toBool();
-    }
+    m_options.format = exporting::formatFromId(m_settings->value(kFormatKey, QStringLiteral("jpeg")).toString());
+    m_savedFormat = m_options.format;
+    m_options.jpegQuality = qBound(1, m_settings->value(kQualityKey, 92).toInt(), 100);
+    m_options.maxEdgePx = qMax(0, m_settings->value(kMaxEdgeKey, 0).toInt());
+    m_options.pdfPageSize = exporting::pdfPageFromId(m_settings->value(kPdfPageKey, QStringLiteral("fit")).toString());
+    m_options.combinePdf = m_settings->value(kPdfCombineKey, true).toBool();
+    m_options.includeMetadata = m_settings->value(kMetadataKey, true).toBool();
+    m_options.includeLocation = m_settings->value(kLocationKey, true).toBool();
 }
 
 bool ExportController::canExport() const {
-    if (m_targets.isEmpty())
-        return false;
     return m_options.format == exporting::Format::Original ? !m_targets.isEmpty() : m_photoCount > 0;
 }
 
@@ -60,60 +54,40 @@ void ExportController::setFormat(const QString &id) {
     emit optionsChanged();
 }
 
-void ExportController::setJpegQuality(int quality) {
-    const int clamped = qBound(1, quality, 100);
-    if (m_options.jpegQuality == clamped)
+template <typename T>
+void ExportController::setOption(T &option, T value) {
+    if (option == value)
         return;
-    m_options.jpegQuality = clamped;
+    option = value;
     persistOptions();
     emit optionsChanged();
+}
+
+void ExportController::setJpegQuality(int quality) {
+    setOption(m_options.jpegQuality, qBound(1, quality, 100));
 }
 
 void ExportController::setMaxEdgePx(int px) {
-    const int clamped = qMax(0, px);
-    if (m_options.maxEdgePx == clamped)
-        return;
-    m_options.maxEdgePx = clamped;
-    persistOptions();
-    emit optionsChanged();
+    setOption(m_options.maxEdgePx, qMax(0, px));
 }
 
 void ExportController::setPdfPageSize(const QString &id) {
-    const exporting::PdfPageSize next = exporting::pdfPageFromId(id);
-    if (m_options.pdfPageSize == next)
-        return;
-    m_options.pdfPageSize = next;
-    persistOptions();
-    emit optionsChanged();
+    setOption(m_options.pdfPageSize, exporting::pdfPageFromId(id));
 }
 
 void ExportController::setCombinePdf(bool combine) {
-    if (m_options.combinePdf == combine)
-        return;
-    m_options.combinePdf = combine;
-    persistOptions();
-    emit optionsChanged();
+    setOption(m_options.combinePdf, combine);
 }
 
 void ExportController::setIncludeMetadata(bool include) {
-    if (m_options.includeMetadata == include)
-        return;
-    m_options.includeMetadata = include;
-    persistOptions();
-    emit optionsChanged();
+    setOption(m_options.includeMetadata, include);
 }
 
 void ExportController::setIncludeLocation(bool include) {
-    if (m_options.includeLocation == include)
-        return;
-    m_options.includeLocation = include;
-    persistOptions();
-    emit optionsChanged();
+    setOption(m_options.includeLocation, include);
 }
 
 void ExportController::persistOptions() {
-    if (!m_settings)
-        return;
     m_settings->setValue(kFormatKey, exporting::formatId(m_savedFormat));
     m_settings->setValue(kQualityKey, m_options.jpegQuality);
     m_settings->setValue(kMaxEdgeKey, m_options.maxEdgePx);
@@ -127,15 +101,8 @@ void ExportController::openWithBundle(TargetBundle bundle) {
     ++m_albumLoadGen;
     const bool wasLoading = std::exchange(m_loading, false);
     if (bundle.assets.isEmpty()) {
-        if (m_asking || wasLoading) { // shortcuts stay off while an album loads
-            m_asking = false;
-            m_targets.clear();
-            m_photoCount = 0;
-            m_videoCount = 0;
-            m_albumTitle.clear();
-            emit changed();
-            emit optionsChanged();
-        }
+        if (m_asking || wasLoading) // shortcuts stay off while an album loads
+            close();
         return;
     }
 
@@ -167,31 +134,37 @@ void ExportController::openWithBundle(TargetBundle bundle) {
     emit optionsChanged();
 }
 
+// The dialog is over: nothing of what it was opened for stays.
+void ExportController::close() {
+    m_asking = false;
+    m_targets.clear();
+    m_photoCount = 0;
+    m_videoCount = 0;
+    m_albumTitle.clear();
+    if (std::exchange(m_forcedOriginalForVideo, false))
+        m_options.format = m_savedFormat;
+    emit changed();
+    emit optionsChanged();
+}
+
 void ExportController::openForCurrentOrSelected() {
-    if (!m_hooks.currentOrSelected)
-        return;
     openWithBundle(m_hooks.currentOrSelected());
 }
 
 void ExportController::openForViewer() {
-    if (!m_hooks.viewerAsset)
-        return;
-    openWithBundle(m_hooks.viewerAsset());
+    openWithBundle(m_hooks.viewerOpen() ? m_hooks.currentOrSelected() : TargetBundle{});
 }
 
 void ExportController::openForAlbum(const QString &sourceId, const QString &albumId, const QString &albumTitle) {
-    if (!m_db || !m_pool || sourceId.isEmpty() || albumId.isEmpty())
+    if (sourceId.isEmpty() || albumId.isEmpty())
         return;
     const int gen = ++m_albumLoadGen;
     m_loading = true;
     emit changed();
 
     const QString dbPath = m_db->dbPath();
-    const Library lib = sourceId == QLatin1String("icloud_shared")
-        ? Library::Both
-        : (m_hooks.effectiveLibrary ? m_hooks.effectiveLibrary() : Library::Both);
-    QPointer<ExportController> self(this);
-    m_pool->start([self, gen, dbPath, sourceId, albumId, albumTitle, lib] {
+    const Library lib = sourceId == QLatin1String("icloud_shared") ? Library::Both : m_hooks.effectiveLibrary();
+    m_pool->start([this, gen, dbPath, sourceId, albumId, albumTitle, lib] { // ~Backend waits for the pool
         CatalogDb reader(dbPath);
         QVector<LightAsset> assets;
         int uploads = 0; // files with nothing in iCloud to export yet
@@ -227,31 +200,25 @@ void ExportController::openForAlbum(const QString &sourceId, const QString &albu
                 return true;
             });
         }
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(
-            self.data(),
-            [self, gen, ok, assets = std::move(assets), uploads, albumTitle]() mutable {
-                if (!self || gen != self->m_albumLoadGen)
-                    return;
-                self->m_loading = false;
-                if (!ok) {
-                    emit self->changed();
-                    if (self->m_hooks.error)
-                        self->m_hooks.error(tr("Couldn’t read this album’s photos."));
-                    return;
-                }
-                if (uploads > 0 && self->m_hooks.notice && self->m_hooks.skippedUploads)
-                    self->m_hooks.notice(self->m_hooks.skippedUploads(uploads));
-                if (assets.isEmpty()) {
-                    emit self->changed();
-                    if (uploads == 0 && self->m_hooks.notice)
-                        self->m_hooks.notice(tr("This album has no photos to export."));
-                    return;
-                }
-                self->openWithBundle({std::move(assets), albumTitle});
-            },
-            Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, gen, ok, assets = std::move(assets), uploads, albumTitle]() mutable {
+            if (gen != m_albumLoadGen)
+                return;
+            m_loading = false;
+            if (!ok) {
+                emit changed();
+                m_hooks.error(tr("Couldn’t read this album’s photos."));
+                return;
+            }
+            if (uploads > 0)
+                m_hooks.notice(m_hooks.skippedUploads(uploads));
+            if (assets.isEmpty()) {
+                emit changed();
+                if (uploads == 0)
+                    m_hooks.notice(tr("This album has no photos to export."));
+                return;
+            }
+            openWithBundle({std::move(assets), albumTitle});
+        }, Qt::QueuedConnection);
     });
 }
 
@@ -267,39 +234,14 @@ void ExportController::confirm() {
             toExport.push_back(a);
     }
     const QString album = m_albumTitle;
-
-    m_asking = false;
-    m_targets.clear();
-    m_photoCount = 0;
-    m_videoCount = 0;
-    m_albumTitle.clear();
-    if (m_forcedOriginalForVideo) {
-        m_options.format = m_savedFormat;
-        m_forcedOriginalForVideo = false;
-    }
-    emit changed();
-    emit optionsChanged();
-
-    if (!toExport.isEmpty() && m_hooks.startWithPicker)
-        m_hooks.startWithPicker(toExport, chosen, album);
+    close();
+    m_hooks.startWithPicker(toExport, chosen, album); // canExport(): there are some
 }
 
 void ExportController::cancel() {
     ++m_albumLoadGen;
-    if (!m_asking && !m_loading)
-        return;
-    m_asking = false;
-    m_loading = false;
-    m_targets.clear();
-    m_photoCount = 0;
-    m_videoCount = 0;
-    m_albumTitle.clear();
-    if (m_forcedOriginalForVideo) {
-        m_options.format = m_savedFormat;
-        m_forcedOriginalForVideo = false;
-    }
-    emit changed();
-    emit optionsChanged();
+    if (std::exchange(m_loading, false) || m_asking)
+        close();
 }
 
 } // namespace chitra

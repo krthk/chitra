@@ -1,10 +1,7 @@
-// Adding photos to iCloud (F3.7, Q29): the UI half of the sidecar's upload queue.
-// Files come in by drop, Import, or paste; each batch is read off the GUI thread (what to
-// skip, capture date, size), then handed to the sidecar, which shows every file as a
-// placeholder in the grid at once. Ordinary batches wait out a 5-second Undo window before
-// anything is sent; folders, big batches, new albums and Shared Albums ask first instead. Files for a
-// Shared Album upload to the library, and the sidecar then posts them (#670, Q74). Progress and failures live
-// in the iCloud status popup and on the placeholders. See docs/sync-protocol.md#uploads-v8.
+// Adding photos to iCloud (F3.7, Q29): the UI half of the sidecar's upload queue. Each batch (drop, Import, paste) is
+// read off the GUI thread and handed to the sidecar, which shows every file as a placeholder at once. Ordinary batches
+// wait out a 5-second Undo window; folders, big batches, new albums and Shared Albums ask first. Files for a Shared Album
+// upload to the library, and the sidecar then posts them (#670, Q74). See docs/sync-protocol.md#uploads-v8.
 
 #pragma once
 
@@ -120,8 +117,8 @@ public:
     // album in iCloud, then queues the files into it; Cancel sends nothing.
     Q_INVOKABLE void addUrlsToNewAlbum(const QList<QUrl> &urls) { addUrls(urls, uploads::kNewAlbum); }
     Q_INVOKABLE void addPaths(const QStringList &paths, const QString &albumId = {});
-    Q_INVOKABLE void importFiles(const QString &albumId = {});
-    Q_INVOKABLE void importFolder(const QString &albumId = {});
+    Q_INVOKABLE void importFiles(const QString &albumId = {}) { openPicker(m_hooks.pickFiles, albumId); }
+    Q_INVOKABLE void importFolder(const QString &albumId = {}) { openPicker(m_hooks.pickFolder, albumId); }
     Q_INVOKABLE void paste(const QString &albumId = {});
     // What the file picker returned, for the album Import was asked for.
     void addPicked(const QStringList &paths) { addPaths(paths, m_pickAlbum); }
@@ -173,6 +170,8 @@ private:
     void dropPasted(const QVector<uploads::File> &files);
     void scanned(const uploads::Scan &scan, const QString &albumId);
     void send(const QVector<uploads::File> &files, bool hold, const QString &albumId);
+    void openPicker(const std::function<bool()> &pick, const QString &albumId);
+    QList<qint64> takeHeld(); // ends the Undo window
     void releaseHeld();
     void setUndo(const QString &text);
     void setConfirm(const QString &text);

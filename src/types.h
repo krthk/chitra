@@ -8,6 +8,7 @@
 #include <QtGlobal>
 
 #include <cstdint>
+#include <utility>
 
 namespace chitra {
 
@@ -109,6 +110,14 @@ struct LightAsset {
     // Stable composite key for image provider URLs and cache lookups.
     QString compositeKey() const { return sourceId + QLatin1Char('|') + assetId; }
 };
+
+// The source and the asset id of a composite key; both empty if it has none.
+inline std::pair<QString, QString> splitCompositeKey(const QString &key) {
+    const qsizetype bar = key.indexOf(QLatin1Char('|'));
+    if (bar <= 0)
+        return {};
+    return {key.left(bar), key.mid(bar + 1)};
+}
 
 // assets.duration_ms -> whole seconds for the grid: rounded, at least 1 s for any real
 // runtime, clamped to quint16 (18 h; longer videos don't come from a phone).

@@ -112,9 +112,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QObject *userAlbums READ userAlbumsObject CONSTANT)
     Q_PROPERTY(QObject *sharedAlbums READ sharedAlbumsObject CONSTANT)
     Q_PROPERTY(QString albumSortOrder READ albumSortOrder WRITE setAlbumSortOrder NOTIFY albumSortOrderChanged)
-    // Sync Protocol v2 capabilities (F0.6): which iCloud writes the UI may offer right now.
-    // Bind write actions to these instead of hard-coding them; all false until the sidecar
-    // says otherwise, and whenever it is signed out, offline or stopped.
+    // Which iCloud writes the UI may offer right now (F0.6): bind write actions to these. All false until the sidecar says
+    // otherwise, and whenever it is signed out, offline or stopped.
     Q_PROPERTY(bool canFavorite READ canFavorite NOTIFY capabilitiesChanged)
     Q_PROPERTY(QVariantMap favoriteTarget READ favoriteTarget NOTIFY favoriteChanged)
     Q_PROPERTY(bool canHide READ canHide NOTIFY capabilitiesChanged)
@@ -129,9 +128,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     // Files dropped on a Shared Album can be uploaded and posted to it (v30).
     Q_PROPERTY(bool canPostFiles READ canPostFiles NOTIFY capabilitiesChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY catalogUpdated)
-    // The library switcher (#22): "both", "personal" or "shared". Every view but Shared
-    // Albums and every count follows it. Always "both", and not offered, without any
-    // iCloud Shared Library photo in the catalog.
+    // The library switcher (#22): "both", "personal" or "shared". Every view but Shared Albums and every count follows it.
+    // Always "both" without an iCloud Shared Library photo in the catalog.
     Q_PROPERTY(QString library READ library WRITE setLibrary NOTIFY libraryChanged)
     Q_PROPERTY(bool hasSharedLibrary READ hasSharedLibrary NOTIFY libraryChanged)
     Q_PROPERTY(int allCount READ allCount NOTIFY catalogUpdated)
@@ -213,18 +211,16 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     // Cache limit for every cached photo file: 0 = Auto (sized from the disk) or a fixed
     // number of GB; the limit in force after the low-disk guard, and whether it lowered it.
     Q_PROPERTY(int cacheLimitGb READ cacheLimitGb WRITE setCacheLimitGb NOTIFY cacheChanged)
-    // Every user setting (config::schema(), F0.4) for Preferences: id, type ("bool" or
-    // "number"), value, defaultValue, min, live (applies at once, else at the next start)
-    // and lockedBy (the environment variable overriding it, or empty).
+    // Every user setting (F0.4) for Preferences: id, type ("bool" or "number"), value, defaultValue, min, live (applies at
+    // once, else at the next start) and lockedBy (the environment variable overriding it, or empty).
     Q_PROPERTY(QVariantList settings READ settings NOTIFY settingsChanged)
     Q_PROPERTY(bool videosStartMuted READ videosStartMuted NOTIFY settingsChanged)
     Q_PROPERTY(double cacheLimitInForceGb READ cacheLimitInForceGb NOTIFY cacheChanged)
     Q_PROPERTY(bool cacheLowDisk READ cacheLowDisk NOTIFY cacheChanged)
     Q_PROPERTY(double cacheThumbMb READ cacheThumbMb NOTIFY cacheChanged)
     Q_PROPERTY(double cacheOriginalsMb READ cacheOriginalsMb NOTIFY cacheChanged)
-    // Thumbnail disk use (F0.8c): files on disk, what every photo in the library would
-    // take at today's average and, once the cache limit has removed old thumbnails, the
-    // capture date from which it removed nothing (invalid otherwise).
+    // Thumbnail disk use (F0.8c): files on disk, what the whole library would take, and the capture date from which the
+    // cache limit removed none (invalid when it removed nothing).
     Q_PROPERTY(int thumbnailFiles READ thumbnailFiles NOTIFY cacheChanged)
     Q_PROPERTY(double thumbnailProjectedMb READ thumbnailProjectedMb NOTIFY cacheChanged)
     Q_PROPERTY(QDate thumbnailsKeptSince READ thumbnailsKeptSince NOTIFY cacheChanged)
@@ -239,9 +235,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool utilitiesOpen READ utilitiesOpen WRITE setUtilitiesOpen NOTIFY sidebarSectionsChanged)
     Q_PROPERTY(QVariantList yearSummaries READ yearSummaries NOTIFY summariesChanged)
     Q_PROPERTY(QVariantList monthSummaries READ monthSummaries NOTIFY summariesChanged)
-    // Browser-style history (Alt+←/→, mouse side buttons). backTarget describes where Back
-    // goes ({kind: photo|places|favorites|album|all, title, thumbUrl}); backOffered is true
-    // when the user arrived by a link out of a photo's context and the UI shows the way back.
+    // History (Alt+←/→, mouse side buttons). backTarget: where Back goes ({kind: photo|places|favorites|album|all, title,
+    // thumbUrl}). backOffered: the user came by a link out of a photo's context, so the UI shows the way back.
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY navigationChanged)
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY navigationChanged)
     Q_PROPERTY(QVariantMap backTarget READ backTarget NOTIFY navigationChanged)
@@ -346,18 +341,18 @@ public:
     int totalCount() const { return m_rowModel.totalAssets(); }
     QString library() const;
     void setLibrary(const QString &key);
-    bool hasSharedLibrary() const { return m_hasSharedLibrary; }
+    bool hasSharedLibrary() const { return m_counts.hasSharedLibrary; }
     // Shift+L: both, personal, shared, both. announce names the new one in a notice, for
     // when nothing on screen does.
     Q_INVOKABLE void cycleLibrary(bool announce);
-    int allCount() const { return m_allCount; }
-    int wholeLibraryCount() const { return m_wholeLibraryCount; }
-    int favoritesCount() const { return m_favoritesCount; }
-    int geoCount() const { return m_geoCount; }
+    int allCount() const { return m_counts.all; }
+    int wholeLibraryCount() const { return m_counts.wholeLibrary; }
+    int favoritesCount() const { return m_counts.favorites; }
+    int geoCount() const { return m_counts.geo; }
     QVariantList mediaKindCounts() const;
-    int recentCount() const { return m_recentCount; }
-    int editedCount() const { return m_editedCount; }
-    int deletedCount() const { return m_deletedCount; }
+    int recentCount() const { return m_counts.recent; }
+    int editedCount() const { return m_counts.edited; }
+    int deletedCount() const { return m_counts.deleted; }
     // Recently Deleted: whole days until iCloud removes the photo for good, or -1 when
     // iCloud gave no date or one outside 1..kMaxDeletedDaysLeft. Depends on catalogUpdated.
     static constexpr int kMaxDeletedDaysLeft = 40;
@@ -556,7 +551,7 @@ public:
     // Queues the unedited iCloud original once, when zoom needs more than the display
     // derivative. Edited photos, local files and a failed fetch are no-ops (no error dialog).
     Q_INVOKABLE void requestViewerOriginal();
-    Q_INVOKABLE void clearViewerImageError();
+    Q_INVOKABLE void clearViewerImageError() { setViewerImageError({}); }
     Q_INVOKABLE void retryViewerMedia();
     Q_INVOKABLE void fallbackViewerStream();
     Q_INVOKABLE void startLivePhotoPlayback();
@@ -602,9 +597,8 @@ public:
     Q_INVOKABLE void prioritizeViewport(int firstRow, int lastRow);
     // True while a viewport's missing-thumbnail lookup is still running or its result not yet applied.
     bool viewportLookupPending() const { return m_viewportLookupBusy; }
-    // The grid reports how many tiles it keeps alive (visible plus cacheBuffer) and their
-    // size in device pixels when either changes; the decoded-thumbnail memory budget
-    // follows from it (F0.8c), instead of a fixed 64 MiB.
+    // How many tiles the grid keeps alive and their size in device pixels: the memory budget for decoded thumbnails
+    // follows from it (F0.8c).
     Q_INVOKABLE void setThumbnailViewport(int tiles, int tilePixels);
     // Drops decoded images and returns free heap pages to the OS, for a hidden window.
     // The trim runs on the I/O pool; tiles still on screen keep their own pixels.
@@ -623,14 +617,12 @@ public:
         chitra::copyBytesAtomically(srcPath, destPath, errorOut);
     }
 
-    // Drag-out (#2). When a press becomes a drag, beginDragOut collects the photos (the whole
-    // selection when the tile is selected; flatIndex -1 is the viewer's photo), downloads any
-    // that are missing, stages them under their real names and starts the system drag once
-    // all are on disk, if the button is still held. endDragGesture reports the release.
-    // Nothing is fetched on a bare press: clicks would download originals nobody drags.
     // The album open in the grid, while what is shown is its photos: not a viewer opened on others
     // (Places, `chitra show`).
     QString albumShown() const;
+    // Drag-out (#2). When a press becomes a drag, beginDragOut collects the photos (the whole selection when the tile is
+    // selected; flatIndex -1 is the viewer's photo), downloads those missing, stages them under their real names and
+    // starts the system drag once all are on disk, if the button is still held. endDragGesture reports the release.
     Q_INVOKABLE void beginDragOut(int flatIndex, const QColor &accent = QColor(),
                                   const QColor &accentText = QColor());
     Q_INVOKABLE void endDragGesture();
@@ -754,10 +746,8 @@ private:
 
     enum class PickerPurpose {
         None,
-        ExportSingleFile,
-        ExportBatchDirectory,
-        ExportDialogSingle,
-        ExportDialogDirectory,
+        ExportFile,
+        ExportDirectory,
         ImportFolder,
         ImportFiles,
     };
@@ -774,8 +764,20 @@ private:
     // tombstones). Full: a new snapshot from scratch (other view or filter).
     enum class ReloadKind { None, Delta, Verify, Full };
 
+    // Runs fn on the GUI thread, unless this is gone by then. ~Backend waits for every pool, so
+    // work on one may use `this` too.
+    template <typename F>
+    void post(F &&fn) {
+        QMetaObject::invokeMethod(this, std::forward<F>(fn), Qt::QueuedConnection);
+    }
+    // For many lookups on a worker: a connection of its own. Null: use m_db.
+    std::unique_ptr<CatalogDb> readerFor(qsizetype lookups) const;
+
     void initialize(bool autoStartICloud);
     void scheduleCatalogReload();
+    void readAlbums();
+    void refreshMap(); // if it is shown
+    void libraryGoes();
     void setLibraryRemovalPercent(int percent);
     void onLibraryCleared();
     void reloadCatalog(ReloadKind kind = ReloadKind::Verify);
@@ -784,6 +786,7 @@ private:
     void onLoaderMessage(CatalogLoader::Message &&msg);
     void applyCounts(const CatalogCounts &counts, bool assetsChanged);
     void retireSeenPhotos();
+    void saveNewPhotosCutoff(qint64 cutoffMs);
     CatalogFilter currentFilter() const;
     RemapResult remapKeysAfterReload(bool assetsChanged);
     void rebuildSourcesList(const QVector<SourceInfo> &sources);
@@ -855,10 +858,16 @@ private:
     void noteViewerPhoto(bool userStep = true);
     void readViewerNeighboursAhead();
     void dropViewerReadAhead();
+    void loadViewerPhoto(bool userStep = true); // m_viewer is another photo now: gets its picture and its clip
     void resetViewerZoomFetch();
     void scheduleViewerContentProbe();
     void clearViewerMedia(bool cancelPending = true);
     void cancelViewerVideoRequest();
+    void downloadViewerVideo(const QString &key);
+    void downloadInsteadOfStream(); // the stream of the viewer's video is gone
+    void playViewerFile(const QString &path);
+    void failViewerVideo(bool watched, const QString &message);
+    void failViewerOriginal();
     void cancelActiveViewportThumbs();
     // Every download goes through here: one that can't arrive ends at once, through onAssetFailed.
     void requestAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier, bool highPriority);
@@ -888,7 +897,7 @@ private:
         qint64 pdfCreationEpochMs = 0;
         int pdfTzOffsetSec = 0;
         std::shared_ptr<QTemporaryDir> pdfStagingDir; // the pages' copies; none if all were cached
-        QVector<QString> pdfSources; // indexed by page order; empty while downloading/failed
+        QVector<QString> pdfSources; // in page order; empty while downloading/failed
         QVector<bool> pdfFailed;
         int pdfWaiting = 0;
         bool pdfWriteStarted = false;
@@ -900,26 +909,30 @@ private:
         exporting::PhotoMeta meta;
         std::shared_ptr<ExportRun> run;
     };
-    void startDialogExport(const QVector<LightAsset> &assets, const exporting::Options &options,
-                           const QString &albumTitle);
+    QVector<LightAsset> exportTargets();
+    bool startPicking(PickerPurpose purpose);
+    void pickExportPlace(const QVector<LightAsset> &assets, const exporting::Options &options,
+                         const QString &albumTitle);
     void performBatchExport(const QVector<LightAsset> &assets, const QString &destDir, const exporting::Options &options);
     // On m_ioPool: a free name in `destDir` for each photo, reserved in m_exportDests. Empty if
     // the folder can't be used.
     QVector<QPair<LightAsset, QString>> claimExportPaths(const QVector<LightAsset> &assets, const QString &destDir,
                                                          exporting::Format format);
-    void startExport(const QVector<QPair<LightAsset, QString>> &items, int sessionGen); // asset -> destPath (Original)
-    void startConvertedExport(const QVector<QPair<LightAsset, QString>> &items, const exporting::Options &options,
-                              int sessionGen);
-    void startCombinedPdfExport(const QVector<LightAsset> &assets, const QString &destPath,
-                                const exporting::Options &options, const QString &albumTitle);
+    void releaseExportPath(const QString &destPath);
+    // Each photo to its path; the photos of a combined PDF all have the same one.
+    void startExport(const QVector<QPair<LightAsset, QString>> &items, const exporting::Options &options,
+                     int sessionGen, const QString &albumTitle = {});
     void addPdfDownload(const std::shared_ptr<ExportRun> &run, int pdfIndex, const QString &srcPath);
-    void copyExportFiles(const std::shared_ptr<ExportRun> &run, const QVector<QPair<QString, QString>> &copies);
+    // On m_ioPool.
+    void copyExportFiles(const std::shared_ptr<ExportRun> &run, const QVector<ExportWorkItem> &copies,
+                         const std::shared_ptr<QEventLoopLocker> &locker);
     void convertExportItems(const std::shared_ptr<ExportRun> &run, const QVector<ExportWorkItem> &work);
     void writeCombinedPdfIfReady(const std::shared_ptr<ExportRun> &run);
     void finishExportFiles(const std::shared_ptr<ExportRun> &run, const QStringList &destPaths, int failed,
                            const QString &error);
     QString exportErrorText(exporting::ErrorCode code) const;
     QVector<WaitingExport> takeWaitingExports(const QString &key, CacheTier tier);
+    void failWaitingExport(const WaitingExport &item, const QString &reason);
     void failWaitingExports();
     void failUnavailableDownloads();
     QString unavailableDownloadReason(CacheTier tier) const;
@@ -928,31 +941,63 @@ private:
     void setHeldDeletions(int count, bool ignored);
     void endSlideshow();
     void showExportMessage(const QString &msg);
+    void failExport(const QString &msg);
     bool canDownload() const;
+    bool canDownloadNow() const; // and the sidecar runs
     // The photo a copy or Open with acts on: the one at flatIndex, or for -1 the viewer's or
     // the focused one.
     std::optional<LightAsset> actionTarget(int flatIndex) const;
-    void startAsyncClipboardCopy(const QString &sourceId, const QString &assetId, const QString &localPath);
-    void finishClipboardImage(int id, const QImage &img, const QUrl &file);
-    // Copies files (a video, or a selection) once every missing one has arrived or failed.
-    void copySelectionToClipboard(int id, SnapshotPtr snap, bool selectAll,
-                                  QHash<QString, AssetLocator> selectedKeys);
+    // The photos of a copy or a drag, taken on the GUI thread: one, or the selection.
+    struct HandoutPick {
+        std::optional<LightAsset> single;
+        SnapshotPtr snapshot;
+        bool selectAll = false;
+        QHash<QString, AssetLocator> selectedKeys;
+    };
+    // Their files, as far as they are here.
+    struct Handout {
+        QVector<dragout::Source> sources;
+        QHash<QString, int> pending; // composite key of a file to download -> its index
+        QVector<LightAsset> missing; // the same photos
+        int skippedUploads = 0;
+        // More missing photos than this make a drag or a copy wait too long; Export suits them better.
+        bool tooMany() const { return missing.size() > 50; }
+    };
+    HandoutPick pickSelection() const;
+    // On m_ioPool; none when cancelled.
+    std::optional<Handout> resolveHandout(const HandoutPick &pick, const std::function<bool()> &cancelled) const;
+    static QString newBatchDir(const QString &root, int id);
+    // A copy at work: a newer one, or a removal of the library, overtakes it.
+    struct ClipboardRun {
+        int id = 0;
+        int removals = 0;
+        std::shared_ptr<QEventLoopLocker> locker;
+    };
+    ClipboardRun clipboardRun();
+    // These three on m_ioPool. The copied files; none when overtaken.
+    std::optional<QList<QUrl>> stageClipboardFiles(const ClipboardRun &run, const QVector<dragout::Source> &sources,
+                                                   QString *err);
+    void putPictureOnClipboard(const ClipboardRun &run, const std::optional<LightAsset> &asset,
+                               const QString &shownPath);
+    void putFilesOnClipboard(const ClipboardRun &run, const QVector<dragout::Source> &sources, bool isVideo,
+                             int leftOut);
+    void copySelectionToClipboard();
     void downloadClipboardFiles(const QVector<LightAsset> &missing);
     void onClipboardFile(const QString &key, CacheTier tier, const QString &localPath, const QString &reason);
-    void failClipboardFiles(const QString &prefix, const QString &reason);
+    void failClipboardFiles(const QString &reason);
     void finishClipboardFiles(const QString &reason);
-    void finishClipboardFilesUi(int id, const QList<QUrl> &urls, const QString &err,
-                                bool isVideo, int leftOut, int failed);
-    void stageOpenWith(const QString &srcPath);
-    void finishOpenWithStaging(int id, const QString &copy, const QString &err, const QDBusUnixFileDescriptor &fd);
+    // On m_ioPool.
+    void stageOpenWith(int id, const QString &srcPath, const QString &name,
+                       const std::shared_ptr<QEventLoopLocker> &locker);
     void chooseAppForCopy(const QDBusUnixFileDescriptor &fd);
     void failOpenWith(const QString &reason);
     void discardOpenWithCopy();
     bool openInDefaultApp(const QUrl &url);
     void scheduleCacheLimitEnforce();
     void runCacheLimitEnforce();
+    void measureCache(std::optional<qint64> fixedLimit); // on m_ioPool
     void applyCacheStats(const ThumbnailDiskUsage &usage, const CacheLimit &limit);
-    void failPendingTransfersForSource(const QString &sourceId);
+    void failPendingTransfers();
     void appendDebugLog(const QString &line);
     // config.toml: saves a setting changed in the app (off the GUI thread), and applies
     // the file when it changes on disk.
@@ -964,6 +1009,8 @@ private:
     void reportConfigProblem(const QString &message, bool failedSave = false);
     void settleSaveProblem();
     void updateActiveMonthForRow(int rowIndex);
+    void scrollToPhoto(int flatIndex);
+    int jumpTo(int row, int flatIndex); // returns row
     void rebuildSummariesIfActive();
     void readLooks();
     void forgetLooks(); // those of other photos than now, or for a view that closed
@@ -977,9 +1024,6 @@ private:
     QString m_viewerReplacedKey; // the placeholder the open viewer showed, until the next reload
     void onDragAssetReady(const QString &key, CacheTier tier, const QString &localPath);
     void onDragAssetFailed(const QString &key, CacheTier tier, const QString &reason);
-    void stageDragOut();
-    void finishDragStaging(int id, const QString &batchDir, const QList<QUrl> &urls, const QImage &preview,
-                           const QString &firstErr, int skippedUploads = 0);
     void resetDragOut();
     void failDragOut(const QString &message, bool isError = true);
     void cancelDragDownloads();
@@ -1004,7 +1048,6 @@ private:
     std::unique_ptr<AutoIndex> m_autoIndex;
     bool m_autoIndexStarted = false; // the first catalog load is over
     std::unique_ptr<PeopleController> m_people; // null until People is opened
-    QVector<NamedPerson> m_namedPeople;
     std::unique_ptr<UploadController> m_uploads;
     std::unique_ptr<AlbumProposal> m_albumProposal;
     std::unique_ptr<AlbumPicker> m_albumPicker;
@@ -1022,6 +1065,7 @@ private:
 
     std::unique_ptr<ICloudSource> m_icloudSource;
     std::unique_ptr<PreviewPreparation> m_previews;
+    void updatePreviews();
     bool m_previewWindowHidden = false;
     // Stay false until the startup cache-limit pass completes and measures previewBytes against
     // limitBytes, so neither early auth nor a concurrent refreshCacheStats() enables previews
@@ -1048,6 +1092,9 @@ private:
     bool m_keepPlace = false; // the photos on their way are those of the grid on screen, read again
     QVariantList m_sourcesList;
     QVector<AlbumInfo> m_albums; // last CatalogLoader::startAlbumsRead result
+    const AlbumInfo &findAlbum(const QString &albumId) const; // an empty one if there is none
+    static QString titleOf(const QString &title); // of an album; it may have none
+    bool isPostable(const QString &albumId) const;
     bool m_albumsRead = false;
     ThumbWatchers m_thumbWatchers;
     AlbumsModel m_userAlbums;
@@ -1057,20 +1104,10 @@ private:
     QString m_albumSortOrder = QStringLiteral("recent");
     QSet<QString> m_collapsedFolders;
     Library m_library = Library::Both; // the user's choice, kept while there is no Shared Library
-    bool m_hasSharedLibrary = false;
     void saveLibrary(Library library);
-    CatalogCounts m_counts; // as last read, for ParkedGrid
+    CatalogCounts m_counts; // as last read
     bool m_countsLoaded = false;
-    int m_allCount = 0;
-    int m_wholeLibraryCount = 0;
-    int m_favoritesCount = 0;
-    int m_geoCount = 0;
-    QVector<int> m_mediaKindCounts;
-    int m_recentCount = 0;
     qint64 m_recentSinceMs = 0; // Recently Added's cutoff, moved on by updateRecentCutoff()
-    int m_editedCount = 0;
-    int m_deletedCount = 0;
-    QHash<QString, qint64> m_deletedExpiry; // Recently Deleted view only (CatalogCounts)
     int m_newPhotoCount = 0;
     qint64 m_newestAddedMs = 0; // latest added time among the new photos
     qint64 m_seenAddedMs = 0;   // new photos up to here were seen; their marks go on leaving the view
@@ -1131,13 +1168,11 @@ private:
     QString m_viewerOriginalKey;
     int m_viewerProbeGen = 0;
     int m_viewerOriginalGen = 0;
-    std::shared_ptr<std::atomic<int>> m_viewerMediaGen = std::make_shared<std::atomic<int>>(0);
+    std::atomic<int> m_viewerMediaGen = 0;
     bool m_viewerMediaChecking = false;
     QString m_waitingVideoKey;
     QString m_finishedStreamKey;  // the loopback stream's download completed: the file is cached, the stream keeps serving it
     QString m_finishedStreamPath; // cached file for m_finishedStreamKey, ready if the sidecar stops
-    QString m_waitingVideoSourceId;
-    QString m_waitingVideoAssetId;
     QSet<QString> m_activeViewportThumbIds;
     struct ViewportThumbCandidate {
         QString id;  // asset id
@@ -1200,6 +1235,8 @@ private:
     qint64 m_lastReplacedUploadId = 0;
     void noteExplicitSelectionEdit(const QString &key);
     void clearPendingUploadSelections();
+    bool followPendingSelections(const QString &uploadKey = {});
+    void noteSelectionChanged();
     int findPendingUploadTarget(const QString &targetKey, const AssetLocator &hint) const;
     int m_selectionRevision = 0;
     int m_infoSelectionRevision = -1; // selection the Info drawer last summarised, or -1
@@ -1239,9 +1276,8 @@ private:
     PickerPurpose m_pickerPurpose = PickerPurpose::None;
     int m_transferSessionGen = 0; // bumped when sync/auth retires in-flight downloads
     QVector<LightAsset> m_pendingExportAssets;
-    QVector<LightAsset> m_pendingDialogExportAssets;
-    exporting::Options m_pendingDialogExportOptions;
-    QString m_pendingDialogExportAlbum;
+    exporting::Options m_pendingExportOptions;
+    QString m_pendingExportAlbum;
     QMultiHash<QString, WaitingExport> m_waitingExportFiles; // compositeKey -> files being downloaded
     QHash<QString, int> m_exportLookupKeys;                  // compositeKey -> active off-thread export lookups
     QMutex m_exportDestsMutex;                               // guards m_exportDests across GUI and naming workers
@@ -1279,10 +1315,12 @@ private:
         QString thumbPath;
         QColor accent;
         QColor accentText;
+        qreal devicePixelRatio = 1;
         QString failure; // why the files can't go out, said at the release
         bool failureIsError = true;
     };
     DragOut m_dragOut;
+    void stageDragOut(const DragOut &drag, int skippedUploads, const std::shared_ptr<QEventLoopLocker> &locker); // on m_ioPool
     // What a drop on an album adds, fixed when the drag begins. It outlives m_dragOut: the
     // system drag runs after that is reset.
     struct DragAlbum {
@@ -1320,7 +1358,7 @@ private:
     int m_viewportYear = 0;
     int m_viewportMonth = 0;
     // A Back/Forward grid position waiting for its photos to load.
-    struct NavPending {
+    struct NavPending : GridPlace {
         bool active = false;
         bool scrolled = false;
         bool focusDone = false;
@@ -1328,14 +1366,7 @@ private:
         // Where the grid was put before the photo itself had loaded.
         int placedRow = -1;
         qreal placedOffset = 0;
-        AssetLocator top;
-        int topInDay = -1;
-        bool topIsHeader = false;
-        qreal topOffset = 0;
-        AssetLocator focus;
-        AssetLocator viewer;
-        int topYear = 0;
-        int topMonth = 0;
+        AssetLocator viewer = {};
     };
     NavPending m_navPending;
     bool m_awaitingFirstPart = false;
@@ -1346,6 +1377,9 @@ private:
     double m_allTileZoom = 1.0;
     int m_sidebarWidth = 0; // 0 = automatic fluid width
     std::unique_ptr<SettingsStore> m_settings; // settings.ini
+    // Changes a setting kept there.
+    template <typename T>
+    void keep(T &current, const T &value, const QString &key, void (Backend::*changed)());
     QString m_timelineStyle = QStringLiteral("fisheye");
     bool m_heatmapPinned = true;
     bool m_mediaTypesOpen = false;

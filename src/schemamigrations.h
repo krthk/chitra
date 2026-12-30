@@ -1,11 +1,7 @@
-// Versioned schema migrations for catalog.db, shared with chitra-sync.
-//
-// The SQL lives once, in share/migrations/NNN_name.sql; CMake embeds those files
-// as :/migrations/*, and chitra-sync ships the same files as package data
-// (sync/src/chitra_sync/schema.py follows the same rules). PRAGMA user_version
-// records the last step applied. Pending steps run in one BEGIN IMMEDIATE
-// transaction after a WAL-consistent backup, and the version is read again once
-// the lock is held, so whichever process loses the race waits and then skips.
+// Versioned schema migrations for catalog.db. The SQL lives once, in share/migrations/NNN_name.sql, for this and
+// chitra-sync (schema.py follows the same rules). Pending steps run in one BEGIN IMMEDIATE transaction after a
+// WAL-consistent backup, and PRAGMA user_version is read again once the lock is held, so whichever process loses the
+// race waits and then skips.
 
 #pragma once
 
@@ -50,10 +46,8 @@ public:
     // starts from; the rest must follow it without gaps.
     static QVector<MigrationStep> load(const QString &directory, QString *errorOut = nullptr);
 
-    // Brings db (opened on dbPath) up to steps.last().version. Never writes to a
-    // database whose user_version is newer than that, or older than the baseline. Restores busyTimeoutMs before returning.
-    // beforeUpgrade runs before an existing database is changed; what it returns, unless empty, is
-    // the error that stops the migration.
+    // Brings db (opened on dbPath) up to steps.last().version. Never writes to a newer database, or one older than the
+    // baseline. What beforeUpgrade returns, unless empty, is the error that stops a change to an existing database.
     static MigrationOutcome migrate(sqlite3 *db, const QString &dbPath, const QVector<MigrationStep> &steps,
                                     int maxBackups = kMaxBackups, int busyTimeoutMs = 5000,
                                     const std::function<QString()> &beforeUpgrade = {});

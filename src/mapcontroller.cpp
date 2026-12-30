@@ -53,17 +53,70 @@ QDate captureDay(const GeoAsset &a) {
 // ---------------------------------------------------------------------------
 // MapTileModel
 
-MapTileModel::MapTileModel(QObject *parent)
-    : QAbstractListModel(parent) {}
+template <typename Entry>
+template <typename Update>
+void MapListModel<Entry>::sync(QVector<Entry> next, const QList<int> &changing, Update update) {
+    if (next.isEmpty()) {
+        clear();
+        return;
+    }
 
-int MapTileModel::rowCount(const QModelIndex &parent) const {
-    return parent.isValid() ? 0 : int(m_tiles.size());
+    QHash<QString, int> nextIndex;
+    nextIndex.reserve(next.size());
+    for (int i = 0; i < next.size(); ++i)
+        nextIndex.insert(next.at(i).key, i);
+
+    // Backwards, so the rows still to come keep their numbers.
+    for (int i = int(m_rows.size()) - 1; i >= 0; --i) {
+        if (!nextIndex.contains(m_rows.at(i).key)) {
+            beginRemoveRows(QModelIndex(), i, i);
+            m_rows.removeAt(i);
+            endRemoveRows();
+        }
+    }
+
+    QSet<QString> present;
+    present.reserve(m_rows.size());
+    int firstChanged = -1;
+    int lastChanged = -1;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        Entry &row = m_rows[i];
+        present.insert(row.key);
+        if (update(row, next.at(nextIndex.value(row.key)))) {
+            if (firstChanged < 0)
+                firstChanged = i;
+            lastChanged = i;
+        }
+    }
+    if (firstChanged >= 0)
+        emit dataChanged(index(firstChanged), index(lastChanged), changing);
+
+    QVector<Entry> toAdd;
+    for (const Entry &entry : next) {
+        if (!present.contains(entry.key))
+            toAdd.push_back(entry);
+    }
+    if (!toAdd.isEmpty()) {
+        const int start = int(m_rows.size());
+        beginInsertRows(QModelIndex(), start, start + int(toAdd.size()) - 1);
+        m_rows.append(std::move(toAdd));
+        endInsertRows();
+    }
+}
+
+template <typename Entry>
+void MapListModel<Entry>::clear() {
+    if (m_rows.isEmpty())
+        return;
+    beginRemoveRows(QModelIndex(), 0, int(m_rows.size()) - 1);
+    m_rows.clear();
+    endRemoveRows();
 }
 
 QVariant MapTileModel::data(const QModelIndex &index, int role) const {
-    if (!index.isValid() || index.row() < 0 || index.row() >= m_tiles.size())
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size())
         return QVariant();
-    const MapTileEntry &t = m_tiles.at(index.row());
+    const MapTileEntry &t = m_rows.at(index.row());
     switch (role) {
     case ZRole: return t.z;
     case XRole: return t.x;
@@ -71,7 +124,7 @@ QVariant MapTileModel::data(const QModelIndex &index, int role) const {
     case ScreenXRole: return t.screenX;
     case ScreenYRole: return t.screenY;
     case TileSizeRole: return t.tileSize;
-    case TileKeyRole: return t.tileKey;
+    case TileKeyRole: return t.key;
     case RetainedRole: return t.retained;
     default: return QVariant();
     }
@@ -91,92 +144,26 @@ QHash<int, QByteArray> MapTileModel::roleNames() const {
 }
 
 void MapTileModel::syncTiles(QVector<MapTileEntry> nextTiles) {
-    if (nextTiles.isEmpty()) {
-        clear();
-        return;
-    }
-
-    QHash<QString, int> nextIndex;
-    nextIndex.reserve(nextTiles.size());
-    for (int i = 0; i < nextTiles.size(); ++i)
-        nextIndex.insert(nextTiles.at(i).tileKey, i);
-
-    // 1. Remove tiles no longer in the viewport (iterate backwards to preserve indices).
-    for (int i = int(m_tiles.size()) - 1; i >= 0; --i) {
-        if (!nextIndex.contains(m_tiles.at(i).tileKey)) {
-            beginRemoveRows(QModelIndex(), i, i);
-            m_tiles.removeAt(i);
-            endRemoveRows();
-        }
-    }
-
-    // 2. Update screen positions of surviving tiles in place (zero delegate destruction!).
-    QSet<QString> present;
-    present.reserve(m_tiles.size());
-    int firstChanged = -1;
-    int lastChanged = -1;
-    for (int i = 0; i < m_tiles.size(); ++i) {
-        const auto it = nextIndex.constFind(m_tiles.at(i).tileKey);
-        present.insert(m_tiles.at(i).tileKey);
-        if (it == nextIndex.constEnd())
-            continue;
-        const MapTileEntry &src = nextTiles.at(it.value());
-        MapTileEntry &dst = m_tiles[i];
-        if (std::abs(dst.screenX - src.screenX) > 0.05
-            || std::abs(dst.screenY - src.screenY) > 0.05
-            || std::abs(dst.tileSize - src.tileSize) > 0.05
-            || dst.retained != src.retained) {
-            dst.screenX = src.screenX;
-            dst.screenY = src.screenY;
-            dst.tileSize = src.tileSize;
-            dst.retained = src.retained;
-            if (firstChanged < 0)
-                firstChanged = i;
-            lastChanged = i;
-        }
-    }
-    if (firstChanged >= 0) {
-        emit dataChanged(index(firstChanged), index(lastChanged),
-                         {ScreenXRole, ScreenYRole, TileSizeRole, RetainedRole});
-    }
-
-    // 3. Append newly visible tiles in one batch.
-    QVector<MapTileEntry> toAdd;
-    for (const MapTileEntry &entry : nextTiles) {
-        if (!present.contains(entry.tileKey))
-            toAdd.push_back(entry);
-    }
-    if (!toAdd.isEmpty()) {
-        const int start = int(m_tiles.size());
-        beginInsertRows(QModelIndex(), start, start + int(toAdd.size()) - 1);
-        for (MapTileEntry &e : toAdd)
-            m_tiles.push_back(std::move(e));
-        endInsertRows();
-    }
-}
-
-void MapTileModel::clear() {
-    if (m_tiles.isEmpty())
-        return;
-    beginRemoveRows(QModelIndex(), 0, int(m_tiles.size()) - 1);
-    m_tiles.clear();
-    endRemoveRows();
+    sync(std::move(nextTiles), {ScreenXRole, ScreenYRole, TileSizeRole, RetainedRole},
+         [](MapTileEntry &dst, const MapTileEntry &src) {
+             if (std::abs(dst.screenX - src.screenX) <= 0.05 && std::abs(dst.screenY - src.screenY) <= 0.05
+                 && std::abs(dst.tileSize - src.tileSize) <= 0.05 && dst.retained == src.retained)
+                 return false;
+             dst.screenX = src.screenX;
+             dst.screenY = src.screenY;
+             dst.tileSize = src.tileSize;
+             dst.retained = src.retained;
+             return true;
+         });
 }
 
 // ---------------------------------------------------------------------------
 // MapLabelModel
 
-MapLabelModel::MapLabelModel(QObject *parent)
-    : QAbstractListModel(parent) {}
-
-int MapLabelModel::rowCount(const QModelIndex &parent) const {
-    return parent.isValid() ? 0 : int(m_labels.size());
-}
-
 QVariant MapLabelModel::data(const QModelIndex &index, int role) const {
-    if (!index.isValid() || index.row() < 0 || index.row() >= m_labels.size())
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size())
         return QVariant();
-    const MapLabelEntry &l = m_labels.at(index.row());
+    const MapLabelEntry &l = m_rows.at(index.row());
     switch (role) {
     case KindRole: return l.kind;
     case SizeClassRole: return l.sizeClass;
@@ -198,82 +185,22 @@ QHash<int, QByteArray> MapLabelModel::roleNames() const {
 }
 
 void MapLabelModel::syncLabels(QVector<MapLabelEntry> nextLabels) {
-    if (nextLabels.isEmpty()) {
-        clear();
-        return;
-    }
-
-    QHash<QString, int> nextIndex;
-    nextIndex.reserve(nextLabels.size());
-    for (int i = 0; i < nextLabels.size(); ++i)
-        nextIndex.insert(nextLabels.at(i).key, i);
-
-    for (int i = int(m_labels.size()) - 1; i >= 0; --i) {
-        if (!nextIndex.contains(m_labels.at(i).key)) {
-            beginRemoveRows(QModelIndex(), i, i);
-            m_labels.removeAt(i);
-            endRemoveRows();
-        }
-    }
-
-    QSet<QString> present;
-    present.reserve(m_labels.size());
-    int firstChanged = -1;
-    int lastChanged = -1;
-    for (int i = 0; i < m_labels.size(); ++i) {
-        const auto it = nextIndex.constFind(m_labels.at(i).key);
-        present.insert(m_labels.at(i).key);
-        if (it == nextIndex.constEnd())
-            continue;
-        const MapLabelEntry &src = nextLabels.at(it.value());
-        MapLabelEntry &dst = m_labels[i];
-        if (std::abs(dst.screenX - src.screenX) > 0.25 || std::abs(dst.screenY - src.screenY) > 0.25) {
-            dst.screenX = src.screenX;
-            dst.screenY = src.screenY;
-            if (firstChanged < 0)
-                firstChanged = i;
-            lastChanged = i;
-        }
-    }
-    if (firstChanged >= 0)
-        emit dataChanged(index(firstChanged), index(lastChanged), {ScreenXRole, ScreenYRole});
-
-    QVector<MapLabelEntry> toAdd;
-    for (const MapLabelEntry &e : nextLabels) {
-        if (!present.contains(e.key))
-            toAdd.push_back(e);
-    }
-    if (!toAdd.isEmpty()) {
-        const int start = int(m_labels.size());
-        beginInsertRows(QModelIndex(), start, start + int(toAdd.size()) - 1);
-        for (MapLabelEntry &e : toAdd)
-            m_labels.push_back(std::move(e));
-        endInsertRows();
-    }
-}
-
-void MapLabelModel::clear() {
-    if (m_labels.isEmpty())
-        return;
-    beginRemoveRows(QModelIndex(), 0, int(m_labels.size()) - 1);
-    m_labels.clear();
-    endRemoveRows();
+    sync(std::move(nextLabels), {ScreenXRole, ScreenYRole}, [](MapLabelEntry &dst, const MapLabelEntry &src) {
+        if (std::abs(dst.screenX - src.screenX) <= 0.25 && std::abs(dst.screenY - src.screenY) <= 0.25)
+            return false;
+        dst.screenX = src.screenX;
+        dst.screenY = src.screenY;
+        return true;
+    });
 }
 
 // ---------------------------------------------------------------------------
 // MapPinModel
 
-MapPinModel::MapPinModel(QObject *parent)
-    : QAbstractListModel(parent) {}
-
-int MapPinModel::rowCount(const QModelIndex &parent) const {
-    return parent.isValid() ? 0 : int(m_pins.size());
-}
-
 QVariant MapPinModel::data(const QModelIndex &index, int role) const {
-    if (!index.isValid() || index.row() < 0 || index.row() >= m_pins.size())
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size())
         return QVariant();
-    const MapPinEntry &p = m_pins.at(index.row());
+    const MapPinEntry &p = m_rows.at(index.row());
     switch (role) {
     case KeyRole: return p.key;
     case ClusterIndexRole: return p.clusterIndex;
@@ -307,74 +234,24 @@ QHash<int, QByteArray> MapPinModel::roleNames() const {
 }
 
 void MapPinModel::syncPins(QVector<MapPinEntry> nextPins) {
-    if (nextPins.isEmpty()) {
-        clear();
-        return;
-    }
-
-    QHash<QString, int> nextIndex;
-    nextIndex.reserve(nextPins.size());
-    for (int i = 0; i < nextPins.size(); ++i)
-        nextIndex.insert(nextPins.at(i).key, i);
-
-    for (int i = int(m_pins.size()) - 1; i >= 0; --i) {
-        if (!nextIndex.contains(m_pins.at(i).key)) {
-            beginRemoveRows(QModelIndex(), i, i);
-            m_pins.removeAt(i);
-            endRemoveRows();
-        }
-    }
-
-    QSet<QString> present;
-    present.reserve(m_pins.size());
-    int firstChanged = -1;
-    int lastChanged = -1;
-    for (int i = 0; i < m_pins.size(); ++i) {
-        MapPinEntry &dst = m_pins[i];
-        const MapPinEntry &src = nextPins.at(nextIndex.value(dst.key));
-        present.insert(dst.key);
-        if (std::abs(dst.screenX - src.screenX) > 0.05
-            || std::abs(dst.screenY - src.screenY) > 0.05
-            || dst.clusterIndex != src.clusterIndex
-            || dst.count != src.count
-            || dst.coverThumbUrl != src.coverThumbUrl
-            || dst.coverFilename != src.coverFilename
-            || dst.focusX != src.focusX
-            || dst.focusY != src.focusY
-            || dst.isVideo != src.isVideo
-            || dst.selected != src.selected) {
-            dst = src;
-            if (firstChanged < 0)
-                firstChanged = i;
-            lastChanged = i;
-        }
-    }
-    if (firstChanged >= 0) {
-        emit dataChanged(index(firstChanged), index(lastChanged),
-                         {ClusterIndexRole, ScreenXRole, ScreenYRole, CountRole, CoverThumbUrlRole,
-                          CoverFilenameRole, FocusXRole, FocusYRole, IsVideoRole, SelectedRole});
-    }
-
-    QVector<MapPinEntry> toAdd;
-    for (const MapPinEntry &e : nextPins) {
-        if (!present.contains(e.key))
-            toAdd.push_back(e);
-    }
-    if (!toAdd.isEmpty()) {
-        const int start = int(m_pins.size());
-        beginInsertRows(QModelIndex(), start, start + int(toAdd.size()) - 1);
-        for (MapPinEntry &e : toAdd)
-            m_pins.push_back(std::move(e));
-        endInsertRows();
-    }
-}
-
-void MapPinModel::clear() {
-    if (m_pins.isEmpty())
-        return;
-    beginRemoveRows(QModelIndex(), 0, int(m_pins.size()) - 1);
-    m_pins.clear();
-    endRemoveRows();
+    sync(std::move(nextPins),
+         {ClusterIndexRole, ScreenXRole, ScreenYRole, CountRole, CoverThumbUrlRole,
+          CoverFilenameRole, FocusXRole, FocusYRole, IsVideoRole, SelectedRole},
+         [](MapPinEntry &dst, const MapPinEntry &src) {
+             if (std::abs(dst.screenX - src.screenX) <= 0.05
+                 && std::abs(dst.screenY - src.screenY) <= 0.05
+                 && dst.clusterIndex == src.clusterIndex
+                 && dst.count == src.count
+                 && dst.coverThumbUrl == src.coverThumbUrl
+                 && dst.coverFilename == src.coverFilename
+                 && dst.focusX == src.focusX
+                 && dst.focusY == src.focusY
+                 && dst.isVideo == src.isVideo
+                 && dst.selected == src.selected)
+                 return false;
+             dst = src;
+             return true;
+         });
 }
 
 // ---------------------------------------------------------------------------
@@ -464,6 +341,10 @@ MapController::~MapController() {
 
 void MapController::setTileProvider(MapTileProvider *provider) {
     m_tileProvider = provider;
+    tellViewportPixels();
+}
+
+void MapController::tellViewportPixels() {
     if (m_tileProvider) {
         m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
                                           int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
@@ -504,30 +385,6 @@ double MapController::wrapLon(double lon) {
     return r - 180.0;
 }
 
-void MapController::setViewportWidth(double w) {
-    const double clamped = std::max(100.0, w);
-    if (std::abs(m_viewportWidth - clamped) < 0.5)
-        return;
-    m_viewportWidth = clamped;
-    if (m_tileProvider) {
-        m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
-                                          int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
-    }
-    recomputeViewport();
-}
-
-void MapController::setViewportHeight(double h) {
-    const double clamped = std::max(100.0, h);
-    if (std::abs(m_viewportHeight - clamped) < 0.5)
-        return;
-    m_viewportHeight = clamped;
-    if (m_tileProvider) {
-        m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
-                                          int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
-    }
-    recomputeViewport();
-}
-
 void MapController::setDisplayMetrics(double viewportWidth, double viewportHeight, double devicePixelRatio) {
     const double clampedW = std::max(100.0, viewportWidth);
     const double clampedH = std::max(100.0, viewportHeight);
@@ -538,10 +395,8 @@ void MapController::setDisplayMetrics(double viewportWidth, double viewportHeigh
     m_viewportWidth = clampedW;
     m_viewportHeight = clampedH;
     m_devicePixelRatio = clampedDpr;
-    if ((sizeChanged || dprChanged) && m_tileProvider) {
-        m_tileProvider->setViewportPixels(int(std::ceil(m_viewportWidth * m_devicePixelRatio)),
-                                          int(std::ceil(m_viewportHeight * m_devicePixelRatio)));
-    }
+    if (sizeChanged || dprChanged)
+        tellViewportPixels();
     m_sized = true;
     if (sizeChanged && m_openedOn)
         openOn(m_openedOn);
@@ -562,21 +417,11 @@ void MapController::setBottomInset(double inset) {
 void MapController::loadFromCatalog(bool autoFit, Library library) {
     const int gen = m_loadGen.fetch_add(1) + 1;
     autoFit = autoFit || m_fitPending; // the load this one replaces was to fit the map
-    m_fitPending = autoFit && !m_hasFittedOnce && m_ioPool;
+    m_fitPending = autoFit && !m_hasFittedOnce;
     // Photos on the map stay as they are while the catalog does, and so does what is said of them.
     const qint64 shown = autoFit ? 0 : m_pointsRevision;
     if (shown == 0)
         setLoading(true);
-    if (!m_ioPool) {
-        CatalogDb db(m_dbPath);
-        QVector<GeoAsset> loaded;
-        if (db.openReadOnly())
-            loaded = db.loadGeoAssets(db.effectiveLibrary(library));
-        scoreCovers(loaded, QFileInfo(m_dbPath).path(), [] { return false; });
-        applyLoadedAssets(std::move(loaded), autoFit);
-        return;
-    }
-
     auto locker = std::make_shared<QEventLoopLocker>();
     QPointer<MapController> self(this);
     const QString dbPath = m_dbPath;
@@ -757,8 +602,6 @@ void MapController::panByPixels(double dx, double dy) {
     if (m_fitPending)
         return; // nothing is shown yet that could be moved
     const double worldPx = kTileSizePx * std::pow(2.0, m_zoom);
-    if (worldPx <= 0.0)
-        return;
     const double cx = lonToWorldX(m_centerLon) - dx / worldPx;
     const double cy = latToWorldY(m_centerLat) - dy / worldPx;
     m_centerLon = worldXToLon(cx);
@@ -848,20 +691,18 @@ void MapController::fitView(GeoBounds bounds) {
     const double dx = std::abs(x1 - x0);
     const double dy = std::abs(y1 - y0);
 
-    const double maxFitZoom = kMaxZoom;
-    double targetZoom = maxFitZoom;
+    double targetZoom = kMaxZoom;
     if (dx > 1e-6 || dy > 1e-6) {
-        const double zx = (dx > 1e-7) ? std::log2(padW / (kTileSizePx * dx)) : maxFitZoom;
-        const double zy = (dy > 1e-7) ? std::log2(padH / (kTileSizePx * dy)) : maxFitZoom;
-        targetZoom = std::clamp(std::min(zx, zy), minimumZoom(), maxFitZoom);
+        const double zx = (dx > 1e-7) ? std::log2(padW / (kTileSizePx * dx)) : kMaxZoom;
+        const double zy = (dy > 1e-7) ? std::log2(padH / (kTileSizePx * dy)) : kMaxZoom;
+        targetZoom = std::clamp(std::min(zx, zy), minimumZoom(), kMaxZoom);
     }
 
     const double worldPx = kTileSizePx * std::pow(2.0, targetZoom);
     // Offset map center downward by bottomInset/2 so the pins sit centered above the drawer!
     const double midY = (y0 + y1) * 0.5 + (m_bottomInset * 0.5) / worldPx;
-    const double midX = (x0 + x1) * 0.5;
     m_centerLat = worldYToLat(midY);
-    m_centerLon = worldXToLon(midX);
+    m_centerLon = worldXToLon((x0 + x1) * 0.5);
     m_zoom = targetZoom;
     recomputeViewport();
 }
@@ -883,10 +724,6 @@ void MapController::recomputeViewport() {
 }
 
 void MapController::recomputeLabels() {
-    if (m_viewportWidth <= 0.0 || m_viewportHeight <= 0.0) {
-        m_labelModel.clear();
-        return;
-    }
     Basemap *bm = basemap();
     if (!bm) {
         m_labelModel.clear();
@@ -1094,8 +931,8 @@ void MapController::buildCells(const CellRegion &region) {
         if (cell.cover < 0 || betterCover(i, cell.cover))
             cell.cover = i;
         const GeoAsset &a = m_points.at(i);
-        cell.sumWX += worldX[i] / kFixedWorld;
-        cell.sumWY += worldY[i] / kFixedWorld;
+        cell.sumX += worldX[i] / kFixedWorld;
+        cell.sumY += worldY[i] / kFixedWorld;
         cell.sumLat += a.latitude;
         cell.sumLon += a.longitude;
         cell.minLat = std::min(cell.minLat, a.latitude);
@@ -1133,7 +970,7 @@ void MapController::recomputeClusters() {
     m_clusters.clear();
     m_visiblePhotoCount = 0;
 
-    if (m_points.isEmpty() || m_viewportWidth <= 0.0 || m_viewportHeight <= 0.0) {
+    if (m_points.isEmpty()) {
         m_pinModel.clear();
         emit clustersChanged();
         return;
@@ -1164,65 +1001,40 @@ void MapController::recomputeClusters() {
         buildCells(CellRegion::between(gridCells, left - slackX, right + slackX, top - slackY, bottom + slackY));
     }
 
-    struct Bucket {
-        double sumSX = 0.0;
-        double sumSY = 0.0;
-        double sumLat = 0.0;
-        double sumLon = 0.0;
-        double minLat = 90.0;
-        double maxLat = -90.0;
-        double minLon = 180.0;
-        double maxLon = -180.0;
-        int count = 0;
-        int cover = -1;
-        QVector<int> cells;
-    };
-
     // A cell is on the map or not as a whole, by where its photos are on average. None of them is
     // farther from there than the cell is wide, so the margin keeps every cell with a photo in view.
     const double cellPx = proj.worldPx / double(gridCells);
-    QVector<Bucket> buckets;
-    buckets.reserve(96);
+    QVector<Cluster> found;
+    found.reserve(96);
     for (int i = 0; i < m_cells.size(); ++i) {
         const Cell &cell = m_cells.at(i);
-        const double n = double(cell.count);
-        const QPointF at = proj.toScreen({cell.sumWX / n, cell.sumWY / n});
+        const QPointF at = proj.toScreen(cell.middle());
         if (!proj.shows(at, cellPx))
             continue;
-        buckets.push_back(Bucket{at.x() * n, at.y() * n, cell.sumLat, cell.sumLon, cell.minLat, cell.maxLat,
-                                 cell.minLon, cell.maxLon, cell.count, cell.cover, {i}});
+        Cluster cluster{cell, {i}};
+        cluster.sumX = at.x() * cell.count;
+        cluster.sumY = at.y() * cell.count;
+        found.push_back(std::move(cluster));
     }
 
-    std::sort(buckets.begin(), buckets.end(), [](const Bucket &a, const Bucket &b) {
+    std::sort(found.begin(), found.end(), [](const Cluster &a, const Cluster &b) {
         return a.count != b.count ? a.count > b.count : a.cover < b.cover;
     });
 
     const double sepSq = kMinPinSeparationPx * kMinPinSeparationPx;
-    QVector<Bucket> merged;
-    merged.reserve(buckets.size());
-
-    for (Bucket &cand : buckets) {
-        const double cx = cand.sumSX / double(cand.count);
-        const double cy = cand.sumSY / double(cand.count);
-
-        int targetIdx = -1;
-        for (int j = 0; j < merged.size(); ++j) {
-            const Bucket &m = merged.at(j);
-            const double mx = m.sumSX / double(m.count);
-            const double my = m.sumSY / double(m.count);
-            const double ddx = cx - mx;
-            const double ddy = cy - my;
-            if (ddx * ddx + ddy * ddy < sepSq) {
-                targetIdx = j;
-                break;
-            }
-        }
-        if (targetIdx < 0) {
-            merged.push_back(std::move(cand));
+    m_clusters.reserve(found.size());
+    for (Cluster &cand : found) {
+        const QPointF at = cand.middle();
+        const auto near = std::find_if(m_clusters.begin(), m_clusters.end(), [&](const Cluster &cluster) {
+            const QPointF apart = at - cluster.middle();
+            return QPointF::dotProduct(apart, apart) < sepSq;
+        });
+        if (near == m_clusters.end()) {
+            m_clusters.push_back(std::move(cand));
         } else {
-            Bucket &dst = merged[targetIdx];
-            dst.sumSX += cand.sumSX;
-            dst.sumSY += cand.sumSY;
+            Cluster &dst = *near;
+            dst.sumX += cand.sumX;
+            dst.sumY += cand.sumY;
             dst.sumLat += cand.sumLat;
             dst.sumLon += cand.sumLon;
             dst.minLat = std::min(dst.minLat, cand.minLat);
@@ -1236,28 +1048,14 @@ void MapController::recomputeClusters() {
         }
     }
 
-    m_clusters.reserve(merged.size());
     QVector<MapPinEntry> pins;
-    pins.reserve(merged.size());
+    pins.reserve(m_clusters.size());
     QStringList coverKeys;
-    coverKeys.reserve(merged.size());
+    coverKeys.reserve(m_clusters.size());
 
-    for (int i = 0; i < merged.size(); ++i) {
-        Bucket &b = merged[i];
-        const double cnt = double(b.count);
-        Cluster c;
-        c.screenX = b.sumSX / cnt;
-        c.screenY = b.sumSY / cnt;
-        c.lat = b.sumLat / cnt;
-        c.lon = b.sumLon / cnt;
-        c.minLat = b.minLat;
-        c.maxLat = b.maxLat;
-        c.minLon = b.minLon;
-        c.maxLon = b.maxLon;
-        c.count = b.count;
-        c.cover = b.cover;
-        c.cells = std::move(b.cells);
-
+    for (int i = 0; i < m_clusters.size(); ++i) {
+        const Cluster &c = m_clusters.at(i);
+        const QPointF at = c.middle();
         const GeoAsset &cover = m_points.at(c.cover);
         const QString coverKey = cover.compositeKey();
         coverKeys.push_back(coverKey);
@@ -1265,17 +1063,16 @@ void MapController::recomputeClusters() {
         MapPinEntry pin;
         pin.key = coverKey;
         pin.clusterIndex = i;
-        pin.screenX = c.screenX;
-        pin.screenY = c.screenY;
+        pin.screenX = at.x();
+        pin.screenY = at.y();
         pin.count = c.count;
         pin.coverThumbUrl = thumbUrlForAsset(cover);
         pin.coverFilename = cover.filename;
         pin.focusX = focusPoint(cover.look.focusX);
         pin.focusY = focusPoint(cover.look.focusY);
         pin.isVideo = cover.isVideo();
-        pin.selected = m_drawerOpen && !m_selectedClusterCoverKey.isEmpty() && coverKey == m_selectedClusterCoverKey;
+        pin.selected = m_drawerOpen && coverKey == m_selectedClusterCoverKey;
         pins.push_back(std::move(pin));
-        m_clusters.push_back(std::move(c));
     }
 
     m_pinModel.syncPins(std::move(pins));
@@ -1303,21 +1100,17 @@ QString MapController::formatDateSpan(const QVector<int> &indices) const {
     }
     if (!dMin.isValid())
         return QString();
-    const QLocale loc;
-    return Translator::formatYearMonthRange(loc, dMin, dMax, false);
+    return Translator::formatYearMonthRange(QLocale(), dMin, dMax, false);
 }
 
 QVariantMap MapController::pointToDrawerVariant(int pointIndex) const {
     const GeoAsset &a = m_points.at(pointIndex);
-    QString dateText;
     const QDate day = captureDay(a);
-    if (day.isValid())
-        dateText = QLocale().toString(day, QLocale::ShortFormat);
     return QVariantMap{
         {QStringLiteral("compositeKey"), a.compositeKey()},
         {QStringLiteral("thumbUrl"), thumbUrlForAsset(a)},
         {QStringLiteral("filename"), a.filename},
-        {QStringLiteral("dateText"), dateText},
+        {QStringLiteral("dateText"), day.isValid() ? QLocale().toString(day, QLocale::ShortFormat) : QString()},
         {QStringLiteral("isVideo"), a.isVideo()},
         {QStringLiteral("isLivePhoto"), a.isLivePhoto()},
         {QStringLiteral("isFavorite"), a.isFavorite()},
@@ -1359,20 +1152,16 @@ void MapController::activateCluster(int clusterIndex) {
 
     // Single photo pin: open directly in the full-screen viewer!
     if (cluster.count == 1) {
-        const QString clickedKey = m_points.at(cluster.cover).compositeKey();
         QStringList navKeys;
         navKeys.reserve(m_clusters.size());
         int startIdx = 0;
         for (const Cluster &c : m_clusters) {
             if (c.count == 1) {
-                const QString k = m_points.at(c.cover).compositeKey();
-                if (k == clickedKey)
+                if (c.cover == cluster.cover)
                     startIdx = int(navKeys.size());
-                navKeys.push_back(k);
+                navKeys.push_back(m_points.at(c.cover).compositeKey());
             }
         }
-        if (navKeys.isEmpty())
-            navKeys.push_back(clickedKey);
         emit openViewerRequested(navKeys, startIdx);
         return;
     }
@@ -1388,19 +1177,12 @@ void MapController::activateCluster(int clusterIndex) {
     const QString dateSpan = formatDateSpan(points);
     QString place;
     if (Basemap *bm = basemap())
-        place = bm->nearestPlaceName(cluster.lat, cluster.lon);
+        place = bm->nearestPlaceName(cluster.sumLat / cluster.count, cluster.sumLon / cluster.count);
 
-    const QString title = !place.isEmpty() ? place : countText;
-    QString subtitle;
-    if (!place.isEmpty()) {
-        subtitle = !dateSpan.isEmpty()
-            ? QStringLiteral("%1 · %2").arg(countText, dateSpan)
-            : countText;
-    } else {
-        subtitle = dateSpan;
-    }
-
-    openDrawerWithIndices(points, title, subtitle);
+    if (place.isEmpty())
+        openDrawerWithIndices(points, countText, dateSpan);
+    else
+        openDrawerWithIndices(points, place, dateSpan.isEmpty() ? countText : QStringLiteral("%1 · %2").arg(countText, dateSpan));
 
     if (canExpand) {
         fitBounds(cluster.minLat, cluster.maxLat, cluster.minLon, cluster.maxLon);
@@ -1448,19 +1230,11 @@ void MapController::pruneDrawerAsset(const QString &compositeKey) {
         return;
     if (m_selectedClusterCoverKey == compositeKey)
         m_selectedClusterCoverKey.clear();
-    if (m_drawerKeys.isEmpty())
+    const qsizetype at = m_drawerKeys.indexOf(compositeKey);
+    if (at < 0)
         return;
-    bool removed = false;
-    for (int i = m_drawerKeys.size() - 1; i >= 0; --i) {
-        if (m_drawerKeys.at(i) == compositeKey) {
-            m_drawerKeys.removeAt(i);
-            if (i < m_drawerPhotos.size())
-                m_drawerPhotos.removeAt(i);
-            removed = true;
-        }
-    }
-    if (!removed)
-        return;
+    m_drawerKeys.removeAt(at);
+    m_drawerPhotos.removeAt(at);
     if (m_drawerKeys.isEmpty()) {
         closeDrawer();
     } else {

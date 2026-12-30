@@ -1,9 +1,5 @@
-// Go to date (Ctrl+G): reads what the user typed as a year, a month or a day.
-//
-// Only unambiguous forms are accepted: 2019, 2019-07, 2019-07-14, and a month name with a
-// year and an optional day in any order (Jul 2019, 14 July 2019, July 14, 2019). Month names
-// come from the active locale and from English; all-number forms are year first, so 07/08
-// never has to be guessed.
+// Go to date (Ctrl+G): reads a year, a month or a day: 2019, 2019-07, 2019-07-14, or a month name (of the active locale
+// or English) with a year and an optional day in any order. All-number forms are year first, so 07/08 is never guessed.
 
 #pragma once
 

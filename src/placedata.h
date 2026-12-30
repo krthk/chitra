@@ -58,8 +58,17 @@ struct OutlinePoint {
     qint32 x = 0, y = 0;
 };
 
-// Whether x, y is in the ring of points first..end-1, which isn't closed.
-inline bool ringHolds(const std::vector<OutlinePoint> &points, int first, int end, double x, double y) {
+// The ring of points first..end-1, which isn't closed.
+struct OutlineRing {
+    int first = 0, end = 0;
+    int west = 0, south = 0, east = 0, north = 0;
+
+    bool holds(const std::vector<OutlinePoint> &points, double x, double y) const;
+};
+
+inline bool OutlineRing::holds(const std::vector<OutlinePoint> &points, double x, double y) const {
+    if (x < west || x > east || y < south || y > north)
+        return false;
     bool inside = false;
     OutlinePoint a = points[size_t(end) - 1];
     for (int i = first; i < end; ++i) {
@@ -134,6 +143,30 @@ struct PlaceReader {
             return true;
         };
         return axis(&OutlinePoint::x, 180) && axis(&OutlinePoint::y, 90) && ok;
+    }
+    // How many points each ring has, then those points.
+    template <typename Ring> bool rings(std::vector<Ring> *rings, std::vector<OutlinePoint> *out, int step = 1) {
+        size_t total = 0;
+        for (Ring &ring : *rings) {
+            ring.first = int(total);
+            const int size = count();
+            if (size < 3)
+                return false;
+            total += size_t(size);
+            ring.end = int(total);
+        }
+        if (rings->empty() || !points(out, total, step))
+            return false;
+        for (Ring &ring : *rings) {
+            const auto begin = out->cbegin() + ring.first, end = out->cbegin() + ring.end;
+            const auto [west, east] = std::minmax_element(begin, end, [](OutlinePoint a, OutlinePoint b) { return a.x < b.x; });
+            const auto [south, north] = std::minmax_element(begin, end, [](OutlinePoint a, OutlinePoint b) { return a.y < b.y; });
+            ring.west = west->x;
+            ring.east = east->x;
+            ring.south = south->y;
+            ring.north = north->y;
+        }
+        return true;
     }
 };
 

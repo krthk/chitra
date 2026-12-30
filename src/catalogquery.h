@@ -193,6 +193,7 @@ enum class ShelfPlaces { None, Regions, Towns, Near };
 constexpr int kMaxNear = 8;
 
 enum class StatsBy { Camera, Lens, Year, Month, Day, Kind, Country, State, Place, Person };
+constexpr const char *kStatsByNames[] = {"camera", "lens", "year", "month", "day", "kind", "country", "state", "place", "person"};
 
 // "photo", or a media kind by its singular name or its view key ("panorama"/"panoramas").
 bool isKnownKind(const QString &kind);

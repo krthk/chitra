@@ -240,6 +240,10 @@ private:
     void ended(int status);
     void closeLink();
     void sendCommand(const QString &cmd, const QJsonObject &extra = {});
+    int ask(const QString &cmd, const QJsonObject &args); // the same; returns the id its answer carries
+    void sendResume();
+    void setAuthState(const QString &state); // without a hint
+    bool canWrite(bool capability) const;
     void sendUploadIds(const QString &cmd, const QList<qint64> &uploadIds);
     void handleMessage(const QJsonObject &obj);
     int sendAlbumRemoval(bool shared, const QString &albumId, const QStringList &assetIds);
@@ -275,8 +279,6 @@ private:
     bool m_alreadyOpen = false; // the server turned this app away: another one is connected
     bool m_endedUnexpectedly = false;
     QString m_authState = QStringLiteral("offline");
-    void clearAuthHint();
-
     QString m_authHint;
     QString m_authHintCode;
     QString m_authHintFallback;

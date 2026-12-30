@@ -289,33 +289,25 @@ std::shared_ptr<SearchSuggestions::Answer> SearchSuggestions::count(const QVecto
     // Without the index, people can't be counted, nor their photos found; the rest of the chips can, and the
     // places and dates of those photos are offered without numbers.
     const bool guessed = needsIndex && !indexed && wanted.words.isEmpty();
-    const bool places = !has(chips, SearchChip::Place);
+    const auto places = has(chips, SearchChip::Place) ? query::ShelfPlaces::None : query::ShelfPlaces::Regions;
     query::Catalog catalog(paths.dataDir, paths.cacheDir);
-    if (guessed && catalog.open(error)) {
-        answer->all = catalog.shelf(filters, nullptr, {}, places ? query::ShelfPlaces::Regions : query::ShelfPlaces::None, false, stop, error);
-        answer->guessed = true;
-        if (error->isEmpty() && has(chips, SearchChip::Date)) {
-            query::Filters undated = filters;
-            undated.from = undated.to = QDate();
-            answer->undated = catalog.shelf(undated, nullptr, {}, query::ShelfPlaces::None, false, stop, error);
-        } else {
-            answer->undated = answer->all;
-        }
-    } else if ((indexed || !needsIndex) && catalog.open(error)) {
-        answer->all = catalog.shelf(filters, indexed ? &index : nullptr, wanted, places ? query::ShelfPlaces::Regions : query::ShelfPlaces::None,
-                                    indexed, stop, error);
+    if ((indexed || !needsIndex || guessed) && catalog.open(error)) {
+        const auto shelf = [&](const query::Filters &of, query::ShelfPlaces places, bool people) {
+            return catalog.shelf(of, indexed ? &index : nullptr, guessed ? query::IndexSearch() : wanted, places, people, stop, error);
+        };
+        answer->all = shelf(filters, places, indexed);
+        answer->guessed = guessed;
         answer->counted = indexed && error->isEmpty();
         // The people can't be counted (an index of the text in photos, without faces): the rest can. Should it be
         // the chips' own people or words that fail, this fails too.
         if (!error->isEmpty() && indexed && !stop()) {
             error->clear();
-            answer->all = catalog.shelf(filters, &index, wanted,
-                                        places ? query::ShelfPlaces::Regions : query::ShelfPlaces::None, false, stop, error);
+            answer->all = shelf(filters, places, false);
         }
         if (error->isEmpty() && has(chips, SearchChip::Date)) {
             query::Filters undated = filters;
             undated.from = undated.to = QDate();
-            answer->undated = catalog.shelf(undated, indexed ? &index : nullptr, wanted, query::ShelfPlaces::None, false, stop, error);
+            answer->undated = shelf(undated, query::ShelfPlaces::None, false);
         } else {
             answer->undated = answer->all;
         }

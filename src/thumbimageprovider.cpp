@@ -72,23 +72,16 @@ QImage makePlaceholder(const QSize &size, bool isVideo) {
 // thumbUrl (?r=image://chitra/thumb/<key>?r=<checksum>). Extract the inner checksum
 // so previews resolve straight from the disk-path cache without a catalog row lookup.
 QString extractPreviewChecksum(const QString &queryPart) {
-    if (queryPart.isEmpty())
-        return {};
     const QString raw = QUrlQuery(queryPart).queryItemValue(QStringLiteral("r"), QUrl::FullyDecoded);
-    if (raw.isEmpty())
-        return {};
     QString checksum;
     if (raw.startsWith(QLatin1String("image://"))) {
         const qsizetype qmark = raw.indexOf(QLatin1Char('?'));
-        if (qmark < 0)
-            return {};
-        checksum = QUrlQuery(raw.mid(qmark + 1)).queryItemValue(QStringLiteral("r"), QUrl::FullyDecoded);
+        if (qmark >= 0)
+            checksum = QUrlQuery(raw.mid(qmark + 1)).queryItemValue(QStringLiteral("r"), QUrl::FullyDecoded);
     } else if (!raw.contains(QLatin1String("://"))) {
         checksum = raw;
     }
-    if (checksum.isEmpty() || checksum == QLatin1String("0"))
-        return {};
-    return checksum;
+    return checksum == QLatin1String("0") ? QString() : checksum;
 }
 
 class AsyncPhotoResponse : public QQuickImageResponse {
@@ -214,9 +207,7 @@ public:
           m_cache(cache),
           m_reader(reader),
           m_previewKey(std::move(previewKey)),
-          m_failOnDecodeError(failOnDecodeError) {
-        setAutoDelete(true);
-    }
+          m_failOnDecodeError(failOnDecodeError) {}
 
     void run() override {
         if (m_state->cancelled.loadAcquire() != 0)
@@ -282,22 +273,17 @@ public:
     // `fallback` runs on the pool thread, only when `path` fails to decode.
     RegionDecodeRunnable(std::shared_ptr<ThumbImageProvider::ResponseState> state,
                          QString path, std::function<QString()> fallback,
-                         double nx, double ny, double nw, double nh, QSize out)
+                         const QRectF &region, QSize out)
         : m_state(std::move(state)),
           m_path(std::move(path)),
           m_fallback(std::move(fallback)),
-          m_nx(nx),
-          m_ny(ny),
-          m_nw(nw),
-          m_nh(nh),
-          m_out(out) {
-        setAutoDelete(true);
-    }
+          m_region(region),
+          m_out(out) {}
 
-    static QImage decode(const QString &path, double nx, double ny, double nw, double nh,
-                         const QSize &out, const std::function<bool()> &cancelled) {
+    static QImage decode(const QString &path, const QRectF &region, const QSize &out,
+                         const std::function<bool()> &cancelled) {
         const QSize oriented = chitra::region::orientedSize(path);
-        if (!oriented.isValid() || nw <= 0 || nh <= 0)
+        if (!oriented.isValid())
             return {};
         const int W = oriented.width();
         const int H = oriented.height();
@@ -306,10 +292,10 @@ public:
         // rect by a pixel; a grown rect is stretched into the smaller one and the detail
         // shifts against the base image when it appears.
         constexpr double kSlack = 1e-3;
-        const int x = qBound(0, int(std::floor(nx * W + kSlack)), W - 1);
-        const int y = qBound(0, int(std::floor(ny * H + kSlack)), H - 1);
-        const int r = qBound(x + 1, int(std::ceil((nx + nw) * W - kSlack)), W);
-        const int b = qBound(y + 1, int(std::ceil((ny + nh) * H - kSlack)), H);
+        const int x = qBound(0, int(std::floor(region.x() * W + kSlack)), W - 1);
+        const int y = qBound(0, int(std::floor(region.y() * H + kSlack)), H - 1);
+        const int r = qBound(x + 1, int(std::ceil((region.x() + region.width()) * W - kSlack)), W);
+        const int b = qBound(y + 1, int(std::ceil((region.y() + region.height()) * H - kSlack)), H);
         return chitra::region::decodeRegion(path, QRect(x, y, r - x, b - y), out, cancelled);
     }
 
@@ -318,13 +304,13 @@ public:
         if (cancelled())
             return;
         const int64_t decodeStart = m_state->recAsked ? rec::now() : 0;
-        QImage img = decode(m_path, m_nx, m_ny, m_nw, m_nh, m_out, cancelled);
+        QImage img = decode(m_path, m_region, m_out, cancelled);
         // A ProRAW or an over-cap original stays on the display derivative instead of
         // failing the detail and leaving only the upscaled fit image.
         if (img.isNull() && m_fallback && !cancelled()) {
             const QString fallback = m_fallback();
             if (!fallback.isEmpty() && fallback != m_path)
-                img = decode(fallback, m_nx, m_ny, m_nw, m_nh, m_out, cancelled);
+                img = decode(fallback, m_region, m_out, cancelled);
         }
         if (decodeStart)
             m_state->recDecode = rec::now() - decodeStart;
@@ -342,10 +328,7 @@ private:
     std::shared_ptr<ThumbImageProvider::ResponseState> m_state;
     QString m_path;
     std::function<QString()> m_fallback;
-    double m_nx = 0;
-    double m_ny = 0;
-    double m_nw = 0;
-    double m_nh = 0;
+    QRectF m_region;
     QSize m_out;
 };
 
@@ -494,6 +477,25 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
     return {};
 }
 
+QString ThumbImageProvider::pathOf(const QString &checksum, CacheTier tier, QCache<QString, QString> &paths) {
+    {
+        QMutexLocker lock(&m_memMutex);
+        if (const QString *known = paths.object(checksum)) {
+            const QString path = *known;
+            lock.unlock();
+            if (QFileInfo::exists(path))
+                return path;
+        }
+    }
+    const QString path = m_cache->lookupPath(checksum, tier, false, reader());
+    QMutexLocker lock(&m_memMutex);
+    if (path.isEmpty())
+        paths.remove(checksum);
+    else
+        paths.insert(checksum, new QString(path), 1);
+    return path;
+}
+
 void ThumbImageProvider::prefetchDisplay(const QString &currentUrl,
                                          const QVector<DisplayPrefetch> &neighbours) {
     QMutexLocker lock(&m_prefetchMutex);
@@ -628,12 +630,11 @@ void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &req
 QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id, const QSize &requestedSize) {
     const ImageId parsed = parseImageId(id);
     const QString &tierStr = parsed.tierStr;
-    const QString &key = parsed.key;
     const QString &sourceId = parsed.sourceId;
     const QString &assetId = parsed.assetId;
 
     if (tierStr == QLatin1String("region"))
-        return requestRegion(key, sourceId, assetId, parsed.queryPart, requestedSize);
+        return requestRegion(sourceId, assetId, parsed.queryPart, requestedSize);
 
     const CacheTier tier = tierStr == QLatin1String("preview") ? CacheTier::Preview
         : tierStr == QLatin1String("display") ? CacheTier::Display : CacheTier::Thumb;
@@ -680,25 +681,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     if (tier == CacheTier::Thumb && m_cache) {
         const QString checksum = QUrlQuery(parsed.queryPart).queryItemValue(QStringLiteral("r"), QUrl::FullyDecoded);
         if (checksum.size() > 1) { // "0": it has none
-            QString path;
-            {
-                QMutexLocker lock(&m_memMutex);
-                if (const QString *cached = m_thumbPaths.object(checksum))
-                    path = *cached;
-            }
-            if (!path.isEmpty() && !QFileInfo::exists(path)) {
-                QMutexLocker lock(&m_memMutex);
-                m_thumbPaths.remove(checksum);
-                path.clear();
-            }
-            if (path.isEmpty()) {
-                path = m_cache->lookupPath(checksum, CacheTier::Thumb, false, reader());
-                if (!path.isEmpty()) {
-                    QMutexLocker lock(&m_memMutex);
-                    m_thumbPaths.insert(checksum, new QString(path), 1);
-                }
-            }
-            if (!path.isEmpty()) {
+            if (const QString path = pathOf(checksum, tier, m_thumbPaths); !path.isEmpty()) {
                 m_pool.start(new DecodeRunnable(state, path, memKey, &m_memMutex, memCache, false, m_cache, reader(), checksum),
                              decodePriority(CacheTier::Thumb));
                 return response;
@@ -714,23 +697,7 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
             // CacheManager::lookupKeys() uses thumbChecksum exclusively for Preview when present,
             // so a checksum from the URL avoids reading the full asset row from SQLite.
             previewKey = checksum;
-            {
-                QMutexLocker lock(&m_memMutex);
-                if (const QString *cached = m_previewPaths.object(checksum))
-                    path = *cached;
-            }
-            if (!path.isEmpty() && !QFileInfo::exists(path)) {
-                QMutexLocker lock(&m_memMutex);
-                m_previewPaths.remove(checksum);
-                path.clear();
-            }
-            if (path.isEmpty()) {
-                path = m_cache->lookupPath(checksum, CacheTier::Preview, false, reader());
-                if (!path.isEmpty()) {
-                    QMutexLocker lock(&m_memMutex);
-                    m_previewPaths.insert(checksum, new QString(path), 1);
-                }
-            }
+            path = pathOf(checksum, tier, m_previewPaths);
         } else {
             const auto assetOpt = m_db ? reader()->getAsset(sourceId, assetId) : std::nullopt;
             if (assetOpt) {
@@ -837,42 +804,51 @@ QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id,
     // Remote iCloud asset not yet cached on disk: register waiter and request download.
     // Keep Thumb requests at normal priority (highPriority = false) so offscreen cacheBuffer tiles
     // never starve strictly-visible viewport tiles promoted by Backend::prioritizeViewport().
-    state->recFrom = rec::ImageFrom::Download;
-    state->remoteWaiter.storeRelease(1);
-    const QString waitKey = cacheTierName(tier) + QLatin1Char('|') + key;
+    waitForDownload({state, sourceId, assetId, memKey, tier, asset.isVideo()});
+    return response;
+}
+
+static QString waitKeyOf(const QString &sourceId, const QString &assetId, CacheTier tier) {
+    return cacheTierName(tier) + QLatin1Char('|') + sourceId + QLatin1Char('|') + assetId;
+}
+
+void ThumbImageProvider::waitForDownload(WaiterEntry entry) {
+    entry.state->recFrom = rec::ImageFrom::Download;
+    entry.state->remoteWaiter.storeRelease(1);
+    const QString sourceId = entry.sourceId, assetId = entry.assetId;
+    const CacheTier tier = entry.tier;
     {
         QMutexLocker lock(&m_waitMutex);
-        WaiterEntry entry;
-        entry.state = state;
-        entry.sourceId = sourceId;
-        entry.assetId = assetId;
-        entry.memKey = memKey;
-        entry.tier = tier;
-        entry.isVideo = asset.isVideo();
-        m_waiters.insert(waitKey, std::move(entry));
+        m_waiters.insert(waitKeyOf(sourceId, assetId, tier), std::move(entry));
     }
-
     if (m_fetchCb)
         m_fetchCb(sourceId, assetId, tier, tier == CacheTier::Display);
+}
 
-    return response;
+QList<ThumbImageProvider::WaiterEntry> ThumbImageProvider::takeWaiters(const QString &waitKey) {
+    QMutexLocker lock(&m_waitMutex);
+    const QList<WaiterEntry> waiting = m_waiters.values(waitKey);
+    m_waiters.remove(waitKey);
+    return waiting;
+}
+
+QStringList ThumbImageProvider::failWaiters(const QList<WaiterEntry> &waiting, const QString &reason) {
+    QStringList photos;
+    for (const WaiterEntry &entry : waiting) {
+        if (entry.state->cancelled.loadAcquire() != 0)
+            continue;
+        if (entry.tier == CacheTier::Display && entry.region.isNull())
+            photos.push_back(entry.sourceId + QLatin1Char('|') + entry.assetId);
+        postToResponse(entry.state, [reason](AsyncPhotoResponse *resp) { resp->fail(reason); });
+    }
+    return photos;
 }
 
 bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &assetId,
                                       CacheTier tier, const QString &localPath) {
-    const QString key = sourceId + QLatin1Char('|') + assetId;
-    const QString waitKey = cacheTierName(tier) + QLatin1Char('|') + key;
-
-    QList<WaiterEntry> waiting;
-    {
-        QMutexLocker lock(&m_waitMutex);
-        waiting = m_waiters.values(waitKey);
-        m_waiters.remove(waitKey);
-    }
-
     bool served = false;
-    for (const WaiterEntry &entry : waiting) {
-        if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
+    for (const WaiterEntry &entry : takeWaiters(waitKeyOf(sourceId, assetId, tier))) {
+        if (entry.state->cancelled.loadAcquire() != 0)
             continue;
         {
             QMutexLocker lock(&entry.state->responseLock);
@@ -880,11 +856,9 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
                 continue;
         }
         served = true;
-        if (entry.region) {
+        if (!entry.region.isNull()) {
             // Region waiters only ever wait for the display tier, so there is no fallback.
-            m_pool.start(new RegionDecodeRunnable(entry.state, localPath, {}, entry.regionX,
-                                                  entry.regionY, entry.regionW, entry.regionH, entry.regionOut),
-                         2);
+            m_pool.start(new RegionDecodeRunnable(entry.state, localPath, {}, entry.region, entry.regionOut), 2);
         } else {
             m_pool.start(
                 new DecodeRunnable(entry.state, localPath, entry.memKey, &m_memMutex,
@@ -897,19 +871,14 @@ bool ThumbImageProvider::onAssetReady(const QString &sourceId, const QString &as
     return served;
 }
 
-QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const QString &sourceId,
-                                                       const QString &assetId, const QString &query,
+QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &sourceId, const QString &assetId, const QString &query,
                                                        const QSize &requestedSize) {
     QUrlQuery q(query);
     const bool askedOriginal = q.queryItemValue(QStringLiteral("s")) == QLatin1String("original");
-    double x = qBound(0.0, q.queryItemValue(QStringLiteral("x")).toDouble(), 1.0);
-    double y = qBound(0.0, q.queryItemValue(QStringLiteral("y")).toDouble(), 1.0);
-    double w = q.queryItemValue(QStringLiteral("w")).toDouble();
-    double h = q.queryItemValue(QStringLiteral("h")).toDouble();
-    if (x + w > 1.0)
-        w = 1.0 - x;
-    if (y + h > 1.0)
-        h = 1.0 - y;
+    const double x = qBound(0.0, q.queryItemValue(QStringLiteral("x")).toDouble(), 1.0);
+    const double y = qBound(0.0, q.queryItemValue(QStringLiteral("y")).toDouble(), 1.0);
+    const double w = qMin(q.queryItemValue(QStringLiteral("w")).toDouble(), 1.0 - x);
+    const double h = qMin(q.queryItemValue(QStringLiteral("h")).toDouble(), 1.0 - y);
 
     auto state = std::make_shared<ResponseState>();
     state->requestedSize = requestedSize;
@@ -926,29 +895,22 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
     };
     if (w <= 1e-6 || h <= 1e-6)
         return failNow(QStringLiteral("Empty region"));
+    const QRectF region(x, y, w, h);
 
     const auto assetOpt = m_db ? reader()->getAsset(sourceId, assetId) : std::nullopt;
     if (!assetOpt || assetOpt->isVideo())
         return failNow(QStringLiteral("No still image"));
     const LightAsset asset = *assetOpt;
 
-    const auto lookup = [this](const QString &cacheKey, CacheTier tier) {
-        return (m_cache && !cacheKey.isEmpty()) ? m_cache->lookupPath(cacheKey, tier, false, reader()) : QString();
-    };
-    const auto displayPath = [&]() {
-        const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
-        if (QString p = lookup(primary, CacheTier::Display); !p.isEmpty())
-            return p;
-        if (primary != asset.compositeKey())
-            return lookup(asset.compositeKey(), CacheTier::Display);
+    // Runs on the pool thread too: by value.
+    const auto lookup = [cache = m_cache, reader = reader(), asset](CacheTier tier) {
+        if (cache) {
+            for (const QString &key : CacheManager::lookupKeys(asset, tier)) {
+                if (const QString path = cache->lookupPath(key, tier, false, reader); !path.isEmpty())
+                    return path;
+            }
+        }
         return QString();
-    };
-    const auto originalPath = [&]() {
-        if (asset.isEdited())
-            return QString();
-        if (QString p = lookup(asset.originalChecksum, CacheTier::Original); !p.isEmpty())
-            return p;
-        return lookup(asset.compositeKey(), CacheTier::Original);
     };
 
     // Edited photos stay on the edited derivative. An unedited original is used only when
@@ -956,87 +918,41 @@ QQuickImageResponse *ThumbImageProvider::requestRegion(const QString &key, const
     // Downloading the original is Backend::requestViewerOriginal()'s job alone: it can
     // cancel it, while this response cannot (#10).
     const bool useOriginal = askedOriginal && !asset.isEdited();
-    QString path = useOriginal ? originalPath() : QString();
+    QString path = useOriginal ? lookup(CacheTier::Original) : QString();
     if (!path.isEmpty() && !QFileInfo::exists(path))
         path.clear();
     const bool onOriginal = !path.isEmpty();
     if (path.isEmpty())
-        path = displayPath();
+        path = lookup(CacheTier::Display);
     if (path.isEmpty() && !asset.isEdited())
-        path = originalPath();
+        path = lookup(CacheTier::Original);
 
     const QSize out = requestedSize.isValid() && !requestedSize.isEmpty()
         ? requestedSize
         : QSize(1920, 1920);
     if (!path.isEmpty() && QFileInfo::exists(path)) {
         std::function<QString()> fallback;
-        if (onOriginal) {
-            // Runs later on the pool thread: capture by value.
-            fallback = [cache = m_cache, reader = reader(), asset]() -> QString {
-                if (!cache)
-                    return {};
-                const QString primary = !asset.editedChecksum.isEmpty() ? asset.editedChecksum : asset.compositeKey();
-                if (QString p = cache->lookupPath(primary, CacheTier::Display, false, reader); !p.isEmpty())
-                    return p;
-                return primary != asset.compositeKey()
-                    ? cache->lookupPath(asset.compositeKey(), CacheTier::Display, false, reader)
-                    : QString();
-            };
-        }
-        m_pool.start(new RegionDecodeRunnable(state, path, std::move(fallback), x, y, w, h, out), 2);
+        if (onOriginal)
+            fallback = [lookup] { return lookup(CacheTier::Display); };
+        m_pool.start(new RegionDecodeRunnable(state, path, std::move(fallback), region, out), 2);
         return response;
     }
-    const CacheTier fetchTier = CacheTier::Display;
-
-    state->recFrom = rec::ImageFrom::Download;
-    state->remoteWaiter.storeRelease(1);
-    const QString waitKey = cacheTierName(fetchTier) + QLatin1Char('|') + key;
-    {
-        QMutexLocker lock(&m_waitMutex);
-        WaiterEntry entry;
-        entry.state = state;
-        entry.sourceId = sourceId;
-        entry.assetId = assetId;
-        entry.tier = fetchTier;
-        entry.region = true;
-        entry.regionX = x;
-        entry.regionY = y;
-        entry.regionW = w;
-        entry.regionH = h;
-        entry.regionOut = out;
-        m_waiters.insert(waitKey, std::move(entry));
-    }
-    if (m_fetchCb)
-        m_fetchCb(sourceId, assetId, fetchTier, true);
+    waitForDownload({state, sourceId, assetId, {}, CacheTier::Display, false, region, out});
     return response;
 }
 
 void ThumbImageProvider::onAssetFailed(const QString &sourceId, const QString &assetId,
                                        CacheTier tier, const QString &reason) {
-    const QString key = sourceId + QLatin1Char('|') + assetId;
-    const QString waitKey = cacheTierName(tier) + QLatin1Char('|') + key;
-
-    QList<WaiterEntry> waiting;
-    {
-        QMutexLocker lock(&m_waitMutex);
-        waiting = m_waiters.values(waitKey);
-        m_waiters.remove(waitKey);
-    }
-
-    const QString errMsg = reason.isEmpty() ? QStringLiteral("Asset download failed") : reason;
-    for (const WaiterEntry &entry : waiting) {
-        if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
-            continue;
-        postToResponse(entry.state, [errMsg](AsyncPhotoResponse *resp) { resp->fail(errMsg); });
-    }
+    failWaiters(takeWaiters(waitKeyOf(sourceId, assetId, tier)),
+                reason.isEmpty() ? QStringLiteral("Asset download failed") : reason);
 }
 
 bool ThumbImageProvider::hasLiveWaiter(const QString &sourceId, const QString &assetId, CacheTier tier) const {
-    const QString waitKey = cacheTierName(tier) + QLatin1Char('|') + sourceId + QLatin1Char('|') + assetId;
+    const QString waitKey = waitKeyOf(sourceId, assetId, tier);
     QMutexLocker lock(&m_waitMutex);
     for (auto it = m_waiters.constFind(waitKey); it != m_waiters.cend() && it.key() == waitKey; ++it) {
         const auto &state = it.value().state;
-        if (!state || state->cancelled.loadAcquire() != 0)
+        if (state->cancelled.loadAcquire() != 0)
             continue;
         // A response Qt deleted without cancelling it waits for nothing either.
         QMutexLocker responseLock(&state->responseLock);
@@ -1046,57 +962,20 @@ bool ThumbImageProvider::hasLiveWaiter(const QString &sourceId, const QString &a
     return false;
 }
 
-QStringList ThumbImageProvider::failAllWaitersForSource(const QString &sourceId) {
-    QList<WaiterEntry> toFail;
+QStringList ThumbImageProvider::failWaitersFor(const QString &reason, std::optional<CacheTier> tier) {
+    QList<WaiterEntry> waiting;
     {
         QMutexLocker lock(&m_waitMutex);
         for (auto it = m_waiters.begin(); it != m_waiters.end();) {
-            if (it.value().sourceId == sourceId) {
-                toFail.push_back(it.value());
+            if (!tier || it->tier == *tier) {
+                waiting.push_back(*it);
                 it = m_waiters.erase(it);
             } else {
                 ++it;
             }
         }
     }
-
-    QStringList failedDisplayKeys;
-    const QString errMsg = QStringLiteral("Source disconnected");
-    for (const WaiterEntry &entry : toFail) {
-        if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
-            continue;
-        if (entry.tier == CacheTier::Display && !entry.region)
-            failedDisplayKeys.push_back(entry.sourceId + QLatin1Char('|') + entry.assetId);
-        postToResponse(entry.state, [errMsg](AsyncPhotoResponse *resp) { resp->fail(errMsg); });
-    }
-    return failedDisplayKeys;
-}
-
-QStringList ThumbImageProvider::failWaitersForSourceTier(const QString &sourceId, CacheTier tier,
-                                                         const QString &reason) {
-    QList<WaiterEntry> toFail;
-    {
-        QMutexLocker lock(&m_waitMutex);
-        for (auto it = m_waiters.begin(); it != m_waiters.end();) {
-            if (it.value().sourceId == sourceId && it.value().tier == tier) {
-                toFail.push_back(it.value());
-                it = m_waiters.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
-
-    QStringList failedKeys;
-    const QString errMsg = reason.isEmpty() ? QStringLiteral("Asset download failed") : reason;
-    for (const WaiterEntry &entry : toFail) {
-        if (!entry.state || entry.state->cancelled.loadAcquire() != 0)
-            continue;
-        if (!entry.region)
-            failedKeys.push_back(entry.sourceId + QLatin1Char('|') + entry.assetId);
-        postToResponse(entry.state, [errMsg](AsyncPhotoResponse *resp) { resp->fail(errMsg); });
-    }
-    return failedKeys;
+    return failWaiters(waiting, reason);
 }
 
 } // namespace chitra

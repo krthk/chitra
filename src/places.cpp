@@ -66,29 +66,7 @@ bool Places::load() {
         feature.endRing = int(m_rings.size());
         m_features.push_back(std::move(feature));
     }
-    size_t total = 0;
-    for (Ring &ring : m_rings) {
-        ring.first = int(total);
-        const int points = in.count();
-        if (points < 3)
-            return false;
-        total += size_t(points);
-        ring.end = int(total);
-    }
-    if (m_features.empty() || !in.points(&m_points, total, kOutlineStep))
-        return false;
-    for (Ring &ring : m_rings) {
-        ring.west = ring.south = 180 * kOutlineUnits;
-        ring.east = ring.north = -180 * kOutlineUnits;
-        for (int i = ring.first; i < ring.end; ++i) {
-            const OutlinePoint point = m_points[size_t(i)];
-            ring.west = std::min(ring.west, point.x);
-            ring.east = std::max(ring.east, point.x);
-            ring.south = std::min(ring.south, point.y);
-            ring.north = std::max(ring.north, point.y);
-        }
-    }
-    return true;
+    return !m_features.empty() && in.rings(&m_rings, &m_points, kOutlineStep);
 }
 
 std::optional<Places::City> Places::findCity(const QString &name, PlaceMatch match) {
@@ -115,9 +93,8 @@ bool Places::contains(int id, double lat, double lon) {
         return false;
     const FeatureEntry &entry = m_features[size_t(id)];
     const double x = lon * kOutlineUnits, y = lat * kOutlineUnits;
-    return std::any_of(m_rings.cbegin() + entry.firstRing, m_rings.cbegin() + entry.endRing, [&](const Ring &ring) {
-        return x >= ring.west && x <= ring.east && y >= ring.south && y <= ring.north
-            && ringHolds(m_points, ring.first, ring.end, x, y);
+    return std::any_of(m_rings.cbegin() + entry.firstRing, m_rings.cbegin() + entry.endRing, [&](const OutlineRing &ring) {
+        return ring.holds(m_points, x, y);
     });
 }
 
@@ -130,7 +107,7 @@ QVector<Regions::Box> Places::boxes(int id) {
     for (const bool eastern : {false, true}) {
         std::optional<Regions::Box> box;
         for (int r = entry.firstRing; r < entry.endRing; ++r) {
-            const Ring &ring = m_rings[size_t(r)];
+            const OutlineRing &ring = m_rings[size_t(r)];
             if ((ring.west + ring.east >= 0) != eastern)
                 continue;
             const auto degrees = [](qint32 units) { return double(units) / kOutlineUnits; };

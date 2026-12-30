@@ -13,22 +13,14 @@
 #include <QProcess>
 #include <QStandardPaths>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
 namespace cli {
 
-static bool isQtGuiFlag(const char *arg) {
-    static const char *const kQtFlags[] = {
-        "-platform", "-platformpluginpath", "-platformtheme", "-plugin",
-        "-qmljsdebugger", "-qwindowgeometry", "-qwindowicon", "-qwindowtitle",
-        "-reverse", "-session", "-display", "-style", "--style", "--platform",
-    };
-    for (const char *flag : kQtFlags) {
-        if (std::strcmp(arg, flag) == 0)
-            return true;
-    }
-    return false;
+static bool isOneOf(const char *arg, std::initializer_list<const char *> names) {
+    return std::any_of(names.begin(), names.end(), [arg](const char *name) { return std::strcmp(arg, name) == 0; });
 }
 
 bool isCliInvocation(int argc, char *argv[]) {
@@ -36,22 +28,16 @@ bool isCliInvocation(int argc, char *argv[]) {
         return false;
     const char *cmd = argv[1];
     if (isCatalogCommand(QString::fromLocal8Bit(cmd))
-        || std::strcmp(cmd, "probe") == 0
-        || std::strcmp(cmd, "config") == 0
-        || std::strcmp(cmd, "mcp") == 0
-        || std::strcmp(cmd, "index-after-close") == 0
-        || std::strcmp(cmd, "--help") == 0
-        || std::strcmp(cmd, "-h") == 0
-        || std::strcmp(cmd, "--version") == 0
-        || std::strcmp(cmd, "-v") == 0) {
+        || isOneOf(cmd, {"probe", "config", "mcp", "index-after-close", "--help", "-h", "--version", "-v"}))
         return true;
-    }
-    if (std::strcmp(cmd, "--demo") == 0 || std::strcmp(cmd, "--sign-in") == 0)
+    if (isOneOf(cmd, {"--demo", "--sign-in"}))
         return false;
     // The window opens for its own flags, URLs and files that exist. Anything else is a mistake to report on
     // stderr: opening the window would hide it, and abort where there is no display (#674).
     if (cmd[0] == '-')
-        return !isQtGuiFlag(cmd);
+        return !isOneOf(cmd, {"-platform", "-platformpluginpath", "-platformtheme", "-plugin",
+                              "-qmljsdebugger", "-qwindowgeometry", "-qwindowicon", "-qwindowtitle",
+                              "-reverse", "-session", "-display", "-style", "--style", "--platform"});
     return cmd[0] != '\0' && chitra::urisFromArguments({QString::fromLocal8Bit(cmd)}, QDir::currentPath()).isEmpty();
 }
 

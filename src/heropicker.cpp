@@ -178,52 +178,29 @@ int scoreHeroAsset(const GridAsset &asset, int dayCount, bool preferLandscape, c
     return coverScore({asset.flags, asset.width, asset.height, dayCount, preferLandscape, false, look});
 }
 
-QVector<int> pickYearHeroes(const CatalogSnapshot &snap, int year, int maxCount, const std::vector<PhotoLook> *looks) {
-    if (snap.days.isEmpty() || snap.loaded <= 0 || maxCount <= 0)
+// The best of the days from minDay to maxDay.
+static QVector<int> pickHeroes(const CatalogSnapshot &snap, int minDay, int maxDay, int maxCount, bool preferLandscape,
+                               const std::vector<PhotoLook> *looks) {
+    if (maxCount <= 0)
         return {};
-
-    // snap.days is strictly decreasing by localDay: binary search the year range.
-    const int maxDay = year > 0 ? year * 10000 + 1231 : 0;
-    const int minDay = year > 0 ? year * 10000 : 0;
+    // snap.days is strictly decreasing by localDay.
     auto it = std::lower_bound(snap.days.cbegin(), snap.days.cend(), maxDay,
                                [](const DayGroup &d, int target) { return d.localDay > target; });
-
     QVector<Candidate> candidates;
     for (; it != snap.days.cend() && it->localDay >= minDay; ++it) {
-        if (it->localDay / 10000 != year)
-            continue;
-        const int end = std::min(it->first + it->count, snap.loaded);
-        if (it->first >= end)
-            continue;
-
-        addBestOf(snap, *it, end, maxCount, looks, &candidates);
+        if (const int end = std::min(it->first + it->count, snap.loaded); it->first < end)
+            addBestOf(snap, *it, end, maxCount, looks, &candidates);
     }
+    return selectSpread(candidates, maxCount, preferLandscape);
+}
 
-    return selectSpread(candidates, maxCount, true);
+QVector<int> pickYearHeroes(const CatalogSnapshot &snap, int year, int maxCount, const std::vector<PhotoLook> *looks) {
+    return pickHeroes(snap, year * 10000, year > 0 ? year * 10000 + 1231 : 0, maxCount, true, looks);
 }
 
 QVector<int> pickMonthHeroes(const CatalogSnapshot &snap, int year, int month, int maxCount, const std::vector<PhotoLook> *looks) {
-    if (snap.days.isEmpty() || snap.loaded <= 0 || maxCount <= 0)
-        return {};
-
-    const int ym = year * 100 + month;
-    const int maxDay = ym * 100 + 31;
-    const int minDay = ym * 100;
-    auto it = std::lower_bound(snap.days.cbegin(), snap.days.cend(), maxDay,
-                               [](const DayGroup &d, int target) { return d.localDay > target; });
-
-    QVector<Candidate> candidates;
-    for (; it != snap.days.cend() && it->localDay >= minDay; ++it) {
-        if (it->localDay / 100 != ym)
-            continue;
-        const int end = std::min(it->first + it->count, snap.loaded);
-        if (it->first >= end)
-            continue;
-
-        addBestOf(snap, *it, end, maxCount, looks, &candidates);
-    }
-
-    return selectSpread(candidates, maxCount, false);
+    const int firstDay = (year * 100 + month) * 100;
+    return pickHeroes(snap, firstDay, firstDay + 31, maxCount, false, looks);
 }
 
 } // namespace chitra

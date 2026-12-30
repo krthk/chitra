@@ -6,8 +6,6 @@
 #include <QSet>
 #include <QUrl>
 
-#include <sqlite3.h>
-
 #include <algorithm>
 #include <cmath>
 
@@ -16,6 +14,7 @@
 #include "indexreader.h"
 #include "peoplecontroller.h"
 #include "photokeys.h"
+#include "sqlstatement.h"
 
 namespace chitra {
 
@@ -27,47 +26,6 @@ constexpr int kIndexWaitMs = 250;
 
 // The files' keys of a photo's thumbnail (CacheManager::lookupKeys): "" for its own key.
 #define CHITRA_THUMB_KEY(a, m) "COALESCE(NULLIF(" a ".edited_thumb_checksum, ''), " m ".thumb_checksum, '')"
-
-class Statement {
-public:
-    Statement(sqlite3 *db, const QByteArray &sql) { m_ok = sqlite3_prepare_v2(db, sql.constData(), int(sql.size()), &m_stmt, nullptr) == SQLITE_OK; }
-    ~Statement() { sqlite3_finalize(m_stmt); }
-    Statement(const Statement &) = delete;
-    Statement &operator=(const Statement &) = delete;
-
-    Statement &bind(const QString &text) {
-        const QByteArray utf8 = text.toUtf8();
-        sqlite3_bind_text(m_stmt, ++m_bound, utf8.constData(), int(utf8.size()), SQLITE_TRANSIENT);
-        return *this;
-    }
-    Statement &bind(const std::string &text) { // which outlives the statement
-        sqlite3_bind_text(m_stmt, ++m_bound, text.data(), int(text.size()), SQLITE_STATIC);
-        return *this;
-    }
-    Statement &bind(qint64 value) {
-        sqlite3_bind_int64(m_stmt, ++m_bound, value);
-        return *this;
-    }
-    bool next() {
-        const int rc = m_ok ? sqlite3_step(m_stmt) : SQLITE_ERROR;
-        m_done = rc == SQLITE_DONE;
-        return rc == SQLITE_ROW;
-    }
-    bool done() const { return m_done; } // to the end, not stopped or failed
-    QByteArray bytes(int col) const {    // until the next next()
-        const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(m_stmt, col));
-        return QByteArray::fromRawData(text ? text : "", sqlite3_column_bytes(m_stmt, col));
-    }
-    QString text(int col) const { return QString::fromUtf8(bytes(col)); }
-    int integer(int col) const { return sqlite3_column_int(m_stmt, col); }
-    double real(int col) const { return sqlite3_column_double(m_stmt, col); }
-    bool isNull(int col) const { return sqlite3_column_type(m_stmt, col) == SQLITE_NULL; }
-
-private:
-    sqlite3_stmt *m_stmt = nullptr;
-    int m_bound = 0;
-    bool m_ok = false, m_done = false;
-};
 
 // Whether what the index says of a photo is about the picture it has now, as Catalog::countPhotos() tells.
 bool isCurrent(const IndexReader::PhotoFaces &looked, const QString &own, const QString &thumb, const QString &edited, const QString &original,
@@ -176,15 +134,15 @@ InfoReader::Photo InfoReader::photo(const LightAsset &asset, Library library, bo
     bool hasOriginal = false;
     int day = 0;
     {
-        Statement row(m_db->handle(), QByteArrayLiteral(
+        SqlStatement row(m_db->handle(),
             "SELECT a.latitude, a.longitude, a.edited_checksum, " CHITRA_THUMB_KEY("a", "m") ", COALESCE(m.original_checksum, ''), "
             "a.has_adjustments = 0 AND COALESCE(m.item_type, 'image') != 'video', a.local_day, d.direction, COALESCE(n.town, '') FROM assets a "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
             "LEFT JOIN asset_details d ON d.source_id = a.source_id AND d.asset_id = a.asset_id "
             // The town of where the photo was when it was named: not one that moved since.
             "LEFT JOIN asset_towns n ON n.asset_row = a.rowid AND n.latitude = a.latitude AND n.longitude = a.longitude "
-            "WHERE a.source_id = ? AND a.asset_id = ?"));
-        if (row.bind(asset.sourceId).bind(asset.assetId).next()) {
+            "WHERE a.source_id = ? AND a.asset_id = ?");
+        if (row.bind(asset.sourceId, asset.assetId).next()) {
             if (!row.isNull(0) && !row.isNull(1) && !(row.real(0) == 0 && row.real(1) == 0)) {
                 out.latitude = row.real(0);
                 out.longitude = row.real(1);
@@ -208,16 +166,16 @@ InfoReader::Photo InfoReader::photo(const LightAsset &asset, Library library, bo
     };
     QVector<Cover> covers;
     {
-        Statement rows(m_db->handle(), QByteArrayLiteral(
+        SqlStatement rows(m_db->handle(),
             "SELECT al.album_id, al.title, al.item_count, a.asset_id, " CHITRA_THUMB_KEY("a", "m") " FROM album_assets aa "
             "INDEXED BY idx_album_assets_asset CROSS JOIN albums al ON al.source_id = aa.source_id AND al.album_id = aa.album_id "
             "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id AND a.is_deleted = 0 AND a.is_hidden = 0 "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
             "WHERE aa.source_id = ? AND aa.asset_id = ? AND al.is_deleted = 0 AND al.kind != 'folder' AND al.title != '' "
-            "ORDER BY al.title COLLATE NOCASE, al.album_id"));
-        rows.bind(asset.sourceId).bind(asset.assetId);
+            "ORDER BY al.title COLLATE NOCASE, al.album_id");
+        rows.bind(asset.sourceId, asset.assetId);
         while (rows.next()) {
-            out.albums.append({asset.sourceId, rows.text(0), rows.text(1), {}, rows.integer(2)});
+            out.albums.append({asset.sourceId, rows.text(0), rows.text(1), {}, int(rows.integer(2))});
             covers.append({rows.text(3), rows.text(4)});
         }
     }
@@ -226,11 +184,11 @@ InfoReader::Photo InfoReader::photo(const LightAsset &asset, Library library, bo
 
     // What a search for the town and the day finds: Shared Albums have no part in it.
     if (!out.town.isEmpty() && day > 0 && asset.sourceId == QLatin1String("icloud")) {
-        Statement count(m_db->handle(), (QStringLiteral(
+        SqlStatement count(m_db->handle(), QStringLiteral(
             "SELECT COUNT(*) FROM assets a INDEXED BY idx_assets_active_localday CROSS JOIN asset_towns n ON n.asset_row = a.rowid "
             "AND n.latitude = a.latitude AND n.longitude = a.longitude WHERE a.is_deleted = 0 AND a.is_hidden = 0 AND a.local_day = ? "
-            "AND a.source_id = 'icloud' AND n.town = ?") + librarySql(m_db->effectiveLibrary(library), QLatin1String("a."))).toUtf8());
-        if (count.bind(qint64(day)).bind(out.town).next())
+            "AND a.source_id = 'icloud' AND n.town = ?") + librarySql(m_db->effectiveLibrary(library), QLatin1String("a.")));
+        if (count.bind(day, out.town).next())
             out.thatDay = count.integer(0);
     } else {
         out.town.clear();
@@ -301,10 +259,10 @@ std::optional<InfoReader::Years> InfoReader::years(const QString &town, Library 
     out.revision = m_db->revision();
     if (out.revision != 0 && out.revision == known.revision)
         return known;
-    Statement rows(m_db->handle(), (QStringLiteral(
+    SqlStatement rows(m_db->handle(), QStringLiteral(
         "SELECT DISTINCT a.local_day / 10000 FROM asset_towns n INDEXED BY idx_asset_towns_town CROSS JOIN assets a ON a.rowid = n.asset_row "
         "AND a.latitude = n.latitude AND a.longitude = n.longitude WHERE n.town = ? AND a.source_id = 'icloud' AND a.is_deleted = 0 "
-        "AND a.is_hidden = 0 AND a.local_day > 0") + librarySql(m_db->effectiveLibrary(library), QLatin1String("a."))).toUtf8());
+        "AND a.is_hidden = 0 AND a.local_day > 0") + librarySql(m_db->effectiveLibrary(library), QLatin1String("a.")));
     rows.bind(town);
     while (rows.next())
         out.years.append(rows.integer(0));
@@ -336,13 +294,14 @@ InfoReader::Summary InfoReader::summary(const GridPhotos &photos, const std::fun
         // A town is what the place is called where there is one, and quicker to read than to find on the map.
         QHash<QByteArray, int> towns;
         QHash<QString, int> places;
-        Statement rows(m_db->handle(), QByteArrayLiteral(
+        SqlStatement rows(m_db->handle(),
             "SELECT COALESCE(n.town, ''), a.latitude, a.longitude FROM json_each(?) k CROSS JOIN assets a ON a.source_id = k.value ->> 0 "
             "AND a.asset_id = k.value ->> 1 LEFT JOIN asset_towns n ON n.asset_row = a.rowid AND n.latitude = a.latitude "
-            "AND n.longitude = a.longitude WHERE a.latitude IS NOT NULL AND a.longitude IS NOT NULL AND (a.latitude != 0 OR a.longitude != 0)"));
+            "AND n.longitude = a.longitude WHERE a.latitude IS NOT NULL AND a.longitude IS NOT NULL AND (a.latitude != 0 OR a.longitude != 0)");
         rows.bind(keys);
         while (rows.next()) {
-            const QByteArray town = rows.bytes(0);
+            const std::string_view text = rows.bytes(0);
+            const auto town = QByteArray::fromRawData(text.data(), qsizetype(text.size()));
             if (const auto it = towns.find(town); it != towns.end()) {
                 ++*it;
             } else if (!town.isEmpty()) {
@@ -361,17 +320,17 @@ InfoReader::Summary InfoReader::summary(const GridPhotos &photos, const std::fun
         return out;
 
     {
-        Statement rows(m_db->handle(), QByteArrayLiteral(
+        SqlStatement rows(m_db->handle(),
             "SELECT c.source_id, c.album_id, al.title, c.n, a.asset_id, " CHITRA_THUMB_KEY("a", "m") " FROM (SELECT aa.source_id, aa.album_id, "
             "COUNT(*) AS n FROM json_each(?) k CROSS JOIN album_assets aa INDEXED BY idx_album_assets_asset ON aa.source_id = k.value ->> 0 "
             "AND aa.asset_id = k.value ->> 1 GROUP BY 1, 2) c CROSS JOIN albums al ON al.source_id = c.source_id AND al.album_id = c.album_id "
             "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id AND a.is_deleted = 0 AND a.is_hidden = 0 "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
-            "WHERE al.is_deleted = 0 AND al.kind != 'folder' AND al.title != ''"));
+            "WHERE al.is_deleted = 0 AND al.kind != 'folder' AND al.title != ''");
         rows.bind(keys);
         QHash<QString, std::pair<QString, QString>> covers;
         while (rows.next()) {
-            out.albums.append({rows.text(1), rows.text(0), rows.text(2), {}, rows.integer(3)});
+            out.albums.append({rows.text(1), rows.text(0), rows.text(2), {}, int(rows.integer(3))});
             covers.insert(rows.text(0) + QLatin1Char('|') + rows.text(1), {rows.text(4), rows.text(5)});
         }
         out.albums = mostCommon(std::move(out.albums)).mid(0, kSummaryRows);
@@ -382,9 +341,9 @@ InfoReader::Summary InfoReader::summary(const GridPhotos &photos, const std::fun
     }
     {
         QHash<QString, int> cameras;
-        Statement rows(m_db->handle(), QByteArrayLiteral(
+        SqlStatement rows(m_db->handle(),
             "SELECT d.camera_make, d.camera_model, COUNT(*) FROM json_each(?) k CROSS JOIN asset_details d ON d.source_id = k.value ->> 0 "
-            "AND d.asset_id = k.value ->> 1 WHERE d.camera_make != '' OR d.camera_model != '' GROUP BY 1, 2"));
+            "AND d.asset_id = k.value ->> 1 WHERE d.camera_make != '' OR d.camera_model != '' GROUP BY 1, 2");
         rows.bind(keys);
         while (rows.next()) {
             ExifInfo camera;

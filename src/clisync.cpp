@@ -1,6 +1,5 @@
 #include "clisync.h"
 
-#include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -279,16 +278,8 @@ void addNotIndexed(QJsonObject *freshness, qint64 photos) {
 
 int runSync(const QStringList &args) {
     const QString command = QStringLiteral("sync");
-    QCommandLineParser parser;
-    for (const char *name : {"json", "help"})
-        parser.addOption(QCommandLineOption(QLatin1String(name)));
-    parser.addOption(QCommandLineOption(QStringLiteral("timeout"), QString(), QStringLiteral("value")));
-    QStringList rest = args;
-    rest.removeAt(1);
-    if (!parser.parse(rest))
-        return usageError(command, parser.errorText());
-    if (parser.isSet(QStringLiteral("help"))) {
-        out(QStringLiteral(
+    CommandLine line(args, {"json"}, {"timeout"});
+    if (const auto ended = line.parse(QStringLiteral(
             "Usage: chitra sync [--timeout <seconds>] [--json]\n"
             "\n"
             "Reads what is new in iCloud and waits until the library here is up to date, whether or not\n"
@@ -297,18 +288,13 @@ int runSync(const QStringList &args) {
             "  --timeout    Wait no longer than this; the sync continues in the background\n"
             "\n"
             "The other commands start a sync like this by themselves when the last one is more than 5\n"
-            "minutes ago, and don't wait for it."));
-        return 0;
-    }
-    if (!parser.positionalArguments().isEmpty())
-        return usageError(command, QStringLiteral("unexpected argument \"%1\"").arg(parser.positionalArguments().first()));
+            "minutes ago, and don't wait for it.")))
+        return *ended;
+    if (!line.words().isEmpty())
+        return usageError(command, QStringLiteral("unexpected argument \"%1\"").arg(line.words().first()));
     int timeoutSec = 0;
-    if (parser.isSet(QStringLiteral("timeout"))) {
-        bool ok = false;
-        timeoutSec = parser.value(QStringLiteral("timeout")).toInt(&ok);
-        if (!ok || timeoutSec < 1 || timeoutSec > 86400)
-            return usageError(command, QStringLiteral("--timeout is from 1 to 86400 seconds"));
-    }
+    if (!line.number("timeout", 1, 86400, &timeoutSec))
+        return usageError(command, QStringLiteral("--timeout is from 1 to 86400 seconds"));
 
     const BackendOptions paths = defaultBackendOptions();
     chitra::query::Catalog catalog(paths.dataDir, paths.cacheDir);
@@ -332,7 +318,7 @@ int runSync(const QStringList &args) {
 
     const QString synced = isoTime(catalog.lastSyncMs()).toString();
     const bool upToDate = outcome.name == QLatin1String("synced") || outcome.name == QLatin1String("recent");
-    if (parser.isSet(QStringLiteral("json"))) {
+    if (line.given("json")) {
         QJsonObject result{{QStringLiteral("outcome"), outcome.name},
                            {QStringLiteral("changed"), outcome.changed},
                            {QStringLiteral("deleted"), outcome.deleted},

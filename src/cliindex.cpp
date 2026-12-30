@@ -6,7 +6,6 @@
 
 #include "clicatalog.h"
 
-#include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
 #include <QEventLoop>
@@ -19,6 +18,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <csignal>
 #include <cstdio>
 #include <functional>
@@ -27,7 +27,6 @@
 #include <unistd.h>
 
 #include "backendoptions.h"
-#include "catalogdb.h"
 #include "catalogdb.h"
 #include "clifetch.h"
 #include "descriptionhelper.h"
@@ -191,35 +190,25 @@ public:
                          .arg(number(e, "indexed"))
                          .arg(e.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 0)
                          .arg(number(e, "removed")));
-            if (e.value(QStringLiteral("sharpened")).toInteger() > 0)
-                line(QStringLiteral("%1 were indexed again, from their thumbnail instead of a small preview")
-                         .arg(number(e, "sharpened")));
-            if (e.value(QStringLiteral("failed")).toInteger() > 0)
-                line(QStringLiteral("%1 could not be read").arg(number(e, "failed")));
-            if (e.value(QStringLiteral("skipped_no_image")).toInteger() > 0)
-                line(QStringLiteral("%1 have no thumbnail or preview on this computer to index yet")
-                         .arg(number(e, "skipped_no_image")));
-            if (e.value(QStringLiteral("pending")).toInteger() > 0)
-                line(QStringLiteral("%1 are left to index").arg(number(e, "pending")));
+            lineIfAny(e, "sharpened", QStringLiteral("%1 were indexed again, from their thumbnail instead of a small preview"));
+            lineIfAny(e, "failed", QStringLiteral("%1 could not be read"));
+            lineIfAny(e, "skipped_no_image", QStringLiteral("%1 have no thumbnail or preview on this computer to index yet"));
+            lineIfAny(e, "pending", QStringLiteral("%1 are left to index"));
             const QJsonObject text = e.value(QStringLiteral("text")).toObject();
             if (!text.value(QStringLiteral("provider")).isNull() && !text.isEmpty())
                 line(QStringLiteral("Read the text in %1 photos in %2 s")
                          .arg(number(text, "read"))
                          .arg(text.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 0));
-            if (text.value(QStringLiteral("failed")).toInteger() > 0)
-                line(QStringLiteral("The text in %1 could not be read").arg(number(text, "failed")));
+            lineIfAny(text, "failed", QStringLiteral("The text in %1 could not be read"));
             if (const qint64 left = readable(text); left > 0)
                 line(QStringLiteral("%1 are waiting to be read").arg(QLocale(QLocale::English).toString(left)));
-            if (text.value(QStringLiteral("no_image")).toInteger() > 0)
-                line(QStringLiteral("%1 that seem to hold text have no image on this computer to read")
-                         .arg(number(text, "no_image")));
+            lineIfAny(text, "no_image", QStringLiteral("%1 that seem to hold text have no image on this computer to read"));
             const QJsonObject faces = e.value(QStringLiteral("faces")).toObject();
             if (!faces.value(QStringLiteral("provider")).isNull() && !faces.isEmpty())
                 line(QStringLiteral("Found %1 faces in %2 photos in %3 s")
                          .arg(number(faces, "found"), number(faces, "read"))
                          .arg(faces.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 0));
-            if (faces.value(QStringLiteral("failed")).toInteger() > 0)
-                line(QStringLiteral("%1 could not be looked at for faces").arg(number(faces, "failed")));
+            lineIfAny(faces, "failed", QStringLiteral("%1 could not be looked at for faces"));
             if (const qint64 left = readable(faces); left > 0)
                 line(QStringLiteral("%1 are left to look at for faces").arg(QLocale(QLocale::English).toString(left)));
         }
@@ -287,6 +276,11 @@ private:
                                  : QStringLiteral("No photo with text is left with only a thumbnail or preview"));
     }
 
+    // For the counts that matter only when there are any.
+    void lineIfAny(const QJsonObject &e, const char *name, const QString &text) {
+        if (e.value(QLatin1String(name)).toInteger() > 0)
+            line(text.arg(number(e, name)));
+    }
     void line(const QString &text) {
         end();
         out(clean(text));
@@ -524,19 +518,10 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, i
 
 int runIndex(const QStringList &args) {
     const QString command = QStringLiteral("index");
-    QCommandLineParser parser;
     // --make-way is the app's (IndexJob): larger images leave a full cache before what the user opened.
     // --no-names too: it fetches in steps, and names once they are done (AutoIndex). And --gentle, on battery.
-    for (const char *name : {"json", "help", "cpu", "fetch", "fetch-thumbnails", "make-way", "no-names", "gentle"})
-        parser.addOption(QCommandLineOption(QLatin1String(name)));
-    for (const char *name : {"limit", "fetch-limit"})
-        parser.addOption(QCommandLineOption(QLatin1String(name), QString(), QStringLiteral("value")));
-    QStringList rest = args;
-    rest.removeAt(1);
-    if (!parser.parse(rest))
-        return usageError(command, parser.errorText());
-    if (parser.isSet(QStringLiteral("help"))) {
-        out(QStringLiteral(
+    CommandLine line(args, {"json", "cpu", "fetch", "fetch-thumbnails", "make-way", "no-names", "gentle"}, {"limit", "fetch-limit"});
+    if (const auto ended = line.parse(QStringLiteral(
             "Usage: chitra index [build] [--cpu] [--limit N] [--json]\n"
             "                    [--fetch] [--fetch-thumbnails] [--fetch-limit N]\n"
             "       chitra index status [--json]\n"
@@ -563,50 +548,45 @@ int runIndex(const QStringList &args) {
             "  --fetch-thumbnails  Thumbnails of photos that have none here, for faces and sharper search.\n"
             "                      About 100 kB each, so 10,000 are about 1 GB\n"
             "  --fetch-limit       Download at most this many of each in one run, newest first (default 500,\n"
-            "                      up to 5000; thumbnails alone 5000, up to 100000)"));
-        return 0;
-    }
-    const QStringList words = parser.positionalArguments();
+            "                      up to 5000; thumbnails alone 5000, up to 100000)")))
+        return *ended;
+    const QStringList words = line.words();
     const QString what = words.value(0, QStringLiteral("build"));
     const bool isBuild = what == QLatin1String("build");
     if (words.size() > 1 || (!isBuild && what != QLatin1String("status")))
         return usageError(command, QStringLiteral("unexpected argument \"%1\"").arg(words.last()));
     for (const char *name : {"cpu", "limit", "fetch", "fetch-thumbnails", "fetch-limit"}) {
-        if (!isBuild && parser.isSet(QLatin1String(name)))
+        if (!isBuild && line.given(name))
             return usageError(command, QStringLiteral("--%1 is for building the index").arg(QLatin1String(name)));
     }
     int fetchLimit = 0; // of each kind; 0: its default
-    if (parser.isSet(QStringLiteral("fetch-limit"))) {
-        bool ok = false;
-        fetchLimit = parser.value(QStringLiteral("fetch-limit")).toInt(&ok);
+    if (line.given("fetch-limit")) {
         const auto asked = std::find_if(std::begin(kFetches), std::end(kFetches),
-                                        [&](const Fetch &what) { return parser.isSet(QLatin1String(what.flag)); });
+                                        [&](const Fetch &what) { return line.given(what.flag); });
         if (asked == std::end(kFetches))
             return usageError(command, QStringLiteral("--fetch-limit needs --fetch or --fetch-thumbnails"));
-        if (!ok || fetchLimit < 1 || fetchLimit > asked->maxLimit) // the first has the lowest
+        if (!line.number("fetch-limit", 1, asked->maxLimit, &fetchLimit)) // the first has the lowest
             return usageError(command, QStringLiteral("--fetch-limit is from 1 to %1 with --%2")
                                            .arg(asked->maxLimit).arg(QLatin1String(asked->flag)));
     }
 
     const bool fetching = std::any_of(std::begin(kFetches), std::end(kFetches),
-                                      [&](const Fetch &kind) { return parser.isSet(QLatin1String(kind.flag)); });
+                                      [&](const Fetch &kind) { return line.given(kind.flag); });
     QStringList arguments{what, isBuild ? QStringLiteral("--json-progress") : QStringLiteral("--json")};
     // With a fetch the photos looked at again can change the names: they come once, at the end.
-    if (isBuild && (fetching || parser.isSet(QStringLiteral("no-names"))))
+    if (isBuild && (fetching || line.given("no-names")))
         arguments << QStringLiteral("--no-names");
     QStringList how; // for each build
     for (const char *flag : {"cpu", "gentle"}) {
-        if (parser.isSet(QLatin1String(flag)))
+        if (line.given(flag))
             how << QStringLiteral("--%1").arg(QLatin1String(flag));
     }
     arguments << how;
-    if (parser.isSet(QStringLiteral("limit"))) {
-        bool ok = false;
-        const int limit = parser.value(QStringLiteral("limit")).toInt(&ok);
-        if (!ok || limit < 1)
-            return usageError(command, QStringLiteral("--limit is 1 or more"));
+    int limit = 0;
+    if (!line.number("limit", 1, INT_MAX, &limit))
+        return usageError(command, QStringLiteral("--limit is 1 or more"));
+    if (limit > 0)
         arguments << QStringLiteral("--limit") << QString::number(limit);
-    }
 
     // Before hours of work that a later stage couldn't finish. Started by index-after-close, whose run uses the
     // library, it never upgrades (#704): it ends with the refusal, as on any other failure.
@@ -617,7 +597,7 @@ int runIndex(const QStringList &args) {
 
     if (pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
         return runtimeError(qt_error_string());
-    const bool json = parser.isSet(QStringLiteral("json"));
+    const bool json = line.given("json");
     Progress progress;
     const ShowLine show = [&](const QByteArray &text, const QJsonObject &event) {
         if (json) {
@@ -636,7 +616,7 @@ int runIndex(const QStringList &args) {
     if (code == 0 && !isBuild && !json)
         printStatus(last);
     if (code == 0 && isBuild && !json)
-        progress.suggestFetch(last, !parser.isSet(QStringLiteral("fetch")), !parser.isSet(QStringLiteral("fetch-thumbnails")));
+        progress.suggestFetch(last, !line.given("fetch"), !line.given("fetch-thumbnails"));
     bool goOn = true;
     QJsonObject summary; // the last fetch_done: the last line, after the names
     const auto showSummary = [&] {
@@ -644,9 +624,9 @@ int runIndex(const QStringList &args) {
             show(QJsonDocument(summary).toJson(QJsonDocument::Compact) + '\n', summary);
         summary = {};
     };
-    Fetcher fetcher(chitra::defaultBackendOptions(), parser.isSet(QStringLiteral("make-way")));
+    Fetcher fetcher(chitra::defaultBackendOptions(), line.given("make-way"));
     for (const Fetch &what : kFetches) {
-        if (code == 0 && goOn && parser.isSet(QLatin1String(what.flag))) {
+        if (code == 0 && goOn && line.given(what.flag)) {
             showSummary();
             code = g_stopped ? kCancelled
                              : fetchLarger(what, fetcher, last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
@@ -655,7 +635,7 @@ int runIndex(const QStringList &args) {
     }
     // The build before named nothing, and the photos looked at again lost the names of their faces if those changed:
     // they are named once, at the end. What went wrong comes after the fetch's summary, as the last line.
-    if (fetching && code == 0 && !g_stopped && !parser.isSet(QStringLiteral("no-names"))) {
+    if (fetching && code == 0 && !g_stopped && !line.given("no-names")) {
         QJsonObject named;
         QList<std::pair<QByteArray, QJsonObject>> failed;
         code = runWorker({QStringLiteral("name"), QStringLiteral("--json-progress")}, progress,

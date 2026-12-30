@@ -1,8 +1,5 @@
-// One sidebar album section (My Albums or Shared Albums) as rows that keep their delegates.
-//
-// Backend works out the whole ordered list again on every sort or catalog change; setRows()
-// turns the difference into moves, inserts, removes and per-row updates, so an album that only
-// changed place keeps its row and its decoded cover.
+// One sidebar album section as rows that keep their delegates: setRows() turns the new list into moves, inserts,
+// removes and updates, so an album that only changed place keeps its row and its decoded cover.
 
 #pragma once
 

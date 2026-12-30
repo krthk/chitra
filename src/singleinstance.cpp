@@ -28,6 +28,10 @@ QString objectPath() {
     return QLatin1Char('/') + SingleInstance::serviceName().replace(QLatin1Char('.'), QLatin1Char('/'));
 }
 
+QVariantMap withToken(const QString &token) {
+    return token.isEmpty() ? QVariantMap() : QVariantMap{{QStringLiteral("activation-token"), token}};
+}
+
 } // namespace
 
 // org.freedesktop.Application: https://specifications.freedesktop.org/desktop-entry-spec/latest/dbus.html
@@ -140,9 +144,7 @@ bool SingleInstance::forward(const QStringList &uris, const QString &token) {
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected())
         return false;
-    QVariantMap platformData;
-    if (!token.isEmpty())
-        platformData.insert(QStringLiteral("activation-token"), token);
+    const QVariantMap platformData = withToken(token);
 
     QDBusMessage msg = QDBusMessage::createMethodCall(serviceName(), objectPath(),
                                                       QString::fromLatin1(kInterface),
@@ -162,9 +164,7 @@ bool SingleInstance::isRunning() {
 
 QDBusPendingCall SingleInstance::requestAlbum(const QString &title, const QStringList &assetIds,
                                               const QString &token) {
-    QVariantMap platformData;
-    if (!token.isEmpty())
-        platformData.insert(QStringLiteral("activation-token"), token);
+    const QVariantMap platformData = withToken(token);
     QDBusMessage msg = QDBusMessage::createMethodCall(serviceName(), objectPath(),
                                                       QString::fromLatin1(kLibraryInterface),
                                                       QStringLiteral("ProposeAlbum"));

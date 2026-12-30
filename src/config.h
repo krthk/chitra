@@ -1,15 +1,11 @@
-// User settings (F0.4, #6): $XDG_CONFIG_HOME/chitra/config.toml, a human-editable file
-// that travels with dotfiles. settings.ini in the data directory keeps internal state
-// only (window and view state, the sync pause, cache bookkeeping).
+// User settings (F0.4, #6): $XDG_CONFIG_HOME/chitra/config.toml, which travels with dotfiles. settings.ini in the
+// data directory keeps internal state only.
 //
-// Every setting is one entry in schema(): parsing, validation, environment overrides
-// and saving all read from it. Precedence: environment variable > config.toml > default.
+// Every setting is one entry in schema(). Precedence: environment variable > config.toml > default.
 //
-// The file is read with toml++ (Q31): a syntax error means none of it can be used, and
-// the settings in force stay until it is fixed. A value of the wrong type, or a setting
-// Chitra doesn't have, is reported and that setting keeps its default. Saving is Chitra's
-// own: it changes only the line of the setting being changed, so the user's comments,
-// order and formatting survive, and a file toml++ can't read is never rewritten.
+// The file is read with toml++ (Q31): after a syntax error the settings in force stay until it is fixed. A value of the
+// wrong type, or an unknown setting, is reported and the default kept. Saving is Chitra's own: it changes only the line
+// of that setting, so the user's comments, order and formatting survive, and never a file toml++ can't read.
 
 #pragma once
 
@@ -55,11 +51,8 @@ struct Values {
 // Effective values for config.toml text: environment, then the text, then defaults.
 Values resolve(const QString &text);
 
-// A commented config.toml listing every setting at its default, with what it does and
-// its environment variable. Every setting line is commented out, so the text is safe to
-// leave in place: a default Chitra changes later still reaches the user. Uncommenting a
-// line (it starts with "#" straight before the key) gives that setting its default;
-// cache.limit_gb has none, so its line shows 0, which means Auto.
+// A config.toml with every setting explained and commented out, so a default Chitra changes later still reaches the
+// user. Uncommenting a line gives the setting its default; cache.limit_gb has none, so its line shows 0 (Auto).
 // Printed by `chitra config --print-defaults`.
 QString defaultsText();
 
@@ -79,16 +72,12 @@ QString readText(const QString &path, QString *error = nullptr);
 
 enum class Created { New, Existed, Failed };
 
-// Writes bytes to a new file at path, which appears whole, with the permissions a save
-// gives a new file. Never replaces anything: a file already there, even one that appears
-// while this runs, is left as it is (Existed). A symlink to nothing (dotfiles) gets its
-// target created, as a save would. Failed sets error.
+// Writes a new file at path, whole or not at all, with the permissions a save gives one. A file already there, even
+// one that appears while this runs, is left as it is (Existed). A symlink to nothing (dotfiles) gets its target created.
 Created createFile(const QString &path, const QByteArray &bytes, QString *error);
 
-// Saves settings changed in the app, off the GUI thread. set() records the newest value
-// per setting; flush() writes everything recorded so far through a temporary file and
-// rename, so an interrupted save leaves the previous file whole. Concurrent flushes are
-// serialised and the newest value always wins.
+// Saves settings changed in the app, off the GUI thread. flush() writes the newest value set() was given for each,
+// through a temporary file and rename; concurrent flushes are serialised.
 class Writer {
 public:
     // iniPath: settings.ini, whose old key for a setting a save supersedes.

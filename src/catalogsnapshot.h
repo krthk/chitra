@@ -1,9 +1,5 @@
-// Immutable in-RAM catalog index shared by PhotoRowModel (GUI thread) and CatalogLoader (worker).
-//
-// A snapshot holds one GridAsset per visible photo in grid order (newest first) and the
-// per-day groups the row layout is derived from. Rows are never stored: PhotoRowModel maps
-// a row to (day, tile row) for the current column count in O(log days), so a resize only
-// recomputes one offset per day.
+// Immutable in-RAM catalog index shared by PhotoRowModel (GUI thread) and CatalogLoader (worker): one GridAsset per
+// visible photo in grid order (newest first), and the per-day groups the row layout is derived from.
 
 #pragma once
 

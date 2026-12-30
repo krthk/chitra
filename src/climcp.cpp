@@ -6,7 +6,6 @@
 
 #include "climcp.h"
 
-#include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -21,6 +20,7 @@
 #include <QStringDecoder>
 #include <QUrl>
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <cmath>
@@ -33,7 +33,6 @@
 
 #include "albumproposal.h"
 #include "backendoptions.h"
-#include "catalogdb.h"
 #include "buildinfo.h"
 #include "catalogdb.h"
 #include "catalogquery.h"
@@ -245,6 +244,16 @@ QJsonObject textContent(const QString &text) {
 
 QJsonObject toolError(const QString &message) {
     return {{QStringLiteral("content"), QJsonArray{textContent(message)}}, {QStringLiteral("isError"), true}};
+}
+
+// What a tool returns: as text, as JSON, and what goes after it.
+QJsonObject toolResult(const QJsonObject &data, const QJsonArray &more) {
+    QJsonArray content{textContent(QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)))};
+    for (const QJsonValue &block : more)
+        content.append(block);
+    return {{QStringLiteral("content"), content},
+            {QStringLiteral("structuredContent"), data},
+            {QStringLiteral("isError"), false}};
 }
 
 // --- Photo files as resources ---
@@ -459,17 +468,11 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         tooLarge << item.entry;
     }
 
-    const QJsonObject data{{QStringLiteral("files"), files},
-                           {QStringLiteral("missing"), missing},
-                           {QStringLiteral("too_large"), tooLarge},
-                           {QStringLiteral("not_found"), notFound},
-                           {QStringLiteral("catalog"), fresh}};
-    QJsonArray content{textContent(QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)))};
-    for (const QJsonValue &block : std::as_const(blocks))
-        content.append(block);
-    return {{QStringLiteral("content"), content},
-            {QStringLiteral("structuredContent"), data},
-            {QStringLiteral("isError"), false}};
+    return toolResult({{QStringLiteral("files"), files},
+                       {QStringLiteral("missing"), missing},
+                       {QStringLiteral("too_large"), tooLarge},
+                       {QStringLiteral("not_found"), notFound},
+                       {QStringLiteral("catalog"), fresh}}, blocks);
 }
 
 // A command that prints JSON becomes a tool with a line here.
@@ -647,7 +650,6 @@ bool commandLine(const Tool &tool, const QJsonObject &arguments, QStringList *ar
     if (tool.json)
         *args << QStringLiteral("--json");
     QStringList positional;
-    qsizetype known = 0;
     const QList<Param> params = paramsOf(tool);
     for (const Param &param : params) {
         const QString name = QLatin1String(param.name);
@@ -655,10 +657,7 @@ bool commandLine(const Tool &tool, const QJsonObject &arguments, QStringList *ar
             *error = QStringLiteral("%1 must be %2").arg(name, expected);
             return false;
         };
-        const auto found = arguments.constFind(name);
-        if (found != arguments.constEnd())
-            ++known;
-        const QJsonValue value = found == arguments.constEnd() ? QJsonValue() : QJsonValue(found.value());
+        const QJsonValue value = arguments.value(name);
         if (value.isNull() || value.isUndefined()) {
             if (param.required) {
                 *error = QStringLiteral("%1 is required").arg(name);
@@ -722,15 +721,10 @@ bool commandLine(const Tool &tool, const QJsonObject &arguments, QStringList *ar
             }
         }
     }
-    if (known != arguments.size()) {
-        for (const QString &key : arguments.keys()) {
-            bool isParam = false;
-            for (const Param &param : params)
-                isParam = isParam || key == QLatin1String(param.name);
-            if (!isParam) {
-                *error = QStringLiteral("unknown argument %1").arg(key);
-                return false;
-            }
+    for (const QString &key : arguments.keys()) {
+        if (std::none_of(params.cbegin(), params.cend(), [&](const Param &p) { return key == QLatin1String(p.name); })) {
+            *error = QStringLiteral("unknown argument %1").arg(key);
+            return false;
         }
     }
     // The server's folder is wherever the agent happened to start it.
@@ -762,15 +756,13 @@ QJsonObject callTool(const Tool &tool, const QJsonObject &arguments) {
     else
         return toolError(run.messages.isEmpty() ? QStringLiteral("the command failed") : run.messages.join('\n'));
 
-    QJsonArray content{textContent(QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)))};
+    QJsonArray notes;
     // What --place turned out to mean. (export's messages are its progress.)
     if (tool.readOnly && run.code == 0) {
         for (const QString &message : run.messages)
-            content.append(textContent(QStringLiteral("Note: ") + message));
+            notes.append(textContent(QStringLiteral("Note: ") + message));
     }
-    return {{QStringLiteral("content"), content},
-            {QStringLiteral("structuredContent"), data},
-            {QStringLiteral("isError"), false}};
+    return toolResult(data, notes);
 }
 
 // --- The protocol ---
@@ -1051,18 +1043,19 @@ QString ownPath() {
     return self;
 }
 
-QStringList addArguments(const Agent &agent, const QString &binary) {
-    QStringList args{QStringLiteral("mcp"), QStringLiteral("add")};
+QStringList mcpArguments(const Agent &agent, const QString &what) {
+    QStringList args{QStringLiteral("mcp"), what};
     if (QLatin1String(agent.key) == QLatin1String("claude"))
         args << QStringLiteral("--scope") << QStringLiteral("user"); // every project, not this folder
-    return args << QStringLiteral("chitra") << QStringLiteral("--") << binary << QStringLiteral("mcp");
+    return args << QStringLiteral("chitra");
+}
+
+QStringList addArguments(const Agent &agent, const QString &binary) {
+    return mcpArguments(agent, QStringLiteral("add")) << QStringLiteral("--") << binary << QStringLiteral("mcp");
 }
 
 QStringList removeArguments(const Agent &agent) {
-    QStringList args{QStringLiteral("mcp"), QStringLiteral("remove")};
-    if (QLatin1String(agent.key) == QLatin1String("claude"))
-        args << QStringLiteral("--scope") << QStringLiteral("user");
-    return args << QStringLiteral("chitra");
+    return mcpArguments(agent, QStringLiteral("remove"));
 }
 
 QString shellLine(const Agent &agent, const QStringList &args) {
@@ -1186,16 +1179,8 @@ AgentSetup setupAgents() {
 
 int runMcp(const QStringList &args) {
     const QString command = QStringLiteral("mcp");
-    QCommandLineParser parser;
-    for (const char *name : {"help", "setup", "remove", "print", "read-only"})
-        parser.addOption(QCommandLineOption(QLatin1String(name)));
-    parser.addOption(QCommandLineOption(QStringLiteral("max-read-mb"), QString(), QStringLiteral("N")));
-    QStringList rest = args;
-    rest.removeAt(1);
-    if (!parser.parse(rest))
-        return usageError(command, parser.errorText());
-    if (parser.isSet(QStringLiteral("help"))) {
-        out(QStringLiteral(
+    CommandLine line(args, {"setup", "remove", "print", "read-only"}, {"max-read-mb"});
+    if (const auto ended = line.parse(QStringLiteral(
             "Usage: chitra mcp [--read-only] [--max-read-mb N]\n"
             "       chitra mcp --setup [claude|codex|all] [--print]\n"
             "       chitra mcp --remove [claude|codex|all] [--print]\n"
@@ -1209,24 +1194,23 @@ int runMcp(const QStringList &args) {
             "\n"
             "--max-read-mb (or CHITRA_MCP_MAX_READ_MB) lowers the largest file sent through the\n"
             "connection from 50 MiB to N (at least 1), for clients that accept less; larger originals\n"
-            "come as iCloud links."));
-        return 0;
-    }
-    const bool setup = parser.isSet(QStringLiteral("setup")), remove = parser.isSet(QStringLiteral("remove"));
-    const bool print = parser.isSet(QStringLiteral("print"));
-    const QStringList targets = parser.positionalArguments();
+            "come as iCloud links.")))
+        return *ended;
+    const bool setup = line.given("setup"), remove = line.given("remove");
+    const bool print = line.given("print");
+    const QStringList targets = line.words();
     if (setup && remove)
         return usageError(command, QStringLiteral("use --setup or --remove, not both"));
-    const bool capped = parser.isSet(QStringLiteral("max-read-mb"));
+    const bool capped = line.given("max-read-mb");
     if (capped && (setup || remove))
         return usageError(command, QStringLiteral("--max-read-mb is for the server, not --setup or --remove"));
-    const bool readOnly = parser.isSet(QStringLiteral("read-only"));
+    const bool readOnly = line.given("read-only");
     if (readOnly && (setup || remove))
         return usageError(command, QStringLiteral("--read-only is for the server, not --setup or --remove"));
     if (!setup && !remove) {
         if (!targets.isEmpty() || print)
             return usageError(command, QStringLiteral("that goes with --setup or --remove"));
-        if (capped && !setMaxRead(parser.value(QStringLiteral("max-read-mb"))))
+        if (capped && !setMaxRead(line.value("max-read-mb")))
             return usageError(command, QStringLiteral("--max-read-mb takes a number of MiB from 1 to 50"));
         const QString variable = capped ? QString() : qEnvironmentVariable("CHITRA_MCP_MAX_READ_MB");
         if (!variable.isEmpty() && !setMaxRead(variable))

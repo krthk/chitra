@@ -1,7 +1,5 @@
-// An album another program proposes (`chitra propose album`, #436): the photos and title are
-// shown in a sheet, and nothing is written to iCloud unless the user presses Create. It lives
-// in memory until answered; there is one at a time. Creating it is the sidecar's album_create,
-// then its album_add with the photos. See docs/architecture.md, "Album proposals".
+// An album another program proposes (`chitra propose album`, #436), one at a time and only in memory: nothing is
+// written to iCloud unless the user presses Create. See docs/architecture.md, "Album proposals".
 
 #pragma once
 

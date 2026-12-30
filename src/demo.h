@@ -21,10 +21,8 @@ QString findSampleLibrary(const QString &appDir);
 bool installSampleLibrary(const QString &sampleDir, const QString &dataDir, const QString &cacheDir,
                           QString *error);
 
-// One demo process's temporary home. Starting it points XDG_CACHE_HOME into the folder,
-// so Qt's own caches (the QML disk cache under ~/.cache/chitra among them) stay out of
-// the real ones too; the catalog and settings go to dataDir(), which Backend is given.
-// Destroying it puts the environment back and removes the folder.
+// One demo process's temporary home, removed with this. XDG_CACHE_HOME points into it meanwhile, so Qt's own caches
+// (the QML disk cache under ~/.cache/chitra among them) stay out of the real ones too.
 class Session {
 public:
     Session();

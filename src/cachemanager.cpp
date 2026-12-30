@@ -266,6 +266,15 @@ QString CacheManager::registerExistingFile(const QString &cacheKey, CacheTier ti
     return QFileInfo::exists(abs) ? abs : QString();
 }
 
+int CacheManager::removeFiles(const QStringList &relPaths) const {
+    for (const QString &rel : relPaths) {
+        const QString abs = resolveContainedPath(rel);
+        if (!abs.isEmpty())
+            QFile::remove(abs);
+    }
+    return relPaths.size();
+}
+
 int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
                                          std::optional<CacheTier> excludeTier, const QSet<QString> &keep) {
     if (!m_db)
@@ -282,24 +291,13 @@ int CacheManager::enforceOriginalsBudget(const QString &excludeKey,
     }
     const QStringList victims = m_db->evictTiersOverBudget(
         kFullSizeTiers, budget, excludeKey, excludeTier, kept);
-    for (const QString &rel : victims) {
-        const QString abs = resolveContainedPath(rel);
-        if (!abs.isEmpty())
-            QFile::remove(abs);
-    }
-    return victims.size();
+    return removeFiles(victims);
 }
 
 int CacheManager::clearOriginalsTier() {
     if (!m_db)
         return 0;
-    const QStringList removed = m_db->clearTiers(kFullSizeTiers);
-    for (const QString &rel : removed) {
-        const QString abs = resolveContainedPath(rel);
-        if (!abs.isEmpty())
-            QFile::remove(abs);
-    }
-    return removed.size();
+    return removeFiles(m_db->clearTiers(kFullSizeTiers));
 }
 
 qint64 CacheManager::thumbnailsBytes() const {

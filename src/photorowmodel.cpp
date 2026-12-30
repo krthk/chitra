@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iterator>
+#include <limits>
 
 namespace chitra {
 
@@ -117,6 +118,7 @@ PhotoRowModel::GridRow PhotoRowModel::rowAt(int row) const {
         const int start = out.isHeader ? m_snap->nearbyFrom : nearby ? m_snap->nearbyFrom + (row - heading - 1) * m_columns : row * m_columns;
         const int count = out.isHeader ? m_snap->size() - start : qMin(m_columns, (nearby ? m_snap->size() : m_snap->ownCount()) - start);
         const int d = m_snap->dayOfAsset(start);
+        out.snap = m_snap.get();
         out.localDay = d >= 0 ? m_snap->days[d].localDay : 0;
         out.startIndex = start;
         out.count = count;
@@ -126,6 +128,7 @@ PhotoRowModel::GridRow PhotoRowModel::rowAt(int row) const {
     if (!loc.snap)
         return out;
     const DayGroup &day = loc.snap->days[loc.day];
+    out.snap = loc.snap;
     out.localDay = day.localDay;
     if (loc.tile < 0) {
         out.isHeader = true;
@@ -144,40 +147,17 @@ int PhotoRowModel::rowCount(const QModelIndex &parent) const {
 }
 
 QVariant PhotoRowModel::data(const QModelIndex &index, int role) const {
-    if (!index.isValid() || index.row() < 0 || index.row() >= structuralRowCount())
+    const GridRow r = index.isValid() ? rowAt(index.row()) : GridRow();
+    if (!r.snap)
         return {};
-    if (dense()) {
-        if (!m_snap)
-            return {};
-        const GridRow r = rowAt(index.row());
-        switch (role) {
-        case IsHeaderRole:      return r.isHeader;
-        case LocalDayRole:      return r.localDay;
-        case HeaderLabelRole:   return r.isHeader ? sectionLabel(*m_snap, m_snap->days.last()) : QString();
-        case HeaderCountRole:   return r.count;
-        case RowStartIndexRole: return r.startIndex;
-        case RowTileCountRole:  return r.count;
-        case RowTilesRole:      return r.isHeader ? QVariantList{} : gridTiles(*m_snap, r.startIndex, r.count);
-        default:
-            return {};
-        }
-    }
-    const Located loc = locate(index.row());
-    if (!loc.snap)
-        return {};
-    const DayGroup &day = loc.snap->days[loc.day];
-    const bool header = loc.tile < 0;
-    const int start = header ? day.first : day.first + loc.tile * m_columns;
-    const int count = header ? day.count : qMin(m_columns, day.count - loc.tile * m_columns);
-
     switch (role) {
-    case IsHeaderRole:      return header;
-    case LocalDayRole:      return day.localDay;
-    case HeaderLabelRole:   return header ? sectionLabel(*loc.snap, day) : QString();
-    case HeaderCountRole:   return count;
-    case RowStartIndexRole: return start;
-    case RowTileCountRole:  return count;
-    case RowTilesRole:      return header ? QVariantList{} : gridTiles(*loc.snap, start, count);
+    case IsHeaderRole:      return r.isHeader;
+    case LocalDayRole:      return r.localDay;
+    case HeaderLabelRole:   return r.isHeader ? sectionLabel(*r.snap, r.localDay) : QString();
+    case HeaderCountRole:   return r.count;
+    case RowStartIndexRole: return r.startIndex;
+    case RowTileCountRole:  return r.count;
+    case RowTilesRole:      return r.isHeader ? QVariantList{} : gridTiles(*r.snap, r.startIndex, r.count);
     default:
         return {};
     }
@@ -208,6 +188,21 @@ void TileSlotModel::setCount(int count) {
     }
 }
 
+// Says that so many rows become so many, all that are added or removed at `at`, around `change`, which does it.
+template <typename Change> void PhotoRowModel::changeRows(int at, int oldRows, int newRows, Change change) {
+    if (newRows > oldRows) {
+        beginInsertRows(QModelIndex(), at, at + newRows - oldRows - 1);
+        change();
+        endInsertRows();
+    } else if (newRows < oldRows) {
+        beginRemoveRows(QModelIndex(), at, at + oldRows - newRows - 1);
+        change();
+        endRemoveRows();
+    } else {
+        change();
+    }
+}
+
 void PhotoRowModel::setColumns(int cols) {
     const int clamped = qBound(1, cols, 24);
     if (m_columns == clamped)
@@ -223,54 +218,18 @@ void PhotoRowModel::setColumns(int cols) {
         return;
     }
 
-    if (dense()) {
-        const int oldCount = structuralRowCount();
-        const int newCount = denseRowCount(*m_snap, clamped);
-        QVector<int> next = computeFirstRows(*m_snap, clamped);
-        if (newCount > oldCount) {
-            beginInsertRows(QModelIndex(), oldCount, newCount - 1);
-            m_columns = clamped;
-            m_firstRow = std::move(next);
-            endInsertRows();
-        } else if (newCount < oldCount) {
-            beginRemoveRows(QModelIndex(), newCount, oldCount - 1);
-            m_columns = clamped;
-            m_firstRow = std::move(next);
-            endRemoveRows();
-        } else {
-            m_columns = clamped;
-            m_firstRow = std::move(next);
-        }
-        const int kept = qMin(oldCount, newCount);
-        if (kept > 0)
-            emit dataChanged(index(0), index(kept - 1), m_snap->nearbyFrom < 0 ? kDenseRowRoles : QList<int>());
-        emit columnsChanged();
-        notifyAssetsChanged();
-        return;
-    }
-
-    // Same photos, same days: only the number of tile rows per day changes. The rows keep
+    // Same photos, same days: only how many rows they take changes. The rows keep
     // their delegates (no reset), the tail grows or shrinks, and every row's data changes.
-    const int oldCount = m_firstRow.last();
     QVector<int> next = computeFirstRows(*m_snap, clamped);
-    const int newCount = next.last();
-    if (newCount > oldCount) {
-        beginInsertRows(QModelIndex(), oldCount, newCount - 1);
-        m_columns = clamped;
-        m_firstRow = std::move(next);
-        endInsertRows();
-    } else if (newCount < oldCount) {
-        beginRemoveRows(QModelIndex(), newCount, oldCount - 1);
-        m_columns = clamped;
-        m_firstRow = std::move(next);
-        endRemoveRows();
-    } else {
-        m_columns = clamped;
-        m_firstRow = std::move(next);
-    }
+    const int oldCount = structuralRowCount();
+    const int newCount = dense() ? denseRowCount(*m_snap, clamped) : next.last();
     const int kept = qMin(oldCount, newCount);
+    changeRows(kept, oldCount, newCount, [&] {
+        m_columns = clamped;
+        m_firstRow = std::move(next);
+    });
     if (kept > 0)
-        emit dataChanged(index(0), index(kept - 1));
+        emit dataChanged(index(0), index(kept - 1), dense() && m_snap->nearbyFrom < 0 ? kDenseRowRoles : QList<int>());
     emit columnsChanged();
     notifyAssetsChanged();
 }
@@ -361,20 +320,10 @@ void PhotoRowModel::applyUpdate(SnapshotPtr next, const QVector<DayRun> &runs, b
         const int newRows = m_firstRow[run.newEnd] - m_firstRow[run.newBegin];
         if (firstChanged < 0)
             firstChanged = start;
-        if (newRows > oldRows) {
-            beginInsertRows(QModelIndex(), start + oldRows, start + newRows - 1);
+        changeRows(start + qMin(oldRows, newRows), oldRows, newRows, [&] {
             m_transition.newDay = run.newEnd;
             m_transition.oldDay = run.oldEnd;
-            endInsertRows();
-        } else if (newRows < oldRows) {
-            beginRemoveRows(QModelIndex(), start + newRows, start + oldRows - 1);
-            m_transition.newDay = run.newEnd;
-            m_transition.oldDay = run.oldEnd;
-            endRemoveRows();
-        } else {
-            m_transition.newDay = run.newEnd;
-            m_transition.oldDay = run.oldEnd;
-        }
+        });
     }
     m_transition = Transition();
 
@@ -407,21 +356,10 @@ void PhotoRowModel::applyDenseUpdate(SnapshotPtr next, int firstChangedDay) {
     const QList<int> roles = m_snap->nearbyFrom < 0 && next->nearbyFrom < 0 ? kDenseRowRoles : QList<int>();
     const int oldCount = structuralRowCount();
     const int newCount = denseRowCount(*next, m_columns);
-    const auto adopt = [&] {
+    changeRows(firstRow, oldCount, newCount, [&] {
         m_snap = std::move(next);
         m_firstRow = computeFirstRows(*m_snap, m_columns);
-    };
-    if (newCount > oldCount) {
-        beginInsertRows(QModelIndex(), firstRow, firstRow + newCount - oldCount - 1);
-        adopt();
-        endInsertRows();
-    } else if (newCount < oldCount) {
-        beginRemoveRows(QModelIndex(), firstRow, firstRow + oldCount - newCount - 1);
-        adopt();
-        endRemoveRows();
-    } else {
-        adopt();
-    }
+    });
     if (recounted)
         firstRow = std::min(firstRow, denseHeadingRow(*m_snap, m_columns));
     if (firstRow < newCount)
@@ -672,53 +610,26 @@ int PhotoRowModel::dayCount() const {
     return m_snap ? int(m_snap->days.size()) - (m_snap->nearbyFrom < 0 ? 0 : 1) : 0;
 }
 
-int PhotoRowModel::dayForYearMonth(int year, int month) const {
-    if (dayCount() == 0)
-        return -1;
-    const int ym = year * 100 + month;
-    int bestInYearDay = -1;
-    int bestInYearDist = 999;
-    int bestOverallDay = 0;
-    int bestOverallDist = 999999;
-    const int targetOrdinal = year * 12 + month;
-
-    for (int d = 0; d < dayCount(); ++d) {
-        const int dy = m_snap->days[d].localDay / 10000;
-        const int dm = (m_snap->days[d].localDay / 100) % 100;
-        if (dy * 100 + dm == ym)
-            return d;
-        if (dy == year) {
-            const int dist = std::abs(dm - month);
-            if (dist < bestInYearDist) {
-                bestInYearDist = dist;
-                bestInYearDay = d;
-            }
-        }
-        const int dist = std::abs((dy * 12 + dm) - targetOrdinal);
-        if (dist < bestOverallDist) {
-            bestOverallDist = dist;
-            bestOverallDay = d;
+template <typename Distance> int PhotoRowModel::closestDay(Distance distance) const {
+    int closest = -1, least = std::numeric_limits<int>::max();
+    for (int d = 0; d < dayCount() && least > 0; ++d) {
+        const int ym = m_snap->days[d].localDay / 100;
+        if (const int away = distance(ym / 100, ym % 100); away < least) {
+            least = away;
+            closest = d;
         }
     }
-    return bestInYearDay >= 0 ? bestInYearDay : bestOverallDay;
+    return closest;
+}
+
+int PhotoRowModel::dayForYearMonth(int year, int month) const {
+    return closestDay([&](int y, int m) { // any of the same year first
+        return std::abs((y - year) * 12 + m - month) + (y == year ? 0 : 1000);
+    });
 }
 
 int PhotoRowModel::dayForYear(int year) const {
-    if (dayCount() == 0)
-        return -1;
-    int bestDay = 0;
-    int bestDist = 999999;
-    for (int d = 0; d < dayCount(); ++d) {
-        const int dy = m_snap->days[d].localDay / 10000;
-        if (dy == year)
-            return d;
-        const int dist = std::abs(dy - year);
-        if (dist < bestDist) {
-            bestDist = dist;
-            bestDay = d;
-        }
-    }
-    return bestDay;
+    return closestDay([&](int y, int) { return std::abs(y - year); });
 }
 
 int PhotoRowModel::firstRowOfDay(int d) const {
@@ -765,9 +676,7 @@ int PhotoRowModel::adjacentYearMonth(int flatIndex, int step) const {
 }
 
 int PhotoRowModel::assetIndexAt(int row, int col) const {
-    if (row < 0 || row >= rowCount())
-        return -1;
-    const GridRow r = rowAt(row);
+    const GridRow r = rowAt(row); // no photos for a row there isn't
     if (r.isHeader || col < 0 || col >= r.count)
         return -1;
     return r.startIndex + col;
@@ -778,7 +687,7 @@ QString PhotoRowModel::monthLabelForRow(int rowIndex) const {
         return {};
     const int day = rowAt(rowIndex).localDay;
     if (day == kNearbyDay)
-        return sectionLabel(*m_snap, m_snap->days.last());
+        return sectionLabel(*m_snap, kNearbyDay);
     return formatMonthLabel(day / 10000, (day / 100) % 100);
 }
 
@@ -789,21 +698,16 @@ QString PhotoRowModel::fullMonthLabel(int year, int month) const {
     const auto cached = m_fullMonthLabelCache.constFind(ym);
     if (cached != m_fullMonthLabelCache.constEnd())
         return cached.value();
-    const QDate d(year, month, 1);
-    const QString label = d.isValid() ? Translator::formatYearMonth(QLocale(), d, true) : tr("Unknown Date");
+    const QString label = Translator::formatYearMonth(QLocale(), QDate(year, month, 1), true);
     m_fullMonthLabelCache.insert(ym, label);
     return label;
 }
 
 int PhotoRowModel::yearForRow(int rowIndex) const {
-    if (rowIndex < 0 || rowIndex >= rowCount())
-        return 0;
     return rowAt(rowIndex).localDay / 10000;
 }
 
 int PhotoRowModel::monthForRow(int rowIndex) const {
-    if (rowIndex < 0 || rowIndex >= rowCount())
-        return 0;
     return (rowAt(rowIndex).localDay / 100) % 100;
 }
 
@@ -887,18 +791,13 @@ void PhotoRowModel::rebuildBuckets() {
                 ++monthCount;
 
             if (year > 0 && month >= 1 && month <= 12) {
-                if (yearAccums.isEmpty() || yearAccums.last().year != year) {
-                    YearAccum ya;
-                    ya.year = year;
-                    yearAccums.push_back(ya);
-                }
+                if (yearAccums.isEmpty() || yearAccums.last().year != year)
+                    yearAccums.push_back({year});
                 YearAccum &cur = yearAccums.last();
                 cur.total += day.count;
                 cur.monthCounts[month - 1] += day.count;
-                if (cur.total > maxYearCount)
-                    maxYearCount = cur.total;
-                if (cur.monthCounts[month - 1] > maxMonthCount)
-                    maxMonthCount = cur.monthCounts[month - 1];
+                maxYearCount = qMax(maxYearCount, cur.total);
+                maxMonthCount = qMax(maxMonthCount, cur.monthCounts[month - 1]);
             }
         }
     }
@@ -949,7 +848,7 @@ void PhotoRowModel::rebuildBuckets() {
     m_monthCount = monthCount;
     const bool nearby = m_snap && !m_snap->ranked && m_snap->nearbyFrom >= 0;
     const int nearbyCount = nearby ? m_snap->size() - m_snap->nearbyFrom : 0;
-    const QString nearbyTitle = nearby ? sectionLabel(*m_snap, m_snap->days.last()) : QString();
+    const QString nearbyTitle = nearby ? sectionLabel(*m_snap, kNearbyDay) : QString();
     m_bucketCountsDirty = m_bucketCountsDirty || nearbyCount != m_nearbyCount || nearbyTitle != m_nearbyTitle;
     m_nearbyCount = nearbyCount;
     m_nearbyTitle = nearbyTitle;
@@ -999,8 +898,7 @@ QVariantList PhotoRowModel::buildYearSummaries(const std::vector<PhotoLook> *loo
         for (const QVariant &mv : months) {
             const int c = mv.toMap().value(QStringLiteral("count")).toInt();
             monthCounts.push_back(c);
-            if (c > yearMaxMonth)
-                yearMaxMonth = c;
+            yearMaxMonth = qMax(yearMaxMonth, c);
         }
 
         out.push_back(QVariantMap{
@@ -1048,9 +946,9 @@ QVariantList PhotoRowModel::buildMonthSummaries(const std::vector<PhotoLook> *lo
     return out;
 }
 
-QString PhotoRowModel::sectionLabel(const CatalogSnapshot &snap, const DayGroup &day) const {
-    if (day.localDay != kNearbyDay)
-        return formatDayLabel(day.localDay);
+QString PhotoRowModel::sectionLabel(const CatalogSnapshot &snap, int localDay) const {
+    if (localDay != kNearbyDay)
+        return formatDayLabel(localDay);
     return snap.nearbyTown.isEmpty() ? tr("Nearby") : tr("Near %1", "a town: photos taken around it").arg(snap.nearbyTown);
 }
 
@@ -1065,25 +963,12 @@ QString PhotoRowModel::formatDayLabel(int localDay) const {
     if (cached != m_dayLabelCache.constEnd())
         return cached.value();
 
-    QString label;
-    if (localDay <= 0) {
-        label = tr("Unknown Date");
-    } else {
-        const int year = localDay / 10000;
-        const int month = (localDay / 100) % 100;
-        const int day = localDay % 100;
-        const QDate date(year, month, day);
-        if (!date.isValid())
-            label = tr("Unknown Date");
-        else if (date == today)
-            label = tr("Today");
-        else if (date == today.addDays(-1))
-            label = tr("Yesterday");
-        else
-            // Use QLocale::LongFormat so every language formats dates naturally (not hardcoded US order).
-            label = QLocale().toString(date, QLocale::LongFormat);
-    }
-
+    const QDate date(localDay / 10000, (localDay / 100) % 100, localDay % 100);
+    // The long format is each language's own order.
+    const QString label = localDay <= 0 || !date.isValid() ? tr("Unknown Date")
+        : date == today ? tr("Today")
+        : date == today.addDays(-1) ? tr("Yesterday")
+        : QLocale().toString(date, QLocale::LongFormat);
     m_dayLabelCache.insert(localDay, label);
     return label;
 }
@@ -1096,10 +981,7 @@ QString PhotoRowModel::formatMonthLabel(int year, int month) const {
     if (cached != m_monthLabelCache.constEnd())
         return cached.value();
 
-    const QDate bucketDate(year, month, 1);
-    const QString label = bucketDate.isValid()
-        ? Translator::formatYearMonth(QLocale(), bucketDate, false)
-        : QStringLiteral("?");
+    const QString label = Translator::formatYearMonth(QLocale(), QDate(year, month, 1), false);
     m_monthLabelCache.insert(ym, label);
     return label;
 }
@@ -1152,14 +1034,10 @@ QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flat
         };
     }
     const QString key = a.compositeKey();
-    const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(key));
     const QString thumbChecksum = a.string(GridText::ThumbChecksum);
     const QString revPart = thumbChecksum.isEmpty() ? QStringLiteral("0") : QString::fromUtf8(QUrl::toPercentEncoding(thumbChecksum.left(16)));
-    const QString thumbUrl = chitra::thumbUrl(key, thumbChecksum);
-    const QString displayUrl = QStringLiteral("image://chitra/display/%1?r=%2").arg(encodedKey, revPart);
-
-    const bool isNew = m_newCutoffEpochMs > 0 && a.addedEpochMs > m_newCutoffEpochMs;
-
+    const QString displayUrl = QStringLiteral("image://chitra/display/%1?r=%2")
+        .arg(QString::fromUtf8(QUrl::toPercentEncoding(key)), revPart);
     QVariantMap map{
         {QStringLiteral("flatIndex"), flatIndex},
         {QStringLiteral("sourceId"), a.sourceId()},
@@ -1175,8 +1053,8 @@ QVariantMap PhotoRowModel::lightAssetToMap(const CatalogSnapshot &snap, int flat
         {QStringLiteral("durationText"), a.isVideo() ? videoDurationText(a.durationSec) : QString()},
         {QStringLiteral("isEdited"), a.isEdited()},
         {QStringLiteral("isShared"), a.isShared()},
-        {QStringLiteral("isNew"), isNew},
-        {QStringLiteral("thumbUrl"), thumbUrl},
+        {QStringLiteral("isNew"), m_newCutoffEpochMs > 0 && a.addedEpochMs > m_newCutoffEpochMs},
+        {QStringLiteral("thumbUrl"), thumbUrl(key, thumbChecksum)},
         {QStringLiteral("displayUrl"), displayUrl},
     };
     if (includeDateText) {

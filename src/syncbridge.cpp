@@ -85,9 +85,7 @@ void ICloudSource::start(bool autoResume) {
     if (m_link != Link::Off)
         return;
     if (m_syncExecutable.isEmpty() || !m_db || !m_cache) {
-        m_authState = m_syncExecutable.isEmpty() ? QStringLiteral("sidecar_missing") : QStringLiteral("offline");
-        clearAuthHint();
-        emit authRequired(m_authState, m_authHint);
+        setAuthState(m_syncExecutable.isEmpty() ? QStringLiteral("sidecar_missing") : QStringLiteral("offline"));
         return;
     }
 
@@ -109,11 +107,7 @@ void ICloudSource::start(bool autoResume) {
         {QStringLiteral("record"), m_record},
     });
     if (autoResume) {
-        m_authState = QStringLiteral("resuming");
-        clearAuthHint();
-        emit authRequired(m_authState, m_authHint);
-        sendCommand(QStringLiteral("auth_resume"),
-                    m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
+        sendResume();
     }
     connectToServer();
 }
@@ -271,9 +265,7 @@ void ICloudSource::onStarterError(QProcess::ProcessError error) {
     setCapabilities({});
     if (m_stopping)
         return;
-    m_authState = QStringLiteral("sidecar_missing");
-    clearAuthHint();
-    emit authRequired(m_authState, m_authHint);
+    setAuthState(QStringLiteral("sidecar_missing"));
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit backgroundProgress({}, 0, 0);
     emit workStopped();
@@ -292,7 +284,7 @@ void ICloudSource::closeLink() {
 }
 
 bool ICloudSource::startAssetWrite(bool deletion, const QStringList &assetIds, QJsonObject args) {
-    if (!m_icloudWrites || !(deletion ? m_capabilities.remove : m_capabilities.favorite) || !isRunning()
+    if (!canWrite(deletion ? m_capabilities.remove : m_capabilities.favorite)
         || m_assetWrite || assetIds.isEmpty() || assetIds.size() > kMaxAssetWrite)
         return false;
     m_assetWrite = m_nextId;
@@ -327,50 +319,50 @@ void ICloudSource::finishAssetWrite(const QStringList &done) {
         emit favoriteFinished(done);
 }
 
+bool ICloudSource::canWrite(bool capability) const {
+    return m_icloudWrites && capability && isRunning();
+}
+
+int ICloudSource::ask(const QString &cmd, const QJsonObject &args) {
+    const int id = m_nextId;
+    sendCommand(cmd, args);
+    return id;
+}
+
 int ICloudSource::upload(const QJsonArray &files, bool hold, const QString &albumId, bool post) {
-    if (!m_icloudWrites || !m_capabilities.upload || !isRunning() || files.isEmpty()
+    if (!canWrite(m_capabilities.upload) || files.isEmpty()
         || (!albumId.isEmpty() && !(post ? m_capabilities.sharedAlbums && m_uploadPosts : m_capabilities.albums)))
         return 0;
-    const int id = m_nextId;
     QJsonObject args{{QStringLiteral("files"), files}, {QStringLiteral("hold"), hold}};
     if (!albumId.isEmpty())
         args.insert(post ? QStringLiteral("post_album_id") : QStringLiteral("album_id"), albumId);
-    sendCommand(QStringLiteral("upload"), args);
-    return id;
+    return ask(QStringLiteral("upload"), args);
 }
 
 int ICloudSource::createAlbum(const QString &title) {
-    if (!m_icloudWrites || !m_capabilities.albums || !isRunning() || title.trimmed().isEmpty())
+    if (!canWrite(m_capabilities.albums) || title.trimmed().isEmpty())
         return 0;
-    const int id = m_nextId;
-    sendCommand(QStringLiteral("album_create"), {{QStringLiteral("title"), title}});
-    return id;
+    return ask(QStringLiteral("album_create"), {{QStringLiteral("title"), title}});
 }
 
 int ICloudSource::addToAlbum(const QString &albumId, const QStringList &assetIds) {
-    if (!m_icloudWrites || !m_capabilities.albums || !isRunning() || albumId.isEmpty() || assetIds.isEmpty())
+    if (!canWrite(m_capabilities.albums) || albumId.isEmpty() || assetIds.isEmpty())
         return 0;
-    const int id = m_nextId;
-    sendCommand(QStringLiteral("album_add"), {{QStringLiteral("album_id"), albumId},
-                                              {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)}});
-    return id;
+    return ask(QStringLiteral("album_add"), {{QStringLiteral("album_id"), albumId},
+                                             {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)}});
 }
 
 int ICloudSource::deleteAlbum(const QString &albumId) {
-    if (!m_icloudWrites || !m_capabilities.albums || !isRunning() || albumId.isEmpty())
+    if (!canWrite(m_capabilities.albums) || albumId.isEmpty())
         return 0;
-    const int id = m_nextId;
-    sendCommand(QStringLiteral("album_delete"), {{QStringLiteral("album_id"), albumId}});
-    return id;
+    return ask(QStringLiteral("album_delete"), {{QStringLiteral("album_id"), albumId}});
 }
 
 int ICloudSource::postToSharedAlbum(const QString &albumId, const QStringList &assetIds) {
-    if (!m_icloudWrites || !m_capabilities.sharedAlbums || !isRunning() || albumId.isEmpty() || assetIds.isEmpty())
+    if (!canWrite(m_capabilities.sharedAlbums) || albumId.isEmpty() || assetIds.isEmpty())
         return 0;
-    const int id = m_nextId;
-    sendCommand(QStringLiteral("shared_album_add"), {{QStringLiteral("album_id"), albumId},
-                                                     {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)}});
-    return id;
+    return ask(QStringLiteral("shared_album_add"), {{QStringLiteral("album_id"), albumId},
+                                                    {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)}});
 }
 
 void ICloudSource::cancelSharedAlbumPost(int requestId) {
@@ -378,14 +370,12 @@ void ICloudSource::cancelSharedAlbumPost(int requestId) {
 }
 
 int ICloudSource::sendAlbumRemoval(bool shared, const QString &albumId, const QStringList &assetIds) {
-    if (!m_icloudWrites || !(shared ? m_capabilities.sharedAlbums : m_capabilities.albums) || !isRunning()
+    if (!canWrite(shared ? m_capabilities.sharedAlbums : m_capabilities.albums)
         || albumId.isEmpty() || assetIds.isEmpty() || assetIds.size() > kMaxAssetWrite)
         return 0;
-    const int id = m_nextId;
-    sendCommand(shared ? QStringLiteral("shared_album_remove") : QStringLiteral("album_remove"),
-                {{QStringLiteral("album_id"), albumId},
-                 {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)}});
-    return id;
+    return ask(shared ? QStringLiteral("shared_album_remove") : QStringLiteral("album_remove"),
+               {{QStringLiteral("album_id"), albumId},
+                {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)}});
 }
 
 int ICloudSource::removeFromAlbum(const QString &albumId, const QStringList &assetIds) {
@@ -445,10 +435,8 @@ void ICloudSource::requestSync(int unlessWithinSec) {
 int ICloudSource::requestLink(const QString &assetId) {
     if (!m_assetLinks || !isRunning())
         return 0;
-    const int id = m_nextId;
-    sendCommand(QStringLiteral("asset_link"),
-                {{QStringLiteral("asset_id"), assetId}, {QStringLiteral("request_id"), id}});
-    return id;
+    return ask(QStringLiteral("asset_link"),
+               {{QStringLiteral("asset_id"), assetId}, {QStringLiteral("request_id"), m_nextId}});
 }
 
 void ICloudSource::stop() {
@@ -502,9 +490,11 @@ void ICloudSource::resumeAuth(const QString &appleId) {
         start(true);
         return;
     }
-    m_authState = QStringLiteral("resuming");
-    clearAuthHint();
-    emit authRequired(m_authState, m_authHint);
+    sendResume();
+}
+
+void ICloudSource::sendResume() {
+    setAuthState(QStringLiteral("resuming"));
     sendCommand(QStringLiteral("auth_resume"),
                 m_appleId.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("apple_id"), m_appleId}});
 }
@@ -517,9 +507,7 @@ void ICloudSource::signIn(const QString &appleId, const QString &password) {
         start(false);
     if (!isRunning())
         return;
-    m_authState = QStringLiteral("signing_in");
-    clearAuthHint();
-    emit authRequired(m_authState, m_authHint);
+    setAuthState(QStringLiteral("signing_in"));
     sendCommand(QStringLiteral("auth_login"), {
         {QStringLiteral("apple_id"), m_appleId},
         {QStringLiteral("password"), password},
@@ -529,9 +517,7 @@ void ICloudSource::signIn(const QString &appleId, const QString &password) {
 void ICloudSource::submit2FA(const QString &code) {
     if (!isRunning())
         return;
-    m_authState = QStringLiteral("verifying_2fa");
-    clearAuthHint();
-    emit authRequired(m_authState, m_authHint);
+    setAuthState(QStringLiteral("verifying_2fa"));
     sendCommand(QStringLiteral("auth_2fa"), {
         {QStringLiteral("code"), code.trimmed()},
     });
@@ -549,9 +535,7 @@ void ICloudSource::signOut(bool removeLibrary) {
     sendCommand(QStringLiteral("sign_out"),
                 removeLibrary ? QJsonObject{{QStringLiteral("remove_library"), true}} : QJsonObject{});
     m_appleId.clear();
-    clearAuthHint();
-    m_authState = removeLibrary ? QStringLiteral("clearing_library") : QStringLiteral("needs_login");
-    emit authRequired(m_authState, m_authHint);
+    setAuthState(removeLibrary ? QStringLiteral("clearing_library") : QStringLiteral("needs_login"));
     // The sidecar drops everything it was asked for.
     emit workStopped();
 }
@@ -651,12 +635,9 @@ void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier ti
     emit assetRequestsCancelled(assetIds, tier);
     if (m_link == Link::Off || assetIds.isEmpty())
         return;
-    QJsonArray ids;
-    for (const QString &id : assetIds)
-        ids.append(id);
     sendCommand(QStringLiteral("cancel_fetches"), {
         {QStringLiteral("tier"), cacheTierName(tier)},
-        {QStringLiteral("asset_ids"), ids},
+        {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)},
     });
 }
 
@@ -684,10 +665,8 @@ void ICloudSource::ended(int status) {
         return;
     m_endedUnexpectedly = true; // the session is as it was: nothing to sign in to
     // `already_open` is the app's own state, as `library_not_lockable` is: neither is retried on focus.
-    m_authState = status == kExitNotLockable ? QStringLiteral("library_not_lockable")
-        : m_alreadyOpen ? QStringLiteral("already_open") : QStringLiteral("offline");
-    clearAuthHint();
-    emit authRequired(m_authState, m_authHint);
+    setAuthState(status == kExitNotLockable ? QStringLiteral("library_not_lockable")
+                 : m_alreadyOpen ? QStringLiteral("already_open") : QStringLiteral("offline"));
     emit syncProgress(sourceId(), 0, 0, QStringLiteral("idle"));
     emit backgroundProgress({}, 0, 0);
     emit workStopped();
@@ -706,232 +685,143 @@ void ICloudSource::setCapabilities(const SyncCapabilities &caps) {
     emit capabilitiesChanged();
 }
 
-// The photos an answer names as failed: asset id -> code.
-static QMap<QString, QString> failures(const QJsonObject &answer) {
+namespace {
+
+QString textOf(const QJsonObject &object, const char *key) {
+    return object.value(QLatin1String(key)).toString();
+}
+
+// What an answer says under `key` of each photo it names as failed: asset id -> text, "" for nothing.
+QMap<QString, QString> failures(const QJsonObject &answer, const char *key) {
     QMap<QString, QString> failed;
-    for (const QJsonValue &value : answer.value(QStringLiteral("failed")).toArray())
-        failed.insert(value.toObject().value(QStringLiteral("asset_id")).toString(),
-                      value.toObject().value(QStringLiteral("code")).toString());
+    for (const QJsonValue &value : answer.value(QStringLiteral("failed")).toArray()) {
+        const QJsonObject photo = value.toObject();
+        failed.insert(textOf(photo, "asset_id"), textOf(photo, key));
+    }
     return failed;
 }
 
+} // namespace
+
 void ICloudSource::handleMessage(const QJsonObject &obj) {
-    const QString event = obj.value(QStringLiteral("event")).toString();
-    if (event == QLatin1String("hello")) {
-        m_videoStreaming = obj.value(QStringLiteral("video_streaming")).toBool(false);
-        m_assetLinks = obj.value(QStringLiteral("asset_links")).toBool(false);
-        const bool uploadPosts = obj.value(QStringLiteral("upload_posts")).toBool(false);
+    const QString event = textOf(obj, "event");
+    const auto is = [&](const char *name) { return event == QLatin1String(name); };
+    const auto text = [&](const char *key) { return textOf(obj, key); };
+    const auto number = [&](const char *key) { return obj.value(QLatin1String(key)).toInt(); };
+    // Only an explicit true counts: a missing or malformed flag keeps a write off.
+    const auto flag = [&](const char *key) { return obj.value(QLatin1String(key)).toBool(false); };
+    const auto texts = [&](const char *key) {
+        QStringList list;
+        for (const QJsonValue &value : obj.value(QLatin1String(key)).toArray())
+            list << value.toString();
+        return list;
+    };
+    const auto source = [&] { return obj.value(QStringLiteral("source_id")).toString(sourceId()); };
+
+    if (is("hello")) {
+        m_videoStreaming = flag("video_streaming");
+        m_assetLinks = flag("asset_links");
+        const bool uploadPosts = flag("upload_posts");
         if (std::exchange(m_uploadPosts, uploadPosts) != uploadPosts)
             emit capabilitiesChanged(); // which Shared Albums take dropped files
-        return;
-    }
-
-    if (event == QLatin1String("capabilities")) {
-        // Only an explicit true enables a write; a missing or malformed flag keeps it off.
-        const auto flag = [&obj](const char *key) {
-            return obj.value(QLatin1String(key)).toBool(false);
-        };
+    } else if (is("capabilities")) {
         setCapabilities({flag("canFavorite"), flag("canHide"), flag("canDelete"),
                          flag("canUpload"), flag("canAlbums"), flag("canSharedAlbums")});
-        return;
-    }
-
-    if (event == QLatin1String("libraries_failed")) {
+    } else if (is("libraries_failed")) {
         m_librariesOpening = false;
         emit capabilitiesChanged();
-        return;
-    }
-
-    if (event == QLatin1String("favorite_result") || event == QLatin1String("delete_result")) {
-        if (!m_assetWrite || obj.value(QStringLiteral("id")).toInt(-1) != m_assetWrite
-            || m_assetWriteDeletes != (event == QLatin1String("delete_result")))
+    } else if (is("favorite_result") || is("delete_result")) {
+        if (!m_assetWrite || number("id") != m_assetWrite || m_assetWriteDeletes != is("delete_result"))
             return;
-        QStringList done;
-        for (const QJsonValue &id : obj.value(QStringLiteral("done")).toArray()) {
-            if (m_assetWriteIds.contains(id.toString()))
-                done << id.toString();
-        }
+        QStringList done = texts("done");
+        done.removeIf([&](const QString &id) { return !m_assetWriteIds.contains(id); });
         finishAssetWrite(done);
-        return;
-    }
-
-    if (event == QLatin1String("album_created")) {
-        emit albumCreated(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("ok")).toBool(false),
-                          obj.value(QStringLiteral("album_id")).toString(), obj.value(QStringLiteral("code")).toString());
-        return;
-    }
-
-    const bool fromUpload = obj.value(QStringLiteral("from_upload")).toBool(false); // v30
-    if (event == QLatin1String("shared_album_progress") && fromUpload) {
+    } else if (is("album_created")) {
+        emit albumCreated(number("id"), flag("ok"), text("album_id"), text("code"));
+    } else if (is("shared_album_progress") && flag("from_upload")) {
         // One sent before the sign-out was read: no answer may follow to end the posting it would show.
-        if (m_authState != QLatin1String("authenticated"))
-            return;
-        emit uploadPostProgress(obj.value(QStringLiteral("album_id")).toString(), obj.value(QStringLiteral("done")).toInt(),
-                                obj.value(QStringLiteral("total")).toInt());
-        return;
-    }
-    if (event == QLatin1String("shared_album_progress")) {
-        emit sharedAlbumProgress(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("done")).toInt(),
-                                 obj.value(QStringLiteral("total")).toInt());
-        return;
-    }
-
-    if (event == QLatin1String("album_added") || event == QLatin1String("shared_album_added")) {
-        QStringList added, waiting;
-        for (const QJsonValue &id : obj.value(QStringLiteral("added")).toArray())
-            added << id.toString();
-        for (const QJsonValue &id : obj.value(QStringLiteral("waiting")).toArray())
-            waiting << id.toString();
-        if (fromUpload && event == QLatin1String("shared_album_added")) {
-            QMap<QString, QString> names; // the files the user dropped, which the line about them names
-            for (const QJsonValue &value : obj.value(QStringLiteral("failed")).toArray()) {
-                const QString name = value.toObject().value(QStringLiteral("filename")).toString();
-                if (!name.isEmpty())
-                    names.insert(value.toObject().value(QStringLiteral("asset_id")).toString(), name);
-            }
-            emit uploadPostFinished(obj.value(QStringLiteral("album_id")).toString(), added, waiting, failures(obj),
-                                    names, obj.value(QStringLiteral("code")).toString(),
-                                    obj.value(QStringLiteral("last")).toBool(false));
-        } else {
-            emit albumAdded(obj.value(QStringLiteral("id")).toInt(), added, waiting, failures(obj),
-                            obj.value(QStringLiteral("code")).toString());
-        }
-        return;
-    }
-
-    if (event == QLatin1String("album_removed") || event == QLatin1String("shared_album_removed")) {
-        QStringList removed;
-        for (const QJsonValue &id : obj.value(QStringLiteral("removed")).toArray())
-            removed << id.toString();
-        emit albumRemoved(obj.value(QStringLiteral("id")).toInt(), removed, failures(obj),
-                          obj.value(QStringLiteral("code")).toString());
-        return;
-    }
-
-    if (event == QLatin1String("album_waiting")) {
+        if (m_authState == QLatin1String("authenticated"))
+            emit uploadPostProgress(text("album_id"), number("done"), number("total"));
+    } else if (is("shared_album_progress")) {
+        emit sharedAlbumProgress(number("id"), number("done"), number("total"));
+    } else if (is("shared_album_added") && flag("from_upload")) {
+        QMap<QString, QString> names = failures(obj, "filename"); // of the files the user dropped, for the line about them
+        names.removeIf([](const auto &name) { return name.value().isEmpty(); });
+        emit uploadPostFinished(text("album_id"), texts("added"), texts("waiting"), failures(obj, "code"), names,
+                                text("code"), flag("last"));
+    } else if (is("album_added") || is("shared_album_added")) {
+        emit albumAdded(number("id"), texts("added"), texts("waiting"), failures(obj, "code"), text("code"));
+    } else if (is("album_removed") || is("shared_album_removed")) {
+        emit albumRemoved(number("id"), texts("removed"), failures(obj, "code"), text("code"));
+    } else if (is("album_waiting")) {
         QStringList albums;
         for (const QJsonValue &album : obj.value(QStringLiteral("albums")).toArray())
-            albums << album.toObject().value(QStringLiteral("album_id")).toString();
-        emit albumWaiting(qMax(0, obj.value(QStringLiteral("count")).toInt()), albums);
-        return;
-    }
-
-    if (event == QLatin1String("album_deleted")) {
-        emit albumDeleted(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("album_id")).toString(),
-                          obj.value(QStringLiteral("ok")).toBool(false), obj.value(QStringLiteral("code")).toString());
-        return;
-    }
-
-    if (event == QLatin1String("upload_queued")) {
+            albums << textOf(album.toObject(), "album_id");
+        emit albumWaiting(qMax(0, number("count")), albums);
+    } else if (is("album_deleted")) {
+        emit albumDeleted(number("id"), text("album_id"), flag("ok"), text("code"));
+    } else if (is("upload_queued")) {
         QList<qint64> ids;
         for (const QJsonValue &u : obj.value(QStringLiteral("uploads")).toArray())
             ids.push_back(u.toObject().value(QStringLiteral("upload_id")).toInteger());
-        emit uploadQueued(obj.value(QStringLiteral("id")).toInt(), obj.value(QStringLiteral("ok")).toBool(false),
-                          obj.value(QStringLiteral("code")).toString(), ids);
-        return;
-    }
-
-    if (event == QLatin1String("upload_state")) {
+        emit uploadQueued(number("id"), flag("ok"), text("code"), ids);
+    } else if (is("upload_state")) {
         const qint64 id = obj.value(QStringLiteral("upload_id")).toInteger();
         if (id <= 0)
             return;
-        const QString state = obj.value(QStringLiteral("state")).toString();
-        const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
+        const QString state = text("state"), assetId = text("asset_id");
         if (!assetId.isEmpty() && (state == QLatin1String("done") || state == QLatin1String("duplicate")))
             emit uploadReplaced(id, assetId);
-        emit uploadStateChanged(id, state, obj.value(QStringLiteral("code")).toString(),
-                                obj.value(QStringLiteral("path")).toString());
-        return;
-    }
-
-    if (event == QLatin1String("auth_state")) {
+        emit uploadStateChanged(id, state, text("code"), text("path"));
+    } else if (is("auth_state")) {
         m_authState = obj.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
-        m_authHintCode = obj.value(QStringLiteral("hint_code")).toString();
-        m_authHintFallback = obj.value(QStringLiteral("hint")).toString();
+        m_authHintCode = text("hint_code");
+        m_authHintFallback = text("hint");
         m_authHint = localizedAuthHint(m_authHintCode, m_authHintFallback);
-        if (const QString aid = obj.value(QStringLiteral("apple_id")).toString(); !aid.isEmpty())
+        const bool authenticated = m_authState == QLatin1String("authenticated");
+        if (const QString aid = text("apple_id"); !aid.isEmpty())
             m_appleId = aid;
         else if (m_authState == QLatin1String("needs_login"))
             m_appleId.clear();
-        if (m_authState != QLatin1String("authenticated"))
+        if (!authenticated)
             finishAssetWrite();
-        m_librariesOpening = m_authState == QLatin1String("authenticated");
+        m_librariesOpening = authenticated;
         emit authRequired(m_authState, m_authHint);
         // Paused, the sidecar opens the libraries after signing in by itself.
         if (m_authState == QLatin1String("authenticated") && !m_syncPaused)
             refresh();
-        return;
-    }
-
-    if (event == QLatin1String("sync_outcome")) {
-        emit syncOutcome(obj.value(QStringLiteral("ok")).toBool(false));
-        return;
-    }
-
-    if (event == QLatin1String("sync_ended")) {
+    } else if (is("sync_outcome")) {
+        emit syncOutcome(flag("ok"));
+    } else if (is("sync_ended")) {
         emit syncEnded(obj);
-        return;
-    }
-
-    if (event == QLatin1String("sync_progress")) {
-        const int synced = obj.value(QStringLiteral("synced")).toInt();
-        const int total = obj.value(QStringLiteral("total")).toInt();
-        const QString phase = obj.value(QStringLiteral("phase")).toString();
-        emit syncProgress(sourceId(), synced, total, phase);
-        return;
-    }
-
-    if (event == QLatin1String("background_progress")) {
-        emit backgroundProgress(obj.value(QStringLiteral("phase")).toString(), obj.value(QStringLiteral("done")).toInt(),
-                                obj.value(QStringLiteral("total")).toInt());
-        return;
-    }
-
-    if (event == QLatin1String("catalog_batch")) {
-        emit catalogChanged(obj.value(QStringLiteral("deleted")).toInt() > 0, obj.value(QStringLiteral("edited")).toBool());
-        return;
-    }
-
-    if (event == QLatin1String("library_cleared")) {
+    } else if (is("sync_progress")) {
+        emit syncProgress(sourceId(), number("synced"), number("total"), text("phase"));
+    } else if (is("background_progress")) {
+        emit backgroundProgress(text("phase"), number("done"), number("total"));
+    } else if (is("catalog_batch")) {
+        emit catalogChanged(number("deleted") > 0, flag("edited"));
+    } else if (is("library_cleared")) {
         emit libraryCleared();
-        return;
-    }
-
-    if (event == QLatin1String("library_removal")) {
-        emit libraryRemovalProgress(qBound(0, obj.value(QStringLiteral("percent")).toInt(), 100));
-        return;
-    }
-
-    if (event == QLatin1String("deletions_held")) {
-        emit deletionsHeld(qMax(0, obj.value(QStringLiteral("count")).toInt()),
-                           obj.value(QStringLiteral("revision")).toInt(),
-                           obj.value(QStringLiteral("notify")).toBool(false));
-        return;
-    }
-
-    if (event == QLatin1String("albums_updated")) {
+    } else if (is("library_removal")) {
+        emit libraryRemovalProgress(qBound(0, number("percent"), 100));
+    } else if (is("deletions_held")) {
+        emit deletionsHeld(qMax(0, number("count")), number("revision"), flag("notify"));
+    } else if (is("albums_updated")) {
         emit albumsChanged();
-        return;
-    }
-
-    if (event == QLatin1String("video_stream_ready") || event == QLatin1String("video_stream_failed")) {
+    } else if (is("video_stream_ready") || is("video_stream_failed")) {
         if (obj.value(QStringLiteral("request_id")).toInt(-1) != m_videoStreamRequest)
             return;
         QString url;
-        if (event == QLatin1String("video_stream_ready")) {
-            const QUrl candidate(obj.value(QStringLiteral("url")).toString());
+        if (is("video_stream_ready")) {
+            const QUrl candidate(text("url"));
             if (candidate.scheme() == QLatin1String("http") && candidate.host() == QLatin1String("127.0.0.1")
                 && candidate.port() > 0 && candidate.userInfo().isEmpty() && !candidate.path().isEmpty())
                 url = candidate.toString();
         }
-        emit videoStreamReady(obj.value(QStringLiteral("source_id")).toString(sourceId()),
-                              obj.value(QStringLiteral("asset_id")).toString(), url);
-        return;
-    }
-
-    if (event == QLatin1String("asset_link")) {
+        emit videoStreamReady(source(), text("asset_id"), url);
+    } else if (is("asset_link")) {
         QJsonObject link;
-        if (obj.value(QStringLiteral("url")).toString().isEmpty()) {
+        if (text("url").isEmpty()) {
             link.insert(QStringLiteral("error"), obj.value(QStringLiteral("error")).toString(QStringLiteral("no link")));
         } else {
             for (const QString &key : {QStringLiteral("url"), QStringLiteral("size"), QStringLiteral("expires")}) {
@@ -939,17 +829,12 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
                     link.insert(key, obj.value(key));
             }
         }
-        emit assetLink(obj.value(QStringLiteral("request_id")).toInt(), link);
-        return;
-    }
-
-    if (event == QLatin1String("asset_ready")) {
-        const QString evSourceId = obj.value(QStringLiteral("source_id")).toString(sourceId());
-        const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
-        const CacheTier tier = parseTier(obj.value(QStringLiteral("tier")).toString());
-        const QString relPath = obj.value(QStringLiteral("rel_path")).toString();
-        const QString cacheKey = obj.value(QStringLiteral("cache_key")).toString(
-            evSourceId + QLatin1Char('|') + assetId);
+        emit assetLink(number("request_id"), link);
+    } else if (is("asset_ready")) {
+        const QString assetId = text("asset_id");
+        const CacheTier tier = parseTier(text("tier"));
+        const QString relPath = text("rel_path");
+        const QString cacheKey = obj.value(QStringLiteral("cache_key")).toString(source() + QLatin1Char('|') + assetId);
 
         QString absPath;
         if (m_cache && !relPath.isEmpty()) {
@@ -967,49 +852,32 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
             }
         }
         if (!absPath.isEmpty())
-            emit assetReady(evSourceId, assetId, tier, absPath);
+            emit assetReady(source(), assetId, tier, absPath);
         else
-            emit assetFailed(evSourceId, assetId, tier, QStringLiteral("Cached file missing"));
-        return;
-    }
-
-    if (event == QLatin1String("asset_progress")) {
-        const QString evSourceId = obj.value(QStringLiteral("source_id")).toString(sourceId());
-        const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
-        const CacheTier tier = parseTier(obj.value(QStringLiteral("tier")).toString());
-        const qint64 received = static_cast<qint64>(obj.value(QStringLiteral("received")).toDouble(0));
-        const qint64 total = static_cast<qint64>(obj.value(QStringLiteral("total")).toDouble(0));
-        if (!assetId.isEmpty())
-            emit assetProgress(evSourceId, assetId, tier, received, total);
-        return;
-    }
-
-    if (event == QLatin1String("asset_failed")) {
-        const QString evSourceId = obj.value(QStringLiteral("source_id")).toString(sourceId());
-        const QString assetId = obj.value(QStringLiteral("asset_id")).toString();
-        const CacheTier tier = parseTier(obj.value(QStringLiteral("tier")).toString());
-        const QString reason = obj.value(QStringLiteral("reason")).toString();
-        emit assetFailed(evSourceId, assetId, tier, reason);
-        return;
-    }
-
-    if (event == QLatin1String("error")) {
-        if (obj.value(QStringLiteral("code")).toString().startsWith(QLatin1String("schema_")))
+            emit assetFailed(source(), assetId, tier, QStringLiteral("Cached file missing"));
+    } else if (is("asset_progress")) {
+        if (const QString assetId = text("asset_id"); !assetId.isEmpty())
+            emit assetProgress(source(), assetId, parseTier(text("tier")), qint64(obj.value(QStringLiteral("received")).toDouble()),
+                               qint64(obj.value(QStringLiteral("total")).toDouble()));
+    } else if (is("asset_failed")) {
+        emit assetFailed(source(), text("asset_id"), parseTier(text("tier")), text("reason"));
+    } else if (is("error")) {
+        const QString code = text("code"), reason = text("reason"), said = text("message");
+        if (code.startsWith(QLatin1String("schema_")))
             m_schemaErrorReported = true;
         // The next sync tries again: the iCloud menu shows it (syncOutcome), and no message does (#335).
-        if (obj.value(QStringLiteral("reason")) == QLatin1String("sync_failed")) {
-            emit debugLogLine(obj.value(QStringLiteral("message")).toString());
+        if (reason == QLatin1String("sync_failed")) {
+            emit debugLogLine(said);
             return;
         }
-        m_alreadyOpen = obj.value(QStringLiteral("code")) == QLatin1String("app_connected");
-        m_lastErrorReason = m_alreadyOpen ? QStringLiteral("app_connected")
-                                          : obj.value(QStringLiteral("reason")).toString();
-        m_lastErrorFallback = obj.value(QStringLiteral("message")).toString();
+        m_alreadyOpen = code == QLatin1String("app_connected");
+        m_lastErrorReason = m_alreadyOpen ? code : reason;
+        m_lastErrorFallback = said;
         const QString message = localizedError(m_lastErrorReason, m_lastErrorFallback);
         if (message != m_lastErrorFallback)
             emit debugLogLine(m_lastErrorFallback);
-        if (obj.value(QStringLiteral("code")) == QLatin1String("command_failed"))
-            emit commandFailed(obj.value(QStringLiteral("id")).toInt(), message);
+        if (code == QLatin1String("command_failed"))
+            emit commandFailed(number("id"), message);
         if (!message.isEmpty())
             emit errorOccurred(message);
     }
@@ -1055,10 +923,12 @@ QString ICloudSource::localizedError(const QString &reason, const QString &fallb
     return fallback;
 }
 
-void ICloudSource::clearAuthHint() {
+void ICloudSource::setAuthState(const QString &state) {
+    m_authState = state;
     m_authHint.clear();
     m_authHintCode.clear();
     m_authHintFallback.clear();
+    emit authRequired(m_authState, m_authHint);
 }
 
 QString ICloudSource::retranslateAuthHint() {

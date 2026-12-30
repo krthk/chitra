@@ -35,6 +35,11 @@ QString foldName(QString name) {
     return name;
 }
 
+QStringList foldedNames(const QLocale &l, int month) {
+    return {foldName(l.monthName(month, QLocale::LongFormat)), foldName(l.monthName(month, QLocale::ShortFormat)),
+            foldName(l.standaloneMonthName(month, QLocale::LongFormat)), foldName(l.standaloneMonthName(month, QLocale::ShortFormat))};
+}
+
 // 1..12 for a month name (long, short or standalone, in the locale or English), or a
 // prefix of at least three letters that only one month's long name starts with; else 0.
 int monthFromName(const QString &token, const QLocale &locale) {
@@ -45,10 +50,8 @@ int monthFromName(const QString &token, const QLocale &locale) {
     bool prefixAmbiguous = false;
     for (const QLocale &l : {locale, QLocale(QLocale::English)}) {
         for (int m = 1; m <= 12; ++m) {
-            for (const QString &name : {l.monthName(m, QLocale::LongFormat), l.monthName(m, QLocale::ShortFormat),
-                                        l.standaloneMonthName(m, QLocale::LongFormat),
-                                        l.standaloneMonthName(m, QLocale::ShortFormat)}) {
-                if (foldName(name) == word)
+            for (const QString &name : foldedNames(l, m)) {
+                if (name == word)
                     return m;
             }
             if (word.size() >= 3 && foldName(l.monthName(m, QLocale::LongFormat)).startsWith(word)) {
@@ -68,12 +71,9 @@ int takeSpacedMonthName(QString &text, const QLocale &locale) {
     QList<QPair<QString, int>> names;
     for (const QLocale &l : {locale, QLocale(QLocale::English)}) {
         for (int m = 1; m <= 12; ++m) {
-            for (const QString &name : {l.monthName(m, QLocale::LongFormat), l.monthName(m, QLocale::ShortFormat),
-                                        l.standaloneMonthName(m, QLocale::LongFormat),
-                                        l.standaloneMonthName(m, QLocale::ShortFormat)}) {
-                const QString folded = foldName(name);
-                if (folded.contains(QLatin1Char(' ')))
-                    names.append({folded, m});
+            for (const QString &name : foldedNames(l, m)) {
+                if (name.contains(QLatin1Char(' ')))
+                    names.append({name, m});
             }
         }
     }

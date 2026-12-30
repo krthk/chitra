@@ -1,8 +1,5 @@
-// Dynamic, monitor- and window-aware tile & summary-card sizing for the gallery.
-//
-// Keeps a single pure implementation shared between QML layout bindings and unit tests.
-// Relative user zoom factors (1.0 = dynamic Auto) adapt naturally across Hyprland tiling
-// splits and monitors of different resolutions/DPR without storing raw column counts.
+// Tile and summary-card sizes for the window and monitor, for QML's bindings. The user's zoom is a factor (1.0: Auto)
+// and not a column count, so it holds across Hyprland tiling splits and monitors.
 
 #pragma once
 

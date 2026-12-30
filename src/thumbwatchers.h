@@ -1,9 +1,5 @@
-// Tells the grid tile that waits for a thumbnail, and no other, that it arrived.
-//
-// A signal every tile listens to runs one handler per tile for every thumbnail, which adds
-// up while a sync fills a dense grid. Here a tile registers the photo it shows and an arrival
-// is a hash lookup. A tile the view reuses registers again with its new photo, so it never
-// hears about the old one.
+// Tells the grid tile that waits for a thumbnail, and no other, that it arrived: with a signal every tile runs a handler
+// for every thumbnail, which adds up while a sync fills a dense grid. A reused tile registers again with its new photo.
 
 #pragma once
 

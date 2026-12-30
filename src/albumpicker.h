@@ -1,8 +1,6 @@
-// Add to Album (#573): puts the photos the user chose in Chitra in one of their albums, in a new
-// one, or in a Shared Album (#632), and makes empty albums. Nothing is written to iCloud before
-// addTo(), create() or postTo(), which only a row, the Create button and the Post button of
-// AlbumPickerSheet.qml lead to, or a drop on one of the user's own albums (addDropped); each then
-// writes once (AlbumWrite). See docs/architecture.md, "Adding to albums".
+// Add to Album (#573): puts chosen photos in one of the user's albums, a new one or a Shared Album (#632), and
+// makes empty albums. Only the buttons and rows of AlbumPickerSheet.qml, or a drop on an own album, write to
+// iCloud, and each writes once (AlbumWrite). See docs/architecture.md, "Adding to albums".
 
 #pragma once
 

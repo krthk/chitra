@@ -13,6 +13,7 @@
 #include <QScopeGuard>
 #include <QtEndian>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <memory>
@@ -56,21 +57,10 @@ QPoint storedToDisplayed(int sx, int sy, int storedW, int storedH, QImageIOHandl
     return {x, y};
 }
 
-QRect mapStoredRect(const QRect &storedRect, int storedW, int storedH, QImageIOHandler::Transformations t) {
-    const QPoint corners[] = {
-        storedToDisplayed(storedRect.left(), storedRect.top(), storedW, storedH, t),
-        storedToDisplayed(storedRect.right(), storedRect.top(), storedW, storedH, t),
-        storedToDisplayed(storedRect.left(), storedRect.bottom(), storedW, storedH, t),
-        storedToDisplayed(storedRect.right(), storedRect.bottom(), storedW, storedH, t),
-    };
-    int minX = corners[0].x(), maxX = minX, minY = corners[0].y(), maxY = minY;
-    for (const QPoint &p : corners) {
-        minX = qMin(minX, p.x());
-        maxX = qMax(maxX, p.x());
-        minY = qMin(minY, p.y());
-        maxY = qMax(maxY, p.y());
-    }
-    return QRect(QPoint(minX, minY), QPoint(maxX, maxY));
+// The rectangle whose opposite corners those of `r` become.
+template <typename Map> QRect mapCorners(const QRect &r, Map map) {
+    const QPoint a = map(r.left(), r.top()), b = map(r.right(), r.bottom());
+    return QRect(QPoint(qMin(a.x(), b.x()), qMin(a.y(), b.y())), QPoint(qMax(a.x(), b.x()), qMax(a.y(), b.y())));
 }
 
 // libjpeg only DCT-scales a clip whose edges are multiples of the scale denominator.
@@ -86,26 +76,6 @@ QRect alignStoredClip(const QRect &r, const QSize &stored) {
     return QRect(QPoint(x0, y0), QPoint(x1 - 1, y1 - 1));
 }
 
-QRect orientedToStored(const QRect &r, const QSize &oriented, QImageIOHandler::Transformations t) {
-    const bool rot = t & QImageIOHandler::TransformationRotate90;
-    const int storedW = rot ? oriented.height() : oriented.width();
-    const int storedH = rot ? oriented.width() : oriented.height();
-    const QPoint corners[] = {
-        displayedToStored(r.left(), r.top(), storedW, storedH, t),
-        displayedToStored(r.right(), r.top(), storedW, storedH, t),
-        displayedToStored(r.left(), r.bottom(), storedW, storedH, t),
-        displayedToStored(r.right(), r.bottom(), storedW, storedH, t),
-    };
-    int minX = corners[0].x(), maxX = minX, minY = corners[0].y(), maxY = minY;
-    for (const QPoint &p : corners) {
-        minX = qMin(minX, p.x());
-        maxX = qMax(maxX, p.x());
-        minY = qMin(minY, p.y());
-        maxY = qMax(maxY, p.y());
-    }
-    return QRect(QPoint(minX, minY), QPoint(maxX, maxY));
-}
-
 QImage toSrgb(QImage img) {
     if (!img.isNull() && img.colorSpace().isValid() && img.colorSpace() != QColorSpace::SRgb)
         img.convertToColorSpace(QColorSpace::SRgb);
@@ -116,34 +86,9 @@ std::atomic<bool> g_heifLoadAttempted{false};
 
 #ifdef CHITRA_HAVE_LIBHEIF
 
-// ISO-BMFF `ftyp` brands libheif decodes. Sniffed here, not with heif_check_filetype(),
-// so a JPEG never loads libheif.
-bool looksLikeHeif(const QString &path) {
+bool isHeif(const QString &path) {
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return false;
-    const QByteArray head = f.read(64);
-    if (head.size() < 12 || head.mid(4, 4) != "ftyp")
-        return false;
-    static const QByteArray brands[] = {"heic", "heix", "hevc", "hevx", "heim", "heis", "hevm",
-                                        "hevs", "mif1", "msf1", "avif", "avis"};
-    const auto known = [](const QByteArray &b) {
-        for (const QByteArray &k : brands) {
-            if (b == k)
-                return true;
-        }
-        return false;
-    };
-    if (known(head.mid(8, 4)))
-        return true;
-    // Compatible brands follow the major brand and its minor version.
-    const quint32 boxSize = qFromBigEndian<quint32>(head.constData());
-    const qsizetype end = (boxSize >= 16 && boxSize < quint32(head.size())) ? qsizetype(boxSize) : head.size();
-    for (qsizetype off = 16; off + 4 <= end; off += 4) {
-        if (known(head.mid(off, 4)))
-            return true;
-    }
-    return false;
+    return f.open(QIODevice::ReadOnly) && looksLikeHeif(f.read(64));
 }
 
 // libheif and the codecs it pulls in (libde265, x265, aom, ...) cost ~6 MB RSS and 8
@@ -476,26 +421,20 @@ QImage decodeWithReader(const QString &path, const QRect &req, const QSize &maxO
         return {};
 
     const QSize out = regionOutputSize(rect.size(), maxOut);
-    const QRect storedRect = orientedToStored(rect, oriented, t);
+    const QRect storedRect = mapCorners(rect, [&](int x, int y) {
+        return displayedToStored(x, y, stored.width(), stored.height(), t);
+    });
     QRect clip = storedRect;
     QSize scaledStored = (t & QImageIOHandler::TransformationRotate90) ? out.transposed() : out;
     const bool jpeg = reader.format() == QByteArrayLiteral("jpeg");
     if (canClip && jpeg && (out.width() < rect.width() || out.height() < rect.height())) {
         clip = alignStoredClip(storedRect, stored);
-        const QSize preOut = (t & QImageIOHandler::TransformationRotate90) ? out.transposed() : out;
-        const double fx = double(preOut.width()) / qMax(1, storedRect.width());
-        const double fy = double(preOut.height()) / qMax(1, storedRect.height());
+        const double fx = double(scaledStored.width()) / qMax(1, storedRect.width());
+        const double fy = double(scaledStored.height()) / qMax(1, storedRect.height());
         scaledStored = QSize(qMax(1, int(std::lround(clip.width() * fx))),
                              qMax(1, int(std::lround(clip.height() * fy))));
-        int denom = qMin(clip.width() / scaledStored.width(), clip.height() / scaledStored.height());
-        if (denom >= 8)
-            denom = 8;
-        else if (denom >= 4)
-            denom = 4;
-        else if (denom >= 2)
-            denom = 2;
-        else
-            denom = 1;
+        const int most = qMin(clip.width() / scaledStored.width(), clip.height() / scaledStored.height());
+        const int denom = most >= 8 ? 8 : most >= 4 ? 4 : most >= 2 ? 2 : 1;
         const qint64 alloc = (qint64(clip.width()) / denom) * (qint64(clip.height()) / denom);
         const int copies = t == QImageIOHandler::TransformationNone ? 1 : 2;
         if (alloc * copies > kMaxWholeDecodePixels)
@@ -512,15 +451,16 @@ QImage decodeWithReader(const QString &path, const QRect &req, const QSize &maxO
     if (img.size() == oriented)
         img = img.copy(rect);
     else if (clip != storedRect) {
-        const QRect alignedShown = mapStoredRect(clip, stored.width(), stored.height(), t);
-        const QRect exactShown = mapStoredRect(storedRect, stored.width(), stored.height(), t);
+        const QRect alignedShown = mapCorners(clip, [&](int x, int y) {
+            return storedToDisplayed(x, y, stored.width(), stored.height(), t);
+        });
         if (alignedShown.width() > 0 && alignedShown.height() > 0 && img.width() > 0) {
             const double sx = double(img.width()) / alignedShown.width();
             const double sy = double(img.height()) / alignedShown.height();
-            const QRect crop(int(std::floor((exactShown.left() - alignedShown.left()) * sx)),
-                             int(std::floor((exactShown.top() - alignedShown.top()) * sy)),
-                             qMax(1, int(std::lround(exactShown.width() * sx))),
-                             qMax(1, int(std::lround(exactShown.height() * sy))));
+            const QRect crop(int(std::floor((rect.left() - alignedShown.left()) * sx)),
+                             int(std::floor((rect.top() - alignedShown.top()) * sy)),
+                             qMax(1, int(std::lround(rect.width() * sx))),
+                             qMax(1, int(std::lround(rect.height() * sy))));
             img = img.copy(crop.intersected(img.rect()));
         }
     }
@@ -538,6 +478,21 @@ QSize regionOutputSize(const QSize &rect, const QSize &maxOut) {
     if (maxOut.width() > 0 && maxOut.height() > 0)
         s = qMin(1.0, qMin(double(maxOut.width()) / rect.width(), double(maxOut.height()) / rect.height()));
     return {qMax(1, int(std::lround(rect.width() * s))), qMax(1, int(std::lround(rect.height() * s)))};
+}
+
+bool looksLikeHeif(const QByteArray &head) {
+    if (head.size() < 12 || head.mid(4, 4) != "ftyp")
+        return false;
+    static const QByteArray brands[] = {"heic", "heix", "hevc", "hevx", "heim", "heis", "hevm",
+                                        "hevs", "mif1", "msf1", "avif", "avis"};
+    // Compatible brands follow the major brand and its minor version.
+    const quint32 boxSize = qFromBigEndian<quint32>(head.constData());
+    const qsizetype end = (boxSize >= 16 && boxSize < quint32(head.size())) ? qsizetype(boxSize) : head.size();
+    for (qsizetype off = 8; off + 4 <= end; off += off == 8 ? 8 : 4) {
+        if (std::find(std::begin(brands), std::end(brands), head.mid(off, 4)) != std::end(brands))
+            return true;
+    }
+    return false;
 }
 
 bool hasTiledHeif() {
@@ -586,7 +541,7 @@ qint64 cachedTileBytes() {
 
 QSize orientedSize(const QString &path) {
 #ifdef CHITRA_HAVE_LIBHEIF
-    if (looksLikeHeif(path)) {
+    if (isHeif(path)) {
         if (const auto file = openHeif(path))
             return {int(file->tiling.image_width), int(file->tiling.image_height)};
     }
@@ -604,7 +559,7 @@ QImage decodeRegion(const QString &path, const QRect &rect, const QSize &maxOut,
     if (rect.isEmpty())
         return {};
 #ifdef CHITRA_HAVE_LIBHEIF
-    if (looksLikeHeif(path)) {
+    if (isHeif(path)) {
         if (const auto file = openHeif(path))
             return decodeHeifRegion(file, rect, maxOut, cancelled);
     }

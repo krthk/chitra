@@ -1,7 +1,6 @@
-// Minimal EXIF reader for the info panel (F1.4): camera and exposure tags from a JPEG's
-// APP1 segment, and the capture time for files added to iCloud (F3.7). Apple keeps these in the thumbnail and display JPEG derivatives, so the
-// panel reads the cached thumbnail instead of downloading the original.
-// Not thread-affine; call it off the GUI thread (it reads the file).
+// Camera and exposure tags and the capture time from a JPEG's APP1 segment, for the info panel (F1.4) and files added
+// to iCloud (F3.7). Apple keeps them in the thumbnail and display derivatives, so no original is downloaded for them.
+// Reads the file: not on the GUI thread.
 
 #pragma once
 

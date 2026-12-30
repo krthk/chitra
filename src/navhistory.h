@@ -1,9 +1,5 @@
-// Browser-style back/forward history of where the user has been (views, photos, the map).
-//
-// Entries describe a place, not how to get there: the view and its filter, the grid's
-// position by photo identity, the open photo, the map's viewport. The current entry is
-// refreshed each time the user leaves it, so scrolling, focus moves and viewer steps update
-// it in place instead of adding steps. Session-only: nothing is written to disk.
+// Browser-style back/forward history of where the user has been. An entry describes a place, by photo identity. The
+// current one is refreshed when the user leaves it, so scrolling and viewer steps add none. Nothing is written to disk.
 #pragma once
 
 #include <QString>
@@ -17,17 +13,9 @@
 
 namespace chitra {
 
-struct NavEntry {
-    QString view = QStringLiteral("all"); // all | favorites | album | search | map
-    QString sourceId;
-    QString albumSourceId;
-    QString albumId;
-    QString albumTitle;
-    SearchResultPtr search; // of the search view
-    QString granularity = QStringLiteral("days");
-
-    // Grid position: the photo at the top of the grid (Days/All) and the focused photo, by
-    // identity so photos synced in above them don't shift where Back lands.
+// A grid position: the photo at the top of the grid (Days/All) and the focused photo, by
+// identity so photos synced in above them don't shift where Back lands.
+struct GridPlace {
     AssetLocator top;
     int topInDay = -1;        // its place among the photos of its day, for while they load
     bool topIsHeader = false; // the heading of its day is at the top
@@ -36,6 +24,16 @@ struct NavEntry {
     // The date at the top of Years/Months.
     int topYear = 0;
     int topMonth = 0;
+};
+
+struct NavEntry : GridPlace {
+    QString view = QStringLiteral("all"); // all | favorites | album | search | map
+    QString sourceId;
+    QString albumSourceId;
+    QString albumId;
+    QString albumTitle;
+    SearchResultPtr search; // of the search view
+    QString granularity = QStringLiteral("days");
 
     // The open photo. From the grid, ←/→ walk the grid again once it has loaded; from Places,
     // they walk the same list of photos it was opened with.

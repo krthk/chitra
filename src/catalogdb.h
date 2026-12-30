@@ -206,13 +206,13 @@ private:
     // tell the user when it can't, or empty. Holds m_mutex.
     QString migrateLocked(const QVector<MigrationStep> &steps, const QString &loadErr,
                           const std::function<QString()> &beforeUpgrade);
+    // Closes what open left; false.
+    bool closeFailedLocked(const QString &message, QString *errorOut);
+    // Opens the file and reads the versions of this build's schema and its own; what went wrong, or empty.
+    QString openAtLocked(int flags, QVector<MigrationStep> *steps, int *version);
     bool execSql(const char *sql, QString *errorOut = nullptr);
     bool hasSharedAlbumsSourceLocked() const;
-    sqlite3_stmt *prepareKeptLocked(sqlite3_stmt *&kept, const char *sql) const;
     int countAlbumAssets(const CatalogFilter &filter) const;
-    // Notes a failure for readFailed(). result: of a prepare, or of the finalize (or reset) after a
-    // statement's steps, which returns the error they ended with.
-    bool readOkLocked(int result) const;
 
     QString m_dbPath;
     QString m_migrationsDir;
