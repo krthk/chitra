@@ -123,11 +123,8 @@ chitra::SnapshotPtr snapshotOf(QVector<Shot> own, const QVector<Shot> &nearby, b
         std::sort(own.begin(), own.end(), [](const Shot &a, const Shot &b) { return a.day != b.day ? a.day > b.day : a.id > b.id; });
     chitra::SnapshotPtr snap = chitra::makeSnapshot();
     const auto add = [&](const Shot &shot) {
-        chitra::LightAsset a;
-        a.sourceId = "icloud";
-        a.assetId = QStringLiteral("p%1").arg(shot.id, 5, 10, QLatin1Char('0'));
-        a.localDay = shot.day;
-        a.captureEpochMs = qint64(shot.day) * 100000 + shot.id;
+        auto a = fixtures::asset(QStringLiteral("p%1").arg(shot.id, 5, 10, QLatin1Char('0')), {}, shot.day,
+                                 qint64(shot.day) * 100000 + shot.id);
         snap->add(a);
     };
     for (const Shot &shot : own)

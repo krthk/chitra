@@ -1375,10 +1375,7 @@ private slots:
 
         // An upgrade that fails (here 017 finds what it adds there already) changes nothing, and says
         // where the backup is (#704).
-        sqlite3 *raw = nullptr;
-        QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &raw), SQLITE_OK);
-        QCOMPARE(sqlite3_exec(raw, "PRAGMA user_version = 16;", nullptr, nullptr, nullptr), SQLITE_OK);
-        sqlite3_close(raw);
+        QVERIFY(execSql(dbPath, "PRAGMA user_version = 16;"));
         const QByteArray old = snapshot();
         QCOMPARE(run({"search", "--json"}), 1);
         QVERIFY(out.isEmpty());

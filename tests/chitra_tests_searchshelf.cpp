@@ -737,20 +737,13 @@ private slots:
     void removingTheLibraryForgetsTheShelf() {
         ShelfLibrary library;
         QVERIFY(library.make());
-        const QString sidecar = library.dir.filePath("fake-sync");
-        QVERIFY(write(sidecar, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "def emit(**event): print(json.dumps(event), flush=True)\n"
-            "for line in sys.stdin:\n"
-            "    cmd = json.loads(line).get('cmd')\n"
-            "    if cmd == 'auth_resume': emit(event='auth_state', state='authenticated')\n"
-            "    elif cmd == 'sign_out':\n"
-            "        emit(event='library_cleared')\n"
-            "        emit(event='auth_state', state='needs_login')\n"
-            "    elif cmd == 'shutdown': break\n")));
-        QVERIFY(QFile::setPermissions(sidecar, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        library.opts.syncExecutable = standIn(sidecar);
+        library.opts.syncExecutable = fakeSidecar(library.dir.path(), R"PY(
+def sign_out(msg):
+    emit('library_cleared')
+    auth('needs_login', apple_id='')
+serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
+)PY");
+        QVERIFY(!library.opts.syncExecutable.isEmpty());
         library.opts.autoStartICloud = true;
         const QString ini = QDir(library.opts.dataDir).filePath("settings.ini");
         {

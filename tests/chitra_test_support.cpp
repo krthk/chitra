@@ -51,13 +51,8 @@ bool DownloadHarness::init(const QString &auth) {
             return false;
         qint64 capture = 1760000010000LL;
         auto make = [&](const QString &source, const QString &id, const QString &file, bool video) {
-            chitra::LightAsset a;
-            a.sourceId = source;
-            a.assetId = id;
-            a.filename = file;
-            a.flags = video ? chitra::FlagVideo : chitra::FlagNone;
-            a.captureEpochMs = capture--;
-            a.localDay = 20251009;
+            auto a = fixtures::asset(id, file, 20251009, capture--, video ? chitra::FlagVideo : chitra::FlagNone,
+                                     source);
             a.width = 8;
             a.height = 8;
             return a;
@@ -86,59 +81,27 @@ bool DownloadHarness::init(const QString &auth) {
     }
     chitra::Backend::Options opts = backendOptions(dir);
     if (!auth.isEmpty()) {
-        const QString fakeSync = dir.filePath("fake-sync");
-        if (!write(control(), "") || !write(dir.filePath("auth"), auth.toUtf8()) || !write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, shutil, sys, threading, time\n"
-            "from pathlib import Path\n"
-            "args = sys.argv[1:]\n"
-            "cache_dir = Path(args[args.index('--cache-dir') + 1])\n"
-            "here = Path(__file__).parent\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "def act(cmd, *rest):\n"
-            "    if cmd == 'ready':\n"
-            "        source, aid, tier = rest\n"
-            "        rel = tier + '/dd/ee/' + aid + '.png'\n"
-            "        p = cache_dir / rel\n"
-            "        p.parent.mkdir(parents=True, exist_ok=True)\n"
-            "        shutil.copyfile(here / 'pixel.png', p)\n"
-            "        emit({'event': 'asset_ready', 'source_id': source, 'asset_id': aid, 'tier': tier,\n"
-            "              'cache_key': source + '|' + aid, 'rel_path': rel})\n"
-            "    elif cmd == 'auth':\n"
-            "        emit({'event': 'auth_state', 'state': rest[0], 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "def follow():\n"
-            "    with (here / 'control').open() as f:\n"
-            "        while True:\n"
-            "            line = f.readline()\n"
-            "            if line:\n"
-            "                act(*line.split())\n"
-            "            else:\n"
-            "                time.sleep(0.01)\n"
-            "for line in sys.stdin:\n"
-            "    with (here / 'commands').open('a') as log:\n"
-            "        log.write(line)\n"
-            "    msg = json.loads(line)\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        threading.Thread(target=follow, daemon=True).start()\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True, 'video_streaming': True})\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        state = (here / 'auth').read_text().strip()\n"
-            "        if state != 'resuming':\n"
-            "            act('auth', state)\n"
-            "    elif cmd == 'open_video':\n"
-            "        aid = msg.get('asset_id')\n"
-            "        emit({'event': 'video_stream_failed', 'request_id': msg.get('request_id'),\n"
-            "              'source_id': 'icloud_shared' if aid.startswith('sh-') else 'icloud', 'asset_id': aid})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        break\n")))
-            return false;
-        if (!QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        if (!write(control(), "") || !write(dir.filePath("auth"), auth.toUtf8()))
             return false;
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def act(cmd, *rest):
+    if cmd == 'ready':
+        source, asset, tier = rest
+        ready(asset, tier, (here / 'pixel.png').read_bytes(), source)
+    elif cmd == 'auth':
+        auth(rest[0])
+def auth_resume(msg):
+    follow(act)
+    state = (here / 'auth').read_text().strip()
+    if state != 'resuming':
+        auth(state)
+def open_video(msg):
+    asset = msg.get('asset_id')
+    emit('video_stream_failed', request_id=msg.get('request_id'),
+         source_id='icloud_shared' if asset.startswith('sh-') else 'icloud', asset_id=asset)
+serve(log='commands', hello={'video_streaming': True}, auth_resume=auth_resume, open_video=open_video)
+)PY");
     }
     backend = std::make_unique<chitra::Backend>(opts, &picker);
     provider.reset(backend->createImageProvider());

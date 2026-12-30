@@ -1257,39 +1257,21 @@ private slots:
                  QString("raw hint"));
 
         // End-to-end JSONL dispatch through a fake sidecar into Backend + live retranslation.
-        const QString fakeSync = dir.filePath("fake-auth-sync");
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "def send(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        send({'event': 'hello', 'id': msg.get('id'), 'protocol': 8, 'ok': True})\n"
-            "        send({'event': 'auth_state', 'state': 'adp_blocked', 'apple_id': 'a@example.com',\n"
-            "              'hint': 'raw adp hint', 'hint_code': 'adp_web_access'})\n"
-            "    elif cmd == 'auth_login':\n"
-            "        if msg.get('password') == 'crash':\n"
-            "            sys.exit(3)\n"
-            "        if msg.get('password') == 'bad':\n"
-            "            send({'event': 'error', 'code': 'auth', 'reason': 'invalid_credentials',\n"
-            "                  'message': 'raw cred error'})\n"
-            "        else:\n"
-            "            send({'event': 'error', 'code': 'auth', 'reason': 'future_reason',\n"
-            "                  'message': 'unmapped sidecar message'})\n"
-            "            send({'event': 'auth_state', 'state': 'needs_login', 'hint': 'raw custom hint',\n"
-            "                  'hint_code': 'future_hint_code'})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        send({'event': 'shutdown', 'id': msg.get('id'), 'ok': True})\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-
         chitra::Backend::Options opts = backendOptions(dir);
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def auth_login(msg):
+    if msg.get('password') == 'crash':
+        sys.exit(3)
+    if msg.get('password') == 'bad':
+        emit('error', code='auth', reason='invalid_credentials', message='raw cred error')
+    else:
+        emit('error', code='auth', reason='future_reason', message='unmapped sidecar message')
+        auth('needs_login', apple_id='', hint='raw custom hint', hint_code='future_hint_code')
+serve(hello={'protocol': 8}, auth_login=auth_login, auth_resume=lambda msg: auth(
+    'adp_blocked', apple_id='a@example.com', hint='raw adp hint', hint_code='adp_web_access'))
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         FakeFilePicker picker;
         chitra::Backend backend(opts, &picker);
         QObject::connect(&translator, &Translator::changed, &backend, &chitra::Backend::reformatDates);
@@ -1899,12 +1881,9 @@ private slots:
         QTemporaryDir dir;
         auto opts = backendOptions(dir);
         QVERIFY(QDir().mkpath(opts.dataDir));
-        const QString script = dir.filePath("upload.py");
-        QVERIFY(QFile::copy(sourcePath("tests/upload_sidecar.py"), script));
-        QVERIFY(QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        qputenv("CHITRA_TEST_SYNC_SRC", QFileInfo(sourcePath("sync/src/chitra_sync/db.py")).absolutePath().toUtf8() + "/..");
         opts.autoStartICloud = true; // online, as the app runs
-        opts.syncExecutable = standIn(script);
+        opts.syncExecutable = copiedSidecar(dir, "upload_sidecar.py", "upload.py");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         const QByteArray savedOffline = qgetenv("CHITRA_OFFLINE"); // the QA runner sets it
         qunsetenv("CHITRA_OFFLINE");
         const auto restoreOffline = qScopeGuard([&] {

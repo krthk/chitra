@@ -31,6 +31,21 @@ inline QString cacheRootFor(const chitra::CatalogDb &db) {
     return QDir(QFileInfo(db.dbPath()).absolutePath() + QStringLiteral("/../cache")).absolutePath();
 }
 
+// A photo of the iCloud library (or of another source). What a test needs besides, it sets;
+// the rest stays as in a bare LightAsset.
+inline chitra::LightAsset asset(const QString &id, const QString &filename = {}, int localDay = 0,
+                                qint64 captureMs = 0, quint8 flags = chitra::FlagNone,
+                                const QString &sourceId = QStringLiteral("icloud")) {
+    chitra::LightAsset a;
+    a.sourceId = sourceId;
+    a.assetId = id;
+    a.filename = filename;
+    a.localDay = localDay;
+    a.captureEpochMs = captureMs;
+    a.flags = flags;
+    return a;
+}
+
 // Replaces sourceId's photos with `assets`, as a sync that saw the others go would: listed
 // rows are upserted (columns set elsewhere, such as is_hidden, are kept). Each
 // asset with a file in `files` (asset id -> path) gets that file cached as it would be once

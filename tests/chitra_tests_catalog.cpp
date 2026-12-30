@@ -416,11 +416,7 @@ private slots:
         QString err;
         QVERIFY2(db.open(&err), qPrintable(err));
 
-        chitra::SourceInfo src;
-        src.sourceId = "icloud";
-        src.kind = "icloud";
-        src.label = "Photos";
-        QVERIFY(db.upsertSource(src));
+        QVERIFY(db.upsertSource({"icloud", "icloud", "Photos", {}}));
 
         QVector<chitra::LightAsset> items;
         for (int i = 0; i < 3; ++i) {
@@ -457,9 +453,7 @@ private slots:
         QVector<chitra::LightAsset> items;
         items.reserve(50000);
         for (int i = 0; i < 50000; ++i) {
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = QString::number(i);
+            auto a = fixtures::asset(QString::number(i));
             const int dayOffset = i / 50; // 1,000 distinct days
             const QDate d = QDate(2026, 12, 9).addDays(-dayOffset);
             a.localDay = d.year() * 10000 + d.month() * 100 + d.day();
@@ -492,11 +486,7 @@ private slots:
     void photoRowModelAppendsWithoutReset() {
         QVector<chitra::LightAsset> initial;
         for (int i = 0; i < 4; ++i) {
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = QString("new_%1").arg(i);
-            a.localDay = 20261209;
-            a.captureEpochMs = 1700001000000LL - i * 1000;
+            auto a = fixtures::asset(QString("new_%1").arg(i), {}, 20261209, 1700001000000LL - i * 1000);
             initial.push_back(a);
         }
 
@@ -511,11 +501,7 @@ private slots:
         // Append an older day (as newest-first crawl does): must use rowsInserted, NEVER modelReset!
         QVector<chitra::LightAsset> expanded = initial;
         for (int i = 0; i < 3; ++i) {
-            chitra::LightAsset a;
-            a.sourceId = "icloud";
-            a.assetId = QString("old_%1").arg(i);
-            a.localDay = 20261208;
-            a.captureEpochMs = 1700000000000LL - i * 1000;
+            auto a = fixtures::asset(QString("old_%1").arg(i), {}, 20261208, 1700000000000LL - i * 1000);
             expanded.push_back(a);
         }
         model.setAssets(expanded);
@@ -529,11 +515,8 @@ private slots:
         QVector<chitra::LightAsset> items;
         auto pushDay = [&](int localDay, int count) {
             for (int i = 0; i < count; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = QStringLiteral("icloud");
-                a.assetId = QStringLiteral("%1_%2").arg(localDay).arg(i);
-                a.localDay = localDay;
-                a.captureEpochMs = static_cast<qint64>(localDay) * 10000LL - i;
+                auto a = fixtures::asset(QStringLiteral("%1_%2").arg(localDay).arg(i), {}, localDay,
+                                         static_cast<qint64>(localDay) * 10000LL - i);
                 items.push_back(std::move(a));
             }
         };
@@ -572,11 +555,8 @@ private slots:
         while (items.size() < kAssets) {
             const int perDay = qMin(1 + (dayIndex * 37) % 120, kAssets - int(items.size()));
             for (int k = 0; k < perDay; ++k) {
-                chitra::LightAsset a;
-                a.sourceId = QStringLiteral("icloud");
-                a.assetId = QString::number(items.size());
-                a.localDay = dayNumber(day);
-                a.captureEpochMs = qint64(dayIndex) * -86400000LL - k;
+                auto a = fixtures::asset(QString::number(items.size()), {}, dayNumber(day),
+                                         qint64(dayIndex) * -86400000LL - k);
                 items.push_back(std::move(a));
             }
             day = day.addDays(-1 - (dayIndex % 3));
@@ -1060,10 +1040,8 @@ private slots:
     // change what an older snapshot shows, nor pile up arenas.
     void mergedSnapshotsShareTheirText() {
         const auto photo = [](const char *source, int n) {
-            chitra::LightAsset a;
-            a.sourceId = source;
-            a.assetId = QString("p%1").arg(n, 6, 10, QLatin1Char('0'));
-            a.filename = QString("IMG_%1.HEIC").arg(n);
+            auto a = fixtures::asset(QString("p%1").arg(n, 6, 10, QLatin1Char('0')), QString("IMG_%1.HEIC").arg(n),
+                                     0, 0, chitra::FlagNone, source);
             a.thumbChecksum = QString(500, QLatin1Char('t')) + a.assetId;
             a.originalChecksum = "o-" + a.assetId;
             if (n % 7 == 0)
@@ -1915,35 +1893,29 @@ private slots:
         const QString dbPath = dir.filePath("data/catalog.db");
         QVERIFY(seedICloudCatalog(dbPath, syncRows("a", QDate(2026, 11, 30), 3, 2)));
         chitra::Backend::Options opts = backendOptions(dir);
-        opts.syncExecutable = dir.filePath("fake-sync");
         opts.autoStartICloud = true;
         // Runs steps-N.json at the Nth sync_start: events, and SQL that no event reports.
-        QVERIFY(write(opts.syncExecutable, "#!/usr/bin/env python3\n"
-            "import json, sqlite3, sys\n"
-            "from pathlib import Path\n"
-            "n = 0\n"
-            "for line in sys.stdin:\n"
-            "    cmd = json.loads(line).get('cmd')\n"
-            "    if cmd == 'auth_resume':\n"
-            "        print(json.dumps({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'qa@example.com'}), flush=True)\n"
-            "    elif cmd == 'sync_start':\n"
-            "        n += 1\n"
-            "        steps = Path(sys.argv[0]).with_name('steps-%d.json' % n)\n"
-            "        for step in json.loads(steps.read_text()) if steps.exists() else []:\n"
-            "            if 'sql' in step:\n"
-            "                db = sqlite3.connect('" + dbPath.toUtf8() + "', timeout=30)\n"
-            "                db.executescript(step['sql'])\n"
-            "                db.close()\n"
-            "            elif 'exit' in step: sys.exit(1)\n"
-            "            else: print(json.dumps(step), flush=True)\n"
-            "    elif cmd == 'fetch_assets':\n"
-            "        ask = json.loads(line)\n"
-            "        for asset in ask['asset_ids'] if ask['tier'] == 'preview_source' else []:\n"
-            "            with open(Path(sys.argv[0]).with_name('previews'), 'a') as log: log.write(asset + '\\n')\n"
-            "            print(json.dumps({'event': 'asset_failed', 'source_id': 'icloud', 'asset_id': asset, 'tier': 'preview_source'}), flush=True)\n"
-            "    elif cmd == 'shutdown': break\n"));
-        QVERIFY(QFile::setPermissions(opts.syncExecutable, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-        opts.syncExecutable = standIn(opts.syncExecutable);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+import sqlite3
+n = 0
+def sync_start(msg):
+    global n
+    n += 1
+    steps = here / ('steps-%d.json' % n)
+    for step in json.loads(steps.read_text()) if steps.exists() else []:
+        if 'sql' in step:
+            db = sqlite3.connect(here / 'data/catalog.db', timeout=30)
+            db.executescript(step['sql'])
+            db.close()
+        elif 'exit' in step: sys.exit(1)
+        else: emit(**step)
+def fetch(msg):
+    for asset in msg['asset_ids'] if msg['tier'] == 'preview_source' else []:
+        note('previews', asset)
+        emit('asset_failed', source_id='icloud', asset_id=asset, tier='preview_source')
+serve(auth_resume=lambda msg: auth(apple_id='qa@example.com'), sync_start=sync_start, fetch_assets=fetch)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         const auto phase = [](const char *name) { return QJsonObject{{"event", "sync_progress"}, {"phase", name}, {"synced", 0}, {"total", 0}}; };
         const auto pass = [](const char *name, int done, int total) {
             return QJsonObject{{"event", "background_progress"}, {"phase", name}, {"done", done}, {"total", total}};
@@ -2625,13 +2597,8 @@ private slots:
             QVERIFY(db.upsertSource(shared));
 
             auto makeAsset = [](const QString &sid, const QString &aid, int day, qint64 ts, bool fav) {
-                chitra::LightAsset a;
-                a.sourceId = sid;
-                a.assetId = aid;
-                a.filename = aid + ".jpg";
-                a.localDay = day;
-                a.captureEpochMs = ts;
-                a.flags = fav ? chitra::FlagFavorite : chitra::FlagNone;
+                auto a = fixtures::asset(aid, aid + ".jpg", day, ts, fav ? chitra::FlagFavorite : chitra::FlagNone,
+                                         sid);
                 a.width = 400;
                 a.height = 300;
                 return a;
@@ -2705,12 +2672,8 @@ private slots:
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
             auto makeAsset = [](const QString &sid, const QString &aid, int n) {
-                chitra::LightAsset a;
-                a.sourceId = sid;
-                a.assetId = aid;
-                a.filename = aid + ".jpg";
-                a.localDay = 20260600 + n;
-                a.captureEpochMs = 1780272000000LL + n * 86400000LL;
+                auto a = fixtures::asset(aid, aid + ".jpg", 20260600 + n, 1780272000000LL + n * 86400000LL,
+                                         chitra::FlagNone, sid);
                 a.width = 400;
                 a.height = 300;
                 return a;
@@ -2808,12 +2771,9 @@ private slots:
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVector<chitra::LightAsset> assets;
             for (const char *id : {"mine", "mine-deleted-1", "mine-deleted-2", "ours", "ours-deleted"}) {
-                chitra::LightAsset a;
-                a.sourceId = "icloud";
-                a.assetId = id;
+                auto a = fixtures::asset(id, {}, 20200101 + int(assets.size()),
+                                         1577836800000LL + assets.size() * 86400000LL);
                 a.filename = a.assetId + ".jpg";
-                a.localDay = 20200101 + int(assets.size());
-                a.captureEpochMs = 1577836800000LL + assets.size() * 86400000LL;
                 a.width = 400;
                 a.height = 300;
                 assets << a;
@@ -2858,11 +2818,7 @@ private slots:
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
             auto makeAsset = [](const QString &sid, const QString &aid, int n) {
-                chitra::LightAsset a;
-                a.sourceId = sid;
-                a.assetId = aid;
-                a.filename = aid + ".jpg";
-                a.localDay = 20200100 + n;
+                auto a = fixtures::asset(aid, aid + ".jpg", 20200100 + n, 0, chitra::FlagNone, sid);
                 a.captureEpochMs = 1577836800000LL + n * 86400000LL; // January 2020
                 a.width = 400;
                 a.height = 300;
@@ -2997,11 +2953,7 @@ private slots:
             QVERIFY(db.upsertSource({"icloud", "icloud", "iCloud Photos", "{}", 0, 0}));
             QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
             auto makeAsset = [](const QString &sid, const QString &aid, int n) {
-                chitra::LightAsset a;
-                a.sourceId = sid;
-                a.assetId = aid;
-                a.filename = aid + ".jpg";
-                a.localDay = 20200100 + n;
+                auto a = fixtures::asset(aid, aid + ".jpg", 20200100 + n, 0, chitra::FlagNone, sid);
                 a.captureEpochMs = 1577836800000LL + n * 86400000LL; // January 2020
                 a.width = 400;
                 a.height = 300;
@@ -3498,15 +3450,12 @@ private slots:
         auto addDay = [&](int year, int month, int day, int count, bool fav) {
             const qint64 baseMs = QDateTime(QDate(year, month, day), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
             for (int i = 0; i < count; ++i) {
-                chitra::LightAsset a;
-                a.sourceId = QStringLiteral("icloud");
-                a.assetId = QStringLiteral("%1-%2-%3-%4").arg(year).arg(month).arg(day).arg(i);
-                a.filename = QStringLiteral("IMG_%1.HEIC").arg(i);
-                a.localDay = year * 10000 + month * 100 + day;
-                a.captureEpochMs = baseMs - i * 1000;
+                auto a = fixtures::asset(QStringLiteral("%1-%2-%3-%4").arg(year).arg(month).arg(day).arg(i),
+                                         QStringLiteral("IMG_%1.HEIC").arg(i), year * 10000 + month * 100 + day,
+                                         baseMs - i * 1000,
+                                         (fav && i == 0) ? chitra::FlagFavorite : chitra::FlagNone);
                 a.width = 4032;
                 a.height = 3024;
-                a.flags = (fav && i == 0) ? chitra::FlagFavorite : chitra::FlagNone;
                 assets.push_back(a);
             }
         };
@@ -3571,12 +3520,9 @@ private slots:
         chitra::PhotoRowModel model;
         model.setColumns(4);
         auto asset = [](int year, int month, int day, int i) {
-            chitra::LightAsset a;
-            a.sourceId = QStringLiteral("icloud");
-            a.assetId = QStringLiteral("%1-%2-%3-%4").arg(year).arg(month).arg(day).arg(i);
-            a.filename = QStringLiteral("IMG_%1.HEIC").arg(i);
-            a.localDay = year * 10000 + month * 100 + day;
-            a.captureEpochMs = QDateTime(QDate(year, month, day), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000;
+            auto a = fixtures::asset(QStringLiteral("%1-%2-%3-%4").arg(year).arg(month).arg(day).arg(i),
+                                     QStringLiteral("IMG_%1.HEIC").arg(i), year * 10000 + month * 100 + day,
+                                     QDateTime(QDate(year, month, day), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch() - i * 1000);
             a.width = 4032;
             a.height = 3024;
             return a;
@@ -3910,12 +3856,8 @@ private slots:
             QVERIFY(db.open());
             for (const QString &sid : {QString("icloud"), QString("icloud_shared")}) {
                 QVERIFY(db.upsertSource({sid, sid, sid, "{}", 0, 0}));
-                chitra::LightAsset asset;
-                asset.sourceId = sid;
-                asset.assetId = sid + "-cover";
-                asset.filename = "cover.jpg";
-                asset.captureEpochMs = 1700000000000LL;
-                asset.localDay = 20231114;
+                auto asset = fixtures::asset(sid + "-cover", "cover.jpg", 20231114, 1700000000000LL,
+                                             chitra::FlagNone, sid);
                 chitra::LightAsset cached = asset;
                 cached.assetId = sid + "-cached";
                 QVERIFY(fixtures::seedAssets(db, sid, {asset, cached}));
@@ -3931,23 +3873,11 @@ private slots:
             }
         }
         const QString logPath = dir.filePath("requests.jsonl");
-        const QString mock = dir.filePath("mock-sync");
-        QVERIFY(write(mock, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "from pathlib import Path\n"
-            "args = sys.argv[1:]\n"
-            "log = Path(args[args.index('--db') + 1]).parent.parent / 'requests.jsonl'\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    if msg.get('cmd') == 'auth_resume':\n"
-            "        print(json.dumps({'event':'auth_state','state':'authenticated'}), flush=True)\n"
-            "    elif msg.get('cmd') == 'fetch_assets':\n"
-            "        with log.open('a') as f: f.write(json.dumps(msg) + '\\n')\n"
-            "    elif msg.get('cmd') == 'shutdown':\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(mock, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        opts.syncExecutable = standIn(mock);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+def fetch(msg): note('requests.jsonl', json.dumps(msg))
+serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
+)PY");
+        QVERIFY(!opts.syncExecutable.isEmpty());
         opts.autoStartICloud = true;
         chitra::Backend backend(opts, new FakeFilePicker);
         // Which threads look photos up in the catalog.
@@ -3997,12 +3927,7 @@ private slots:
             QVERIFY(db.upsertSource({"icloud_shared", "icloud_shared", "Shared Albums", "{}", 0, 0}));
 
             auto mk = [](const QString &sid, const QString &aid, int day, qint64 ts) {
-                chitra::LightAsset a;
-                a.sourceId = sid;
-                a.assetId = aid;
-                a.filename = aid + ".jpg";
-                a.localDay = day;
-                a.captureEpochMs = ts;
+                auto a = fixtures::asset(aid, aid + ".jpg", day, ts, chitra::FlagNone, sid);
                 a.width = 400;
                 a.height = 300;
                 return a;
@@ -4086,28 +4011,10 @@ private slots:
 
         // The album lists come from the background catalog read: the GUI never queries
         // SQLite for them. A fake sidecar announces album changes the way chitra-sync does.
-        const QString fakeSync = dir.filePath("fake-sync");
-        QVERIFY(write(fakeSync, QByteArray(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "def emit(obj):\n"
-            "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
-            "    sys.stdout.flush()\n"
-            "for line in sys.stdin:\n"
-            "    msg = json.loads(line)\n"
-            "    cmd = msg.get('cmd')\n"
-            "    if cmd == 'hello':\n"
-            "        emit({'event': 'hello', 'id': msg.get('id'), 'ok': True})\n"
-            "    elif cmd == 'auth_resume':\n"
-            "        emit({'event': 'auth_state', 'state': 'authenticated', 'apple_id': 'test@example.com', 'hint': ''})\n"
-            "    elif cmd == 'sync_start':\n"
-            "        emit({'event': 'albums_updated'})\n"
-            "    elif cmd == 'shutdown':\n"
-            "        emit({'event': 'shutdown', 'ok': True})\n"
-            "        break\n")));
-        QVERIFY(QFile::setPermissions(fakeSync, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         opts.autoStartICloud = true;
-        opts.syncExecutable = standIn(fakeSync);
+        opts.syncExecutable = fakeSidecar(dir.path(), R"PY(
+serve(sync_start=lambda msg: emit('albums_updated'))
+)PY");
         chitra::Backend reloaded(opts, new FakeFilePicker);
         QCOMPARE(reloaded.albumSortOrder(), QString("name_asc"));
         QTRY_COMPARE(ids(reloaded.userAlbums()), QStringList({"u-empty", "u-beta", "f-trips", "u-mid", "u-zebra"}));

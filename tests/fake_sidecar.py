@@ -7,9 +7,11 @@ says only what its test needs beyond a signed-in sidecar that greets, resumes an
 """
 
 import json
+import os
 from pathlib import Path
 import sys
 import threading
+import time
 
 args = sys.argv[1:]
 here = Path(sys.argv[0]).parent
@@ -53,3 +55,50 @@ def serve(state="authenticated", log=None, hello=None, **handlers):
             auth(state)
         if cmd == "shutdown":
             break
+
+
+def note(name, line):
+    """Appends a line to a file in the script's folder."""
+    with (here / name).open("a") as out:
+        out.write(line + "\n")
+
+
+def follow(act):
+    """From now on, calls act(*words) for each line the test appends to the `control` file. Only
+    the first call starts it, so a handler may call this each time."""
+    if follow.started:
+        return
+    follow.started = True
+    def run():
+        with (here / "control").open() as lines:
+            while True:
+                if line := lines.readline():
+                    act(*line.split())
+                else:
+                    time.sleep(0.01)
+    threading.Thread(target=run, daemon=True).start()
+
+
+follow.started = False
+
+
+def gated(fetched):
+    """A sidecar that downloads only when told: each fetch_assets is noted in `fetches`, and
+    `control` takes `ready ID [TIER]` (fetched(id, tier) gives the bytes and the suffix),
+    `fail ID [TIER]`, `auth STATE` and `crash`."""
+    def act(cmd, arg="", tier="original"):
+        if cmd == "ready":
+            data, suffix = fetched(arg, tier)
+            ready(arg, tier, data, suffix=suffix)
+        elif cmd == "fail":
+            emit("asset_failed", asset_id=arg, tier=tier, reason="CDN said no")
+        elif cmd == "auth":
+            auth(arg)
+        elif cmd == "crash":
+            os._exit(3)
+
+    def fetch(msg):
+        for asset in msg.get("asset_ids", []):
+            note("fetches", f"{msg.get('tier')} {asset}")
+
+    serve(auth_resume=lambda msg: (auth(), follow(act)), fetch_assets=fetch)
