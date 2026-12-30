@@ -10,6 +10,7 @@
 
 #include <QAbstractListModel>
 #include <QObject>
+#include <QPointF>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
@@ -251,6 +252,8 @@ public:
     // the map data has twice is listed once.
     Q_INVOKABLE QVariantList searchPlaces(const QString &query) const;
     Q_INVOKABLE void jumpToPlace(double lat, double lon, double zoom);
+    // Where a place is in the viewport, in the copy of the world closest to its middle. It changes with viewportChanged().
+    Q_INVOKABLE QPointF toViewport(double lat, double lon) const;
 
 signals:
     void viewportChanged();

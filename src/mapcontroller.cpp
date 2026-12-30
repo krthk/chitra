@@ -1542,4 +1542,11 @@ void MapController::jumpToPlace(double lat, double lon, double zoom) {
     setCenterAndZoom(lat, lon, zoom);
 }
 
+QPointF MapController::toViewport(double lat, double lon) const {
+    const double worldPx = kTileSizePx * std::pow(2.0, m_zoom);
+    const double dx = lonToWorldX(lon) - lonToWorldX(m_centerLon);
+    return {m_viewportWidth * 0.5 + (dx - std::round(dx)) * worldPx,
+            m_viewportHeight * 0.5 + (latToWorldY(lat) - latToWorldY(m_centerLat)) * worldPx};
+}
+
 } // namespace chitra

@@ -785,7 +785,10 @@ where nearly all photos are of one), a collage (too small on a tile), and states
 slower. Photos are named after real towns, not neighborhoods, and those inside a large city after the city. Only general
 rules decide it (people, distance, GeoNames' kinds of places), none for a certain city or country. Next, a search for a
 town also brings up the photos taken around it, after the town's own (#894): within 25 km of its edge, the closest town
-first. A town that only has photos near it is offered, never assumed: many are common words.
+first. A town that only has photos near it is offered, never assumed: many are common words. The 700 or so neighborhoods
+of 15,000 people or more that the map already had stay: GeoNames files real cities such as Navi Mumbai and Ichikawa under
+the same kind. A place picked in the map's search field gets a small marker with its name (#899), as the map has no room
+for the names of thousands of them.
 
 **Q80. Which file does each way out of Chitra give (#885)?** ✅ **Decided (2026-12-29):** Three rules instead of settings:
 - *Copy and drag* give the photo as you see it, in a format other apps accept. A drag, or a copy of several, hands over
