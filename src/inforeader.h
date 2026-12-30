@@ -47,7 +47,7 @@ public:
         QString id;
         QString title;
         QString cover; // image://chitra URL of a picture that is on this computer, or empty
-        int count = 0;
+        int count = 0; // iCloud's, of the whole album
     };
     struct Photo {
         std::optional<double> latitude, longitude; // both or none
@@ -91,6 +91,7 @@ public:
 private:
     bool open();
     const QVector<NamedPerson> &people();
+    void forgetPeopleCutShort();
     int personAt(const QString &id); // in people(), after merges; -1: nobody with a name, or a pet
     QString coverUrl(const QString &sourceId, const QString &assetId, const QString &checksum) const;
     QString cachedFile(const QString &key, CacheTier tier) const;
@@ -102,6 +103,7 @@ private:
     struct People {
         QVector<NamedPerson> all;
         QHash<QString, int> places; // in `all`, also of those merged into them
+        bool cutShort = false;      // stopped before all were read: not for the next one
     };
     std::optional<People> m_people; // read once they are needed
 };

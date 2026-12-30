@@ -344,6 +344,11 @@ void Backend::initialize(bool autoStartICloud) {
 
     m_info = std::make_unique<InfoPanel>(m_opts.dataDir, m_opts.cacheDir, m_settings.get());
     m_info->setLibrary(m_library);
+    m_info->setAlbumCounter([this](const QString &sourceId, const QString &albumId) {
+        const auto album = std::find_if(m_albums.cbegin(), m_albums.cend(),
+                                        [&](const AlbumInfo &a) { return a.albumId == albumId && a.sourceId == sourceId; });
+        return album == m_albums.cend() ? -1 : album->itemCount;
+    });
     // The viewer header shows the place, so the subject follows a step at once (no frame with
     // stale text); selections can be large, so their summary is coalesced.
     connect(this, &Backend::viewerChanged, this, &Backend::updateInfoSubject);
@@ -1612,6 +1617,8 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         const QStringList before = names(m_albums);
         m_albums = std::move(msg.albums);
         dropDeletedAlbums(); // this read may have begun before the deletion
+        if (m_info)
+            m_info->albumsCounted();
         if (m_search && names(m_albums) != before)
             m_search->catalogChanged();
         ++m_coverLookup; // what is still being looked up is for the list before

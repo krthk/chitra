@@ -18,6 +18,7 @@
 #include <QVector>
 
 #include <atomic>
+#include <functional>
 #include <optional>
 
 #include "catalogsnapshot.h"
@@ -71,6 +72,10 @@ public:
     void forget(bool summary = true);
     // The library to count the photos of a day and the years in.
     void setLibrary(Library library);
+    // How many photos an album has, as the sidebar shows it: those of the library shown, which an album opens with.
+    // Asked for the few albums shown; -1 when it doesn't know one. albumsCounted(): it may say something else now.
+    void setAlbumCounter(std::function<int(const QString &sourceId, const QString &albumId)> count) { m_albumCount = std::move(count); }
+    void albumsCounted();
     // Re-formats visible dates and numbers after a live locale/language change.
     void reformatDates();
 
@@ -106,6 +111,7 @@ protected:
 private:
     struct Fetched {
         bool full = false; // more than the viewer's header needs
+        bool partial = false; // the index couldn't be read just then: to read again the next time
         bool hadThumbnail = false;
         QString town;        // to look for other years in
         QVariantMap details; // all there is of it
@@ -122,6 +128,7 @@ private:
     void cachePut(const QString &key, const Fetched &f);
     void publishSubject();
     void requestYears();
+    void stopYears();
     void publish(QVariantMap details);
     void persistOpen();
 
@@ -145,6 +152,8 @@ private:
     QStringList m_fetchOrder;
     QSet<QString> m_inFlight;
     std::atomic<quint64> m_fetchGeneration{0}; // drops reads asked for before forget() (read by the worker)
+    std::atomic<quint64> m_shownGeneration{0}; // drops reads still queued for a photo no longer shown (read by the worker)
+    std::function<int(const QString &, const QString &)> m_albumCount;
     QHash<QString, InfoReader::Years> m_years; // by town
     QString m_yearsAsked;                      // the town whose years are being read, or empty
     std::atomic<quint64> m_yearsGeneration{0}; // drops those of a town no longer shown (read by the worker)

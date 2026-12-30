@@ -122,6 +122,7 @@ const QVector<NamedPerson> &InfoReader::people() {
         m_people.emplace();
         QHash<QString, QString> merged;
         m_people->all = m_db->loadNamedPeople(&merged);
+        m_people->cutShort = m_stop && m_stop();
         QHash<QString, int> places;
         for (int i = 0; i < m_people->all.size(); ++i) {
             if (!m_people->all[i].pet)
@@ -134,6 +135,11 @@ const QVector<NamedPerson> &InfoReader::people() {
         }
     }
     return m_people->all;
+}
+
+void InfoReader::forgetPeopleCutShort() {
+    if (m_people && m_people->cutShort)
+        m_people.reset();
 }
 
 int InfoReader::personAt(const QString &id) {
@@ -153,8 +159,9 @@ QString InfoReader::coverUrl(const QString &sourceId, const QString &assetId, co
     for (const auto &[tier, name] : {std::pair(CacheTier::Thumb, "thumb"), std::pair(CacheTier::Preview, "preview")}) {
         const bool here = !cachedFile(checksum.isEmpty() ? own : checksum, tier).isEmpty()
             || (tier == CacheTier::Thumb && !checksum.isEmpty() && !cachedFile(own, tier).isEmpty());
-        if (here)
-            return QStringLiteral("image://chitra/%1/%2").arg(QLatin1String(name), QString::fromLatin1(QUrl::toPercentEncoding(own)));
+        if (here) // with the checksum, as in the grid: an edited cover is another picture
+            return QStringLiteral("image://chitra/%1/%2?r=%3").arg(QLatin1String(name), QString::fromLatin1(QUrl::toPercentEncoding(own)),
+                                                                   checksum.isEmpty() ? QStringLiteral("0") : QString::fromLatin1(QUrl::toPercentEncoding(checksum)));
     }
     return {};
 }
@@ -163,6 +170,7 @@ InfoReader::Photo InfoReader::photo(const LightAsset &asset, Library library, bo
     Photo out;
     if (!open())
         return out;
+    forgetPeopleCutShort();
     const QString own = asset.compositeKey();
     QString thumb = asset.thumbChecksum, edited = asset.editedChecksum, original;
     bool hasOriginal = false;
@@ -200,9 +208,9 @@ InfoReader::Photo InfoReader::photo(const LightAsset &asset, Library library, bo
     QVector<Cover> covers;
     {
         Statement rows(m_db->handle(), QByteArrayLiteral(
-            "SELECT al.album_id, al.title, al.item_count, al.cover_asset_id, " CHITRA_THUMB_KEY("a", "m") " FROM album_assets aa "
+            "SELECT al.album_id, al.title, al.item_count, a.asset_id, " CHITRA_THUMB_KEY("a", "m") " FROM album_assets aa "
             "INDEXED BY idx_album_assets_asset CROSS JOIN albums al ON al.source_id = aa.source_id AND al.album_id = aa.album_id "
-            "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id "
+            "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id AND a.is_deleted = 0 AND a.is_hidden = 0 "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
             "WHERE aa.source_id = ? AND aa.asset_id = ? AND al.is_deleted = 0 AND al.kind != 'folder' AND al.title != '' "
             "ORDER BY al.title COLLATE NOCASE, al.album_id"));
@@ -309,6 +317,7 @@ InfoReader::Summary InfoReader::summary(const GridPhotos &photos, const std::fun
     Summary out;
     if (!open())
         return out;
+    forgetPeopleCutShort();
     std::string keys;
     {
         PhotoKeys all;
@@ -352,10 +361,10 @@ InfoReader::Summary InfoReader::summary(const GridPhotos &photos, const std::fun
 
     {
         Statement rows(m_db->handle(), QByteArrayLiteral(
-            "SELECT c.source_id, c.album_id, al.title, c.n, al.cover_asset_id, " CHITRA_THUMB_KEY("a", "m") " FROM (SELECT aa.source_id, aa.album_id, "
+            "SELECT c.source_id, c.album_id, al.title, c.n, a.asset_id, " CHITRA_THUMB_KEY("a", "m") " FROM (SELECT aa.source_id, aa.album_id, "
             "COUNT(*) AS n FROM json_each(?) k CROSS JOIN album_assets aa INDEXED BY idx_album_assets_asset ON aa.source_id = k.value ->> 0 "
             "AND aa.asset_id = k.value ->> 1 GROUP BY 1, 2) c CROSS JOIN albums al ON al.source_id = c.source_id AND al.album_id = c.album_id "
-            "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id "
+            "LEFT JOIN assets a ON a.source_id = al.source_id AND a.asset_id = al.cover_asset_id AND a.is_deleted = 0 AND a.is_hidden = 0 "
             "LEFT JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
             "WHERE al.is_deleted = 0 AND al.kind != 'folder' AND al.title != ''"));
         rows.bind(keys);

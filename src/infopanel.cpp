@@ -342,7 +342,8 @@ InfoPanel::Fetched InfoPanel::fetch(const LightAsset &a, Library library, bool f
         put("albums", albums);
     }
     d.insert(exifMap(photo.exif));
-    if (!photo.problem.isEmpty())
+    f.partial = !photo.problem.isEmpty();
+    if (f.partial)
         rec::log(QStringLiteral("Info left out people and text: %1").arg(photo.problem));
     return f;
 }
@@ -357,7 +358,7 @@ void InfoPanel::cachePut(const QString &key, const Fetched &f) {
 
 bool InfoPanel::hasRead(const QString &key) const {
     const auto it = m_fetched.constFind(key);
-    return it != m_fetched.cend() && (it->full || !m_open);
+    return it != m_fetched.cend() && ((it->full && !it->partial) || !m_open);
 }
 
 void InfoPanel::request(const LightAsset &a, int priority) {
@@ -368,10 +369,21 @@ void InfoPanel::request(const LightAsset &a, int priority) {
         return;
     const QString asked = priority == kReadAhead ? readAhead : first;
     m_inFlight.insert(asked);
-    m_pool.start([this, a, key, asked, library = m_library, full = m_open, generation = m_fetchGeneration.load()] {
+    m_pool.start([this, a, key, asked, library = m_library, full = m_open, generation = m_fetchGeneration.load(),
+                  first = priority != kReadAhead, shown = m_shownGeneration.load()] {
         // `this` outlives the job: the destructor and setBasemap(nullptr) wait for the pool.
         if (generation != m_fetchGeneration.load())
             return; // still queued when something changed: a burst of changes reads the photo once
+        if (first && shown != m_shownGeneration.load()) {
+            QMetaObject::invokeMethod(this, [this, key, asked, generation] {
+                if (generation != m_fetchGeneration.load())
+                    return;
+                m_inFlight.remove(asked);
+                if (key == m_subjectKey) // shown again meanwhile
+                    request(m_subject, kShownFirst);
+            }, Qt::QueuedConnection);
+            return;
+        }
         const Fetched f = fetch(a, library, full, generation);
         QMetaObject::invokeMethod(this, [this, key, asked, f, generation] {
             if (generation != m_fetchGeneration.load())
@@ -399,6 +411,16 @@ void InfoPanel::publishSubject() {
     if (m_shown) {
         d.insert(m_shown->details);
         d.insert(QStringLiteral("ready"), m_shown->full || !m_open);
+        if (QVariantList albums = d.value(QStringLiteral("albums")).toList(); m_albumCount && !albums.isEmpty()) {
+            for (QVariant &entry : albums) {
+                QVariantMap album = entry.toMap();
+                const int count = m_albumCount(album.value(QStringLiteral("source")).toString(), album.value(QStringLiteral("id")).toString());
+                if (count >= 0)
+                    album.insert(QStringLiteral("count"), count);
+                entry = album;
+            }
+            d.insert(QStringLiteral("albums"), albums);
+        }
         QVariantList years;
         for (const int year : m_years.value(m_shown->town).years) {
             if (year != m_subject.localDay / 10000)
@@ -408,6 +430,16 @@ void InfoPanel::publishSubject() {
             d.insert(QStringLiteral("years"), years);
     }
     publish(std::move(d));
+}
+
+void InfoPanel::albumsCounted() {
+    if (!m_subjectKey.isEmpty())
+        publishSubject();
+}
+
+void InfoPanel::stopYears() {
+    ++m_yearsGeneration;
+    m_yearsAsked.clear();
 }
 
 void InfoPanel::requestYears() {
@@ -454,8 +486,10 @@ void InfoPanel::setSubject(const LightAsset &asset, const QVector<LightAsset> &n
     m_selectionFirstDay = 0;
     m_selectionLastDay = 0;
     const QString key = asset.compositeKey();
-    if (key != m_subjectKey)
+    if (key != m_subjectKey) {
+        ++m_shownGeneration;
         m_shown.reset();
+    }
     m_subjectKey = key;
     m_subject = asset;
     if (auto it = m_fetched.constFind(key); it != m_fetched.constEnd()) {
@@ -465,10 +499,13 @@ void InfoPanel::setSubject(const LightAsset &asset, const QVector<LightAsset> &n
         m_fetchOrder.push_back(key);
     }
     publishSubject();
-    if (hasRead(key))
+    if (hasRead(key)) {
         requestYears();
-    else
+    } else {
+        if (!m_shown)
+            stopYears(); // the last photo's would keep this one's read waiting
         request(asset, kShownFirst);
+    }
     for (const LightAsset &n : neighbours)
         request(n, kReadAhead);
 }
@@ -492,8 +529,7 @@ void InfoPanel::forget(bool summary) {
     if (summary)
         m_selectionHash = 0;
     m_forgetPeople = true;
-    ++m_yearsGeneration; // those being read may be from before the change
-    m_yearsAsked.clear();
+    stopYears(); // those being read may be from before the change
     for (InfoReader::Years &years : m_years)
         years.revision = 0; // which doesn't move when photos get their town
 }
@@ -507,8 +543,8 @@ void InfoPanel::setLibrary(Library library) {
 
 void InfoPanel::clearSubject() {
     ++m_selectionGeneration;
-    ++m_yearsGeneration;
-    m_yearsAsked.clear();
+    ++m_shownGeneration;
+    stopYears();
     m_subjectKey.clear();
     m_shown.reset();
     m_selectionHash = 0;
@@ -532,13 +568,13 @@ void InfoPanel::reformatDates() {
 void InfoPanel::setSelection(const GridPhotos &photos) {
     m_subjectKey.clear();
     m_shown.reset();
-    ++m_yearsGeneration;
-    m_yearsAsked.clear();
+    ++m_shownGeneration;
+    stopYears();
     size_t hash = qHash(photos.items.size());
     for (const GridAsset &a : photos.items) {
         const std::string_view source = photos.text.source(a), id = photos.text.field(a, GridText::AssetId);
         hash = qHashMulti(hash, QByteArrayView(source.data(), qsizetype(source.size())),
-                          QByteArrayView(id.data(), qsizetype(id.size())));
+                          QByteArrayView(id.data(), qsizetype(id.size())), a.localDay);
     }
     hash = hash ? hash : 1;
     // Catalog refreshes during a sync re-send the same selection; keep its summary.

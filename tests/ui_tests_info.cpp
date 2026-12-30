@@ -227,6 +227,24 @@ private slots:
         QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
     }
 
+    // The focus doesn't stay in a row or on a button that went: the keys are the photo's again.
+    void whatGoesLetsTheKeysGo() {
+        Faces f;
+        QVERIFY(f.open("info-focus"));
+        f.index->nameFace("p1", "f0", kAnnaFace, {400, 300});
+        f.index->nameFace("p2", "f0", kBenFace, {400, 300});
+        for (const char *name : {"infoPerson", "infoTogether"}) {
+            QVERIFY(f.openPhoto("f0"));
+            QTRY_VERIFY(f.row("infoPerson", 1) && f.row(name, 0)->isVisible());
+            f.row(name, 0)->forceActiveFocus(Qt::TabFocusReason);
+            QVERIFY(f.ui.window->property("headerControlFocused").toBool());
+            QVERIFY(f.openPhoto("f3"));
+            QTRY_VERIFY(!f.ui.window->property("headerControlFocused").toBool());
+            QVERIFY(!named(f.ui.root, "infoDrawerLoader")->hasActiveFocus());
+        }
+        QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
+    }
+
     // The text is shown as it was read, not as the markup it looks like; what is selected in it is copied with
     // Ctrl+C, and all of it by the button.
     void textIsPlainSelectableAndCopied() {
@@ -283,6 +301,15 @@ private slots:
         QTest::keyClick(f.ui.window, Qt::Key_Right);
         QTRY_COMPARE(edit->property("text").toString(), QString("Short"));
         QVERIFY(!more->isVisible());
+
+        // Beside the grid Ctrl+A is all of the text, and not all photos.
+        f.ui.backend->closeViewer();
+        QTRY_VERIFY(edit->isVisible() && f.ui.backend->totalCount() > 0);
+        click(f.ui.window, edit);
+        QVERIFY(edit->hasActiveFocus());
+        QTest::keyClick(f.ui.window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_COMPARE(edit->property("selectedText").toString(), QString("Short"));
+        QCOMPARE(f.ui.backend->selectedCount(), 0);
         QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
     }
 
@@ -350,12 +377,17 @@ private slots:
             if (!f.openPhoto(id))
                 return beside();
             auto last = beside();
-            for (int same = 0; same < 5;) {
-                QTest::qWait(50);
+            int same = 0;
+            const bool still = QTest::qWaitFor([&] {
+                // The last map stays until the tiles of the next one are there.
+                auto *map = named(f.ui.root, "infoMap");
                 const auto now = beside();
-                same = now == last ? same + 1 : 0;
+                same = now == last && map->property("front").value<QObject *>() == map->property("next").value<QObject *>() ? same + 1 : 0;
                 last = now;
-            }
+                return same >= 5;
+            });
+            if (!still)
+                qWarning() << "The map never settled for" << id;
             return last;
         };
         const auto none = settled("f2"), west = settled("f1"), east = settled("f0");

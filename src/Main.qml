@@ -168,6 +168,8 @@ ApplicationWindow {
         if (scrubberRail && scrubberRail.activeFocus
                 && (!activeFocusItem || activeFocusItem === scrubberRail))
             win.focusVisibleContent()
+        else if (infoDrawer && activeFocusItem === infoDrawer) // the same, with a row of the Info panel
+            win.focusVisibleContent()
     }
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened || applicationMenu.opened
                                    || sidebar.dropdownOpen
@@ -5343,6 +5345,14 @@ ApplicationWindow {
                     onOpenAlbum: (sourceId, albumId) => backend.openAlbum(sourceId, albumId)
                     onOpenTown: (town, firstDay, lastDay) => backend.openTown(town, firstDay, lastDay)
                     onFileToggled: if (backend.info) backend.info.fileOpen = !backend.info.fileOpen
+                }
+                // A focused control that goes, with the next photo's details, takes no more keys.
+                Connections {
+                    target: infoDrawer.activeFocus ? win.activeFocusItem : null
+                    function onVisibleChanged() {
+                        if (win.activeFocusItem && !win.activeFocusItem.visible)
+                            win.focusVisibleContent()
+                    }
                 }
             }
         }

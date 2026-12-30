@@ -515,10 +515,15 @@ Rectangle {
                         Accessible.role: Accessible.StaticText
                         Accessible.name: all
                         // Ctrl+C is the selected text's, and else the photo's as everywhere.
-                        Keys.onShortcutOverride: event => { event.accepted = event.matches(StandardKey.Copy) && selectedText !== "" }
+                        Keys.onShortcutOverride: event => {
+                            event.accepted = (event.matches(StandardKey.Copy) && selectedText !== "") || event.matches(StandardKey.SelectAll)
+                        }
                         Keys.onPressed: event => {
                             if (event.matches(StandardKey.Copy) && selectedText !== "") {
                                 root.copyText(selectedText)
+                                event.accepted = true
+                            } else if (event.matches(StandardKey.SelectAll)) {
+                                selectAll()
                                 event.accepted = true
                             }
                         }

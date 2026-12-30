@@ -1218,7 +1218,10 @@ QVector<AlbumInfo> CatalogDb::listAlbums(const QString &sourceFilter, Library li
     // per album instead, taking hundreds of ms on large multi-album libraries (#perf).
     QString sql = QStringLiteral(
         "SELECT al.source_id, al.album_id, al.zone_name, al.kind, al.title, al.parent_id, "
-        "       al.position, al.sort_ascending, al.cover_asset_id, "
+        "       al.position, al.sort_ascending, "
+        // Not the picture of a photo that was hidden or deleted since.
+        "       CASE WHEN EXISTS (SELECT 1 FROM assets v WHERE v.source_id = al.source_id AND v.asset_id = al.cover_asset_id "
+        "                         AND (v.is_deleted = 1 OR v.is_hidden = 1)) THEN '' ELSE al.cover_asset_id END, "
         "       CASE WHEN al.kind = 'folder' THEN 0 ELSE COALESCE(c.n, 0) END, "
         "       CASE WHEN al.kind = 'folder' THEN 0 ELSE COALESCE(c.last_ms, 0) END, "
         "       al.updated_epoch_ms, al.can_post "

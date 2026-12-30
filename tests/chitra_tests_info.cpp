@@ -159,6 +159,71 @@ private slots:
         QCOMPARE(lib.backend->noticeMessage(), QString());
     }
 
+    // An index that was locked just then is read again when the photo is next looked at.
+    void aLockedIndexIsReadAgain() {
+        InfoLibrary lib;
+        QVERIFY(lib.make());
+        lib.index->writeText(lib.id(0), "EXIT");
+        lib.index->holdIndex(true);
+        chitra::InfoPanel *info = lib.open(0);
+        QTRY_VERIFY(info->details().value("ready").toBool());
+        QVERIFY(!info->details().contains("text"));
+        lib.index->holdIndex(false);
+        lib.backend->stepViewer(1);
+        QTRY_COMPARE(info->details().value("key").toString(), "icloud|" + lib.id(1));
+        lib.backend->stepViewer(-1);
+        QTRY_COMPARE(info->details().value("text").toString(), QString("EXIT"));
+    }
+
+    // Photos passed on the way aren't read once nobody looks at them, and one come back to is.
+    void photosPassedAreNotRead() {
+        InfoLibrary lib;
+        QVERIFY(lib.make());
+        lib.index->holdIndex(true); // which makes each take its time
+        chitra::SettingsStore settings(QDir(lib.opts.dataDir).filePath("settings.ini"), nullptr);
+        chitra::InfoPanel info(lib.opts.dataDir, lib.opts.cacheDir, &settings);
+        info.setOpen(true);
+        const auto show = [&](int row) {
+            chitra::LightAsset asset;
+            asset.sourceId = "icloud";
+            asset.assetId = lib.id(row);
+            info.setSubject(asset, {}, true);
+        };
+        for (const int row : {0, 1, 2, 3, 1})
+            show(row);
+        QTRY_VERIFY(info.details().value("ready").toBool());
+        QCOMPARE(info.details().value("key").toString(), "icloud|" + lib.id(1));
+        info.setBasemap(nullptr);
+        QCoreApplication::processEvents();
+        QVERIFY(!info.isCached("icloud|" + lib.id(2)) && !info.isCached("icloud|" + lib.id(3)));
+    }
+
+    // Wherever a read is stopped, the next one has everybody's name.
+    void aStoppedReadLeavesNobodyOut() {
+        InfoLibrary lib;
+        QVERIFY(lib.make());
+        QVERIFY(execSql(lib.dbPath(), "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) INSERT INTO people "
+                                      "(source_id, person_id, full_name, detection_type) SELECT 'icloud', 'more-' || i, 'More ' || i, 1 FROM n;"
+                                      "INSERT INTO people (source_id, person_id, full_name, detection_type) VALUES ('icloud', 'zoe', 'Zoe', 1);"));
+        lib.index->nameFace("zoe", lib.id(0), QRect(1, 1, 2, 2), QSize(10, 10));
+        chitra::LightAsset asset;
+        asset.sourceId = "icloud";
+        asset.assetId = lib.id(0);
+        int asked = 0, cutShort = 0;
+        for (int from = 1; from == 1 || asked >= from - 1; ++from) {
+            chitra::InfoReader reader(lib.opts.dataDir, lib.opts.cacheDir);
+            asked = 0;
+            reader.setStop([&] { return ++asked >= from; });
+            cutShort += reader.photo(asset, chitra::Library::Both, true).people.isEmpty();
+            reader.setStop({});
+            const auto people = reader.photo(asset, chitra::Library::Both, true).people;
+            QCOMPARE(people.size(), 1);
+            QCOMPARE(people[0].id, QString("zoe"));
+            QVERIFY(from < 2000);
+        }
+        QVERIFY(cutShort > 5);
+    }
+
     // What was read is read again once for the photo on screen: when an index build ends, people get another name,
     // and the towns were named. What is shown stays meanwhile.
     void changesAreReadAgain() {
@@ -238,7 +303,9 @@ private slots:
         lib.backend = std::make_unique<chitra::Backend>(lib.opts, nullptr);
         chitra::InfoPanel *info = lib.backend->info();
         lib.backend->setFocusedIndex(0);
-        QTest::qWait(50);
+        QCoreApplication::processEvents(); // the update of the panel
+        info->setBasemap(nullptr);         // waits for what it reads
+        QCoreApplication::processEvents(); // and gets it
         QVERIFY(info->details().isEmpty());
         QVERIFY(!info->isCached("icloud|" + lib.id(0)));
 
@@ -260,7 +327,8 @@ private slots:
             "INSERT INTO albums (source_id, album_id, kind, title, item_count, cover_asset_id) VALUES ('icloud', 'b', 'album', 'Trip', 3, '" + lib.id(1).toUtf8() + "'),"
             " ('icloud', 'a', 'album', 'Trip', 7, '" + lib.id(2).toUtf8() + "'), ('icloud', 'f', 'folder', 'Folder', 1, ''), ('icloud', 'z', 'album', 'Art', 1, '');"
             "INSERT INTO album_assets (source_id, album_id, asset_id) VALUES ('icloud', 'a', '" + photo + "'), ('icloud', 'b', '" + photo + "'),"
-            " ('icloud', 'f', '" + photo + "'), ('icloud', 'z', '" + photo + "');"));
+            " ('icloud', 'f', '" + photo + "'), ('icloud', 'z', '" + photo + "'), ('icloud', 'b', '" + lib.id(3).toUtf8() + "');"
+            "UPDATE assets SET zone_name = 'SharedSync-1'" + lib.where(3)));
         {
             chitra::CatalogDb db(lib.dbPath());
             QVERIFY(db.open());
@@ -270,18 +338,28 @@ private slots:
         chitra::InfoPanel *info = lib.open(0);
         QTRY_VERIFY(info->details().value("ready").toBool());
         QCOMPARE(each(info->details(), "albums", "id"), (QStringList{"z", "a", "b"}));
-        QCOMPARE(each(info->details(), "albums", "count"), (QStringList{"1", "7", "3"}));
+        QCOMPARE(each(info->details(), "albums", "count"), (QStringList{"1", "1", "2"})); // as in the sidebar, and not iCloud's
         // A picture only where there is one on this computer: asking for another would download it.
         const QStringList pictures = each(info->details(), "albums", "picture");
         QCOMPARE(pictures.mid(0, 2), (QStringList{"", ""}));
-        QCOMPARE(pictures[2], "image://chitra/thumb/icloud%7C" + lib.id(1));
+        QCOMPARE(pictures[2], "image://chitra/thumb/icloud%7C" + lib.id(1) + "?r=t-" + lib.id(1));
+        // Nor that of a photo that was hidden since.
+        QVERIFY(execSql(lib.dbPath(), "UPDATE assets SET is_hidden = 1" + lib.where(1)));
+        emit lib.backend->indexJob()->ended({}, false);
+        QTRY_COMPARE(each(info->details(), "albums", "picture"), (QStringList{"", "", ""}));
+        {
+            chitra::CatalogDb db(lib.dbPath());
+            QVERIFY(db.open());
+            for (const chitra::AlbumInfo &album : db.listAlbums("icloud", chitra::Library::Both))
+                QCOMPARE(album.coverAssetId, album.albumId == "a" ? lib.id(2) : QString());
+        }
 
         // By id, with the photo as the way back; also from a photo opened in that album.
         for (int again = 0; again < 2; ++again) {
             lib.backend->openAlbum("icloud", "b");
             QCOMPARE(lib.backend->activeAlbumId(), QString("b"));
             QVERIFY(!lib.backend->viewerOpen());
-            QTRY_COMPARE(lib.backend->totalCount(), 1);
+            QTRY_COMPARE(lib.backend->totalCount(), 2);
             if (again == 0)
                 lib.backend->openViewer(0);
         }
