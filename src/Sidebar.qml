@@ -143,6 +143,7 @@ Rectangle {
         onClicked: opened()
         Label {
             text: plainRow.label
+            textFormat: Text.PlainText // a source's name is stored data
             Layout.fillWidth: true
             elide: Text.ElideRight
         }

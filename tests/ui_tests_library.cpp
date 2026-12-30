@@ -6195,6 +6195,24 @@ private slots:
 
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+
+    // A source's name is shown as it is stored, never as markup.
+    void aSourcesNameIsPlainText() {
+        UiHarness ui;
+        const QString name = "<b>Attic</b> <img src='x'>";
+        QVERIFY(ui.init("source-name", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            return seedMultiYearCatalog(dataDir, rootDir)
+                && execCatalog(dataDir, "INSERT INTO sources (source_id, kind, label) VALUES ('attic', 'folder', '"
+                                            + QString(name).replace("'", "''").toUtf8() + "');");
+        }));
+        auto *list = named(ui.root, "sourcesList");
+        QTRY_VERIFY(list && list->isVisible());
+        QQuickItem *label = nullptr;
+        QTRY_VERIFY((label = findItem(list, [&](QQuickItem *item) { return item->property("textFormat").isValid()
+                                                                        && item->property("text").toString() == name; })));
+        QCOMPARE(label->property("textFormat").toInt(), int(Qt::PlainText));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
 };
 
 CHITRA_TEST_CLASS_IN_PARTS(LibraryUiTests, 2)
