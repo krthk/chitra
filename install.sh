@@ -8,10 +8,10 @@ die() { printf 'Chitra: %s\n' "$*" >&2; exit 1; }
 main() {
     local mode=package
     if [[ ${1:-} == --help ]]; then
-        printf '%s\n' 'Install the newest Chitra release (including alpha prereleases).' \
+        printf '%s\n' 'Install the newest Chitra release (including alpha prereleases), or update to it.' \
             'Requires Omarchy / Arch Linux x86_64, curl, python3 and an interactive terminal.' \
             'Usage: bash install.sh [--user]' \
-            'Default: install the prebuilt package with pacman.' \
+            'Default: install the prebuilt package with pacman, or update a per-user install.' \
             '--user: install the archive under ~/.local; pacman supplies system dependencies.'
         return
     fi
@@ -25,6 +25,10 @@ main() {
     for tool in curl python3 sha256sum sudo; do
         command -v "$tool" >/dev/null || die "Missing $tool. Install it with pacman, then run this command again."
     done
+    # The release archive was installed here with --user: update that, not add a second copy.
+    if [[ -f ${PREFIX:-$HOME/.local}/lib/chitra/sync/uv.lock ]] && ! pacman -Q chitra >/dev/null 2>&1; then
+        mode=user
+    fi
     if [[ $mode == user ]]; then
         command -v tar >/dev/null || die 'Missing tar. Install it with pacman, then retry.'
     fi

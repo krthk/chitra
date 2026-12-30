@@ -45,6 +45,8 @@ if name == "uname":
 elif name == "id":
     print(config.get("uid", "1000"))
 elif name == "pacman":
+    if args == ["-Q", "chitra"]:
+        sys.exit(0 if config.get("package_installed") else 1)
     assert args == ["-Q", "archlinux-keyring"], args
     sys.exit(config.get("platform_exit", 0))
 elif name == "curl":
@@ -214,6 +216,26 @@ printf '%s\\n' 'synthetic installed app' > "$PREFIX/bin/chitra"
                              set(installed[0]["args"][4:]))
         self.assertIn(f"https://github.com/krthk/chitra/releases/download/v0.2.0/{ARCHIVE}",
                       self.calls("curl")[1]["args"])
+
+    def test_a_per_user_install_is_updated_in_place(self):
+        lockfile = self.state / "prefix/lib/chitra/sync/uv.lock"  # what the archive's installer leaves
+        lockfile.parent.mkdir(parents=True)
+        lockfile.touch()
+        app = self.state / "prefix/bin/chitra"
+        app.parent.mkdir()
+        app.write_text("previous app version\n")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(app.read_text(), "synthetic installed app\n")
+        self.assertEqual([call["args"][1] for call in self.calls("sudo")], ["-S"])  # no second copy
+        # With the package here too, that is the one to update.
+        (self.state / "calls.jsonl").unlink()
+        app.write_text("previous app version\n")
+        self.config = {"package_installed": True}
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([call["args"][1] for call in self.calls("sudo")], ["-U"])
+        self.assertEqual(app.read_text(), "previous app version\n")
 
     def test_corrupt_user_archive_never_installs_dependencies_or_app(self):
         (self.state / ARCHIVE).write_bytes(b"corrupt archive")
