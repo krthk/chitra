@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include "placedata.h"
 
@@ -92,6 +93,8 @@ public:
     // Those of exactly that name, which several towns can have: a place that nearestTownName() names so is named after
     // the one whose edge is nearest.
     QVector<MapTown> townsNamed(const QString &name);
+    // A city of the map's largest size class (some 200) of exactly that name, as placeKey() compares it.
+    std::optional<MapTown> majorCity(const QString &name);
     // Those whose point is at most that far away.
     QVector<MapTown> townsWithin(double lat, double lon, double km);
     // Which labels the names above come from (a hash): another map may name a place otherwise. Empty

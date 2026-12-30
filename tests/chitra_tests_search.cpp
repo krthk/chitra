@@ -380,6 +380,98 @@ private slots:
         QCOMPARE(find("picnic"), QString("5"));
     }
 
+    // #914: a country, a group or a major city that no photo is in is named; what is found stays as it was.
+    void searchNamesThePlaceNoPhotoIsIn() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        const QString dbPath = QDir(opts.dataDir).filePath("catalog.db");
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 3, 1);
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 35.68, longitude = 139.69 WHERE asset_id != '" + rows[2].id.toUtf8() + "';"));
+        SearchWorker worker(opts.dataDir);
+        const QStringList ranked{rows[1].id, rows[2].id, rows[0].id};
+        worker.find(ranked, {0.3, 0.25, 0.2});
+        chitra::Backend backend(opts, nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 3, kWorkerMs);
+        chitra::SearchController *search = backend.search();
+        const auto ran = [&] { return QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs); };
+        const auto found = [&] {
+            QStringList ids;
+            for (int i = 0; i < backend.rowModel()->totalAssets(); ++i)
+                ids << backend.rowModel()->compositeKeyAt(i).section('|', 1);
+            return ids;
+        };
+        const auto absent = [&](const QString &words) {
+            backend.leaveSearch();
+            search->run(words);
+            return ran() ? search->absentPlace() : QString("still running");
+        };
+        const QString zurich = QString::fromUtf8("Zürich");
+        QCOMPARE(absent("zurich"), zurich);
+        QCOMPARE(search->text(), QString("zurich"));
+        QCOMPARE(found(), ranked);
+        QCOMPARE(absent("beach in zurich"), zurich);
+        QCOMPARE(found(), ranked);
+        QCOMPARE(absent("zurich trip"), zurich);
+        QCOMPARE(absent("switzerland"), QString("Switzerland"));
+        QCOMPARE(absent("europe"), QString("Europe"));
+        QCOMPARE(absent("new-zealand"), QString("New Zealand"));
+        QCOMPARE(absent("america"), QString("Americas")); // not the country, as a search for it is read
+        for (const char *typed : {"zurich:", "(zurich)", "in zurich\u3002"})
+            QCOMPARE(absent(QString::fromUtf8(typed)), zurich);
+        QCOMPARE(absent("sunset in the netherlands, at night"), QString("Netherlands"));
+        // Words, states, smaller towns, and a name that nothing introduces.
+        for (const char *words : {"sunset", "rivers", "texas", "bavaria", "orange", "winterthur", "beach zurich", "zurich beach"}) {
+            QCOMPARE(absent(words), QString());
+            QCOMPARE(found(), ranked);
+        }
+        // A place with photos is a chip, and turned back into words it has them still.
+        QCOMPARE(absent("japan"), QString());
+        QCOMPARE(search->chips().size(), 1);
+        const QString typed = search->takeLastChipAsText();
+        search->run(typed);
+        QVERIFY(ran());
+        QCOMPARE(search->text(), QString("japan"));
+        QCOMPARE(search->absentPlace(), QString());
+
+        // Without any result, too.
+        worker.find({});
+        QCOMPARE(absent("zurich"), zurich);
+        QCOMPARE(found(), QStringList());
+
+        // A sync brought some, and the search shown runs again before the names are read again.
+        worker.find(ranked, {0.3, 0.25, 0.2});
+        QCOMPARE(absent("switzerland"), QString("Switzerland"));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 46.95, longitude = 7.45;"));
+        search->rerun();
+        QVERIFY(ran());
+        QCOMPARE(search->text(), QString("switzerland"));
+        QCOMPARE(search->absentPlace(), QString());
+        QCOMPARE(search->problem(), QString());
+        QCOMPARE(found(), ranked); // the photos are there, and the search didn't fail over them
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 35.68, longitude = 139.69;"));
+
+        // Photos only near a city, here over the border from it: plain words, with the chip a turn away.
+        QCOMPARE(absent("geneva"), QString("Geneva"));
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 46.194, longitude = 6.236;"));
+        search->catalogChanged();
+        worker.find(ranked, {0.3, 0.25, 0.2});
+        QCOMPARE(absent("geneva"), QString()); // before any town is named, too
+        QVERIFY(execSql(dbPath, "INSERT INTO asset_towns SELECT rowid, latitude, longitude, 'Annemasse' FROM assets;"));
+        search->catalogChanged();
+        worker.find(ranked, {0.3, 0.25, 0.2});
+        QCOMPARE(absent("geneva"), QString());
+        QCOMPARE(search->text(), QString("geneva"));
+        QCOMPARE(search->chips().size(), 0);
+
+        QVERIFY(execSql(dbPath, "UPDATE assets SET latitude = 47.37, longitude = 8.54;"));
+        search->catalogChanged();
+        worker.find(ranked, {0.3, 0.25, 0.2});
+        QCOMPARE(absent("zurich"), QString());
+        QCOMPARE(search->chips().value(0).toMap().value("label").toString(), zurich);
+    }
+
     // The towns of the whole library are only counted for their order: how all of its photos look isn't read for that.
     void theOrderOfTownsReadsNoLooks() {
         QTemporaryDir dir;

@@ -2734,23 +2734,25 @@ ApplicationWindow {
                             }
                         }
 
-                        // Nobody told Chitra who is in a photo: it goes by likeness.
+                        // The notes over a search's photos, of which one shows: a place that no photo is in (#914), else
+                        // photos without a location (#664), else that people go by likeness.
                         Label {
-                            objectName: "byFaceNote"
+                            id: absentPlaceNote
+                            objectName: "absentPlaceNote"
+                            readonly property string place: win.inSearch ? backend.search.absentPlace : "" // reading it creates it
                             transform: shelfSlide
-                            visible: win.inSearch && backend.search.byFace !== "" && !backend.search.outdated && backend.totalCount > 0 && !win.removingLibrary
+                            visible: place !== "" && backend.totalCount > 0 && !win.removingLibrary
                             Layout.fillWidth: true
                             Layout.leftMargin: 16
                             Layout.rightMargin: 16
                             Layout.bottomMargin: 6
                             wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
                             font.pixelSize: 12
                             color: theme.colors.muted || theme.foreground
                             text: {
                                 const _lang = translator.language
-                                return win.inSearch && backend.search.byFace === "unsure" // reading it creates it
-                                    ? qsTr("These are weak matches and may be someone else.")
-                                    : qsTr("Matched by face, so a few may be someone else.")
+                                return qsTr("No photos with a location in %1. These may look like it.").arg(absentPlaceNote.place)
                             }
                         }
 
@@ -2760,7 +2762,7 @@ ApplicationWindow {
                             transform: shelfSlide
                             objectName: "unlocatedNote"
                             readonly property int count: win.inSearch ? backend.search.unlocated : 0 // reading it creates it
-                            visible: count > 0 && !win.removingLibrary
+                            visible: count > 0 && !absentPlaceNote.visible && !win.removingLibrary
                             // It goes with the keys on Show (Esc, another library): they go to the photos.
                             onVisibleChanged: if (!visible && unlocatedButton.activeFocus) win.focusVisibleContent()
                             Layout.fillWidth: true
@@ -2811,6 +2813,27 @@ ApplicationWindow {
                             }
 
                             Item { Layout.fillWidth: true }
+                        }
+
+                        // Nobody told Chitra who is in a photo: it goes by likeness.
+                        Label {
+                            objectName: "byFaceNote"
+                            transform: shelfSlide
+                            visible: win.inSearch && backend.search.byFace !== "" && !backend.search.outdated && backend.totalCount > 0 && !win.removingLibrary
+                                     && !absentPlaceNote.visible && !unlocatedNote.visible
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 16
+                            Layout.rightMargin: 16
+                            Layout.bottomMargin: 6
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            color: theme.colors.muted || theme.foreground
+                            text: {
+                                const _lang = translator.language
+                                return win.inSearch && backend.search.byFace === "unsure" // reading it creates it
+                                    ? qsTr("These are weak matches and may be someone else.")
+                                    : qsTr("Matched by face, so a few may be someone else.")
+                            }
                         }
 
                         // Main Grid + Compressed Views + All-In-One-Page Timeline Rail

@@ -78,6 +78,10 @@ opens Chitra's sign-in.
     with a description too, a line over the photos says how many of those match as well, and
     **Show** (a click, or `Tab` to it and `Enter`) lists them, with a *No location* chip in place of
     the places.
+    A country, a continent or other group, or a major city that none of your photos is in is no chip, and its name
+    describes the picture like any words. When it is all of the description, or follows a word such as *in*
+    (`beach in Zurich`), a line over the photos says *No photos with a location in Zürich*, and that these may
+    look like it. It takes the place of the other lines there.
   - The title of one of your albums keeps to its photos (a Shared Album's doesn't: search covers your library).
   - `videos`, `screenshots`, `favorites` and the other **Media Types** keep to those, by their names in
     your language or in English.
@@ -125,7 +129,8 @@ opens Chitra's sign-in.
   people must all be in the photo; several places mean any of them. The bar says so: *and* between
   people, *or* between places.
   Remove one with its `×`, or press `Backspace` before the text to turn the last one back
-  into words; a name or date turned back this way counts as a plain word until you turn it with `↓`.
+  into words; a name or date turned back this way counts as a plain word until you turn it
+  back where the bar says how it is read: click it, or reach it with `Shift`+`Tab` and press `Enter`.
   `Esc` ends the search and goes back to where you were. Descriptions, quoted
   words and people need Chitra to look at your photos first, on this computer. It does that
   [by itself](cli.md#getting-search-ready). Nothing you search for leaves this computer.

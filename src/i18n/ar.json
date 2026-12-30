@@ -1092,6 +1092,8 @@
   "No photos in this album": "لا توجد صور في هذا الألبوم",
   "No photos match": "لا توجد صور مطابقة",
   "No photos or videos to add.": "لا توجد صور أو فيديوهات لإضافتها.",
+  "No photos with a location in %1": "لا توجد صور بموقع في %1",
+  "No photos with a location in %1. These may look like it.": "لا توجد صور بموقع في %1. قد تشبهه هذه الصور.",
   "No photos with a location yet": "لا توجد صور بموقع جغرافي بعد",
   "No photos yet": "لا توجد صور بعد",
   "No places found": "لم يتم العثور على أماكن",

@@ -220,6 +220,10 @@ int SearchController::unlocated() const {
     return m_shown && m_shown->problem == IndexProblem::None && !isOutdated() ? int(m_shown->unlocated) : 0;
 }
 
+QString SearchController::absentPlace() const {
+    return m_shown && m_shown->problem == IndexProblem::None && !isOutdated() ? m_shown->absentPlace : QString();
+}
+
 QString SearchController::byFace() const {
     if (!m_shown || m_shown->problem != IndexProblem::None || !m_shown->hits)
         return {};
@@ -649,11 +653,12 @@ void SearchController::findInIndex(const QByteArray &described) {
     const bool ranked = !m_query.text.isEmpty();
     // A photo without a location is in no place: how many of those match a description too (#664).
     const bool placed = ranked && hasPlace(m_query);
-    m_pool.start([this, generation = m_generation.load(), ranked, placed, town = townOf(m_query), filters = filters(), wanted, described, paths = m_paths]() mutable {
+    m_pool.start([this, generation = m_generation.load(), ranked, placed, town = townOf(m_query), filters = filters(), wanted, described, names = m_names, paths = m_paths]() mutable {
         QString error;
         query::Found found;
         qsizetype unlocated = 0;
         PhotoLook look; // the first match's: the picture of a recent search
+        QString absent;
         IndexReader index(paths.dataDir);
         index.setStop([this, generation] { return generation != m_generation; });
         query::Catalog catalog(paths.dataDir, paths.cacheDir);
@@ -667,6 +672,15 @@ void SearchController::findInIndex(const QByteArray &described) {
                 filters.noLocation = true;
                 unlocated = catalog.match(filters, index, wanted, 1, &error).total;
             }
+            // A place no photo is in is only described (#914). One that could be a chip has photos.
+            if (ranked && names) {
+                for (const QString &name : placeNamesIn(wanted.description)) {
+                    if (!names->hasPlace(name))
+                        absent = catalog.absentPlaceCalled(name, &error);
+                    if (!absent.isEmpty())
+                        break;
+                }
+            }
             const auto &photos = found.photos.photos.isEmpty() ? found.nearby.photos : found.photos.photos;
             if (index.failure().code.isEmpty() && !photos.isEmpty())
                 look = index.look(photos.first().source, photos.first().id);
@@ -678,7 +692,7 @@ void SearchController::findInIndex(const QByteArray &described) {
             }, Qt::QueuedConnection);
             return;
         }
-        showHits(generation, found, ranked, town, error, unlocated, look);
+        showHits(generation, found, ranked, town, error, unlocated, look, absent);
     });
 }
 
@@ -694,7 +708,7 @@ void SearchController::findInCatalog() {
 }
 
 void SearchController::showHits(int generation, const query::Found &found, bool ranked, const QString &nearbyTown, const QString &error, qsizetype unlocated,
-                                const PhotoLook &look) {
+                                const PhotoLook &look, const QString &absentPlace) {
     if (generation != m_generation)
         return;
     const auto hitsOf = [](const query::Matches &matches, bool ranked) {
@@ -716,13 +730,13 @@ void SearchController::showHits(int generation, const query::Found &found, bool 
     const query::Matches &first = onlyNearby ? found.nearby : found.photos;
     const QString cover = first.photos.isEmpty() ? QString() : first.photos.first().source + QLatin1Char('|') + first.photos.first().id;
     const bool capped = ranked && std::max(found.photos.total, found.nearby.total) > kMaxRanked;
-    QMetaObject::invokeMethod(this, [this, generation, hits, capped, weak = !first.weakPeople.isEmpty(), error, cover, unlocated, look] {
+    QMetaObject::invokeMethod(this, [this, generation, hits, capped, weak = !first.weakPeople.isEmpty(), error, cover, unlocated, look, absentPlace] {
         if (generation != m_generation)
             return;
         if (!error.isEmpty())
             end(IndexProblem::Failed, error);
         else
-            endWith({m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover, unlocated, look});
+            endWith({m_query, hits, capped, IndexProblem::None, {}, weak, Library::Both, cover, unlocated, look, absentPlace});
     }, Qt::QueuedConnection);
 }
 

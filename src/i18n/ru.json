@@ -910,6 +910,8 @@
   "No photos in this album": "В этом альбоме нет фото",
   "No photos match": "Подходящих фото нет",
   "No photos or videos to add.": "Нет фото или видео для добавления.",
+  "No photos with a location in %1": "Нет фото с местом съёмки: %1",
+  "No photos with a location in %1. These may look like it.": "Нет фото с местом съёмки: %1. Эти могут быть похожи.",
   "No photos with a location yet": "Фото с геопозицией пока нет",
   "No photos yet": "Фото пока нет",
   "No places found": "Места не найдены",
