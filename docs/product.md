@@ -671,7 +671,9 @@ move down; nothing covers them.
 - **What it holds:** recent searches first, then people (faces, most photos first), places, years and
   *Dates…*. People and places keep that order: what was searched for doesn't move them. How many tiles of
   each kind follows the window's width, the first of every kind before a second of any.
-- **Recent searches** are combinations of two or more chips; one person or one place is a tile already.
+- **Recent searches** (2026-12-29, #912: with single ones missing, the list looked broken) are every search that
+  found photos, one chip or a description alone too, at most 12, newest first. One that only narrows the one before
+  takes its place. They show over results too, and an open shelf doesn't reorder them.
 - **Dates…** shows the months as pictures in one row that runs across years (a month's days when one is
   clicked), with a timeline of the whole library under it. Drag across either to choose a stretch, also
   over New Year. Ranges can be typed: "sep 12 2025 to nov 8 2025", "sep – nov 2025".

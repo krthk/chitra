@@ -438,7 +438,52 @@ private slots:
         QCOMPARE(search->chips().size(), 1);
     }
 
-    // A search of two chips or more can be picked again, from a list that outlives the app.
+    // A search that found photos can be picked again, from a list that outlives the app.
+    // Opened in People, or typed in another case: the tiles would say the same.
+    void searchesThatReadTheSameAreOne() {
+        ShelfLibrary library;
+        QVERIFY(library.make());
+        chitra::SearchSuggestions shelf({library.opts.dataDir, library.opts.cacheDir, false});
+        QSignalSpy loaded(&shelf, &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(loaded.wait(kWorkerMs));
+        using Chip = chitra::SearchChip;
+        for (const chitra::SearchQuery &query : {chitra::SearchQuery{{Chip{Chip::Person, "Anna", "anna", {"Anna"}}}, {}},
+                                                 chitra::SearchQuery{{}, "Beach"}, chitra::SearchQuery{{}, "beach"},
+                                                 chitra::SearchQuery{{Chip{Chip::Person, "Anna", "Anna", {"p-anna"}}}, {}}}) {
+            shelf.remember(query, {});
+            shelf.endSearch();
+        }
+        QCOMPARE(shelf.recents().size(), 2);
+        QCOMPARE(shelf.recent(0)->query.chips.value(0).names, QStringList{"p-anna"}); // the newest
+        QCOMPARE(shelf.recent(1)->query.text, QString("beach"));
+        // Searched for again while the shelf is open, and then forgotten there: it doesn't come back.
+        shelf.setActive(true);
+        shelf.remember({{}, "Beach"}, {});
+        QCOMPARE(shelf.recent(1)->query.text, QString("beach"));
+        shelf.forgetRecent(1);
+        shelf.setActive(false);
+        shelf.remember({{}, "sunset"}, {});
+        QCOMPARE(ShelfLibrary::listed(shelf.recents(), {"chips"}), QString("0, 1"));
+    }
+
+    // Saved before that was so, they become one when they are read.
+    void savedSearchesThatReadTheSameBecomeOne() {
+        QTemporaryDir dir;
+        const auto anna = [](const char *id, const char *cover) {
+            return QStringLiteral("{\"text\":\"\",\"cover\":\"%1\",\"chips\":[{\"kind\":0,\"label\":\"Anna\",\"names\":[\"%2\"]}]}").arg(cover, id);
+        };
+        {
+            QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+            settings.setValue("search/recents", "[" + anna("p-anna", "icloud|new") + ",{\"text\":\"beach\",\"cover\":\"\",\"chips\":[]}," + anna("Anna", "icloud|old") + "]");
+        }
+        chitra::SearchSuggestions shelf({dir.path(), dir.path(), false});
+        QSignalSpy loaded(&shelf, &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(loaded.wait(kWorkerMs));
+        QCOMPARE(shelf.recents().size(), 2);
+        QCOMPARE(shelf.recent(0)->query.chips.value(0).names, QStringList{"p-anna"}); // the newer one, in its place
+        QCOMPARE(shelf.recent(1)->query.text, QString("beach"));
+    }
+
     void recentSearchesAreKept() {
         ShelfLibrary library;
         QVERIFY(library.make());
@@ -457,7 +502,7 @@ private slots:
             }
             const QLocale locale;
             QCOMPARE(ShelfLibrary::listed(shelf->recents(), {"label", "chips"}),
-                     locale.createSeparatedList({"Anna", "Japan"}) + " 2, " + locale.createSeparatedList({"Ben", "2025"}) + " 2");
+                     locale.createSeparatedList({"Anna", "Japan"}) + " 2, " + locale.createSeparatedList({"Ben", "2025"}) + " 2, Japan 1, Anna 1");
             // A photo it found.
             QCOMPARE(shelf->recents().value(0).toMap().value("cover").toString(), thumb(library.rows[0].id));
             QCOMPARE(shelf->recents().value(1).toMap().value("cover").toString(), thumb(library.rows[3].id));
@@ -465,36 +510,42 @@ private slots:
             backend.leaveSearch();
             search->run("cy");
             QVERIFY(searchEnds(search));
-            QVERIFY(search->pickRecent(1));
+            QVERIFY(search->pickRecent(2)); // Cy is first now
             QVERIFY(searchEnds(search));
             QCOMPARE(library.shown(backend), QString("3 10"));
-            QCOMPARE(ShelfLibrary::listed(shelf->recents(), {"chips"}), QString("2, 2"));
+            QCOMPARE(ShelfLibrary::listed(shelf->recents(), {"chips"}), QString("2, 1, 2, 1, 1"));
             QCOMPARE(shelf->recents().value(0).toMap().value("label").toString(), locale.createSeparatedList({"Ben", "2025"}));
-            QVERIFY(!search->pickRecent(2));
-            shelf->forgetRecent(1);
+            QVERIFY(!search->pickRecent(5));
+            for (int i = 4; i > 0; --i)
+                shelf->forgetRecent(i);
             before = ShelfLibrary::listed(shelf->recents(), {"label"});
             QCOMPARE(before, locale.createSeparatedList({"Ben", "2025"}));
         }
-        // At most 8, newest first, and as they were after a restart. Each of these is a search of its own.
+        // At most 12, newest first, and as they were after a restart. Each of these is a search of its own.
         QVariantList kept;
         {
             chitra::SearchSuggestions shelf({library.opts.dataDir, library.opts.cacheDir, false});
             QSignalSpy loaded(&shelf, &chitra::SearchSuggestions::recentsChanged);
             using Chip = chitra::SearchChip;
             const Chip anna{Chip::Person, "Anna", "anna", {"Anna"}};
-            for (int year = 2010; year < 2020; ++year) {
+            for (int year = 2007; year < 2020; ++year) {
                 shelf.remember({{anna, chitra::dateChip(year * 10000 + 101, year * 10000 + 1231, QLocale())}, {}}, {});
                 shelf.endSearch();
             }
             shelf.remember({{anna}, {}}, {}); // one chip
+            shelf.endSearch();
+            shelf.remember({{}, "beach"}, {}); // a description alone
+            shelf.endSearch();
+            shelf.remember({{}, {}}, {}); // nothing at all
             shelf.endSearch();
             // "No location" is no place of the map, and comes back as it was (#664).
             shelf.remember({{anna, Chip{Chip::Place, "No location", {}, {}, 0, 0, Chip::kNoLocation}}, "dogs"}, {});
             QVERIFY(loaded.wait(kWorkerMs));
             QCOMPARE(shelf.recents().size(), chitra::SearchSuggestions::kMaxRecents);
             QCOMPARE(shelf.recents().value(0).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "No location", "dogs"}));
-            QCOMPARE(shelf.recents().value(1).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2019"}));
-            QCOMPARE(shelf.recents().last().toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2013"}));
+            QCOMPARE(ShelfLibrary::listed(shelf.recents().mid(1, 2), {"label", "chips"}), QString("beach 0, Anna 1"));
+            QCOMPARE(shelf.recents().value(3).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2019"}));
+            QCOMPARE(shelf.recents().last().toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2011"}));
             QVERIFY(!ShelfLibrary::listed(shelf.recents(), {"label"}).contains(before)); // the oldest went
             kept = shelf.recents();
         } // saved by now
@@ -502,8 +553,78 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(again.recents(), kept, kWorkerMs);
     }
 
-    // One recent search for each search, its last state that found photos: what it saved before gives way.
-    void oneRecentSearchForEachSearch() {
+    // What only narrows the search before takes its place, until the field is empty again.
+    void aNarrowingSearchTakesThePlaceOfTheOneBefore_data() {
+        QTest::addColumn<QString>("searches"); // "|": the field was emptied
+        QTest::addColumn<QString>("listed");
+        QTest::newRow("one more person") << "Anna;Anna Ben" << "Anna Ben";
+        QTest::newRow("a place beside someone") << "Anna;Anna @Japan" << "Anna @Japan";
+        QTest::newRow("someone beside a place") << "@Japan;Anna @Japan" << "Anna @Japan";
+        QTest::newRow("another place, which widens it") << "@Japan;@Japan @Canada" << "@Japan @Canada; @Japan";
+        QTest::newRow("another year") << "Anna 2019;Anna 2020" << "Anna 2020; Anna 2019";
+        QTest::newRow("a longer description") << "beach;beach shells" << "beach shells";
+        QTest::newRow("another description") << "beach;sunset" << "sunset; beach";
+        QTest::newRow("a chip beside it") << "beach;Anna beach" << "Anna beach";
+        QTest::newRow("a description beside the chip") << "Anna;Anna beach" << "Anna beach";
+        QTest::newRow("the description dropped") << "Anna beach;Anna" << "Anna; Anna beach";
+        QTest::newRow("a chip taken back") << "Anna Ben;Anna" << "Anna; Anna Ben";
+        QTest::newRow("an emptied field") << "Anna|Anna Ben" << "Anna Ben; Anna";
+        QTest::newRow("searched again, then narrowed") << "beach|sunset|beach;beach shells" << "beach shells; sunset";
+        QTest::newRow("each once") << "Anna|beach|Anna" << "Anna; beach";
+    }
+    void aNarrowingSearchTakesThePlaceOfTheOneBefore() {
+        QFETCH(QString, searches);
+        QFETCH(QString, listed);
+        // Capitalized words, places with an @ and years are chips, the rest is the description.
+        const auto query = [](const QString &typed) {
+            chitra::SearchQuery out;
+            QStringList text;
+            for (const QString &word : typed.split(' ')) {
+                if (word.startsWith('@'))
+                    out.chips << chitra::SearchChip{chitra::SearchChip::Place, word, word, {word}};
+                else if (word.at(0).isUpper())
+                    out.chips << chitra::SearchChip{chitra::SearchChip::Person, word, word, {word}};
+                else if (word.at(0).isDigit())
+                    out.chips << chitra::dateChip(word.toInt() * 10000 + 101, word.toInt() * 10000 + 1231, QLocale());
+                else
+                    text << word;
+            }
+            out.text = text.join(' ');
+            return out;
+        };
+        const auto shown = [](const chitra::SearchSuggestions &shelf) {
+            QStringList out;
+            for (int i = 0; const auto *recent = shelf.recent(i); ++i) {
+                QStringList words;
+                for (const chitra::SearchChip &chip : recent->query.chips)
+                    words << (chip.kind == chitra::SearchChip::Date ? QString::number(chip.firstDay / 10000) : chip.label);
+                if (!recent->query.text.isEmpty())
+                    words << recent->query.text;
+                out << words.join(' ');
+            }
+            return out.join("; ");
+        };
+        // Both before the saved searches are read and after.
+        for (const bool loadedFirst : {true, false}) {
+            QTemporaryDir dir;
+            chitra::SearchSuggestions shelf({dir.path(), dir.path(), false});
+            QSignalSpy loaded(&shelf, &chitra::SearchSuggestions::recentsChanged);
+            if (loadedFirst)
+                QVERIFY(loaded.wait(kWorkerMs));
+            for (const QString &session : searches.split('|')) {
+                for (const QString &typed : session.split(';'))
+                    shelf.remember(query(typed), {});
+                shelf.endSearch();
+            }
+            if (!loadedFirst)
+                QVERIFY(loaded.wait(kWorkerMs));
+            QCOMPARE(shown(shelf), listed);
+        }
+    }
+
+    // The same through the field: an emptied field ends a search, a description alone doesn't, and only what found
+    // photos is kept.
+    void everySearchThatFoundPhotosIsRecent() {
         ShelfLibrary library;
         QVERIFY(library.make());
         chitra::Backend backend(library.opts, nullptr);
@@ -512,42 +633,80 @@ private slots:
         chitra::SearchSuggestions *shelf = search->suggestions();
         QSignalSpy loaded(shelf, &chitra::SearchSuggestions::recentsChanged);
         QVERIFY(loaded.wait(kWorkerMs));
-        search->run("cy japan"); // another search, before
-        QVERIFY(searchEnds(search));
-        backend.leaveSearch();
         const auto labels = [&] { return ShelfLibrary::listed(shelf->recents(), {"label"}); };
-        QCOMPARE(labels(), QString("Cy and Japan"));
+        const auto find = [&](const QString &typed) {
+            search->run(typed);
+            QVERIFY(searchEnds(search));
+        };
+        library.worker->find({library.rows[1].id});
+        find("beach");
+        find("beach shells");
+        QCOMPARE(labels(), QString("beach shells"));
+        find("sunset");
+        QCOMPARE(labels(), QString("sunset, beach shells"));
+        library.worker->find({});
+        find("nothing");
+        QCOMPARE(backend.totalCount(), 0);
+        library.worker->fail("index_missing", 11);
+        find("broken");
+        QCOMPARE(labels(), QString("sunset, beach shells"));
+        backend.leaveSearch();
 
         QVERIFY(search->pickPerson("Anna"));
         QVERIFY(searchEnds(search));
+        QCOMPARE(labels(), QString("Anna, sunset, beach shells"));
         QVERIFY(search->pickPerson("Ben"));
         QVERIFY(searchEnds(search));
-        QCOMPARE(labels(), QString("Anna and Ben, Cy and Japan"));
-        QVERIFY(search->pickDates(20260101, 20261231));
-        QVERIFY(searchEnds(search));
-        QCOMPARE(labels(), QString("Anna and Ben and 2026, Cy and Japan"));
+        QCOMPARE(labels(), QString("Anna and Ben, sunset, beach shells"));
         QVERIFY(search->pickDates(20251201, 20251231)); // finds nothing: the last that found photos stays
         QVERIFY(searchEnds(search));
         QCOMPARE(backend.totalCount(), 0);
-        QCOMPARE(labels(), QString("Anna and Ben and 2026, Cy and Japan"));
+        QCOMPARE(labels(), QString("Anna and Ben, sunset, beach shells"));
         search->removeChip(2, {});
         QVERIFY(searchEnds(search));
-        QCOMPARE(labels(), QString("Anna and Ben, Cy and Japan"));
-        search->removeChip(1, {}); // one chip: no recent search of its own, and the one before stays
+        search->removeChip(1, {}); // wider: a search of its own, and the narrow one stays
         QVERIFY(searchEnds(search));
-        QCOMPARE(labels(), QString("Anna and Ben, Cy and Japan"));
-
-        // The chips cleared, and the next is another search.
+        QCOMPARE(labels(), QString("Anna, Anna and Ben, sunset, beach shells"));
+        // A filter for the view, of one chip.
         backend.leaveSearch();
-        search->run("ben 2025");
-        QVERIFY(searchEnds(search));
-        QCOMPARE(labels(), QString("Ben and 2025, Anna and Ben, Cy and Japan"));
-        // Backspace took every chip back into the text: that ends it too.
-        QCOMPARE(search->takeLastChipAsText(), QString("2025"));
-        QCOMPARE(search->takeLastChipAsText(), QString("ben"));
-        search->run("anna canada");
-        QVERIFY(searchEnds(search));
-        QCOMPARE(labels(), QString("Anna and Canada, Ben and 2025, Anna and Ben, Cy and Japan"));
+        find("2026");
+        QTRY_COMPARE_WITH_TIMEOUT(labels(), QString("2026, Anna, Anna and Ben, sunset, beach shells"), kWorkerMs);
+    }
+
+    // While the shelf is open its recent searches stay where they are, without the one shown; what is picked or
+    // removed is what was listed there. They are saved at once all the same.
+    void anOpenShelfKeepsItsRecentSearchesInPlace() {
+        QTemporaryDir dir;
+        chitra::SearchSuggestions shelf({dir.path(), dir.path(), false});
+        QSignalSpy changed(&shelf, &chitra::SearchSuggestions::recentsChanged);
+        QVERIFY(changed.wait(kWorkerMs));
+        const auto remember = [&](const char *text) {
+            shelf.remember({{}, text}, {});
+            shelf.endSearch();
+        };
+        const auto labels = [](const chitra::SearchSuggestions &of) { return ShelfLibrary::listed(of.recents(), {"label", "index"}); };
+        remember("a");
+        remember("b");
+        remember("c");
+        shelf.setText("b");
+        shelf.setActive(true);
+        QCOMPARE(labels(shelf), QString("c 0, a 1"));
+        changed.clear();
+        shelf.setText("a");
+        remember("a"); // picked: it moves, but not yet on screen
+        remember("d");
+        QCOMPARE(labels(shelf), QString("c 0, a 1"));
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(shelf.recent(1)->query.text, QString("a"));
+        const QString ini = QDir(dir.path()).filePath("settings.ini");
+        QTRY_VERIFY_WITH_TIMEOUT(QSettings(ini, QSettings::IniFormat).value("search/recents").toString().contains(R"("text":"d")"), kWorkerMs);
+        shelf.forgetRecent(1); // "a", though it is elsewhere in the list by now
+        QCOMPARE(labels(shelf), QString("c 0"));
+        shelf.setActive(false);
+        QCOMPARE(labels(shelf), QString("c 0")); // still on screen for a moment
+        shelf.setText({});
+        shelf.setActive(true);
+        QCOMPARE(labels(shelf), QString("d 0, c 1, b 2"));
     }
 
     // A recent search says how its chips combine, as the bar does: people and, places or.
@@ -765,6 +924,7 @@ private slots:
         QCOMPARE(back(search->pickPlace(placeId(shelf, "Japan"))), QString("Japan | text Japan"));
         QCOMPARE(back(search->pickDates(20251201, 20260131)), QStringLiteral("2025-12 \u2013 2026-01 | text 2025-12 \u2013 2026-01"));
         using Chip = chitra::SearchChip;
+        shelf->setActive(false); // open, it would list what it did when it opened
         shelf->remember({{Chip{Chip::Person, "Anna", "anna", {"Anna"}}, Chip{Chip::Place, "Japan", {}, {}, 0, 0, placeId(shelf, "Japan")}}, {}},
                         "icloud|" + library.rows[0].id);
         shelf->endSearch();
@@ -982,9 +1142,13 @@ private slots:
             QVERIFY(searchEnds(search));
             QCOMPARE(pictures(shelf), thumb(rows[0].id) + " 0.5 0.5"); // nothing is counted with the shelf closed
             QCOMPARE(shelf->countsBegun(), 0);
-            shelf->setActive(true);
-            QTRY_COMPARE_WITH_TIMEOUT(pictures(shelf), best, kWorkerMs);
+            shelf->setActive(true); // over the search, which it leaves out
+            QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
             QCOMPARE(shelf->countsBegun(), 1); // the shelf's own
+            shelf->setActive(false);
+            backend.leaveSearch();
+            shelf->setActive(true);
+            QCOMPARE(pictures(shelf), best);
             // Searched for again with the shelf closed, it stays.
             shelf->setActive(false);
             backend.leaveSearch();
@@ -999,6 +1163,10 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady(), kWorkerMs);
             QVERIFY(search->pickPerson("Ben"));
             QVERIFY(searchEnds(search));
+            QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
+            shelf->setActive(false); // and opened again, over no search
+            backend.leaveSearch();
+            shelf->setActive(true);
             QTRY_COMPARE_WITH_TIMEOUT(pictures(shelf), best + ", " + best, kWorkerMs);
         }
         chitra::SearchSuggestions again({library.opts.dataDir, library.opts.cacheDir, false});
@@ -1012,6 +1180,7 @@ private slots:
         again.setChips(chips);
         again.setActive(true);
         QTRY_VERIFY_WITH_TIMEOUT(again.isReady(), kWorkerMs);
+        again.setActive(false);
         again.remember({chips, "dogs"}, "icloud|" + rows[1].id);
         QCOMPARE(pictures(&again), thumb(rows[1].id) + " 0.5 0.5, " + best);
         again.endSearch();
@@ -1065,6 +1234,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(shelf->recents().size(), 1, kWorkerMs);
         QCOMPARE(shelf->recents().value(0).toMap().value("chips").toInt(), 2);
         // Its picture once the shelf has checked it: the catalog changed since the shelf last counted.
+        backend.leaveSearch(); // over the search, it would leave that one out
         shelf->setActive(true);
         QTRY_VERIFY_WITH_TIMEOUT(shelf->isReady() && !shelf->isCounting(), kWorkerMs);
         QCOMPARE(shelf->recents().value(0).toMap().value("cover").toString(), thumb(library.rows[1].id));

@@ -216,7 +216,8 @@ FocusScope {
     }
 
     // The tiles that fit, by kind.
-    readonly property var recentItems: suggestions && chips.length === 0 && field && field.text.trim() === "" ? suggestions.recents : []
+    readonly property var recentItems: suggestions
+        ? suggestions.recents.filter(recent => recent.names.some(name => root.matches(name))) : []
     readonly property var peopleItems: suggestions ? suggestions.people.filter(person => root.matches(person.name)) : []
     // Then the few towns that what is typed finds (#744): there can be thousands.
     readonly property var placeItems: suggestions ? suggestions.places.filter(place => root.matches(place.label)).concat(suggestions.towns)
@@ -335,10 +336,10 @@ FocusScope {
             openDates(date ? date.firstDay : 0, date ? date.lastDay : 0, byKeyboard)
             return
         }
-        // The names it was found by, as the lists match them; a recent search shows only with nothing typed.
+        // The names it was found by, as the lists match them. A recent search is all of what is searched for.
         const labels = tile.kind === "person" ? [tile.data.name] : tile.kind === "year" ? [tile.data.year, tile.data.label]
             : tile.kind === "place" ? [tile.data.label] : []
-        let typed = -1 // where the words it takes start: the most of them
+        let typed = tile.kind === "recent" ? 0 : -1 // where the words it takes start: the most of them
         for (const label of typedWord !== "" ? labels : []) {
             const at = typedPartOf(label)
             if (at >= 0 && (typed < 0 || at < typed))
@@ -347,7 +348,7 @@ FocusScope {
         const rest = field ? field.typedBefore(typed) : undefined // in place of the description
         let picked = false
         if (tile.kind === "recent")
-            picked = search.pickRecent(tile.index)
+            picked = search.pickRecent(tile.data.index)
         else if (tile.kind === "person")
             picked = search.pickPerson(tile.data.name, rest)
         else if (tile.kind === "place")
@@ -360,6 +361,8 @@ FocusScope {
             search.recordShelf("pick", tile.kind)
         if (picked && field)
             field.pickedFrom(typed)
+        else if (tile.kind === "recent" && field)
+            field.revert() // it is the search shown already: only what was typed goes
     }
 
     function forgetRecent(index, focusAfter) {
@@ -369,7 +372,7 @@ FocusScope {
     }
 
     function openMenu(tile, sceneX, sceneY, byKeyboard) {
-        recentMenu.recent = tile.index
+        recentMenu.recent = tile.data.index
         recentMenu.focusAfter = byKeyboard || !field ? root : field
         recentMenu.openAt(sceneX, sceneY, byKeyboard, recentMenu.focusAfter)
     }
@@ -600,7 +603,7 @@ FocusScope {
             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                 root.pickTile(tile, true)
             } else if (event.key === Qt.Key_Delete && tile && tile.kind === "recent") {
-                root.forgetRecent(tile.index, null)
+                root.forgetRecent(tile.data.index, null)
             } else if (tile && tile.kind === "recent" && (event.key === Qt.Key_Menu
                                                           || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)))) {
                 const item = tileRepeater.itemAt(root.currentTile)

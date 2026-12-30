@@ -831,6 +831,9 @@ private slots:
             QCOMPARE(shelf->towns().size(), 0);
             QVERIFY(!search->pickNearTown("Buellton", tile.value("lat").toDouble(), tile.value("lon").toDouble())); // there already
             QVERIFY(!search->pickNearTown("Buellton", 1, 2));
+            shelf->setActive(false); // open, it lists what it did when it opened
+            search->rerun();
+            QVERIFY(searchEnds(search));
             QTRY_COMPARE_WITH_TIMEOUT(shelf->recents().value(0).toMap().value("label").toString(), QString("Anna and Near Buellton"), kWorkerMs);
             QVERIFY(!shelf->recents().value(0).toMap().value("cover").toString().isEmpty());
             // Backspace gives its name back as words.

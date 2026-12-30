@@ -859,7 +859,7 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
-    // A search of two chips comes back as a recent search, which picks it again, and goes with Delete or its menu.
+    // A search comes back as a recent search, which picks it again, and goes with Delete or its menu.
     void recentSearchesComeBackAndGo() {
         UiHarness ui;
         QVERIFY(ui.init("shelf-recent", "en", false, seedShelfCatalog));
@@ -890,7 +890,7 @@ private slots:
         click(ui.window, recent);
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("person:John, date:2019"), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), (QStringList{"2019-03-0", "2019-03-1"}), kWorkerMs);
-        QVERIFY(!tilesShown(ui).contains("recent")); // not with chips in the field
+        QCOMPARE(accessibleName(named(ui.root, "searchShelfTile_recent_1")), QString("Recent search: John and 2019")); // where it was
 
         // Delete on a focused recent search, and Remove from its menu.
         pressKey(ui.window, Qt::Key_Escape);
@@ -913,6 +913,99 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // A description or one place alone comes back too, also over results, but the search shown; typing narrows
+    // them, and a pick moves no tile while the shelf is open.
+    void everySearchComesBack() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-recent-single", "en", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        seedFaces(worker);
+        worker.find({"2021-07-0"}); // snow
+        const auto recentNames = [&] {
+            QStringList out;
+            for (int i = 0; i < int(tilesShown(ui).count("recent")); ++i)
+                out << accessibleName(named(ui.root, QStringLiteral("searchShelfTile_recent_%1").arg(i))).section(": ", 1);
+            return out.join(", ");
+        };
+        const QStringList japan{"2019-03-0", "2019-03-1", "2019-03-2"};
+        const auto openAgain = [&] {
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!named(ui.root, "searchShelfLoader")->isVisible());
+            pressChar(ui.window, '/');
+            QTRY_VERIFY(named(ui.root, "searchShelfLoader")->isVisible());
+        };
+        QVERIFY(openShelf(ui));
+        typeText(ui.window, "snow");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), QStringList{"2021-07-0"}, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "japan");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), japan, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ui.hasVisibleLibraryFocus(), kWorkerMs);
+
+        // Over the results of the one: the other.
+        pressChar(ui.window, '/');
+        QTRY_COMPARE(recentNames(), QString("snow"));
+        pressKey(ui.window, Qt::Key_Escape);
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("all"), kWorkerMs);
+        QVERIFY(openShelf(ui));
+        QTRY_COMPARE(recentNames(), QString("Japan, snow"));
+        QCOMPARE(tilesShown(ui).first(), QString("recent"));
+
+        typeText(ui.window, "sno"); // the second of them, the first of those left
+        QTRY_COMPARE(recentNames(), QString("snow"));
+        click(ui.window, named(ui.root, "searchShelfTile_recent_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), QStringList{"2021-07-0"}, kWorkerMs);
+        QCOMPARE(ui.backend->search()->text(), QString("snow"));
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QCOMPARE(recentNames(), QString("Japan, snow")); // though "snow" is first now
+        openAgain();
+        QTRY_COMPARE(recentNames(), QString("Japan"));
+
+        // What is typed narrows them; one it finds takes the place of what was typed too.
+        typeText(ui.window, " xy");
+        QTRY_COMPARE(recentNames(), QString());
+        pressKey(ui.window, Qt::Key_Backspace);
+        pressKey(ui.window, Qt::Key_Backspace);
+        typeText(ui.window, "jap");
+        QTRY_COMPARE(recentNames(), QString("Japan"));
+        waitForClicks(ui); // the last one was at the same spot
+        click(ui.window, named(ui.root, "searchShelfTile_recent_0"));
+        QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), QString("place:Japan"), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shownIds(ui), japan, kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
+        QCOMPARE(named(ui.root, "searchInput")->property("text").toString(), QString());
+        QCOMPARE(ui.backend->search()->text(), QString());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Typing finds any name in one, also where a list has no spaces between them.
+    void recentSearchesAreFoundByEachName() {
+        UiHarness ui;
+        QVERIFY(ui.init("shelf-recent-ja", "ja", false, seedShelfCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        using Chip = chitra::SearchChip;
+        suggestions(ui)->remember({{Chip{Chip::Person, "Anna", "Anna", {"Anna"}}, Chip{Chip::Person, "Ben", "Ben", {"Ben"}},
+                                    Chip{Chip::Words, "exit", "exit", {}}}, {}}, {});
+        QVERIFY(openShelf(ui));
+        QTRY_VERIFY(tilesShown(ui).contains("recent"));
+        QVERIFY(!suggestions(ui)->recents().first().toMap().value("label").toString().contains(' '));
+        for (const char *typed : {"ann", "ben", "exi"}) {
+            pressKey(ui.window, Qt::Key_A, Qt::ControlModifier);
+            typeText(ui.window, typed);
+            QTRY_VERIFY2(suggestions(ui)->typed() == typed && tilesShown(ui).contains("recent"), typed);
+        }
+        typeText(ui.window, "x");
+        QTRY_VERIFY(!tilesShown(ui).contains("recent"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // As many tiles as fit: the first of every kind before a second of any, people first after that.
     void tilesFillTheWidth() {
         UiHarness ui;
@@ -920,13 +1013,18 @@ private slots:
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         SearchWorker worker(ui.dir.filePath("data"));
         seedFaces(worker);
+        for (const char *described : {"snow", "beach"}) { // recent searches among them
+            suggestions(ui)->remember({{}, described}, {});
+            suggestions(ui)->endSearch();
+        }
         QVERIFY(openShelf(ui));
         int shownCount = 0;
         const auto check = [&](int minimum) {
             const QStringList shown = tilesShown(ui);
             shownCount = int(shown.size());
             QVERIFY2(shown.size() >= minimum, qPrintable(shown.join(' ')));
-            for (const QString &kind : {QStringLiteral("person"), QStringLiteral("place"), QStringLiteral("year"), QStringLiteral("dates")})
+            for (const QString &kind : {QStringLiteral("recent"), QStringLiteral("person"), QStringLiteral("place"), QStringLiteral("year"),
+                                        QStringLiteral("dates")})
                 QVERIFY2(shown.contains(kind), qPrintable(shown.join(' ')));
             QVERIFY(shown.count("person") >= shown.count("place") && shown.count("person") >= shown.count("year"));
             // In order of kind, and all of them whole inside the shelf, none over another.
@@ -937,7 +1035,7 @@ private slots:
                 if (kinds.isEmpty() || kinds.last() != kind)
                     kinds << kind;
             }
-            QCOMPARE(kinds, (QStringList{"person", "place", "year", "dates"}));
+            QCOMPARE(kinds, (QStringList{"recent", "person", "place", "year", "dates"}));
             std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
                 if (item->objectName().startsWith("searchShelfTile_")) {
                     const QRectF rect = sceneRect(item);

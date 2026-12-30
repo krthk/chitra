@@ -83,14 +83,16 @@ class SearchSuggestions : public QObject {
     // for, oldest first, of the same photos as `months`. "label" is the day of the month, "name" the day with its
     // month ("Sep 12"), and its year on the first day of each year in the list ("Jan 1, 2026").
     Q_PROPERTY(QVariantList days READ days NOTIFY daysChanged)
-    // [{"label", "cover", "chips"}]: searches of two chips or more, newest first, at most 8, kept between runs.
-    // "label" lists their chips (and the description, if there was one); "chips" is how many there were. Each count
+    // [{"label", "cover", "chips", "index", "names"}]: searches that found photos, newest first, at most 12, kept between runs.
+    // While active they are those there were when it became so, but the search then shown, and lose only what
+    // forgetRecent() removes: a tile doesn't move under the pointer. "index" is what forgetRecent() and recent() take.
+    // "label" lists their chips and description, and "names" has each; "chips" is how many chips there were. Each count
     // checks the pictures: one hidden or deleted since goes (""). One in the other library than that chosen shows none
     // until it is chosen again, and is kept.
     Q_PROPERTY(QVariantList recents READ recents NOTIFY recentsChanged)
 
 public:
-    static constexpr int kMaxRecents = 8;
+    static constexpr int kMaxRecents = 12;
     static constexpr int kMaxTowns = 8;
     static constexpr int kMaxBars = 480; // forty years of months: the timeline is a few hundred pixels wide
 
@@ -118,6 +120,7 @@ public:
 
     // From SearchController.
     void setChips(const QVector<SearchChip> &chips);
+    void setText(const QString &text) { m_text = text; } // the description beside them
     void setLibrary(Library library);
     void setNamed(const QVector<NamedPerson> &named);
     // For places by their region; null: not read yet, and the lists aren't ready until they are. None could be read:
@@ -128,10 +131,10 @@ public:
     void catalogChanged();
     // The same for the index, which may count the people of the whole library otherwise: their order too.
     void indexChanged();
-    // What a search found photos for, kept if it has two chips or more. `cover`: a photo it found, as "source|id". Unless
+    // What a search found photos for. `cover`: a photo it found, as "source|id". Unless
     // it is the best match of a description, the best photo that the count for the same chips finds takes its place.
-    // One search keeps one recent search, its last state: from a field without chips to one without again
-    // (endSearch()), what it remembers takes the place of what it remembered before.
+    // From an empty field to the next (endSearch()), a search that only narrows the one remembered before (all its
+    // chips, no other place beside its places, and its description or a longer one) takes its place.
     void remember(const SearchQuery &query, const QString &cover, const PhotoLook &look = {}); // look: the cover's
     void endSearch();
     // The library was removed: nothing of it stays, here or in settings.ini.
@@ -215,6 +218,7 @@ private:
     void rebuildDays();
     void setReady(bool ready);
     void loadRecents();
+    bool publishRecents(); // m_listed from m_recents: whether it changed
     void addRecent(const Recent &recent);
     bool takeBestCover(Recent &recent) const; // from the count, if it is of its chips: whether it changed
     void saveRecents();
@@ -238,6 +242,7 @@ private:
     bool m_counting = false; // a count of these chips runs
     QVariantList m_people, m_places, m_years, m_months, m_bars, m_days;
     QString m_typed;
+    QString m_text; // the description in the field
     std::vector<Town> m_towns;
     std::shared_ptr<const Answer> m_townsOf;       // the answer m_towns were counted for
     std::shared_ptr<const Answer> m_townsCounting; // and the one they are being counted for
@@ -249,6 +254,7 @@ private:
     QString m_chosenFace;
     int m_firstDay = 0, m_lastDay = -1; // of `days`
     QVector<Recent> m_recents;
+    QVector<Recent> m_listed; // as recents() has them
     bool m_recentsLoaded = false;
     QVector<Recent> m_early; // remembered before the others were read
     std::optional<SearchQuery> m_saved; // remembered by the search under way
