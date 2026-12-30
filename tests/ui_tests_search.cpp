@@ -697,7 +697,7 @@ private slots:
             pressKey(ui.window, key); // Down goes on to the shelf, where typing goes on in the field
             QVERIFY(!all());
             QVERIFY(chipColor() != selected);
-            typeText(ui.window, " 2019 ");
+            typeText(ui.window, key == Qt::Key_Down ? "2019 " : " 2019 "); // on the shelf, a space first picks a picture
             QCOMPARE(chips(), QString("Rose, Japan"));
             QVERIFY(input->property("text").toString().contains(text) && input->property("text").toString().contains("2019"));
         }
