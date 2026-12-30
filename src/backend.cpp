@@ -458,7 +458,7 @@ void Backend::initialize(bool autoStartICloud) {
             },
             [this] { return canAlbums(); },
             [this] { return m_counts.hasSharedLibrary && m_library == Library::Shared; },
-            [this](const QString &albumId) { return findAlbum(albumId).kind == QLatin1String("shared"); },
+            [this](const QString &albumId) { return !findAlbum(albumId, QStringLiteral("icloud_shared")).albumId.isEmpty(); },
         });
     m_uploads->setSource(m_icloudSource.get());
     const auto connecting = [this] {
@@ -553,7 +553,7 @@ void Backend::initialize(bool autoStartICloud) {
                     target.value(QStringLiteral("albumId")).toString(),
                     target.value(QStringLiteral("albumTitle")).toString(), shared};
             },
-            [this](const QString &albumId) { return findAlbum(albumId).sourceId == QLatin1String("icloud_shared"); },
+            [this](const QString &albumId) { return !findAlbum(albumId, QStringLiteral("icloud_shared")).albumId.isEmpty(); },
             [this](const QString &msg, bool undo) { undo ? setNotice(msg, uploads::kUndoMs) : setNotice(msg); },
             failure,
             [this](const QString &albumId, const QStringList &ids) { return m_albumPicker->addDropped(albumId, false, {ids, 0}); },

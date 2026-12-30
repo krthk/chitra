@@ -3291,6 +3291,13 @@ exit 1
         rig.backend->openAlbum("icloud_shared", "SH1");
         QTRY_COMPARE(rig.shown().size(), 4);
         QVERIFY(ask());
+        // An album of the library with its ID, listed before it, isn't it.
+        const qsizetype albums = rig.backend->userAlbums().size();
+        QVERIFY(execSql(rig.dbPath(), "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id) VALUES "
+                                      "('icloud', 'SH1', 'PrimarySync', 'album', 'A', '');"));
+        sync("albums_updated");
+        QTRY_COMPARE(rig.backend->userAlbums().size(), albums + 1);
+        QVERIFY(rig.removal()->asking());
         QVERIFY(execSql(rig.dbPath(), "UPDATE albums SET is_deleted = 1 WHERE album_id = 'SH1';"));
         sync("albums_updated");
         QTRY_VERIFY(!rig.removal()->asking());
@@ -3573,6 +3580,19 @@ exit 1
         QTest::qWait(100);
         QVERIFY(uploads->confirmText().isEmpty());
         QCOMPARE(uploadsSent().size(), 2);
+    }
+
+    // An album of the library can have a Shared Album's ID: a drop on the shared one is still asked about and posted.
+    void aSharedAlbumWithAnAlbumsIdIsPostedTo() {
+        AlbumRig rig;
+        QVERIFY(rig.start({}, "INSERT INTO albums (source_id, album_id, zone_name, kind, title, parent_id) VALUES "
+                              "('icloud', 'PARTY', 'PrimarySync', 'album', 'A', '');"));
+        QTRY_VERIFY(rig.backend->canPostFiles() && rig.backend->sharedAlbums().size() == 2);
+        const QString file = rig.dir.filePath("a.jpg");
+        QVERIFY(write(file, tinyJpeg()));
+        rig.backend->uploads()->addPaths({file}, "PARTY");
+        QTRY_VERIFY(!rig.backend->uploads()->confirmText().isEmpty() || !rig.backend->uploads()->undoText().isEmpty());
+        QVERIFY(rig.backend->uploads()->confirmPost());
     }
 
     // #670: of a drop that iCloud takes only some of, the line names a file it refused, which the user
