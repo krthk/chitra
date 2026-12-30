@@ -2407,9 +2407,9 @@ ApplicationWindow {
                                                 const state = searchStateLoader.item as SearchState
                                                 searchBox.Accessible.announce(state ? state.heading : photoCountLabel.text,
                                                                               Accessible.Polite)
-                                                if (byEnter && backend.totalCount === 0 && backend.search.problem === ""
-                                                        && gridArea.activeFocus)
-                                                    win.focusSearch()
+                                                // Later: from People the grid has the keyboard only then (onInPeopleChanged).
+                                                if (byEnter && backend.totalCount === 0 && backend.search.problem === "")
+                                                    Qt.callLater(() => { if (gridArea.activeFocus) win.focusSearch() })
                                             }
                                         }
                                     }
@@ -5118,7 +5118,8 @@ ApplicationWindow {
                                     view.surfaceScale = Qt.binding(() => win.surfaceScale)
                                     view.people = backend.people
                                     view.indexRequested.connect(() => indexDialog.ask("faces"))
-                                    view.personOpened.connect((id, name) => { if (!win.photosInert) backend.openPerson(id, name) })
+                                    view.inert = Qt.binding(() => win.photosInert)
+                                    view.personOpened.connect((id, name) => backend.openPerson(id, name))
                                 }
                             }
 

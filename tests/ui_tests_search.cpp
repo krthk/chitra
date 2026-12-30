@@ -426,10 +426,42 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(waited(ui), 1., kWorkerMs);
         auto *veil = named(ui.root, "searchWaitVeil");
         QVERIFY(veil->isVisible() && veil->size() == named(ui.root, "peopleLoader")->size());
-        click(ui.window, named(ui.root, "person_p-adams"));
+        // None of it acts: another person clicked, or gone to and opened by key.
+        auto *faces = named(ui.root, "peopleGrid");
+        const int current = faces->property("currentIndex").toInt();
+        auto *another = findItem(faces, [&](QQuickItem *item) {
+            return item->isVisible() && item->objectName().startsWith("person_") && item->property("index").toInt() == current + 1;
+        });
+        QVERIFY(another);
+        click(ui.window, another);
+        QCOMPARE(faces->property("currentIndex").toInt(), current);
+        for (const Qt::Key key : {Qt::Key_Right, Qt::Key_End, Qt::Key_Return}) {
+            pressKey(ui.window, key);
+            QCOMPARE(faces->property("currentIndex").toInt(), current);
+        }
         worker.holdIndex(false);
         QTRY_COMPARE_WITH_TIMEOUT(shownKeys(ui), (QStringList{"icloud|2026-12-0", "icloud|2018-01-5"}), kWorkerMs);
         QCOMPARE(waited(ui), 0.);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // #911: nothing found from People, whose list had the keyboard: it is back in the field, too.
+    void nothingFoundFromPeopleGoesBackToTheField() {
+        UiHarness ui;
+        QVERIFY(ui.init("search-none-people", "en", false, seedPeopleCatalog));
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts());
+        worker.find({});
+        click(ui.window, named(ui.root, "navPeople"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "person_p-washington"), kWorkerMs);
+        settle(ui.window);
+        pressChar(ui.window, '/');
+        typeText(ui.window, "unicorns");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(textOf(ui, "searchStateTitle"), QString("No photos match"), kWorkerMs);
+        settle(ui.window);
+        QTRY_VERIFY(named(ui.root, "searchInput")->hasActiveFocus());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
