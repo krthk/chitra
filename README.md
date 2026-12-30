@@ -74,7 +74,7 @@ curl -fsSL https://raw.githubusercontent.com/krthk/chitra/master/install.sh | ba
 ```
 
 The [installer](install.sh) downloads the newest release (alpha prereleases included), verifies
-its checksum and installs it with `pacman`. Open **Chitra** from your app launcher and choose **Sign in to
+its checksum and installs it with `pacman`. Run the same command again to update. Open **Chitra** from your app launcher and choose **Sign in to
 iCloud**. If you use Advanced Data Protection, first turn on **Access iCloud Data on the Web**
 in your iCloud settings.
 
