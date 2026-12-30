@@ -1606,8 +1606,10 @@ private slots:
         const QVariantList hits = map->searchPlaces("Tokyo");
         QVERIFY(!hits.isEmpty());
         const QVariantMap tokyo = hits.first().toMap();
+        QSignalSpy details(map, &chitra::MapController::placeDetailsReady);
         QTest::keyClick(ui.window, Qt::Key_F, Qt::ControlModifier);
         QTRY_VERIFY(searchBox->isVisible() && input->hasActiveFocus());
+        QTRY_VERIFY(!details.isEmpty()); // they make the rows again, which can take one away under a click
         typeText(ui.window, "Tokyo");
         auto *results = named(mapView, "mapSearchResults");
         QTRY_VERIFY(results && results->isVisible());
