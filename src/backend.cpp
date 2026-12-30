@@ -1227,8 +1227,12 @@ void Backend::attachSource(ICloudSource *source) {
         m_backgroundTotal = total;
         emit backgroundChanged();
         // The pictures of people, and the faces confirmed in Photos (#695), come after the sync's idle.
-        if ((before == QLatin1String("people") || before == QLatin1String("faces")) && phase != before)
+        // So do the keys of edited photos (#678), whose pictures the grid shows anew.
+        const bool editsEnded = before == QLatin1String("edits") && phase != before;
+        if (editsEnded || ((before == QLatin1String("people") || before == QLatin1String("faces")) && phase != before))
             m_autoIndex->consider();
+        if (editsEnded)
+            reloadCatalog(ReloadKind::Verify);
     });
 
     connect(source, &ICloudSource::authRequired, this, [this](const QString &state, const QString &hint) {
@@ -4054,6 +4058,7 @@ ResolvedConvertSource resolveConvertedSourceOnWorker(const CatalogDb &db, const 
         };
         if (rendered) {
             addFallback(lookupTier(origCs, CacheTier::Original));
+            addFallback(lookupTier(editCs, CacheTier::Display));
             addFallback(lookupTier(thumbCs, CacheTier::Thumb));
         } else {
             addFallback(lookupTier(editCs, CacheTier::Display));

@@ -489,7 +489,7 @@ QString ThumbImageProvider::resolveDiskPath(const LightAsset &asset, CacheTier t
         if (const QString p = m_cache->lookupPath(key, tier, true, reader()); !p.isEmpty())
             return p;
     }
-    if (tier == CacheTier::Display && !asset.isVideo())
+    if (tier == CacheTier::Display && !asset.isVideo() && !asset.isEdited()) // the original has no edits
         return resolveDiskPath(asset, CacheTier::Original);
     return {};
 }

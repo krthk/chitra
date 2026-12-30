@@ -116,7 +116,7 @@ AutoIndex::Look AutoIndex::look(const IndexQuestion::Paths &paths, const QString
     bool images = false;
     // New and changed photos: the sidecar saves the token of the changes it has applied.
     const bool read = catalog.rows("SELECT MAX(rowid) FROM assets;", note)
-        && catalog.rows("SELECT zone_name, sync_token, media_kinds_backfilled, media_kinds_backfill_rowid "
+        && catalog.rows("SELECT zone_name, sync_token, media_kinds_backfilled, media_kinds_backfill_rowid, edits_backfill_rowid "
                         "FROM sync_zones ORDER BY source_id, zone_name;", note)
         && catalog.rows("SELECT tier, COUNT(*), MAX(rowid) FROM cache_entries WHERE tier IN ('thumb', 'preview') "
                         "GROUP BY tier;", [&](sqlite3_stmt *row) { images = true; note(row); });

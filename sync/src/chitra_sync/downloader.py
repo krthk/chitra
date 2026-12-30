@@ -60,6 +60,10 @@ class _VideoInImageTierError(RuntimeError):
     """Raised when a video container stream is returned for a thumb/display image tier."""
 
 
+class KeysChangedError(RuntimeError):
+    """The photo's edits aren't those that the cache key names: the catalog has its keys as they are now."""
+
+
 class OfflineDeferredError(RuntimeError):
     """Raised when a download defers to an active offline backoff without spending a request."""
 
@@ -682,25 +686,30 @@ class Downloader:
             if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
                 return
 
-            info = self._db.lookup_asset_zone(asset_id) or {}
-            source_id = str(info.get("source_id") or "icloud")
-            cache_key, ext, candidate_versions = _cache_plan_for_info(asset_id, tier, info)
+            for last_try in (False, True):
+                info = self._db.lookup_asset_zone(asset_id) or {}
+                source_id = str(info.get("source_id") or "icloud")
+                cache_key, ext, candidate_versions = _cache_plan_for_info(asset_id, tier, info)
 
-            rel_path = sharded_rel_path(tier, cache_key, ext)
-            abs_path = self._cache_dir / rel_path
-            if abs_path.is_file() and abs_path.stat().st_size > 0:
-                ready(abs_path.stat().st_size)
-                outcome["outcome"] = "on_disk"
-                return
-
-            written_bytes = self._download(
-                asset_id,
-                candidate_versions,
-                cache_key=cache_key,
-                target=abs_path,
-                tier=tier,
-                gen=gen,
-            )
+                rel_path = sharded_rel_path(tier, cache_key, ext)
+                abs_path = self._cache_dir / rel_path
+                if abs_path.is_file() and abs_path.stat().st_size > 0:
+                    ready(abs_path.stat().st_size)
+                    outcome["outcome"] = "on_disk"
+                    return
+                try:
+                    written_bytes = self._download(
+                        asset_id,
+                        candidate_versions,
+                        cache_key=cache_key,
+                        target=abs_path,
+                        tier=tier,
+                        gen=gen,
+                    )
+                    break
+                except KeysChangedError:
+                    if last_try:  # edited again meanwhile
+                        raise
             if self._stop_event.is_set() or (gen > 0 and self.is_cancelled(asset_id, tier, gen)):
                 return
             if not written_bytes:
@@ -800,7 +809,7 @@ class Downloader:
         gen: int,
     ) -> int:
         """Stream response chunks into a temp file and atomically replace target."""
-        guard_video = tier in ("thumb", "preview_source", "display")
+        guard_video = tier in ("thumb", "preview_source", "display", "edited")
         emit_progress = tier == "video"
         expected_total = 0
         if emit_progress:

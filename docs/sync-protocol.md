@@ -514,6 +514,7 @@ requests, and stops requesting further batches while hidden, paused or offline.
 `display`. iCloud has one only of an edited photo (`has_adjustments`): of a photo without, or whose edit was
 reverted since the last sync, the file is the one `display` gets, as the original may be a HEIC or RAW.
 `original` is always the photo as taken; `thumb`, `preview_source` and `display` are as edited (#678).
+`asset_ready` can name another `cache_key` than the catalog had at the request, if the photo was edited since the sync.
 
 | Event | Fields | Meaning |
 |---|---|---|

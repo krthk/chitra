@@ -1784,6 +1784,20 @@ class SyncDatabase:
                 (zone_name, int(after_rowid), max(1, int(limit)))).fetchall()
         return [(int(r["rowid"]), str(r["asset_id"])) for r in rows]
 
+    def edit_keys(self, asset_id: str) -> tuple[str, str] | None:
+        """The iCloud photo's ``edited_checksum`` and ``edited_thumb_checksum``."""
+        with self._lock:
+            row = self._conn.execute("SELECT edited_checksum, edited_thumb_checksum FROM assets"
+                                     " WHERE source_id = 'icloud' AND asset_id = ?", (asset_id,)).fetchone()
+        return (row[0], row[1]) if row is not None else None
+
+    def replace_edit_keys(self, asset_id: str, old: tuple[str, str], new: tuple[str, str]) -> bool:
+        """Store the photo's keys as a download found them, unless a sync has changed them since."""
+        with self._write() as cur:
+            cur.execute("UPDATE assets SET edited_checksum = ?, edited_thumb_checksum = ? WHERE source_id = 'icloud'"
+                        " AND asset_id = ? AND edited_checksum = ? AND edited_thumb_checksum = ?", (*new, asset_id, *old))
+            return cur.rowcount > 0
+
     def store_backfilled_edits(
         self, updates: Iterable[tuple[str, str, str]], *, zone_name: str, last_rowid: int, done: bool = False,
     ) -> int:

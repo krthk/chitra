@@ -953,6 +953,33 @@ private slots:
         QCOMPARE(capped.evicted, 0);
     }
 
+    // The viewer waits for the edited picture, also when the original is here.
+    void theOriginalOfAnEditedPhotoIsNotShownInItsPlace() {
+        using chitra::CacheTier;
+        QTemporaryDir dir;
+        chitra::CatalogDb db(dir.filePath("catalog.db"));
+        QVERIFY(db.open());
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "INSERT INTO sources (source_id, kind, label) VALUES ('icloud', 'icloud', 'iCloud');"
+                        "INSERT INTO masters (source_id, master_id, filename, original_checksum) VALUES ('icloud', 'm', 'A.JPG', 'orig');"
+                        "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, local_day, has_adjustments, edited_checksum)"
+                        " VALUES ('icloud', 'plain', 'PrimarySync', 'm', 1765000000000, 20261209, 0, 'medium'),"
+                        " ('icloud', 'edit', 'PrimarySync', 'm', 1765000000000, 20261209, 1, 'edited');"));
+        chitra::CacheManager cache(&db, dir.filePath("cache"));
+        const QString png = dir.filePath("o.png");
+        QVERIFY(writeTestImage(png, Qt::blue, 32, 24));
+        QVERIFY(!cache.storeBytes("orig", CacheTier::Original, "png", readFile(png)).isEmpty());
+        QStringList fetched;
+        chitra::ThumbImageProvider provider(&db, &cache, [&](const QString &, const QString &asset, CacheTier tier, bool) {
+            fetched << asset + ' ' + chitra::cacheTierName(tier);
+        }, {});
+        const std::unique_ptr<QQuickImageResponse> edit(provider.requestImageResponse("display/icloud%7Cedit?r=0", QSize(32, 24)));
+        QTRY_COMPARE(fetched, QStringList{"edit display"});
+        const auto plain = requestImage(&provider, "display/icloud%7Cplain?r=0", QSize(32, 24));
+        QVERIFY(plain->errorString().isEmpty());
+        QCOMPARE(fetched, QStringList{"edit display"});
+    }
+
     void thumbnailCapPreservesRecognizablePreview() {
         QTemporaryDir dir;
         const QString data = dir.filePath("data"), root = dir.filePath("cache");

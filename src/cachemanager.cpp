@@ -382,12 +382,21 @@ qint64 CacheManager::decodedBytes(const QString &filePath, const QSize &targetSi
 }
 
 qint64 CacheManager::readBytes(const QImageReader &reader, const QSize &scaled) {
-    const QSize size = scaled.isValid() && reader.supportsOption(QImageIOHandler::ScaledSize) ? scaled : reader.size();
+    QSize size = reader.size();
     if (!size.isValid())
         return 0; // Qt's JPEG reader gives no format then, but whatever was in memory
+    if (scaled.isValid() && !scaled.isEmpty() && reader.supportsOption(QImageIOHandler::ScaledSize)) {
+        if (reader.format() == "jpeg") { // decodes at 1/1, 1/2, 1/4 or 1/8, then scales
+            const int by = qMin(size.width() / scaled.width(), size.height() / scaled.height());
+            const int denom = by >= 8 ? 8 : by >= 4 ? 4 : by >= 2 ? 2 : 1;
+            size = QSize((size.width() + denom - 1) / denom, (size.height() + denom - 1) / denom);
+        } else {
+            size = scaled;
+        }
+    }
     const QImage::Format format = reader.imageFormat();
     const bool known = format > QImage::Format_Invalid && format < QImage::NImageFormats;
-    const int bits = known ? QImage::toPixelFormat(format).bitsPerPixel() : 32;
+    const int bits = qMax<int>(32, known ? QImage::toPixelFormat(format).bitsPerPixel() : 0); // Qt's limit counts so too
     return qint64(size.width()) * size.height() * bits / 8;
 }
 

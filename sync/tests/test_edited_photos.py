@@ -66,8 +66,8 @@ class EditedPhotoTests(unittest.TestCase):
     def fetched(self, key: int, tier: str) -> str | None:
         """Download it: the file that is on disk then, as ``medium`` or ``resJPEGMed.1``; None if that failed."""
         name = self.zone.asset_name(key)
+        self.srv._downloader.download_one(name, tier)  # can correct the photo's keys
         cache_key, ext, _ = records_mod._cache_plan_for_info(name, tier, self.srv.db.lookup_asset_zone(name))
-        self.srv._downloader.download_one(name, tier)
         path = self.root / "cache" / sharded_rel_path(tier, cache_key, ext)
         return path.read_bytes().rpartition(b":")[2].decode() if path.is_file() else None
 
@@ -181,9 +181,52 @@ class EditedPhotoTests(unittest.TestCase):
         self.zone.revert([OTHER])
         self.assertEqual([self.fetched(PHOTO, t) for t in ("display", "edited")], ["resJPEGMed.2", "resJPEGFull.2"])
         self.assertEqual([self.fetched(OTHER, t) for t in ("display", "edited")], ["medium", "medium"])
+        self.assertEqual(self.keys(PHOTO), (f"resJPEGThumb{PHOTO}.2", f"resJPEGMed{PHOTO}.2"))
+        self.assertEqual({row[0] for row in self.sql("SELECT cache_key FROM cache_entries")},
+                         {self.keys(PHOTO)[1], self.keys(OTHER)[1]}, "nothing is stored under the keys of before")
+
+    def test_a_record_from_before_the_edit_that_comes_in_late_is_not_used(self) -> None:
+        """A lookup under way as the sync stored the new keys puts the old record in memory after it."""
+        self.sync()
+        name = self.zone.asset_name(PHOTO)
+        zone, before = self.srv._lookup_live_asset(name, force_refresh=True)
+        self.zone.edit([PHOTO])
+        self.sync()
+        keys = self.keys(PHOTO)
+        for tier, file in (("thumb", "resJPEGThumb.1"), ("display", "resJPEGMed.1"), ("edited", "resJPEGFull.1")):
+            with self.subTest(tier):
+                self.srv._cache_live_asset(name, zone, before)
+                self.assertEqual(self.fetched(PHOTO, tier), file)
+        self.assertEqual(self.keys(PHOTO), keys)
+
+    def test_an_edit_and_then_a_deletion_leave_no_picture_of_before_either(self) -> None:
+        self.sync()
+        self.assertEqual(self.fetched(PHOTO, "thumb"), "thumb")  # its record stays in memory
+        self.zone.edit([PHOTO])
+        self.zone.soft_delete([PHOTO])
+        self.sync()
+        self.assertEqual([self.fetched(PHOTO, t) for t in ("thumb", "display")], ["resJPEGThumb.1", "resJPEGMed.1"])
+
+    def test_a_download_never_takes_back_the_keys_that_a_sync_stored_meanwhile(self) -> None:
+        self.zone.edit([PHOTO])
+        self.sync()
+        name = self.zone.asset_name(PHOTO)
+        now = self.srv.db.edit_keys(name)
+        self.assertFalse(self.srv.db.replace_edit_keys(name, ("before", ""), ("older", "older")))
+        self.assertEqual(self.srv.db.edit_keys(name), now)
+
+    def test_two_edits_of_one_master_do_not_share_a_file_before_the_pass_either(self) -> None:
+        self.zone.shared_masters[OTHER] = PHOTO
+        self.zone.edit([PHOTO])
+        self.zone.edit([PHOTO, OTHER])  # so that their files differ: the second edit of one, the first of the other
+        self.sync()
+        self.as_before_027()
+        self.assertEqual(self.keys(PHOTO), self.keys(OTHER))
+        self.assertEqual([self.fetched(key, "edited") for key in (PHOTO, OTHER)], ["resJPEGFull.2", "resJPEGFull.1"])
 
     def test_copies_that_share_a_master_each_get_their_own_file(self) -> None:
-        """Before the pass both have the key of the file as taken: whoever is first, that is what it holds."""
+        """Before the pass both have the key of the file as taken. It never holds the edited one, whose download
+        corrects its own key, but if it is there already the edited one shows it until the pass."""
         for order, migrated in itertools.product(((PHOTO, OTHER), (OTHER, PHOTO)), (False, True)):
             with self.subTest(order=order, migrated=migrated), tempfile.TemporaryDirectory() as folder:
                 self.root = Path(folder)
@@ -195,7 +238,8 @@ class EditedPhotoTests(unittest.TestCase):
                 if not migrated:
                     self.as_before_027()
                 got = {(key, tier): self.fetched(key, tier) for key in order for tier in ("thumb", "display")}
-                edited = ("resJPEGThumb.1", "resJPEGMed.1") if migrated else ("thumb", "medium")
+                as_taken_is_there = not migrated and order[0] == OTHER
+                edited = ("thumb", "medium") if as_taken_is_there else ("resJPEGThumb.1", "resJPEGMed.1")
                 self.assertEqual((got[PHOTO, "thumb"], got[PHOTO, "display"]), edited)
                 self.assertEqual((got[OTHER, "thumb"], got[OTHER, "display"]), ("thumb", "medium"))
                 self.srv.shutdown()

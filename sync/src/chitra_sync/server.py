@@ -56,6 +56,7 @@ from .downloader import (
     VIEWER_TIERS,
     Downloader,
     ExportsHeldError,
+    KeysChangedError,
     OfflineDeferredError,
     _VideoInImageTierError,
 )
@@ -90,7 +91,9 @@ from .reading import (
     _wait_unless,
 )
 from .records import (
+    _RENDERED_FILES,
     _cache_plan_for_info,
+    _edit_keys,
     _extract_record_download_url,
     _extract_shared_asset_urls,
     _files_to_fetch,
@@ -98,6 +101,7 @@ from .records import (
     _is_safe_asset_url,
     _normalize_item_type,
     _original_link,
+    _rendered_key,
 )
 from . import recording
 from .redact import redact_email, redact_text
@@ -4162,6 +4166,7 @@ class SyncServer(CloudKitReading):
                 if should_retry:
                     continue
 
+            stored = self.db.edit_keys(asset_id) if tier in _RENDERED_FILES else None  # before the lookup
             if self._downloader.admit_request(asset_id, tier):
                 found = self._lookup_for_export(asset_id, force_refresh=(attempt == 1), tier=tier, gen=gen)
             else:
@@ -4186,6 +4191,18 @@ class SyncServer(CloudKitReading):
                     raise last_error
                 return 0
             _, asset = found
+
+            # The photo's edits may have changed since the keys were stored, or the record in memory is
+            # older than they are. Another copy can have the same key: no file goes under one that isn't its own.
+            if stored is not None:
+                if (keys := _edit_keys(asset)) != stored:
+                    if attempt == 0:
+                        continue
+                    if self.db.replace_edit_keys(asset_id, stored, keys):
+                        self._note_catalog_change(0, 1, 0, counted=False)
+                    raise KeysChangedError("The photo was edited meanwhile")
+                if (key := _rendered_key(asset.asset_record, "display" if tier == "edited" else tier)) and key != cache_key:
+                    raise KeysChangedError("The photo was edited meanwhile")
 
             # For rendered/adjusted videos (including slo-mo and trimmed clips), prefer
             # CPLAsset's rendered video derivatives before falling back to CPLMaster.
@@ -4228,7 +4245,7 @@ class SyncServer(CloudKitReading):
                 if expired_adj and attempt == 0:
                     continue
 
-            available = _files_to_fetch(asset, tier, cache_key, candidate_versions)
+            available = _files_to_fetch(asset, tier, candidate_versions)
             if not available:
                 if last_error is not None and not _cancelled():
                     raise last_error

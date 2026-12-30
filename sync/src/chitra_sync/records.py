@@ -160,25 +160,20 @@ def _version_checksum(version: Any) -> str:
     return str(version.get("checksum") or version.get("fileChecksum") or "") if isinstance(version, dict) else ""
 
 
-def _files_to_fetch(asset: Any, tier: str, cache_key: str, candidate_versions: tuple[str, ...],
-                    ) -> list[tuple[str, str | None]]:
-    """The files that may be stored under ``cache_key``, best first: the name and url of one as edited,
-    or the name alone of one of pyicloud's versions, as taken.
-
-    A key can name the file as taken though the photo is edited: until the backfill has been there, and
-    another copy without edits may have the same one. So the kind of file it names is the only one stored
-    under it. One that names neither (the edit changed since the sync) gets the photo as it is now.
-    """
+def _files_to_fetch(asset: Any, tier: str, candidate_versions: tuple[str, ...]) -> list[tuple[str, str | None]]:
+    """The files of the photo as it is now, best first: the name and url of one as edited, or the name alone
+    of one of pyicloud's versions, as taken. With edits never those as taken, should the others fail: they
+    would stay under the key of the edited one."""
     versions = getattr(asset, "versions", {}) or {}
-    as_taken = [v for v in candidate_versions if v in versions]
-    rendered = _rendered_files(getattr(asset, "asset_record", None), tier)
-    if tier != "edited":  # its key is that of the medium size
-        if named := [v for v in as_taken if _version_checksum(versions[v]) == cache_key]:
-            return [(v, None) for v in dict.fromkeys(named + as_taken)]
-        rendered.sort(key=lambda file: file[1] != cache_key)
-    if rendered:  # never those as taken, should these fail: they would stay
+    if rendered := _rendered_files(getattr(asset, "asset_record", None), tier):
         return [(name, url) for name, _, url in rendered if url]
-    return [(v, None) for v in as_taken]
+    return [(v, None) for v in candidate_versions if v in versions]
+
+
+def _edit_keys(asset: Any) -> tuple[str, str]:
+    """The keys the catalog should have for the photo as it is now: ``edited_checksum``, ``edited_thumb_checksum``."""
+    row = _asset_to_row(asset, "")
+    return row.edited_checksum, row.edited_thumb_checksum
 
 
 def _files_to_post(asset: Any, video: bool) -> list[tuple[str, str]]:

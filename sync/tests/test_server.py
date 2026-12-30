@@ -1104,7 +1104,8 @@ class SyncServerTests(unittest.TestCase):
                     srv._run_sync("incremental")
 
                 # 1. Refuses MP4 payload in thumb tier!
-                srv._downloader.download_one("bad-mp4-thumb", "thumb")
+                for tier in ("thumb", "edited"):
+                    srv._downloader.download_one("bad-mp4-thumb", tier)
                 # 2. Refuses falling back to "original" for thumb tier!
                 srv._downloader.download_one("orig-only", "thumb")
                 # 3. Streams original video in chunks via iter_content()!
@@ -1112,8 +1113,9 @@ class SyncServerTests(unittest.TestCase):
 
                 events = _parse_events(out)
                 mp4_failed = [e for e in events if e.get("event") == "asset_failed" and e.get("asset_id") == "bad-mp4-thumb"]
-                self.assertEqual(len(mp4_failed), 1)
-                self.assertIn("video container", mp4_failed[0]["reason"].lower())
+                self.assertEqual([e["tier"] for e in mp4_failed], ["thumb", "edited"])
+                for event in mp4_failed:
+                    self.assertIn("video container", event["reason"].lower())
 
                 orig_failed = [e for e in events if e.get("event") == "asset_failed" and e.get("asset_id") == "orig-only"]
                 self.assertEqual(len(orig_failed), 1)
