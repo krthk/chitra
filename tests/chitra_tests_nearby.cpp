@@ -567,6 +567,12 @@ private slots:
             QCOMPARE(model.monthBucketCount(), 2);
             QCOMPARE(model.yearBucketCount(), 2);
             QCOMPARE(model.dateBuckets().last().toMap().value("count").toInt(), 1);
+            // The timeline's last stop.
+            QCOMPARE(model.nearbyTitle(), QString("Near Solvang"));
+            QCOMPARE(model.nearbyCount(), 3);
+            const int heading = model.nearbyHeadingRow();
+            QCOMPARE(rowText(model, heading), QString("[Near Solvang 3 0]"));
+            QVERIFY(model.isNearbyRow(heading) && model.isNearbyRow(heading + 1) && !model.isNearbyRow(heading - 1));
             // The first photo of the closest day before or after, of the town's own.
             bool earlier = false;
             QCOMPARE(model.indexOnOrAfterDay(20250610, &earlier), 0);
@@ -592,6 +598,17 @@ private slots:
             QCOMPARE(model.indexNear(gone), 5);
             QCOMPARE(model.indexNear({"icloud|gone", 20250103, 0, 50}), 6);
         }
+        // One more of them, and none: the timeline hears of either.
+        QSignalSpy counted(&model, &chitra::PhotoRowModel::bucketCountsChanged);
+        const QVector<Shot> own{{1, 20250103}, {2, 20250103}, {3, 20250103}, {4, 20241105}};
+        model.resetSnapshot(snapshotOf(own, {{5, 20250610}, {6, 20190101}, {7, 20241105}, {8, 20241105}}, false));
+        QCOMPARE(counted.count(), 1);
+        QCOMPARE(model.nearbyCount(), 4);
+        model.resetSnapshot(snapshotOf(own, {}, false));
+        QCOMPARE(counted.count(), 2);
+        QCOMPARE(model.nearbyCount(), 0);
+        QCOMPARE(model.nearbyTitle(), QString());
+        QCOMPARE(model.nearbyHeadingRow(), -1);
         // Alone, there is no day at all.
         model.setDenseMode(false);
         model.resetSnapshot(snapshotOf({}, {{5, 20250610}, {6, 20190101}}, true, {}));
@@ -600,6 +617,8 @@ private slots:
         QCOMPARE(model.indexOnOrAfterDay(20250101), -1);
         QCOMPARE(model.firstIndexForYear(2025), -1);
         QCOMPARE(model.adjacentYearMonth(1, -1), -1);
+        QCOMPARE(model.nearbyCount(), 0);
+        QCOMPARE(model.nearbyHeadingRow(), -1);
     }
 
     // Typed in the field: the town's photos with their days, and the section. The viewer steps from one to the other,

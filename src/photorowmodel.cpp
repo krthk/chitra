@@ -735,6 +735,12 @@ int PhotoRowModel::firstRowForYear(int year) const {
     return firstRowOfDay(dayForYear(year));
 }
 
+int PhotoRowModel::nearbyHeadingRow() const {
+    if (!m_snap || m_snap->ranked || m_snap->nearbyFrom < 0)
+        return -1;
+    return dense() ? denseHeadingRow(*m_snap, m_columns) : m_firstRow[dayCount()];
+}
+
 int PhotoRowModel::firstIndexForYearMonth(int year, int month) const {
     const int d = dayForYearMonth(year, month);
     return d < 0 ? -1 : m_snap->days[d].first;
@@ -941,6 +947,12 @@ void PhotoRowModel::rebuildBuckets() {
     m_bucketCountsDirty = m_bucketCountsDirty || monthCount != m_monthCount
                           || yearList.size() != m_yearBuckets.size();
     m_monthCount = monthCount;
+    const bool nearby = m_snap && !m_snap->ranked && m_snap->nearbyFrom >= 0;
+    const int nearbyCount = nearby ? m_snap->size() - m_snap->nearbyFrom : 0;
+    const QString nearbyTitle = nearby ? sectionLabel(*m_snap, m_snap->days.last()) : QString();
+    m_bucketCountsDirty = m_bucketCountsDirty || nearbyCount != m_nearbyCount || nearbyTitle != m_nearbyTitle;
+    m_nearbyCount = nearbyCount;
+    m_nearbyTitle = nearbyTitle;
     // An update that leaves the counts alone (a favorite, an edit) keeps the timeline
     // rail's delegates.
     if (yearList != m_yearBuckets) {

@@ -562,6 +562,7 @@ public:
     Q_INVOKABLE void moveFocusEnd();
     Q_INVOKABLE int jumpToYearMonth(int year, int month);
     Q_INVOKABLE int jumpToYear(int year);
+    Q_INVOKABLE int jumpToNearby(); // the photos near a searched town; -1: none
     // Go to date (Ctrl+G). describeDate reads the typed text back for the box's live hint:
     // {valid, error, text}, text being the date understood or why it isn't one.
     Q_INVOKABLE QVariantMap describeDate(const QString &text) const;

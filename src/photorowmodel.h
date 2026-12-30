@@ -94,6 +94,9 @@ class PhotoRowModel : public QAbstractListModel {
     // or view switch that moved the month count across one).
     Q_PROPERTY(int monthBucketCount READ monthBucketCount NOTIFY bucketCountsChanged)
     Q_PROPERTY(int yearBucketCount READ yearBucketCount NOTIFY bucketCountsChanged)
+    // The nearby photos below a town's own, for the timeline's last stop: their heading and how many.
+    Q_PROPERTY(QString nearbyTitle READ nearbyTitle NOTIFY bucketCountsChanged)
+    Q_PROPERTY(int nearbyCount READ nearbyCount NOTIFY bucketCountsChanged)
 
 public:
     enum Roles {
@@ -137,6 +140,8 @@ public:
     QVariantList yearBuckets() const { return m_yearBuckets; }
     int monthBucketCount() const { return m_monthCount; }
     int yearBucketCount() const { return int(m_yearBuckets.size()); }
+    QString nearbyTitle() const { return m_nearbyTitle; }
+    int nearbyCount() const { return m_nearbyCount; }
 
     qint64 newCutoffEpochMs() const { return m_newCutoffEpochMs; }
     void setNewCutoffEpochMs(qint64 epochMs);
@@ -197,6 +202,10 @@ public:
     Q_INVOKABLE int rowForAssetIndex(int flatIndex) const;
     Q_INVOKABLE int firstRowForYearMonth(int year, int month) const;
     Q_INVOKABLE int firstRowForYear(int year) const;
+    // The heading of the nearby photos, which come after all that have a day; -1: none.
+    int nearbyHeadingRow() const;
+    // That heading or a row below it.
+    Q_INVOKABLE bool isNearbyRow(int rowIndex) const { return rowAt(rowIndex).localDay == kNearbyDay; }
     // The first photo of that month (or year), or of the nearest one the view has; -1 when empty.
     int firstIndexForYearMonth(int year, int month) const;
     int firstIndexForYear(int year) const;
@@ -275,6 +284,8 @@ private:
     Transition m_transition;
     int m_monthCount = 0;
     QVariantList m_yearBuckets;
+    QString m_nearbyTitle;
+    int m_nearbyCount = 0;
     bool m_bucketCountsDirty = false;
     mutable QDate m_dayLabelCacheDate;
     mutable QHash<int, QString> m_dayLabelCache;

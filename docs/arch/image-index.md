@@ -455,10 +455,15 @@ takes 1 ms and `find` 4 ms in a library of 300k; for a city with 37,000 photos a
 `SearchHits::nearby` holds them, and the snapshot shows them after its own photos, from `nearbyFrom` on, as one last
 `DayGroup` of the day `kNearbyDay` (-1, so days stay strictly decreasing): a heading ("Near Solvang", or "Nearby" for
 several towns) in every layout, also the dense one, which has no others. Its photos are in the search's order, not by
-date, so months, the timeline, Go to Date and selecting a day leave the group out, and `findAsset` looks for one of them
+date, so months, the timeline's years, Go to Date and selecting a day leave the group out, and `findAsset` looks for one of them
 in `nearbyByDate`. A search that finds only such photos is `ranked`: it has no days to show. The Years and Months
 layouts show the town's own. The shelf's years and dates are of the town's own too, but its people are counted in both
 parts, as both are on screen: a count for a city takes about 360 ms in place of 170, for Solvang 113 in place of 110.
+
+The timeline has a last stop for them (`NearbyStop` in `TimelineRail.qml`, #915), and shows for one month when there is
+one. `PhotoRowModel::nearbyTitle` and `nearbyCount` say what it is of. `activeYear` -1 in `Main.qml` stands for the group:
+the view's top is there, or its focused photo is, as after a jump to a group too short to come to the top.
+From Years and Months the stop opens the last tile layout.
 
 A town that no photo is named after but some are near is a chip of its own (`SearchChip::kNearTown`), with the place and
 reach of the town, also in the recent searches. `Catalog::names` finds them all, about 6,700 for 3,800 towns with photos,

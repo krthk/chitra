@@ -865,7 +865,7 @@ ApplicationWindow {
     Shortcut { sequence: "2"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "months" }
     Shortcut { sequence: "3"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "days" }
     Shortcut { sequence: "4"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "all" }
-    Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.rowModel.monthBucketCount > 1; onActivated: backend.toggleTimelineStyle() }
+    Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && gridArea.showTimeline; onActivated: backend.toggleTimelineStyle() }
     Shortcut {
         sequence: "Escape"
         enabled: !win.dialogTyping && !sidebar.syncDetailsOpen && !photoContextMenu.opened && !applicationMenu.opened
@@ -1046,13 +1046,17 @@ ApplicationWindow {
     }
     // [ and ] go to the month above or below the focused photo, as a timeline rail click does.
     // On layouts where brackets need AltGr (Danish: AltGr+8 and AltGr+9) Qt reports no modifier.
+    // Below the oldest month come the photos near a searched town.
     // Like Ctrl+G and Ctrl+A, they wait while a newly opened view loads its first photos.
     function jumpToAdjacentMonth(step) {
-        const yearMonth = backend.rowModel.adjacentYearMonth(Math.max(0, backend.focusedIndex), step)
+        const focused = Math.max(0, backend.focusedIndex)
+        const yearMonth = backend.rowModel.adjacentYearMonth(focused, step)
         // Like other keyboard navigation, the shortcut supersedes a decade chosen on the rail.
         gridArea.cancelTimelineJump()
         if (yearMonth >= 0)
             gridArea.jumpGridToYearMonth(Math.floor(yearMonth / 100), yearMonth % 100, "")
+        else if (step > 0 && backend.rowModel.localDayAt(focused) >= 0)
+            gridArea.jumpGridToNearby()
     }
     Shortcut {
         sequence: "["
@@ -2800,7 +2804,8 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            readonly property bool showTimeline: backend.rowModel.monthBucketCount > 1 && backend.rowModel.yearBucketCount > 0
+                            readonly property bool showTimeline: backend.rowModel.yearBucketCount > 0
+                                && (backend.rowModel.monthBucketCount > 1 || backend.rowModel.nearbyCount > 0)
                             readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
                             readonly property int dayHeaderHeight: Math.round(42 * (1 + (win.surfaceScale - 1) * 0.5))
                             readonly property int usableWidth: Math.max(200, width - scrubberWidth - 24)
@@ -2827,7 +2832,8 @@ ApplicationWindow {
                             property int settledDecodePixels: 160
                             property bool gridReady: false
                             property string activeMonthLabel: ""
-                            property int activeYear: 0
+                            property int activeYear: 0 // -1: the photos near a searched town (#915)
+                            property bool nearbyHeadingPassed: false // their heading is above the view
                             property int activeMonth: 0
                             // The row a jump positions again once laid out; -1 once focus moves on.
                             property int jumpRow: -1
@@ -3801,12 +3807,15 @@ ApplicationWindow {
                                 const asset = backend.rowModel.assetAt(backend.focusedIndex)
                                 if (asset.localDay === undefined)
                                     return false
-                                // The photos around a town aren't by date (#894): what the row says of them stands.
-                                if (backend.rowModel.localDayAt(backend.focusedIndex) < 0)
-                                    return false
-                                activeYear = Math.floor(asset.localDay / 10000)
-                                activeMonth = Math.floor(asset.localDay / 100) % 100
-                                activeMonthLabel = backend.rowModel.fullMonthLabel(activeYear, activeMonth)
+                                if (backend.rowModel.localDayAt(backend.focusedIndex) < 0) { // not by date
+                                    activeYear = -1
+                                    activeMonth = 0
+                                    activeMonthLabel = backend.rowModel.nearbyTitle
+                                } else {
+                                    activeYear = Math.floor(asset.localDay / 10000)
+                                    activeMonth = Math.floor(asset.localDay / 100) % 100
+                                    activeMonthLabel = backend.rowModel.fullMonthLabel(activeYear, activeMonth)
+                                }
                                 dateFocusKey = asset.compositeKey
                                 return true
                             }
@@ -3855,7 +3864,9 @@ ApplicationWindow {
                                         Qt.callLater(gridArea.retryActiveMonth)
                                     return
                                 }
-                                const year = backend.rowModel.yearForRow(first)
+                                const nearby = backend.rowModel.isNearbyRow(first)
+                                const year = nearby ? -1 : backend.rowModel.yearForRow(first)
+                                nearbyHeadingPassed = nearby && backend.rowModel.assetIndexAt(first, 0) >= 0
                                 const month = backend.rowModel.monthForRow(first)
                                 // The selected photo's date may have changed with the refresh: read it
                                 // again. If the photo has gone, focus is on a neighbour nobody chose.
@@ -3934,6 +3945,33 @@ ApplicationWindow {
                                 } else {
                                     scrubberRail.noteJumpSettled()
                                 }
+                            }
+
+                            function jumpGridToNearby() {
+                                const generation = ++jumpGeneration
+                                gridWheelHandler.stop()
+                                const row = backend.jumpToNearby()
+                                if (row < 0) {
+                                    scrubberRail.noteJumpSettled()
+                                    return
+                                }
+                                gridList.cancelFlick()
+                                jumpRow = row
+                                const place = () => {
+                                    if (row < gridList.count)
+                                        gridList.positionViewAtIndex(row, ListView.Beginning)
+                                    updateActiveMonth()
+                                    // Few of them can't fill the view: the heading then stays below the top.
+                                    updateActiveMonthFromFocus()
+                                    viewportPrioTimer.restart()
+                                }
+                                place()
+                                Qt.callLater(() => {
+                                    if (gridArea.jumpGeneration !== generation || gridArea.jumpRow !== row)
+                                        return // a newer navigation owns the position
+                                    place()
+                                    scrubberRail.noteJumpSettled()
+                                })
                             }
 
                             // The photo at the top of the viewport (and the focused one, if it
@@ -4704,8 +4742,8 @@ ApplicationWindow {
                             Rectangle {
                                 id: denseDatePill
                                 objectName: "denseDatePill"
-                                visible: backend.gridGranularity === "all" && backend.totalCount > 0 && gridArea.activeYear > 0
-                                         && !win.rankedSearch
+                                visible: backend.gridGranularity === "all" && backend.totalCount > 0 && !win.rankedSearch
+                                         && (gridArea.activeYear > 0 || gridArea.nearbyHeadingPassed)
                                 z: 10
                                 anchors.top: parent.top
                                 anchors.left: parent.left
@@ -4723,7 +4761,9 @@ ApplicationWindow {
                                     anchors.centerIn: parent
                                     text: {
                                         const _lang = translator.language
-                                        return backend.rowModel.fullMonthLabel(gridArea.activeYear, gridArea.activeMonth)
+                                        return gridArea.activeYear > 0
+                                            ? backend.rowModel.fullMonthLabel(gridArea.activeYear, gridArea.activeMonth)
+                                            : backend.rowModel.nearbyTitle
                                     }
                                     font.pixelSize: 12
                                     font.bold: true
@@ -4867,7 +4907,23 @@ ApplicationWindow {
                                 languageKey: translator.language
                                 photosOnly: win.photosOnly
                                 surfaceScale: win.surfaceScale
+                                nearbyTitle: backend.rowModel.nearbyTitle
+                                nearbyCount: backend.rowModel.nearbyCount
 
+                                onJumpToNearbyRequested: {
+                                    if (!scrubberRail.fisheyeDragging && !scrubberRail.heatmapDragging)
+                                        backend.recordNavigation()
+                                    if (gridArea.isCompressedView) { // only the town's own photos are there
+                                        backend.gridGranularity = gridArea.lastGridMode
+                                        const generation = gridArea.jumpGeneration
+                                        Qt.callLater(() => {
+                                            if (generation === gridArea.jumpGeneration)
+                                                gridArea.jumpGridToNearby()
+                                        })
+                                    } else {
+                                        gridArea.jumpGridToNearby()
+                                    }
+                                }
                                 onJumpToYearMonthRequested: function(year, month, label) {
                                     // One history step per press or click, not per month dragged across.
                                     if (!scrubberRail.fisheyeDragging && !scrubberRail.heatmapDragging)
@@ -4885,7 +4941,8 @@ ApplicationWindow {
                                     }
                                 }
                                 onJumpToYearRequested: function(year) {
-                                    backend.recordNavigation()
+                                    if (!scrubberRail.fisheyeDragging && !scrubberRail.heatmapDragging)
+                                        backend.recordNavigation()
                                     if (gridArea.isCompressedView) {
                                         const generation = ++gridArea.jumpGeneration
                                         if (win.activeCompressedView)

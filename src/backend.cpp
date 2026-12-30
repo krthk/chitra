@@ -4598,6 +4598,17 @@ int Backend::jumpToYear(int year) {
     return row;
 }
 
+int Backend::jumpToNearby() {
+    const int row = m_rowModel.nearbyHeadingRow();
+    if (row < 0)
+        return -1;
+    endRunningSearch();
+    emit searchLeft();
+    setFocusedIndex(m_rowModel.snapshot()->nearbyFrom);
+    m_focusPicked = false;
+    return row;
+}
+
 QVariantMap Backend::describeDate(const QString &text) const {
     const QLocale locale;
     const DateQuery query = parseDateQuery(text, locale);
