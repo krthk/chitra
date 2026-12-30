@@ -380,7 +380,7 @@ for rank in range(1200, 13200, 200):
 print("Batch resolve failed for PrimarySync: HTTPSConnectionPool(host='ckdatabasews.example.invalid', port=443): "
       "Max retries exceeded with url: /database/1/com.apple.photos.cloud/production/private/records/lookup "
       "(Caused by ConnectTimeoutError('Connection timed out. (connect timeout=30)'))", file=sys.stderr)
-print("Backfilled media types of 100 item(s) in PrimarySync", file=sys.stderr, flush=True)
+print("Media type backfill stored 100 item(s) in PrimarySync", file=sys.stderr, flush=True)
 
 for line in sys.stdin:
     line = line.strip()
