@@ -80,30 +80,30 @@ Account and no network, and keeps nothing when you close it.
 
 - **No telemetry and no Chitra account.** Chitra talks only to Apple, and
   downloads the models and software for search once, from Hugging Face and PyPI, unless you
-  [turn that off](docs/guide.md#getting-search-ready).
+  [turn that off](docs/guide/cli.md#getting-search-ready).
 - **Your password goes only to Apple** and is never saved to disk.
 - **iCloud stays the home of your photos.** Chitra is a cache, and an expired sign-in,
   or an outage never wipes it: you can keep browsing offline. Signing out keeps it too,
   unless you choose to remove it.
 - **Mass deletions wait for you.** If a sync would delete an unusually large number of
   photos, Chitra asks before removing them. Prefer it read-only? Set `writes = false`
-  under `[icloud]` in its [settings](docs/guide.md#configuration).
+  under `[icloud]` in its [settings](docs/guide/settings.md#configuration).
 - **No background daemon.** Chitra checks for new photos when you switch to its window
   or press `R`, and never polls. A sync or upload still running when you close the window
-  is finished first ([or not, if you prefer](docs/guide.md#after-you-close-the-window)).
+  is finished first ([or not, if you prefer](docs/guide/icloud.md#after-you-close-the-window)).
 
 Chitra reaches iCloud through Apple's private web services (via
 [pyicloud](https://github.com/timlaing/pyicloud)), which Apple can change or block
 without notice. Keep an independent backup of your photos. Cached photos are stored
-unencrypted on disk; the [privacy details](docs/guide.md#privacy-and-account-security)
+unencrypted on disk; the [privacy details](docs/guide/settings.md#privacy-and-account-security)
 say exactly what is kept where.
 
 ## Learn more
 
 - **[User guide](docs/guide.md):** every feature, the full list of
-  [keyboard shortcuts](docs/guide.md#keyboard-and-mouse),
-  [settings](docs/guide.md#configuration) and
-  [troubleshooting](docs/guide.md#troubleshooting-and-feedback).
+  [keyboard shortcuts](docs/guide/shortcuts.md#keyboard-and-mouse),
+  [settings](docs/guide/settings.md#configuration) and
+  [troubleshooting](docs/guide/settings.md#troubleshooting-and-feedback).
 - **[Install guide](docs/install.md):** all the ways to install, update and remove
   Chitra, and how to [build from source](docs/install.md#build-from-source).
 - **Questions and ideas:** [GitHub Discussions](https://github.com/krthk/chitra/discussions).
