@@ -1236,6 +1236,7 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
             if (!db.open() || !addICloudSource(db))
                 return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
             const QList<QSize> shapes = {{96, 72}, {400, 100}, {100, 400}}; // ordinary, panorama, tall
             QVector<chitra::LightAsset> assets;
             QHash<QString, QString> files;
@@ -1251,7 +1252,13 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
                     const QString path = QDir(rootDir).filePath(QStringLiteral("shape-%1.png").arg(i % 3));
                     if (!saveSolidPng(path, QColor("#208050"), shape.width(), shape.height()))
                         return false;
-                    files.insert(a.assetId, path);
+                    if (a.isVideo()) { // seedAssets caches a video's file as the video, and no poster
+                        a.thumbChecksum = "poster-" + a.assetId;
+                        if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", fixtures::readFile(path)).isEmpty())
+                            return false;
+                    } else {
+                        files.insert(a.assetId, path);
+                    }
                 }
                 assets.push_back(a);
             }
@@ -1325,6 +1332,12 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
                     return false;
                 for (QQuickItem *tile : tiles) {
                     const QString key = tile->property("compositeKey").toString();
+                    // A photo still loading at this size draws nothing yet, or what it was before.
+                    auto *thumb = named(tile, "tileThumbnail");
+                    if (key.mid(8).toInt() % 4 != 3
+                        && (!thumb || thumb->property("status").toInt() != 1 || thumb->opacity() < 1
+                            || thumb->property("renderedKey").toString() != key))
+                        wrong += key + ": not loaded; ";
                     for (const QString &what : outside(tile))
                         wrong += key + ": " + what + "; ";
                     const QRectF r = tile->mapRectToScene(tile->boundingRect());
