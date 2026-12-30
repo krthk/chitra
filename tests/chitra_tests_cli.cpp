@@ -14,13 +14,9 @@ private slots:
         char probe[] = "probe";
         char help[] = "--help";
         char ver[] = "--version";
-        char other[] = "open";
 
         char *guiArgs[] = {prog};
         QVERIFY(!cli::isCliInvocation(1, guiArgs));
-
-        char *openArgs[] = {prog, other};
-        QVERIFY(!cli::isCliInvocation(2, openArgs));
 
         char *probeArgs[] = {prog, probe};
         QVERIFY(cli::isCliInvocation(2, probeArgs));
@@ -48,12 +44,31 @@ private slots:
             char *args[] = {prog, command.data()};
             QVERIFY2(cli::isCliInvocation(2, args), name);
         }
-        // Files to upload, even ones that share a command's name.
-        for (const char *name : {"./search", "/tmp/stats", "info.jpg", "./export", "show.jpg", "chitra:show/icloud%7Ca1"}) {
+        // Files to upload, even ones that share a command's name, and URLs.
+        QTemporaryDir dir;
+        const QString before = QDir::currentPath();
+        const auto back = qScopeGuard([&] { QDir::setCurrent(before); });
+        QVERIFY(QDir::setCurrent(dir.path()));
+        for (const char *name : {"search", "info.jpg", "børn 1.jpg"}) {
+            QFile file(QString::fromUtf8(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        for (const QByteArray &name : {QByteArray("./search"), dir.filePath("search").toLocal8Bit(), QByteArray("info.jpg"),
+                                       QByteArray("børn 1.jpg"), QByteArray("."), QByteArray("chitra:show/icloud%7Ca1"),
+                                       QByteArray("file:///nowhere/a.jpg")}) {
             QByteArray path(name);
             char *args[] = {prog, path.data()};
-            QVERIFY2(!cli::isCliInvocation(2, args), name);
+            QVERIFY2(!cli::isCliInvocation(2, args), name.constData());
         }
+        // A mistyped command or file name is reported, not dropped with a window opened (#674).
+        for (const char *name : {"indx", "open", "./export", "missing.jpg"}) {
+            QByteArray word(name);
+            char *args[] = {prog, word.data()};
+            QVERIFY2(cli::isCliInvocation(2, args), name);
+        }
+        char empty[] = "";
+        char *emptyArgs[] = {prog, empty};
+        QVERIFY(!cli::isCliInvocation(2, emptyArgs));
     }
 
     void cliSearchFiltersAndPaging() {
