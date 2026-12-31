@@ -10,12 +10,11 @@
 class Pace : public QWindowSystemEventHandler {
 public:
     explicit Pace(int ms) : m_ms(ms) {}
-    int waits = 0;
 
     bool sendEvent(QWindowSystemInterfacePrivate::WindowSystemEvent *event) override {
         if (isAction(event) && !m_waiting && AtSpeed::count == 0) {
             m_waiting = true;
-            ++waits;
+            ++AtSpeed::waits;
             QTest::qWait(m_ms);
             m_waiting = false;
         }
@@ -47,7 +46,7 @@ int main(int argc, char *argv[]) {
     QWindowSystemInterfacePrivate::installWindowSystemEventHandler(&pace);
     const int result = chitra_test_runner::run(argc, argv);
     QWindowSystemInterfacePrivate::removeWindowSystemEventhandler(&pace);
-    std::printf("pace: waited %d times %d ms\n", pace.waits, paceMs);
+    std::printf("pace: waited %d times %d ms\n", AtSpeed::waits, paceMs);
     return result;
 #else
     std::fprintf(stderr, "CHITRA_TEST_PACE_MS needs Qt's private headers (Qt6::GuiPrivate) at build time\n");

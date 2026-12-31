@@ -77,6 +77,7 @@ namespace chitra_test {
 // these lives, input isn't held back. Not for a test that merely fails when paced: that one is a flake.
 struct AtSpeed {
     static inline int count = 0;
+    static inline int waits = 0; // how often input was held back
     AtSpeed() { ++count; }
     ~AtSpeed() { --count; }
     Q_DISABLE_COPY_MOVE(AtSpeed)

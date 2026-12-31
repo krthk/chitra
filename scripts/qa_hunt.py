@@ -424,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"WARN: the {args.budget:.0f} s budget left {len(short)} of {len(results)} functions with fewer than {args.runs} runs")
     failed = any(r["status"] == "FAIL" for r in results)
     if failed and args.paced:
-        print("Each failure above needs the test to act before the app is at rest: see docs/qa.md#paced-run")
+        print("The paced run failed. A test above that passes without --paced depends on speed: see docs/qa.md#paced-run")
     return 1 if failed else 0
 
 
