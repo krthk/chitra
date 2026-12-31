@@ -1172,6 +1172,7 @@ private slots:
         QVERIFY(photo);
         // Two clicks with the frames between them that a person's double-click has.
         const QPoint at = photo->mapToScene(QPointF(photo->width() / 2, photo->height() / 2)).toPoint();
+        const AtSpeed doubleClick;
         QTest::mouseMove(ui.window, at);
         QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at, 1);
         settle(ui.window);
@@ -2460,9 +2461,12 @@ private slots:
         auto *year = named(ui.root, "searchShelfTile_year_0");
         const QString yearLabel = accessibleName(year).section(',', 0, 0);
         const QPoint person = centre(named(ui.root, "searchShelfTile_person_0")), yearAt = centre(year);
-        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, person);
-        QVERIFY(shelf->property("clicksPaused").toBool());
-        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, yearAt);
+        {
+            const AtSpeed beforeTheListsNarrow; // the year is elsewhere once they have
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, person);
+            QVERIFY(shelf->property("clicksPaused").toBool());
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, yearAt);
+        }
         QTRY_COMPARE_WITH_TIMEOUT(chipsOf(ui), "person:John Adams, date:" + yearLabel, kWorkerMs);
         QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->search()->isRunning(), kWorkerMs);
 

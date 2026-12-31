@@ -719,7 +719,10 @@ private slots:
             QVERIFY(iface && iface->actionInterface());
             iface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
             QCOMPARE(rail->property("pendingFocusDecade").toInt(), 1950);
-            pressKey(ui.window, Qt::Key_Right);
+            {
+                const AtSpeed whileItIsPending;
+                pressKey(ui.window, Qt::Key_Right);
+            }
             QCOMPARE(rail->property("pendingFocusDecade").toInt(), -1);
             // The superseded handoff must not move focus to the header afterwards.
             settle(ui.window);

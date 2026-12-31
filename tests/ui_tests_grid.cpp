@@ -1363,6 +1363,7 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         QVERIFY(state() > 1);
         // A click on the picture isn't one on the photo that is now under it.
         const auto clickAPhoto = [&] {
+            const AtSpeed whileTheCoverIsUp;
             const QPointF at = list->mapToScene(QPointF(30, list->height() * 0.5));
             QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at.toPoint());
         };
@@ -1376,6 +1377,7 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         QVERIFY(handler);
         QSignalSpy drags(handler, SIGNAL(activeChanged()));
         const auto dragAPhoto = [&] {
+            const AtSpeed whileTheCoverIsUp;
             const QPoint from = list->mapToScene(QPointF(30, list->height() * 0.5)).toPoint();
             QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, from);
             QTest::mouseMove(ui.window, from + QPoint(80, 40));
@@ -3503,8 +3505,12 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         QCOMPARE(gridArea->property("computedColumns").toInt(), cols - 1);
         QString problem = heldGreen(first - 1, "first step");
         QVERIFY2(problem.isEmpty(), qPrintable(problem));
-        // A second step before the first replacement arrived (rapid Ctrl+wheel, a pinch).
-        pressChar(ui.window, '+');
+        // A second step before the first replacement arrived (rapid Ctrl+wheel, a pinch), and within the
+        // 180 ms for which a tile keeps its old pixels.
+        {
+            const AtSpeed rapid;
+            pressChar(ui.window, '+');
+        }
         QCOMPARE(gridArea->property("computedColumns").toInt(), cols - 2);
         problem = heldGreen(first - 2, "second step");
         QVERIFY2(problem.isEmpty(), qPrintable(problem));

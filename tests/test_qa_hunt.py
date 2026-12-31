@@ -167,7 +167,7 @@ class RunTests(unittest.TestCase):
     def run_hunt(self, hunter, *functions):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             results = hunter.hunt([("chitra_tests", "FakeTests", f) for f in functions])
-        self.assertEqual(len(hunter.burners), sum(r["status"] != "NOT_RUN" for r in results))
+        self.assertEqual(bool(hunter.burners), not hunter.paced and any(r["attempted"] for r in results))
         self.assertEqual([pid for pid in hunter.burners if alive(pid)], [])
         return results, out.getvalue()
 
@@ -208,6 +208,32 @@ class RunTests(unittest.TestCase):
         results, _ = self.run_hunt(self.hunter(budget=0), "passes", "fails")
         self.assertEqual([r["status"] for r in results], ["NOT_RUN", "NOT_RUN"])
         self.assertFalse(self.log.exists())
+
+    def test_a_budget_spent_midway_leaves_every_function_with_runs(self):
+        hunter = self.hunter(runs=1000, cores=[min(os.sched_getaffinity(0))])
+        run_binary = hunter.run_binary
+
+        def count(*args, **kwargs):
+            if len(self.log.read_text().split() if self.log.exists() else []) == 6:
+                hunter.deadline = 0
+            return run_binary(*args, **kwargs)
+        hunter.run_binary = count
+        results, _ = self.run_hunt(hunter, "passes", "passes2", "passes3")
+        self.assertEqual([r["status"] for r in results], ["SHORT"] * 3)
+        self.assertLessEqual(max(r["passed"] for r in results) - min(r["passed"] for r in results), 1)
+        self.assertGreater(min(r["passed"] for r in results), 1)
+
+    def test_the_paced_run_covers_every_window_test_once_and_no_other(self):
+        ui = self.build / "chitra_ui_tests"
+        ui.write_text((self.build / "chitra_tests").read_text().replace("import sys, time", "import os, sys, time")
+                      .replace("log.write(args[1]", 'log.write(os.environ["CHITRA_TEST_PACE_MS"] + args[1]')
+                      .replace('"  FakeTests")', '"  FakeTests\\n  GestureUiTests")')
+                      .replace("fails()\\nhangs()\\nskipped()", "also()"))
+        ui.chmod(0o755)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            status = hunt.main(["--build", str(self.build), "--paced"])
+        self.assertEqual(status, 0, out.getvalue())
+        self.assertEqual(sorted(self.log.read_text().split()), [f"{hunt.PACE_MS}also", f"{hunt.PACE_MS}passes"])
 
     def test_the_command_line_exits_1_on_a_failure_or_an_unknown_function(self):
         for spec_, status in (("FakeTests::passes", 0), ("FakeTests::fails", 1), ("FakeTests::missing", 1)):
