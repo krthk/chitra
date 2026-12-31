@@ -419,7 +419,11 @@ inline void pressChar(QQuickWindow *window, char ch, Qt::KeyboardModifiers modif
 // Types ASCII text into the focused item, a key press per character (QTest::keyClicks
 // takes only widgets).
 inline void typeText(QQuickWindow *window, const QString &text) {
-    for (const QChar ch : text)
+    if (text.isEmpty())
+        return;
+    pressChar(window, char(text.at(0).unicode()));
+    const AtSpeed oneGo; // paced, only its first letter waits
+    for (const QChar ch : text.mid(1))
         pressChar(window, char(ch.unicode()));
 }
 

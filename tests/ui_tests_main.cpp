@@ -23,24 +23,15 @@ public:
     }
 
 private:
-    // The first letter of a word is one, the others aren't: a word is typed in one go.
-    bool isAction(QWindowSystemInterfacePrivate::WindowSystemEvent *event) {
-        if (event->type == QWindowSystemInterfacePrivate::Mouse) {
-            m_typing = false;
+    static bool isAction(QWindowSystemInterfacePrivate::WindowSystemEvent *event) {
+        if (event->type == QWindowSystemInterfacePrivate::Mouse)
             return static_cast<QWindowSystemInterfacePrivate::MouseEvent *>(event)->buttonType != QEvent::MouseMove;
-        }
-        if (event->type != QWindowSystemInterfacePrivate::Key)
-            return false;
-        const auto *key = static_cast<QWindowSystemInterfacePrivate::KeyEvent *>(event);
-        if (key->keyType != QEvent::KeyPress)
-            return false;
-        const bool letter = !key->unicode.isEmpty() && key->unicode.at(0).isLetterOrNumber();
-        return !(std::exchange(m_typing, letter) && letter);
+        return event->type == QWindowSystemInterfacePrivate::Key
+            && static_cast<QWindowSystemInterfacePrivate::KeyEvent *>(event)->keyType == QEvent::KeyPress;
     }
 
     const int m_ms;
     bool m_waiting = false;
-    bool m_typing = false;
 };
 #endif
 
