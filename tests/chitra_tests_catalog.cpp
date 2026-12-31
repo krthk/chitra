@@ -1917,6 +1917,7 @@ serve(auth_resume=lambda msg: auth(apple_id='qa@example.com'), sync_start=sync_s
             QVERIFY(execSql(dbPath, "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('t-" + id.toUtf8() + "', 'preview', 'x');"));
         const auto previewsAsked = [&] {
             QStringList asked = QString::fromUtf8(readFile(dir.filePath("previews"))).split('\n', Qt::SkipEmptyParts);
+            asked.removeDuplicates(); // each fails here, and a pass that is told to go again asks once more
             asked.sort();
             return asked;
         };

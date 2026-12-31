@@ -203,6 +203,10 @@ class QaGateTests(unittest.TestCase):
         self.assertEqual(wrong_profile.returncode, 2)
         self.assertIn("only applies to pr, release, and sanitizer", wrong_profile.stderr)
 
+    # The package runs these tests from the source archive, and the runner reads the commit first.
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / ".git").exists(), "needs a git checkout")
+    def test_skip_build_needs_a_build(self):
+        qa_script = Path(__file__).resolve().parents[1] / "scripts/qa.py"
         missing = subprocess.run(
             [sys.executable, str(qa_script), "pr", "--skip-build",
              "--build-root", str(self.root / "empty-build"), "--output", str(self.root / "out")],

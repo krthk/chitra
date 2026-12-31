@@ -397,6 +397,13 @@ not found (any others were exported), 1 when nothing could be done (no library, 
 that can't be created) and 2 for a mistake in the arguments. A folder is only left behind
 when something was exported into it.
 
+To make a photo your wallpaper in Omarchy, export it to a folder where it can stay, and set the file:
+
+```console
+$ file=$(chitra export AbC123 --to ~/Pictures/Wallpapers --size medium --json | jq -r '.exported[0].file')
+$ omarchy theme bg set "$file"
+```
+
 `chitra show <id>` brings the Chitra window forward and opens that photo, starting Chitra
 if it isn't running. `Esc` goes back to where you were. An unknown or hidden id is an
 error (exit code 1).

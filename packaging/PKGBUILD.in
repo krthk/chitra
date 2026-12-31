@@ -54,7 +54,9 @@ build() {
 
 check() {
   cd "${pkgname}-${pkgver}"
-  LANG=C.UTF-8 dbus-run-session -- ctest --test-dir build --output-on-failure
+  # Side by side, as many as bin/test runs: one after another they take half an hour.
+  local cpus=$(nproc)
+  LANG=C.UTF-8 dbus-run-session -- ctest --test-dir build --output-on-failure --parallel $((cpus < 8 ? cpus : 8))
 }
 
 package() {
