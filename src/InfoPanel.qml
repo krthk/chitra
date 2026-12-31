@@ -259,15 +259,17 @@ Rectangle {
 
         readonly property int zoom: 11
         readonly property int tiles: Math.pow(2, zoom)
-        // One value, so a new spot moves both axes at once: separate x and y bindings would let a
-        // tile ask for a half-updated position in between. NaN without a spot, so a tile created
-        // before this is evaluated for a new spot has nothing in view and requests nothing.
-        readonly property point origin: {
+        // The part of the world in view, in pixels. One value, so a new spot or size changes all of it
+        // at once: separate bindings would let a tile ask for a half-updated position in between. NaN
+        // without a spot, so a tile created before this is evaluated for a new spot has nothing in
+        // view and requests nothing.
+        readonly property rect view: {
             if (!spot)
-                return Qt.point(NaN, NaN)
+                return Qt.rect(NaN, NaN, 0, 0)
             const lat = Math.max(-85, Math.min(85, spot.latitude)) * Math.PI / 180
-            return Qt.point((spot.longitude + 180) / 360 * tiles * 256 - width / 2,
-                            (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * tiles * 256 - height / 2)
+            return Qt.rect((spot.longitude + 180) / 360 * tiles * 256 - width / 2,
+                           (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * tiles * 256 - height / 2,
+                           width, height)
         }
 
         function check() {
@@ -289,13 +291,13 @@ Rectangle {
             model: tileLayer.spot && tileLayer.width > 0 && tileLayer.height > 0 ? cols * rows : 0
             delegate: Image {
                 required property int index
-                // The tile's column and row as one value, for the same reason as `origin`.
-                readonly property point cell: Qt.point(Math.floor(tileLayer.origin.x / 256) + index % repeater.cols,
-                                                       Math.floor(tileLayer.origin.y / 256) + Math.floor(index / repeater.cols))
+                // The tile's column and row as one value, for the same reason as `view`.
+                readonly property point cell: Qt.point(Math.floor(tileLayer.view.x / 256) + index % repeater.cols,
+                                                       Math.floor(tileLayer.view.y / 256) + Math.floor(index / repeater.cols))
                 readonly property bool inView: cell.y >= 0 && cell.y < tileLayer.tiles
-                                               && cell.x * 256 - tileLayer.origin.x < tileLayer.width
-                x: cell.x * 256 - tileLayer.origin.x
-                y: cell.y * 256 - tileLayer.origin.y
+                                               && cell.x * 256 - tileLayer.view.x < tileLayer.view.width
+                x: cell.x * 256 - tileLayer.view.x
+                y: cell.y * 256 - tileLayer.view.y
                 width: 256
                 height: 256
                 visible: inView
