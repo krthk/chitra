@@ -213,7 +213,6 @@ set(QT_NO_PRIVATE_MODULE_WARNING ON) # only a test binary uses it, built and run
 find_package(Qt6 QUIET COMPONENTS GuiPrivate)
 if(TARGET Qt6::GuiPrivate)
   target_link_libraries(chitra_ui_tests PRIVATE Qt6::GuiPrivate)
-  target_compile_definitions(chitra_ui_tests PRIVATE CHITRA_TEST_CAN_PACE)
 endif()
 # The gesture tests replay wheel or touchpad input in real time and assert on the speed the
 # app measured, which a busy CPU distorts: they run alone.

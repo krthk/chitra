@@ -1,7 +1,9 @@
 // Click-through UI tests: the chitra_ui_tests executable. Every class registers itself (test_runner.h).
 #include "ui_test_support.h"
 
-#ifdef CHITRA_TEST_CAN_PACE
+// Some distributions package Qt's private headers apart: without them everything but the paced run works.
+#if __has_include(<qpa/qwindowsysteminterface_p.h>)
+#define CHITRA_TEST_CAN_PACE
 #include <qpa/qwindowsysteminterface_p.h>
 
 // CHITRA_TEST_PACE_MS=N: the app gets N ms before each click and key press, so what it does by itself is done by then.
