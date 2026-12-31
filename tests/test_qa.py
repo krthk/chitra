@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import zlib
 
@@ -26,7 +27,6 @@ qa_bench_base = _load("chitra_qa_bench_base", "qa_bench_base.py")
 ROOT = SCRIPTS_DIR.parent
 qa_smoke = _load("chitra_qa_smoke", "qa_smoke.py")
 qa_migrations = _load("chitra_qa_migrations", "qa_migrations.py")
-qa_hunt = _load("chitra_qa_hunt_limits", "qa_hunt.py")
 
 
 class QaGateTests(unittest.TestCase):
@@ -132,6 +132,33 @@ class QaGateTests(unittest.TestCase):
                 self.assertIn("-fsanitize=address,undefined", cxx_flags[0])
                 debug_flags = [arg for arg in cmd if isinstance(arg, str) and arg.startswith("-DCMAKE_CXX_FLAGS_DEBUG=")]
                 self.assertEqual(debug_flags, ["-DCMAKE_CXX_FLAGS_DEBUG=-g1"])
+
+    def test_a_gate_is_red_unless_every_job_it_needs_passed(self):
+        # The step both required checks run, as it stands in the workflow.
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        step = workflow.split("      - &verify_the_outcome\n", 1)[1].split("\n\n      - &", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+        def gate(event, run, **results):
+            needs = {job.replace("_", "-"): {"result": result, "outputs": {}} for job, result in results.items()}
+            done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env={
+                "QA_PROFILE": "sanitizer", "NEEDS": json.dumps(needs), "GITHUB_EVENT_NAME": event, "RUN": run,
+                "WHY": "Skipped.", "PR_ONLY_JOB": "hunt", "GITHUB_STEP_SUMMARY": str(self.root / "summary.md")})
+            return done.returncode, done.stderr.strip()
+
+        good = {"plan": "success", "build": "success", "a_shard": "success", "hunt": "success"}
+        self.assertEqual(gate("pull_request", "true", **good), (0, ""))
+        self.assertEqual(gate("push", "", **{**good, "hunt": "skipped"}), (0, ""))
+        self.assertEqual(gate("pull_request", "false", plan="success", build="skipped", a_shard="skipped", hunt="skipped"),
+                         (0, ""))
+        self.assertIn("Passed: build, a-shard, hunt.", (self.root / "summary.md").read_text())
+        for job in good:
+            for result in ("failure", "cancelled", "skipped"):
+                self.assertEqual(gate("pull_request", "true", **{**good, job: result}),
+                                 (1, f"{job.replace('_', '-')}: {result}"))
+        self.assertEqual(gate("push", "", **{**good, "a_shard": "skipped", "hunt": "skipped"}), (1, "a-shard: skipped"))
+        self.assertEqual(gate("push", "", **{**good, "hunt": "failure"}), (1, "hunt: failure"))
+        self.assertEqual(gate("pull_request", "", **good)[0], 1)
 
     def test_ci_container_requires_the_face_naming_tests(self):
         # They need numpy, which CI's image has (python-numpy): there a missing one fails instead of skipping (#679).
@@ -341,28 +368,13 @@ class QaGateTests(unittest.TestCase):
     def test_the_tests_step_outlasts_suites_that_queue_for_a_cpu(self):
         # No suite hung, yet the pr suites together ran past the step's old 360 s limit on a hosted
         # runner and the last three never reported: 355 s had gone when the tenth started.
-        # Later all but the last of 57 had passed at 720 s, on a runner slower than the usual ones.
-        self.assertEqual(qa.step_timeout("tests", qa.suite_timeout("pr")), 900)
+        self.assertEqual(qa.step_timeout("tests", qa.suite_timeout("pr")), 720)
         self.assertEqual(qa.step_timeout("tests", qa.suite_timeout("sanitizer")), 1440)
         self.assertEqual(qa.step_timeout("build", 180), 600)
         self.assertGreaterEqual(qa.step_timeout("build", qa.suite_timeout("sanitizer")), 900)
         self.assertEqual(qa.step_timeout("bench", 180), 1500)
         self.assertEqual(qa.step_timeout("desktop-ui-tests", 180), 360)
         self.assertEqual(qa.step_timeout("install", 180), 180)
-
-    def test_the_flake_hunt_runs_only_with_a_base_to_compare_against(self):
-        build = self.root / "build"
-        for env in ({}, {"CHITRA_HUNT_BASE": ""}):
-            self.assertEqual(qa.flake_hunt_steps(self.root, build, env), [], env)
-        [(name, command)] = qa.flake_hunt_steps(self.root, build, {"CHITRA_HUNT_BASE": "abc123"})
-        self.assertEqual(name, "flake-hunt")
-        self.assertEqual(command[command.index("--changed-against") + 1], "abc123")
-        self.assertEqual(command[command.index("--build") + 1], build)
-        self.assertIn("CHITRA_HUNT_BASE", qa.FORWARDED_TO_CONTAINER)
-
-    def test_the_flake_hunt_step_outlasts_its_budget_and_one_last_run(self):
-        self.assertGreater(qa.step_timeout("flake-hunt", qa.suite_timeout("sanitizer")),
-                           qa_hunt.BUDGET_SECONDS + qa_hunt.RUN_TIMEOUT_SECONDS)
 
     def test_whole_run_budget_covers_serial_suites(self):
         # Include the remaining suites while retaining the per-suite hang guard.

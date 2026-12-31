@@ -161,13 +161,15 @@ jobs:
           decide_one bench_runtime build/qa-green-bench-runtime "$BR_UNCHANGED" "$BR_GREEN"
           decide_one bench_static build/qa-green-bench-static "$BS_UNCHANGED" "$BS_GREEN"
 
-  # ---- PR: build once, then sharded pr (2 shards) ----
+  # ---- pr and sanitizer: build once, then test in parallel jobs ----
+  # A push to master runs the jobs a PR runs, so both give each test the same time and neighbours.
   pr-build:
     name: QA (pr build)
     needs: [plan]
-    if: github.event_name == 'pull_request' && needs.plan.outputs.pr_run == 'true'
+    if: github.event_name == 'push' || needs.plan.outputs.pr_run == 'true'
     outputs:
       artifact_name: ${{ steps.pack.outputs.artifact_name }}
+      installed_name: ${{ steps.package.outputs.artifact_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     container: ${{ needs.plan.outputs.container_image }}
@@ -177,6 +179,7 @@ jobs:
     env:
       CCACHE_MAXSIZE: 600M
       CCACHE_GROUP: release
+      CACHE_KEY: ${{ github.event_name == 'push' && 'ccache-master-release-' || format('ccache-pr-release-{0}-', github.event.pull_request.number) }}
       QA_PROFILE: pr
     steps:
       - &fetch_ci_environment_definition
@@ -188,6 +191,7 @@ jobs:
 
       - &restore_pinned_packages
         name: Restore pinned packages
+        id: packages
         if: needs.plan.outputs.prebaked != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -201,8 +205,14 @@ jobs:
         if: needs.plan.outputs.prebaked != 'true'
         run: |
           mkdir -p /var/cache/pacman/pkg
+          ls /var/cache/pacman/pkg > /tmp/pkgs-before.txt
           ci/setup-arch.sh
           echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
+          rm -rf /var/cache/pacman/pkg/download-*
+          ls /var/cache/pacman/pkg > /tmp/pkgs-after.txt
+          comm -13 /tmp/pkgs-before.txt /tmp/pkgs-after.txt | grep -v '\.sig$' > /tmp/pkgs-downloaded.txt || true
+          echo "Downloaded $(wc -l < /tmp/pkgs-downloaded.txt) packages not in the cache"
+          if [ -s /tmp/pkgs-downloaded.txt ]; then echo "downloaded=true" >> "$GITHUB_OUTPUT"; fi
 
       - &probe_the_arch_archive_after_a_failed_setup
         name: Probe the Arch archive after a failed setup
@@ -214,6 +224,13 @@ jobs:
               "https://archive.archlinux.org/repos/$(tr -d '[:space:]' < ci/arch-snapshot)/core/os/x86_64/core.db" || true
             sleep 5
           done
+
+      - name: Save pinned packages from master
+        if: needs.plan.outputs.prebaked != 'true' && github.ref == 'refs/heads/master' && steps.setup.outputs.downloaded == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/pacman/pkg
+          key: ${{ steps.packages.outputs.cache-primary-key }}
 
       - &checkout_shallow
         name: Check out repository
@@ -232,9 +249,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
-          key: ccache-pr-${{ env.CCACHE_GROUP }}-${{ github.event.pull_request.number }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ env.CACHE_KEY }}${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-pr-${{ env.CCACHE_GROUP }}-${{ github.event.pull_request.number }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
+            ${{ env.CACHE_KEY }}${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
             ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
 
       - &create_non_root_test_user
@@ -259,8 +276,8 @@ jobs:
         name: Build test binaries
         run: su tester -c './bin/qa "$QA_PROFILE" --build-only'
 
-      - &show_compiler_cache_stats_and_decide_whether_to_save_pr_ccache
-        name: Show compiler cache stats and decide whether to save PR ccache
+      - &show_compiler_cache_stats_and_decide_whether_to_save
+        name: Show compiler cache stats and decide whether to save
         id: ccache_save
         if: always() && !cancelled() && steps.ccache_start.outcome == 'success'
         env:
@@ -268,15 +285,15 @@ jobs:
         run: |
           su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --show-stats --verbose'
           misses=$(su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --print-stats' | awk '$1 == "cache_miss" { print $2 + 0 }')
-          echo "PR ccache misses: ${misses:-0}"
-          if [ "${misses:-0}" -ge 5 ]; then
+          echo "Compiler cache misses: ${misses:-0}"
+          if [ "$GITHUB_EVENT_NAME" = push ] || [ "${misses:-0}" -ge 5 ]; then
             age=$(( $(date +%s) - CCACHE_START_EPOCH + 5 ))
             su tester -c "CCACHE_DIR=\"\$PWD/build/ccache\" ccache --evict-older-than ${age}s --show-stats"
             echo "save=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - &save_pr_compiler_cache
-        name: Save PR compiler cache
+      - &save_compiler_cache
+        name: Save compiler cache
         if: success() && steps.ccache_save.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -304,6 +321,24 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+      # pr-gate keeps it as chitra-build-<commit> once every job has passed.
+      - name: Package this commit's build
+        id: package
+        if: github.ref == 'refs/heads/master'
+        run: |
+          su tester -c 'cmake --install build/qa-pr --prefix build/master-build/chitra >/dev/null && tar -C build/master-build -czf build/master-build/chitra-build.tar.gz chitra'
+          printf 'artifact_name=qa-pr-installed-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload this commit's build
+        if: github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: build/master-build/chitra-build.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
       - &preserve_qa_build_evidence
         name: Preserve QA build evidence
         if: always()
@@ -317,7 +352,7 @@ jobs:
   pr-shard:
     name: QA (pr shard ${{ matrix.shard }}/2)
     needs: [plan, pr-build]
-    if: github.event_name == 'pull_request' && needs.plan.outputs.pr_run == 'true'
+    if: github.event_name == 'push' || needs.plan.outputs.pr_run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -372,11 +407,44 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # ---- PR: build once, then sharded sanitizer (3 shards) ----
+  # Every window test once more, with the app at rest before each input: a test that passes only
+  # when it is quicker than the app fails here every time (docs/qa.md#paced-run).
+  pr-paced:
+    name: QA (pr paced)
+    needs: [plan, pr-build]
+    if: github.event_name == 'push' || needs.plan.outputs.pr_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: ${{ needs.plan.outputs.container_image }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      QA_PROFILE: pr
+    steps:
+      - *fetch_ci_environment_definition
+      - *restore_pinned_packages
+      - *install_pinned_arch_snapshot
+      - *probe_the_arch_archive_after_a_failed_setup
+      - *checkout_full
+      - *trust_the_checkout_for_git
+
+      - name: Download test binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.pr-build.outputs.artifact_name }}
+          path: build
+
+      - *unpack_test_binaries_and_create_non_root_test_user
+      - *sync_chitra_sync_python_sidecar_environment
+
+      - name: Run the window tests paced
+        run: su tester -c 'python3 scripts/qa_hunt.py --paced --build build/qa-pr'
+
   sanitizer-build:
     name: QA (sanitizer build)
     needs: [plan]
-    if: github.event_name == 'pull_request' && needs.plan.outputs.sanitizer_run == 'true'
+    if: github.event_name == 'push' || needs.plan.outputs.sanitizer_run == 'true'
     outputs:
       artifact_name: ${{ steps.pack.outputs.artifact_name }}
     runs-on: ubuntu-latest
@@ -388,6 +456,7 @@ jobs:
     env:
       CCACHE_MAXSIZE: 600M
       CCACHE_GROUP: sanitizer
+      CACHE_KEY: ${{ github.event_name == 'push' && 'ccache-master-sanitizer-' || format('ccache-pr-sanitizer-{0}-', github.event.pull_request.number) }}
       QA_PROFILE: sanitizer
     steps:
       - *fetch_ci_environment_definition
@@ -401,8 +470,8 @@ jobs:
       - *reset_compiler_cache_stats
       - *sync_chitra_sync_python_sidecar_environment
       - *build_test_binaries
-      - *show_compiler_cache_stats_and_decide_whether_to_save_pr_ccache
-      - *save_pr_compiler_cache
+      - *show_compiler_cache_stats_and_decide_whether_to_save
+      - *save_compiler_cache
       - *pack_test_binaries_for_shards
       - *upload_test_binaries
       - *preserve_qa_build_evidence
@@ -410,7 +479,7 @@ jobs:
   sanitizer-shard:
     name: QA (sanitizer shard ${{ matrix.shard }}/3)
     needs: [plan, sanitizer-build]
-    if: github.event_name == 'pull_request' && needs.plan.outputs.sanitizer_run == 'true'
+    if: github.event_name == 'push' || needs.plan.outputs.sanitizer_run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -424,8 +493,6 @@ jobs:
     env:
       QA_PROFILE: sanitizer
       SHARDS: 3
-      # Shard 1 repeats the test functions the PR changes on a starved core (scripts/qa_hunt.py).
-      CHITRA_HUNT_BASE: HEAD^1
     steps:
       - *fetch_ci_environment_definition
       - *restore_pinned_packages
@@ -445,135 +512,18 @@ jobs:
       - *run_qa_shard
       - *preserve_shard_evidence
 
-  # ---- Push to master: full unsharded pr & sanitizer + ccache & tested build save ----
-  master-pr:
-    name: QA (pr master)
-    needs: [plan]
-    if: github.event_name == 'push'
+  # The test functions the PR changes, many times on a starved core (docs/qa.md#flake-hunt).
+  sanitizer-hunt:
+    name: QA (sanitizer flake hunt)
+    needs: [plan, sanitizer-build]
+    if: github.event_name == 'pull_request' && needs.plan.outputs.sanitizer_run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     container: ${{ needs.plan.outputs.container_image }}
     defaults:
       run:
         shell: bash
     env:
-      CCACHE_MAXSIZE: 600M
-      CCACHE_GROUP: release
-      QA_PROFILE: pr
-    steps:
-      - *fetch_ci_environment_definition
-
-      - name: Restore pinned packages
-        id: packages
-        if: needs.plan.outputs.prebaked != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /var/cache/pacman/pkg
-          key: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}
-          restore-keys: arch-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
-
-      - name: Install pinned Arch snapshot
-        id: setup
-        if: needs.plan.outputs.prebaked != 'true'
-        run: |
-          mkdir -p /var/cache/pacman/pkg
-          ls /var/cache/pacman/pkg > /tmp/pkgs-before.txt
-          ci/setup-arch.sh
-          echo "Arch snapshot $(cat /etc/chitra-ci-snapshot)"
-          rm -rf /var/cache/pacman/pkg/download-*
-          ls /var/cache/pacman/pkg > /tmp/pkgs-after.txt
-          comm -13 /tmp/pkgs-before.txt /tmp/pkgs-after.txt | grep -v '\.sig$' > /tmp/pkgs-downloaded.txt || true
-          echo "Downloaded $(wc -l < /tmp/pkgs-downloaded.txt) packages not in the cache"
-          if [ -s /tmp/pkgs-downloaded.txt ]; then echo "downloaded=true" >> "$GITHUB_OUTPUT"; fi
-
-      - *probe_the_arch_archive_after_a_failed_setup
-
-      - name: Save pinned packages from master
-        if: needs.plan.outputs.prebaked != 'true' && github.ref == 'refs/heads/master' && steps.setup.outputs.downloaded == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /var/cache/pacman/pkg
-          key: ${{ steps.packages.outputs.cache-primary-key }}
-
-      - *checkout_full
-      - *trust_the_checkout_for_git
-
-      - &restore_compiler_cache_master
-        name: Restore compiler cache
-        id: compiler
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/ccache
-          key: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-master-${{ env.CCACHE_GROUP }}-${{ hashFiles('ci/arch-snapshot', 'ci/packages.txt') }}-
-
-      - *create_non_root_test_user
-      - *reset_compiler_cache_stats
-      - *sync_chitra_sync_python_sidecar_environment
-
-      - &run_qa_master
-        name: Run application QA gate
-        run: su tester -c './bin/qa "$QA_PROFILE"'
-
-      - &show_compiler_cache_stats
-        name: Show compiler cache stats
-        if: always()
-        run: su tester -c 'CCACHE_DIR="$PWD/build/ccache" ccache --show-stats --verbose'
-
-      - name: Package this commit's tested build
-        if: github.ref == 'refs/heads/master' && success()
-        run: su tester -c 'cmake --install build/qa-pr --prefix build/master-build/chitra >/dev/null && tar -C build/master-build -czf build/master-build/chitra-build.tar.gz chitra'
-
-      - name: Keep this commit's tested build
-        if: github.ref == 'refs/heads/master' && success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: chitra-build-${{ github.sha }}
-          path: build/master-build/chitra-build.tar.gz
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: 0
-
-      - &trim_the_compiler_cache_before_saving
-        name: Trim the compiler cache before saving
-        if: github.ref == 'refs/heads/master' && steps.compiler.outputs.cache-hit != 'true' && success()
-        env:
-          CCACHE_START_EPOCH: ${{ steps.ccache_start.outputs.epoch }}
-        run: |
-          age=$(( $(date +%s) - CCACHE_START_EPOCH + 5 ))
-          su tester -c "CCACHE_DIR=\"\$PWD/build/ccache\" ccache --evict-older-than ${age}s --show-stats"
-
-      - &save_compiler_cache_from_master
-        name: Save compiler cache from master
-        if: github.ref == 'refs/heads/master' && steps.compiler.outputs.cache-hit != 'true' && success()
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/ccache
-          key: ${{ steps.compiler.outputs.cache-primary-key }}
-
-      - &preserve_evidence_by_commit
-        name: Preserve QA evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: qa-${{ env.QA_PROFILE }}-${{ github.sha }}
-          path: build/qa/
-          if-no-files-found: warn
-          retention-days: 14
-
-  master-sanitizer:
-    name: QA (sanitizer master)
-    needs: [plan]
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    container: ${{ needs.plan.outputs.container_image }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      CCACHE_MAXSIZE: 600M
-      CCACHE_GROUP: sanitizer
       QA_PROFILE: sanitizer
     steps:
       - *fetch_ci_environment_definition
@@ -582,20 +532,23 @@ jobs:
       - *probe_the_arch_archive_after_a_failed_setup
       - *checkout_full
       - *trust_the_checkout_for_git
-      - *restore_compiler_cache_master
-      - *create_non_root_test_user
-      - *reset_compiler_cache_stats
+
+      - name: Download test binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.sanitizer-build.outputs.artifact_name }}
+          path: build
+
+      - *unpack_test_binaries_and_create_non_root_test_user
       - *sync_chitra_sync_python_sidecar_environment
-      - *run_qa_master
-      - *show_compiler_cache_stats
-      - *trim_the_compiler_cache_before_saving
-      - *save_compiler_cache_from_master
-      - *preserve_evidence_by_commit
+
+      - name: Repeat the changed tests
+        run: su tester -c 'python3 scripts/qa_hunt.py --build build/qa-sanitizer --changed-against HEAD^1'
 
   # ---- Stable required status check aggregators (one check per name on both PRs and master) ----
   pr-gate:
     name: QA (pr, Arch Linux)
-    needs: [plan, pr-build, pr-shard, master-pr]
+    needs: [plan, pr-build, pr-shard, pr-paced]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -604,40 +557,28 @@ jobs:
       RUN: ${{ needs.plan.outputs.pr_run }}
       WHY: ${{ needs.plan.outputs.pr_why }}
       KEY: ${{ needs.plan.outputs.pr_key }}
-      BUILD_RESULT: ${{ needs.pr-build.result }}
-      SHARD_RESULT: ${{ needs.pr-shard.result }}
-      MASTER_RESULT: ${{ needs.master-pr.result }}
-      SHARDS: 2
+      NEEDS: ${{ toJSON(needs) }}
     steps:
       - &verify_the_outcome
         name: Verify the outcome
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PLAN_RESULT: ${{ needs.plan.result }}
+        shell: python
         run: |
-          if [ "$PLAN_RESULT" != "success" ]; then
-            printf 'Plan job failed (%s)\n' "$PLAN_RESULT" >&2
-            exit 1
-          fi
-          if [ "$EVENT_NAME" = "push" ]; then
-            if [ "$MASTER_RESULT" != "success" ]; then
-              printf 'Master %s job failed (%s)\n' "$QA_PROFILE" "$MASTER_RESULT" >&2
-              exit 1
-            fi
-            printf '**%s**: Master validation passed.\n' "$QA_PROFILE" >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$RUN" = "true" ]; then
-            if [ "$BUILD_RESULT" != "success" ]; then
-              printf '%s build failed (%s)\n' "$QA_PROFILE" "$BUILD_RESULT" >&2
-              exit 1
-            fi
-            if [ "$SHARD_RESULT" != "success" ]; then
-              printf '%s shards failed (%s)\n' "$QA_PROFILE" "$SHARD_RESULT" >&2
-              exit 1
-            fi
-            printf '**%s**: Built once and passed across %s shards.\n' "$QA_PROFILE" "$SHARDS" >> "$GITHUB_STEP_SUMMARY"
-          else
-            printf '**%s**: %s\n' "$QA_PROFILE" "$WHY" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          import json, os, sys
+
+          profile, needs = os.environ["QA_PROFILE"], json.loads(os.environ["NEEDS"])
+          push = os.environ["GITHUB_EVENT_NAME"] == "push"
+          planned = "true" if push else os.environ["RUN"]
+          bad = [] if planned in ("true", "false") else [f"the plan doesn't say whether {profile} has to run"]
+          for job, need in needs.items():
+              # Skipped is fine only for what the plan left out, and on master for what only a PR has.
+              left_out = job != "plan" and (planned == "false" or push and job == os.environ.get("PR_ONLY_JOB"))
+              if need["result"] != "success" and not (left_out and need["result"] == "skipped"):
+                  bad.append(f"{job}: {need['result']}")
+          if bad:
+              sys.exit("\n".join(bad))
+          passed = ", ".join(job for job, need in needs.items() if need["result"] == "success" and job != "plan")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"**{profile}**: " + (f"Passed: {passed}." if planned == "true" else os.environ["WHY"]), file=summary)
 
       - &record_the_green_result_for_this_pr
         name: Record the green result for this PR
@@ -654,9 +595,26 @@ jobs:
           path: build/qa-green-${{ env.QA_PROFILE }}
           key: ${{ env.KEY }}
 
+      - name: Fetch this commit's build
+        if: github.ref == 'refs/heads/master'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.pr-build.outputs.installed_name }}
+          path: build/master-build
+
+      - name: Keep this commit's tested build
+        if: github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chitra-build-${{ github.sha }}
+          path: build/master-build/chitra-build.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
   sanitizer-gate:
     name: QA (sanitizer, Arch Linux)
-    needs: [plan, sanitizer-build, sanitizer-shard, master-sanitizer]
+    needs: [plan, sanitizer-build, sanitizer-shard, sanitizer-hunt]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -665,10 +623,8 @@ jobs:
       RUN: ${{ needs.plan.outputs.sanitizer_run }}
       WHY: ${{ needs.plan.outputs.sanitizer_why }}
       KEY: ${{ needs.plan.outputs.sanitizer_key }}
-      BUILD_RESULT: ${{ needs.sanitizer-build.result }}
-      SHARD_RESULT: ${{ needs.sanitizer-shard.result }}
-      MASTER_RESULT: ${{ needs.master-sanitizer.result }}
-      SHARDS: 3
+      NEEDS: ${{ toJSON(needs) }}
+      PR_ONLY_JOB: sanitizer-hunt
     steps:
       - *verify_the_outcome
       - *record_the_green_result_for_this_pr
@@ -806,7 +762,15 @@ jobs:
           path: build/qa-bench-raw
           key: ${{ steps.live_scope.outputs.raw_key }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - *preserve_evidence_by_commit
+      - &preserve_evidence_by_commit
+        name: Preserve QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-${{ env.QA_PROFILE }}-${{ github.sha }}
+          path: build/qa/
+          if-no-files-found: warn
+          retention-days: 14
 
   bench-runtime-gate:
     name: QA (bench-runtime, Arch Linux)
@@ -912,7 +876,7 @@ jobs:
   # expiry removes them. Anything deleted too early is downloaded or built again.
   trim-caches:
     name: Trim old caches
-    needs: [master-pr, master-sanitizer]
+    needs: [pr-build, sanitizer-build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10

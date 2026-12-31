@@ -174,25 +174,13 @@ def step_timeout(name: str, suite_limit: int) -> int:
     if name in ("bench", "base-build", "upload-probe"):
         return 1500  # the upload probe stops itself after 15 minutes to clean up; a kill would skip that
     if name == "tests":
-        return max(900, 4 * suite_limit)  # healthy unsharded `pr` runs on master take 614-637 s
-    if name == "flake-hunt":
-        return 900  # it starts no run after its 240 s budget, and ends one run after 300 s
+        return 4 * suite_limit
     # Cold ASan/UBSan -O1 -g1 builds on 4-vCPU runners take ~8-10 min when ccache is cold.
     return {"build": max(600, 3 * suite_limit), "desktop-ui-tests": 2 * suite_limit}.get(name, 180)
 
 
-def flake_hunt_steps(root: Path, build: Path, env: dict) -> list:
-    """With CHITRA_HUNT_BASE set (CI, on a PR): the test functions changed since that revision,
-    run many times on a starved CPU (scripts/qa_hunt.py)."""
-    base = env.get("CHITRA_HUNT_BASE")
-    if not base:
-        return []
-    return [("flake-hunt", [sys.executable, root / "scripts/qa_hunt.py", "--build", build,
-                            "--changed-against", base])]
-
-
 FORWARDED_TO_CONTAINER = ("CHITRA_BENCH_BASE", "CHITRA_BENCH_MODE", "CHITRA_BENCH_ROUNDS",
-                          "CHITRA_BENCH_RECOMPARE", "CHITRA_HUNT_BASE")
+                          "CHITRA_BENCH_RECOMPARE")
 
 
 def ctest_parallelism(cpus: int) -> int:
@@ -805,7 +793,6 @@ def main():
             ]
             if primary_shard:
                 steps += [
-                    *flake_hunt_steps(root, build, os.environ),
                     ("install", ["cmake", "--install", build, "--prefix", stage]),
                     ("installed-smoke", [sys.executable, root / "scripts/qa_smoke.py", stage, artifacts]),
                 ]
