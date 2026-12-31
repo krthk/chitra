@@ -84,9 +84,9 @@ public:
         double x = 0.0;
         double y = 0.0;
     };
-    // Those on a map of that size around a spot, at most `limit`: the larger first, and of those alike what a map
-    // further out would show. The names may overlap.
-    QVector<TownOnMap> townsAround(double lat, double lon, int zoom, double width, double height, int limit);
+    // Those on a map of that size around a spot, some 20 and at most some 100 in the Info panel: the larger first, and
+    // of those alike what a map further out would show. The names may overlap.
+    QVector<TownOnMap> townsAround(double lat, double lon, int zoom, double width, double height);
 
     // How far from a place the city or town it is named after can be.
     static constexpr double kMaxNamedKm = 90.0;

@@ -297,6 +297,7 @@ Rectangle {
                                                        Math.floor(tileLayer.view.y / 256) + Math.floor(index / repeater.cols))
                 readonly property bool inView: cell.y >= 0 && cell.y < tileLayer.tiles
                                                && cell.x * 256 - tileLayer.view.x < tileLayer.view.width
+                                               && cell.y * 256 - tileLayer.view.y < tileLayer.view.height
                 x: cell.x * 256 - tileLayer.view.x
                 y: cell.y * 256 - tileLayer.view.y
                 width: 256

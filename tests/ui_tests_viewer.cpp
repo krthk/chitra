@@ -1086,14 +1086,14 @@ private slots:
             return QPointF((lon + 180) / 360 * n * 256 - map->width() / 2,
                            (1 - std::log(std::tan(rad) + 1 / std::cos(rad)) / M_PI) / 2 * n * 256 - map->height() / 2);
         };
-        // The tiles the drawer draws for a spot: 3 x 2 around it, those in view.
+        // The tiles the drawer draws for a spot: of the 3 x 2 around it, those in view.
         const auto expectedAround = [&](double lat, double lon) {
             const QPointF o = originOf(lat, lon);
             QSet<QString> ids;
             for (int i = 0; i < 6; ++i) {
                 const int tx = int(std::floor(o.x() / 256)) + i % 3;
                 const int ty = int(std::floor(o.y() / 256)) + i / 3;
-                if (ty >= 0 && ty < n && tx * 256 - o.x() < map->width())
+                if (ty >= 0 && ty < n && tx * 256 - o.x() < map->width() && ty * 256 - o.y() < map->height())
                     ids.insert(QStringLiteral("dark/9/%1/%2").arg(((tx % n) + n) % n).arg(ty));
             }
             return ids;
@@ -1110,8 +1110,8 @@ private slots:
         };
         const QSet<QString> seville = expectedAround(37.3891, -5.9845);
         const QSet<QString> tokyo = expectedAround(35.6762, 139.6503);
-        QCOMPARE(seville.size(), 2); // one column, as wide as the map and a little more
-        QCOMPARE(tokyo.size(), 4);
+        QCOMPARE(seville.size(), 1); // a little larger than the map
+        QCOMPARE(tokyo.size(), 2);
         const auto requestedSet = [&] {
             const QStringList all = tiles->requests();
             return QSet<QString>(all.begin(), all.end());
@@ -1130,13 +1130,13 @@ private slots:
             return loadingTiles(map) == 0 && !tiles->requests().isEmpty();
         };
 
-        // Opening the map requests the 2 tiles around Seville, each once.
+        // Opening the map requests the tile Seville is on, once.
         QTRY_VERIFY(tilesLoaded());
         QCOMPARE(requestedSet(), seville);
         QCOMPARE(tiles->requests().size(), seville.size());
         QTRY_COMPARE(drawnColor(), colorNear(37.3891, -5.9845));
 
-        // One switch to Tokyo: exactly the 4 tiles around Tokyo, none for a half-moved position.
+        // One switch to Tokyo: exactly the 2 tiles around Tokyo, none for a half-moved position.
         tiles->clear();
         click(ui.window, ui.visibleTile("icloud|info-2"));
         QTRY_VERIFY(gpsText() != sevilleGps);

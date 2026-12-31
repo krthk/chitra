@@ -958,7 +958,7 @@ QVector<Basemap::LabelItem> Basemap::visibleLabels(double centerWorldX, double c
     return out;
 }
 
-QVector<Basemap::TownOnMap> Basemap::townsAround(double lat, double lon, int zoom, double width, double height, int limit) {
+QVector<Basemap::TownOnMap> Basemap::townsAround(double lat, double lon, int zoom, double width, double height) {
     QVector<TownOnMap> towns;
     QSet<QString> seen;
     const double centerX = lonToWorldX(lon), centerY = latToWorldY(lat);
@@ -976,8 +976,6 @@ QVector<Basemap::TownOnMap> Basemap::townsAround(double lat, double lon, int zoo
         }
     }
     std::stable_sort(towns.begin(), towns.end(), [](const TownOnMap &a, const TownOnMap &b) { return a.sizeClass < b.sizeClass; });
-    if (towns.size() > limit)
-        towns.resize(limit);
     return towns;
 }
 

@@ -4782,7 +4782,7 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
     // The towns to name on a small map: the largest first, each at its place, across the date line too.
     void townsAroundASpot() {
         chitra::Basemap bm;
-        const auto around = [&](double lat, double lon, int limit = 16) { return bm.townsAround(lat, lon, 8, 340, 180, limit); };
+        const auto around = [&](double lat, double lon) { return bm.townsAround(lat, lon, 8, 340, 180); };
         const auto bay = around(37.3, -121.9);
         QVERIFY(bay.size() > 4);
         QSet<QString> names;
@@ -4794,8 +4794,6 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
         QCOMPARE(bay.first().name, QString("San Jose")); // the largest
         QVERIFY(std::is_sorted(bay.begin(), bay.end(), [](const auto &a, const auto &b) { return a.sizeClass < b.sizeClass; }));
         QVERIFY(names.contains("Santa Cruz"));
-        QCOMPARE(around(37.3, -121.9, 2).size(), 2);
-        QCOMPARE(around(37.3, -121.9, 2).first().name, bay.first().name);
         QVERIFY(around(-40, -120).isEmpty());
         // From either side of the date line the same towns are around, a step to the side.
         const auto west = around(-16.8, 179.98), east = around(-16.8, -179.98);

@@ -460,6 +460,7 @@ private slots:
             return execCatalog(dataDir,
                 "UPDATE assets SET latitude = 37.29, longitude = -121.89;"
                 "UPDATE assets SET latitude = 37.304, longitude = -121.85 WHERE asset_id = 'f1';"
+                "UPDATE assets SET latitude = 40.51218, longitude = -111.47435 WHERE asset_id = 'f2';"
                 "UPDATE assets SET latitude = -40, longitude = -120 WHERE asset_id = 'f3';"
                 "INSERT INTO asset_details (source_id, asset_id, direction) VALUES ('icloud', 'f1', 0);");
         }));
@@ -476,12 +477,37 @@ private slots:
             }
             return boxes;
         };
+        // Whether each name is there to be read: pixels of its box have the color of its text, or nearly.
+        const auto unreadable = [&] {
+            const QImage frame = grabScene(f.ui.window);
+            const qreal scale = frame.devicePixelRatio();
+            QStringList missing;
+            for (QQuickItem *label : allNamed(map()->property("front").value<QQuickItem *>(), "infoMapName")) {
+                for (QQuickItem *part : label->childItems()) {
+                    if (!part->inherits("QQuickText"))
+                        continue;
+                    const QColor ink = part->property("color").value<QColor>();
+                    const QRectF box = part->mapRectToScene(part->boundingRect());
+                    const QRect area = QRectF(box.topLeft() * scale, box.size() * scale).toRect() & frame.rect();
+                    int count = 0;
+                    for (int y = area.top(); y <= area.bottom(); ++y) {
+                        for (int x = area.left(); x <= area.right(); ++x) {
+                            const QColor at = frame.pixelColor(x, y);
+                            count += qAbs(at.red() - ink.red()) + qAbs(at.green() - ink.green()) + qAbs(at.blue() - ink.blue()) < 60;
+                        }
+                    }
+                    if (count < 20)
+                        missing << QString("%1 (%2)").arg(label->property("labelText").toString()).arg(count);
+                }
+            }
+            return missing;
+        };
         const auto settled = [&](const char *id) {
             return f.openPhoto(id) && QTest::qWaitFor([&] {
                 return map()->property("front").value<QObject *>() == map()->property("next").value<QObject *>();
             });
         };
-        // f0 is just west of the point San Jose has on the map, f1 on it.
+        // f0 is just west of the point San Jose has on the map, f1 on it, with the cone under the name.
         for (const char *id : {"f0", "f1"}) {
             QVERIFY(settled(id));
             QTRY_VERIFY(names().contains("San Jose") && names().contains("Saratoga"));
@@ -501,7 +527,11 @@ private slots:
                     QVERIFY2(!a->intersects(*b), qPrintable(a.key() + " and " + b.key()));
             }
             QVERIFY(f.ui.snapshot(id));
+            QVERIFY2(unreadable().isEmpty(), qPrintable(unreadable().join(", ")));
         }
+        // Many larger towns are around this small one, all just off the map.
+        QVERIFY(settled("f2"));
+        QTRY_VERIFY(names().contains("Midway"));
         // In the middle of the ocean there is nothing to name.
         QVERIFY(settled("f3"));
         QTRY_VERIFY(names().isEmpty());

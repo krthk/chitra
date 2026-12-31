@@ -296,12 +296,11 @@ QString InfoPanel::placeAt(double latitude, double longitude) const {
 }
 
 QVariantList InfoPanel::townsAround(double latitude, double longitude) const {
-    // The largest map there is in the drawer, and more names than fit on it.
+    // The largest map there is in the drawer. All of them, as on a smaller one the first may be out of view.
     constexpr double kWidth = 340, kHeight = 180;
-    constexpr int kMost = 16;
     QVariantList towns;
     if (Basemap *basemap = m_basemap.load()) {
-        for (const Basemap::TownOnMap &town : basemap->townsAround(latitude, longitude, kMapZoom, kWidth, kHeight, kMost))
+        for (const Basemap::TownOnMap &town : basemap->townsAround(latitude, longitude, kMapZoom, kWidth, kHeight))
             towns.append(QVariantMap{{QStringLiteral("name"), town.name}, {QStringLiteral("size"), town.sizeClass},
                                      {QStringLiteral("x"), town.x}, {QStringLiteral("y"), town.y}});
     }
