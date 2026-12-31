@@ -1363,12 +1363,31 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         };
         ui.backend->setFocusedIndex(0);
         clickAPhoto();
+        // Nor does a drag take that one along.
+        ui.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        QObject *handler = nullptr;
+        for (QQuickItem *above = list; above && !handler; above = above->parentItem())
+            handler = above->findChild<QObject *>("gridTileDrag");
+        QVERIFY(handler);
+        QSignalSpy drags(handler, SIGNAL(activeChanged()));
+        const auto dragAPhoto = [&] {
+            const QPoint from = list->mapToScene(QPointF(30, list->height() * 0.5)).toPoint();
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, from);
+            QTest::mouseMove(ui.window, from + QPoint(80, 40));
+            QTest::mouseMove(ui.window, from + QPoint(120, 60));
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, from + QPoint(120, 60));
+        };
+        dragAPhoto();
+        QCOMPARE(drags.count(), 0);
         QVERIFY(state() > 1);
         QCOMPARE(ui.backend->focusedIndex(), 0);
         QTRY_VERIFY(rested());
         QCOMPARE(model->columns(), two);
         clickAPhoto();
         QTRY_VERIFY(ui.backend->focusedIndex() > 0);
+        dragAPhoto();
+        QVERIFY(drags.count() > 0);
+        QTRY_VERIFY(!handler->property("active").toBool());
 
         // No picture comes.
         step(1);
@@ -1411,6 +1430,43 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         QVERIFY(inView(0));
         QTRY_VERIFY(rested());
 
+        // Going back shows the photo that was at the top, not the focused one of its row: with a column
+        // less, the last of a day's six photos moves to a row of its own.
+        const auto stepNow = [&](int dir, int columns) {
+            step(dir);
+            QVERIFY(QMetaObject::invokeMethod(area, "coverCaptured"));
+            QCOMPARE(model->columns(), columns);
+            QTRY_VERIFY(rested());
+        };
+        QCOMPARE(one, 6);
+        stepNow(1, one);
+        int row = model->rowCount() / 2;
+        while (row < model->rowCount() && model->assetIndexAt(row, 5) < 0)
+            ++row;
+        const int leading = model->assetIndexAt(row, 0);
+        QVERIFY(leading >= 0);
+        ui.backend->setFocusedIndex(leading + 5);
+        step(1);
+        QCOMPARE(state(), 1);
+        QVariant now;
+        QVERIFY(QMetaObject::invokeMethod(area, "settleColumns", Q_RETURN_ARG(QVariant, now), Q_ARG(QVariant, row), Q_ARG(QVariant, false)));
+        QCOMPARE(state(), 0);
+        QCOMPARE(model->columns(), start);
+        QCOMPARE(now.toInt(), model->rowForAssetIndex(leading));
+        QVERIFY(now.toInt() != model->rowForAssetIndex(leading + 5));
+        QTRY_VERIFY(rested());
+        stepNow(-1, one);
+        stepNow(-1, two);
+
+        // A pinch starts from the step just made, without the picture.
+        step(1);
+        QCOMPARE(state(), 1);
+        QVERIFY(QMetaObject::invokeMethod(area, "beginZoomGesture"));
+        QCOMPARE(state(), 0);
+        QCOMPARE(model->columns(), one);
+        QTRY_VERIFY(rested());
+        stepNow(-1, two);
+
         // A photo opened in the same moment.
         step(1);
         QCOMPARE(state(), 1);
@@ -1418,7 +1474,44 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         QTRY_COMPARE(model->columns(), one);
         QTRY_VERIFY(rested());
         ui.backend->closeViewer();
+        QTRY_VERIFY(area->property("canCover").toBool());
+
+        // Steps still waiting when another view is picked aren't made there.
+        step(-1);
+        step(-1);
+        QCOMPARE(state(), 1);
+        ui.backend->setGridGranularity("months");
+        QTRY_VERIFY(rested());
+        QTest::qWait(50);
+        QCOMPARE(ui.backend->gridGranularity(), QString("months"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A step to the count that fits by itself keeps the zoom as it is, which must not leave the columns
+    // that a width change holds.
+    void zoomStepWhileTheWidthChangesIsMade() {
+        UiHarness ui;
+        QVERIFY(ui.init("step-in-hold", "en", false, seedMultiYearCatalog));
+        auto *area = named(ui.root, "gridArea");
+        QVERIFY(area);
+        area->setProperty("coverSupported", false);
+        ui.window->resize(1500, 740);
+        QTRY_VERIFY(area->property("heldColumns").toInt() > 0 && !area->property("zoomBusy").toBool());
+        area->findChild<QObject *>("widthSettleTimer")->setProperty("interval", 60000);
+        const int held = area->property("computedColumns").toInt();
+        const auto fitting = [&] {
+            QVariant n;
+            QMetaObject::invokeMethod(area, "fittingColumns", Q_RETURN_ARG(QVariant, n));
+            return n.toInt();
+        };
+        for (int width = 1490; fitting() == held && width > 1100; width -= 10) {
+            ui.window->resize(width, 740);
+            QTest::qWait(10);
+        }
+        QCOMPARE(fitting(), held - 1);
+        QCOMPARE(area->property("computedColumns").toInt(), held);
+        QMetaObject::invokeMethod(area, "stepZoom", Q_ARG(QVariant, 1), Q_ARG(QVariant, -1), Q_ARG(QVariant, -1), Q_ARG(QVariant, false));
+        QCOMPARE(area->property("computedColumns").toInt(), held - 1);
     }
 
     // A view without the timeline (photos of one month) is wider. Opening it, or leaving it, lays its
@@ -2651,6 +2744,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         auto *gridList = named(ui.root, "gridList");
         auto *hud = named(ui.root, "gridZoomHud");
         QVERIFY(gridArea && gridList && hud);
+        gridArea->setProperty("coverSupported", false); // with a GPU, columns would change a frame later
 
         chitra::PhotoRowModel *model = ui.backend->rowModel();
         QSignalSpy resets(model, &QAbstractItemModel::modelReset);
@@ -3740,6 +3834,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         settle(ui.window);
         auto *grid = named(ui.root, "gridList");
         auto *gridArea = named(ui.root, "gridArea");
+        gridArea->setProperty("coverSupported", false); // with a GPU, columns would change a frame later
         const auto center = [&](const QString &key) { return sceneRect(ui.visibleTile(key)).center().toPoint(); };
         const auto tickOn = [&](const QString &key) { return named(ui.visibleTile(key), "tileSelectTick"); };
         QVERIFY(!named(ui.root, "tileSelectTick"));
@@ -4775,6 +4870,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         auto *gridArea = named(ui.root, "gridArea");
         auto *gridList = named(ui.root, "gridList");
         QVERIFY(gridArea && gridList);
+        gridArea->setProperty("coverSupported", false); // with a GPU, columns would change a frame later
 
         ui.backend->setGridGranularity("all");
         QTRY_VERIFY(ui.backend->rowModel()->denseMode());

@@ -581,7 +581,7 @@ ApplicationWindow {
         function onNavigationPositionRequested(row, year, month, dateJump, offset, correction) {
             if (correction && gridArea.jumpGeneration !== gridArea.restoreGeneration)
                 return // scrolled since
-            row = gridArea.settleColumns(row)
+            row = gridArea.settleColumns(row, dateJump)
             gridArea.cancelTimelineJump()
             const generation = gridArea.jumpGeneration
             gridArea.restoreGeneration = generation
@@ -609,7 +609,7 @@ ApplicationWindow {
             })
         }
         function onScrollToRowRequested(rowIndex) {
-            rowIndex = gridArea.settleColumns(rowIndex)
+            rowIndex = gridArea.settleColumns(rowIndex, true)
             gridArea.cancelTimelineJump() // keys supersede any deferred rail positioning
             if (!gridArea.isCompressedView && rowIndex >= 0 && rowIndex < gridList.count) {
                 gridList.positionViewAtIndex(rowIndex, ListView.Contain)
@@ -3263,12 +3263,13 @@ ApplicationWindow {
                             }
 
                             // Makes a column change that is still to come at once, for a jump or a key that then decides
-                            // what is in view. Returns the row that `row` has become.
-                            function settleColumns(row) {
+                            // what is in view. Returns the row that `row` has become: the one of its focused photo, if it has
+                            // that and `followFocus`, or else of its first.
+                            function settleColumns(row, followFocus) {
                                 const model = backend.rowModel
                                 const header = row >= 0 && model.assetIndexAt(row, 0) < 0
                                 const asset = row < 0 ? -1
-                                    : model.rowForAssetIndex(backend.focusedIndex) === row ? backend.focusedIndex
+                                    : followFocus && model.rowForAssetIndex(backend.focusedIndex) === row ? backend.focusedIndex
                                     : model.assetIndexAt(header ? row + 1 : row, 0)
                                 dropCover()
                                 runCoveredChanges()
@@ -3315,8 +3316,10 @@ ApplicationWindow {
                                     start()
                                 }
                                 onTriggered: {
-                                    elapsedMs += Math.max(1, Math.min(50, frameTime * 1000))
-                                    if (gridArea.coverState === gridArea.coverOpaque) {
+                                    // A slow frame is one step of the fade, but counts whole towards how long the cover waits.
+                                    const opaque = gridArea.coverState === gridArea.coverOpaque
+                                    elapsedMs += Math.max(1, Math.min(opaque ? 1000 : 50, frameTime * 1000))
+                                    if (opaque) {
                                         // A weak computer needs half a second. Photos that aren't downloaded don't hold it.
                                         if (elapsedMs < 1000 && !gridArea.photosReady())
                                             return
@@ -3421,7 +3424,11 @@ ApplicationWindow {
                                 if (dir === 0 || backend.totalCount <= 0)
                                     return
                                 if (coverState === coverCapturing) {
-                                    coveredChanges.push(() => stepZoom(dir, localX, localY, useDetent))
+                                    const queuedIn = backend.gridGranularity
+                                    coveredChanges.push(() => {
+                                        if (backend.gridGranularity === queuedIn)
+                                            stepZoom(dir, localX, localY, useDetent)
+                                    })
                                     return
                                 }
                                 const anchor = focalAnchor(localX, localY)
@@ -3470,6 +3477,7 @@ ApplicationWindow {
                                     const oldTileSize = tileSize * visualScale
                                     applyTileZoom(anchor, oldTileSize, zoomForColumns(nextCols), zoom => {
                                         setCurrentTileZoom(zoom)
+                                        widthHold = null // it may hold other columns than fit at this very zoom
                                         const ratio = oldTileSize / Math.max(1, tileSize)
                                         animateVisualSettle(ratio, anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
                                     })
@@ -3497,6 +3505,7 @@ ApplicationWindow {
                                     const anchor = focalAnchor(-1, -1)
                                     applyTileZoom(anchor, oldTileSize, 1.0, () => {
                                         backend.resetTileZoom(isDenseMode ? "all" : "days")
+                                        widthHold = null
                                         if (Math.abs(oldTileSize - tileSize) > 0.5) {
                                             animateVisualSettle(oldTileSize / Math.max(1, tileSize),
                                                                 anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
@@ -3516,6 +3525,7 @@ ApplicationWindow {
                             // the origin while scaled would shift the tiles).
                             property bool pinchHoldOrigin: false
                             function beginZoomGesture() {
+                                settleColumns(-1, false)
                                 const carried = zoomSettleAnim.running && Math.abs(visualScale - 1.0) > 0.002
                                 zoomSettleAnim.stop()
                                 pinchAccumScale = carried ? visualScale : 1.0
@@ -3982,7 +3992,7 @@ ApplicationWindow {
 
                             // Puts a row at the top, now and once rows have been laid out, unless a newer navigation owns the position by then.
                             function jumpGridToRow(findRow, noteDate) {
-                                settleColumns(-1)
+                                settleColumns(-1, false)
                                 const generation = ++jumpGeneration
                                 gridWheelHandler.stop()
                                 const row = findRow()
@@ -4159,6 +4169,7 @@ ApplicationWindow {
                             // Shared drag-out handler (#2, #375): one DragHandler for the whole grid
                             // instead of one (plus two DragAxes) on every tile.
                             DragHandler {
+                                objectName: "gridTileDrag"
                                 target: null
                                 enabled: !gridArea.isCompressedView && !backend.viewerOpen && !win.photosInert
                                 property bool draggingTile: false
