@@ -736,10 +736,14 @@ private slots:
         QTRY_VERIFY(ui.visibleTile("icloud|2019-03-0") != nullptr);
         QTRY_VERIFY(!grid->property("moving").toBool());
 
+        auto *settleTimer = gridArea->findChild<QObject *>("widthSettleTimer");
+        QVERIFY(settleTimer);
         const qreal spacing = grid->property("spacing").toReal();
         QVERIFY(spacing > 2);
         // Scrolls a little so that the point `offset` px down the view is 2 px below a row.
         auto restProbeInGap = [&](qreal offset) {
+            // A resize soon after another keeps the place of the first, however slow the machine is.
+            QTRY_VERIFY(!settleTimer->property("running").toBool());
             settle(ui.window);
             const qreal probe = grid->property("contentY").toReal() + offset;
             QQuickItem *above = nullptr;
@@ -783,10 +787,11 @@ private slots:
             settle(ui.window);
             QQuickItem *tile = ui.visibleTile(key);
             QVERIFY2(tile, qPrintable(key + " was at the top and left the view"));
-            // At the top still: below a month header at most, not somewhere down the view.
+            // At the top still: below a month header at most, not somewhere down the view. Above it in part, as
+            // the photo in the middle of the view is the one that keeps its place (#966).
             const qreal y = tile->mapToItem(grid, QPointF(0, 0)).y();
             const qreal limit = tile->height() + 2 * spacing + 8;
-            QVERIFY2(y > -spacing && y < limit,
+            QVERIFY2(y > -tile->height() / 2 && y < limit,
                      qPrintable(QString("%1 is %2 px from the top, limit %3").arg(key).arg(y).arg(limit)));
         };
 
