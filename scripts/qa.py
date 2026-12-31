@@ -25,14 +25,16 @@ PROFILES = ("pr", "release", "sanitizer", "desktop", "live-probe", "bench", "ben
 BENCH_PARTS = {"bench": "all", "bench-runtime": "runtime", "bench-static": "static"}
 
 # Legitimate profile-gated Qt skips in the pinned CI container; any other QSKIP fails the run.
+# columnChangesNeverShowEmptyTiles needs a GPU, and these profiles draw in software.
 EXPECTED_SKIPS = {
-    "pr": frozenset({"largeLibraryScrubberScale"}),
+    "pr": frozenset({"largeLibraryScrubberScale", "columnChangesNeverShowEmptyTiles"}),
     "sanitizer": frozenset({
         "largeLibraryScrubberScale",
+        "columnChangesNeverShowEmptyTiles",
         "allocatorGivesLargeBlocksTheirOwnMapping",
         "badAllocThrowSiteIsTraced",
     }),
-    "release": frozenset(),
+    "release": frozenset({"columnChangesNeverShowEmptyTiles"}),
 }
 
 

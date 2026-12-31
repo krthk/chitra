@@ -2708,13 +2708,18 @@ ApplicationWindow {
                             readonly property real currentTileZoom: isDenseMode ? backend.allTileZoom : backend.daysTileZoom
                             // While the width changes, the columns stay and the photos stretch; once it rests, the grid
                             // takes the count that fits, in one step. Null until the first width has rested (a window
-                            // opens at its size), and for one mode, zoom and timeline width: when another view or zoom
+                            // opens at its size), and for one mode and zoom, with or without the timeline: when another view or zoom
                             // changes those, the grid lays out at once.
                             property var widthHold: null
-                            readonly property int heldColumns: widthHold !== null && widthHold.dense === isDenseMode
-                                && widthHold.zoom === currentTileZoom && widthHold.timeline === scrubberWidth ? widthHold.columns : 0
+                            readonly property int heldColumns: columnsHeld()
+                            // Called, not read from heldColumns, which can still be the last view's when the width changes
+                            // with the timeline: the tiles would take two sizes in turn.
+                            function columnsHeld() {
+                                return widthHold !== null && widthHold.dense === isDenseMode && widthHold.zoom === currentTileZoom
+                                    && widthHold.timeline === (scrubberWidth > 0) ? widthHold.columns : 0
+                            }
                             readonly property var gridMetrics: backend.computeGridLayout(
-                                isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, currentTileZoom, heldColumns)
+                                isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, currentTileZoom, columnsHeld())
                             // Declare geometry metrics before computedColumns so tileSize and tileGap
                             // update before onComputedColumnsChanged repositions the ListView (#375).
                             readonly property int minColumns: Number(gridMetrics.minColumns)
@@ -3245,7 +3250,7 @@ ApplicationWindow {
                                 coverState = coverOpaque
                                 const cols = computedColumns
                                 runCoveredChanges()
-                                if (computedColumns === cols)
+                                if (computedColumns === cols && photosReady())
                                     dropCover()
                                 else if (coverState === coverOpaque)
                                     coverAnim.begin()
@@ -3335,7 +3340,8 @@ ApplicationWindow {
                             // What stays in place while the width changes, until something else moves the view: a date
                             // jumped to stays at the top, where the timeline shows it, or else the photo looked at.
                             function widthFocus() {
-                                return jumpRow >= 0 ? focalAnchor(listOriginX + 16, listOriginY + 8) : focalAnchor(-1, -1)
+                                return jumpRow >= 0 ? focalAnchor(listOriginX + (win.rightToLeft ? gridList.width - 16 : 16), listOriginY + 8)
+                                                    : focalAnchor(-1, -1)
                             }
                             property var widthAnchor: null
                             property int widthAnchorGeneration: -1
@@ -3349,13 +3355,13 @@ ApplicationWindow {
                                                                         currentTileZoom).columns)
                             }
                             function holdColumns() {
-                                widthHold = { columns: computedColumns, dense: isDenseMode, zoom: currentTileZoom, timeline: scrubberWidth }
+                                widthHold = { columns: computedColumns, dense: isDenseMode, zoom: currentTileZoom, timeline: scrubberWidth > 0 }
                             }
                             onUsableWidthChanged: {
                                 if (!gridReady)
                                     return
                                 widthSettleTimer.restart()
-                                if (heldColumns <= 0)
+                                if (columnsHeld() <= 0)
                                     return
                                 if (!isCompressedView) {
                                     if (!widthAnchor || widthAnchorGeneration !== jumpGeneration) {
@@ -3364,19 +3370,21 @@ ApplicationWindow {
                                     }
                                     Qt.callLater(gridArea.keepWidthAnchor)
                                 }
-                                // Twice or half the usual size is as far as the photos stretch.
+                                // Twice or two thirds of the usual size is as far as the photos stretch: smaller ones
+                                // bring many more into view, which have to be made and loaded.
                                 const stretch = fittingColumns() / computedColumns
-                                if ((stretch >= 2 || stretch <= 0.5) && coverState !== coverCapturing)
+                                if ((stretch >= 2 || stretch <= 0.67) && coverState !== coverCapturing)
                                     changeUnderCover(gridArea.fitColumns)
                             }
                             onGridReadyChanged: widthSettleTimer.restart() // the first width may never change
                             Timer {
                                 id: widthSettleTimer
+                                objectName: "widthSettleTimer"
                                 interval: 160
                                 onTriggered: {
                                     if (gridArea.coverState === gridArea.coverCapturing) {
                                         restart()
-                                    } else if (gridArea.heldColumns > 0 && gridArea.fittingColumns() !== gridArea.computedColumns) {
+                                    } else if (gridArea.columnsHeld() > 0 && gridArea.fittingColumns() !== gridArea.computedColumns) {
                                         gridArea.changeUnderCover(gridArea.fitColumns)
                                         restart()
                                     } else {
@@ -3390,7 +3398,7 @@ ApplicationWindow {
                             }
                             property bool fittingToWidth: false
                             function fitColumns() {
-                                if (heldColumns <= 0 || fittingColumns() === computedColumns)
+                                if (columnsHeld() <= 0 || fittingColumns() === computedColumns)
                                     return
                                 if (isCompressedView) {
                                     widthHold = null
@@ -3821,13 +3829,13 @@ ApplicationWindow {
                                     }
                                 } else if (settledDecodePixels !== Number(gridMetrics.settledDecodePx)) {
                                     // Not again at every width on the way.
-                                    if (heldColumns > 0)
+                                    if (columnsHeld() > 0)
                                         widthSettleTimer.restart()
                                     else
                                         syncDecodePixels()
                                 }
                                 // Another monitor can want other columns at the same width.
-                                if (heldColumns <= 0 || fittingColumns() !== cols)
+                                if (columnsHeld() <= 0 || fittingColumns() !== cols)
                                     widthSettleTimer.restart()
                             }
                             onZoomBusyChanged: {
@@ -4538,7 +4546,9 @@ ApplicationWindow {
                                                 }
 
                                                 function photoReady() {
-                                                    return tileImg.status !== Image.Loading || tileImg.showingCurrentKey
+                                                    if (tileImg.status === Image.Ready || tileImg.showingCurrentKey)
+                                                        return tileImg.opacity >= 1 // not while it fades in
+                                                    return tileImg.status !== Image.Loading
                                                 }
 
                                                 visible: flatIdx >= 0
@@ -4725,6 +4735,18 @@ ApplicationWindow {
                                 // The picture and its background fade as one, or the grid would dim halfway.
                                 layer.enabled: gridArea.coverState === gridArea.coverFading
                                 sourceComponent: Item {
+                                    // The photos under it aren't the ones it shows.
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.AllButtons
+                                        Accessible.ignored: true
+                                    }
+                                    // Around a picture that shrinks, until the new photos are there to be seen.
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        visible: gridArea.coverState === gridArea.coverOpaque
+                                        color: theme.background
+                                    }
                                     ShaderEffectSource {
                                         id: gridPicture
                                         objectName: "gridPicture"
@@ -4745,8 +4767,7 @@ ApplicationWindow {
                                             origin.y: gridArea.visualOriginY - gridViewportClip.y - gridList.y
                                         }
 
-                                        // The picture is see-through where the old layout had no photo. Only as large as the
-                                        // picture: as that shrinks, the new photos around it show.
+                                        // The picture is see-through where the old layout had no photo.
                                         Rectangle {
                                             z: -1
                                             anchors.fill: parent

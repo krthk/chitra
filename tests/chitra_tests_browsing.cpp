@@ -1585,13 +1585,13 @@ private slots:
             }
         }
 
-        // While the width changes, the held count stays and the tiles stretch to fill the pane, within
-        // the counts that fit it at all.
+        // While the width changes, the held count stays and the tiles stretch to fill the pane, also
+        // past the count that would fit it at most: the densest zoom changed columns at every few pixels.
         for (const bool dense : {false, true}) {
             for (int usable = 500; usable <= 2400; usable += 7) {
-                const Metrics free = computeMetrics(dense, usable, 1920, 1.0, 1.0);
-                const Metrics held = computeMetrics(dense, usable, 1920, 1.0, 1.0, 7);
-                QCOMPARE(held.columns, qBound(free.minColumns, 7, free.maxColumns));
+                const int columns = computeMetrics(dense, usable * 1.4, 1920, 1.0, 0.1).columns;
+                const Metrics held = computeMetrics(dense, usable, 1920, 1.0, 0.1, columns);
+                QCOMPARE(held.columns, columns);
                 const int used = held.columns * held.tileSize + (held.columns - 1) * held.tileGap;
                 QVERIFY2(used <= usable && used > usable - held.columns, qPrintable(QString::number(usable)));
             }

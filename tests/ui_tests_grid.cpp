@@ -1200,7 +1200,10 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         for (const auto &tile : tiles())
             sources.push_back(std::make_unique<QSignalSpy>(tile.data(), SIGNAL(sourceChanged(QUrl))));
 
-        for (int width = 1480; width >= 1080; width -= 20) {
+        auto *rest = area->findChild<QObject *>("widthSettleTimer");
+        QVERIFY(rest);
+        rest->setProperty("interval", 60000); // however slow this computer is, the width doesn't rest on the way
+        for (int width = 1485; width >= 1200; width -= 15) {
             ui.window->resize(width, 740);
             QTest::qWait(8);
             QCOMPARE(area->property("computedColumns").toInt(), startCols);
@@ -1216,6 +1219,7 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
             QCOMPARE(spy->count(), 0);
 
         QSignalSpy scale(area, SIGNAL(visualScaleChanged()));
+        rest->setProperty("interval", 160);
         QTRY_COMPARE(columnChanges, 1);
         QTRY_VERIFY(!area->property("zoomBusy").toBool() && area->property("coverState").toInt() == 0);
         QCOMPARE(scale.count() > 0, animations);
@@ -1231,6 +1235,12 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         else
             QVERIFY(list->property("atYBeginning").toBool());
         ui.verifyTileRenderedColor(scrolled ? watched : tiles().constFirst()->property("contentKey").toString(), isGreenPixel, "photo after the drag");
+
+        // Photos of less than two thirds of their size don't wait for the width to rest.
+        QTRY_VERIFY(area->property("heldColumns").toInt() > 0);
+        rest->setProperty("interval", 60000);
+        ui.window->resize(760, 740);
+        QTRY_COMPARE(columnChanges, 2);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
@@ -1281,9 +1291,9 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
             double most = 0, dimmest = 255;
             int covered = 0;
             while (clock.elapsed() < 3000) {
-                // Before the cover, a jump in width can bring in a row of new photos, which load.
+                // Before the change, a jump in width can bring in a row of new photos, which load.
                 const double share = emptyShare();
-                if (area->property("coverState").toInt() != 0) {
+                if (area->property("coverState").toInt() != 0 || area->property("computedColumns").toInt() != before) {
                     covered += area->property("coverState").toInt() > 1;
                     most = std::max(most, share);
                     dimmest = std::min(dimmest, brightest);
@@ -1346,8 +1356,19 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         QVERIFY(QMetaObject::invokeMethod(area, "coverCaptured"));
         QCOMPARE(model->columns(), two);
         QVERIFY(state() > 1);
+        // A click on the picture isn't one on the photo that is now under it.
+        const auto clickAPhoto = [&] {
+            const QPointF at = list->mapToScene(QPointF(30, list->height() * 0.5));
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at.toPoint());
+        };
+        ui.backend->setFocusedIndex(0);
+        clickAPhoto();
+        QVERIFY(state() > 1);
+        QCOMPARE(ui.backend->focusedIndex(), 0);
         QTRY_VERIFY(rested());
         QCOMPARE(model->columns(), two);
+        clickAPhoto();
+        QTRY_VERIFY(ui.backend->focusedIndex() > 0);
 
         // No picture comes.
         step(1);
@@ -1432,16 +1453,19 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
         const int album = fits(usable + timeline);
         QVERIFY(album > library);
         QSignalSpy columns(ui.backend->rowModel(), &chitra::PhotoRowModel::columnsChanged);
+        QSignalSpy tiles(area, SIGNAL(tileSizeChanged()));
         ui.backend->openAlbum("icloud", "al");
         QTRY_COMPARE(area->property("scrubberWidth").toInt(), 0);
         QCOMPARE(area->property("computedColumns").toInt(), album);
         QTest::qWait(400);
         QCOMPARE(columns.count(), 1);
+        QCOMPARE(tiles.count(), 1);
         ui.backend->setView("all");
         QTRY_VERIFY(area->property("scrubberWidth").toInt() > 0);
         QCOMPARE(area->property("computedColumns").toInt(), library);
         QTest::qWait(400);
         QCOMPARE(columns.count(), 2);
+        QCOMPARE(tiles.count(), 2);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
