@@ -8,6 +8,44 @@ class AppUiTests : public UiTestBase {
     Q_OBJECT
 
 private slots:
+    // The paced run (docs/qa.md) is worth nothing if it doesn't hold input back, and no other test would notice.
+    void pacedInputWaitsForTheApp() {
+        const int paceMs = qEnvironmentVariableIntValue("CHITRA_TEST_PACE_MS");
+        struct Window : QQuickWindow {
+            QTimer work;
+            int early = 0, late = 0;
+            void note() { ++(work.isActive() ? early : late); }
+            void mousePressEvent(QMouseEvent *) override { note(); }
+            void keyPressEvent(QKeyEvent *) override { note(); }
+        } window;
+        window.resize(100, 100);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.work.setSingleShot(true);
+        const int before = AtSpeed::waits;
+        const auto waits = [&] { return AtSpeed::waits - before; };
+
+        window.work.start(qMax(1, paceMs / 3));
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, QPoint(50, 50));
+        QCOMPARE(waits(), paceMs > 0 ? 1 : 0);
+        window.work.start(qMax(1, paceMs / 3));
+        pressKey(&window, Qt::Key_Right);
+        QCOMPARE(waits(), paceMs > 0 ? 2 : 0);
+        QCOMPARE(window.early + window.late, 2);
+        if (paceMs > 0)
+            QCOMPARE(window.late, 2);
+
+        const int held = waits();
+        {
+            const AtSpeed atOnce;
+            QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, QPoint(50, 50));
+            pressKey(&window, Qt::Key_Right);
+        }
+        QCOMPARE(waits(), held);
+        typeText(&window, "word");
+        QCOMPARE(waits(), held + (paceMs > 0 ? 1 : 0));
+    }
+
     // Go to date (#41): Ctrl+G opens a box loaded on first use; it reads the date back as
     // you type, refuses one that doesn't exist, and Return focuses the first photo on or
     // after it (shown, with its pixels) so the arrows carry on from there. Works from

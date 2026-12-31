@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""Run the Qt test functions a change adds or edits, many times over, on a starved CPU. Standard library only.
+"""Find Qt tests that pass or fail with the speed of the machine. Standard library only.
 
   qa_hunt.py --build DIR [--changed-against REV] [--runs N] [--budget SECONDS] [Class::function ...]
+  qa_hunt.py --build DIR --paced [--changed-against REV] [Class::function ...]
 
-A new test runs once on its PR, so a race in it shows up later on master. Each selected function runs
-N times pinned to one core beside a busy loop, which delays its wake-ups; with an ASan/UBSan build
-(the sanitizer job's flags, or `bin/qa sanitizer`'s build/qa-sanitizer) that reproduced the flakes
-nothing else did (#747). One function per core at a time. The first failure ends a function; nothing
-is retried. What the time budget doesn't reach is NOT_RUN, not a failure. Exit 1 on any failure.
+The hunt: the functions a change adds or edits, or the named ones, N times each, pinned to one core
+beside a busy loop, which delays their wake-ups; with an ASan/UBSan build (the sanitizer job's flags,
+or `bin/qa sanitizer`'s build/qa-sanitizer) that reproduced the flakes nothing else did (#747). One
+function per core at a time, the one with the fewest runs next, so a spent time budget leaves each
+with some. What it didn't reach is SHORT or NOT_RUN, not a failure.
+
+The paced run: every window test, or the chosen ones, once, with the app given PACE_MS before each
+click and key press (CHITRA_TEST_PACE_MS, tests/ui_tests_main.cpp). A test that passes only when it
+acts before the app is at rest fails here every time, not now and then (#969).
+
+The first failure ends a function; nothing is retried. Exit 1 on any failure.
 """
 from __future__ import annotations
 
@@ -27,11 +34,14 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = 10
-BUDGET_SECONDS = 240
+BUDGET_SECONDS = 600
 RUN_TIMEOUT_SECONDS = 300
-SUITES = ((r"tests/chitra_tests_\w+\.cpp", "chitra_tests"), (r"tests/ui_tests_\w+\.cpp", "chitra_ui_tests"),
+# Longer than what the app does by itself after an input: its settle timers, crossfades and lookups.
+PACE_MS = 300
+UI_BINARY = "chitra_ui_tests"
+SUITES = ((r"tests/chitra_tests_\w+\.cpp", "chitra_tests"), (r"tests/ui_tests_\w+\.cpp", UI_BINARY),
           (r"tests/single_instance_tests\.cpp", "chitra_single_instance_tests"))
-# GesturesUiTests replays wheel input in real time and asserts on the measured speed: starving it
+# GestureUiTests replays wheel input in real time and asserts on the measured speed: starving it
 # only shows that the CPU was busy.
 EXCLUDED_CLASSES = frozenset({"GestureUiTests"})
 FIXTURE_SLOTS = frozenset({"initTestCase", "cleanupTestCase", "init", "cleanup"})
@@ -135,12 +145,16 @@ class DiscoveryError(Exception):
 
 class Hunter:
     def __init__(self, root: Path, build: Path, runs: int = RUNS, budget: float = BUDGET_SECONDS,
-                 run_timeout: float = RUN_TIMEOUT_SECONDS, cores: list[int] | None = None):
+                 run_timeout: float = RUN_TIMEOUT_SECONDS, cores: list[int] | None = None, paced: bool = False):
         self.root, self.build, self.runs, self.run_timeout = root, build.resolve(), runs, run_timeout
         self.deadline = time.monotonic() + budget
         self.taskset = shutil.which("taskset")
         self.dbus = shutil.which("dbus-run-session")
-        self.cores = cores or sorted(os.sched_getaffinity(0))[:os.cpu_count() or 1]
+        self.paced = paced
+        self.cores: list[int | None] = list(cores or sorted(os.sched_getaffinity(0)))
+        if paced:  # these mostly wait, so two for each core, and none is tied to one
+            self.runs, self.deadline = 1, float("inf")
+            self.cores = [None] * (2 * len(self.cores))
         self.burners: list[int] = []  # the PIDs of every busy loop started
         self._live: set[subprocess.Popen] = set()
         self._lock = threading.Lock()
@@ -164,6 +178,8 @@ class Hunter:
         env.setdefault("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
         if self.dbus:
             env["CHITRA_TEST_PRIVATE_BUS"] = "1"
+        if self.paced:
+            env["CHITRA_TEST_PACE_MS"] = str(PACE_MS)
         return env
 
     def _start(self, command: list, core: int | None, **kwargs) -> subprocess.Popen | None:
@@ -236,60 +252,74 @@ class Hunter:
         command = " ".join([str(self.build / binary), *args])
         return DiscoveryError(f"`{command}`: {ended}\n{failure_lines(output)}")
 
-    def hunt_function(self, binary: str, name: str, function: str, core: int) -> dict:
-        result = {"function": f"{name}::{function}", "passed": 0, "attempted": 0, "status": "NOT_RUN", "output": ""}
-        if time.monotonic() >= self.deadline:
-            return result
-        burner = self._start([sys.executable, "-c", BUSY_LOOP.format(parent=os.getpid())], core, stdout=subprocess.DEVNULL)
-        if not burner:
-            return result
-        self.burners.append(burner.pid)
-        try:
-            while result["attempted"] < self.runs and time.monotonic() < self.deadline:
-                status, output = self.run_binary(binary, [name, function], core)
-                if self._stopping:
-                    return result
-                result["attempted"] += 1
-                if status != 0:
-                    result["status"] = "FAIL"
-                    ended = f"timed out after {self.run_timeout}s" if status is None else f"exit {status}"
-                    result["output"] = f"run {result['attempted']}: {ended}\n{failure_lines(output)}"
-                    return result
-                # Exit 0 is not enough: a QSKIP in initTestCase() runs no function at all.
-                if not re.search(rf"^PASS +: {name}::{function}\(", output, re.MULTILINE):
-                    result["status"] = "SKIPPED"
-                    return result
-                result["passed"] += 1
-            if result["attempted"] == self.runs:
+    def run_once(self, result: dict, core: int | None) -> None:
+        binary, name, function = result["target"]
+        status, output = self.run_binary(binary, [name, function], core)
+        if self._stopping:
+            return
+        result["attempted"] += 1
+        if status != 0:
+            result["status"] = "FAIL"
+            ended = f"timed out after {self.run_timeout}s" if status is None else f"exit {status}"
+            result["output"] = f"run {result['attempted']}: {ended}\n{failure_lines(output)}"
+        # Exit 0 is not enough: a QSKIP in initTestCase() runs no function at all.
+        elif not re.search(rf"^PASS +: {name}::{function}\(", output, re.MULTILINE):
+            result["status"] = "SKIPPED"
+        else:
+            result["passed"] += 1
+            if result["passed"] == self.runs:
                 result["status"] = "PASS"
-            return result
-        finally:
-            self._end(burner)
 
     def hunt(self, targets: list[tuple[str, str, str]]) -> list[dict]:
-        if not self.taskset:
+        if not self.paced and not self.taskset:
             print("note: no taskset here, so the runs and busy loops are not pinned to cores")
-        free: queue.SimpleQueue = queue.SimpleQueue()
-        for core in self.cores:
-            free.put(core)
+        results = [{"target": target, "function": f"{target[1]}::{target[2]}", "passed": 0, "attempted": 0,
+                    "status": "", "output": ""} for target in targets]
+        waiting = list(results)
+        turn = threading.Lock()
 
-        def one(target):
-            core = free.get()
+        def take() -> dict | None:
+            """The function with the fewest runs of those no core has now."""
+            with turn:
+                if not waiting or time.monotonic() >= self.deadline:
+                    return None
+                result = min(waiting, key=lambda r: r["attempted"])
+                waiting.remove(result)
+                return result
+
+        def work(core: int | None) -> None:
+            burner = None
             try:
-                result = self.hunt_function(*target, core)
+                while result := take():
+                    if not self.paced and not burner:
+                        burner = self._start([sys.executable, "-c", BUSY_LOOP.format(parent=os.getpid())], core,
+                                             stdout=subprocess.DEVNULL)
+                        if not burner:
+                            return
+                        self.burners.append(burner.pid)
+                    self.run_once(result, core)
+                    if self._stopping:
+                        return
+                    if not result["status"]:
+                        with turn:
+                            waiting.append(result)
+                        continue
+                    print(f"{result['status']}: {result['function']} ({result['passed']}/{result['attempted']})", flush=True)
+                    if result["output"]:
+                        print(result["output"], flush=True)
             finally:
-                free.put(core)
-            print(f"{result['status']}: {result['function']} ({result['passed']}/{result['attempted']})", flush=True)
-            if result["output"]:
-                print(result["output"], flush=True)
-            return result
+                if burner:
+                    self._end(burner)
 
         pool = concurrent.futures.ThreadPoolExecutor(len(self.cores))
         try:
-            return list(pool.map(one, targets))
+            list(pool.map(work, self.cores))
         finally:
             self.stop()  # a no-op after a clean finish; on an interrupt, ends what the workers wait for
             pool.shutdown(cancel_futures=True)
+        for result in results:
+            result["status"] = result["status"] or ("SHORT" if result["attempted"] else "NOT_RUN")
+        return results
 
 
 def failure_lines(output: str, tail: int = 30) -> str:
@@ -342,18 +372,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("functions", nargs="*", metavar="Class::function")
     ap.add_argument("--build", type=Path, required=True, help="Build tree holding the test binaries")
     ap.add_argument("--changed-against", metavar="REV", help="Add the test functions changed since REV")
+    ap.add_argument("--paced", action="store_true",
+                    help="Run once, letting the app come to rest before each input; every window test unless some are chosen")
     ap.add_argument("--runs", type=int, default=RUNS, help=f"Runs of each function (default {RUNS})")
     ap.add_argument("--budget", type=float, default=BUDGET_SECONDS,
                     help=f"Seconds after which no further run starts (default {BUDGET_SECONDS})")
     ap.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
-    if not args.functions and not args.changed_against:
+    if not args.functions and not args.changed_against and not args.paced:
         ap.error("name a Class::function or give --changed-against")
     if args.runs < 1:
         ap.error("--runs must be positive")
 
     selected = select_changed(args.root, args.changed_against) if args.changed_against else []
-    if not selected and not args.functions:
+    if args.paced:
+        selected = [target for target in selected if target[0] == UI_BINARY]
+    everything = args.paced and not args.functions and not args.changed_against
+    if not selected and not args.functions and not everything:
         print("no test functions changed")
         return 0
 
@@ -362,7 +397,10 @@ def main(argv: list[str] | None = None) -> int:
 
     previous = signal.signal(signal.SIGTERM, interrupted)
     try:
-        hunter = Hunter(args.root, args.build, args.runs, args.budget)
+        hunter = Hunter(args.root, args.build, args.runs, args.budget, paced=args.paced)
+        if everything:
+            selected = [(UI_BINARY, name, function) for name in sorted(hunter.classes(UI_BINARY) - EXCLUDED_CLASSES)
+                        for function in sorted(hunter.functions(UI_BINARY, name))]
         targets, unknown = resolve(hunter, selected, args.functions)
         for spec in unknown:
             print(f"error: no test binary in {hunter.build} has {spec}", file=sys.stderr)
@@ -381,7 +419,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n{'function':<{width}}  passed/runs  status")
     for r in results:
         print(f"{r['function']:<{width}}  {r['passed']:>6}/{r['attempted']:<4}  {r['status']}")
-    return 1 if any(r["status"] == "FAIL" for r in results) else 0
+    short = [r for r in results if r["status"] in ("SHORT", "NOT_RUN")]
+    if short:
+        print(f"WARN: the {args.budget:.0f} s budget left {len(short)} of {len(results)} functions with fewer than {args.runs} runs")
+    failed = any(r["status"] == "FAIL" for r in results)
+    if failed and args.paced:
+        print("The paced run failed. A test above that passes without --paced depends on speed: see docs/qa.md#paced-run")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

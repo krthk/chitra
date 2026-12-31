@@ -72,6 +72,16 @@
 
 namespace chitra_test {
 
+// In the paced run (CHITRA_TEST_PACE_MS, docs/qa.md) the app comes to rest before every click and key press. For a
+// test of input that comes sooner than that: a double-click, a key while the last one is still at work. While one of
+// these lives, input isn't held back. Not for a test that merely fails when paced: that one is a flake.
+struct AtSpeed {
+    static inline int count = 0;
+    static inline int waits = 0; // how often input was held back
+    AtSpeed() { ++count; }
+    ~AtSpeed() { --count; }
+    Q_DISABLE_COPY_MOVE(AtSpeed)
+};
 
 inline bool isOffscreenPlatform() {
     return QGuiApplication::platformName().contains(QStringLiteral("offscreen"), Qt::CaseInsensitive);
@@ -410,7 +420,11 @@ inline void pressChar(QQuickWindow *window, char ch, Qt::KeyboardModifiers modif
 // Types ASCII text into the focused item, a key press per character (QTest::keyClicks
 // takes only widgets).
 inline void typeText(QQuickWindow *window, const QString &text) {
-    for (const QChar ch : text)
+    if (text.isEmpty())
+        return;
+    pressChar(window, char(text.at(0).unicode()));
+    const AtSpeed oneGo; // paced, only its first letter waits
+    for (const QChar ch : text.mid(1))
         pressChar(window, char(ch.unicode()));
 }
 

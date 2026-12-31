@@ -208,6 +208,12 @@ chitra_test_suite(chitra_ui_tests ui_tests ui_test_support)
 # QuickTest only for qWaitForPolish; the app doesn't link it.
 target_link_libraries(chitra_ui_tests PRIVATE chitra_core chitra_qml Qt6::Test Qt6::QuickTest)
 add_dependencies(chitra_ui_tests chitra_demo)
+# For the paced run (CHITRA_TEST_PACE_MS, docs/qa.md): Qt has no public way to hold an input event back.
+set(QT_NO_PRIVATE_MODULE_WARNING ON) # only a test binary uses it, built and run with the same Qt
+find_package(Qt6 QUIET COMPONENTS GuiPrivate)
+if(TARGET Qt6::GuiPrivate)
+  target_link_libraries(chitra_ui_tests PRIVATE Qt6::GuiPrivate)
+endif()
 # The gesture tests replay wheel or touchpad input in real time and assert on the speed the
 # app measured, which a busy CPU distorts: they run alone.
 set_tests_properties(chitra_ui_tests_gestures PROPERTIES RUN_SERIAL ON)

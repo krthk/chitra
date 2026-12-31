@@ -209,6 +209,7 @@ only after the change has landed):
 | Sidecar crawl, `changes/zone`, download queue, catalog writes | `bin/sync-scale` | a few minutes |
 | Schema migration | Tier 4 covers it (`chitra_migration_tests`, `test_schema.py`, installed-migrations); also open an old synthetic catalog | — |
 | Docs only | No tests; review content and links | — |
+| New or changed `tests/ui_tests_*.cpp`, or UI timing (timers, debounces, animations) | `python3 scripts/qa_hunt.py --paced --build build --changed-against origin/master` ([paced run](docs/qa.md#paced-run); for UI timing without the last option, so every window test) | seconds (all: ~5 min) |
 | Any change with new or edited files | `python scripts/publication_check.py files` (CI's *Publication & dependencies* job; `./bin/test` doesn't run it). It rejects home-directory-shaped paths even in synthetic fixtures | < 1 s |
 
 Rules that keep this cheap and honest:
@@ -233,7 +234,8 @@ Rules that keep this cheap and honest:
   controlled. Counts that depend on thread scheduling need a bound between the healthy
   and the broken regime, not at the typical value. A test that reads what a background
   thread or another process did first waits for it to catch up (an empty queue, a marker
-  command), or turns that work off. Never add automatic retries to
+  command), or turns that work off. A window test must pass with the app at rest before
+  each input, as well as at full speed ([paced run](docs/qa.md#paced-run)). Never add automatic retries to
   tests or QA checks: they hide real races.
 - **Report what a failed check observed, not a guess at its cause.** "Terminated by
   SIGTERM" or "timed out during setup" is an observation; calling it an infrastructure

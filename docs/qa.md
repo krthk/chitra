@@ -231,12 +231,15 @@ in seconds:
 | `sync/src/`, or `tests/*.cpp` and other `tests/*.py` | Both bench gates: the bench runs the app without the sidecar or any test |
 | Anything else, or a PR into a branch other than `master` | Nothing |
 
-On PRs, `pr` and `sanitizer` each build once (`bin/qa <profile> --build-only`, saving a
-PR-scoped `ccache` when a cold build has ≥5 misses so follow-up pushes stay warm) and
+`pr` and `sanitizer` each build once (`bin/qa <profile> --build-only`; a PR saves its
+own `ccache` when a cold build has ≥5 misses, so follow-up pushes stay warm) and
 upload the runnable test binaries to parallel shards (2 for `pr`, 3 for `sanitizer`)
 running `bin/qa <profile> --skip-build --shard K/N` (`ctest -I K,,N`; shard 1 also runs
-non-ctest checks), aggregated into the same four required status checks (`QA (pr, Arch
-Linux)`, etc.).
+non-ctest checks). The [paced run](#paced-run) and the [flake hunt](#flake-hunt) are jobs of
+their own on the same binaries, so they take no time from the suites. The required checks
+(`QA (pr, Arch Linux)`, etc.) pass only if every job behind them did.
+A push to `master` runs the same jobs, without the hunt. When it ran everything in one job
+instead, a slow runner hit the step's time limit there with every test passing (#969).
 When a pre-baked `ghcr.io/<owner>/<repo>/ci:snap-<digest>` image built by
 `.github/workflows/ci-image.yml` exists and is publicly pullable for `ci/` (if newly
 created as private, set the package visibility to Public once in GitHub Packages
@@ -253,7 +256,7 @@ the PR's `Perf-Accepted` lines and `perf-approved` label count as inputs too. Th
 summary says what was skipped and links the run it relies on. Re-running a job that
 already passed therefore does nothing; run the profile locally to repeat it.
 
-Every push to `master` runs `pr` and `sanitizer` in full (bench drift runs nightly), and
+Every push to `master` runs `pr` and `sanitizer` whatever it changes (bench drift runs nightly), and
 the Security workflow runs on every PR. Files are listed as harmless, never as relevant,
 so a new kind of file runs everything. Before adding one to `is_doc`, delete it from a
 clone and run `./bin/test` there. If a test starts reading a listed file, remove it from
@@ -335,6 +338,7 @@ run 1.5–2× slower, so each test suite gets a 360 s hang guard instead of the 
 hangs, not slowness: if a suite's normal time on CI nears it, trim or split the
 suite rather than raising it again (#247). Suites queue when there
 are more of them than CPUs, so the whole `tests` step gets four times the guard (`step_timeout`).
+If a job nears that, give it another shard: a longer limit only hides how close it is.
 After the `tests` step, `results.json` lists the five slowest suites. A suite that took
 more than 60% of its guard is also named in a warning on the console and in
 `scorecard.md`: split its class into more parts or slim it. The warning never fails the run.
@@ -359,16 +363,40 @@ boundaries. `QAbstractItemModelTester` checks the row model during UI operations
 If future exploration needs remote control, evaluate Qt automation tools such as
 Spix or Squish before maintaining a custom socket protocol.
 
+### Paced run
+
+A window test runs faster than any person, and on most machines faster than the app: it clicks
+while a lookup is still out, or before a timer has fired. A test that passes only because of that
+is green until a runner is slow at the wrong moment, often after the PR has landed (#969). The
+paced run makes it fail at once, on every machine. It runs the window tests with
+`CHITRA_TEST_PACE_MS=300`: before each click and key press the app gets 300 ms, enough for what it
+does by itself to be done. CI runs all of them this way on every PR and push to `master`
+(`QA (pr paced)`). For what your branch changes, or one function:
+
+```sh
+python3 scripts/qa_hunt.py --paced --build build --changed-against origin/master
+python3 scripts/qa_hunt.py --paced --build build SearchUiTests::slashStartsAnotherSearch
+```
+
+A failure here is a wrong test or a bug in the app, not bad luck. Mostly the test expects a state
+the app only passes through: wait for the state it ends in, or hold the app in the one you mean (a
+worker that doesn't answer yet, a longer interval). If the subject is input that comes quickly (a
+double-click, a second key while the first is at work), put `const AtSpeed why;`
+(`tests/ui_test_support.h`) around that input only.
+
+It covers clicks and keys sent to the window. A core test that counts what another thread did, or
+one that checks too soon after its last input, is the flake hunt's to find.
+
 ### Flake hunt
 
 A new test runs once on its PR, so a race in it tends to show up later
-on `master`. On a PR, the sanitizer profile therefore runs each Qt test function the PR
-adds or changes again (`flake-hunt`, [scripts/qa_hunt.py](../scripts/qa_hunt.py)): 10
+on `master`. On a PR, the `QA (sanitizer flake hunt)` job therefore runs each Qt test function the
+PR adds or changes again ([scripts/qa_hunt.py](../scripts/qa_hunt.py)): 10
 times, pinned to one core beside a busy loop, stopping at the first failure. ASan/UBSan on
 a starved core reproduced flakes that a quiet or merely loaded machine didn't (#747).
-`GestureUiTests` runs in real time and is left out. No run starts after 240 s; what
-wasn't reached shows as NOT_RUN in `flake-hunt.log` and doesn't fail the step. CI sets
-`CHITRA_HUNT_BASE` (the revision to compare with) to turn the step on.
+`GestureUiTests` runs in real time and is left out. No run starts after 600 s. The functions take
+turns, so each has had some runs by then: one with fewer than 10 is listed as SHORT, one with none
+as NOT_RUN, and neither fails the job.
 
 To reproduce a flake, build with the sanitizer's flags and name the function:
 
