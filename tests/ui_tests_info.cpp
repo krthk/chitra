@@ -453,6 +453,61 @@ private slots:
         QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
     }
 
+    // Towns around the photo are named where they are, clear of the pin, the edges and each other.
+    void theMapNamesTownsAround() {
+        Faces f;
+        QVERIFY(f.open("info-map-names", [](const QString &dataDir) {
+            return execCatalog(dataDir,
+                "UPDATE assets SET latitude = 37.29, longitude = -121.89;"
+                "UPDATE assets SET latitude = 37.304, longitude = -121.85 WHERE asset_id = 'f1';"
+                "UPDATE assets SET latitude = -40, longitude = -120 WHERE asset_id = 'f3';"
+                "INSERT INTO asset_details (source_id, asset_id, direction) VALUES ('icloud', 'f1', 0);");
+        }));
+        const auto map = [&] { return named(f.ui.root, "infoMap"); };
+        // The names of the map in front, with the box of each.
+        const auto names = [&] {
+            QHash<QString, QRectF> boxes;
+            auto *front = map()->property("front").value<QQuickItem *>();
+            for (QQuickItem *label : allNamed(front, "infoMapName")) {
+                for (QQuickItem *part : label->childItems()) {
+                    if (part->inherits("QQuickText"))
+                        boxes.insert(label->property("labelText").toString(), part->mapRectToItem(map(), part->boundingRect()));
+                }
+            }
+            return boxes;
+        };
+        const auto settled = [&](const char *id) {
+            return f.openPhoto(id) && QTest::qWaitFor([&] {
+                return map()->property("front").value<QObject *>() == map()->property("next").value<QObject *>();
+            });
+        };
+        // f0 is just west of the point San Jose has on the map, f1 on it.
+        for (const char *id : {"f0", "f1"}) {
+            QVERIFY(settled(id));
+            QTRY_VERIFY(names().contains("San Jose") && names().contains("Saratoga"));
+            const auto boxes = names();
+            QVERIFY(boxes.size() <= 5);
+            const QPointF pin(map()->width() / 2, map()->height() / 2);
+            // 37.26° N, 122.02° W: west of the photo, and a little south.
+            const auto labels = allNamed(map()->property("front").value<QQuickItem *>(), "infoMapName");
+            const auto saratoga = std::find_if(labels.begin(), labels.end(), [](auto *l) { return l->property("labelText") == "Saratoga"; });
+            const QPointF off = (*saratoga)->mapToItem(map(), QPointF()) - pin;
+            QVERIFY2(off.x() < -40 && off.x() > -70 && off.y() > 8 && off.y() < 22, qPrintable(QDebug::toString(off)));
+            const QRectF pinBox(pin - QPointF(6, 6), QSizeF(12, 12));
+            for (auto a = boxes.cbegin(); a != boxes.cend(); ++a) {
+                QVERIFY2(map()->boundingRect().contains(*a), qPrintable(a.key()));
+                QVERIFY2(!a->intersects(pinBox), qPrintable(a.key()));
+                for (auto b = std::next(a); b != boxes.cend(); ++b)
+                    QVERIFY2(!a->intersects(*b), qPrintable(a.key() + " and " + b.key()));
+            }
+            QVERIFY(f.ui.snapshot(id));
+        }
+        // In the middle of the ocean there is nothing to name.
+        QVERIFY(settled("f3"));
+        QTRY_VERIFY(names().isEmpty());
+        QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
+    }
+
     // Where the camera looked, on the map, and the town's other photos: of that day and other years.
     void thePlaceShowsTheDirectionAndLeadsToOtherPhotos() {
         Faces f;

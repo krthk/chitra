@@ -4,7 +4,7 @@
 #include "maptileprovider.h"
 #include "thumbimageprovider.h"
 
-// Records every tile the QML asks for (ids look like "dark/8/227/196") and answers at once with a
+// Records every tile the QML asks for (ids look like "dark/9/454/403") and answers at once with a
 // colour that tells the tiles apart. Requests arrive on Qt's image-reader thread.
 class RecordingMapTiles : public QQuickAsyncImageProvider {
 public:
@@ -1058,7 +1058,9 @@ private slots:
             if (!seedInfoCatalog(dataDir, rootDir))
                 return false;
             chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
-            return db.open() && db.setAssetLocation("icloud", "info-2", 35.6762, 139.6503);
+            // Seville is in the middle of a tile's width, so that one asked for with a width ahead of the position shows.
+            return db.open() && db.setAssetLocation("icloud", "info-0", 37.3891, -5.9845)
+                && db.setAssetLocation("icloud", "info-2", 35.6762, 139.6503);
         }));
         ui.backend->detachMapTileProvider();
         ui.engine.removeImageProvider("maptile");
@@ -1074,11 +1076,11 @@ private slots:
         QVERIFY(gps && map);
         const auto gpsText = [&] { return gps->property("text").toString(); };
         QTRY_VERIFY(map->isVisible());
-        const QString lisbonGps = gpsText();
+        const QString sevilleGps = gpsText();
         QTRY_VERIFY(map->isVisible() && map->width() > 200);
 
-        // Where a spot sits on the zoom 8 world, relative to the map item's top left.
-        const int n = 256;
+        // Where a spot sits on the zoom 9 world, relative to the map item's top left.
+        const int n = 512;
         const auto originOf = [&](double lat, double lon) {
             const double rad = lat * M_PI / 180;
             return QPointF((lon + 180) / 360 * n * 256 - map->width() / 2,
@@ -1092,7 +1094,7 @@ private slots:
                 const int tx = int(std::floor(o.x() / 256)) + i % 3;
                 const int ty = int(std::floor(o.y() / 256)) + i / 3;
                 if (ty >= 0 && ty < n && tx * 256 - o.x() < map->width())
-                    ids.insert(QStringLiteral("dark/8/%1/%2").arg(((tx % n) + n) % n).arg(ty));
+                    ids.insert(QStringLiteral("dark/9/%1/%2").arg(((tx % n) + n) % n).arg(ty));
             }
             return ids;
         };
@@ -1106,9 +1108,9 @@ private slots:
             const QPointF at = map->mapToScene(QPointF(map->width() / 2 + 40, map->height() / 2 + 20));
             return frame.pixelColor((at * frame.devicePixelRatio()).toPoint());
         };
-        const QSet<QString> lisbon = expectedAround(38.7139, -9.1334);
+        const QSet<QString> seville = expectedAround(37.3891, -5.9845);
         const QSet<QString> tokyo = expectedAround(35.6762, 139.6503);
-        QCOMPARE(lisbon.size(), 2); // the next column starts just past the map's right edge
+        QCOMPARE(seville.size(), 2); // one column, as wide as the map and a little more
         QCOMPARE(tokyo.size(), 4);
         const auto requestedSet = [&] {
             const QStringList all = tiles->requests();
@@ -1128,16 +1130,16 @@ private slots:
             return loadingTiles(map) == 0 && !tiles->requests().isEmpty();
         };
 
-        // Opening the map requests the 2 tiles around Lisbon, each once.
+        // Opening the map requests the 2 tiles around Seville, each once.
         QTRY_VERIFY(tilesLoaded());
-        QCOMPARE(requestedSet(), lisbon);
-        QCOMPARE(tiles->requests().size(), lisbon.size());
-        QTRY_COMPARE(drawnColor(), colorNear(38.7139, -9.1334));
+        QCOMPARE(requestedSet(), seville);
+        QCOMPARE(tiles->requests().size(), seville.size());
+        QTRY_COMPARE(drawnColor(), colorNear(37.3891, -5.9845));
 
         // One switch to Tokyo: exactly the 4 tiles around Tokyo, none for a half-moved position.
         tiles->clear();
         click(ui.window, ui.visibleTile("icloud|info-2"));
-        QTRY_VERIFY(gpsText() != lisbonGps);
+        QTRY_VERIFY(gpsText() != sevilleGps);
         QTRY_VERIFY(tilesLoaded());
         QCOMPARE(requestedSet(), tokyo);
         QCOMPARE(tiles->requests().size(), tokyo.size());
@@ -1152,17 +1154,17 @@ private slots:
         click(ui.window, ui.visibleTile("icloud|info-1"));
         QTRY_VERIFY(!map->isVisible());
         click(ui.window, ui.visibleTile("icloud|info-0"));
-        QTRY_COMPARE(gpsText(), lisbonGps);
+        QTRY_COMPARE(gpsText(), sevilleGps);
         QTRY_VERIFY(map->isVisible());
         QTRY_VERIFY(tilesLoaded());
-        QTRY_COMPARE(drawnColor(), colorNear(38.7139, -9.1334));
+        QTRY_COMPARE(drawnColor(), colorNear(37.3891, -5.9845));
         // The log is not cleared here: a request still being dispatched by the image-reader thread
         // for an earlier switch could land after a clear. Over the whole run, every request is for
-        // a tile around Lisbon or Tokyo, and Lisbon's tiles were all asked for.
-        const QSet<QString> allowed = QSet<QString>(lisbon).unite(tokyo);
+        // a tile around Seville or Tokyo, and Seville's tiles were all asked for.
+        const QSet<QString> allowed = QSet<QString>(seville).unite(tokyo);
         QVERIFY2(allowed.contains(requestedSet()),
                  qPrintable("unexpected tiles: " + QSet<QString>(requestedSet()).subtract(allowed).values().join(' ')));
-        QVERIFY(requestedSet().contains(lisbon));
+        QVERIFY(requestedSet().contains(seville));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 

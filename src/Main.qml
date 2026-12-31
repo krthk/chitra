@@ -5286,6 +5286,7 @@ ApplicationWindow {
                 Layout.preferredWidth: win.infoDrawerWidth
                 sourceComponent: InfoPanel {
                     details: backend.info?.details
+                    mapZoom: backend.info?.mapZoom ?? 0
                     surfaceScale: win.surfaceScale
                     fileOpen: Boolean(backend.info?.fileOpen)
                     onCopyCoordinates: backend.copyInfoCoordinates()

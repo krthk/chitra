@@ -28,6 +28,8 @@
 //   library       "personal" | "shared" | "" (not an iCloud library photo)
 //   day           local_day (yyyymmdd), or 0
 //   place, latitude, longitude, gpsText
+//   townsAround   [{name, size, x, y}] to name on the map, the largest first: size as MapLabel's, and pixels
+//                 right of and below the photo at mapZoom
 //   direction     the camera faced, in degrees clockwise from north
 //   addedBy       [{name, me}] who added it to a Shared Library, nearly always one
 //   people        [{id, name, picture, box}] from left to right; box {x, y, width, height} in shares of the
@@ -293,6 +295,19 @@ QString InfoPanel::placeAt(double latitude, double longitude) const {
     return basemap ? basemap->nearestPlaceName(latitude, longitude) : QString();
 }
 
+QVariantList InfoPanel::townsAround(double latitude, double longitude) const {
+    // The largest map there is in the drawer, and more names than fit on it.
+    constexpr double kWidth = 340, kHeight = 180;
+    constexpr int kMost = 16;
+    QVariantList towns;
+    if (Basemap *basemap = m_basemap.load()) {
+        for (const Basemap::TownOnMap &town : basemap->townsAround(latitude, longitude, kMapZoom, kWidth, kHeight, kMost))
+            towns.append(QVariantMap{{QStringLiteral("name"), town.name}, {QStringLiteral("size"), town.sizeClass},
+                                     {QStringLiteral("x"), town.x}, {QStringLiteral("y"), town.y}});
+    }
+    return towns;
+}
+
 InfoPanel::Fetched InfoPanel::fetch(const LightAsset &a, Library library, bool full, quint64 generation) {
     if (m_forgetPeople.exchange(false))
         m_reader.forgetPeople();
@@ -313,6 +328,8 @@ InfoPanel::Fetched InfoPanel::fetch(const LightAsset &a, Library library, bool f
     }
     if (!full)
         return f;
+    if (photo.latitude)
+        put("townsAround", townsAround(*photo.latitude, *photo.longitude));
     if (photo.direction)
         put("direction", *photo.direction);
     if (!photo.addedBy.isEmpty()) {

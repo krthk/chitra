@@ -17,6 +17,7 @@ Rectangle {
     // the previous photo stays up until they do instead of collapsing and refilling.
     property var shown: ({})
     property real surfaceScale: 1.0
+    property int mapZoom: 0
 
     property bool fileOpen: false
 
@@ -251,15 +252,14 @@ Rectangle {
         }
     }
 
-    // The offline basemap around one spot, centred. `loaded` once every tile in view is drawn.
+    // The offline basemap around one spot, centred, with the names of towns there is room for. `loaded`
+    // once every tile in view is drawn.
     component MapTiles: Item {
         id: tileLayer
         property var spot: null
         signal loaded()
 
-        // Some 130 km across: the offline map has no streets, so closer up most places are a blank with a road or two.
-        readonly property int zoom: 8
-        readonly property int tiles: Math.pow(2, zoom)
+        readonly property int tiles: Math.pow(2, root.mapZoom)
         // The part of the world in view, in pixels. One value, so a new spot or size changes all of it
         // at once: separate bindings would let a tile ask for a half-updated position in between. NaN
         // without a spot, so a tile created before this is evaluated for a new spot has nothing in
@@ -306,10 +306,91 @@ Rectangle {
                 cache: false
                 sourceSize: Qt.size(256, 256)
                 source: inView
-                    ? "image://maptile/" + (theme.light ? "light" : "dark") + "/" + tileLayer.zoom
+                    ? "image://maptile/" + (theme.light ? "light" : "dark") + "/" + root.mapZoom
                       + "/" + (((cell.x % tileLayer.tiles) + tileLayer.tiles) % tileLayer.tiles) + "/" + cell.y
                     : ""
                 onStatusChanged: Qt.callLater(tileLayer.check)
+            }
+        }
+
+        // Where the camera looked. North is up on the map.
+        Canvas {
+            objectName: "infoDirection"
+            visible: tileLayer.spot?.direction !== undefined
+            width: 88
+            height: 88
+            x: tileLayer.width / 2 - 44
+            y: tileLayer.height / 2 - 44
+            rotation: tileLayer.spot?.direction || 0
+            readonly property color tint: theme.accent
+            onTintChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.reset()
+                ctx.fillStyle = Qt.rgba(tint.r, tint.g, tint.b, 0.45)
+                ctx.beginPath()
+                ctx.moveTo(44, 44)
+                ctx.arc(44, 44, 44, -Math.PI / 2 - 0.42, -Math.PI / 2 + 0.42)
+                ctx.closePath()
+                ctx.fill()
+            }
+        }
+
+        // As wide as the widest style of a name.
+        FontMetrics {
+            id: nameMetrics
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+        }
+        // The names that fit, each clear of the map's edges, the pin and the names before it. One by the pin
+        // moves up or down to make room for it.
+        readonly property var names: {
+            const placed = []
+            if (!spot || width <= 0)
+                return placed
+            const box = (x, halfWidth, top, bottom) => ({ left: x - halfWidth, right: x + halfWidth, top: top, bottom: bottom })
+            const pinX = width / 2, pinY = height / 2, pinReach = 8, gap = 4
+            const taken = [box(pinX, pinReach, pinY - pinReach, pinY + pinReach)]
+            const free = (area, apart) => area.left >= 2 && area.right <= width - 2 && area.top >= 0 && area.bottom <= height
+                && !taken.some(o => area.left < o.right + apart && area.right > o.left - apart && area.top < o.bottom && area.bottom > o.top)
+            for (const town of spot.towns) {
+                const x = Math.round(pinX + town.x), y = Math.round(pinY + town.y)
+                const half = nameMetrics.advanceWidth(town.name) / 2 + 2, tall = nameMetrics.height + 1
+                const byPin = Math.abs(town.x) < half + pinReach + 4 && Math.abs(town.y) < pinReach + gap
+                const underPin = Math.abs(town.x) < pinReach + 3 && Math.abs(town.y) < pinReach + 3
+                const dot = box(x, 3, y - 3, y + 3)
+                if (!underPin && !free(dot, 0))
+                    continue
+                for (const below of [false, true]) {
+                    const away = pinReach - gap
+                    const nameY = !byPin ? y : Math.round(below ? Math.max(y, pinY + away) : Math.min(y, pinY - away))
+                    const area = below ? box(x, half, nameY + gap, nameY + gap + tall) : box(x, half, nameY - gap - tall, nameY - gap)
+                    if (!free(area, 4))
+                        continue
+                    taken.push(area)
+                    if (!underPin)
+                        taken.push(dot)
+                    placed.push({ name: town.name, size: town.size, x: x, y: y, below: below, shift: nameY - y, dot: !underPin })
+                    break
+                }
+                if (placed.length === 5)
+                    break
+            }
+            return placed
+        }
+        Repeater {
+            model: tileLayer.names
+            delegate: MapLabel {
+                required property var modelData
+                objectName: "infoMapName"
+                x: modelData.x
+                y: modelData.y
+                labelKind: 2
+                labelSize: modelData.size
+                labelText: modelData.name
+                nameBelow: modelData.below
+                nameShift: modelData.shift
+                dotShown: modelData.dot
             }
         }
     }
@@ -520,7 +601,8 @@ Rectangle {
                     property MapTiles front: mapA
                     property MapTiles next: mapA
                     readonly property var spot: root.hasLocation
-                        ? ({ latitude: root.shown.latitude, longitude: root.shown.longitude }) : null
+                        ? ({ latitude: root.shown.latitude, longitude: root.shown.longitude,
+                             direction: root.shown.direction, towns: root.shown.townsAround || [] }) : null
                     function load() {
                         if (!spot) {
                             mapA.spot = null
@@ -549,28 +631,6 @@ Rectangle {
                         anchors.fill: parent
                         opacity: mapThumb.front === mapB ? 1 : 0
                         onLoaded: if (mapThumb.next === mapB) mapThumb.front = mapB
-                    }
-                    // Where the camera looked. North is up on the map.
-                    Canvas {
-                        objectName: "infoDirection"
-                        visible: root.shown.direction !== undefined
-                        width: 88
-                        height: 88
-                        x: mapThumb.width / 2 - 44
-                        y: mapThumb.height / 2 - 44
-                        rotation: root.shown.direction || 0
-                        readonly property color tint: theme.accent
-                        onTintChanged: requestPaint()
-                        onPaint: {
-                            const ctx = getContext("2d")
-                            ctx.reset()
-                            ctx.fillStyle = Qt.rgba(tint.r, tint.g, tint.b, 0.45)
-                            ctx.beginPath()
-                            ctx.moveTo(44, 44)
-                            ctx.arc(44, 44, 44, -Math.PI / 2 - 0.42, -Math.PI / 2 + 0.42)
-                            ctx.closePath()
-                            ctx.fill()
-                        }
                     }
                     Rectangle {
                         objectName: "infoPin"
