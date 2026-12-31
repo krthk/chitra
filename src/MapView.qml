@@ -59,8 +59,6 @@ Item {
     readonly property color hudBg: theme.light ? "#EBFFFFFF" : "#E6161C24"
     readonly property color drawerBg: theme.light ? "#F7FFFFFF" : "#F5161C24"
     readonly property color hudBorder: theme.light ? "#260F172A" : "#29FFFFFF"
-    readonly property color landHaloColor: theme.light ? "#C2F2F0EB" : "#C41B222A"
-    readonly property color oceanHaloColor: theme.light ? "#B8C8DBEC" : "#BA0D1622"
 
     // Request tiles matched to the display's physical DPR, snapped to clean buckets
     // (384 at 1x, 512 up to 2x, 768 above 2x) so tiles stay crisp without inflating GPU RAM.
@@ -553,84 +551,16 @@ Item {
 
                     Repeater {
                         model: root.controller.labelModel
-                        delegate: Item {
-                            id: lblRoot
-                            required property int labelKind
-                            required property int labelSize
+                        delegate: MapLabel {
                             required property double screenX
                             required property double screenY
-                            required property string labelText
-
-                            readonly property bool isCountry: labelKind === 0
-                            readonly property bool isState: labelKind === 1
-                            readonly property bool isCity: labelKind === 2
-                            readonly property bool isMarine: labelKind === 3
-                            readonly property bool isLandform: labelKind === 4
 
                             x: Math.round(screenX)
                             y: Math.round(screenY)
-                            width: 0
-                            height: 0
                             // The picked place's name is on its marker.
                             visible: !(root.pickedPlace && labelText.toUpperCase() === root.pickedPlace.name.toUpperCase()
                                        && Math.abs(x - pickedPlaceMarker.x) < 2 && Math.abs(y - pickedPlaceMarker.y) < 2)
                             z: isCity ? 4 : (isCountry ? 3 : (isState ? 2 : 1))
-
-                            // Crisp city dot anchored right on coordinates
-                            Rectangle {
-                                visible: lblRoot.isCity
-                                readonly property real dotSize: lblRoot.labelSize === 0 ? 5.5 : (lblRoot.labelSize === 1 ? 4.5 : 3.5)
-                                width: dotSize
-                                height: dotSize
-                                radius: dotSize * 0.5
-                                x: -width * 0.5
-                                y: -height * 0.5
-                                color: theme.light ? "#3C4A58" : "#B5C8DB"
-                                border.color: theme.light ? "#F2F0EB" : "#232A32"
-                                border.width: 1
-                            }
-
-                            Text {
-                                text: lblRoot.labelText
-                                // Hinted glyphs: the default distance-field text looks soft at label sizes.
-                                renderType: Text.NativeRendering
-                                horizontalAlignment: Text.AlignHCenter
-                                x: Math.round(-implicitWidth * 0.5)
-                                y: lblRoot.isCity
-                                   ? Math.round(-implicitHeight - (lblRoot.labelSize === 0 ? 5 : 4))
-                                   : Math.round(-implicitHeight * 0.5)
-                                style: Text.Outline
-                                styleColor: lblRoot.isMarine ? root.oceanHaloColor : root.landHaloColor
-                                font.italic: lblRoot.isMarine || lblRoot.isLandform
-                                font.weight: {
-                                    if (lblRoot.isCountry) return Font.Medium
-                                    if (lblRoot.isCity && lblRoot.labelSize === 0) return Font.DemiBold
-                                    if (lblRoot.isState || lblRoot.isMarine || lblRoot.isLandform) return Font.Medium
-                                    return Font.Normal
-                                }
-                                font.pixelSize: {
-                                    if (lblRoot.isCountry) return lblRoot.labelSize === 0 ? 11 : (lblRoot.labelSize === 1 ? 10 : 9)
-                                    if (lblRoot.isMarine) return lblRoot.labelSize === 0 ? 12 : 10
-                                    if (lblRoot.isLandform) return lblRoot.labelSize === 0 ? 11 : 10
-                                    if (lblRoot.isState) return 9
-                                    return lblRoot.labelSize === 0 ? 12 : 11
-                                }
-                                font.letterSpacing: {
-                                    if (lblRoot.isMarine) return lblRoot.labelSize === 0 ? 1.8 : 1.0
-                                    if (lblRoot.isCountry) return 0.6
-                                    if (lblRoot.isLandform) return 0.9
-                                    if (lblRoot.isState) return 0.7
-                                    return 0.0
-                                }
-                                color: {
-                                    if (lblRoot.isMarine) return theme.light ? "#9E486C90" : "#96769CC0"
-                                    if (lblRoot.isLandform) return theme.light ? "#946C767E" : "#8C8A98A6"
-                                    if (lblRoot.isCountry) return theme.light ? "#4B5968" : "#A5B8CC"
-                                    if (lblRoot.isState) return theme.light ? "#6E7D8C" : "#798DA2"
-                                    if (lblRoot.labelSize === 0) return theme.light ? "#1E2833" : "#DCE6F0"
-                                    return theme.light ? "#465361" : "#A5B7C9"
-                                }
-                            }
                         }
                     }
                 }

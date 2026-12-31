@@ -69,13 +69,24 @@ public:
     QString filePath() const;
 
     // Renders a Slippy Map vector + shaded-relief tile (without labels, which are
-    // rendered at native screen DPR by MapLabelsItem). Thread-safe.
+    // rendered at native screen DPR by MapLabel.qml). Thread-safe.
     QImage renderTile(const QString &style, int z, int x, int y,
                       int pixelSize = kDefaultTilePixels);
 
     // Returns collision-free labels visible in the given Web Mercator viewport.
     QVector<LabelItem> visibleLabels(double centerWorldX, double centerWorldY, double zoom,
                                      double viewportWidth, double viewportHeight);
+
+    // A city or town on a map around a spot, in pixels right of and below it.
+    struct TownOnMap {
+        QString name;
+        quint8 sizeClass = 0;
+        double x = 0.0;
+        double y = 0.0;
+    };
+    // Those on a map of that size around a spot, some 20 and at most some 100 in the Info panel: the larger first, and
+    // of those alike what a map further out would show. The names may overlap.
+    QVector<TownOnMap> townsAround(double lat, double lon, int zoom, double width, double height);
 
     // How far from a place the city or town it is named after can be.
     static constexpr double kMaxNamedKm = 90.0;

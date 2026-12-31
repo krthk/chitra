@@ -8,6 +8,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QTransform>
@@ -955,6 +956,27 @@ QVector<Basemap::LabelItem> Basemap::visibleLabels(double centerWorldX, double c
         wrapStrip(centerWorldX - halfW, centerWorldX + halfW, collect);
 
     return out;
+}
+
+QVector<Basemap::TownOnMap> Basemap::townsAround(double lat, double lon, int zoom, double width, double height) {
+    QVector<TownOnMap> towns;
+    QSet<QString> seen;
+    const double centerX = lonToWorldX(lon), centerY = latToWorldY(lat);
+    const double worldPx = 256.0 * std::pow(2.0, zoom);
+    // Which labels the map has depends on the zoom: closer up there are more, down to what there is in the country.
+    for (int z = zoom - 1; z <= zoom + 2; ++z) {
+        const double scale = std::pow(2.0, z - zoom);
+        for (const LabelItem &label : visibleLabels(centerX, centerY, z, width * scale, height * scale)) {
+            const double x = std::remainder(label.worldX - centerX, 1.0) * worldPx; // the short way around the world
+            const double y = (label.worldY - centerY) * worldPx;
+            if (label.kind != LabelCity || std::abs(x) > width / 2 || std::abs(y) > height / 2 || seen.contains(label.name))
+                continue;
+            seen.insert(label.name);
+            towns.push_back({label.name, label.sizeClass, x, y});
+        }
+    }
+    std::stable_sort(towns.begin(), towns.end(), [](const TownOnMap &a, const TownOnMap &b) { return a.sizeClass < b.sizeClass; });
+    return towns;
 }
 
 QString Basemap::nearestPlaceName(double lat, double lon, double maxKm) {

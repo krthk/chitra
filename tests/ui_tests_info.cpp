@@ -431,6 +431,113 @@ private slots:
         QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
     }
 
+    // The map reaches far enough to tell where a photo is: around one from the middle of Kauai is the island's coast.
+    void theMapShowsTheSurroundings() {
+        Faces f;
+        QVERIFY(f.open("info-map", [](const QString &dataDir) {
+            return execCatalog(dataDir, "UPDATE assets SET latitude = 22.05, longitude = -159.5;");
+        }));
+        QVERIFY(f.openPhoto("f0"));
+        const auto seaAround = [&] {
+            auto *map = named(f.ui.root, "infoMap");
+            const QImage frame = grabScene(f.ui.window);
+            const auto at = [&](qreal x, qreal y) {
+                return frame.pixelColor((map->mapToScene(QPointF(x, y)) * frame.devicePixelRatio()).toPoint());
+            };
+            const auto blueness = [](const QColor &c) { return c.blue() - c.red(); };
+            const int land = blueness(at(map->width() / 2 + 14, map->height() / 2));
+            return blueness(at(12, map->height() / 2)) > land + 8 && blueness(at(map->width() - 12, map->height() / 2)) > land + 8;
+        };
+        QTRY_VERIFY(seaAround());
+        QVERIFY(f.ui.snapshot("kauai"));
+        QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
+    }
+
+    // Towns around the photo are named where they are, clear of the pin, the edges and each other.
+    void theMapNamesTownsAround() {
+        Faces f;
+        QVERIFY(f.open("info-map-names", [](const QString &dataDir) {
+            return execCatalog(dataDir,
+                "UPDATE assets SET latitude = 37.29, longitude = -121.89;"
+                "UPDATE assets SET latitude = 37.304, longitude = -121.85 WHERE asset_id = 'f1';"
+                "UPDATE assets SET latitude = 40.51218, longitude = -111.47435 WHERE asset_id = 'f2';"
+                "UPDATE assets SET latitude = -40, longitude = -120 WHERE asset_id = 'f3';"
+                "INSERT INTO asset_details (source_id, asset_id, direction) VALUES ('icloud', 'f1', 0);");
+        }));
+        const auto map = [&] { return named(f.ui.root, "infoMap"); };
+        // The names of the map in front, with the box of each.
+        const auto names = [&] {
+            QHash<QString, QRectF> boxes;
+            auto *front = map()->property("front").value<QQuickItem *>();
+            for (QQuickItem *label : allNamed(front, "infoMapName")) {
+                for (QQuickItem *part : label->childItems()) {
+                    if (part->inherits("QQuickText"))
+                        boxes.insert(label->property("labelText").toString(), part->mapRectToItem(map(), part->boundingRect()));
+                }
+            }
+            return boxes;
+        };
+        // Whether each name is there to be read: pixels of its box have the color of its text, or nearly.
+        const auto unreadable = [&] {
+            const QImage frame = grabScene(f.ui.window);
+            const qreal scale = frame.devicePixelRatio();
+            QStringList missing;
+            for (QQuickItem *label : allNamed(map()->property("front").value<QQuickItem *>(), "infoMapName")) {
+                for (QQuickItem *part : label->childItems()) {
+                    if (!part->inherits("QQuickText"))
+                        continue;
+                    const QColor ink = part->property("color").value<QColor>();
+                    const QRectF box = part->mapRectToScene(part->boundingRect());
+                    const QRect area = QRectF(box.topLeft() * scale, box.size() * scale).toRect() & frame.rect();
+                    int count = 0;
+                    for (int y = area.top(); y <= area.bottom(); ++y) {
+                        for (int x = area.left(); x <= area.right(); ++x) {
+                            const QColor at = frame.pixelColor(x, y);
+                            count += qAbs(at.red() - ink.red()) + qAbs(at.green() - ink.green()) + qAbs(at.blue() - ink.blue()) < 60;
+                        }
+                    }
+                    if (count < 20)
+                        missing << QString("%1 (%2)").arg(label->property("labelText").toString()).arg(count);
+                }
+            }
+            return missing;
+        };
+        const auto settled = [&](const char *id) {
+            return f.openPhoto(id) && QTest::qWaitFor([&] {
+                return map()->property("front").value<QObject *>() == map()->property("next").value<QObject *>();
+            });
+        };
+        // f0 is just west of the point San Jose has on the map, f1 on it, with the cone under the name.
+        for (const char *id : {"f0", "f1"}) {
+            QVERIFY(settled(id));
+            QTRY_VERIFY(names().contains("San Jose") && names().contains("Saratoga"));
+            const auto boxes = names();
+            QVERIFY(boxes.size() <= 5);
+            const QPointF pin(map()->width() / 2, map()->height() / 2);
+            // 37.26° N, 122.02° W: west of the photo, and a little south.
+            const auto labels = allNamed(map()->property("front").value<QQuickItem *>(), "infoMapName");
+            const auto saratoga = std::find_if(labels.begin(), labels.end(), [](auto *l) { return l->property("labelText") == "Saratoga"; });
+            const QPointF off = (*saratoga)->mapToItem(map(), QPointF()) - pin;
+            QVERIFY2(off.x() < -40 && off.x() > -70 && off.y() > 8 && off.y() < 22, qPrintable(QDebug::toString(off)));
+            const QRectF pinBox(pin - QPointF(6, 6), QSizeF(12, 12));
+            for (auto a = boxes.cbegin(); a != boxes.cend(); ++a) {
+                QVERIFY2(map()->boundingRect().contains(*a), qPrintable(a.key()));
+                QVERIFY2(!a->intersects(pinBox), qPrintable(a.key()));
+                for (auto b = std::next(a); b != boxes.cend(); ++b)
+                    QVERIFY2(!a->intersects(*b), qPrintable(a.key() + " and " + b.key()));
+            }
+            QVERIFY(f.ui.snapshot(id));
+            QVERIFY2(unreadable().isEmpty(), qPrintable(unreadable().join(", ")));
+        }
+        // Many larger towns are around this small one, all just off the map.
+        QVERIFY(settled("f2"));
+        QTRY_VERIFY(names().contains("Midway"));
+        // In the middle of the ocean there is nothing to name.
+        QVERIFY(settled("f3"));
+        QTRY_VERIFY(names().isEmpty());
+        QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
+    }
+
     // Where the camera looked, on the map, and the town's other photos: of that day and other years.
     void thePlaceShowsTheDirectionAndLeadsToOtherPhotos() {
         Faces f;

@@ -36,6 +36,7 @@ class InfoPanel : public QObject {
     Q_PROPERTY(bool open READ isOpen WRITE setOpen NOTIFY openChanged)
     // Details of the current subject (keys documented in infopanel.cpp), or {} when there is none.
     Q_PROPERTY(QVariantMap details READ details NOTIFY detailsChanged)
+    Q_PROPERTY(int mapZoom READ mapZoom CONSTANT)
     // Whether the File section shows more than the name. Remembered in settings.ini.
     Q_PROPERTY(bool fileOpen READ isFileOpen WRITE setFileOpen NOTIFY fileOpenChanged)
 
@@ -43,6 +44,9 @@ public:
     // How long I must be held for its release to close the drawer again (a peek).
     static constexpr int kPeekHoldMs = 300;
     static constexpr int kCacheEntries = 64;
+    // The map in the drawer, some 65 km across: the town and those around it. The offline map has no streets, so
+    // closer up many places are a blank with a road or two, and further out a town is a speck.
+    static constexpr int kMapZoom = 9;
 
     InfoPanel(const QString &dataDir, const QString &cacheDir, SettingsStore *settings, QObject *parent = nullptr);
     ~InfoPanel() override;
@@ -50,6 +54,7 @@ public:
     bool isOpen() const { return m_open; }
     void setOpen(bool open);
     QVariantMap details() const { return m_details; }
+    int mapZoom() const { return kMapZoom; }
     bool isFileOpen() const { return m_fileOpen; }
     void setFileOpen(bool open);
 
@@ -121,6 +126,7 @@ private:
     static QVariantMap immediateDetails(const LightAsset &a);
     Fetched fetch(const LightAsset &a, Library library, bool full, quint64 generation); // worker thread
     QString placeAt(double latitude, double longitude) const;                            // worker thread
+    QVariantList townsAround(double latitude, double longitude) const;                   // worker thread
     bool hasRead(const QString &key) const; // as much as is asked for now
     void request(const LightAsset &a, int priority);
     LightAsset m_subject; // the single photo shown, to read again when its thumbnail arrives

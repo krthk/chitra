@@ -4779,6 +4779,31 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
         QVERIFY(std::abs(twins.at(0).toMap().value("lat").toDouble() - 30) < 0.001);
     }
 
+    // The towns to name on a small map: the largest first, each at its place, across the date line too.
+    void townsAroundASpot() {
+        chitra::Basemap bm;
+        const auto around = [&](double lat, double lon) { return bm.townsAround(lat, lon, 8, 340, 180); };
+        const auto bay = around(37.3, -121.9);
+        QVERIFY(bay.size() > 4);
+        QSet<QString> names;
+        for (const auto &town : bay) {
+            QVERIFY2(std::abs(town.x) <= 170 && std::abs(town.y) <= 90, qPrintable(town.name));
+            QVERIFY2(!names.contains(town.name), qPrintable(town.name));
+            names.insert(town.name);
+        }
+        QCOMPARE(bay.first().name, QString("San Jose")); // the largest
+        QVERIFY(std::is_sorted(bay.begin(), bay.end(), [](const auto &a, const auto &b) { return a.sizeClass < b.sizeClass; }));
+        QVERIFY(names.contains("Santa Cruz"));
+        QVERIFY(around(-40, -120).isEmpty());
+        // From either side of the date line the same towns are around, a step to the side.
+        const auto west = around(-16.8, 179.98), east = around(-16.8, -179.98);
+        QVERIFY(!west.isEmpty() && west.size() == east.size());
+        for (int i = 0; i < west.size(); ++i) {
+            QCOMPARE(west[i].name, east[i].name);
+            QVERIFY(std::abs(west[i].x - east[i].x - 0.04 * 256 * 256 / 360) < 0.01);
+        }
+    }
+
     void damagedBasemapLabels() {
         const QByteArray file = bundledBasemap();
         const QByteArray raw = basemapLabels(file);
