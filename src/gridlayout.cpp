@@ -92,7 +92,7 @@ int minColumnsForWidth(int baseTileWidth, double usableWidth, int maxColumns) {
     return qBound(kMinColumns, minFit, qMax(kMinColumns, maxColumns));
 }
 
-Metrics computeMetrics(bool dense, double usableWidth, double screenWidth, double dpr, double zoom) {
+Metrics computeMetrics(bool dense, double usableWidth, double screenWidth, double dpr, double zoom, int heldColumns) {
     Metrics m;
     const double u = safeUsableWidth(usableWidth);
     const double scale = safeDpr(dpr);
@@ -104,7 +104,7 @@ Metrics computeMetrics(bool dense, double usableWidth, double screenWidth, doubl
 
     const double targetTile = std::max(36.0, double(m.baseTileWidth) * z);
     const int rawCols = int(std::floor(u / targetTile));
-    m.columns = qBound(m.minColumns, rawCols, m.maxColumns);
+    m.columns = heldColumns > 0 ? heldColumns : qBound(m.minColumns, rawCols, m.maxColumns);
 
     const double approxTile = u / double(m.columns);
     m.tileGap = approxTile < 72.0 ? 2 : (approxTile < 110.0 ? 3 : (approxTile > 260.0 ? 6 : 4));

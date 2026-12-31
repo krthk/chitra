@@ -4371,8 +4371,9 @@ void Backend::resetSidebarWidth() {
     setSidebarWidth(0);
 }
 
-QVariantMap Backend::computeGridLayout(bool dense, double usableWidth, double screenWidth, double dpr, double zoom) const {
-    return grid::toVariantMap(grid::computeMetrics(dense, usableWidth, screenWidth, dpr, zoom));
+QVariantMap Backend::computeGridLayout(bool dense, double usableWidth, double screenWidth, double dpr, double zoom,
+                                       int heldColumns) const {
+    return grid::toVariantMap(grid::computeMetrics(dense, usableWidth, screenWidth, dpr, zoom, heldColumns));
 }
 
 int Backend::steppedGridColumns(int currentColumns, int dir, int minColumns, int maxColumns,

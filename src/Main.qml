@@ -581,6 +581,7 @@ ApplicationWindow {
         function onNavigationPositionRequested(row, year, month, dateJump, offset, correction) {
             if (correction && gridArea.jumpGeneration !== gridArea.restoreGeneration)
                 return // scrolled since
+            row = gridArea.settleColumns(row, dateJump)
             gridArea.cancelTimelineJump()
             const generation = gridArea.jumpGeneration
             gridArea.restoreGeneration = generation
@@ -608,6 +609,7 @@ ApplicationWindow {
             })
         }
         function onScrollToRowRequested(rowIndex) {
+            rowIndex = gridArea.settleColumns(rowIndex, true)
             gridArea.cancelTimelineJump() // keys supersede any deferred rail positioning
             if (!gridArea.isCompressedView && rowIndex >= 0 && rowIndex < gridList.count) {
                 gridList.positionViewAtIndex(rowIndex, ListView.Contain)
@@ -2704,8 +2706,20 @@ ApplicationWindow {
                             readonly property int dayHeaderHeight: Math.round(42 * (1 + (win.surfaceScale - 1) * 0.5))
                             readonly property int usableWidth: Math.max(96, width - scrubberWidth - 24)
                             readonly property real currentTileZoom: isDenseMode ? backend.allTileZoom : backend.daysTileZoom
+                            // While the width changes, the columns stay and the photos stretch; once it rests, the grid
+                            // takes the count that fits, in one step. Null until the first width has rested (a window
+                            // opens at its size), and for one mode and zoom, with or without the timeline: when another view or zoom
+                            // changes those, the grid lays out at once.
+                            property var widthHold: null
+                            readonly property int heldColumns: columnsHeld()
+                            // Called, not read from heldColumns, which can still be the last view's when the width changes
+                            // with the timeline: the tiles would take two sizes in turn.
+                            function columnsHeld() {
+                                return widthHold !== null && widthHold.dense === isDenseMode && widthHold.zoom === currentTileZoom
+                                    && widthHold.timeline === (scrubberWidth > 0) ? widthHold.columns : 0
+                            }
                             readonly property var gridMetrics: backend.computeGridLayout(
-                                isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, currentTileZoom)
+                                isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio, currentTileZoom, columnsHeld())
                             // Declare geometry metrics before computedColumns so tileSize and tileGap
                             // update before onComputedColumnsChanged repositions the ListView (#375).
                             readonly property int minColumns: Number(gridMetrics.minColumns)
@@ -2907,6 +2921,7 @@ ApplicationWindow {
                             property var pendingZoomAnchor: null
                             readonly property bool zoomBusy: gridPinch.active || zoomSettleAnim.running
                                                              || touchCtrlWheelSettleTimer.running || zoomTransactionActive
+                                                             || coverState === gridArea.coverCapturing
                             readonly property bool zoomIsCustom: !isCompressedView && Math.abs(currentTileZoom - 1.0) > 1e-4
 
                             function setCurrentTileZoom(zoom) {
@@ -2928,6 +2943,12 @@ ApplicationWindow {
 
                             function animateVisualSettle(fromScale, ox, oy, durationMs, withFade) {
                                 zoomSettleAnim.stop()
+                                if (!theme.animations) {
+                                    visualScale = 1.0
+                                    visualOpacity = 1.0
+                                    viewportPrioTimer.restart()
+                                    return
+                                }
                                 visualOriginX = ox >= 0 ? ox : listOriginX + gridList.width * 0.5
                                 visualOriginY = oy >= 0 ? oy : listOriginY + gridList.height * 0.4
                                 // The old-to-new size ratio as is: clamping it would jump the tiles
@@ -3177,9 +3198,239 @@ ApplicationWindow {
                                 }
                             }
 
+                            // The cover: a picture of the grid as it was, over the grid while its photos change places.
+                            // It hides tiles that still load, scales with them, and fades once they are ready.
+                            readonly property int coverNone: 0
+                            readonly property int coverCapturing: 1 // taken with the next frame; the change waits for it
+                            readonly property int coverOpaque: 2
+                            readonly property int coverFading: 3
+                            property int coverState: 0
+                            property real coverTile: 1 // the tile size in the picture
+                            property var coveredChanges: []
+                            property bool makingCoveredChanges: false
+                            property bool coverSupported: GraphicsInfo.api !== GraphicsInfo.Software
+                            readonly property bool canCover: coverSupported && theme.animations && win.visible && win.inGrid
+                                                             && !isCompressedView && gridList.count > 0
+
+                            // Runs `change`, which gives the tiles other photos, under the cover: at the next frame, or
+                            // at once where there is none to take or it still hides the last change.
+                            function changeUnderCover(change) {
+                                if (coverState === coverCapturing) {
+                                    coveredChanges.push(change)
+                                } else if (coverState === coverOpaque || makingCoveredChanges || !canCover) {
+                                    change()
+                                    coverAnim.elapsedMs = 0 // these photos have to load too
+                                } else {
+                                    dropCover()
+                                    coveredChanges.push(change)
+                                    coverTile = Math.max(1, tileSize)
+                                    coverState = coverCapturing
+                                    coverTimeout.restart()
+                                }
+                            }
+
+                            function runCoveredChanges() {
+                                coverTimeout.stop()
+                                const changes = coveredChanges
+                                coveredChanges = []
+                                const granularity = backend.gridGranularity
+                                makingCoveredChanges = true
+                                for (const change of changes) {
+                                    // As in handleControlWheel: a second crossing would read a date not yet shown.
+                                    if (backend.gridGranularity !== granularity)
+                                        break
+                                    change()
+                                }
+                                makingCoveredChanges = false
+                            }
+
+                            function coverCaptured() {
+                                if (coverState !== coverCapturing)
+                                    return
+                                coverState = coverOpaque
+                                const cols = computedColumns
+                                runCoveredChanges()
+                                if (computedColumns === cols && photosReady())
+                                    dropCover()
+                                else if (coverState === coverOpaque)
+                                    coverAnim.begin()
+                            }
+
+                            function dropCover() {
+                                coverAnim.stop()
+                                coverTimeout.stop()
+                                coverState = coverNone
+                            }
+
+                            // Makes a column change that is still to come at once, for a jump or a key that then decides
+                            // what is in view. Returns the row that `row` has become: the one of its focused photo, if it has
+                            // that and `followFocus`, or else of its first.
+                            function settleColumns(row, followFocus) {
+                                const model = backend.rowModel
+                                const header = row >= 0 && model.assetIndexAt(row, 0) < 0
+                                const asset = row < 0 ? -1
+                                    : followFocus && model.rowForAssetIndex(backend.focusedIndex) === row ? backend.focusedIndex
+                                    : model.assetIndexAt(header ? row + 1 : row, 0)
+                                dropCover()
+                                runCoveredChanges()
+                                fitColumns()
+                                return asset < 0 ? row : model.rowForAssetIndex(asset) - (header ? 1 : 0)
+                            }
+
+                            // The photos moved from under it: a change still waiting for it is made without it.
+                            onJumpGenerationChanged: { // a scroll or a jump
+                                dropCover()
+                                runCoveredChanges()
+                            }
+                            function runInterruptedChanges() {
+                                if (coverState !== coverCapturing) // or they wait for a new picture
+                                    runCoveredChanges()
+                            }
+                            onCanCoverChanged: {
+                                if (!canCover) {
+                                    dropCover()
+                                    Qt.callLater(gridArea.runInterruptedChanges)
+                                }
+                            }
+                            Connections {
+                                target: backend.rowModel
+                                function onModelReset() { // another view's photos
+                                    gridArea.dropCover()
+                                    Qt.callLater(gridArea.runInterruptedChanges)
+                                }
+                            }
+                            // No frame comes while the window is on another workspace: change the grid without the cover.
+                            Timer {
+                                id: coverTimeout
+                                interval: 500 // more than a slow frame
+                                onTriggered: {
+                                    gridArea.dropCover()
+                                    gridArea.runCoveredChanges()
+                                }
+                            }
+                            FrameAnimation {
+                                id: coverAnim
+                                property real elapsedMs: 0
+                                function begin() {
+                                    elapsedMs = 0
+                                    start()
+                                }
+                                onTriggered: {
+                                    // A slow frame is one step of the fade, but counts whole towards how long the cover waits.
+                                    const opaque = gridArea.coverState === gridArea.coverOpaque
+                                    elapsedMs += Math.max(1, Math.min(opaque ? 1000 : 50, frameTime * 1000))
+                                    if (opaque) {
+                                        // A weak computer needs half a second. Photos that aren't downloaded don't hold it.
+                                        if (elapsedMs < 1000 && !gridArea.photosReady())
+                                            return
+                                        gridArea.coverState = gridArea.coverFading
+                                        elapsedMs = 0
+                                        return
+                                    }
+                                    const left = 1.0 - Math.min(1.0, elapsedMs / 180)
+                                    gridCover.opacity = left * left
+                                    if (left <= 0)
+                                        gridArea.dropCover()
+                                }
+                            }
+
+                            function photosReady() {
+                                const top = gridList.contentY
+                                return !gridList.contentItem.children.some(row => row.visible && typeof row.photosReady === "function"
+                                    && row.y + row.height > top && row.y < top + gridList.height && !row.photosReady())
+                            }
+
+                            // What stays in place while the width changes, until something else moves the view: a date
+                            // jumped to stays at the top, where the timeline shows it, or else the photo looked at.
+                            function widthFocus() {
+                                return jumpRow >= 0 ? focalAnchor(listOriginX + (win.rightToLeft ? gridList.width - 16 : 16), listOriginY + 8)
+                                                    : focalAnchor(-1, -1)
+                            }
+                            property var widthAnchor: null
+                            property int widthAnchorGeneration: -1
+                            function keepWidthAnchor() {
+                                if (widthAnchor && widthAnchorGeneration === jumpGeneration && !isCompressedView
+                                        && !gridWheelHandler.easing && !gridWheelHandler.coasting && !gridList.moving)
+                                    restoreFocalAnchor(widthAnchor, true)
+                            }
+                            function fittingColumns() {
+                                return Number(backend.computeGridLayout(isDenseMode, usableWidth, Screen.width, Screen.devicePixelRatio,
+                                                                        currentTileZoom).columns)
+                            }
+                            function holdColumns() {
+                                widthHold = { columns: computedColumns, dense: isDenseMode, zoom: currentTileZoom, timeline: scrubberWidth > 0 }
+                            }
+                            onUsableWidthChanged: {
+                                if (!gridReady)
+                                    return
+                                widthSettleTimer.restart()
+                                if (columnsHeld() <= 0)
+                                    return
+                                if (!isCompressedView) {
+                                    if (!widthAnchor || widthAnchorGeneration !== jumpGeneration) {
+                                        widthAnchor = widthFocus()
+                                        widthAnchorGeneration = jumpGeneration
+                                    }
+                                    Qt.callLater(gridArea.keepWidthAnchor)
+                                }
+                                // Twice or two thirds of the usual size is as far as the photos stretch: smaller ones
+                                // bring many more into view, which have to be made and loaded.
+                                const stretch = fittingColumns() / computedColumns
+                                if ((stretch >= 2 || stretch <= 0.67) && coverState !== coverCapturing)
+                                    changeUnderCover(gridArea.fitColumns)
+                            }
+                            onGridReadyChanged: widthSettleTimer.restart() // the first width may never change
+                            Timer {
+                                id: widthSettleTimer
+                                objectName: "widthSettleTimer"
+                                interval: 160
+                                onTriggered: {
+                                    if (gridArea.coverState === gridArea.coverCapturing) {
+                                        restart()
+                                    } else if (gridArea.columnsHeld() > 0 && gridArea.fittingColumns() !== gridArea.computedColumns) {
+                                        gridArea.changeUnderCover(gridArea.fitColumns)
+                                        restart()
+                                    } else {
+                                        gridArea.widthAnchor = null
+                                        // After a zoom step decodeSettleTimer does it, or the photos would load twice.
+                                        if (!gridArea.zoomBusy && !decodeSettleTimer.running)
+                                            gridArea.syncDecodePixels()
+                                        gridArea.holdColumns()
+                                    }
+                                }
+                            }
+                            property bool fittingToWidth: false
+                            function fitColumns() {
+                                if (columnsHeld() <= 0 || fittingColumns() === computedColumns)
+                                    return
+                                if (isCompressedView) {
+                                    widthHold = null
+                                    return
+                                }
+                                const anchor = widthAnchor && widthAnchorGeneration === jumpGeneration ? widthAnchor : widthFocus()
+                                const drawnTile = tileSize * visualScale
+                                fittingToWidth = true
+                                applyTileZoom(anchor, drawnTile, currentTileZoom, () => {
+                                    widthHold = null
+                                    animateVisualSettle(drawnTile / Math.max(1, tileSize),
+                                                        win.rightToLeft ? listOriginX + gridList.width : listOriginX,
+                                                        !anchor || anchor.atTop ? listOriginY : anchor.originY, 165, false)
+                                })
+                                fittingToWidth = false
+                                holdColumns() // the width may still be changing
+                            }
+
                             function stepZoom(dir, localX, localY, useDetent) {
                                 if (dir === 0 || backend.totalCount <= 0)
                                     return
+                                if (coverState === coverCapturing) {
+                                    const queuedIn = backend.gridGranularity
+                                    coveredChanges.push(() => {
+                                        if (backend.gridGranularity === queuedIn)
+                                            stepZoom(dir, localX, localY, useDetent)
+                                    })
+                                    return
+                                }
                                 const anchor = focalAnchor(localX, localY)
                                 const g = backend.gridGranularity
                                 if (g === "years") {
@@ -3218,12 +3469,18 @@ ApplicationWindow {
                                     return
                                 }
                                 resetDetent()
-                                // The size on screen, which a still-running settle scales.
-                                const oldTileSize = tileSize * visualScale
-                                applyTileZoom(anchor, oldTileSize, zoomForColumns(nextCols), zoom => {
-                                    setCurrentTileZoom(zoom)
-                                    const ratio = oldTileSize / Math.max(1, tileSize)
-                                    animateVisualSettle(ratio, anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
+                                changeUnderCover(() => {
+                                    if (backend.gridGranularity !== g)
+                                        return
+                                    const anchor = focalAnchor(localX, localY)
+                                    // The size on screen, which a still-running settle scales.
+                                    const oldTileSize = tileSize * visualScale
+                                    applyTileZoom(anchor, oldTileSize, zoomForColumns(nextCols), zoom => {
+                                        setCurrentTileZoom(zoom)
+                                        widthHold = null // it may hold other columns than fit at this very zoom
+                                        const ratio = oldTileSize / Math.max(1, tileSize)
+                                        animateVisualSettle(ratio, anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
+                                    })
                                 })
                                 wakeZoomHud()
                             }
@@ -3241,19 +3498,24 @@ ApplicationWindow {
                                     wakeZoomHud()
                                     return
                                 }
-                                const oldTileSize = tileSize * visualScale
-                                const anchor = focalAnchor(-1, -1)
-                                applyTileZoom(anchor, oldTileSize, 1.0, () => {
-                                    backend.resetTileZoom(isDenseMode ? "all" : "days")
-                                    if (Math.abs(oldTileSize - tileSize) > 0.5) {
-                                        animateVisualSettle(oldTileSize / Math.max(1, tileSize),
-                                                            anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
-                                    } else {
-                                        // Already drawn at Auto's size: end any settle where it is.
-                                        zoomSettleAnim.stop()
-                                        visualScale = 1.0
-                                        visualOpacity = 1.0
-                                    }
+                                changeUnderCover(() => {
+                                    if (isCompressedView)
+                                        return
+                                    const oldTileSize = tileSize * visualScale
+                                    const anchor = focalAnchor(-1, -1)
+                                    applyTileZoom(anchor, oldTileSize, 1.0, () => {
+                                        backend.resetTileZoom(isDenseMode ? "all" : "days")
+                                        widthHold = null
+                                        if (Math.abs(oldTileSize - tileSize) > 0.5) {
+                                            animateVisualSettle(oldTileSize / Math.max(1, tileSize),
+                                                                anchor ? anchor.originX : -1, anchor ? anchor.originY : -1, 165, false)
+                                        } else {
+                                            // Already drawn at Auto's size: end any settle where it is.
+                                            zoomSettleAnim.stop()
+                                            visualScale = 1.0
+                                            visualOpacity = 1.0
+                                        }
+                                    })
                                 })
                                 wakeZoomHud()
                             }
@@ -3263,6 +3525,7 @@ ApplicationWindow {
                             // the origin while scaled would shift the tiles).
                             property bool pinchHoldOrigin: false
                             function beginZoomGesture() {
+                                settleColumns(-1, false)
                                 const carried = zoomSettleAnim.running && Math.abs(visualScale - 1.0) > 0.002
                                 zoomSettleAnim.stop()
                                 pinchAccumScale = carried ? visualScale : 1.0
@@ -3484,7 +3747,8 @@ ApplicationWindow {
                                 id: decodeSettleTimer
                                 interval: 140
                                 onTriggered: {
-                                    if (!gridArea.zoomBusy)
+                                    // The width's own timer asks for the size it comes to rest at.
+                                    if (!gridArea.zoomBusy && !widthSettleTimer.running)
                                         gridArea.settledDecodePixels = gridArea.targetDecodePixels
                                 }
                             }
@@ -3531,7 +3795,7 @@ ApplicationWindow {
                             }
 
                             function syncDecodePixels() {
-                                if (zoomBusy) {
+                                if (zoomBusy && !fittingToWidth) {
                                     // Use quantized buckets while a zoom gesture or its animation runs
                                     // (Q39, #358); decodeSettleTimer refines to the exact size once idle.
                                     settledDecodePixels = Number(gridMetrics.decodeBucketPx)
@@ -3566,14 +3830,23 @@ ApplicationWindow {
                                     if (zoomAnchor) {
                                         // Correct only if ListView row heights settled slightly off after
                                         // the synchronous restore, avoiding a second full forceLayout pass.
+                                        const generation = jumpGeneration
                                         Qt.callLater(() => {
-                                            if (!gridWheelHandler.easing && !gridWheelHandler.coasting && !gridList.moving)
+                                            if (generation === jumpGeneration && !gridWheelHandler.easing
+                                                    && !gridWheelHandler.coasting && !gridList.moving)
                                                 restoreFocalAnchor(zoomAnchor, true)
                                         })
                                     }
                                 } else if (settledDecodePixels !== Number(gridMetrics.settledDecodePx)) {
-                                    syncDecodePixels()
+                                    // Not again at every width on the way.
+                                    if (columnsHeld() > 0)
+                                        widthSettleTimer.restart()
+                                    else
+                                        syncDecodePixels()
                                 }
+                                // Another monitor can want other columns at the same width.
+                                if (columnsHeld() <= 0 || fittingColumns() !== cols)
+                                    widthSettleTimer.restart()
                             }
                             onZoomBusyChanged: {
                                 if (!zoomBusy && settledDecodePixels !== targetDecodePixels)
@@ -3719,6 +3992,7 @@ ApplicationWindow {
 
                             // Puts a row at the top, now and once rows have been laid out, unless a newer navigation owns the position by then.
                             function jumpGridToRow(findRow, noteDate) {
+                                settleColumns(-1, false)
                                 const generation = ++jumpGeneration
                                 gridWheelHandler.stop()
                                 const row = findRow()
@@ -3895,6 +4169,7 @@ ApplicationWindow {
                             // Shared drag-out handler (#2, #375): one DragHandler for the whole grid
                             // instead of one (plus two DragAxes) on every tile.
                             DragHandler {
+                                objectName: "gridTileDrag"
                                 target: null
                                 enabled: !gridArea.isCompressedView && !backend.viewerOpen && !win.photosInert
                                 property bool draggingTile: false
@@ -4172,6 +4447,15 @@ ApplicationWindow {
                                     onVisibleChanged: if (visible) syncTiles()
                                     ListView.onReused: syncTiles()
 
+                                    function photosReady() {
+                                        for (let i = 0; i < tileRepeater.count; ++i) {
+                                            const tile = tileRepeater.itemAt(i)
+                                            if (tile && tile.visible && !tile.photoReady())
+                                                return false
+                                        }
+                                        return true
+                                    }
+
                                     // Date header row
                                     RowLayout {
                                         visible: rowDelegate.isHeader
@@ -4216,6 +4500,7 @@ ApplicationWindow {
                                         // Shared slots, not a column count: a column change then
                                         // creates or destroys only the tiles that differ (#367).
                                         Repeater {
+                                            id: tileRepeater
                                             model: !rowDelegate.isHeader || rowDelegate.tilesBuilt ? backend.rowModel.tileSlots : null
                                             onCountChanged: if (count > 0) rowDelegate.tilesBuilt = true
 
@@ -4269,6 +4554,12 @@ ApplicationWindow {
                                                     }
                                                     if (!tileFallback.hasPreview)
                                                         previewRetryRev += 1
+                                                }
+
+                                                function photoReady() {
+                                                    if (tileImg.status === Image.Ready || tileImg.showingCurrentKey)
+                                                        return tileImg.opacity >= 1 // not while it fades in
+                                                    return tileImg.status !== Image.Loading
                                                 }
 
                                                 visible: flatIdx >= 0
@@ -4440,6 +4731,59 @@ ApplicationWindow {
                                         objectName: "photoCornersBottom"
                                         y: gridArea.tileSize - height
                                         mirrorVertically: true
+                                    }
+                                }
+                            }
+
+                            // Made for each change: a ShaderEffectSource that isn't live keeps its texture otherwise.
+                            Loader {
+                                id: gridCover
+                                objectName: "gridCover"
+                                active: gridArea.coverState !== gridArea.coverNone
+                                visible: active
+                                onActiveChanged: opacity = 1
+                                anchors.fill: parent
+                                // The picture and its background fade as one, or the grid would dim halfway.
+                                layer.enabled: gridArea.coverState === gridArea.coverFading
+                                sourceComponent: Item {
+                                    // The photos under it aren't the ones it shows.
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.AllButtons
+                                        Accessible.ignored: true
+                                    }
+                                    // Around a picture that shrinks, until the new photos are there to be seen.
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        visible: gridArea.coverState === gridArea.coverOpaque
+                                        color: theme.background
+                                    }
+                                    ShaderEffectSource {
+                                        id: gridPicture
+                                        objectName: "gridPicture"
+                                        live: false
+                                        sourceItem: gridList
+                                        x: gridList.x
+                                        y: gridList.y
+                                        Component.onCompleted: { // its size then, not the grid's from now on
+                                            width = gridList.width
+                                            height = gridList.height
+                                            scheduleUpdate()
+                                        }
+                                        onScheduledUpdateCompleted: gridArea.coverCaptured()
+                                        transform: Scale {
+                                            xScale: gridArea.visualScale * gridArea.tileSize / gridArea.coverTile
+                                            yScale: xScale
+                                            origin.x: gridArea.visualOriginX - gridViewportClip.x - gridList.x
+                                            origin.y: gridArea.visualOriginY - gridViewportClip.y - gridList.y
+                                        }
+
+                                        // The picture is see-through where the old layout had no photo.
+                                        Rectangle {
+                                            z: -1
+                                            anchors.fill: parent
+                                            color: theme.background
+                                        }
                                     }
                                 }
                             }

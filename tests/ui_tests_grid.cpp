@@ -1127,6 +1127,441 @@ serve(log='commands.jsonl', auth_resume=lambda msg: auth(apple_id='qa@example.co
 
     }
 
+    // Dragging the window's edge stretches the photos in the columns they have, asks for no new
+    // thumbnails on the way and keeps the photo in view where it is. Once the width rests, the
+    // grid takes the columns that fit, once. At the top of the library, it stays there.
+    void widthDragStretchesThenFitsColumnsOnce_data() {
+        QTest::addColumn<bool>("scrolled");
+        QTest::addColumn<bool>("animations");
+        QTest::newRow("scrolled") << true << true;
+        QTest::newRow("top") << false << true;
+        QTest::newRow("no-animations") << true << false;
+    }
+
+    void widthDragStretchesThenFitsColumnsOnce() {
+        QFETCH(bool, scrolled);
+        QFETCH(bool, animations);
+        if (!isOffscreenPlatform())
+            QSKIP("a compositor decides the width of each step");
+        UiHarness ui;
+        ui.desktopAnimations = animations;
+        QVERIFY(ui.init("width-drag", "en", false, seedMultiYearCatalog));
+        auto *area = named(ui.root, "gridArea");
+        auto *list = named(ui.root, "gridList");
+        QVERIFY(area && list);
+        ui.window->resize(1500, 740);
+        ui.backend->setGridGranularity("all"); // one block of photos, so each row is full
+        QTRY_VERIFY(ui.backend->rowModel()->denseMode());
+        QTRY_VERIFY(area->property("heldColumns").toInt() > 0 && !area->property("zoomBusy").toBool());
+        const int startCols = area->property("computedColumns").toInt();
+        QCOMPARE(area->property("heldColumns").toInt(), startCols);
+        if (scrolled) {
+            const int middle = ui.backend->rowModel()->rowCount() / 2;
+            QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, middle), Q_ARG(int, 0));
+            settle(ui.window);
+        }
+
+        const auto tiles = [&] {
+            QList<QPointer<QQuickItem>> all, shown;
+            collectNamed(list, "tileThumbnail", all);
+            for (const auto &tile : std::as_const(all))
+                if (tile && inViewport(tile, list) && !tile->property("contentKey").toString().isEmpty())
+                    shown << tile;
+            return shown;
+        };
+        QTRY_VERIFY([&] {
+            const auto shown = tiles();
+            return !shown.isEmpty() && std::all_of(shown.cbegin(), shown.cend(), [](const auto &t) { return t->property("status").toInt() == 1; });
+        }());
+        // The photo nearest the height that stays put.
+        const auto centerY = [&](QQuickItem *tile) { return tile->mapToItem(list, QPointF(0, tile->height() / 2)).y(); };
+        QString watched;
+        double watchedY = 0, nearest = 1e9;
+        for (const auto &tile : tiles()) {
+            const double off = std::abs(centerY(tile) - list->height() * 0.4);
+            if (off < nearest && tile->mapToItem(list, QPointF()).x() < 4) {
+                nearest = off;
+                watched = tile->property("contentKey").toString();
+                watchedY = centerY(tile);
+            }
+        }
+        const auto watchedNow = [&]() -> double {
+            for (const auto &tile : tiles())
+                if (tile->property("contentKey").toString() == watched)
+                    return centerY(tile);
+            return -1e6;
+        };
+
+        int columnChanges = 0;
+        QObject guard;
+        const auto count = [&columnChanges] { ++columnChanges; };
+        connect(ui.backend->rowModel(), &chitra::PhotoRowModel::columnsChanged, &guard, count);
+        std::vector<std::unique_ptr<QSignalSpy>> sources;
+        for (const auto &tile : tiles())
+            sources.push_back(std::make_unique<QSignalSpy>(tile.data(), SIGNAL(sourceChanged(QUrl))));
+
+        auto *rest = area->findChild<QObject *>("widthSettleTimer");
+        QVERIFY(rest);
+        rest->setProperty("interval", 60000); // however slow this computer is, the width doesn't rest on the way
+        for (int width = 1485; width >= 1200; width -= 15) {
+            ui.window->resize(width, 740);
+            QTest::qWait(8);
+            QCOMPARE(area->property("computedColumns").toInt(), startCols);
+            const double used = startCols * (area->property("tileSize").toDouble() + area->property("tileGap").toDouble());
+            QVERIFY(std::abs(used - area->property("usableWidth").toDouble()) <= startCols + 6);
+            if (scrolled)
+                QVERIFY2(std::abs(watchedNow() - watchedY) < 24, qPrintable(QStringLiteral("%1 -> %2 at %3").arg(watchedY).arg(watchedNow()).arg(width)));
+            else
+                QVERIFY(list->property("atYBeginning").toBool());
+        }
+        QCOMPARE(columnChanges, 0);
+        for (const auto &spy : sources)
+            QCOMPARE(spy->count(), 0);
+
+        QSignalSpy scale(area, SIGNAL(visualScaleChanged()));
+        rest->setProperty("interval", 160);
+        QTRY_COMPARE(columnChanges, 1);
+        QTRY_VERIFY(!area->property("zoomBusy").toBool() && area->property("coverState").toInt() == 0);
+        QCOMPARE(scale.count() > 0, animations);
+        QCOMPARE(area->property("visualScale").toDouble(), 1.0);
+        QVariant fitting;
+        QVERIFY(QMetaObject::invokeMethod(area, "fittingColumns", Q_RETURN_ARG(QVariant, fitting)));
+        QCOMPARE(area->property("computedColumns").toInt(), fitting.toInt());
+        QVERIFY(fitting.toInt() < startCols);
+        QTRY_COMPARE(area->property("settledDecodePixels").toInt(), area->property("targetDecodePixels").toInt());
+        QCOMPARE(columnChanges, 1);
+        if (scrolled)
+            QVERIFY2(std::abs(watchedNow() - watchedY) < area->property("tileSize").toDouble() * 1.5, qPrintable(QStringLiteral("%1 -> %2").arg(watchedY).arg(watchedNow())));
+        else
+            QVERIFY(list->property("atYBeginning").toBool());
+        ui.verifyTileRenderedColor(scrolled ? watched : tiles().constFirst()->property("contentKey").toString(), isGreenPixel, "photo after the drag");
+
+        // Photos of less than two thirds of their size don't wait for the width to rest.
+        QTRY_VERIFY(area->property("heldColumns").toInt() > 0);
+        rest->setProperty("interval", 60000);
+        ui.window->resize(760, 740);
+        QTRY_COMPARE(columnChanges, 2);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // With a GPU, a picture of the old layout covers a column change: no frame of a zoom step or of
+    // the fit after a width change shows a tile without its photo. In Days, where a heading's row can
+    // come to hold tiles that have no picture to keep, and where gaps in the old layout must not show
+    // the new one loading. The photos keep their brightness through the fade.
+    void columnChangesNeverShowEmptyTiles() {
+        UiHarness ui;
+        QVERIFY(ui.init("column-cover", "en", false, seedMultiYearCatalog));
+        auto *area = named(ui.root, "gridArea");
+        auto *list = named(ui.root, "gridList");
+        QVERIFY(area && list);
+        ui.window->resize(1300, 740);
+        QTRY_VERIFY(area->property("heldColumns").toInt() > 0 && !area->property("zoomBusy").toBool());
+        if (!area->property("canCover").toBool())
+            QSKIP("the software renderer has no cover");
+        QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, ui.backend->rowModel()->rowCount() / 2), Q_ARG(int, 0));
+        settle(ui.window);
+        const QColor empty(ui.theme->property("colors").toMap().value("lighter_background").toString());
+        QVERIFY(empty.isValid());
+        double brightest = 0; // of the photos' green in the frame emptyShare() looked at
+        const auto emptyShare = [&] {
+            const QImage frame = grabScene(ui.window);
+            const QRectF grid = ui.root->mapRectFromItem(list->parentItem(), QRectF(list->x() + 4, list->y() + 4,
+                list->width() - 8, list->height() - 8));
+            int found = 0, all = 0;
+            std::vector<int> greens;
+            for (double y = grid.top(); y < grid.bottom(); y += 7) {
+                for (double x = grid.left(); x < grid.right(); x += 7, ++all) {
+                    const QColor c = frame.pixelColor((QPointF(x, y) * frame.devicePixelRatio()).toPoint());
+                    found += std::abs(c.red() - empty.red()) < 4 && std::abs(c.green() - empty.green()) < 4
+                        && std::abs(c.blue() - empty.blue()) < 4;
+                    greens.push_back(c.green());
+                }
+            }
+            std::nth_element(greens.begin(), greens.end() - int(greens.size()) / 5, greens.end());
+            brightest = *(greens.end() - int(greens.size()) / 5);
+            return double(found) / all;
+        };
+        QTRY_VERIFY(emptyShare() < 0.005); // a few pixels of the headings have that colour
+        QCOMPARE(brightest, 128.0);
+        const auto changesColumnsCovered = [&](const std::function<void()> &change) {
+            const int before = area->property("computedColumns").toInt();
+            change();
+            QElapsedTimer clock;
+            clock.start();
+            double most = 0, dimmest = 255;
+            int covered = 0;
+            while (clock.elapsed() < 3000) {
+                // Before the change, a jump in width can bring in a row of new photos, which load.
+                const double share = emptyShare();
+                if (area->property("coverState").toInt() != 0 || area->property("computedColumns").toInt() != before) {
+                    covered += area->property("coverState").toInt() > 1;
+                    most = std::max(most, share);
+                    dimmest = std::min(dimmest, brightest);
+                }
+                QCoreApplication::processEvents();
+                if (area->property("computedColumns").toInt() != before && area->property("coverState").toInt() == 0
+                    && !area->property("zoomBusy").toBool())
+                    break;
+            }
+            QVERIFY(area->property("computedColumns").toInt() != before);
+            QVERIFY(covered > 1);
+            QCOMPARE(area->property("coverState").toInt(), 0);
+            QVERIFY(!named(ui.root, "gridCover")->isVisible());
+            QVERIFY2(most < 0.02, qPrintable(QStringLiteral("%1 of a frame was empty tiles").arg(most)));
+            QVERIFY2(dimmest > 120, qPrintable(QStringLiteral("the photos dimmed to %1").arg(dimmest)));
+        };
+        changesColumnsCovered([&] { pressChar(ui.window, '-'); });
+        changesColumnsCovered([&] { pressChar(ui.window, '+'); });
+        ui.window->resize(1310, 740);
+        if (QTest::qWaitFor([&] { return ui.window->width() == 1310; }, 500)) // not in a tiled window
+            changesColumnsCovered([&] { ui.window->resize(1800, 740); });
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A column change waits for the cover's picture. This says when it is there: every step made
+    // meanwhile counts once, and a jump, an opened photo or a picture that never comes doesn't lose
+    // one or leave the cover behind.
+    void changesWaitingForTheCoverAreMadeOnce() {
+        if (!isOffscreenPlatform())
+            QSKIP("a GPU takes the picture itself: columnChangesNeverShowEmptyTiles");
+        UiHarness ui;
+        QVERIFY(ui.init("cover-steps", "en", false, seedMultiYearCatalog));
+        auto *area = named(ui.root, "gridArea");
+        auto *list = named(ui.root, "gridList");
+        QVERIFY(area && list);
+        ui.window->resize(1300, 740);
+        QTRY_VERIFY(area->property("heldColumns").toInt() > 0 && !area->property("zoomBusy").toBool());
+        area->setProperty("coverSupported", true);
+        auto *model = ui.backend->rowModel();
+        const auto stepped = [&](int cols, int dir) {
+            return ui.backend->steppedGridColumns(cols, dir, area->property("minColumns").toInt(),
+                                                  area->property("maxColumns").toInt(), area->property("autoColumns").toInt());
+        };
+        const auto state = [&] { return area->property("coverState").toInt(); };
+        const auto rested = [&] { return state() == 0 && !named(ui.root, "gridCover")->property("item").value<QObject *>() && !area->property("zoomBusy").toBool(); };
+
+        // Not a key press, which can let a frame through; and no picture but the one this test reports.
+        const auto step = [&](int dir) {
+            QMetaObject::invokeMethod(area, "stepZoom", Q_ARG(QVariant, dir), Q_ARG(QVariant, -1), Q_ARG(QVariant, -1), Q_ARG(QVariant, false));
+            if (auto *picture = named(ui.root, "gridPicture"))
+                picture->setProperty("sourceItem", QVariant::fromValue<QQuickItem *>(nullptr));
+        };
+
+        const int start = model->columns();
+        const int one = stepped(start, -1), two = stepped(one, -1);
+        step(-1);
+        step(-1);
+        QCOMPARE(state(), 1);
+        QCOMPARE(model->columns(), start);
+        QVERIFY(QMetaObject::invokeMethod(area, "coverCaptured"));
+        QCOMPARE(model->columns(), two);
+        QVERIFY(state() > 1);
+        // A click on the picture isn't one on the photo that is now under it.
+        const auto clickAPhoto = [&] {
+            const QPointF at = list->mapToScene(QPointF(30, list->height() * 0.5));
+            QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, at.toPoint());
+        };
+        ui.backend->setFocusedIndex(0);
+        clickAPhoto();
+        // Nor does a drag take that one along.
+        ui.backend->setDragLauncher([](const QList<QUrl> &, const QImage &) {});
+        QObject *handler = nullptr;
+        for (QQuickItem *above = list; above && !handler; above = above->parentItem())
+            handler = above->findChild<QObject *>("gridTileDrag");
+        QVERIFY(handler);
+        QSignalSpy drags(handler, SIGNAL(activeChanged()));
+        const auto dragAPhoto = [&] {
+            const QPoint from = list->mapToScene(QPointF(30, list->height() * 0.5)).toPoint();
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, from);
+            QTest::mouseMove(ui.window, from + QPoint(80, 40));
+            QTest::mouseMove(ui.window, from + QPoint(120, 60));
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, from + QPoint(120, 60));
+        };
+        dragAPhoto();
+        QCOMPARE(drags.count(), 0);
+        QVERIFY(state() > 1);
+        QCOMPARE(ui.backend->focusedIndex(), 0);
+        QTRY_VERIFY(rested());
+        QCOMPARE(model->columns(), two);
+        clickAPhoto();
+        QTRY_VERIFY(ui.backend->focusedIndex() > 0);
+        dragAPhoto();
+        QVERIFY(drags.count() > 0);
+        QTRY_VERIFY(!handler->property("active").toBool());
+
+        // No picture comes.
+        step(1);
+        QCOMPARE(model->columns(), two);
+        QTRY_COMPARE(model->columns(), one);
+        QTRY_VERIFY(rested());
+
+        // A jump finds its row in the new columns.
+        step(-1);
+        QCOMPARE(state(), 1);
+        QVERIFY(QMetaObject::invokeMethod(area, "jumpGridToYearMonth", Q_ARG(QVariant, 2019), Q_ARG(QVariant, 3), Q_ARG(QVariant, QString())));
+        QCOMPARE(model->columns(), two);
+        settle(ui.window);
+        int top = -1;
+        QMetaObject::invokeMethod(list, "indexAt", Q_RETURN_ARG(int, top), Q_ARG(double, 16.0), Q_ARG(double, list->property("contentY").toDouble() + 8));
+        QCOMPARE(model->localDayAt(model->assetIndexAt(top + 1, 0)), 20190315);
+        QTRY_VERIFY(rested());
+
+        // So does a key: End shows the last photo, and Home the first.
+        const auto inView = [&](int asset) {
+            const int row = model->rowForAssetIndex(asset);
+            QQuickItem *item = nullptr;
+            QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row));
+            const double top = list->property("contentY").toDouble();
+            return item && item->y() + item->height() > top && item->y() < top + list->height();
+        };
+        step(1);
+        QCOMPARE(state(), 1);
+        ui.backend->moveFocusEnd();
+        QCOMPARE(model->columns(), one);
+        settle(ui.window);
+        QVERIFY(inView(model->totalAssets() - 1));
+        QTRY_VERIFY(rested());
+        QVERIFY(inView(model->totalAssets() - 1));
+        step(-1);
+        QCOMPARE(state(), 1);
+        ui.backend->moveFocusHome();
+        QCOMPARE(model->columns(), two);
+        settle(ui.window);
+        QVERIFY(inView(0));
+        QTRY_VERIFY(rested());
+
+        // Going back shows the photo that was at the top, not the focused one of its row: with a column
+        // less, the last of a day's six photos moves to a row of its own.
+        const auto stepNow = [&](int dir, int columns) {
+            step(dir);
+            QVERIFY(QMetaObject::invokeMethod(area, "coverCaptured"));
+            QCOMPARE(model->columns(), columns);
+            QTRY_VERIFY(rested());
+        };
+        QCOMPARE(one, 6);
+        stepNow(1, one);
+        int row = model->rowCount() / 2;
+        while (row < model->rowCount() && model->assetIndexAt(row, 5) < 0)
+            ++row;
+        const int leading = model->assetIndexAt(row, 0);
+        QVERIFY(leading >= 0);
+        ui.backend->setFocusedIndex(leading + 5);
+        step(1);
+        QCOMPARE(state(), 1);
+        QVariant now;
+        QVERIFY(QMetaObject::invokeMethod(area, "settleColumns", Q_RETURN_ARG(QVariant, now), Q_ARG(QVariant, row), Q_ARG(QVariant, false)));
+        QCOMPARE(state(), 0);
+        QCOMPARE(model->columns(), start);
+        QCOMPARE(now.toInt(), model->rowForAssetIndex(leading));
+        QVERIFY(now.toInt() != model->rowForAssetIndex(leading + 5));
+        QTRY_VERIFY(rested());
+        stepNow(-1, one);
+        stepNow(-1, two);
+
+        // A pinch starts from the step just made, without the picture.
+        step(1);
+        QCOMPARE(state(), 1);
+        QVERIFY(QMetaObject::invokeMethod(area, "beginZoomGesture"));
+        QCOMPARE(state(), 0);
+        QCOMPARE(model->columns(), one);
+        QTRY_VERIFY(rested());
+        stepNow(-1, two);
+
+        // A photo opened in the same moment.
+        step(1);
+        QCOMPARE(state(), 1);
+        ui.backend->openViewer(0);
+        QTRY_COMPARE(model->columns(), one);
+        QTRY_VERIFY(rested());
+        ui.backend->closeViewer();
+        QTRY_VERIFY(area->property("canCover").toBool());
+
+        // Steps still waiting when another view is picked aren't made there.
+        step(-1);
+        step(-1);
+        QCOMPARE(state(), 1);
+        ui.backend->setGridGranularity("months");
+        QTRY_VERIFY(rested());
+        QTest::qWait(50);
+        QCOMPARE(ui.backend->gridGranularity(), QString("months"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // A step to the count that fits by itself keeps the zoom as it is, which must not leave the columns
+    // that a width change holds.
+    void zoomStepWhileTheWidthChangesIsMade() {
+        UiHarness ui;
+        QVERIFY(ui.init("step-in-hold", "en", false, seedMultiYearCatalog));
+        auto *area = named(ui.root, "gridArea");
+        QVERIFY(area);
+        area->setProperty("coverSupported", false);
+        ui.window->resize(1500, 740);
+        QTRY_VERIFY(area->property("heldColumns").toInt() > 0 && !area->property("zoomBusy").toBool());
+        area->findChild<QObject *>("widthSettleTimer")->setProperty("interval", 60000);
+        const int held = area->property("computedColumns").toInt();
+        const auto fitting = [&] {
+            QVariant n;
+            QMetaObject::invokeMethod(area, "fittingColumns", Q_RETURN_ARG(QVariant, n));
+            return n.toInt();
+        };
+        for (int width = 1490; fitting() == held && width > 1100; width -= 10) {
+            ui.window->resize(width, 740);
+            QTest::qWait(10);
+        }
+        QCOMPARE(fitting(), held - 1);
+        QCOMPARE(area->property("computedColumns").toInt(), held);
+        QMetaObject::invokeMethod(area, "stepZoom", Q_ARG(QVariant, 1), Q_ARG(QVariant, -1), Q_ARG(QVariant, -1), Q_ARG(QVariant, false));
+        QCOMPARE(area->property("computedColumns").toInt(), held - 1);
+    }
+
+    // A view without the timeline (photos of one month) is wider. Opening it, or leaving it, lays its
+    // photos out in the right columns at once: they stretch only while the pane itself is resized.
+    void openingAOneMonthAlbumLaysOutOnce() {
+        UiHarness ui;
+        const auto seed = [](const QString &data, const QString &root) {
+            return seedMultiYearCatalog(data, root)
+                && execCatalog(data, "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'al', 'album', 'March');"
+                                     "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT source_id, 'al', asset_id "
+                                     "FROM assets WHERE local_day = 20190315;");
+        };
+        QVERIFY(ui.init("one-month-album", "en", false, seed));
+        auto *area = named(ui.root, "gridArea");
+        QVERIFY(area);
+        const auto fits = [&](double usable) {
+            return ui.backend->computeGridLayout(false, usable, ui.window->screen()->size().width(), ui.window->devicePixelRatio(), 1.0)
+                .value("columns").toInt();
+        };
+        // A width where the timeline's makes the difference.
+        QTRY_VERIFY(area->property("heldColumns").toInt() > 0 && area->property("scrubberWidth").toInt() > 0);
+        const int timeline = area->property("scrubberWidth").toInt();
+        const int around = ui.window->width() - area->property("usableWidth").toInt();
+        int usable = 900;
+        while (usable < 1200 && fits(usable) == fits(usable + timeline))
+            ++usable;
+        usable += timeline / 2; // clear of the edge
+        ui.window->resize(usable + around, 740);
+        QTRY_COMPARE(area->property("usableWidth").toInt(), usable);
+        QTRY_VERIFY(!area->property("zoomBusy").toBool() && area->property("computedColumns").toInt() == fits(usable));
+        const int library = area->property("computedColumns").toInt();
+        const int album = fits(usable + timeline);
+        QVERIFY(album > library);
+        QSignalSpy columns(ui.backend->rowModel(), &chitra::PhotoRowModel::columnsChanged);
+        QSignalSpy tiles(area, SIGNAL(tileSizeChanged()));
+        ui.backend->openAlbum("icloud", "al");
+        QTRY_COMPARE(area->property("scrubberWidth").toInt(), 0);
+        QCOMPARE(area->property("computedColumns").toInt(), album);
+        QTest::qWait(400);
+        QCOMPARE(columns.count(), 1);
+        QCOMPARE(tiles.count(), 1);
+        ui.backend->setView("all");
+        QTRY_VERIFY(area->property("scrubberWidth").toInt() > 0);
+        QCOMPARE(area->property("computedColumns").toInt(), library);
+        QTest::qWait(400);
+        QCOMPARE(columns.count(), 2);
+        QCOMPARE(tiles.count(), 2);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void gridPreviewRemainsVisibleDuringDelayedThumbnail_data() {
         QTest::addColumn<bool>("light");
         QTest::newRow("dark") << false;
@@ -2309,6 +2744,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         auto *gridList = named(ui.root, "gridList");
         auto *hud = named(ui.root, "gridZoomHud");
         QVERIFY(gridArea && gridList && hud);
+        gridArea->setProperty("coverSupported", false); // with a GPU, columns would change a frame later
 
         chitra::PhotoRowModel *model = ui.backend->rowModel();
         QSignalSpy resets(model, &QAbstractItemModel::modelReset);
@@ -3398,6 +3834,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         settle(ui.window);
         auto *grid = named(ui.root, "gridList");
         auto *gridArea = named(ui.root, "gridArea");
+        gridArea->setProperty("coverSupported", false); // with a GPU, columns would change a frame later
         const auto center = [&](const QString &key) { return sceneRect(ui.visibleTile(key)).center().toPoint(); };
         const auto tickOn = [&](const QString &key) { return named(ui.visibleTile(key), "tileSelectTick"); };
         QVERIFY(!named(ui.root, "tileSelectTick"));
@@ -4433,6 +4870,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), fetch_assets=fetch)
         auto *gridArea = named(ui.root, "gridArea");
         auto *gridList = named(ui.root, "gridList");
         QVERIFY(gridArea && gridList);
+        gridArea->setProperty("coverSupported", false); // with a GPU, columns would change a frame later
 
         ui.backend->setGridGranularity("all");
         QTRY_VERIFY(ui.backend->rowModel()->denseMode());
