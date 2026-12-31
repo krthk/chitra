@@ -4,7 +4,7 @@
 #include "maptileprovider.h"
 #include "thumbimageprovider.h"
 
-// Records every tile the QML asks for (ids look like "dark/11/1817/1568") and answers at once with a
+// Records every tile the QML asks for (ids look like "dark/8/227/196") and answers at once with a
 // colour that tells the tiles apart. Requests arrive on Qt's image-reader thread.
 class RecordingMapTiles : public QQuickAsyncImageProvider {
 public:
@@ -1051,7 +1051,7 @@ private slots:
     }
 
     // The drawer's map asks only for the tiles around the photo's real position: never a tile for a
-    // position that is half old, half new while a switch updates the origin one axis at a time.
+    // position that is half old, half new, while a switch moves the map or the drawer's layout widens it.
     void infoDrawerMapRequestsOnlyTilesAroundThePhoto() {
         UiHarness ui;
         QVERIFY(ui.init("info-map-tiles", "en", false, [](const QString &dataDir, const QString &rootDir) {
@@ -1077,8 +1077,8 @@ private slots:
         const QString lisbonGps = gpsText();
         QTRY_VERIFY(map->isVisible() && map->width() > 200);
 
-        // Where a spot sits on the zoom 11 world, relative to the map item's top left.
-        const int n = 2048;
+        // Where a spot sits on the zoom 8 world, relative to the map item's top left.
+        const int n = 256;
         const auto originOf = [&](double lat, double lon) {
             const double rad = lat * M_PI / 180;
             return QPointF((lon + 180) / 360 * n * 256 - map->width() / 2,
@@ -1092,7 +1092,7 @@ private slots:
                 const int tx = int(std::floor(o.x() / 256)) + i % 3;
                 const int ty = int(std::floor(o.y() / 256)) + i / 3;
                 if (ty >= 0 && ty < n && tx * 256 - o.x() < map->width())
-                    ids.insert(QStringLiteral("dark/11/%1/%2").arg(((tx % n) + n) % n).arg(ty));
+                    ids.insert(QStringLiteral("dark/8/%1/%2").arg(((tx % n) + n) % n).arg(ty));
             }
             return ids;
         };
@@ -1108,7 +1108,7 @@ private slots:
         };
         const QSet<QString> lisbon = expectedAround(38.7139, -9.1334);
         const QSet<QString> tokyo = expectedAround(35.6762, 139.6503);
-        QCOMPARE(lisbon.size(), 4);
+        QCOMPARE(lisbon.size(), 2); // the next column starts just past the map's right edge
         QCOMPARE(tokyo.size(), 4);
         const auto requestedSet = [&] {
             const QStringList all = tiles->requests();
@@ -1128,7 +1128,7 @@ private slots:
             return loadingTiles(map) == 0 && !tiles->requests().isEmpty();
         };
 
-        // Opening the map requests the 4 tiles around Lisbon, each once.
+        // Opening the map requests the 2 tiles around Lisbon, each once.
         QTRY_VERIFY(tilesLoaded());
         QCOMPARE(requestedSet(), lisbon);
         QCOMPARE(tiles->requests().size(), lisbon.size());

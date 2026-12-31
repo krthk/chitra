@@ -257,7 +257,8 @@ Rectangle {
         property var spot: null
         signal loaded()
 
-        readonly property int zoom: 11
+        // Some 130 km across: the offline map has no streets, so closer up most places are a blank with a road or two.
+        readonly property int zoom: 8
         readonly property int tiles: Math.pow(2, zoom)
         // The part of the world in view, in pixels. One value, so a new spot or size changes all of it
         // at once: separate bindings would let a tile ask for a half-updated position in between. NaN

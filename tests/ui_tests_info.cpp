@@ -431,6 +431,28 @@ private slots:
         QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
     }
 
+    // The map reaches far enough to tell where a photo is: around one from the middle of Kauai is the island's coast.
+    void theMapShowsTheSurroundings() {
+        Faces f;
+        QVERIFY(f.open("info-map", [](const QString &dataDir) {
+            return execCatalog(dataDir, "UPDATE assets SET latitude = 22.05, longitude = -159.5;");
+        }));
+        QVERIFY(f.openPhoto("f0"));
+        const auto seaAround = [&] {
+            auto *map = named(f.ui.root, "infoMap");
+            const QImage frame = grabScene(f.ui.window);
+            const auto at = [&](qreal x, qreal y) {
+                return frame.pixelColor((map->mapToScene(QPointF(x, y)) * frame.devicePixelRatio()).toPoint());
+            };
+            const auto blueness = [](const QColor &c) { return c.blue() - c.red(); };
+            const int land = blueness(at(map->width() / 2 + 14, map->height() / 2));
+            return blueness(at(12, map->height() / 2)) > land + 8 && blueness(at(map->width() - 12, map->height() / 2)) > land + 8;
+        };
+        QTRY_VERIFY(seaAround());
+        QVERIFY(f.ui.snapshot("kauai"));
+        QVERIFY2(f.ui.warnings.isEmpty(), qPrintable(f.ui.warnings.join('\n')));
+    }
+
     // Where the camera looked, on the map, and the town's other photos: of that day and other years.
     void thePlaceShowsTheDirectionAndLeadsToOtherPhotos() {
         Faces f;
