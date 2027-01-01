@@ -202,11 +202,14 @@ public:
         write(m_dir.filePath("build.json"), QJsonDocument(all).toJson());
     }
     void holdBuild(bool on) {
+        QFile::remove(m_dir.filePath("held-build"));
         if (on)
             write(m_dir.filePath("hold-build"), "");
         else
             QFile::remove(m_dir.filePath("hold-build"));
     }
+    // Since then one has printed its lines and waits: it reads nothing more, and no other one starts.
+    bool isBuildHeld() const { return QFile::exists(m_dir.filePath("held-build")); }
     // Told to stop, it says "stopping", and "stopped" when it does.
     void holdStop(bool on) {
         if (on)
@@ -221,7 +224,7 @@ public:
         QByteArray fill = "BEGIN; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
                           "CREATE TABLE IF NOT EXISTS embeddings (source_id TEXT NOT NULL, asset_id TEXT NOT NULL, image_key INTEGER NOT NULL, "
                           "vector BLOB NOT NULL, PRIMARY KEY (source_id, asset_id));"
-                          "CREATE TABLE IF NOT EXISTS ocr (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL, state TEXT, rendition TEXT);"
+                          "CREATE TABLE IF NOT EXISTS ocr (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL, state TEXT, rendition TEXT, model TEXT);"
                           "CREATE VIRTUAL TABLE IF NOT EXISTS ocr_text USING fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');"
                           "CREATE TABLE IF NOT EXISTS face_photos (id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
                           "state TEXT NOT NULL, image_key INTEGER NOT NULL, model TEXT NOT NULL, rendition TEXT, medium_key TEXT, "
@@ -242,7 +245,7 @@ public:
             const QByteArray bytes = QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector)).toHex();
             const QByteArray row = QByteArray::number(i + 1), id = ids[i].toString().toUtf8();
             fill += "INSERT INTO embeddings (source_id, asset_id, image_key, vector) VALUES ('icloud', '" + id + "', 0, x'" + bytes + "');"
-                    "INSERT INTO ocr VALUES (" + row + ", 'icloud', '" + id + "', 'read', 'thumb');"
+                    "INSERT INTO ocr VALUES (" + row + ", 'icloud', '" + id + "', 'read', 'thumb', 'fake-ocr');"
                     "INSERT INTO ocr_text (rowid, text) VALUES (" + row + ", '" + kText + "');";
         }
         sql(fill + "COMMIT;");

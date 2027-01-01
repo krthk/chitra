@@ -1,6 +1,8 @@
 """Makes the library that tests/search_answers.json is about: `python3 search_library.py FOLDER` writes
 FOLDER/data and FOLDER/cache, with an image index built by the worker and the stand-in models of
-index_worker.py. The answers are what the worker itself said of it, before the app read the index (#560)."""
+index_worker.py. The answers are what the worker itself said of it, before the app read the index (#560). Since every
+photo's text is read (#993), those to words have the three videos too (r05, r25 and r45): added by looking in the
+index for the same words, not by asking the app."""
 import contextlib
 import io
 from pathlib import Path

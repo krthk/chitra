@@ -92,7 +92,7 @@ public:
     bool evidenceAround(const QString &description, qint64 row, QString *text);
     // Everything the index read in one photo (for `chitra info --ocr`, without starting the worker).
     struct PhotoText {
-        QString state;     // read, skipped, failed, waiting, or empty when not in ocr
+        QString state;     // read, failed, waiting, or empty when not in ocr
         QString rendition; // medium, original, thumb, or empty
         QString text;
         bool hasText = false;

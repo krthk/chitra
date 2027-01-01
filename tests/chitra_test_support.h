@@ -1667,6 +1667,23 @@ struct AutoIndexed {
     }
     QString state() const;
     QStringList asked() const { return worker->asked().replaceInStrings(QRegularExpression("^status .*"), "status"); }
+    // Waits for that while the worker is asked one thing after another: each start has kWorkerMs, as all of them can take
+    // longer than one may. Not for more than 30 of them: then it never ends.
+    template <typename Condition> bool comesTo(const Condition &condition) const {
+        for (int starts = 0; starts <= 30; ++starts) {
+            const qsizetype before = worker->asked().size();
+            if (!QTest::qWaitFor([&] { return condition() || worker->asked().size() > before; }, kWorkerMs))
+                return false;
+            if (condition())
+                return true;
+        }
+        return false;
+    }
+    // Whether the worker is asked this often, or these things and nothing else meanwhile.
+    bool asks(qsizetype times) const {
+        return comesTo([&] { return worker->asked().size() >= times; });
+    }
+    bool asks(const QStringList &all) const { return asks(all.size()) && asked() == all; }
     // Through the next sync, and what it leads to.
     bool sync();
     // What a run ends with that downloaded photos: `read` of them could be looked at.

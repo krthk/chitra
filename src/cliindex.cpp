@@ -22,6 +22,7 @@
 #include <csignal>
 #include <cstdio>
 #include <functional>
+#include <utility>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -151,6 +152,9 @@ QString timeLeft(const QJsonObject &progress) {
 // Build events as text. What repeats overwrites one line, and only on a terminal.
 class Progress {
 public:
+    // goesOn: more builds follow for the text that the last one left. fetches: after downloads.
+    explicit Progress(bool goesOn = false, bool fetches = false) : m_goesOn(goesOn), m_fetches(fetches) {}
+
     void show(const QJsonObject &e) {
         const QString kind = e.value(QStringLiteral("event")).toString();
         if (kind == QLatin1String("download")) {
@@ -200,8 +204,14 @@ public:
                          .arg(number(text, "read"))
                          .arg(text.value(QStringLiteral("seconds")).toDouble(), 0, 'f', 0));
             lineIfAny(text, "failed", QStringLiteral("The text in %1 could not be read"));
-            if (const qint64 left = readable(text); left > 0)
-                line(QStringLiteral("%1 are waiting to be read").arg(QLocale(QLocale::English).toString(left)));
+            if (const qint64 left = readable(text); left > 0) {
+                const bool others = text.value(QStringLiteral("others")).toInteger() > 0;
+                line((m_goesOn && text.value(QStringLiteral("more")).toBool() ? QStringLiteral("%1 more are read next; Ctrl+C keeps what is done")
+                      : m_goesOn && m_fetches && others                      ? QStringLiteral("%1 more are read after the downloads")
+                                                                             : QStringLiteral("%1 are waiting to be read"))
+                         .arg(QLocale(QLocale::English).toString(left)));
+            }
+            m_fetches = false; // this was the build before them
             lineIfAny(text, "no_image", QStringLiteral("%1 that seem to hold text have no image on this computer to read"));
             const QJsonObject faces = e.value(QStringLiteral("faces")).toObject();
             if (!faces.value(QStringLiteral("provider")).isNull() && !faces.isEmpty())
@@ -292,6 +302,8 @@ private:
         m_open = true;
     }
 
+    const bool m_goesOn;
+    bool m_fetches; // they are still to come
     const bool m_terminal = isatty(STDOUT_FILENO);
     bool m_open = false; // the cursor is behind an updated line
 };
@@ -313,8 +325,8 @@ void printStatus(const QJsonObject &s) {
         out(QStringLiteral("Previews:  %1 (indexed from a small preview; no thumbnail on this computer yet)").arg(number(s, "needs_thumbnail")));
     out(QStringLiteral("No image:  %1 (no thumbnail or preview of them is on this computer)").arg(number(s, "no_image")));
     const QJsonObject text = s.value(QStringLiteral("text")).toObject();
-    out(QStringLiteral("Text:      read in %1 (%2 from a thumbnail only), %3 waiting to be read (%4 of them for a larger image), "
-                       "%5 without an image, %6 unlikely to hold any, %7 unreadable")
+    out(QStringLiteral("Text:      read in %1 (%2 could be read better from a larger image), %3 waiting to be read (%4 of them for a "
+                       "larger image), %5 without an image, %6 without a thumbnail yet, %7 unreadable")
             .arg(number(text, "read"), number(text, "thumbnail_only"), number(text, "waiting"), number(text, "needs_larger"),
                  number(text, "no_image"), number(text, "skipped"), number(text, "failed")));
     const QJsonObject faces = s.value(QStringLiteral("faces")).toObject();
@@ -328,6 +340,55 @@ void printStatus(const QJsonObject &s) {
     if (index == QLatin1String("ok"))
         Progress().suggestFetch(s, true, true);
 }
+
+// Of builds that go on with the same photos, what is shown as text: as if it were one.
+class Sum {
+public:
+    // Empty: nothing, as more of them follow.
+    QJsonObject of(QJsonObject event) {
+        const QString kind = event.value(QStringLiteral("event")).toString();
+        if (kind == QLatin1String("start") && event.value(QStringLiteral("stage")).toString() == QLatin1String("text"))
+            return std::exchange(m_started, true) ? QJsonObject() : event;
+        if (kind != QLatin1String("done"))
+            return event;
+        for (const QString &part : {QStringLiteral("text"), QStringLiteral("faces")})
+            event[part] = with(m_before.value(part).toObject(), event.value(part).toObject());
+        event[QStringLiteral("removed")] = m_before.value(QStringLiteral("removed")).toInteger()
+                                           + event.value(QStringLiteral("removed")).toInteger();
+        m_before = {};
+        if (event.value(QStringLiteral("text"))[QLatin1String("more")].toBool() && event.value(QStringLiteral("provider")).isNull()) {
+            m_before = event; // nothing new indexed
+            return {};
+        }
+        return event;
+    }
+    // Of the builds that weren't shown, when no more come: the next was stopped or failed. Empty: of none.
+    QJsonObject rest() {
+        QJsonObject text = m_before.value(QStringLiteral("text")).toObject();
+        if (!m_before.isEmpty()) {
+            text[QStringLiteral("more")] = false;
+            m_before[QStringLiteral("text")] = text;
+        }
+        return std::exchange(m_before, {});
+    }
+
+private:
+    // What a build says it did, and those before it; what is left is as it says.
+    static QJsonObject with(const QJsonObject &before, QJsonObject now) {
+        if (before.isEmpty())
+            return now;
+        const auto of = [](const QJsonObject &part, const char *name) { return part.value(QLatin1String(name)).toDouble(); };
+        for (const char *name : {"read", "found", "seconds"})
+            now[QLatin1String(name)] = of(before, name) + of(now, name);
+        now[QStringLiteral("failed")] = of(before, "failed") - of(before, "later") + of(now, "failed"); // those it tried again count once
+        if (now.value(QStringLiteral("provider")).isNull())
+            now[QStringLiteral("provider")] = before.value(QStringLiteral("provider"));
+        return now;
+    }
+
+    bool m_started = false;
+    QJsonObject m_before; // the last that wasn't shown
+};
 
 volatile sig_atomic_t g_workerPid = 0;
 volatile sig_atomic_t g_stopped = 0;
@@ -385,7 +446,7 @@ int runWorker(const QStringList &arguments, Progress &progress, const ShowLine &
 // worker look at those again. `built` is the last event of that build, of the whole library. *goOn is
 // false when asking for more is of no use now. *summary is set to the fetch_done event, which the
 // caller shows: the faces are named after it, and it is the last line.
-int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, int limit, QStringList how, bool json,
+int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, int limit, const QStringList &how, bool json,
                 Progress &progress, const ShowLine &show, bool *goOn, QJsonObject *summary) {
     const bool thumbnails = what.tier == chitra::CacheTier::Thumb;
     const QString size = QLatin1String(what.size);
@@ -498,8 +559,6 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, i
                     || kind == QLatin1String("warning") || kind == QLatin1String("gpu_runtime_download")
                     || event.contains(QStringLiteral("error")))
                     show(text, event);
-                if (event.value(QStringLiteral("code")).toString() == QLatin1String("gpu_runtime"))
-                    how << QStringLiteral("--cpu"); // the GPU won't do for the next batch either
             }, &last);
             if (code != 0)
                 return code;
@@ -519,24 +578,27 @@ int fetchLarger(const Fetch &what, Fetcher &fetcher, const QJsonObject &built, i
 int runIndex(const QStringList &args) {
     const QString command = QStringLiteral("index");
     // --make-way is the app's (IndexJob): larger images leave a full cache before what the user opened.
-    // --no-names too: it fetches in steps, and names once they are done (AutoIndex). And --gentle, on battery.
-    CommandLine line(args, {"json", "cpu", "fetch", "fetch-thumbnails", "make-way", "no-names", "gentle"}, {"limit", "fetch-limit"});
+    // --no-names too: it fetches in steps, and does what comes last in a build once they are done (AutoIndex). And --once: it builds again itself, after
+    // whatever else there is by then. And --gentle, on battery.
+    CommandLine line(args, {"json", "cpu", "fetch", "fetch-thumbnails", "make-way", "no-names", "once", "gentle"}, {"limit", "fetch-limit"});
     if (const auto ended = line.parse(QStringLiteral(
             "Usage: chitra index [build] [--cpu] [--limit N] [--json]\n"
             "                    [--fetch] [--fetch-thumbnails] [--fetch-limit N]\n"
             "       chitra index status [--json]\n"
             "\n"
-            "Indexes what your photos show, for `chitra search --text` and `--like`, then reads the\n"
-            "text in screenshots and in photos that look like they hold some, for `--ocr`, and finds the\n"
-            "faces in photos, for `--person`. Run it again to add new photos; Ctrl+C stops it and keeps\n"
-            "what is done. Photos, and what is found in them, never leave this computer.\n"
+            "Indexes what your photos show, for `chitra search --text` and `--like`, reads the text in\n"
+            "them, for `--ocr`, and finds the faces, for `--person`. Screenshots and photos that look\n"
+            "like they hold text are read first, all others last: without a GPU that can take hours, and\n"
+            "all else is ready before. Run it again to add new photos; Ctrl+C stops it and keeps what is\n"
+            "done. Photos, and what is found in them, never leave this computer.\n"
             "\n"
             "The first run downloads the models (795 MB) and what runs them (380 MB, and 2.4 GB more\n"
             "with an NVIDIA GPU). It needs uv.\n"
             "\n"
             "  --cpu      Don't use the GPU\n"
-            "  --limit    Index at most this many photos, read the text in as many and look for faces\n"
-            "             in as many, newest first\n"
+            "  --limit    Index at most this many photos, read the text in as many that look like they hold\n"
+            "             some and in as many others, and look for faces in as many, newest first. It ends\n"
+            "             after that, or after two minutes of the others; `chitra index status` counts what is left\n"
             "  --json     One JSON object per line as it goes\n"
             "\n"
             "Many photos have only a small preview on this computer, or a thumbnail. These download\n"
@@ -598,7 +660,10 @@ int runIndex(const QStringList &args) {
     if (pipe2(g_stopPipe, O_CLOEXEC | O_NONBLOCK) != 0)
         return runtimeError(qt_error_string());
     const bool json = line.given("json");
-    Progress progress;
+    // A build reads the photos that don't look like they hold text only for a while, so that new ones, and here the
+    // downloads, don't wait for them (#993): more builds read the rest.
+    const bool goesOn = isBuild && limit == 0 && !line.given("once") && !line.given("no-names");
+    Progress progress(goesOn, fetching);
     const ShowLine show = [&](const QByteArray &text, const QJsonObject &event) {
         if (json) {
             std::fputs(text.constData(), stdout);
@@ -609,6 +674,9 @@ int runIndex(const QStringList &args) {
         } else if (isBuild) {
             progress.show(event);
         }
+        // Its software can't be installed, or it failed: it won't do for the builds that follow either.
+        if (event.value(QStringLiteral("code")).toString() == QLatin1String("gpu_runtime") && !how.contains(QStringLiteral("--cpu")))
+            how << QStringLiteral("--cpu");
     };
     QJsonObject last;
     // Only a build may download: status says what is here, also without a network.
@@ -625,26 +693,66 @@ int runIndex(const QStringList &args) {
         summary = {};
     };
     Fetcher fetcher(chitra::defaultBackendOptions(), line.given("make-way"));
+    bool newThumbnails = false;
     for (const Fetch &what : kFetches) {
         if (code == 0 && goOn && line.given(what.flag)) {
             showSummary();
             code = g_stopped ? kCancelled
                              : fetchLarger(what, fetcher, last, fetchLimit > 0 ? fetchLimit : what.defaultLimit,
                                            how, json, progress, show, &goOn, &summary);
+            newThumbnails |= what.tier == chitra::CacheTier::Thumb && summary.value(QStringLiteral("fetched")).toInteger() > 0;
         }
     }
     // The build before named nothing, and the photos looked at again lost the names of their faces if those changed:
     // they are named once, at the end. What went wrong comes after the fetch's summary, as the last line.
-    if (fetching && code == 0 && !g_stopped && !line.given("no-names")) {
-        QJsonObject named;
+    const bool naming = fetching && !line.given("no-names");
+    // The build that got no further with the text of the others is the last. With a fetch the build before left them all
+    // out, and there can be more among the thumbnails just downloaded.
+    const auto hasMore = [&last] { return last.value(QStringLiteral("text"))[QLatin1String("more")].toBool(); };
+    // With a limit it is one build, and only if that left nothing over for which the limit was too low: all else comes first.
+    const auto belowLimit = [&](const QJsonValue &part) {
+        qint64 tried = 0;
+        for (const char *name : {"indexed", "sharpened", "read", "failed"})
+            tried += part[QLatin1String(name)].toInteger();
+        return tried < limit;
+    };
+    const bool onceMore = limit > 0 && fetching && !line.given("once") && !line.given("no-names") && belowLimit(last)
+        && belowLimit(last.value(QStringLiteral("text"))) && belowLimit(last.value(QStringLiteral("faces")));
+    bool readsOn = (goesOn || onceMore)
+        && (newThumbnails || hasMore() || (fetching && last.value(QStringLiteral("text"))[QLatin1String("others")].toInteger() > 0));
+    if (code == 0 && !g_stopped && (naming || readsOn)) {
+        const char *failure = "Naming the faces failed";
         QList<std::pair<QByteArray, QJsonObject>> failed;
-        code = runWorker({QStringLiteral("name"), QStringLiteral("--json-progress")}, progress,
-                         [&](const QByteArray &text, const QJsonObject &event) {
-            if (event.contains(QStringLiteral("error")))
-                failed.append({text, event});
-            else if (event.value(QStringLiteral("event")).toString() != QLatin1String("done"))
-                show(text, event);
-        }, &named);
+        const auto run = [&](const QStringList &arguments, QJsonObject *last, const ShowLine &showEvent) {
+            return runWorker(arguments, progress, [&](const QByteArray &text, const QJsonObject &event) {
+                if (event.contains(QStringLiteral("error")))
+                    failed.append({text, event});
+                else
+                    showEvent(text, event);
+            }, last);
+        };
+        if (naming) {
+            QJsonObject named;
+            code = run({QStringLiteral("name"), QStringLiteral("--json-progress")}, &named, [&](const QByteArray &text, const QJsonObject &event) {
+                if (event.value(QStringLiteral("event")).toString() != QLatin1String("done"))
+                    show(text, event);
+            });
+        }
+        QStringList bounds;
+        if (onceMore)
+            bounds << QStringLiteral("--limit") << QString::number(limit);
+        Sum sum;
+        for (; code == 0 && readsOn; readsOn = goesOn && hasMore()) {
+            failure = "Reading the text in photos failed";
+            code = run(QStringList{QStringLiteral("build"), QStringLiteral("--json-progress")} << how << bounds, &last, [&](const QByteArray &text, const QJsonObject &event) {
+                if (json)
+                    show(text, event);
+                else if (const QJsonObject shown = sum.of(event); !shown.isEmpty())
+                    show(text, shown);
+            });
+        }
+        if (const QJsonObject rest = sum.rest(); !rest.isEmpty())
+            show({}, rest);
         showSummary();
         for (const auto &[text, event] : failed)
             show(text, event);
@@ -652,7 +760,7 @@ int runIndex(const QStringList &args) {
             const QJsonObject error{{QStringLiteral("error"),
                                      QJsonObject{{QStringLiteral("code"), code == kCancelled ? QStringLiteral("cancelled")
                                                                                              : QStringLiteral("internal")},
-                                                 {QStringLiteral("message"), QStringLiteral("Naming the faces failed")}}}};
+                                                 {QStringLiteral("message"), QLatin1String(failure)}}}};
             show(QJsonDocument(error).toJson(QJsonDocument::Compact) + '\n', error);
         }
     } else {

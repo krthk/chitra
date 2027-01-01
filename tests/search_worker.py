@@ -5,7 +5,7 @@ In the folder it is given: answers with answer.json ({"ids": [...], "scores": [.
 the photos: search_worker.h), through the worker's own serve(), as "embed --serve" does. There "garbled": true
 prints something else, "vector": V gives that one, "hang": TEXT never answers that one, "die": true ends it without an answer, helper-pids gets its process id, asked.jsonl has
 ["describe", TEXT] for each one, "answered" when that is answered, and "idle" in the folder is how many seconds it waits. Or, asked for its status, with status.json or, told to build (as the worker,
-or as `chitra index`), with the lines in build.json (each from a list: with its first, until the last), and waits while "hold-build" exists; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
+or as `chitra index`), with the lines in build.json (each from a list: with its first, until the last), and waits while "hold-build" exists, with the file "held-build" there once it does; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
 answer. Told to stop, it adds "stopped" to asked.jsonl, and ends as if it were done while "finishes-on-stop" exists."""
 from base64 import b64encode
 import json
@@ -81,6 +81,7 @@ if builds:
     for line in answer["lines"]:
         print(json.dumps(line), flush=True)
     while (folder / "hold-build").exists():
+        (folder / "held-build").touch()
         time.sleep(0.01)
     sys.exit(answer.get("exit", 0))
 held()

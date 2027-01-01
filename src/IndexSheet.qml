@@ -54,8 +54,10 @@ Item {
                 out.push({ name: "Gpu", text: qsTr("This can take a while in a large library.") })
             graphicsCard()
         } else {
-            if (plan.local)
+            if (plan.local && !(plan.onlyLast && plan.others))
                 out.push({ name: "What", text: qsTr("Chitra indexes the new photos on this computer.") })
+            if (plan.others)
+                out.push({ name: "Rest", text: qsTr("Chitra reads the text in the rest of your photos on this computer. This can take hours.") })
             // What is on this computer can be looked at all the same.
             const skipped = fetch > 0 && !connected
             if (skipped)

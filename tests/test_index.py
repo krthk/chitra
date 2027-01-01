@@ -20,7 +20,8 @@ import types
 import unittest
 from unittest import mock
 
-from index_worker import ROOT, WORKER, FakeImages, FakeModel, FakeReader, WorkerTest, chitra_index, gpu_problem, nvidia, vector
+from index_worker import (ROOT, WORKER, FakeFaceReader, FakeImages, FakeModel, FakeReader, WorkerTest, chitra_index, gpu_problem,
+                          nvidia, vector)
 
 
 class IndexTest(WorkerTest):
@@ -63,8 +64,8 @@ class IndexTest(WorkerTest):
         self.patch(FakeImages, "on_gpu", new=4)
         code, lines = self.run_worker("build", "--json-progress")
         self.assertEqual(code, 0, lines)
-        self.assertEqual([(e["event"], e.get("code")) for e in lines if e["event"] in ("start", "warning", "done")],
-                         [("start", None), ("warning", "gpu_runtime"), ("start", None), ("done", None)])
+        self.assertEqual([(e["event"], e.get("stage") or e.get("code")) for e in lines if e["event"] in ("start", "warning", "done")],
+                         [("start", "images"), ("warning", "gpu_runtime"), ("start", "faces"), ("start", "text"), ("done", None)])
         self.assertEqual((lines[0]["provider"], lines[-1]["provider"], lines[-1]["indexed"]), ("cuda", "fake", 14))
         self.assertEqual(self.library.indexed(), {f"p{i}" for i in range(14)})
         # The batch that failed goes to the CPU as it is; after it the CPU gets its own, smaller batches.
@@ -303,7 +304,7 @@ class IndexTest(WorkerTest):
         self.library.add("read", b"0 0 0 1", tier="preview")
         self.library.cache_image("icloud|read", "display", b"0 0 0 1\nTotal 30.66")
         self.build()
-        self.assertEqual([photo["state"] for photo in self.text("blurry", "read")], ["skipped", "read"])
+        self.assertEqual([photo["state"] for photo in self.text("blurry", "read")], ["waiting", "read"])
         self.library.cache_image("ck-blurry", "thumb", b"0 0 0 1\nBoarding pass")
         self.library.cache_image("ck-read", "thumb", b"1 0 0 0")  # no longer looks like it holds text
         done = self.build()
@@ -355,7 +356,7 @@ class IndexTest(WorkerTest):
             self.library.cache_image(f"ck-{name}", "thumb", b"0 0 0 1\nBoarding pass")
         done = self.build("--photo", "fetched")
         self.assertEqual((done["sharpened"], done["text"]["read"], done["text"]["skipped"]), (1, 1, 0))
-        self.assertEqual([photo["state"] for photo in self.text("fetched", "other")], ["read", "skipped"])
+        self.assertEqual([photo["state"] for photo in self.text("fetched", "other")], ["read", "waiting"])
         self.assertEqual(self.with_text("boarding"), ["fetched"])
 
     def test_a_build_of_some_photos_stopped_before_their_text_decides_on_it_when_run_again(self):
@@ -480,7 +481,7 @@ class IndexTest(WorkerTest):
         self.assertEqual({call.args[1] for call in read["Photo"].call_args_list}, {"p3", "p41"})
         self.assertEqual(read["Photo"].call_count, 2)
         self.assertLessEqual(read["Embedded"].call_count, 2 * 2)  # as the build begins, and to count what is left
-        self.assertLessEqual(read["ReadRow"].call_count, 2 * 8)  # each stage reads them again
+        self.assertLessEqual(read["ReadRow"].call_count, 2 * 9)  # each stage reads them again
 
     def test_a_build_of_some_photos_does_no_more_work_in_a_larger_library(self):
         names = [f"p{i}" for i in range(6)]
@@ -907,21 +908,23 @@ class IndexTest(WorkerTest):
         self.assertEqual(code, 0, lines)
         return lines[0]
 
-    def test_text_is_read_where_some_is_likely(self):
+    def test_every_photo_is_read_and_a_larger_image_wanted_where_text_is_likely(self):
         self.add_text("receipt", "GREEN MARKET\nTotal 30.66")
         self.library.add("beach", b"1 0 0 0\nhidden in the sand")
         self.library.add("screenshot", b"1 0 0 0\nBoarding at gate B17", media_kinds=1 << 7)
         self.add_text("hidden", "Total", is_hidden=1)
         done = self.build()
         self.assertEqual({k: done["text"][k] for k in ("read", "failed", "skipped", "waiting")},
-                         {"read": 2, "failed": 0, "skipped": 1, "waiting": 0})
+                         {"read": 3, "failed": 0, "skipped": 0, "waiting": 0})
         self.assertEqual(self.with_word("total"), ["receipt"])
         self.assertEqual(self.with_word("gate"), ["screenshot"])
-        self.assertEqual(self.with_word("sand"), [])
-        self.assertEqual(self.text("beach")[0]["state"], "skipped")
+        self.assertEqual(self.with_word("sand"), ["beach"])
+        self.assertEqual([(t["state"], t["rendition"]) for t in self.text("beach", "receipt")], [("read", "thumb"), ("read", "thumb")])
+        self.assertEqual(self.index("SELECT asset_id FROM ocr WHERE state = 'skipped'"), [("beach",)])  # its larger image isn't wanted
+        self.assertEqual(sorted(self.larger("medium")), ["receipt", "screenshot"])
         self.assertEqual(self.status()["text"],
-                         {"read": 2, "skipped": 1, "failed": 0, "waiting": 0, "needs_larger": 0, "no_image": 0, "thumbnail_only": 2,
-                          "larger_here": 0})
+                         {"read": 3, "skipped": 0, "failed": 0, "waiting": 0, "needs_larger": 0, "no_image": 0, "others": 0,
+                          "thumbnail_only": 2, "larger_here": 0})
 
     def test_the_whole_text(self):
         text = "\n".join(f"line {i} of the letter" for i in range(20)) + "\nYours sincerely\nMarta"
@@ -997,16 +1000,16 @@ class IndexTest(WorkerTest):
         self.model.embedded.clear()
         self.ocr.read.clear()
         text = self.build()["text"]
-        self.assertEqual((text["read"], text["skipped"], self.ocr.read), (1, 1, ["signature"]))
+        self.assertEqual((text["read"], self.ocr.read), (1, ["signature"]))  # chosen now, so read again; the beach isn't
         self.assertEqual((self.with_word("words"), self.with_word("signature")), (["text"], ["art"]))
-        self.assertEqual((self.status()["text"]["read"], self.status()["text"]["waiting"]), (2, 0))  # decided for good
+        self.assertEqual((self.status()["text"]["read"], self.status()["text"]["waiting"]), (3, 0))  # decided for good
         self.library.cache_image("icloud|text", "display", b"0 0 0 1\nmore words")  # what was read can still be improved
         self.build()
         self.assertEqual(self.text("text")[0]["text"], "more words")
         self.ocr.name, self.ocr.read = "better-ocr", []
-        self.assertEqual(self.status()["text"]["waiting"], 2)
+        self.assertEqual(self.status()["text"]["waiting"], 3)
         self.build()
-        self.assertEqual((self.ocr.read, self.model.embedded), (["more words", "signature"], []))
+        self.assertEqual((self.ocr.read, self.model.embedded), (["more words", "signature", "sand"], []))
         # Another revision of the same model has other vectors: the photos not read are decided on again.
         self.model.revision, self.ocr.read = "2", []
         (self.library.cache / f"thumbs/{chitra_index.key_hash('ck-beach')}.jpg").write_bytes(b"0 0 1 0\nsand")
@@ -1336,7 +1339,7 @@ class IndexTest(WorkerTest):
         self.library.add("no text", b"1 0 0 0\ntiny", tier="preview", capture_epoch_ms=5)
         self.library.add("nothing", None, media_kinds=1 << 7)  # a screenshot without any image: no download helps
         self.assertEqual(self.status()["text"], {"read": 0, "skipped": 0, "failed": 0, "waiting": 4, "needs_larger": 0,
-                                                 "no_image": 1, "thumbnail_only": 0, "larger_here": 0})  # not yet known to hold text
+                                                 "no_image": 1, "others": 0, "thumbnail_only": 0, "larger_here": 0})  # not yet known to hold text
         done = self.build()["text"]
         expected = {"skipped": 1, "waiting": 2, "needs_larger": 2, "no_image": 1, "thumbnail_only": 1}
         self.assertEqual({key: done[key] for key in expected}, expected)
@@ -1373,11 +1376,403 @@ class IndexTest(WorkerTest):
     def test_a_photo_found_to_be_a_screenshot_later_is_read(self):
         self.library.add("p", b"1 0 0 0\nBoarding pass")
         self.build()
-        self.assertEqual(self.text("p")[0]["state"], "skipped")
+        self.assertEqual(self.index("SELECT state FROM ocr"), [("skipped",)])
         self.library.sql("UPDATE assets SET media_kinds = 128")
         self.assertEqual(self.status()["text"]["waiting"], 1)
         self.build()
         self.assertEqual((self.with_word("boarding"), self.status()["text"]["read"]), (["p"], 1))
+
+    # The photos not chosen for their text (#993): all are read, last, and never want a larger image.
+
+    def add_other(self, asset: str, text: str, **columns) -> None:
+        """A photo that doesn't look like it holds text."""
+        self.library.add(asset, b"1 0 0 0\n" + text.encode(), **columns)
+
+    def assertNoTextWithoutARow(self):
+        self.assertEqual(self.index("SELECT rowid FROM ocr_text WHERE rowid NOT IN (SELECT id FROM ocr)"), [])
+
+    def test_a_photo_not_chosen_waits_for_its_thumbnail_and_never_for_a_larger_image(self):
+        self.add_other("shirt", "tiny", tier="preview")
+        idle = {"read": 0, "skipped": 1, "failed": 0, "waiting": 0, "needs_larger": 0, "no_image": 0, "others": 0,
+                "thumbnail_only": 0}
+        done = self.build()
+        self.assertEqual({key: done["text"][key] for key in idle}, idle)
+        self.assertEqual(self.status()["text"], {**idle, "larger_here": 0})  # so the app starts nothing for it
+        self.assertEqual((self.ocr.read, self.larger("medium")), ([], []))
+        self.assertEqual(self.larger("thumb"), ["shirt"])  # as ever, for its faces
+        self.library.cache_image("ck-shirt", "thumb", b"1 0 0 0\nMarathon 2019")
+        waiting = self.status()["text"]
+        self.assertEqual((waiting["waiting"], waiting["others"], waiting["needs_larger"]), (1, 1, 0))
+        self.assertEqual(self.build()["text"]["read"], 1)
+        self.assertEqual((self.with_word("marathon"), self.larger("medium")), (["shirt"], []))
+        self.assertEqual(self.status()["text"], {**idle, "read": 1, "skipped": 0, "larger_here": 0})
+
+    def test_a_photo_not_chosen_is_read_once_from_the_best_image_here(self):
+        self.add_other("opened", "blurry")
+        self.library.cache_image("icloud|opened", "display", b"1 0 0 0\nsharp")
+        self.add_other("later", "blurry")
+        self.build()
+        self.assertEqual([(t["text"], t["rendition"]) for t in self.text("opened", "later")], [("sharp", "medium"), ("blurry", "thumb")])
+        self.library.cache_image("icloud|later", "display", b"1 0 0 0\nsharp")
+        status = self.status()["text"]
+        self.assertEqual((status["waiting"], status["thumbnail_only"], status["larger_here"]), (0, 0, 0))
+        self.ocr.read.clear()
+        self.assertEqual((self.build()["text"]["read"], self.ocr.read), (0, []))
+
+    def test_photos_not_chosen_are_read_after_all_else(self):
+        self.add_text("receipt", "Total", capture_epoch_ms=1)
+        self.add_other("shirt", "Marathon", capture_epoch_ms=2)
+        done = []
+        for target, name, note in ((FakeReader, "read", lambda reader, image: image), (FakeFaceReader, "read", lambda *_: "faces"),
+                                   (chitra_index, "score_covers", lambda *_: "covers"), (chitra_index, "name_all_faces", lambda *_: "names")):
+            real = getattr(target, name)
+            self.patch(target, name, autospec=True, side_effect=lambda *args, real=real, note=note: done.append(note(*args)) or real(*args))
+        code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual((code, done), (0, ["Total", "faces", "faces", "covers", "names", "Marathon"]))
+        self.assertEqual([(e["stage"], e["total"], e["again"]) for e in lines if e["event"] == "start"],
+                         [("images", 2, 0), ("text", 1, 0), ("faces", 2, 0), ("text", 1, 0)])
+        self.assertEqual([(e["done"], e["total"]) for e in lines if e["event"] == "progress" and e["stage"] == "text"], [(1, 1), (1, 1)])
+        self.assertEqual((lines[-1]["text"]["read"], lines[-1]["text"]["provider"]), (2, "fake"))
+
+    def test_reading_photos_not_chosen_stops_and_resumes(self):
+        for i in range(5):
+            self.add_other(f"p{i}", f"word{i}", capture_epoch_ms=i)
+        for read, signum in enumerate((signal.SIGKILL, signal.SIGTERM), start=1):
+            run = subprocess.run([sys.executable, Path(__file__).with_name("index_worker.py"), "build", *self.library.args],
+                                 capture_output=True, env={**os.environ, "KILL_AFTER_TEXTS": f"{int(signum)}:1"}, timeout=60)
+            self.assertEqual(run.returncode, 130 if signum == signal.SIGTERM else -signum)
+            status = self.status()["text"]
+            self.assertEqual((status["read"], status["waiting"], status["needs_larger"]), (read, 5 - read, 0))
+        done = self.build("--limit", "1")["text"]
+        self.assertEqual((done["read"], done["waiting"], self.with_word("word")), (1, 2, ["p2", "p3", "p4"]))
+        self.build()
+        self.assertEqual(self.ocr.read, ["word2", "word1", "word0"])  # none twice
+
+    def test_a_build_of_some_photos_leaves_those_not_chosen_to_a_build_of_all(self):
+        self.add_other("shirt", "tiny", tier="preview")
+        self.build()
+        self.library.cache_image("ck-shirt", "thumb", b"1 0 0 0\nMarathon\nface 1 0 0 0")  # downloaded for its faces
+        done = self.build("--photo", "shirt")
+        self.assertEqual((done["faces"]["read"], done["text"]["read"], self.ocr.read), (1, 0, []))
+        self.assertEqual((done["text"]["waiting"], done["text"]["others"], done["text"]["more"]), (1, 1, False))
+        self.assertEqual((self.status()["text"]["waiting"], self.status()["text"]["others"]), (1, 1))
+        self.assertEqual((self.build()["text"]["read"], self.with_word("marathon")), (1, ["shirt"]))
+        self.assertEqual((self.status()["text"]["waiting"], self.status()["text"]["others"]), (0, 0))
+
+    def test_a_build_that_others_follow_leaves_those_not_chosen_to_the_last(self):
+        self.add_other("shirt", "Marathon")
+        self.add_text("receipt", "Total")
+        done = self.build("--no-names")["text"]
+        self.assertEqual((done["read"], done["waiting"], done["others"], done["more"], self.ocr.read), (1, 1, 1, False, ["Total"]))
+        self.assertEqual((self.build()["text"]["read"], self.with_word("marathon"), self.status()["text"]["others"]), (1, ["shirt"], 0))
+
+    def test_a_build_reads_photos_not_chosen_for_a_while_and_the_next_goes_on(self):
+        for i in range(3):
+            self.add_other(f"p{i}", f"word{i}", capture_epoch_ms=i)
+            self.add_text(f"sign{i}", f"sign{i}", capture_epoch_ms=i)
+        self.patch(chitra_index, "OTHERS_SECONDS", new=0)
+        left = []
+        for _ in range(4):
+            done = self.build()["text"]
+            left.append((done["read"], done["waiting"], done["others"], done["needs_larger"], done["more"]))
+            self.assertEqual(self.status()["text"]["others"], done["others"])
+        self.assertEqual(left, [(4, 2, 2, 0, True), (1, 1, 1, 0, True), (1, 0, 0, 0, False), (0, 0, 0, 0, False)])  # the chosen all at once
+        self.assertEqual(self.ocr.read, ["sign2", "sign1", "sign0", "word2", "word1", "word0"])
+
+    def test_a_build_that_gets_no_further_asks_for_no_other(self):
+        for i in range(3):
+            self.add_other(f"p{i}", f"word{i}", capture_epoch_ms=i)
+        self.patch(chitra_index, "OTHERS_SECONDS", new=0)
+        with mock.patch.object(FakeReader, "read", side_effect=chitra_index.ReadFailed("no memory")):
+            done = self.build()["text"]
+        self.assertEqual((done["read"], done["failed"], done["others"], done["more"]), (0, 1, 3, False))
+        self.add_other("damaged", "damaged", capture_epoch_ms=9)  # it isn't tried again, so the next one does get further
+        done = self.build()["text"]
+        self.assertEqual((done["read"], done["failed"], done["others"], done["more"]), (0, 1, 3, True))
+
+    def gpu_runtime(self, downloaded: bool, **does) -> list[str]:
+        """A GPU whose software is here or not. What a build does about it, `does` taking the place of a "download" or "restart"."""
+        done = []
+        self.model.gpu_runtime = True
+        self.patch(chitra_index, "gpu_problem", return_value=None)
+        self.patch(chitra_index, "uv_path", return_value="uv")
+        self.patch(chitra_index, "gpu_runtime_downloaded", return_value=downloaded)
+        for target, name in ((chitra_index.subprocess, "run"), (chitra_index.os, "execve")):
+            what = {"run": "download", "execve": "restart"}[name]
+            self.patch(target, name, side_effect=lambda *_, what=what, **__: (
+                done.append(what), does.get(what, lambda: None)(), mock.Mock(returncode=0))[-1])
+        return done
+
+    def test_a_restart_on_the_gpu_for_photos_not_chosen_comes_before_the_faces_are_named(self):
+        self.add_other("shirt", "Marathon")
+        self.build()
+        self.index("UPDATE ocr SET model = NULL, rendition = NULL")
+        done = self.gpu_runtime(downloaded=False)
+        self.patch(chitra_index, "name_all_faces", side_effect=lambda *_: done.append("names"))
+        self.build()
+        self.assertEqual((done, self.ocr.read), (["download", "restart", "names"], ["Marathon", "Marathon"]))
+        done.clear()
+        self.build()  # with none left to read nothing needs the GPU
+        self.assertEqual(done, ["names"])
+
+    def test_a_restart_on_the_gpu_for_photos_not_chosen_comes_before_the_rest_of_the_build(self):
+        self.add_other("shirt", "Marathon")
+        self.build()
+        self.index("UPDATE ocr SET model = NULL, rendition = NULL")
+        done = self.gpu_runtime(downloaded=True, restart=mock.Mock(side_effect=chitra_index.Cancelled))  # it doesn't return
+        with mock.patch.object(chitra_index, "embedded_rows") as rest:  # all of it is done again after the restart, in every build
+            self.assertFails("cancelled", "build", "--json-progress")
+        rest.assert_not_called()
+        self.assertEqual(done, ["restart"])
+
+    def test_text_of_an_edited_photo_leaves_before_the_gpu_software_is_downloaded(self):
+        self.add_other("shirt", "Marathon")
+        self.add_other("edited", "secret")
+        self.build()
+        self.index("UPDATE ocr SET model = NULL, rendition = NULL WHERE asset_id = 'shirt'")
+        self.library.sql("UPDATE masters SET thumb_checksum = 'ck-2' WHERE master_id = 'm-edited'")
+        self.assertEqual(self.with_word("secret"), ["edited"])
+        done = self.gpu_runtime(downloaded=False, download=mock.Mock(side_effect=chitra_index.Cancelled))
+        self.assertFails("cancelled", "build", "--json-progress")
+        self.assertEqual((done, self.with_word("secret")), (["download"], []))
+
+    def test_gpu_software_that_cannot_be_used_is_said_once(self):
+        self.add_text("receipt", "Total")
+        self.add_other("shirt", "Marathon")
+        self.gpu_runtime(downloaded=False)
+        for name, options, said in (("run", {"return_value": mock.Mock(returncode=1)}, "The GPU runtime couldn't be installed"),
+                                    ("uv_path", {"return_value": None}, "uv not found")):
+            with self.subTest(said), mock.patch.object(chitra_index.subprocess if name == "run" else chitra_index, name, **options):
+                code, lines = self.run_worker("build", "--json-progress")
+                warnings = [(e["code"], e["message"]) for e in lines if e["event"] == "warning"]
+                self.assertEqual((code, warnings), (0, [("gpu_runtime", f"{said}, using the CPU")]))
+                self.index("UPDATE ocr SET model = NULL, rendition = NULL")  # only the other is to be read again
+
+    def test_a_gpu_that_fails_at_text_is_not_tried_again_for_the_others(self):
+        self.add_text("receipt", "Total")
+        self.add_other("shirt", "Marathon")
+        self.patch(chitra_index, "gpu_problem", return_value=None)
+        real = FakeReader.read
+
+        def read(reader, image):
+            if reader.provider == "cuda":
+                raise RuntimeError("out of memory")
+            return real(reader, image)
+        self.patch(FakeReader, "read", autospec=True, side_effect=read)
+        code, lines = self.run_worker("build", "--json-progress")
+        self.assertEqual((code, sum(e.get("code") == "gpu_runtime" for e in lines), self.ocr.read), (0, 1, ["Total", "Marathon"]))
+
+    def test_a_gpu_that_fails_at_photos_or_faces_is_not_tried_for_the_others(self):
+        for fake, method in ((FakeImages, "embed"), (FakeFaceReader, "read")):
+            with self.subTest(method):
+                self.add_other(method, "Marathon\nface 1 0 0 0")
+                real = getattr(fake, method)
+
+                def fails(model, images, real=real):
+                    if model.provider == "cuda":
+                        raise RuntimeError("out of memory")
+                    return real(model, images)
+                with mock.patch.object(chitra_index, "gpu_problem", return_value=None), \
+                        mock.patch.object(fake, method, autospec=True, side_effect=fails):
+                    code, lines = self.run_worker("build", "--json-progress")
+                self.assertEqual((code, sum(e.get("code") == "gpu_runtime" for e in lines)), (0, 1))
+                self.assertEqual((lines[-1]["text"]["read"], lines[-1]["text"]["provider"]), (1, "fake"))
+
+    def test_the_time_asleep_counts_for_how_long_photos_not_chosen_are_read(self):
+        for i in range(3):
+            self.add_other(f"p{i}", f"word{i}")
+        clock = iter([1000.0])  # the computer sleeps while the first is read
+        self.patch(chitra_index.time, "clock_gettime", side_effect=lambda which: next(clock, 1000.0 + chitra_index.OTHERS_SECONDS))
+        done = self.build()["text"]
+        self.assertEqual((done["read"], done["others"], done["more"]), (1, 2, True))
+
+    def test_a_build_that_others_follow_counts_the_rest_without_their_files(self):
+        for i in range(4):
+            self.add_other(f"p{i}", f"word{i}", capture_epoch_ms=i)
+        self.add_other("gone", "Marathon", capture_epoch_ms=-1)  # the last
+        self.patch(chitra_index, "OTHERS_SECONDS", new=0)
+        self.build()
+        (self.library.cache / f"thumbs/{chitra_index.key_hash('ck-gone')}.jpg").unlink()
+        said = []
+        while not said or said[-1][1]:
+            done = self.build()["text"]
+            said.append((done["others"], done["more"]))
+        self.assertEqual(said, [(3, True), (2, True), (0, False)])  # so "gone" doesn't keep it going
+
+    def test_a_build_looks_for_the_files_of_few_photos_not_chosen(self):
+        for i in range(30):
+            self.add_other(f"p{i:02}", f"word{i}", capture_epoch_ms=i)
+        self.patch(chitra_index, "OTHERS_SECONDS", new=0)
+        self.build()
+        looked = self.patch(chitra_index, "files_to_read", side_effect=chitra_index.files_to_read)
+        self.patch(chitra_index, "text_known", return_value=chitra_index.Counter())  # it counts all of them, at the end
+        self.assertEqual(self.build()["text"]["read"], 1)
+        again = [call for call in looked.call_args_list if call.args[3]]  # the others are for the faces, which are known
+        self.assertLess(len(again), 10)
+
+    def test_the_photos_not_chosen_are_counted_by_what_the_catalog_says_is_here(self):
+        self.add_other("here", "Marathon", capture_epoch_ms=1)
+        self.add_other("gone", "Marathon", capture_epoch_ms=2)
+        self.add_other("small", "tiny", tier="preview", capture_epoch_ms=3)
+        (self.library.cache / f"thumbs/{chitra_index.key_hash('ck-gone')}.jpg").unlink()
+        self.library.cache_image("ck-gone", "preview", b"1 0 0 0")
+        code, lines = self.run_worker("build", "--json-progress")
+        said = [(e["event"], e.get("done"), e["total"]) for e in lines if e.get("stage") == "text"]
+        self.assertEqual((code, said), (0, [("start", None, 2), ("progress", 1, 2)]))  # "gone" is missed once it comes up
+        self.assertEqual({key: lines[-1]["text"][key] for key in ("read", "failed", "others", "more")},
+                         {"read": 1, "failed": 0, "others": 0, "more": False})
+        self.assertEqual(self.build()["text"]["provider"], None)  # nothing starts for it alone
+
+    def test_a_build_says_which_failures_the_next_one_tries_again(self):
+        self.add_text("receipt", "damaged\nface 1 0 0 0")
+        self.add_other("shirt", "damaged\nface 1 0 0 0")
+        done = self.build()
+        self.assertEqual([(done[part]["failed"], done[part]["later"]) for part in ("text", "faces")], [(2, 0), (2, 0)])
+        self.add_text("bill", "Total\nface 1 0 0 0")
+        self.add_other("sign", "Marathon\nface 1 0 0 0")
+        with mock.patch.object(FakeReader, "read", side_effect=chitra_index.ReadFailed("no memory")), \
+                mock.patch.object(FakeFaceReader, "read", side_effect=chitra_index.ReadFailed("no memory")):
+            done = self.build()
+        self.assertEqual([(done[part]["failed"], done[part]["later"]) for part in ("text", "faces")], [(2, 2), (2, 2)])
+
+    def test_an_index_from_before_all_were_read_reads_only_the_others(self):
+        self.add_text("receipt", "Total")
+        self.add_other("shirt", "Marathon")
+        self.build()
+        # What the builds before left of a photo not chosen: a row with nothing but the rule.
+        self.index("DELETE FROM ocr_text WHERE rowid IN (SELECT id FROM ocr WHERE state = 'skipped')")
+        self.index("UPDATE ocr SET model = NULL, rendition = NULL, medium_key = NULL, width = NULL, height = NULL WHERE state = 'skipped'")
+        before = self.index("SELECT * FROM ocr WHERE state = 'read'"), self.index("SELECT * FROM face_photos")
+        for seen in (self.ocr.read, self.model.embedded, self.faces.looked_at):
+            seen.clear()
+        self.assertEqual((self.with_word("marathon"), self.status()["text"]["waiting"]), ([], 1))
+        self.build()
+        self.assertEqual((self.ocr.read, self.model.embedded, self.faces.looked_at), (["Marathon"], [], []))
+        self.assertEqual((self.with_word("marathon"), self.with_word("total")), (["shirt"], ["receipt"]))
+        self.assertEqual((self.index("SELECT * FROM ocr WHERE state = 'read'"), self.index("SELECT * FROM face_photos")), before)
+
+    def test_a_photo_chosen_after_it_was_read_keeps_its_text_until_a_larger_image_is_read(self):
+        def screenshot():
+            self.library.sql("UPDATE assets SET media_kinds = 128")
+
+        def rule():
+            self.model.text_prompts = ("1 0 0 0",)
+
+        for chosen_by in (screenshot, rule):
+            with self.subTest(chosen_by.__name__):
+                self.library.sql("DELETE FROM assets")
+                self.library.sql("DELETE FROM masters")
+                self.add_other(name := f"p-{chosen_by.__name__}", "Marathom")
+                self.build()
+                self.library.cache_image(f"ck-{name}", "preview", b"1 0 0 0")
+                self.library.sql("DELETE FROM cache_entries WHERE tier = 'thumb'")
+                chosen_by()
+                self.assertEqual((self.status()["text"]["waiting"], self.status()["text"]["needs_larger"]), (1, 0))  # to be decided
+                done = self.build()["text"]
+                self.assertEqual((done["waiting"], done["needs_larger"], self.larger("medium")), (1, 1, [name]))
+                self.assertEqual((self.text(name)[0]["state"], self.with_word("marathom")), ("waiting", [name]))
+                self.library.cache_image(f"icloud|{name}", "display", b"1 0 0 0\nMarathon 2019")
+                self.build("--photo", name)
+                read = self.text(name)[0]
+                self.assertEqual((read["state"], read["rendition"], read["text"]), ("read", "medium", "Marathon 2019"))
+                self.assertEqual((self.with_word("marathom"), self.index("SELECT COUNT(*) FROM ocr_text")), ([], [(1,)]))
+                self.assertNoTextWithoutARow()
+
+    def test_text_read_from_a_larger_image_outlasts_it_when_its_photo_is_chosen(self):
+        for name, key, tier, model in (("medium", "icloud|medium", "display", None), ("original", "o1", "original", None),
+                                       ("thumb", None, None, None), ("older", "icloud|older", "display", "an older one")):
+            with self.subTest(name):
+                self.library.sql("DELETE FROM assets")
+                self.library.sql("DELETE FROM masters")
+                self.add_other(name, "blurry")
+                if name == "original":
+                    self.library.sql("UPDATE masters SET original_checksum = 'o1'")
+                if key:
+                    self.library.cache_image(key, tier, b"1 0 0 0\nsharp")
+                self.build()
+                if model:
+                    self.index(f"UPDATE ocr SET model = '{model}'")
+                self.library.sql("DELETE FROM cache_entries WHERE tier IN ('display', 'original')")
+                self.library.sql("UPDATE assets SET media_kinds = 128")  # iCloud says only now that it is a screenshot
+                self.ocr.read.clear()
+                self.build()
+                again = key is None or model is not None
+                [read] = self.text(name)
+                self.assertEqual((read["state"], read["text"], self.ocr.read), ("read", "blurry", ["blurry"]) if again else ("read", "sharp", []))
+                self.assertEqual(self.larger("medium"), [name] if again else [])
+                if not again:  # and as of any photo that was read, a better one that comes later is read
+                    self.assertEqual(self.build()["text"]["read"], 0)
+                self.assertNoTextWithoutARow()
+
+    def test_deciding_again_on_a_photo_not_chosen_keeps_what_was_read(self):
+        self.add_other("shirt", "tiny", tier="preview")
+        self.library.cache_image("icloud|shirt", "display", b"1 0 0 0\nMarathon")
+        self.build()
+        before = self.text("shirt")
+        self.ocr.read.clear()
+
+        def decided_again():
+            self.build()
+            self.assertEqual((self.ocr.read, self.text("shirt"), self.with_word("marathon")), ([], before, ["shirt"]))
+            self.assertEqual(self.index("SELECT rule, (SELECT COUNT(*) FROM ocr_text) FROM ocr"), [(chitra_index.text_rule(self.model), 1)])
+            self.assertNoTextWithoutARow()
+
+        self.library.cache_image("ck-shirt", "thumb", b"1 1 0 0\nblurry")
+        decided_again()
+        self.assertEqual(self.embedded_from()["shirt"][0], "thumb")  # by another vector
+        self.model.text_prompts = ("0 0 1 0",)
+        decided_again()  # by another rule
+
+    def test_a_sharper_picture_can_choose_a_photo_that_was_read(self):
+        self.add_other("sign", "tiny", tier="preview")
+        self.library.cache_image("icloud|sign", "display", b"1 0 0 0\nHarbour")
+        self.build()
+        self.library.cache_image("ck-sign", "thumb", b"0 0 0 1\nblurry")
+        self.build()
+        self.assertEqual([(t["state"], t["text"]) for t in self.text("sign")], [("read", "Harbour")])
+        self.assertEqual(self.index("SELECT state FROM ocr"), [("read",)])
+        self.assertEqual(self.index("SELECT COUNT(*) FROM ocr_text"), [(1,)])
+        self.assertNoTextWithoutARow()
+
+    def test_an_edited_or_deleted_photo_that_was_not_chosen_loses_its_text(self):
+        for name in ("edited", "cropped", "deleted", "kept"):
+            self.add_other(name, "secret")
+        self.library.sql("UPDATE assets SET edited_checksum = 'ed-1' WHERE asset_id = 'cropped'")
+        self.library.cache_image("ed-1", "display", b"1 0 0 0\nsecret")  # only its medium size will say it was edited
+        self.build()
+        self.assertEqual(len(self.with_word("secret")), 4)
+        self.library.sql("UPDATE masters SET thumb_checksum = 'ck-2' WHERE master_id = 'm-edited'")
+        self.library.cache_image("ck-2", "preview", b"1 0 0 0")
+        self.library.sql("UPDATE assets SET edited_checksum = 'ed-2' WHERE asset_id = 'cropped'")
+        (self.library.cache / f"thumbs/{chitra_index.key_hash('ck-cropped')}.jpg").unlink()
+        self.library.cache_image("ck-cropped", "preview", b"1 0 0 0")
+        self.library.sql("DELETE FROM assets WHERE asset_id = 'deleted'")
+        status = self.status()["text"]
+        self.assertEqual((status["waiting"], status["needs_larger"]), (2, 0))  # to be decided on, which needs no larger image
+        self.build()
+        self.assertEqual((self.with_word("secret"), self.index("SELECT COUNT(*) FROM ocr_text")), (["kept"], [(1,)]))
+        self.assertNoTextWithoutARow()
+        self.assertEqual(self.status()["text"]["needs_larger"], 0)
+
+    def test_a_damaged_image_of_a_photo_not_chosen_is_tried_once(self):
+        self.add_other("damaged", "damaged")
+        self.add_other("opened", "tiny", tier="preview")
+        self.library.cache_image("icloud|opened", "display", b"1 0 0 0\ndamaged")
+        self.assertEqual(self.build()["text"]["failed"], 2)
+        status = self.status()["text"]
+        self.assertEqual((status["failed"], status["skipped"], status["waiting"]), (1, 1, 0))
+        self.assertEqual(self.build()["text"]["provider"], None)
+        self.library.cache_image("ck-opened", "thumb", b"1 0 0 0\nMarathon")  # the other still has its thumbnail to come
+        self.build()
+        self.assertEqual(self.with_word("marathon"), ["opened"])
+
+    def test_a_photo_not_chosen_that_fails_while_it_is_read_is_tried_again(self):
+        self.add_other("shirt", "Marathon")
+        with mock.patch.object(FakeReader, "read", side_effect=chitra_index.ReadFailed("no memory")):
+            self.build()
+        self.assertEqual(self.status()["text"]["waiting"], 1)
+        self.build()
+        self.assertEqual(self.with_word("marathon"), ["shirt"])
 
     def test_the_text_of_an_edited_photo_leaves_at_once(self):
         """Even when its new image isn't cached yet, or the build stops before it gets there."""

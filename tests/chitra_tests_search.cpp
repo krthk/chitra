@@ -2893,6 +2893,41 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QCOMPARE(worker.asked().size(), 2);
     }
 
+    // #993: a photo that wasn't chosen for its text has it all the same: by words, and as what raises a description's score.
+    void searchFindsTheTextOfPhotosNotChosenForIt() {
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 1000, 1); // a rare word weighs less among fewer
+        QVERIFY(seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows));
+        QStringList ids;
+        for (const SyncRow &row : rows)
+            ids << row.id;
+        SearchWorker worker(opts.dataDir);
+        worker.find(ids, QList<double>(ids.size(), 0.05)); // none looks like the description
+        const QString shirt = ids[700];
+        QVERIFY(execSql(QDir(opts.dataDir).filePath("index.db"),
+                        QString("UPDATE ocr SET state = 'skipped'; UPDATE ocr_text SET text = 'Zephyrine Quillon kir' "
+                                "WHERE rowid = (SELECT id FROM ocr WHERE asset_id = '%1');").arg(shirt).toUtf8()));
+        QString error;
+        chitra::query::Catalog catalog(opts.dataDir, opts.cacheDir);
+        QVERIFY2(catalog.open(&error), qPrintable(error));
+        chitra::IndexReader index(opts.dataDir);
+        QVERIFY(index.open(true));
+        chitra::query::IndexSearch words, described;
+        words.words = "zephyrine";
+        described.description = "zephyrine quillon kir";
+        const qfloat16 vector[4] = {qfloat16(1.f), qfloat16(0.f), qfloat16(0.f), qfloat16(0.f)};
+        described.vector = QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector));
+        QCOMPARE(catalog.search({}, {5, 0}, index, words, &error)["total"].toInt(), 1);
+        for (const chitra::query::IndexSearch &wanted : {words, described}) {
+            const QJsonObject found = catalog.search({}, {5, 0}, index, wanted, &error);
+            QVERIFY2(error.isEmpty() && index.failure().code.isEmpty(), qPrintable(error + index.failure().message));
+            QCOMPARE(found["assets"][0]["id"].toString(), shirt);
+            QCOMPARE(found["assets"][0]["ocr"].toString(), QString("Zephyrine Quillon kir"));
+        }
+    }
+
     // A search nobody waits for any more ends early, wherever it is.
     void indexSearchStops() {
         QTemporaryDir dir;
@@ -3860,6 +3895,22 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QTest::newRow("here already") << "faces" << true
                                       << status("ok", 0, 0, "cpu", {{"faces", QJsonObject{{"waiting", 12}, {"needs_larger", 10}}}})
                                       << QVariantMap{{"gpu", "no"}, {"local", true}, {"fetch", 10}, {"fetchBytes", 1'000'000}};
+        // #993: photos that don't look like they hold text are read from what is here, and nothing is downloaded for them.
+        // Their turn comes last, like naming faces.
+        const auto others = [](int chosen, int larger = 0) {
+            return QJsonObject{{"text", QJsonObject{{"read", 40}, {"skipped", 60}, {"waiting", 30 + chosen + larger}, {"others", 30}, {"needs_larger", larger}}}};
+        };
+        const QVariantMap last{{"gpu", "no"}, {"local", true}, {"others", true}, {"onlyLast", true}};
+        const auto with = [](QVariantMap plan, const QVariantMap &more) { plan.insert(more); return plan; };
+        QTest::newRow("text of other photos") << "text" << true << status("ok", 0, 0, "cpu", others(0)) << last;
+        QTest::newRow("all with text of other photos") << "all" << true << status("ok", 0, 0, "cpu", others(0)) << last;
+        QTest::newRow("all with text of other photos and larger images") << "all" << true << status("ok", 0, 0, "cpu", others(0, 5))
+                                                                         << with(last, {{"text", 5}});
+        QTest::newRow("all with text of both") << "all" << true << status("ok", 0, 0, "cpu", others(1))
+                                               << QVariantMap{{"gpu", "no"}, {"local", true}, {"others", true}};
+        QJsonObject unnamed = others(0);
+        unnamed["faces"] = QJsonObject{{"names_due", true}};
+        QTest::newRow("all with text of other photos and names") << "all" << true << status("ok", 0, 0, "cpu", unnamed) << last;
         QTest::newRow("new photos") << "text" << true << status("ok", 0, 0, "cpu", {{"pending", 3}})
                                     << QVariantMap{{"gpu", "no"}, {"local", true}};
         QTest::newRow("thumbnails for photos seen in a preview") << "faces" << true << status("ok", 0, 0, "cpu", {{"sharper", 3}})
@@ -4084,11 +4135,12 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
                                           {"missing_bytes", QJsonObject{{"model", 756'000'000}, {"face_model", 39'000'000}}}},
                               lib.status(6000, 30), lib.status(1000, 30), lib.status(0, 30), lib.status(0, 0)});
         QVERIFY(lib.startConnected());
-        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= 9 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QVERIFY2(lib.asks(9), qPrintable(lib.asked().join(", ")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         const QString status = "status";
-        const QStringList all{status, "index --json", status, "index --json --fetch-thumbnails --fetch-limit 5000 --no-names",
-                              status, "index --json --fetch-thumbnails --fetch-limit 1000 --no-names",
-                              status, "index --json --fetch --fetch-limit 30 --make-way --no-names", status};
+        const QStringList all{status, "index --json --once", status, "index --json --once --fetch-thumbnails --fetch-limit 5000 --no-names",
+                              status, "index --json --once --fetch-thumbnails --fetch-limit 1000 --no-names",
+                              status, "index --json --once --fetch --fetch-limit 30 --make-way --no-names", status};
         QCOMPARE(lib.asked(), all);
         QCOMPARE(lib.state(), QString("idle"));
         lib.worker->makeIndex(); // as the real one has
@@ -4108,8 +4160,9 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QVERIFY(write(lib.dir.filePath("batch-1.sql"), syncUpsertSql(syncRows("new", QDate(2025, 1, 4), 1, 1))));
         lib.start();
         QTRY_COMPARE_WITH_TIMEOUT(lib.backend->totalCount(), 7, kWorkerMs);
-        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= all.size() + 4 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
-        QCOMPARE(lib.asked().mid(all.size() + 1), (QStringList{status, "index --json", status}));
+        QVERIFY2(lib.asks(all.size() + 4), qPrintable(lib.asked().join(", ")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked().mid(all.size() + 1), (QStringList{status, "index --json --once", status}));
     }
 
     // #596: an update with another model. Nothing was left to do before it, and nobody has to ask for the new vectors.
@@ -4122,7 +4175,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
                                           {"missing_bytes", QJsonObject{{"model", 756'000'000}, {"face_model", 0}}}},
                               lib.status(0, 0)});
         lib.start();
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json", "status"}), kWorkerMs);
+        QVERIFY2(lib.asks(QStringList{"status", "index --json --once", "status"}), qPrintable(lib.asked().join(", ")));
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         QCOMPARE(lib.state(), QString("idle"));
     }
@@ -4134,7 +4187,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QTest::addColumn<bool>("plugged");
         QTest::addColumn<QStringList>("asked");
         QTest::addColumn<QString>("state");
-        const QStringList localOnly{"status", "index --json", "status"};
+        const QStringList localOnly{"status", "index --json --once", "status"};
         QTest::newRow("manual") << QByteArray("manual") << true << true << true << QStringList() << "off";
         QTest::newRow("on a low battery") << QByteArray("auto") << true << true << false << QStringList() << "battery";
         QTest::newRow("no photo is here yet") << QByteArray("auto") << true << false << true << QStringList() << "idle";
@@ -4332,10 +4385,11 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         lib.worker->makeIndex();
         lib.worker->status(lib.status(0, 0, 1));
         lib.start();
-        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() == 3 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QVERIFY2(lib.asks(3), qPrintable(lib.asked().join(", ")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         lib.opts.autoStartICloud = true;
         lib.start();
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json", "status", "status", "index --json", "status"}), kWorkerMs);
+        QVERIFY2(lib.asks(QStringList{"status", "index --json --once", "status", "status", "index --json --once", "status"}), qPrintable(lib.asked().join(", ")));
     }
 
     void autoIndexGoesOnOnceICloudIsThere() {
@@ -4351,7 +4405,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         lib.worker->statuses({lib.status(70, 0), lib.status(0, 0)});
         lib.opts.autoStartICloud = true;
         lib.start();
-        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().contains("index --json --fetch-thumbnails --fetch-limit 70 --no-names"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().contains("index --json --once --fetch-thumbnails --fetch-limit 70 --no-names"), kWorkerMs);
     }
 
     void autoIndexStopsUntilTheNextStart() {
@@ -4404,8 +4458,9 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         lib.worker->build({});
         lib.worker->statuses({lib.status(0, 0, 3), lib.status(0, 0)});
         lib.backend->autoIndex()->resume();
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 5, kWorkerMs);
+        QVERIFY2(lib.asks(5), qPrintable(lib.asked().join(", ")));
         QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
+        QCOMPARE(lib.asked().size(), 5);
     }
 
     // Downloads that don't help (iCloud has no larger image, or the cache dropped it unread) aren't
@@ -4418,8 +4473,9 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         // Of the first thumbnails some helped, although as many photos wait as before.
         lib.worker->builds({{lib.fetched(5)}, {lib.fetched(0)}});
         QVERIFY(lib.startConnected());
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 7, kWorkerMs);
+        QVERIFY2(lib.asks(7), qPrintable(lib.asked().join(", ")));
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked().size(), 7);
         QCOMPARE(lib.asked().filter("--fetch-thumbnails").size(), 2);
         QCOMPARE(lib.asked().filter("--fetch ").size(), 1);
         QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString("downloads"));
@@ -4433,11 +4489,11 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QCOMPARE(lib.asked().filter("fetch").size(), 3);
         // What was remembered isn't that all is done.
         lib.start();
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().filter("fetch").size(), 5, kWorkerMs);
+        QVERIFY(lib.comesTo([&] { return lib.asked().filter("fetch").size() == 5; }));
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         // Asked to try again.
         lib.backend->autoIndex()->resume();
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().filter("fetch").size(), 7, kWorkerMs);
+        QVERIFY(lib.comesTo([&] { return lib.asked().filter("fetch").size() == 7; }));
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
     }
 
@@ -4450,8 +4506,9 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         lib.worker->build({lib.fetched(0)});
         lib.opts.indexDownloadsAgainMs = 0; // it is later at once
         QVERIFY(lib.startConnected());
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 5, kWorkerMs);
+        QVERIFY2(lib.asks(5), qPrintable(lib.asked().join(", ")));
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked().size(), 5);
         QCOMPARE(lib.asked().filter("fetch").size(), 2);
     }
 
@@ -4537,8 +4594,8 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
             QVERIFY(write(lib.dir.filePath("people.sql"), change.sql));
             QVERIFY(change.picture.isEmpty() || picture("c1", change.picture));
             QVERIFY(lib.sync());
-            asked += QStringList({"status", "index --json", "status"});
-            QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(change.what + (": " + lib.asked().join(", "))), kWorkerMs);
+            asked += QStringList({"status", "index --json --once", "status"});
+            QVERIFY2(lib.asks(asked), qPrintable(change.what + (": " + lib.asked().join(", "))));
             QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         }
         // #679: a face somebody confirmed in Photos, after which the faces are to be named again.
@@ -4547,8 +4604,8 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         lib.worker->statuses({unnamed, lib.status(0, 0)});
         QVERIFY(write(lib.dir.filePath("people.sql"), "INSERT INTO asset_faces VALUES ('icloud', 'a1', 0, 'p1', 0.5, 0.5, 0.1, '');"));
         QVERIFY(lib.sync());
-        asked += QStringList({"status", "index --json", "status"});
-        QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(lib.asked().join(", ")), kWorkerMs);
+        asked += QStringList({"status", "index --json --once", "status"});
+        QVERIFY2(lib.asks(asked), qPrintable(lib.asked().join(", ")));
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
     }
 
@@ -4561,8 +4618,8 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         unscored["covers_due"] = true;
         lib.worker->statuses({unscored, lib.status(0, 0)});
         QVERIFY(lib.startConnected());
-        const QStringList asked{"status", "index --json", "status"};
-        QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(lib.asked().join(", ")), kWorkerMs);
+        const QStringList asked{"status", "index --json --once", "status"};
+        QVERIFY2(lib.asks(asked), qPrintable(lib.asked().join(", ")));
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         QCOMPARE(lib.asked(), asked);
     }
@@ -4589,8 +4646,8 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
                       "INSERT INTO face_crops (source_id, crop_id, person_id, checksum, cached) VALUES ('icloud', 'c1', 'p1', 'v', 1);"));
         QVERIFY(write(lib.dir.filePath("faces-pending"), ""));
         QVERIFY(lib.sync());
-        asked += QStringList({"status", "index --json", "status"});
-        QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(lib.asked().join(", ")), kWorkerMs);
+        asked += QStringList({"status", "index --json --once", "status"});
+        QVERIFY2(lib.asks(asked), qPrintable(lib.asked().join(", ")));
         QCOMPARE(lib.backend->backgroundPhase(), QString("faces"));
     }
 
@@ -4620,8 +4677,8 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QVERIFY(write(lib.dir.filePath("faces.sql.part"), "INSERT INTO asset_faces VALUES ('icloud', 'a1', 0, 'p1', 0.5, 0.5, 0.1, '');"));
         QVERIFY(QFile::rename(lib.dir.filePath("faces.sql.part"), lib.dir.filePath("faces.sql")));
         QTRY_COMPARE_WITH_TIMEOUT(lib.backend->backgroundPhase(), QString(), kWorkerMs);
-        asked += QStringList({"status", "index --json", "status"});
-        QTRY_VERIFY2_WITH_TIMEOUT(lib.asked() == asked, qPrintable(lib.asked().join(", ")), kWorkerMs);
+        asked += QStringList({"status", "index --json --once", "status"});
+        QVERIFY2(lib.asks(asked), qPrintable(lib.asked().join(", ")));
     }
 
     // #679: the app fetches thumbnails a few thousand at a time. Each step can find faces, so the faces are named
@@ -4637,10 +4694,11 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         };
         lib.worker->statuses({unnamed(6000), unnamed(1000), unnamed(0), lib.status(0, 0)});
         QVERIFY(lib.startConnected());
-        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= 7 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
-        QCOMPARE(lib.asked(), (QStringList{"status", "index --json --fetch-thumbnails --fetch-limit 5000 --no-names",
-                                           "status", "index --json --fetch-thumbnails --fetch-limit 1000 --no-names",
-                                           "status", "index --json", "status"}));
+        QVERIFY2(lib.asks(7), qPrintable(lib.asked().join(", ")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), (QStringList{"status", "index --json --once --fetch-thumbnails --fetch-limit 5000 --no-names",
+                                           "status", "index --json --once --fetch-thumbnails --fetch-limit 1000 --no-names",
+                                           "status", "index --json --once", "status"}));
     }
 
     // A fetch can read photos again without the library looking any different to the app (a thumbnail that was
@@ -4653,9 +4711,137 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         unnamed["faces"] = QJsonObject{{"waiting", 0}, {"needs_larger", 0}, {"names_due", true}};
         lib.worker->statuses({lib.status(1000, 0, 3), lib.status(1000, 0), unnamed, lib.status(0, 0)});
         QVERIFY(lib.startConnected());
-        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().size() >= 7 && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
-        QCOMPARE(lib.asked(), (QStringList{"status", "index --json", "status", "index --json --fetch-thumbnails --fetch-limit 1000 --no-names",
-                                           "status", "index --json", "status"}));
+        QVERIFY2(lib.asks(7), qPrintable(lib.asked().join(", ")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), (QStringList{"status", "index --json --once", "status", "index --json --once --fetch-thumbnails --fetch-limit 1000 --no-names",
+                                           "status", "index --json --once", "status"}));
+    }
+
+    // #993: most photos don't look like they hold text, and reading them takes hours on a slow computer. A build reads
+    // some, and the next one some more: after every download, and without waiting for anything to change.
+    void autoIndexReadsAllOtherTextLast() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        const auto others = [](int count, int faces = 0, int text = 0, int local = 0) {
+            QJsonObject status = AutoIndexed::status(faces, text, local);
+            status["text"] = QJsonObject{{"waiting", text + count}, {"needs_larger", text}, {"others", count}};
+            return status;
+        };
+        const auto built = [](bool more) { return QJsonObject{{"event", "done"}, {"text", QJsonObject{{"more", more}}}}; };
+        lib.worker->statuses({others(90, 70, 30, 1), others(80, 70, 30), others(85, 0, 30), others(75), others(65), others(30), lib.status(0, 0)});
+        lib.worker->builds({{built(true)}, {built(false), lib.fetched(70)}, {built(false), lib.fetched(30)}, {built(true)}, {built(true)}, {built(false)}});
+        QVERIFY(lib.startConnected());
+        const QString build = "index --json --once", status = "status";
+        const QStringList asked{status, build, status, build + " --fetch-thumbnails --fetch-limit 70 --no-names",
+                                status, build + " --fetch --fetch-limit 30 --make-way --no-names", status, build, status, build, status, build, status};
+        QVERIFY2(lib.asks(asked), qPrintable(lib.asked().join(", ")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), asked);
+        QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString());
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked(), asked); // none are left
+    }
+
+    // A step that had to do without the GPU has the rest of them not try it again, until there is something new to do.
+    void autoIndexLeavesAGpuThatFailedAlone() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        const auto others = [](int count, int faces = 0) {
+            QJsonObject status = AutoIndexed::status(faces, 0);
+            status["text"] = QJsonObject{{"waiting", count}, {"needs_larger", 0}, {"others", count}};
+            return status;
+        };
+        const auto built = [](bool more) { return QJsonObject{{"event", "done"}, {"text", QJsonObject{{"more", more}}}}; };
+        const QJsonObject warning{{"event", "warning"}, {"code", "gpu_runtime"}, {"message", "using the CPU"}};
+        lib.worker->statuses({others(90, 70), others(90), others(60), others(30), lib.status(0, 0), lib.status(0, 0, 5), lib.status(0, 0)});
+        lib.worker->builds({{built(false), lib.fetched(70)}, {warning, built(true)}, {built(true)}, {built(false)}, {built(false)}});
+        QVERIFY(lib.startConnected());
+        const QString build = "index --json --once", status = "status";
+        QStringList asked{status, build + " --fetch-thumbnails --fetch-limit 70 --no-names", status, build, status, build + " --cpu",
+                          status, build + " --cpu", status};
+        QVERIFY2(lib.asks(asked), qPrintable(lib.asked().join(", ")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), asked);
+        QVERIFY(execSql(QDir(lib.opts.dataDir).filePath("catalog.db"),
+                        "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('more', 'thumb', 'thumbs/more');"));
+        QVERIFY(lib.sync());
+        asked << status << build << status;
+        QVERIFY2(lib.asks(asked), qPrintable(lib.asked().join(", ")));
+    }
+
+    // A download that gives the index nothing in between doesn't end that: the builds of a step that fetches leave those out.
+    void autoIndexReadsOtherTextAfterADownloadThatDoesNotHelp() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        const auto others = [](int count, int faces, int local) {
+            QJsonObject status = AutoIndexed::status(faces, 0, local);
+            status["text"] = QJsonObject{{"waiting", count}, {"needs_larger", 0}, {"others", count}};
+            return status;
+        };
+        const auto built = [](bool more) { return QJsonObject{{"event", "done"}, {"text", QJsonObject{{"more", more}}}}; };
+        lib.worker->statuses({others(9, 70, 1), others(5, 70, 0), others(5, 70, 0), others(0, 70, 0)});
+        lib.worker->builds({{built(true)}, {built(false), lib.fetched(0)}, {built(false)}});
+        QVERIFY(lib.startConnected());
+        const QString build = "index --json --once";
+        const QStringList asked{"status", build, "status", build + " --fetch-thumbnails --fetch-limit 70 --no-names", "status", build, "status"};
+        QVERIFY2(lib.asks(asked), qPrintable(lib.asked().join(", ")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), asked);
+    }
+
+    // One that got no further with them isn't started again until something changes, however many wait.
+    void autoIndexStopsWhereNoOtherTextCanBeRead() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        QJsonObject waiting = lib.status(0, 0);
+        waiting["text"] = QJsonObject{{"waiting", 5}, {"needs_larger", 0}, {"others", 5}};
+        lib.worker->status(waiting);
+        const auto built = [](bool more) { return QJsonArray{QJsonObject{{"event", "done"}, {"text", QJsonObject{{"more", more}}}}}; };
+        lib.worker->builds({built(true), built(false)});
+        QVERIFY(lib.startConnected());
+        const QStringList asked{"status", "index --json --once", "status", "index --json --once", "status"};
+        QVERIFY2(lib.asks(asked), qPrintable(lib.asked().join(", ")));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QCOMPARE(lib.asked(), asked);
+        QVERIFY(lib.sync());
+        QCOMPARE(lib.asked(), asked);
+    }
+
+    // The connection dropped before those are read, and a sync that ends meanwhile brings it back: the downloads
+    // don't wait for the last of them.
+    void autoIndexDownloadsAgainBetweenOtherText() {
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        lib.worker->status(lib.status(0, 0));
+        QVERIFY(lib.startConnected());
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.asked().isEmpty() && !lib.backend->autoIndex()->isBusy(), kWorkerMs);
+        QVERIFY(lib.sync()); // nothing else will make it look
+        QJsonObject waiting = lib.status(70, 0);
+        waiting["text"] = QJsonObject{{"waiting", 5}, {"needs_larger", 0}, {"others", 5}};
+        lib.worker->status(waiting);
+        const QJsonObject built{{"event", "done"}, {"text", QJsonObject{{"more", true}}}};
+        lib.worker->builds({{lib.fetched(0, "offline")}, {built}});
+        QVERIFY(execSql(QDir(lib.opts.dataDir).filePath("catalog.db"),
+                        "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('more', 'thumb', 'thumbs/more');"));
+        lib.backend->autoIndex()->consider();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().filter("fetch").size(), 1, kWorkerMs);
+        const QString build = "index --json --once";
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().last() == build, kWorkerMs);
+        lib.worker->holdBuild(true);
+        QTRY_VERIFY_WITH_TIMEOUT(lib.worker->isBuildHeld(), kWorkerMs); // this one or a later one
+        QCOMPARE(lib.asked().last(), build);
+        QCOMPARE(lib.asked().filter("fetch").size(), 1);
+        lib.worker->builds({{built}, {lib.fetched(70)}});
+        lib.backend->autoIndex()->consider(); // as a sync that ends does
+        lib.worker->holdBuild(false);
+        QVERIFY2(lib.comesTo([&] { return lib.asked().filter("fetch").size() >= 2; }), qPrintable(lib.asked().join(", ")));
+        lib.worker->status(lib.status(0, 0));
+        QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
     }
 
     // Photos that arrive while those here are looked at aren't left for another change to bring up.
@@ -4670,9 +4856,9 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QVERIFY(execSql(QDir(lib.opts.dataDir).filePath("catalog.db"),
                         "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('more', 'thumb', 'thumbs/more');"));
         lib.worker->holdBuild(false);
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 5, kWorkerMs);
+        QVERIFY2(lib.asks(5), qPrintable(lib.asked().join(", ")));
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
-        QCOMPARE(lib.asked(), (QStringList{"status", "index --json", "status", "index --json", "status"}));
+        QCOMPARE(lib.asked(), (QStringList{"status", "index --json --once", "status", "index --json --once", "status"}));
     }
 
     // Stop counts although the run was done before it noticed.
@@ -4817,6 +5003,47 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString());
     }
 
+    // #993: a run the user starts goes on until no text is left to read: AutoIndex may not go on with it. Its own steps don't.
+    void theSheetsRunReadsAllTheText_data() {
+        QTest::addColumn<QString>("state");
+        for (const char *state : {"idle", "failed", "stopped"})
+            QTest::newRow(state) << state;
+    }
+    void theSheetsRunReadsAllTheText() {
+        QFETCH(QString, state);
+        AutoIndexed lib;
+        QVERIFY(lib.init());
+        lib.worker->makeIndex();
+        QJsonObject others = lib.status(70, 0);
+        others["text"] = QJsonObject{{"waiting", 9}, {"needs_larger", 0}, {"others", 9}};
+        lib.worker->statuses({lib.status(0, 0, 3), state == "idle" ? lib.status(0, 0) : others, others, lib.status(0, 0)});
+        if (state == "failed")
+            lib.worker->build({QJsonObject{{"error", QJsonObject{{"code", "internal"}, {"message", "as the test asked"}}}}}, 1);
+        else
+            lib.worker->holdBuild(true);
+        lib.start();
+        QVERIFY(lib.asks({"status", "index --json --once"}));
+        if (state == "stopped")
+            lib.backend->autoIndex()->stop();
+        lib.worker->holdBuild(false);
+        QVERIFY(lib.comesTo([&] { return lib.state() == state && !lib.backend->autoIndex()->isBusy(); }));
+        const qsizetype before = lib.asked().size();
+        QCOMPARE(before, state == "idle" ? 3 : 2);
+        lib.worker->build({QJsonObject{{"event", "done"}}, lib.fetched(70)});
+        chitra::IndexJob *job = lib.backend->indexJob();
+        QTRY_COMPARE_WITH_TIMEOUT(lib.backend->authState(), QString("authenticated"), kWorkerMs); // for the download
+        QSignalSpy ended(job, &chitra::IndexJob::ended);
+        job->check("faces");
+        QTRY_VERIFY_WITH_TIMEOUT(job->plan().value("ready").toBool(), kWorkerMs);
+        QVERIFY(job->start());
+        job->cancelCheck(); // Start closes it
+        QTRY_COMPARE_WITH_TIMEOUT(ended.size(), 1, kWorkerMs);
+        QCOMPARE(lib.asked().mid(before, 2), (QStringList{"status", "index --json --fetch-thumbnails --fetch-limit 70"}));
+        QVERIFY(lib.comesTo([&] { return !lib.backend->autoIndex()->isBusy(); }));
+        QCOMPARE(lib.state(), state);
+        QCOMPARE(lib.asked().size(), before + 2); // it stays as it was: nothing in the library changed
+    }
+
     // A larger image the user opened is looked at too, if a photo waits for one.
     void autoIndexSeesWhatTheUserOpened() {
         AutoIndexed lib;
@@ -4838,7 +5065,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
                            "INSERT INTO cache_entries (cache_key, tier, rel_path) VALUES ('" + key + "', 'display', 'display/" + key + "');");
         };
         QVERIFY(open("a") && lib.sync());
-        QCOMPARE(lib.asked(), (QStringList{"status", "status", "index --json", "status"}));
+        QCOMPARE(lib.asked(), (QStringList{"status", "status", "index --json --once", "status"}));
         QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString()); // none waits now
         QVERIFY(open("b") && lib.sync());
         QCOMPARE(lib.asked().size(), 4);
@@ -5000,6 +5227,27 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QTest::newRow("text, new ones too") << none << "text" << 30 << 5'980 << 6'010;
         QTest::newRow("text, new ones only") << none << "text" << 0 << 6'010 << 6'040;
         QTest::newRow("faces, again only") << none << "faces" << 40 << 10 << 40;
+        // #993: the photos that don't look like they hold text are read last, in a stage of their own that goes on counting.
+        const auto read = [](int total, int again) {
+            return QJsonArray{QJsonObject{{"event", "start"}, {"stage", "text"}, {"total", total}, {"again", again}},
+                              QJsonObject{{"event", "progress"}, {"stage", "text"}, {"done", total}, {"total", total}, {"rate", 20.0}},
+                              QJsonObject{{"event", "start"}, {"stage", "faces"}, {"total", 7}, {"again", 0}}};
+        };
+        QTest::newRow("text, the others after new ones") << read(5, 0) << "text" << 0 << 6'015 << 6'045;
+        QTest::newRow("text, the others after some again") << read(5, 2) << "text" << 0 << 6'013 << 6'043;
+        QTest::newRow("text, the others after again only") << read(5, 5) << "text" << 0 << 6'010 << 6'040;
+        // And once the app's job is on its own (the setting is manual), one build after another reads them: each starts with
+        // all that are left, and counts on from what the builds before did read.
+        const auto some = [](int done, int total) {
+            return QJsonArray{QJsonObject{{"event", "start"}, {"stage", "text"}, {"total", total}, {"again", 0}},
+                              QJsonObject{{"event", "progress"}, {"stage", "text"}, {"done", done}, {"total", total}, {"rate", 20.0}},
+                              QJsonObject{{"event", "done"}, {"text", QJsonObject{{"read", done}, {"more", true}}}}};
+        };
+        QJsonArray builds = some(200, 1'040);
+        QTest::newRow("text, the others in the second build") << builds << "text" << 0 << 6'210 << 6'240;
+        for (const QJsonValue &event : some(300, 840))
+            builds << event;
+        QTest::newRow("text, the others in the third build") << builds << "text" << 0 << 6'510 << 6'540;
         // Each batch of downloaded photos is embedded again first, and each stage counts that batch.
         QJsonArray batch{QJsonObject{{"event", "progress"}, {"stage", "fetch"}, {"done", 40}, {"total", 80}}};
         QTest::newRow("images, downloaded") << batch << "images" << 40 << 10 << 40;
@@ -5049,7 +5297,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QCOMPARE(lib.backend->autoIndex()->waitingFor(), QString("photos"));
         QCOMPARE(lib.asked(), QStringList());
         lib.backend->prioritizeViewport(0, lib.backend->rowModel()->rowCount() - 1);
-        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().contains("index --json"), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(lib.asked().contains("index --json --once"), kWorkerMs);
     }
 
     // Being able to download is enough, also while no sync may follow.
@@ -5121,7 +5369,8 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         lib.worker->makeIndex();
         lib.worker->statuses({lib.status(0, 30), lib.status(0, 0)});
         QVERIFY(lib.startConnected());
-        QTRY_COMPARE_WITH_TIMEOUT(lib.worker->asked().size(), 1 + 2 * downloads, kWorkerMs);
+        QVERIFY(lib.asks(1 + 2 * downloads));
+        QCOMPARE(lib.asked().size(), 1 + 2 * downloads);
         QTRY_VERIFY_WITH_TIMEOUT(!lib.backend->autoIndex()->isBusy(), kWorkerMs);
         QCOMPARE(lib.worker->asked().filter("--fetch ").size(), downloads);
     }
@@ -5169,9 +5418,9 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QVERIFY(lib.init() && lib.plugIn(false, 80));
         lib.worker->statuses({lib.status(70, 0, 3), lib.status(70, 0), lib.status(0, 0)});
         QVERIFY(lib.startConnected());
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json --gentle", "status",
-                                                            "index --json --fetch-thumbnails --fetch-limit 70 --no-names --gentle",
-                                                            "status"}), kWorkerMs);
+        QVERIFY2(lib.asks(QStringList{"status", "index --json --once --gentle", "status",
+                                                            "index --json --once --fetch-thumbnails --fetch-limit 70 --no-names --gentle",
+                                                            "status"}), qPrintable(lib.asked().join(", ")));
         QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
     }
 
@@ -5205,7 +5454,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         connect(lib.backend->autoIndex(), &chitra::AutoIndex::changed, this, [&] { states << lib.state(); });
         QVERIFY(lib.plugIn(!plugged, 80)); // …and not once it works
         lib.worker->hold(false);
-        const QString fast = "index --json", slow = "index --json --gentle";
+        const QString fast = "index --json --once", slow = "index --json --once --gentle";
         QTRY_COMPARE_WITH_TIMEOUT(launched, (QStringList{plugged ? fast : slow, plugged ? slow : fast}), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(lib.asked().last(), launched.last(), kWorkerMs);
         QCOMPARE(QSet<QString>(states.begin(), states.end()), QSet<QString>{"working"}); // nobody sees a pause
@@ -5241,7 +5490,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         lib.worker->build({event});
         lib.worker->holdBuild(true);
         lib.start();
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json"}), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(lib.asked(), (QStringList{"status", "index --json --once"}), kWorkerMs);
         chitra::IndexJob *const job = lib.backend->indexJob();
         QTRY_COMPARE_WITH_TIMEOUT(job->heedsGentle(), matters, kWorkerMs);
         if (matters)
@@ -5250,7 +5499,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QVERIFY(lib.plugIn(false, 80));
         emit job->statusChanged();
         if (matters) {
-            QTRY_COMPARE_WITH_TIMEOUT(lib.asked().last(), QString("index --json --gentle"), kWorkerMs);
+            QTRY_COMPARE_WITH_TIMEOUT(lib.asked().last(), QString("index --json --once --gentle"), kWorkerMs);
         } else {
             QTest::qWait(300); // it would take a few
             QVERIFY(job->isRunning() && !job->isStopping());
@@ -5282,9 +5531,9 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QTest::qWait(5);
         QVERIFY(lib.plugIn(false, 80));
         emit lib.backend->indexJob()->statusChanged();
-        QTRY_COMPARE_WITH_TIMEOUT(lib.asked().size(), 6, kWorkerMs);
-        QCOMPARE(lib.asked().mid(3), (QStringList{"index --json --fetch-thumbnails --fetch-limit 70 --no-names", "status",
-                                                  "index --json --gentle"}));
+        QVERIFY2(lib.asks(6), qPrintable(lib.asked().join(", ")));
+        QCOMPARE(lib.asked().mid(3), (QStringList{"index --json --once --fetch-thumbnails --fetch-limit 70 --no-names", "status",
+                                                  "index --json --once --gentle"}));
         lib.worker->holdBuild(false);
         QTRY_COMPARE_WITH_TIMEOUT(lib.state(), QString("idle"), kWorkerMs);
     }

@@ -191,14 +191,16 @@ void IndexJob::takeStatus(const QJsonObject &status) {
         const bool text = m_kind == QLatin1String("text");
         const qint64 needed = text ? forText : forFaces;
         const qint64 fetch = std::min<qint64>(needed, text ? indexworker::kFetchLimit : indexworker::kFetchThumbnailsLimit);
+        const qint64 others = of("text", "others"); // not chosen for their text: whatever else there is goes first (#993)
         const bool local = status.value(QStringLiteral("pending")).toInteger() > 0
                            || status.value(QStringLiteral("sharper")).toInteger() > 0
-                           || of("text", "waiting") > of("text", "needs_larger") || of("text", "larger_here") > 0
+                           || of("text", "waiting") - others > of("text", "needs_larger") || of("text", "larger_here") > 0
                            || of("faces", "waiting") > of("faces", "needs_larger") || of("faces", "crops") > 0
                            || status.value(QStringLiteral("covers_due")).toBool(); // after an update, or a stopped build (#843)
         const bool names = status.value(QStringLiteral("faces"))[QLatin1String("names_due")].toBool();
-        plan.insert(QStringLiteral("local"), local || names);
-        plan.insert(QStringLiteral("onlyNames"), names && !local); // AutoIndex names once its fetching is done
+        plan.insert(QStringLiteral("local"), local || names || others > 0);
+        plan.insert(QStringLiteral("onlyLast"), !local && (names || others > 0)); // for AutoIndex once its fetching is done
+        plan.insert(QStringLiteral("others"), others > 0);
         if (m_kind != QLatin1String("all")) {
             plan.insert(QStringLiteral("fetch"), fetch);
             plan.insert(QStringLiteral("fetchBytes"), text ? 0 : fetch * indexworker::kThumbnailBytes);
@@ -226,32 +228,38 @@ bool IndexJob::start() {
     return true;
 }
 
-bool IndexJob::startStep(const QString &kind, int fetch, bool gentle) {
+bool IndexJob::startStep(const QString &kind, int fetch, bool gentle, bool onCpu) {
     if (m_process || !m_mayRun() || m_command.isEmpty())
         return false;
     m_setup = m_plan.value(QStringLiteral("setup")).toBool();
     m_downloadSkipped = false;
-    launch(kind, fetch, /*makeWay=*/true, gentle);
+    launch(kind, fetch, /*step=*/true, gentle, onCpu);
     return true;
 }
 
-void IndexJob::launch(const QString &kind, int fetch, bool makeWay, bool gentle) {
+void IndexJob::launch(const QString &kind, int fetch, bool step, bool gentle, bool onCpu) {
     indexworker::Command command;
     command.program = m_command.first();
     command.arguments = m_command.mid(1) << QStringLiteral("index") << QStringLiteral("--json");
+    if (step)
+        command.arguments << QStringLiteral("--once");
     if (fetch > 0)
         command.arguments << (kind == QLatin1String("text") ? QStringLiteral("--fetch") : QStringLiteral("--fetch-thumbnails"))
                           << QStringLiteral("--fetch-limit") << QString::number(fetch);
-    if (fetch > 0 && makeWay && kind == QLatin1String("text"))
+    if (fetch > 0 && step && kind == QLatin1String("text"))
         command.arguments << QStringLiteral("--make-way");
-    if (fetch > 0 && makeWay) // AutoIndex's steps: it names once, when no fetching is left
+    if (fetch > 0 && step) // AutoIndex names once, when no fetching is left
         command.arguments << QStringLiteral("--no-names");
     if (gentle)
         command.arguments << QStringLiteral("--gentle");
+    if (onCpu)
+        command.arguments << QStringLiteral("--cpu");
+    m_readsOn = m_gaveUpOnGpu = false;
     m_errorCode.clear();
     m_outcome.clear();
     m_left = 0;
     m_failed = m_read = 0;
+    m_before = m_others = 0;
     m_looked = m_plan.value(QStringLiteral("looked")).toMap();
     m_stopping = m_wasStopped = m_succeeded = false;
     m_heedsGentle = true;
@@ -295,8 +303,12 @@ void IndexJob::show(const QJsonObject &event) {
         return;
     }
     const QString kind = event.value(QStringLiteral("event")).toString();
-    if (kind == QLatin1String("warning"))
+    if (kind == QLatin1String("warning")) {
         emit logged(event.value(QStringLiteral("message")).toString());
+        m_gaveUpOnGpu |= event.value(QStringLiteral("code")).toString() == QLatin1String("gpu_runtime");
+    }
+    if (kind == QLatin1String("done"))
+        m_readsOn = event.value(QStringLiteral("text"))[QLatin1String("more")].toBool();
     if (kind == QLatin1String("fetch_done")) {
         m_outcome = event.value(QStringLiteral("outcome")).toString();
         m_left = event.value(QStringLiteral("remaining")).toInteger();
@@ -332,12 +344,17 @@ void IndexJob::show(const QJsonObject &event) {
                                                                : tr("Indexing %1 of %2");
         if (stage == QLatin1String("fetch"))
             m_looked.clear(); // what follows is about the downloaded ones
-        // Photos looked at again, in a larger image, were counted already; alone, only they are what this step does.
-        if (const qint64 again = event.value(QStringLiteral("again")).toInteger(); again > 0)
-            m_looked[stage] = again == event.value(QStringLiteral("total")).toInteger()
-                ? 0 : std::max<qint64>(0, m_looked.value(stage).toLongLong() - again);
+        if (kind == QLatin1String("start") || m_progress.value(QStringLiteral("phase")).toString() != stage) {
+            // Photos looked at again, in a larger image, were counted already; alone, only they are what this step does.
+            const qint64 again = event.value(QStringLiteral("again")).toInteger(), total = event.value(QStringLiteral("total")).toInteger();
+            m_others = std::max<qint64>(0, m_looked.value(stage).toLongLong() - again);
+            m_before = again > 0 && again == total ? 0 : m_others;
+        }
+        // A build reads text in two stages, and can leave most of the second to the next build (#993): each goes on from
+        // what was read, not from what there was to read.
+        m_looked[stage] = m_others + event.value(QStringLiteral("done")).toInteger();
         // Of the whole library: a run that goes on where another was stopped doesn't seem to start over.
-        const qint64 before = m_looked.value(stage).toLongLong();
+        const qint64 before = m_before;
         const auto number = [&](const char *name) { return QLocale().toString(before + event.value(QLatin1String(name)).toInteger()); };
         m_progress = {{QStringLiteral("phase"), stage},
                       {QStringLiteral("done"), before + event.value(QStringLiteral("done")).toInteger()},

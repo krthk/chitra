@@ -3,7 +3,8 @@
 Run as a script it is the worker with a stand-in model, for tests that need a real process.
 KILL_AFTER=<signal>:<batches> makes it signal itself once that many batches are embedded, and
 KILL_AFTER_TEXTS once that many photos' text is read, KILL_AFTER_FACES once that many were looked at for faces.
-ASKED is a file that gets a line with the arguments of each one.
+ASKED is a file that gets a line with the arguments of each one. OTHERS_SECONDS replaces the worker's.
+GPU_FAILS=1: there is a GPU, and it fails at reading text.
 SERVE_IDLE is how many seconds `embed --serve` and `check --serve` wait, and SERVE_PIDS a file that gets a line for each one
 started. READER_GPU=<free>:<all>, in bytes, is a GPU for the reader, without which there is none, KILL_READER=<signal> makes
 it signal itself while it makes its file, and READER_HUB is where that downloads from."""
@@ -133,6 +134,8 @@ class FakeReader:
         return len(image), 1
 
     def read(self, image: str) -> list[str]:
+        if self.provider == "cuda" and os.environ.get("GPU_FAILS"):
+            raise RuntimeError("out of memory")
         stop_after("KILL_AFTER_TEXTS", len(self.ocr.read))
         self.ocr.read.append(image)
         return image.splitlines()
@@ -409,6 +412,9 @@ def cc0_assets() -> list[dict]:
 
 if __name__ == "__main__":
     chitra_index.SERVE_IDLE_SECONDS = float(os.environ.get("SERVE_IDLE", chitra_index.SERVE_IDLE_SECONDS))
+    chitra_index.OTHERS_SECONDS = float(os.environ.get("OTHERS_SECONDS", chitra_index.OTHERS_SECONDS))
+    if os.environ.get("GPU_FAILS"):
+        chitra_index.gpu_problem = lambda: None
     if "--serve" in sys.argv:
         with open(os.environ.get("SERVE_PIDS", os.devnull), "a") as pids:
             pids.write(f"{os.getpid()}\n")

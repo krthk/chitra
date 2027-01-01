@@ -41,31 +41,44 @@ otherwise contact Microsoft. The worker is the only one that writes
   that details are found less well. `rendition` says which: `thumb`, `preview`, or null in an index from before
   that was recorded (`build` adds the column in place). A vector that isn't from a thumbnail is made again
   by the first `build` that finds one cached, after the new and edited photos; if the photo was `skipped` for
-  its text, that is decided again by the new vector. `build --photo` does the same for the photos it names, so a
+  its text, that is decided again by the new vector, and what was read in it stays. `build --photo` does the same for the photos it names, so a
   thumbnail just fetched counts before the cache drops it. It reads only those photos, from the catalog and from the
   index (#822), so a batch costs the same in any library: the rows of others stay as they are, also those of a photo
   hidden or deleted since. These leave in the next `build` of all, with which every `chitra index` begins; until
   then no search finds them, as each goes by the catalog. A vector from a thumbnail stays when the thumbnail leaves the cache.
-- **Text in photos:** after embedding, `build` reads text with PP-OCRv6 small (Apache 2.0)
+- **Text in photos:** after embedding, and again at the very end, `build` reads text with PP-OCRv6 small (Apache 2.0)
   through `rapidocr`, whose package contains the model files (31 MB, checksums verified), so
   there is no second model download. It knows Latin scripts, Chinese and Japanese; Cyrillic,
   Korean, Arabic and Thai, among others, are not in its alphabet.
-  - *Which photos:* screenshots by media kind, and photos whose vector has a cosine
+  - *Which photos:* every photo (#993), and a video's still. Some are *chosen*: they are read right after embedding, and only for them
+    is a larger image worth a download. Those are screenshots by media kind, and photos whose vector has a cosine
     similarity of at least 0.068 to one of 14 prompts ("a receipt", "a sign with text", …).
     On test pictures that chose every document or sign with ten or more words and 13% of
     ordinary photos, but only a third of the ordinary photos with a few words somewhere (measured with the
-    224 px model at 0.07; 0.068 chooses the same share with this one, #596).
+    224 px model at 0.07; 0.068 chooses the same share with this one, #596). All others are read last in a build, after the faces,
+    covers and names: words on a shirt, a banner or a shop front. On a slow computer that takes hours, and nothing else waits for it:
+    a build of all reads them for two minutes (`OTHERS_SECONDS`, looked at after each photo; the time asleep counts) and ends, and a build with `--photo` or `--no-names` leaves
+    them alone, so fetching goes as fast as without them. Whoever started the build starts the next one while `done.text.more` says that it
+    helps: [`AutoIndex`](#keeping-the-index-up-to-date-481) after anything more urgent, `chitra index` at once. So a build that has only them
+    to do must start fast: it looks for their files as each comes up, a thousand rows at a time, and restarts on the GPU runtime before anything else, unless that has to be downloaded first. If it ends with more of them to read, its closing counts go by the catalog, too.
+    One of them that is chosen later (iCloud says that it is a screenshot, a sharper thumbnail, other prompts) is read again, as `waiting`, unless its text
+    is this model's from a medium or original: that is as good as it gets, and the larger image may have left the cache since.
   - *From which file:* the cached medium size; else, as in the viewer, the cached original of a
     photo without edits, if Pillow can open it (not HEIC or RAW); else the thumbnail. A preview
     is too small. A photo read from its thumbnail is read again by the first `build` that finds
     a larger file. One that can't be decoded, or that just left the cache, is passed over for the
-    next, or for the text already read. Everything is decoded at 2048 pixels at most.
-  - *Tables:* `ocr` has a row for every photo looked at. `state` is `read`, `skipped` (unlikely
-    to hold text), `failed` (no image of it can be decoded) or `waiting`. A photo whose reading
+    next, or for the text already read. Everything is decoded at 2048 pixels at most. A photo that wasn't chosen is read
+    once, from the best of these that is in the cache by then. With only a preview it waits until the thumbnail is there, which is
+    downloaded for its faces anyway; nothing is downloaded for its text, and a larger image that comes later isn't read.
+  - *Tables:* `ocr` has a row for every photo looked at. `state` is `read`, `skipped` (not chosen: unlikely
+    to hold text), `failed` (no image of it can be decoded) or `waiting`. A `skipped` photo that was read stays `skipped`, with its text and the
+    columns of a `read` one: `model` is null, or an older model's name, while it is still to be read, and with a `model` but no `rendition`
+    its thumbnail couldn't be decoded. So an index from before all were read needs no change: its skipped photos are read by the next builds, and no other.
+    A photo whose reading
     fails for another reason, such as memory running out, is tried again by the next build.
     `rule` is a hash of the model's name and revision, the prompts and the threshold: when it changes, or a skipped photo
     turns out to be a screenshot, the photo is looked at again. One that is `read` stays so, with its text,
-    whatever the new rule would say. When the thumbnail's key (`image_key`) or
+    whatever the new rule would say. A skipped one that is chosen now becomes `waiting`; what was read in it can be searched until it is read again. When the thumbnail's key (`image_key`) or
     that of the medium or original it was read from (`medium_key`) is no longer the photo's, it was edited:
     `build` removes its row and text before doing anything else. `ocr_text(text)` is an FTS5
     table on the same row ids, with lines in reading order. A build adds both to an older index
@@ -81,7 +94,7 @@ otherwise contact Microsoft. The worker is the only one that writes
   - *Limits:* FTS5's `unicode61` takes a run of Chinese or Japanese as one word, so only its
     beginning can be searched for.
   - The text is whatever someone wrote in a picture. Treat it as untrusted.
-- **Faces (#446):** last, `build` finds the faces in each photo with YuNet (MIT) and turns each
+- **Faces (#446):** after the text of the chosen photos, `build` finds the faces in each photo with YuNet (MIT) and turns each
   into 128 numbers with SFace (Apache 2.0), both from OpenCV's model zoo, pinned and
   downloaded like the first model. Two pictures of one person give similar vectors. iCloud says who
   has a name and keeps a few reference pictures of their face ([People](catalog-and-cache.md#people-and-face-crops-migration-019)),
@@ -205,12 +218,12 @@ otherwise contact Microsoft. The worker is the only one that writes
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
 |---|---|
-| `build [--limit N] [--batch B] [--cpu] [--gentle] [--photo ID]... [--no-names]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image), `progress` (`stage`, `done`, `total`, `rate`, `provider`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `skipped`, `waiting`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos chosen for their text (a photo can be in both `failed` and `waiting`), `provider`, `seconds`. `done.faces`: photos `read` and `failed` and faces `found` in this run, photos `waiting` and `needs_larger` in the whole index as in `status`, `provider`, `seconds`. `needs_thumbnail`: preview-embedded photos and videos needing a thumbnail beyond `faces.needs_larger` (#644). `done.names`: the faces `named` and those `confirmed` in Apple Photos that were placed on one, `seconds`; null when the [names](#names-679) were current, and always with `--photo` or `--no-names`: `chitra index --fetch` and `--fetch-thumbnails` build with `--no-names` and run `name` once they are done (the app's steps pass `--no-names` to them, and name in a build when no fetching is left). `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text and finds the faces where a file large enough or a better one is cached now. It indexes those of them that aren't in the index yet and have an image now (#650: the first image of a photo synced without the window is often the thumbnail downloaded for its faces); without the model, which it doesn't download, it embeds nothing. Every number in its `done` is of these photos, not of the whole index |
+| `build [--limit N] [--batch B] [--cpu] [--gentle] [--photo ID]... [--no-names]` | One event per line, `event` being `download` (`done_bytes`, `total_bytes`), `gpu_runtime_download`, `warning` (`code`, `message`), `start` (`stage`: `images`, `text` or `faces`, `total`, `provider`, `again`: how many of `total` were looked at before and now have a better image; `text` can come twice, for the chosen photos and, last, for the others: `total` is then how many are left by what the catalog says is cached, so at most, and this build may read only some), `progress` (`stage`, `done`, `total`, `rate`, `provider`; with `last` where a stage ends before its `total`) and last `done` (`indexed`, `sharpened`, `failed`, `removed`, `skipped_no_image`, `pending`, `provider`, `seconds`). `indexed` counts new and edited photos, `sharpened` those embedded again from their thumbnail. `failed` counts unreadable images: new and edited photos stay `pending`, the others keep the vector they have. `provider` is `cuda`, `cpu`, or null when nothing needed embedding. `done.text` has the same for text: `read` and `failed` in this run, `later` (those of `failed` that weren't damaged, e.g. for want of memory: the next build tries them again), `skipped`, `waiting`, `others`, `needs_larger`, `no_image` and `thumbnail_only` in the whole index, as in `status` but only of photos with a row in `ocr` (a photo can be in both `failed` and `waiting`), `provider`, `seconds`, and `more`: its time for the `others` was over before all were read, and it got somewhere, so another build will too. False when none of them could be read: starting another one right away would do nothing. While it is true, `others` and `waiting` are at most, as `total` is. `done.faces`: photos `read`, `failed` and `later` and faces `found` in this run, photos `waiting` and `needs_larger` in the whole index as in `status`, `provider`, `seconds`. `needs_thumbnail`: preview-embedded photos and videos needing a thumbnail beyond `faces.needs_larger` (#644). `done.names`: the faces `named` and those `confirmed` in Apple Photos that were placed on one, `seconds`; null when the [names](#names-679) were current, and always with `--photo` or `--no-names`: `chitra index --fetch` and `--fetch-thumbnails` build with `--no-names` and run `name` once they are done (the app's steps pass `--no-names` to them, and name in a build when no fetching is left). The flag says that more builds follow, and leaves out all that comes last: the names and the text of the `others`. `--limit` applies to each stage. `--photo` (repeatable) only looks at these photos again: it embeds those in the index that have a thumbnail now and a vector not made from one, then reads the text (only of chosen photos) and finds the faces where a file large enough or a better one is cached now. It indexes those of them that aren't in the index yet and have an image now (#650: the first image of a photo synced without the window is often the thumbnail downloaded for its faces); without the model, which it doesn't download, it embeds nothing. Every number in its `done` is of these photos, not of the whole index |
 | `name` | The [names](#names-679), if what they are named from changed, at a lower priority as `build`: `start` and `progress` (`stage` `names`), then `done` with `names` as in `build` |
-| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `needs_thumbnail` (preview-embedded photos and videos without a cached thumbnail that aren't already counted in `faces.needs_larger`, #644), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read`, `skipped`, `failed`, `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with no thumbnail or larger image cached, a preview or nothing: a thumbnail can always be downloaded, so faces have no `no_image`), `found`, the faces in those `read`, `crops`, the reference pictures of people with a name that a build has yet to look at, and `names_due`: whether the next `build` names the faces again; `covers_due`: whether it has [covers](#covers-843) to score, all of them again or those that a stopped build left |
+| `status` | One object: `index` (`ok`, `missing`, `mismatch`), `indexed`, `pending`, `no_image`, `sharper` (those of `indexed` that the next `build` embeds again: their thumbnail is cached now, and the vector isn't known to be from one), `needs_thumbnail` (preview-embedded photos and videos without a cached thumbnail that aren't already counted in `faces.needs_larger`, #644), `index_bytes`, `model`, `revision`, `model_downloaded`, `missing_bytes` (still to download: `model`, and `face_model` for faces), `provider`, `provider_reason`, `gpu_runtime_downloaded` (a GPU can be used and its software starts without the network), `text_model` and `text`: `read` (chosen or not), `skipped` (not chosen, and without a thumbnail or larger image to read: nothing to do now), `failed`, `waiting` (not looked at yet, or by an older model; of those not chosen only the ones that a `build` can read), `others` (those of `waiting` not chosen), `needs_larger` (those of `waiting` chosen for their text with nothing larger than a preview cached), `no_image` (screenshots and photos already chosen for their text that have no image of any size, as `done.text` counts them; not in `waiting`) and `thumbnail_only` (those of `read` that were chosen and that a medium could improve; not those whose medium turned out damaged), `larger_here` (those of `thumbnail_only` with a larger image cached since: the next `build` reads it); `face_model` and `faces`: the photos `read`, `failed` and `waiting` (not looked at yet, or by an older model), `needs_larger` (those of `waiting` with no thumbnail or larger image cached, a preview or nothing: a thumbnail can always be downloaded, so faces have no `no_image`), `found`, the faces in those `read`, `crops`, the reference pictures of people with a name that a build has yet to look at, and `names_due`: whether the next `build` names the faces again; `covers_due`: whether it has [covers](#covers-843) to score, all of them again or those that a stopped build left |
 | `embed --text T` | `{"model", "revision", "vector"}`: the description's vector as `embeddings` stores those of photos, in base64. It needs the model, not the index |
 | `embed --serve` | The same for each line `{"text": T}` it reads from standard input, one line each, in order. [Ends by itself](#the-description-helper-561) |
-| `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
+| `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `state` being `read`, `failed` or `waiting`, whether or not the photo was chosen, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
 | `larger medium` | `[{"source", "id"}]`: photos whose text a medium size would help to read. First `needs_larger`, then `thumbnail_only`, each newest first. Cache it and run `build` again |
 | `reader status`, `reader get`, `check` | See [the reader](#the-reader-994) |
 | `larger thumb` | First photos needing a thumbnail to look for faces in (`faces.needs_larger`), then preview-embedded photos and videos without a cached thumbnail (`needs_thumbnail`, #644), each newest first. A `build --photo` of those downloaded also indexes or sharpens them |
@@ -224,11 +237,15 @@ stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `gpu_unavailable`, 21 `gpu_busy`, 22 `no_space` and 23 `self_check_failed` ([the reader's](#the-reader-994)), 64 `usage`, 70
 `internal`, 130 `cancelled`. uv exits with 1 or 2, and no JSON, when it can't start the script.
 
-`chitra index --fetch --json` and `--fetch-thumbnails` add their own events after the build's `done`, each with
+`chitra index` builds again while `done.text.more` is true, unless it has `--limit` or `--once`, the app's internal flag: with `--json`
+there is a `done` for each build, else one summary of those after the first, also when one of them fails or is stopped. Once a build of the run had to do without the GPU (a `warning` with the code `gpu_runtime`), those after it get `--cpu`. The build a fetch begins with has `--no-names` and leaves the `others` out, so after the fetch it builds again if any wait, or if thumbnails came. All of that
+comes after the downloads. With `--limit`, too, but once and with the same limit, and only if the first build stayed below it.
+
+`chitra index --fetch --json` and `--fetch-thumbnails` add their own events after the first build's `done`, each with
 `size`, `medium` or `thumb`: `start` (`stage`: `fetch`, `total`), `progress` (`stage`, `done`, `total`,
 `failed`) after each batch and within one after each download (`medium`) or every 10 (`thumb`), and last
 `fetch_done` (`outcome`, `requested`, `fetched`, `failed`, `sharpened`, `read`, `faces_read`, `faces_found`, `remaining`, `failures`:
-`[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch (`images`, `text`, `faces`), and before the last `fetch_done` those of naming the faces (`names`), which `name` does once at the end. `requested` counts downloads that ended, `read` and `faces_read` the photos read and
+`[{"id", "reason"}]`). Between those come the `start` and `progress` of the builds that look at each batch (`images`, `text`, `faces`), and before the last `fetch_done` those of naming the faces (`names`), which `name` does once at the end, and those of the builds that read the rest. `requested` counts downloads that ended, `read` and `faces_read` the photos read and
 looked at since, and `remaining` is what `larger` would still list, had the library not changed meanwhile: those it listed, less those looked at since that need no larger image any more. With both flags `medium` comes first, and
 `thumb` follows only if its `outcome` is `done`. `outcome` is `done`, `offline` (nothing can be
 downloaded now, signed out included), `not_shareable` ([the library's folder can't be shared](cli-and-mcp.md#downloads-for-the-commands-500-619), so
@@ -269,7 +286,7 @@ search field has one, and so has `chitra mcp`. `chitra search` is over after one
   - `look` is points as a cover: how much more the photo's vector is like a set of phrases for photos worth showing ("a
     family photo", "a scenic view on a trip") than like one for those that aren't ("a receipt", "a blurry photo", "a
     photo of the floor"), in units where one standard deviation in a real library is 75. A screenshot, or a photo likely
-    to hold text (`ocr.state` other than `skipped`), loses 600: more than an edit adds, as receipts are often cropped.
+    to hold text (`ocr.state` other than `skipped`, whatever was read in it), loses 600: more than an edit adds, as receipts are often cropped.
     One that shows somebody undressed or a medical scene loses 3,000: more than all else can add. They are still the
     cover of a group with nothing else.
   - `place` is points for showing where it was taken (a landscape, a view, a landmark), -600 to 600. Only covers of
@@ -639,6 +656,13 @@ reached again, and once when the first thumbnail arrives on a computer without a
   ended normally but gave the index nothing (iCloud has no such image, the cache dropped it, or the library's folder can't be shared) isn't repeated for an
   hour or until the next start: a time compared the next time it looks. Nothing is remembered as done that wasn't: a
   dropped connection only ends the pass, and the next one goes on.
+- **The text of photos not chosen for it comes last (#993)**, like naming the faces: with something to download, that goes first
+  (`onlyLast` in the plan). Then one build follows the other, each with its two minutes of them and each after another look and
+  `status`, so new photos and downloads go in between. That ends when none are left, or when a build got no further with them
+  (`done.text.more`): then, as with any photo that can't be read, not before something changes. What came up meanwhile, a sync
+  that brought the connection back for one, counts after each. The steps have `--once`, else `chitra index` would go on by itself,
+  as it does when started from the sheet: this may be stopped or have failed then, and do nothing after it.
+  Once a step had to do without the GPU, those after it have `--cpu`, until this rests.
 - **`waitingFor`** says why it rests although photos may wait (none here yet, iCloud offline, the setting, no room in the
   cache, downloads that didn't help, `chitra index` in a terminal), for Search, People and the iCloud menu. They offer
   what helps. It is kept with `index/settled` (`index/waiting`), so a start without iCloud needn't ask the worker for it.
