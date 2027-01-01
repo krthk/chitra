@@ -246,7 +246,8 @@ takes about 1.7 kB per photo.
   and was taken within two minutes of it. Its `score` stays as it is, so the scores listed don't
   always go down. With `--like` the order is by score alone.
 - **`total` counts the photos ranked**: every indexed photo the filters allow, with at least
-  `--min-score`, and for `--text` the JSON also reports `above_floor_total` (how many score at least 0.09).
+  `--min-score`, so with `--text` or `--like` it isn't a count of matches. For `--text` the JSON also reports
+  `above_floor_total` (how many score at least 0.09, which is still no proof of a match).
   The filters come first, so a narrow one finds its best matches however low they rank in the whole library.
 - **A place and the dates leave out photos you may want.** A photo without a location is in no place, and one saved from a
   message or exported from a camera may carry the day it was saved, not taken. So the first page of a `--text` search says
@@ -258,7 +259,9 @@ takes about 1.7 kB per photo.
 - `--like` leaves out the photo itself. Shared Albums aren't indexed. A photo hidden or
   deleted since the last `chitra index` is never listed.
 
-With `--json`, `search` adds `"order": "content"` and each photo's `score`;
+With `--json`, a search with `--text`, `--like`, `--ocr` or `--person` says its `"order"`: `"content"` is best match
+first (with `--ocr` alone the best text match, with `--person` alone the surest face), `"date"` is by date. With `--text`
+or `--like` each photo has its `score`;
 `chitra index --json` prints one JSON object per line as it goes. `chitra index` exits with
 0 when done (also when `--fetch` could download nothing), 1 when it can't start, 130 when stopped, and otherwise with
 [the worker's code](../arch/image-index.md#image-index-435-445).
@@ -317,7 +320,10 @@ $ chitra people --photos
   `(unknown)`. `--person` works with every `--by`: `chitra stats --by year --person "Ana Díaz"`. Both go by the usual
   0.46 below, without a `--min-score`.
 - **Surest first**, or in the order of `--text` or `--like`, or with `--oldest` by date. All filters and
-  `--ocr` work too. `person` in the JSON says how alike the face is, up to 1.
+  `--ocr` work too. `person` in the JSON says how sure the face is: 1 was confirmed in Apple Photos; 0.65 or more got
+  the name through faces very like it from the same months (or is as alike as that to a reference picture), which is
+  rarely wrong; from 0.46 to 0.65 it only looks like a reference picture, which is where relatives and much younger
+  faces are mistaken. `--min-score 0.65` with `--person` alone keeps the first two kinds.
 - **It is a guess.** Chitra compares faces with the few reference pictures iCloud keeps, so this isn't the
   list Apple Photos shows. At the usual setting, on a family library, expect a few in a hundred matches to be
   someone who looks alike, relatives especially, and more to be faces too small to tell who it is.
@@ -513,6 +519,8 @@ nothing unless you confirm. It can't edit, delete, hide or upload anything.
 existing `chitra` entry, so run it again if you move Chitra. `chitra mcp --setup --print`
 only shows what it would run, and `chitra mcp --remove` undoes it
 (`claude mcp remove --scope user chitra`, `codex mcp remove chitra`).
+
+Notes and errors from a tool name its arguments (`no_location`), not the command's options (`--no-location`).
 
 **For an agent that should only answer questions**, run the server as `chitra mcp --read-only`. It then
 has no tool that acts: no `export`, `show` or `propose_album`, whatever the agent makes of the hints that

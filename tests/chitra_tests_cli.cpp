@@ -1,6 +1,7 @@
 // Core tests: cli. Run with `chitra_tests CliTests [testFunction...]`.
 #include "chitra_test_support.h"
 #include "detached.h"
+#include "search_worker.h"
 #include "townnames.h"
 
 #include <sys/file.h>
@@ -1745,7 +1746,7 @@ private slots:
                  QStringList{"a2"});
         QCOMPARE(cliIds(data(call("search", {{"no_location", true}, {"from", "2022-01-01"}}))), QStringList{"a4"});
         QCOMPARE(cliGroups(data(call("stats", {{"by", "year"}, {"no_location", true}}))), QStringList{"2022:1:0"});
-        QVERIFY(errorText(call("search", {{"no_location", true}, {"place", "Paris"}})).contains("--no-location can't be used"));
+        QVERIFY(errorText(call("search", {{"no_location", true}, {"place", "Paris"}})).contains("`no_location` can't be used"));
         // Several places, a photo in any of them (#788): the town's photos, not a circle around it, and a state.
         const QJsonObject either = data(call("search", {{"place", QJsonArray{"Versailles", "London"}}}));
         QCOMPARE(cliIds(either), (QStringList{"a2", "a3"}));
@@ -1776,8 +1777,8 @@ private slots:
         QVERIFY(errorText(call("stats", {{"by", "person"}})).contains("no image index yet"));
         QCOMPARE(cliIds(data(call("search", {{"oldest", true}, {"limit", 2}, {"offset", 1}}))),
                  (QStringList{"east", "a4"}));
-        QVERIFY(errorText(call("search", {{"oldest", true}, {"text", "dog"}})).contains("--oldest"));
-        QVERIFY(errorText(call("search", {{"oldest", true}, {"like", "a1"}})).contains("--oldest"));
+        QVERIFY(errorText(call("search", {{"oldest", true}, {"text", "dog"}})).contains("`oldest`"));
+        QVERIFY(errorText(call("search", {{"oldest", true}, {"like", "a1"}})).contains("`oldest`"));
 
         const QJsonObject exported = data(call("export", {{"ids", QJsonArray{"a1", "a3", "hidden"}}, {"to", to}}));
         QCOMPARE(exported.value("exported").toArray().size(), 1);
@@ -1790,9 +1791,9 @@ private slots:
         // A tool's own failures, which the agent can read and correct.
         QVERIFY(errorText(call("show", {{"id", "hidden"}})).contains("no photo with id hidden"));
         QVERIFY(errorText(call("show")).contains("id is required"));
-        QVERIFY(errorText(call("search", {{"from", "2024-13-01"}})).contains("--from"));
-        QVERIFY(errorText(call("search", {{"from", "2024-01-02"}, {"to", "2024-01-01"}})).contains("later than --to"));
-        QVERIFY(errorText(call("stats", {{"from", "2024-01-02"}, {"to", "2024-01-01"}})).contains("later than --to"));
+        QVERIFY(errorText(call("search", {{"from", "2024-13-01"}})).contains("`from`"));
+        QVERIFY(errorText(call("search", {{"from", "2024-01-02"}, {"to", "2024-01-01"}})).contains("later than `to`"));
+        QVERIFY(errorText(call("stats", {{"from", "2024-01-02"}, {"to", "2024-01-01"}})).contains("later than `to`"));
         const QJsonArray a1{"a1"};
         QVERIFY(errorText(call("propose_album", {{"ids", a1}})).contains("title is required"));
         QVERIFY(errorText(call("propose_album", {{"title", "Trip"}})).contains("ids is required"));
@@ -1849,6 +1850,45 @@ private slots:
         QCOMPARE(server.exitCode(), 0);
         QCOMPARE(server.readAllStandardOutput(), QByteArray()); // nothing unasked
         QCOMPARE(QFileInfo(dbPath + "-wal").size(), 0);
+    }
+
+    // #990: what a command says for its own options reaches an MCP agent naming the tool's arguments.
+    void mcpMessagesNameTheToolsArguments() {
+        QTemporaryDir home;
+        const QString dataDir = home.filePath("data/chitra");
+        QVERIFY(QDir().mkpath(dataDir) && QDir().mkpath(home.filePath("run")));
+        QVERIFY(writeCliCatalog(dataDir));
+        SearchWorker worker(dataDir);
+        worker.find({"a4", "a1"}, {0.5, 0.4}); // a4 has no location, a1 is in Paris
+        McpClient mcp;
+        QVERIFY(mcp.start(home.path()));
+        QVERIFY(!mcp.initialize().isEmpty());
+        const auto error = [&](const QString &tool, const QJsonObject &arguments) {
+            return McpClient::errorText(mcp.call(tool, arguments));
+        };
+
+        const QJsonObject found = mcp.call("search", {{"text", "dog"}, {"place", "France"}});
+        QCOMPARE(cliIds(McpClient::data(found)), QStringList{"a1"});
+        QCOMPARE(found.value("content").toArray().at(1).toObject().value("text").toString(),
+                 QString("Note: 1 photo without a location matches the description too (best score 0.5): "
+                         "`no_location` in place of `place` lists it"));
+
+        QCOMPARE(error("search", {{"text", "dog"}, {"like", "a1"}}), QString("use `text` or `like`, not both"));
+        QCOMPARE(error("search", {{"place", "Paris"}, {"near", "1,2"}}), QString("use `place` or `near`, not both"));
+        QCOMPARE(error("search", {{"from", "2024-01-02"}, {"to", "2024-01-01"}}), QString("`from` is later than `to`"));
+        // Only whole options that are the tool's arguments: the album's title comes back as it was.
+        const QString other = error("search", {{"album", "--by --total --to-day --to_x"}});
+        QVERIFY2(other.contains("\"--by --total --to-day --to_x\""), qPrintable(other));
+
+        // Why a file is missing is in the result, not in a message.
+        for (const char *tool : {"export", "get"}) {
+            QJsonObject arguments{{"ids", QJsonArray{"a3"}}, {"size", "preview"}};
+            if (qstrcmp(tool, "export") == 0)
+                arguments.insert("to", home.filePath("out"));
+            const QJsonArray missing = McpClient::data(mcp.call(tool, arguments)).value("missing").toArray();
+            QCOMPARE(missing.at(0).toObject().value("reason").toString(),
+                     QString("no preview made yet; try `size` thumb"));
+        }
     }
 
     // `get` and the resources (#486): a client gets the photos' own bytes through the server.

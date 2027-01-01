@@ -15,6 +15,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStringDecoder>
@@ -137,8 +138,9 @@ constexpr Param kWithGps{"with_gps", Type::Boolean,
 constexpr Param kSearch[] = {
     {"text", Type::String,
      "Describe what the photo shows, in English, for example \"a dog on a beach\". Results are "
-     "then ranked by how well they match, best first, each with a score (\"above_floor_total\" counts "
-     "matches scoring at least 0.09, the noise floor). Several rare words that are "
+     "then ranked by how well they match, best first, each with a score. Every photo the filters allow is "
+     "ranked, so \"total\" is not a count of matches; \"above_floor_total\" is how many of them score 0.09 "
+     "(the noise floor) or more, and a score above that is still not proof of a match. Several rare words that are "
      "written in a photo raise its score too and attach an \"ocr\" snippet; for one word use ocr. A near-duplicate of a better result "
      "from the same moment comes a little later than its score says. Needs the local image "
      "index, which the user builds with `chitra index`. Not together with like."},
@@ -157,16 +159,19 @@ constexpr Param kSearch[] = {
      "Only photos with this person's face: a name from the people tool, whole, any case. With several "
      "names, only photos with all of them in. Alone (or with "
      "ocr) the surest come first; with text or like, their order stands. Each result carries \"person\", how "
-     "alike the face is to the reference pictures iCloud keeps: above 0.6 is nearly always right, below "
-     "0.5 may be someone else, a relative above all. A face counts only for the named person it is most like. Small, turned and much younger faces are missed. "
+     "sure the face is: 1 means it was confirmed in Apple Photos; 0.65 or more that the name reached it through "
+     "faces very like it from the same months (or that it is as alike as that to a reference picture iCloud keeps), "
+     "which is rarely wrong; from 0.46 to 0.65 it only looks like one of those reference pictures, which is where "
+     "a relative, or the same family at a much younger age, is mistaken for the person. min_score 0.65 (with "
+     "person alone) keeps only the first two kinds. A face counts for one named person only. Small, turned and much younger faces are missed. "
      "\"person_weak\": true means all of the person's matches are unsure. Pets can't be searched for.",
      nullptr, 1, 20},
     {"min_score", Type::Number,
      "Leave out results scoring below this; no default. With text or like it is about \"score\": text scores are low "
      "in absolute terms (a good match is around 0.1 to 0.15; below about 0.09 is mostly noise, and a score above "
      "that is not proof of a match), so look at a first page before using it. With "
-     "only person it is about \"person\", and 0.46 unless given; lower finds more, but never a face more like "
-     "someone else with a name."},
+     "only person it is about \"person\", and 0.46 unless given; 0.65 leaves out the faces that only look like "
+     "a reference picture. Below 0.46 no face has a name, so lower finds no more."},
     {"limit", Type::Integer, "Results per page, default 50.", nullptr, 1, kMaxSearch},
     {"offset", Type::Integer, "Results to skip, to page through total."},
     {"oldest", Type::Boolean,
@@ -313,6 +318,21 @@ bool parseAssetUri(const QString &uri, QString *id, chitra::CacheTier *tier) {
     return true;
 }
 
+// "--no-location" for "no_location".
+QString optionName(const char *argument) {
+    return QStringLiteral("--") + QString::fromLatin1(argument).replace(QLatin1Char('_'), QLatin1Char('-'));
+}
+
+// What a command said, with its options that are arguments of the tool named as the agent knows them.
+// Marked as names, or "no_location in place of place" would be hard to read.
+QString inArguments(QString message, const QList<Param> &params) {
+    for (const Param &param : params) {
+        const QRegularExpression option(optionName(param.name) + QStringLiteral("(?![\\w-])"));
+        message.replace(option, QLatin1Char('`') + QLatin1String(param.name) + QLatin1Char('`'));
+    }
+    return message;
+}
+
 // iCloud's own link in a "too_large" entry, or why there is none.
 void addLink(QJsonObject *entry, const QJsonObject &link) {
     const QString url = link.value(QStringLiteral("url")).toString();
@@ -391,7 +411,8 @@ QJsonObject getFiles(const QJsonObject &arguments) {
         ids = rest;
     }
     const auto miss = [&missing](const QString &id, const QString &reason) {
-        missing << QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("reason"), reason}};
+        missing << QJsonObject{{QStringLiteral("id"), id},
+                               {QStringLiteral("reason"), inArguments(reason, {std::begin(kGet), std::end(kGet)})}};
     };
     QSet<QString> got; // listed only once the downloads are over: they take minutes
     if (!fetchFiles(fetcher, catalog, ids, {*tier}, timeoutSec,
@@ -481,10 +502,12 @@ const Tool kTools[] = {
     {"search",
      "Search photos",
      "List photos and videos in the user's iCloud Photos library that match all the given "
-     "filters, newest first (oldest: first taken first), or, with text or like, ranked by what the photos show (\"order\": "
-     "\"content\"). Person finds the photos "
-     "someone named in iCloud Photos is in. Returns one page "
-     "of \"assets\" and the \"total\" that match; use offset for the next page. Text and like "
+     "filters, newest first (oldest: first taken first). With text or like they are ranked by what the photos "
+     "show; ocr alone puts the best text match first and person alone the surest face. With any of these four "
+     "the answer says its \"order\": \"content\" is best match first, \"date\" is by date. Person finds the photos "
+     "someone named in iCloud Photos is in. Returns one page of \"assets\" and \"total\", how many photos pass "
+     "the filters (and reach min_score, if given): text and like rank all of them, so it is then not a count of "
+     "matches. Use offset for the next page. Text and like "
      "combine with every filter, so a description plus place and dates narrows well; a result "
      "ranked by text is a guess to check, for example by looking at them with get, size thumb. "
      "Shared Albums are searched only when named with album, and not by text, like, ocr or person. "
@@ -668,7 +691,7 @@ bool commandLine(const Tool &tool, const QJsonObject &arguments, QStringList *ar
                 *args << QStringLiteral("--%1=%2").arg(name, QLatin1String(param.otherwise));
             continue;
         }
-        const QString option = QStringLiteral("--") + QString(name).replace(QLatin1Char('_'), QLatin1Char('-'));
+        const QString option = optionName(param.name);
         QStringList values;
         switch (param.type) {
         case Type::Boolean:
@@ -755,13 +778,26 @@ QJsonObject callTool(const Tool &tool, const QJsonObject &arguments) {
     else if (!tool.json && run.code == 0)
         data.insert(QStringLiteral("shown"), arguments.value(QStringLiteral("id")));
     else
-        return toolError(run.messages.isEmpty() ? QStringLiteral("the command failed") : run.messages.join('\n'));
+        return toolError(run.messages.isEmpty() ? QStringLiteral("the command failed")
+                                                : inArguments(run.messages.join('\n'), paramsOf(tool)));
+
+    // `export` says why a file is missing here, not in a message.
+    if (data.contains(QStringLiteral("missing"))) {
+        QJsonArray missing;
+        for (const QJsonValue &each : data.value(QStringLiteral("missing")).toArray()) {
+            QJsonObject entry = each.toObject();
+            entry.insert(QStringLiteral("reason"),
+                         inArguments(entry.value(QStringLiteral("reason")).toString(), paramsOf(tool)));
+            missing << entry;
+        }
+        data.insert(QStringLiteral("missing"), missing);
+    }
 
     QJsonArray notes;
     // What --place turned out to mean. (export's messages are its progress.)
     if (tool.readOnly && run.code == 0) {
         for (const QString &message : run.messages)
-            notes.append(textContent(QStringLiteral("Note: ") + message));
+            notes.append(textContent(QStringLiteral("Note: ") + inArguments(message, paramsOf(tool))));
     }
     return toolResult(data, notes);
 }

@@ -377,7 +377,7 @@ class CliIndexTest(unittest.TestCase):
         best = ranked["assets"][0]["score"]
         self.assertEqual(data(15)["without_place_and_dates"], {"total": 2, "best_score": best})
         self.assertEqual([block["text"] for block in results[15]["content"][1:]],
-                         [f"Note: nothing here scores 0.8 or more; without --place and --to 2 photos do (best score {best:g})"])
+                         [f"Note: nothing here scores 0.8 or more; without `place` and `to` 2 photos do (best score {best:g})"])
         self.assertEqual([a["id"] for a in data(16)["assets"]], ["video", "weak", "opposite"])
 
     def add_receipts(self):
