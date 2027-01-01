@@ -22,6 +22,7 @@ namespace {
 constexpr auto kInterface = "org.freedesktop.Application";
 constexpr auto kLibraryInterface = "org.chitra.Library";
 constexpr auto kShowPrefix = "chitra:show/";
+constexpr auto kImportPrefix = "chitra:import/";
 constexpr int kForwardTimeoutMs = 3000;
 
 QString objectPath() {
@@ -115,6 +116,20 @@ QString showUri(const QString &compositeKey) {
 QString showUriKey(const QString &uri) {
     const QLatin1String prefix(kShowPrefix);
     return uri.startsWith(prefix) ? QUrl::fromPercentEncoding(uri.mid(prefix.size()).toUtf8()) : QString();
+}
+
+QStringList importUris(const QStringList &paths, const QString &albumId) {
+    QStringList uris{QLatin1String(kImportPrefix) + QString::fromLatin1(QUrl::toPercentEncoding(albumId))};
+    for (const QString &path : paths)
+        uris << QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded);
+    return uris;
+}
+
+std::optional<QString> importUriAlbum(const QString &uri) {
+    const QLatin1String prefix(kImportPrefix);
+    if (!uri.startsWith(prefix))
+        return {};
+    return QUrl::fromPercentEncoding(uri.mid(prefix.size()).toUtf8());
 }
 
 SingleInstance::~SingleInstance() {

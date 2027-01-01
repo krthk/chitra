@@ -134,7 +134,8 @@ effect at the next start. With writes on, you can:
 - **Rename an album**: right-click it in the sidebar and choose **Rename Album…**. If it was renamed on
   another device meanwhile, that name stays and Chitra says so. Folders and Shared Albums can't be renamed in Chitra.
 - **Add photos and videos**: drop files or folders anywhere on the window, paste with
-  `Ctrl+V`, or use the **+** above the photos (`Ctrl+Shift+I`).
+  `Ctrl+V`, or use the **+** above the photos (`Ctrl+Shift+I`). In a terminal, use
+  [`chitra import`](cli.md#add-photos-to-icloud).
 - **Add files to a Shared Album** you may post to: drop them on it in the sidebar, use its right-click
   menu there, or drop, paste or import them while it is open. Chitra asks first, then uploads them
   to your library, which keeps them at full quality, and posts each to the album once it is in

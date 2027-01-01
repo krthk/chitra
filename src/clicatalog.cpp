@@ -305,6 +305,7 @@ struct Command {
 constexpr Command kCommands[] = {
     {"search", readCatalog}, {"info", readCatalog}, {"albums", readCatalog}, {"stats", readCatalog}, {"people", readCatalog},
     {"index", runIndex},     {"export", runExport}, {"show", runShow},       {"propose", runPropose},
+    {"import", runImport},
     {"status", runStatus},   {"stop", runStatus},   {"sync", runSync},
 };
 

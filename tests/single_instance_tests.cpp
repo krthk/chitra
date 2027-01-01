@@ -5,6 +5,7 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
 #include <QDBusPendingReply>
@@ -37,8 +38,10 @@
 #include "test_runner.h"
 #include "singleinstance.h"
 #include "syncserver.h"
+#include "uploadcontroller.h"
 
 #include <pwd.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -146,7 +149,11 @@ def released(name):
         time.sleep(0.02)
 def auth_resume(msg):
     auth()
-    emit('capabilities', canAlbums=True)
+    emit('capabilities', canAlbums=True, canUpload=True)
+def uploads(msg):
+    note(data / 'upload-commands', ' '.join([str(msg.get('album_id')), *(f['path'] for f in msg['files'])]))
+    emit('upload_queued', id=msg['id'], ok=True,
+         uploads=[dict(upload_id=n, path=f['path']) for n, f in enumerate(msg['files'], 1)])
 def asset_link(msg):
     aid = msg['asset_id']
     note(data / 'link-commands', aid)
@@ -184,7 +191,7 @@ def fetch(msg):
         elif aid == 'bad':
             emit('asset_failed', reason='record gone', **asset)
 serve(hello={'asset_links': True}, auth_resume=auth_resume, asset_link=asset_link, album_create=album,
-      album_add=album, fetch_assets=fetch)
+      album_add=album, fetch_assets=fetch, upload=uploads)
 )PY") == sidecarPath();
     }
     QString sidecarPath() const { return m_dataHome.filePath("fake-sync.standin"); }
@@ -1769,6 +1776,87 @@ private slots:
         QVERIFY2(std::abs(middle.red() - 20) < 12 && std::abs(middle.green() - 200) < 12 && std::abs(middle.blue() - 40) < 12,
                  qPrintable(middle.name()));
         QTRY_VERIFY_WITH_TIMEOUT(!SingleInstance::isRunning(), 15000);
+    }
+
+    // `chitra import` (#238) gives the running app the files as if they were dropped on its window.
+    void importAddsFilesThroughTheRunningApp() {
+        QVERIFY(makeLibrary());
+        const QString log = m_dataHome.filePath("upload-commands");
+        QFile::remove(log);
+        {
+            chitra::CatalogDb db(m_dataHome.filePath("chitra/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertAlbum({"icloud", "alb/1", "PrimarySync", "album", "Alps & Co", "", 0, true, "ok", 1}));
+        }
+        QDir files(m_dataHome.path());
+        QVERIFY(files.mkpath("camera"));
+        QVERIFY(files.cd("camera"));
+        const QString first = files.filePath("a b%20#1.jpg"), second = files.filePath("two.png");
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(first) && image.save(second));
+
+        SingleInstance running;
+        QVERIFY(running.claim());
+        chitra::Backend::Options options = chitra::Backend::defaultOptions();
+        QVERIFY(options.dataDir.startsWith(m_dataHome.path()) && options.cacheDir.startsWith(m_dataHome.path()));
+        options.sessionDir = m_dataHome.filePath("session");
+        options.syncExecutable = sidecarPath();
+        options.autoStartICloud = true;
+        chitra::Backend backend(options);
+        backend.serve(&running);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.canUpload(), 15000);
+        QSignalSpy activated(&running, &SingleInstance::activateRequested);
+        const auto sent = [&] { return QString::fromUtf8(fixtures::readFile(log)).split('\n', Qt::SkipEmptyParts); };
+        const auto import = [&](const QStringList &args) {
+            auto process = chitraCli(QStringList{"import"} + args);
+            return QTest::qWaitFor([&] { return ended(*process); }, 15000) ? process->exitCode() : -1;
+        };
+
+        // Nothing goes when any of it is wrong.
+        QCOMPARE(import({}), 2);
+        QCOMPARE(import({first, files.filePath("missing.jpg")}), 1);
+        QCOMPARE(import({first, "--album", "Nowhere"}), 1);
+        QCOMPARE(activated.size(), 0);
+
+        QCOMPARE(import({first, second}), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.uploads()->undoText(), QStringLiteral("Adding 2 files to iCloud"), 15000);
+        QCOMPARE(activated.size(), 1); // the window comes forward, with Undo
+        QCOMPARE(sent(), QStringList{"None " + first + ' ' + second});
+        QVERIFY(backend.uploads()->undo());
+
+        QCOMPARE(import({second, "--album", "alps & co"}), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(sent().size(), 2, 15000);
+        QCOMPARE(sent().last(), "alb/1 " + second);
+    }
+
+    // With no app running it starts one, which adds the files once it is connected and has read its albums.
+    void importStartsTheApp() {
+        QVERIFY(makeLibrary());
+        const QString log = m_dataHome.filePath("upload-commands"), photo = m_dataHome.filePath("new.png");
+        QFile::remove(log);
+        {
+            chitra::CatalogDb db(m_dataHome.filePath("chitra/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertAlbum({"icloud", "alb/1", "PrimarySync", "album", "Alps & Co", "", 0, true, "ok", 1}));
+        }
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(photo));
+        QVERIFY(!SingleInstance::isRunning());
+        qputenv("OMARCHY_LOOK_SCREENSHOT", m_dataHome.filePath("import.png").toUtf8()); // and it quits, should this test fail
+        qputenv("OMARCHY_LOOK_DELAY_MS", "25000");
+        auto process = fetchingCli({"import", photo, "--album", "alb/1"}, sidecarPath());
+        const bool finished = process->waitForFinished(15000);
+        qunsetenv("OMARCHY_LOOK_SCREENSHOT");
+        qunsetenv("OMARCHY_LOOK_DELAY_MS");
+        QVERIFY(finished);
+        QCOMPARE(process->exitCode(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(QString::fromUtf8(fixtures::readFile(log)).trimmed(), "alb/1 " + photo, 20000);
+        const uint app = QDBusConnection::sessionBus().interface()->servicePid(SingleInstance::serviceName());
+        QVERIFY(app > 0);
+        QCOMPARE(::kill(pid_t(app), SIGTERM), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!SingleInstance::isRunning(), 30000);
     }
 
     // The built `chitra propose album` against a running app (#436): it waits for the user.

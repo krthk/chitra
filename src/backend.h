@@ -550,7 +550,7 @@ public:
     // Answers what other processes ask the running app for: `chitra show`, `chitra export` (#18)
     // and `chitra propose` (#436).
     void serve(SingleInstance *instance);
-    // Shows the photo a "chitra:show/" URI names; other URIs are ignored.
+    // Shows the photo a "chitra:show/" URI names, or adds the files of a "chitra:import/" one to iCloud; others are ignored.
     void openUris(const QStringList &uris);
     // The photos the map's markers show now, or those of its drawer.
     Q_INVOKABLE void requestMapThumbnails(const QStringList &compositeKeys, bool drawer = false);
@@ -896,6 +896,8 @@ private:
     void playViewerFile(const QString &path);
     void failViewerVideo(bool watched, const QString &message);
     void failViewerOriginal();
+    bool isConnecting() const;
+    void importWaiting();
     void cancelActiveViewportThumbs();
     // Every download goes through here: one that can't arrive ends at once, through onAssetFailed.
     void requestAssetFromSource(const QString &sourceId, const QString &assetId, CacheTier tier, bool highPriority);
@@ -1307,6 +1309,8 @@ private:
     bool m_reformattingDates = false;
     QString m_noticeMessage;
     bool m_connectingAgents = false;
+    // Files `chitra import` handed over while iCloud was still connecting, each batch with its album.
+    QVector<std::pair<QList<QUrl>, QString>> m_importsWaiting;
     QStringList m_debugLogs;
 
     PickerPurpose m_pickerPurpose = PickerPurpose::None;

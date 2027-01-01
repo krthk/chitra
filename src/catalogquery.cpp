@@ -549,30 +549,11 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
     };
 
     if (!f.album.isEmpty()) {
-        QVector<AlbumInfo> all;
-        if (!listAlbums(&all, error))
+        AlbumInfo album;
+        if (!findAlbum(f.album, &album, error))
             return false;
-        QVector<AlbumInfo> matches;
-        all.removeIf([](const AlbumInfo &album) { return album.kind == QLatin1String("folder"); });
-        std::copy_if(all.cbegin(), all.cend(), std::back_inserter(matches), [&](const AlbumInfo &album) { return album.albumId == f.album; });
-        if (matches.isEmpty())
-            std::copy_if(all.cbegin(), all.cend(), std::back_inserter(matches),
-                         [&](const AlbumInfo &album) { return album.title.compare(f.album, Qt::CaseInsensitive) == 0; });
-        if (matches.isEmpty()) {
-            *error = QStringLiteral("no album with the title or id \"%1\" (see `chitra albums`)").arg(f.album);
-            return false;
-        }
-        if (matches.size() > 1) {
-            QStringList ids;
-            for (const AlbumInfo &album : std::as_const(matches))
-                ids << album.albumId;
-            *error = QStringLiteral("%1 albums are titled \"%2\"; use an id: %3")
-                         .arg(matches.size())
-                         .arg(f.album, ids.join(QStringLiteral(", ")));
-            return false;
-        }
-        view.albumSourceId = matches.first().sourceId;
-        view.albumId = matches.first().albumId;
+        view.albumSourceId = album.sourceId;
+        view.albumId = album.albumId;
         if (among != Among::Library && view.albumSourceId != QLatin1String("icloud")) {
             *error = QStringLiteral("Shared Albums can't be searched by content: their photos aren't in the image index");
             return false;
@@ -2051,6 +2032,33 @@ Shelf Catalog::shelf(const Filters &filters, IndexReader *index, const IndexSear
         out.people.insert(it.key(), person);
     }
     return out;
+}
+
+bool Catalog::findAlbum(const QString &wanted, AlbumInfo *album, QString *error) {
+    QVector<AlbumInfo> all;
+    if (!listAlbums(&all, error))
+        return false;
+    QVector<AlbumInfo> matches;
+    all.removeIf([](const AlbumInfo &a) { return a.kind == QLatin1String("folder"); });
+    std::copy_if(all.cbegin(), all.cend(), std::back_inserter(matches), [&](const AlbumInfo &a) { return a.albumId == wanted; });
+    if (matches.isEmpty())
+        std::copy_if(all.cbegin(), all.cend(), std::back_inserter(matches),
+                     [&](const AlbumInfo &a) { return a.title.compare(wanted, Qt::CaseInsensitive) == 0; });
+    if (matches.isEmpty()) {
+        *error = QStringLiteral("no album with the title or id \"%1\" (see `chitra albums`)").arg(wanted);
+        return false;
+    }
+    if (matches.size() > 1) {
+        QStringList ids;
+        for (const AlbumInfo &a : std::as_const(matches))
+            ids << a.albumId;
+        *error = QStringLiteral("%1 albums are titled \"%2\"; use an id: %3")
+                     .arg(matches.size())
+                     .arg(wanted, ids.join(QStringLiteral(", ")));
+        return false;
+    }
+    *album = matches.first();
+    return true;
 }
 
 QJsonArray Catalog::albums(QString *error) {

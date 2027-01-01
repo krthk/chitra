@@ -1,4 +1,4 @@
-// `chitra export` and `chitra show` (#18). Neither talks to iCloud: a file that isn't cached
+// `chitra export`, `chitra show` (#18) and `chitra import` (#238). None talks to iCloud: a file that isn't cached
 // is downloaded by the library's chitra-sync (clifetch.h).
 
 #include "clicatalog.h"
@@ -398,6 +398,14 @@ int runExport(const QStringList &args) {
     return exporter.missing.isEmpty() && notFound.isEmpty() ? 0 : 3;
 }
 
+// Hands the URIs to the running app, or starts one with them. Returns the exit code.
+static int openInApp(const QStringList &uris) {
+    if (SingleInstance::isRunning())
+        return SingleInstance::forward(uris, qEnvironmentVariable("XDG_ACTIVATION_TOKEN"))
+            ? 0 : runtimeError(QStringLiteral("Chitra is running but didn't answer"));
+    return startApp(uris) ? 0 : runtimeError(QStringLiteral("could not start %1").arg(QCoreApplication::applicationFilePath()));
+}
+
 int runShow(const QStringList &args) {
     const QString command = QStringLiteral("show");
     CommandLine line(args, {});
@@ -418,15 +426,37 @@ int runShow(const QStringList &args) {
     if (photo.source.isEmpty())
         return runtimeError(QStringLiteral("no photo with id %1").arg(id));
 
-    const QString uri = chitra::showUri(photo.source + QLatin1Char('|') + id);
-    if (SingleInstance::isRunning()) {
-        if (SingleInstance::forward({uri}, qEnvironmentVariable("XDG_ACTIVATION_TOKEN")))
-            return 0;
-        return runtimeError(QStringLiteral("Chitra is running but didn't answer"));
+    return openInApp({chitra::showUri(photo.source + QLatin1Char('|') + id)});
+}
+
+int runImport(const QStringList &args) {
+    const QString command = QStringLiteral("import");
+    CommandLine line(args, {}, {"album"});
+    if (const auto ended = line.parse(QStringLiteral(
+            "Usage: chitra import <file or folder>... [--album <title or id>]\n"
+            "\n"
+            "Adds photos and videos to iCloud through the Chitra window, starting Chitra if needed, as if\n"
+            "you dropped them on it: you can press Undo there for 5 seconds, and a folder, more than 50\n"
+            "files or a Shared Album asks first. Doesn't wait for the upload.")))
+        return *ended;
+    if (line.words().isEmpty())
+        return usageError(command, QStringLiteral("give at least one file or folder"));
+    QStringList paths;
+    for (const QString &path : line.words()) {
+        const QFileInfo file(path);
+        if (!file.isReadable()) // none goes, so that the command can be run again once it is right
+            return runtimeError(QStringLiteral("can't read %1").arg(path));
+        paths << file.absoluteFilePath();
     }
-    if (!startApp({uri}))
-        return runtimeError(QStringLiteral("could not start %1").arg(QCoreApplication::applicationFilePath()));
-    return 0;
+    chitra::AlbumInfo album;
+    if (line.given("album")) {
+        const chitra::BackendOptions where = chitra::defaultBackendOptions();
+        chitra::query::Catalog catalog(where.dataDir, where.cacheDir);
+        QString error;
+        if (!catalog.open(&error, chitra::query::Catalog::Upgrade::WhenAlone) || !catalog.findAlbum(line.value("album"), &album, &error))
+            return runtimeError(error);
+    }
+    return openInApp(chitra::importUris(paths, album.albumId));
 }
 
 } // namespace cli

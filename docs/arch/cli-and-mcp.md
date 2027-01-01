@@ -73,6 +73,11 @@ as it arrives, before the cache limit can evict it. It never starts the app. An 
 only exported from a cache entry under the original's checksum: when iCloud lists no
 original, the sidecar caches the next best version under the photo's own key instead.
 
+`chitra import` is in the same file. It checks that it can read each path, looks the album up in the catalog,
+and hands both to the app, which it starts if needed ([the URIs](../architecture.md#3-high-level-system-architecture--process-boundaries)).
+The app then does what a drop on its window does, so Undo, the questions and the refusals are the same.
+MCP has no tool for it.
+
 ## Downloads for the commands (#500, #619)
 
 `export`, `index --fetch` and the MCP server's `get` connect to the library's sidecar as guests
