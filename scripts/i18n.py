@@ -567,7 +567,7 @@ CODE_TOKEN_RE = re.compile(
 
 
 def translated_sources(source: str) -> list[tuple[str | None, bool, int]]:
-    """Every qsTr()/tr() call: its text (None when it isn't a literal), whether it passes a count, and its line."""
+    """Every qsTr()/tr() call: its text (None when it isn't just a literal), whether it passes a count, and its line."""
     tokens = [(m.lastgroup, m.group(), m.start()) for m in CODE_TOKEN_RE.finditer(source) if m.lastgroup != "skip"]
     found: list[tuple[str | None, bool, int]] = []
     for i in range(len(tokens) - 1):
@@ -580,6 +580,8 @@ def translated_sources(source: str) -> list[tuple[str | None, bool, int]]:
         while j < len(tokens) and tokens[j][0] == "text":
             parts.append(_unescape_qml_literal(tokens[j][1]))
             j += 1
+        if j < len(tokens) and tokens[j][1] not in (",", ")"):
+            parts = []  # an expression goes on after the literal: "Known" + label
         depth = commas = 0
         while j < len(tokens) and not (depth == 0 and tokens[j][1] in ")]}"):
             kind, value, _ = tokens[j]
@@ -619,6 +621,10 @@ def check_sources(src_dir: Path) -> list[str]:
 def check_repo(root: Path = ROOT) -> list[str]:
     problems = check_qml_literals(root / "src")
     problems += check_catalogs(root / "src/i18n", root / "share/chitra.desktop")
+    try:
+        _load_catalog_json(root / "src/i18n/en.json")
+    except (OSError, ValueError):
+        return problems  # reported above, and what follows reads it
     problems += check_sources(root / "src")
     problems += check_wording(root / "src/i18n")
     return problems

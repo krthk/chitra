@@ -242,14 +242,24 @@ class I18nChecksTest(unittest.TestCase):
                 'tr("%n albums", nullptr, n);',
                 'tr("%n files");',
                 'tr(label);',
+                'tr("%n files" + label, nullptr, n);',
             ]),
         }, {"%n photos": plural, "%n albums": "%n albums", "%n files": {"one": "%n file", "other": "%n files"},
             "Old": "Old"})
-        self.assertEqual(len(problems), 4, problems)
+        self.assertEqual(len(problems), 5, problems)
         self.assertIn("a.cpp:2: counted", problems[0])
         self.assertIn("a.cpp:3: has plural forms", problems[1])
         self.assertIn("a.cpp:4: qsTr()/tr() needs a literal", problems[2])
-        self.assertIn("no source translates it: 'Old'", problems[3])
+        self.assertIn("a.cpp:5: qsTr()/tr() needs a literal", problems[3])
+        self.assertIn("no source translates it: 'Old'", problems[4])
+
+    def test_an_unreadable_english_catalog_is_a_problem_and_not_a_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            i18n_dir = Path(tmp) / "src/i18n"
+            i18n_dir.mkdir(parents=True)
+            (i18n_dir / "en.json").write_text('{"Save": "Save", "Save": "Save"}', encoding="utf-8")
+            problems = i18n.check_repo(Path(tmp))
+        self.assertEqual(problems, ["en.json: invalid JSON: duplicate key: 'Save'"])
 
     def test_wording_check_holds_the_house_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
