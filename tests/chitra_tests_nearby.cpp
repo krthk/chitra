@@ -453,8 +453,7 @@ private slots:
         QString error;
         QVERIFY(catalog.open(&error) && index.open(false));
         chitra::query::IndexSearch wanted;
-        const float one[4] = {1, 0, 0, 0};
-        wanted.vector = QByteArray(reinterpret_cast<const char *>(one), sizeof(one));
+        wanted.vector = anyDescription();
         chitra::query::Filters springfield;
         springfield.towns << "Springfield";
         const auto found = catalog.find(springfield, &index, wanted, 1, [] { return false; }, &error);
