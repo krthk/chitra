@@ -663,7 +663,7 @@ Result writeAtomically(const QString &destPath, const QByteArray &bytes) {
 }
 
 void applyCaptureTimestamp(const QString &destPath, qint64 captureEpochMs) {
-    if (captureEpochMs <= 0)
+    if (captureEpochMs == 0)
         return;
     QFile f(destPath);
     if (f.open(QIODevice::ReadWrite | QIODevice::ExistingOnly))

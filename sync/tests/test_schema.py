@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from chitra_sync import schema
-from chitra_sync.db import SyncDatabase
+from chitra_sync.db import SyncDatabase, compute_local_day
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SHARE_MIGRATIONS = REPO_ROOT / "share" / "migrations"
@@ -465,6 +465,22 @@ class MigrateTests(unittest.TestCase):
                 self.assertEqual(query(db, "SELECT sync_token, initial_crawl_done, bursts_backfilled, bursts_sync_token"
                                            " FROM sync_zones"), [("tok", 1, 0, None)])
                 self.assertEqual(query(db, "SELECT DISTINCT burst_id, is_hidden FROM assets"), [("", 0)])
+
+    def test_old_dates_step_gives_photos_from_before_1970_their_day(self) -> None:
+        for start in (V01, 29):
+            with self.subTest(start):
+                db = self.upgraded(start, """
+                    INSERT INTO assets (source_id, asset_id, capture_epoch_ms, tz_offset_sec, local_day) VALUES
+                        ('icloud', 'scan', -362784600000, 0, 0), ('icloud', 'scan_west', -362784600000, -28800, 0),
+                        ('icloud', 'eve', -1, 0, 0), ('icloud', 'undated', 0, 3600, 0),
+                        ('icloud', 'year_0', -62167219200000, 0, 0), ('icloud', 'new', 1735689600000, 0, 20250101);
+                """, step=30)
+                rows = query(db, "SELECT asset_id, local_day, capture_epoch_ms, tz_offset_sec FROM assets ORDER BY asset_id")
+                self.assertEqual([row[:2] for row in rows],
+                                 [("eve", 19691231), ("new", 20250101), ("scan", 19580704), ("scan_west", 19580703),
+                                  ("undated", 0), ("year_0", 0)])
+                for _, day, ms, tz in rows:  # as the next sync would store it
+                    self.assertEqual(day, compute_local_day(ms, tz))
 
     def test_revision_step_moves_with_each_row_of_what_the_app_shows(self) -> None:
         # Which tables those are is checked against the app's reads by everyTableTheAppShowsMovesTheRevision.

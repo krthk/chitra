@@ -439,6 +439,16 @@ class SyncDbTests(unittest.TestCase):
         self.assertEqual(compute_local_day(utc_ms, 0), 20261209)
         self.assertEqual(compute_local_day(utc_ms, 19800), 20261209)
 
+    def test_compute_local_day_of_old_photos_and_of_none(self) -> None:
+        old_ms = int(dt.datetime(1958, 7, 4, 2, 30, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        self.assertEqual(compute_local_day(old_ms, 0), 19580704)
+        self.assertEqual(compute_local_day(old_ms, -28800), 19580703)
+        self.assertEqual(compute_local_day(-1, 0), 19691231)
+        self.assertEqual(compute_local_day(0, 0), 0)  # no date in iCloud
+        # Dates that no calendar here has: year 0, and far past 9999.
+        self.assertEqual(compute_local_day(-62135596800000, -28800), 0)
+        self.assertEqual(compute_local_day(1 << 60, 0), 0)
+
     def test_sharded_rel_path_format(self) -> None:
         rel = sharded_rel_path("thumb", "abc", ".JPG")
         self.assertTrue(rel.startswith("thumbs/"))

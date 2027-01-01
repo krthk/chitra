@@ -867,7 +867,7 @@ bool IndexReader::countBetterOfMoment(const std::vector<Taken> &photos, std::vec
     better->assign(photos.size(), 0);
     std::vector<size_t> byTime;
     for (size_t i = 0; i < photos.size(); ++i) {
-        if (photos[i].captureMs > 0) // else nobody knows when
+        if (photos[i].captureMs != 0) // else nobody knows when
             byTime.push_back(i);
     }
     std::sort(byTime.begin(), byTime.end(), [&](size_t a, size_t b) { return photos[a].captureMs < photos[b].captureMs; });

@@ -63,11 +63,14 @@ def face_crop_rel_path(crop_id: str) -> str:
 
 
 def compute_local_day(capture_epoch_ms: int, tz_offset_sec: int) -> int:
-    """Return YYYYMMDD in the photo's capture-local timezone."""
-    if capture_epoch_ms <= 0:
+    """Return YYYYMMDD in the photo's capture-local timezone; 0 for no date (a time of 0) and one outside years 1-9999."""
+    if capture_epoch_ms == 0:
         return 0
     tz = dt.timezone(dt.timedelta(seconds=tz_offset_sec))
-    local_dt = dt.datetime.fromtimestamp(capture_epoch_ms / 1000.0, tz=tz)
+    try:
+        local_dt = dt.datetime.fromtimestamp(capture_epoch_ms / 1000.0, tz=tz)
+    except (ValueError, OverflowError, OSError):
+        return 0
     return local_dt.year * 10000 + local_dt.month * 100 + local_dt.day
 
 
