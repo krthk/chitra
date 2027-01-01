@@ -1879,6 +1879,11 @@ private slots:
         // Only whole options that are the tool's arguments: the album's title comes back as it was.
         const QString other = error("search", {{"album", "--by --total --to-day --to_x"}});
         QVERIFY2(other.contains("\"--by --total --to-day --to_x\""), qPrintable(other));
+        // What a message quotes is the caller's own value, even one that is spelled as an option of the tool.
+        for (const char *title : {"--place", "trip--place", "a --to b"}) {
+            const QString quoted = error("search", {{"album", title}});
+            QVERIFY2(quoted.contains(QLatin1Char('"') + QLatin1String(title) + QLatin1Char('"')), qPrintable(quoted));
+        }
 
         // Why a file is missing is in the result, not in a message.
         for (const char *tool : {"export", "get"}) {

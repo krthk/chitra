@@ -324,13 +324,17 @@ QString optionName(const char *argument) {
 }
 
 // What a command said, with its options that are arguments of the tool named as the agent knows them.
-// Marked as names, or "no_location in place of place" would be hard to read.
-QString inArguments(QString message, const QList<Param> &params) {
-    for (const Param &param : params) {
-        const QRegularExpression option(optionName(param.name) + QStringLiteral("(?![\\w-])"));
-        message.replace(option, QLatin1Char('`') + QLatin1String(param.name) + QLatin1Char('`'));
+// Marked as names, or "no_location in place of place" would be hard to read. What a message quotes is the
+// caller's own value (an album titled "--place"), and stays as it was given.
+QString inArguments(const QString &message, const QList<Param> &params) {
+    QStringList parts = message.split(QLatin1Char('"'));
+    for (qsizetype i = 0; i < parts.size(); i += 2) { // every second part is inside quotes
+        for (const Param &param : params) {
+            const QRegularExpression option(QStringLiteral("(?<![\\w-])") + optionName(param.name) + QStringLiteral("(?![\\w-])"));
+            parts[i].replace(option, QLatin1Char('`') + QLatin1String(param.name) + QLatin1Char('`'));
+        }
     }
-    return message;
+    return parts.join(QLatin1Char('"'));
 }
 
 // iCloud's own link in a "too_large" entry, or why there is none.
