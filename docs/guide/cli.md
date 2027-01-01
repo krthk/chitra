@@ -36,7 +36,7 @@ Filters all have to match:
 `search` covers your iCloud library; Shared Albums are searched only when you name one
 with `--album`. `--oldest` turns the date order round, so photos without a date come first;
 it can't be used with `--text` or `--like`, which rank by content. Photos still waiting to
-upload are left out. Coordinates are printed only with `--with-gps`; the nearest place name, the state or province (`region`) and the
+upload are left out, and so are the frames of a burst other than its top photo and those you picked, also with `--kind burst` and `--album`: `chitra albums` counts them, and `chitra info` and `chitra export` take their ids. Coordinates are printed only with `--with-gps`; the nearest place name, the state or province (`region`) and the
 country are always shown. What iCloud doesn't know, such as the date of an undated photo,
 is `null`. Add `--json` for one JSON
 document:

@@ -44,6 +44,7 @@ struct GridTile {
     Q_PROPERTY(bool isVideo MEMBER isVideo)
     Q_PROPERTY(bool isLivePhoto MEMBER isLivePhoto)
     Q_PROPERTY(bool isNew MEMBER isNew)
+    Q_PROPERTY(int burstCount MEMBER burstCount)
 public:
     int flatIndex = -1;
     QString compositeKey;
@@ -55,6 +56,7 @@ public:
     bool isVideo = false;
     bool isLivePhoto = false;
     bool isNew = false;
+    int burstCount = 0; // the frames of the burst it is the top photo of; 0: not a stack
 };
 
 // The tile slots every grid row shares: one empty row per slot. A row's Repeater creates
@@ -165,6 +167,8 @@ public:
     bool favoriteValue(const QString &key, bool stored) const {
         return m_favoriteOverrides.contains(key) ? m_favoriteOverrideValue : stored;
     }
+    // CatalogCounts::burstCounts; empty in a view that shows every frame.
+    void setBurstCounts(const QHash<QString, int> &counts);
     QString compositeKeyAt(int flatIndex) const;
     AssetLocator locatorAt(int flatIndex) const;
     // Binary search by the locator's grid position, then a linear scan if the photo moved.
@@ -231,6 +235,7 @@ signals:
     void bucketCountsChanged();
 
 private:
+    void refreshTiles();
     void notifyAssetsChanged(); // bucketCountsChanged (if due), then assetsChanged
     struct Layout {
         const CatalogSnapshot *snap = nullptr;
@@ -294,6 +299,7 @@ private:
     // Only one write can be in flight. Keep its override outside the immutable snapshot.
     QSet<QString> m_favoriteOverrides;
     bool m_favoriteOverrideValue = false;
+    QHash<QString, int> m_burstCounts;
 };
 
 } // namespace chitra

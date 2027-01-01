@@ -269,6 +269,11 @@ class AlbumMembersTests(CatalogCase):
                 self.srv = None
                 before = self.stored()
                 self.sql("ALTER TABLE albums DROP COLUMN members_pending")
+                self.sql("DROP INDEX idx_assets_burst")  # 029
+                self.sql("ALTER TABLE assets DROP COLUMN burst_id")
+                self.sql("ALTER TABLE assets DROP COLUMN burst_top")
+                self.sql("ALTER TABLE sync_zones DROP COLUMN bursts_backfilled")
+                self.sql("ALTER TABLE sync_zones DROP COLUMN bursts_sync_token")
                 self.sql("DROP TABLE library_members")  # 028
                 self.sql("DROP TABLE asset_contributors")
                 for column in ("contributors_backfilled", "contributors_backfill_rowid", "members_read"):

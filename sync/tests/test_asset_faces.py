@@ -280,7 +280,7 @@ class FacesTests(LiveSyncCase):
         self.sync()
         shown = [event["phase"] for name, event in self.sink.activity if name == "background_progress"]
         self.assertEqual([phase for n, phase in enumerate(shown) if not n or shown[n - 1] != phase],
-                         ["people", "faces", ""])
+                         ["people", "faces", "details", ""])  # the last for the bursts
         self.zone.set_faces(2, TWO)
         before = len(self.sink.activity)
         self.sync()

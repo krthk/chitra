@@ -161,6 +161,7 @@ CatalogCounts CatalogLoader::readCounts(const CatalogFilter &filter, int total, 
     c.deleted = count([](CatalogFilter &f) { f.deletedOnly = true; });
     if (filter.deletedOnly)
         c.deletedExpiry = m_db->loadDeletedExpiry();
+    c.burstCounts = m_db->loadBurstCounts();
     c.people = m_db->loadNamedPeople();
     c.sources = m_db->listSources();
     if (filter.library != Library::Both) {

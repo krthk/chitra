@@ -14,7 +14,7 @@ import plistlib
 import struct
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 from urllib.parse import parse_qs, urlparse
 
 from pyicloud.services.photos.service import PhotoAsset
@@ -512,6 +512,24 @@ def _asset_details(asset_rec: Any, master_rec: Any) -> AssetDetails:
     )
 
 
+# Bursts (029). The fields that reading them needs: for _burst_frames(), and the master's name.
+BURST_KEYS = ["burstId", "burstFlags", "isDeleted", "isExpunged", "isSparsePrivateRecord", "masterRef"]
+
+
+def _burst_id(asset_rec: Any) -> str:
+    raw = _field_val(asset_rec, "burstId")
+    return raw if isinstance(raw, str) else ""
+
+
+def _burst_frames(records: Iterable[Any]) -> dict[str, tuple[str, int]]:
+    """``asset_id -> (burst_id, burst_flags)`` of these records that are photos of a burst: none that is
+    deleted, nor the Personal Library's stand-in for a Shared Library photo (#793)."""
+    return {rec.recordName: (burst_id, _detail_int(_field_val(rec, "burstFlags"))) for rec in records
+            if getattr(rec, "recordType", None) == "CPLAsset" and not getattr(rec, "deleted", None)
+            and (burst_id := _burst_id(rec))
+            and not any(_field_val(rec, name) for name in ("isDeleted", "isExpunged", "isSparsePrivateRecord"))}
+
+
 FACE_CROP_FILE_KEY = "resFaceCropRes"
 # People (019). The fields _person_row() and _face_crop_row() read; the backfill asks for no
 # others, as MEDIA_KIND_KEYS.
@@ -808,6 +826,7 @@ def _asset_to_row(asset: Any, zone_name: str, source_id: str = "icloud") -> Asse
         details=_asset_details(asset_rec, master_rec) if source_id == "icloud" else None,
         contributors=(None if source_id != "icloud"
                       else _contributors(asset_rec) if zone_name.startswith(SHARED_LIBRARY_ZONES) else ()),
+        burst_id=_burst_id(asset_rec) if source_id == "icloud" else "",
     )
 
 

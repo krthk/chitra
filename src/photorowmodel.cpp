@@ -452,6 +452,17 @@ void PhotoRowModel::setFavoriteOverrides(const QSet<QString> &keys, bool value) 
         return;
     m_favoriteOverrides = keys;
     m_favoriteOverrideValue = value;
+    refreshTiles();
+}
+
+void PhotoRowModel::setBurstCounts(const QHash<QString, int> &counts) {
+    if (counts == m_burstCounts)
+        return;
+    m_burstCounts = counts;
+    refreshTiles();
+}
+
+void PhotoRowModel::refreshTiles() {
     // Only the rows on screen read their tiles again: cheaper than finding the photos' rows.
     if (rowCount() > 0)
         emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {RowTilesRole});
@@ -1011,6 +1022,8 @@ GridTile PhotoRowModel::gridTile(const CatalogSnapshot &snap, int flatIndex) con
     if (tile.isVideo)
         tile.durationText = videoDurationText(a.durationSec);
     tile.isNew = m_newCutoffEpochMs > 0 && a.addedEpochMs > m_newCutoffEpochMs;
+    if (!m_burstCounts.isEmpty())
+        tile.burstCount = m_burstCounts.value(tile.compositeKey);
     return tile;
 }
 

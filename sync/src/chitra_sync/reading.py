@@ -23,6 +23,7 @@ from urllib.parse import urlencode
 
 import requests
 import urllib3.exceptions
+from pydantic import ValidationError
 from pyicloud.common.cloudkit.errors import retry_after_of, status_of
 from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord, CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
 from pyicloud.exceptions import (
@@ -46,6 +47,7 @@ from .db import (
 )
 from .downloader import PRIO_EAGER_NEWEST
 from .records import (
+    BURST_KEYS,
     CONTRIBUTORS_KEYS,
     DETAIL_KEYS,
     EDIT_KEYS,
@@ -60,6 +62,7 @@ from .records import (
     _asset_details,
     _asset_record_kinds,
     _asset_to_row,
+    _burst_frames,
     _cache_plan_for_info,
     _coerce_epoch_ms,
     _confirmed_faces,
@@ -940,6 +943,7 @@ class CloudKitReading:
                 self.db.owe_people(zone_name)  # a crawl doesn't see what changed since the last token
                 self.db.owe_faces(zone_name)
                 self.db.owe_members(zone_name)
+                self.db.owe_bursts(zone_name)
                 self._zone_step("crawl", zone_name, self._crawl_zone_newest_first,
                                 zone_name, lib, mode=mode, existing_state=state)
                 refreshed = self.db.get_zone_state(zone_name)
@@ -1036,7 +1040,8 @@ class CloudKitReading:
             # (#678). Media types next: the sidebar counts them.
             # Then the people (019), for a new library and whenever some changed. Last the faces
             # confirmed in photos (020), for a new library and whenever photos changed. After
-            # them, who added the photos of a Shared Library crawled before that was stored (028).
+            # them, who added the photos of a Shared Library crawled before that was stored (028), and
+            # the frames of bursts that no crawl sees (029), for a new library too.
             personal = [zone for zone in crawled_zones if zone[0] == PERSONAL_ZONE]
             # Each with the zones that owe it, and the state's field with how far it is, if it can tell.
             passes = [
@@ -1051,6 +1056,8 @@ class CloudKitReading:
                 ("faces", self._backfill_faces, [zone for zone in personal if not zone[2].faces_backfilled], ""),
                 ("contributors", self._backfill_zone_contributors,
                  [zone for zone in shared_zones if not zone[2].contributors_backfilled], "contributors_backfill_rowid"),
+                ("bursts", self._backfill_bursts,
+                 [zone for zone in crawled_zones if not zone[2].bursts_backfilled], ""),
             ]
             if any(owed for _, _, owed, _ in passes) and not self._sync_stopping():
                 with self._state_lock:
@@ -1062,8 +1069,8 @@ class CloudKitReading:
                 for phase, backfill, owed, rowid in passes:
                     if not owed:
                         continue
-                    # To the user, who added a photo is one of its details.
-                    self._begin_background("details" if phase == "contributors" else phase,
+                    # To the user, who added a photo is one of its details, and so is the rest of its burst.
+                    self._begin_background("details" if phase in ("contributors", "bursts") else phase,
                                            [(name, getattr(state, rowid)) for name, _, state in owed if rowid])
                     if not idle:
                         self._emit_sync_progress("", 0, 0, "idle", force=True)
@@ -1213,8 +1220,9 @@ class CloudKitReading:
                     stats["upserted"] += u
                     stats["deleted"] += d
                     self._note_catalog_change(u, 0, d)
+                folded = self.db.folded(r.asset_id for r in rows if r.burst_id)
                 for row in rows:
-                    if not row.is_deleted and not row.is_hidden:
+                    if not row.is_deleted and not row.is_hidden and row.asset_id not in folded:
                         eager.append((row.capture_epoch_ms, row.asset_id))
                 if len(eager) > EAGER_THUMB_PREFETCH:
                     eager.sort(reverse=True)
@@ -2938,3 +2946,90 @@ class CloudKitReading:
         self._backfill_zone(zone_name, lib, "Contributors", CONTRIBUTORS_KEYS, state.contributors_backfill_rowid,
                             LOOKUP_BATCH_ASSETS * 2, read=self.db.list_assets_for_details,
                             ask=lambda batch: [aid for _, aid, _ in batch], store=store, private_errors=True)
+
+    # ------------------------------------------------------------------
+    # The rest of each burst (029, #29)
+    # ------------------------------------------------------------------
+    def _backfill_bursts(self, zone_name: str, lib: Any, state: ZoneState) -> None:
+        """Read the frames of bursts that iCloud's photo list leaves out: all but the top photo and the picked ones.
+
+        Only changes/zone has them, so the zone is read from the stored position to the end, one request at
+        a time. Resumes and gives way like the faces pass. A frame that the catalog lacks is looked up in
+        full and stored before the position moves past it. Later bursts come whole, with the photos' deltas.
+
+        A zone without a burst asks for nothing: the list has the top photo of each.
+        """
+        now = self.db.get_zone_state(zone_name)
+        if now is None or not now.media_kinds_backfilled:
+            self._ended_short()  # that pass gave way, and until it is done nobody knows if there are bursts
+            return
+        client = getattr(_all_photos(lib), "_client", None)
+        if not self.db.has_bursts(zone_name) or not callable(getattr(client, "iter_changes", None)):
+            self.db.bursts_done(zone_name)
+            return
+
+        def interrupted() -> bool:
+            return self._sync_stopping() or self._sync_next_mode is not None
+
+        # First, which burst each photo synced before 029 is of: a few lookups. Otherwise a frame would show
+        # as its burst's top photo until the reading below gets to the real one, which can take minutes.
+        # Done by the time there is a position: what is stored from then on names its burst.
+        named = bool(state.bursts_sync_token)
+
+        def store(_batch: list[Any], by_name: dict[str, Any], *, done: bool, **_: Any) -> int:
+            nonlocal named
+            named = done
+            changed = self.db.store_bursts(zone_name, _burst_frames(by_name.values()))
+            self._note_catalog_change(0, changed)
+            return changed
+
+        if not named:
+            self._backfill_zone(zone_name, lib, "Bursts", BURST_KEYS, 0, LOOKUP_BATCH_ASSETS * 2,
+                                read=self.db.list_assets_without_burst, ask=lambda batch: [aid for _, aid, _ in batch],
+                                store=store)
+        if not named:
+            return
+
+        def look_up(items: list[tuple[str, str | None]]) -> dict[str, Any]:
+            """The photos in full. One whose record pyicloud can't parse is left out: it refuses the whole
+            answer for it, and would hold up every burst after this page for good."""
+            try:
+                return self._batch_lookup_assets(lib, zone_name, items, cache=False, strict=True, stopping=interrupted)
+            except Exception as exc:
+                if not any(isinstance(err, ValidationError) for err in _exc_chain(exc)):
+                    raise
+                if len(items) == 1:
+                    self._log(f"Skipping burst frame {items[0][0]}: its record can't be read")
+                    self._record_skip("CPLAsset", "ValidationError", items[0][0], str(exc))
+                    return {}
+            half = len(items) // 2
+            return look_up(items[:half]) | look_up(items[half:])
+
+        for page in self._changed_pages(zone_name, lib, state.bursts_sync_token, ["CPLAsset"], BURST_KEYS,
+                                        what="bursts", stop=interrupted,
+                                        start_over=lambda: self.db.owe_bursts(zone_name, from_start=True)):
+            frames = _burst_frames(page.records)
+            known = self.db.in_catalog(frames)
+            try:
+                found = look_up([(rec.recordName, _extract_master_ref_name(rec)) for rec in page.records
+                                 if rec.recordName in frames and rec.recordName not in known])
+            except Exception as exc:
+                if not self._sync_lost_session(exc):
+                    self._log(f"Reading bursts paused in {zone_name}: {exc}")
+                self._ended_short()
+                return
+            if interrupted():  # maybe before the last lookup
+                return
+            rows: list[AssetRow] = []
+            for asset_id, asset in found.items():
+                try:
+                    rows.append(_asset_to_row(asset, zone_name))
+                except Exception as exc:
+                    self._log(f"Skipping malformed burst frame {asset_id}: {exc}")
+                    self._record_skip("CPLAsset", type(exc).__name__, asset_id, str(exc))
+            inserted, deleted = self._upsert_asset_batch(rows) if rows else (0, 0)
+            changed = self.db.store_bursts(zone_name, frames, page.syncToken)
+            self._note_catalog_change(inserted, changed, deleted)
+            self.db.pace_bulk_write()
+            if not page.moreComing:
+                self.db.bursts_done(zone_name)

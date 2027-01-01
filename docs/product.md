@@ -841,4 +841,10 @@ scheduled syncs (#622), as the guide shows how to run `chitra sync` from your ow
 closed until MCP can carry large files. Edge cases that were never reproduced and correct themselves, and test failures seen
 once, were closed too; one that comes back is reopened with its evidence.
 
+**Q86. How does a burst show (#29)?** ✅ **Decided (2026-12-31):** As one tile with its top photo and a count, chosen from a
+web prototype of three. Moving the mouse across the tile, or `,` and `.` on it, flips through the frames; a click opens the
+frame on show, with all frames in a strip under the photo. Delete on the tile asks: all of them, or keep only the top photo.
+Frames picked in Apple Photos and favorited ones keep tiles of their own, and **Bursts** in the sidebar shows every frame.
+Not chosen: opening a burst out in the grid, which moves the photos below it each time, and a strip without the flipping.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
