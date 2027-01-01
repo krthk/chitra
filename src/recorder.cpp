@@ -20,6 +20,7 @@
 #include <cerrno>
 #include <condition_variable>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -119,6 +120,9 @@ struct Copy {
     uint32_t s0, s1, s2, n0, n1, n2, n3;
 };
 
+// Where the steps of a loads line begin, in ms: about 1.4 times the one before.
+constexpr int kLoadSteps[] = {0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024};
+
 struct State {
     QString dir;
     QString ringDir; // ringDirectory(dir), when the ring is a file there
@@ -151,6 +155,7 @@ struct State {
     std::atomic<bool> halfWakeSent{false};
     std::atomic<uint64_t> processedHint{0};
     std::atomic<int> qtCount{0};
+    std::atomic<uint32_t> loads[2][2][std::size(kLoadSteps)] = {}; // thumb, preview; memory, disk
 
     // The writer's own.
     uint64_t processed = 0;
@@ -629,6 +634,29 @@ void memLine(const Converter &c, const char *reason) {
     c.end();
 }
 
+void loadLines(const Converter &c, State *s) {
+    for (int tier = 0; tier < 2; ++tier) {
+        for (int from = 0; from < 2; ++from) {
+            QByteArray counts;
+            for (size_t i = 0; i < std::size(kLoadSteps); ++i) {
+                const uint32_t n = s->loads[tier][from][i].exchange(0, std::memory_order_relaxed);
+                if (!n)
+                    continue;
+                const int end = i + 1 < std::size(kLoadSteps) ? kLoadSteps[i + 1] : 2 * kLoadSteps[i];
+                counts += (counts.isEmpty() ? "\"" : ",\"") + QByteArray::number(kLoadSteps[i]) + '-'
+                    + QByteArray::number(end) + "\":" + QByteArray::number(n);
+            }
+            if (counts.isEmpty())
+                continue;
+            c.begin("loads", now());
+            c.word("tier", nameOf(uint8_t(tier), {"thumb", "preview"}));
+            c.word("from", nameOf(uint8_t(from), {"memory", "disk"}));
+            *c.out += ",\"ms\":{" + counts + '}';
+            c.end();
+        }
+    }
+}
+
 // The session's first line, made at start and kept in the ring's header area.
 QByteArray sessionLine(const State *s, QJsonObject o, const QDateTime &wall) {
     o.insert(QStringLiteral("ev"), QStringLiteral("session"));
@@ -834,6 +862,7 @@ void flush(State *s, const char *reason, bool final) {
         c.num("n", double(lost));
         c.end();
     }
+    loadLines(c, s);
     memLine(c, reason);
     if (final) {
         c.begin("quit", now());
@@ -1117,6 +1146,16 @@ void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_
     if (Use u; u)
         put(u.s, kImage, asked, uint8_t(tier), uint8_t(uint8_t(from) | (ok ? 16 : 0) | (placeholder ? 32 : 0)), asset, 0,
             0, us(now() - asked), us(decode), uint32_t(std::max(0, w)), uint32_t(std::max(0, h)));
+}
+
+void load(ImageTier tier, ImageFrom from, int64_t took) {
+    if (tier > ImageTier::Preview || from > ImageFrom::Disk)
+        return;
+    if (Use u; u) {
+        const auto after = std::upper_bound(std::begin(kLoadSteps), std::end(kLoadSteps),
+                                            std::max<int64_t>(0, took) / 1000000);
+        u.s->loads[int(tier)][int(from)][after - std::begin(kLoadSteps) - 1].fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void notice(const QString &text) {

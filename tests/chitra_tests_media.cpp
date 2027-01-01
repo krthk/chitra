@@ -5086,6 +5086,7 @@ serve(auth_resume=lambda msg: auth('needs_login', apple_id=''), fetch_assets=fet
         freePool.dismiss();
         busy.release(2);
         QVERIFY(pool->waitForDone(10000));
+        QTRY_COMPARE(asked(), QStringList("cover2"));
         backend.requestMapThumbnails({"icloud|mark1"}); // asked for after what the covers' lookup posted
         QTRY_COMPARE(asked(), QStringList({"cover2", "mark1"}));
 

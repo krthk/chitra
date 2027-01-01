@@ -226,6 +226,24 @@ class RecordingReportTests(unittest.TestCase):
         self.assertEqual(cells[3], "80 → 80")
         self.assertEqual(cells[6:8], ["0 → 2", "0 → 4"])
 
+    def test_quick_loads_that_got_slower_are_flagged(self):
+        # #715: all thumbnails took about 20 ms, and now take 45. Only the slow ones have an event of their own.
+        for day, sid, commit, steps in (("2026-12-01", "aaaa0012", "1111111", {"12-16": 200, "16-24": 900}),
+                                        ("2026-12-10", "bbbb0012", "2222222", {"24-32": 100, "32-48": 700})):
+            self.write(day, [session(sid, commit, f"{day}T10:00:00+05:30"),
+                             {"ev": "loads", "s": sid, "t": 500, "tier": "thumb", "from": "disk", "ms": steps},
+                             {"ev": "loads", "s": sid, "t": 500, "tier": "preview", "from": "disk", "ms": {"4-6": 50}},
+                             {"ev": "image", "s": sid, "t": 600, "tier": "thumb", "from": "disk", "ms": 9, "ok": False},
+                             {"ev": "quit", "s": sid, "t": 9999}])
+        rows = {line.split("|")[2].strip(): line
+                for line in self.section(self.run_report(), "### Images").splitlines() if line.startswith("|")}
+        thumbs = rows["thumb from disk, quick ones too"]
+        self.assertIn("**worse**", thumbs)
+        self.assertIn("1100/800", thumbs)
+        self.assertIn("20 → 40", thumbs)
+        self.assertIn("1 → 1", thumbs)  # the failures, which are not among the loads
+        self.assertNotIn("**worse**", rows["preview from disk, quick ones too"])
+
     def test_marks_newest_first_across_sessions(self):
         # Two sessions at once: the older one's mark came last.
         self.write("2026-12-11", [session("aaaa0011", "1111111", "2026-12-11T10:00:00+05:30"),

@@ -351,6 +351,7 @@ exit 1
         source.start(true);
         QVERIFY(server.accept());
         QVERIFY(!server.readLine().isEmpty());
+        source.requestAsset("seen", chitra::CacheTier::Thumb, true); // still waiting for its frame to end
         server.hangUp();
         QVERIFY(server.accept());
         QVERIFY(!server.readLine().isEmpty());
@@ -358,6 +359,7 @@ exit 1
         QVERIFY(server.send("welcome\n"));
         QCOMPARE(server.readCommand().value("cmd").toString(), QString("hello"));
         QCOMPARE(server.readCommand().value("cmd").toString(), QString("auth_resume"));
+        QCOMPARE(server.readCommand().value("asset_ids").toArray(), QJsonArray{"seen"});
         QVERIFY(source.isRunning());
         QVERIFY(server.send("=0\n"));
         QTRY_VERIFY(!source.isRunning());
@@ -4519,6 +4521,50 @@ serve(hello={'protocol': 6, 'video_streaming': True}, auth_resume=auth_resume, o
         QTRY_VERIFY(backend.viewerOriginalFailed());
         QVERIFY(!backend.viewerOriginalLoading());
         backend.closeViewer();
+    }
+
+    // #881: tiles that scroll past ask for thumbnails and give them up one by one. Those of a frame go out together,
+    // without what was given up meanwhile; what someone waits for goes out at once.
+    void thumbnailRequestsOfAFrameGoOutTogether() {
+        using chitra::CacheTier;
+        DownloadHarness h;
+        QVERIFY(h.init("authenticated"));
+        qsizetype before = 0;
+        const auto sent = [&] { // "fetch_assets thumb a,b high"
+            QStringList out;
+            for (const QByteArray &line : readFile(h.dir.filePath("commands")).split('\n')) {
+                const QJsonObject msg = QJsonDocument::fromJson(line).object();
+                if (!msg.contains("asset_ids"))
+                    continue;
+                QStringList ids;
+                for (const QJsonValue &id : msg.value("asset_ids").toArray())
+                    ids << id.toString();
+                out << QStringList{msg.value("cmd").toString(), msg.value("tier").toString(), ids.join(','),
+                                   msg.value("priority").toString()}.join(' ').trimmed();
+            }
+            return out.mid(before);
+        };
+        // The album's cover and the previews, which the backend asks for by itself.
+        QTRY_VERIFY(sent().join(' ').contains("preview_source") && sent().join(' ').contains("sh-photo"));
+        before = sent().size();
+        chitra::ICloudSource *source = h.backend->icloudSource();
+        for (const char *id : {"a", "b", "c"})
+            source->requestAsset(id, CacheTier::Thumb, true);
+        source->requestAsset("d", CacheTier::Thumb, false);
+        source->requestAsset("e", CacheTier::Thumb, false);
+        source->requestAsset("e", CacheTier::Thumb, true); // on screen now
+        source->requestAsset("a", CacheTier::Thumb, false); // still on screen
+        source->cancelAssetRequests({"b", "c"}, CacheTier::Thumb);
+        source->requestAsset("c", CacheTier::Thumb, true); // scrolled back
+        QStringList expected{"cancel_fetches thumb b", "fetch_assets thumb a,c,e high", "fetch_assets thumb d normal"};
+        QTRY_VERIFY2(sent() == expected, qPrintable(sent().join("; ")));
+
+        // The viewer's photo waits for no frame, and overtakes nothing asked for before it.
+        source->requestAsset("f", CacheTier::Thumb, true);
+        source->requestAsset("viewed", CacheTier::Display, true);
+        source->cancelAssetRequests({"f"}, CacheTier::Thumb);
+        expected += QStringList{"fetch_assets thumb f high", "fetch_assets display viewed high", "cancel_fetches thumb f"};
+        QTRY_VERIFY2(sent() == expected, qPrintable(sent().join("; ")));
     }
 
     // #161: with no sidecar, a Shared Album photo's downloads fail under its own source, as a

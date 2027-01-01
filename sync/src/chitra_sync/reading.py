@@ -928,7 +928,7 @@ class CloudKitReading:
             initial_sync = mode == "full" or any(
                 state is None or not state.initial_crawl_done for _, _, state in zones
             )
-            discover_user_first = initial_sync or self.db.count_active_albums("icloud") == 0
+            discover_user_first = initial_sync
             user_albums = None
             if discover_user_first and primary_zone_lib is not None:
                 user_albums = self._zone_step("albums_listed", primary_zone_lib[0], self._discover_user_albums,
@@ -1058,14 +1058,15 @@ class CloudKitReading:
                         return
 
             # Sync user iCloud Albums & folders (PrimarySync) when initial crawl ran,
-            # album/container records changed, full sync was requested, no albums exist yet,
+            # album/container records changed, full sync was requested,
             # or a Shared Library account hasn't finished its cross-zone relation backfill.
             if not self._sync_stopping() and primary_zone_lib is not None:
                 p_zone, p_lib = primary_zone_lib
                 rel_state = self.db.get_zone_state(ALBUM_RELATIONS_ZONE_KEY) if has_shared_library else None
+                # Without albums there are none to read, and the first one comes as a change.
                 relations_pending = has_shared_library and (
                     mode == "full" or rel_state is None or not rel_state.initial_crawl_done
-                )
+                ) and self.db.count_active_albums() > 0
                 members_state = self.db.get_zone_state(USER_ALBUMS_SYNC_SENTINEL)
                 members_pending = members_state is None or not members_state.initial_crawl_done
                 # A listing asked for first and None failed.

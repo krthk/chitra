@@ -17,7 +17,7 @@ the sidecar's scale behaviour are in [arch/sync.md](arch/sync.md#sidecar-control
 - Commands and events are one compact JSON object per line, UTF-8, `\n`-terminated.
 - Log lines are free-form. Every line passes through `redact_text()`; the UI shows it only
   in the debug log.
-- Commands carry an increasing integer `id`. Replies to a command (`hello`, `shutdown`, some
+- Commands carry an integer `id`, each its own. Replies to a command (`hello`, `shutdown`, some
   `error`s) echo it; most events are unsolicited and have no `id`.
 
 ## One server, several clients

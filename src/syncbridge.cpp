@@ -40,6 +40,7 @@ CacheTier parseTier(const QString &tierStr) {
 constexpr int kExitNotLockable = 4;
 constexpr int kRounds = 3; // a server of another build, or on its way out, welcomes nobody
 constexpr int kStopMs = 1500; // to leave: to connect, send what is left and hear the end
+constexpr int kThumbWishMs = 16; // one frame
 
 // The complete lines in buffer, after data is added to it.
 QList<QByteArray> takeLines(QByteArray &buffer, const QByteArray &data) {
@@ -65,6 +66,9 @@ ICloudSource::ICloudSource(CatalogDb *db, CacheManager *cache,
       m_icloudWrites(icloudWrites) {
     m_assetWriteTimer.setSingleShot(true);
     connect(&m_assetWriteTimer, &QTimer::timeout, this, [this] { finishAssetWrite(); });
+    m_thumbWishTimer.setSingleShot(true);
+    m_thumbWishTimer.setInterval(kThumbWishMs);
+    connect(&m_thumbWishTimer, &QTimer::timeout, this, &ICloudSource::sendThumbWishes);
     connect(&m_starter, &QProcess::readyReadStandardOutput, this, [this] { starterOutput(false); });
     connect(&m_starter, &QProcess::readyReadStandardError, this, [this] { starterOutput(true); });
     connect(&m_starter, &QProcess::finished, this, &ICloudSource::onStarterFinished);
@@ -201,6 +205,7 @@ void ICloudSource::onReadable() {
     if (m_link != Link::Greeting) {
         ended(m_stopping ? 0 : 1); // without its end: the server crashed
     } else { // a server on its way out, or of another build: the commands wait for the next one
+        sendThumbWishes();
         QByteArray unsent = std::exchange(m_unsent, {});
         closeLink();
         m_unsent = std::move(unsent);
@@ -279,6 +284,9 @@ void ICloudSource::closeLink() {
     m_socket = Fd();
     m_link = Link::Off;
     m_unsent.clear();
+    m_wishedThumbs.clear();
+    m_thumbWishes.clear();
+    m_thumbWishTimer.stop();
     m_received.clear();
     ++m_linkGeneration;
 }
@@ -614,6 +622,10 @@ void ICloudSource::requestAssets(const QStringList &assetIds, CacheTier tier, bo
     // source; this side can't tell a Shared Album photo from a library one.
     if (assetIds.isEmpty() || !isRunning())
         return;
+    if (tier == CacheTier::Thumb) {
+        wishForThumbs(assetIds, highPriority ? ThumbWish::High : ThumbWish::Normal);
+        return;
+    }
     QJsonArray ids;
     for (const QString &id : assetIds) {
         if (!id.isEmpty())
@@ -643,10 +655,52 @@ void ICloudSource::cancelAssetRequests(const QStringList &assetIds, CacheTier ti
     emit assetRequestsCancelled(assetIds, tier);
     if (m_link == Link::Off || assetIds.isEmpty())
         return;
+    if (tier == CacheTier::Thumb) {
+        wishForThumbs(assetIds, ThumbWish::Cancelled);
+        return;
+    }
     sendCommand(QStringLiteral("cancel_fetches"), {
         {QStringLiteral("tier"), cacheTierName(tier)},
         {QStringLiteral("asset_ids"), QJsonArray::fromStringList(assetIds)},
     });
+}
+
+void ICloudSource::wishForThumbs(const QStringList &assetIds, ThumbWish wish) {
+    for (const QString &id : assetIds) {
+        if (id.isEmpty())
+            continue;
+        const auto it = m_thumbWishes.find(id);
+        if (it == m_thumbWishes.end()) {
+            m_thumbWishes.insert(id, wish);
+            m_wishedThumbs.append(id);
+        } else if (wish == ThumbWish::Cancelled || wish > *it) { // asked for twice: as urgently as either
+            *it = wish;
+        }
+    }
+    if (!m_wishedThumbs.isEmpty() && !m_thumbWishTimer.isActive())
+        m_thumbWishTimer.start();
+}
+
+void ICloudSource::sendThumbWishes() {
+    m_thumbWishTimer.stop();
+    if (m_wishedThumbs.isEmpty())
+        return;
+    const QStringList ids = std::exchange(m_wishedThumbs, {}); // first: sendCommand() comes back here
+    const QHash<QString, ThumbWish> wishes = std::exchange(m_thumbWishes, {});
+    QJsonArray cancelled, normal, high;
+    for (const QString &id : ids) {
+        const ThumbWish wish = wishes.value(id);
+        (wish == ThumbWish::Cancelled ? cancelled : wish == ThumbWish::High ? high : normal).append(id);
+    }
+    const QString tier = cacheTierName(CacheTier::Thumb);
+    // Also those never asked for: an earlier request may still be under way.
+    if (!cancelled.isEmpty())
+        sendCommand(QStringLiteral("cancel_fetches"), {{QStringLiteral("tier"), tier}, {QStringLiteral("asset_ids"), cancelled}});
+    for (const auto &[wanted, priority] : {std::pair{high, QStringLiteral("high")}, {normal, QStringLiteral("normal")}}) {
+        if (!wanted.isEmpty())
+            sendCommand(QStringLiteral("fetch_assets"), {{QStringLiteral("tier"), tier}, {QStringLiteral("asset_ids"), wanted},
+                                                         {QStringLiteral("priority"), priority}});
+    }
 }
 
 void ICloudSource::sendCommand(const QString &cmd, const QJsonObject &extra) {
@@ -655,6 +709,7 @@ void ICloudSource::sendCommand(const QString &cmd, const QJsonObject &extra) {
     QJsonObject payload = extra;
     if (!payload.contains(QStringLiteral("id"))) // shared_album_cancel names the command it stops
         payload.insert(QStringLiteral("id"), m_nextId++);
+    sendThumbWishes(); // after the id, which the caller may have read from m_nextId to know its answer
     payload.insert(QStringLiteral("cmd"), cmd);
     m_unsent += QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n';
     if (m_link == Link::Open && !(m_writer && m_writer->isEnabled()))

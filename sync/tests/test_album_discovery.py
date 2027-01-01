@@ -97,7 +97,8 @@ class AlbumDiscoveryTests(unittest.TestCase):
         self.assertIsNone(db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY))
 
     def test_early_listing_is_refreshed_when_zone_delta_changes_albums(self):
-        # A crawled zone but no albums kept yet: the albums are listed before the photos' changes.
+        # A library still to be read, such as one just joined: the albums are listed before any photo.
+        self.api.photos.libraries["shared"] = _FakeLibrary("SharedSync-A", [])
         self.srv.db.upsert_zone_state("PrimarySync", sync_token="before", total_remote_count=1,
                                       initial_crawl_done=True)
         self.srv.db.upsert_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL, sync_token=None,

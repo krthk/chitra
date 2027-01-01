@@ -287,6 +287,9 @@ def worse(old: float, new: float, min_delta: float) -> bool:
     return old == old and new == new and new >= WORSE_RATIO * old and new - old >= min_delta
 
 
+QUICK = ", quick ones too"  # ends the key of times that count every load; misses are counted under the rest of it
+
+
 def image_times(group: list[Session]) -> dict[str, list[float]]:
     """Per tier and source: how long images that were shown took (not failures or placeholders)."""
     d: dict[str, list[float]] = defaultdict(list)
@@ -294,6 +297,11 @@ def image_times(group: list[Session]) -> dict[str, list[float]]:
         for e in s.of("image"):
             if isinstance(e.get("ms"), (int, float)) and e.get("ok", True) and not e.get("placeholder"):
                 d[f"{e.get('tier', '?')} from {e.get('from', '?')}"].append(float(e["ms"]))
+        # Quick thumbnails and previews have no event of their own, only a count per step of time.
+        for e in s.of("loads"):
+            for step, n in (e.get("ms") or {}).items():
+                lo, hi = (float(edge) for edge in step.split("-"))
+                d[f"{e.get('tier', '?')} from {e.get('from', '?')}{QUICK}"] += [(lo + hi) / 2] * int(n)
     return d
 
 
@@ -361,7 +369,7 @@ def section_health(sessions: list[Session]) -> str:
     by_image, missed = image_times(group), image_misses(group)
     for key in sorted(set(by_image) | set(missed)):
         v = by_image.get(key, [])
-        failed, placeholders = missed.get(key, (0, 0))
+        failed, placeholders = missed.get(key.removesuffix(QUICK), (0, 0))
         rows.append([f"image: {key} (ms; failed {failed}, placeholders {placeholders})", str(len(v)),
                      fmt(percentile(v, 0.5)), fmt(percentile(v, 0.9)), fmt(max(v, default=float("nan")))])
     busy = [float(e["ms"]) for s in group for e in s.of("busy") if isinstance(e.get("ms"), (int, float))]
@@ -427,7 +435,8 @@ def section_worse(sessions: list[Session]) -> str:
     rows = compare_rows(image_times(old), image_times(new), WORSE_MS)
     ma, mb = image_misses(old), image_misses(new)
     for row in rows:
-        (fa, pa), (fb, pb) = ma.get(row[1], (0, 0)), mb.get(row[1], (0, 0))
+        key = row[1].removesuffix(QUICK)
+        (fa, pa), (fb, pb) = ma.get(key, (0, 0)), mb.get(key, (0, 0))
         row += [f"{fa} → {fb}", f"{pa} → {pb}"]
     shown = {row[1] for row in rows}
     for key in sorted((set(ma) | set(mb)) - shown):

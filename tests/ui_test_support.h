@@ -68,6 +68,7 @@
 #include "fixture_assets.h"
 #include "standin.h"
 #include "search_worker.h"
+#include "syncbridge.h"
 #include "test_runner.h"
 
 namespace chitra_test {
@@ -1067,17 +1068,17 @@ inline bool isThumbCancel(const QJsonObject &cmd) {
 }
 
 // The recorder's log once it has caught up with the app: every command sent before this call,
-// then one marker, a fetch for `markerId` alone (a photo without a thumbnail that nothing
-// else asks for by itself). The recorder is another process, so a command the app has just
-// sent may not be in its log yet; it logs in order. Empty on a timeout.
+// then one marker, a display fetch for `markerId` (a photo that nothing else opens): it goes out
+// at once, where a thumbnail's would wait to share a message. The recorder is another process, so
+// a command the app has just sent may not be in its log yet; it logs in order. Empty on a timeout.
 inline QList<QJsonObject> caughtUpCommands(chitra::Backend *backend, const QString &sidecar, const QString &markerId) {
     const qsizetype from = recordedCommands(sidecar).size(); // past any earlier marker, which was waited for
     QList<QJsonObject> caughtUp;
-    backend->requestMapThumbnails({"icloud|" + markerId});
+    backend->icloudSource()->requestAsset(markerId, chitra::CacheTier::Display, true);
     (void)QTest::qWaitFor([&] {
         const QList<QJsonObject> cmds = recordedCommands(sidecar);
         for (qsizetype i = from; i < cmds.size(); ++i) {
-            if (isThumbFetch(cmds.at(i), "high") && cmds.at(i).value("asset_ids").toArray() == QJsonArray{markerId})
+            if (cmds.at(i).value("tier").toString() == "display" && cmds.at(i).value("asset_ids").toArray() == QJsonArray{markerId})
                 caughtUp = cmds.first(i + 1);
         }
         return !caughtUp.isEmpty();
