@@ -249,14 +249,11 @@ Item {
                     bySpace = true
                     event.accepted = false // the button handles it
                 }
-                onPressed: {
-                    byMouse = !bySpace
-                    bySpace = false
-                }
-                onCanceled: byMouse = false
+                onPressed: byMouse = !bySpace
+                onCanceled: bySpace = byMouse = false
                 onClicked: {
                     const fromKeyboard = activeFocus && !byMouse
-                    byMouse = false
+                    bySpace = byMouse = false
                     status.applicationMenuRequested(fromKeyboard)
                 }
                 background: Rectangle {

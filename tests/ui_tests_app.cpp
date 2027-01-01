@@ -353,6 +353,16 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!menu->property("opened").toBool());
         QTRY_VERIFY(button->hasActiveFocus());
+        // So does Space held until it repeats.
+        QTest::keyPress(ui.window, Qt::Key_Space);
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "), true);
+        QCoreApplication::sendEvent(ui.window, &repeat);
+        QTest::keyRelease(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "contextMenuItem_appPreferences")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("opened").toBool());
+        QTRY_VERIFY(button->hasActiveFocus());
         // A click on the button while it has the focus is still a mouse open (#813).
         click(ui.window, button);
         QTRY_VERIFY(menu->property("opened").toBool());

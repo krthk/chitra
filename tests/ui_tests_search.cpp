@@ -463,6 +463,10 @@ private slots:
         ui.backend->openAlbum("icloud", "none");
         QTRY_COMPARE(ui.backend->totalCount(), 0);
         settle(ui.window);
+        pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(!photos->hasActiveFocus() && !photos->activeFocusOnTab());
+        pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(!photos->hasActiveFocus());
         ui.backend->setView("all");
         QTRY_COMPARE(ui.backend->totalCount(), 648);
         photos->forceActiveFocus(Qt::TabFocusReason);
