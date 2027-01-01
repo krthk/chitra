@@ -2496,8 +2496,9 @@ bool Backend::listBurstsToDelete() {
     }
     if (tops.isEmpty())
         return false;
-    m_burst->list(asked, tops, [this, asked](const QStringList &ids, const QStringList &folded) {
-        if (deletableIds() != asked) // the photos it was asked for aren't the ones chosen now
+    m_burst->list(asked, tops, [this, asked, view = currentFilter()](const QStringList &ids, const QStringList &folded) {
+        // The photos it was asked for aren't the ones chosen now, or are elsewhere, where other frames go with them.
+        if (deletableIds() != asked || !(currentFilter() == view))
             return;
         if (ids.size() > kMaxAssetWrite)
             setNotice(tr("Select up to %Ln photos at a time", "", kMaxAssetWrite));
