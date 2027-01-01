@@ -844,7 +844,11 @@ once, were closed too; one that comes back is reopened with its evidence.
 **Q86. How does a burst show (#29)?** ✅ **Decided (2026-12-31):** As one tile with its top photo and a count, chosen from a
 web prototype of three. Moving the mouse across the tile, or `,` and `.` on it, flips through the frames; a click opens the
 frame on show, with all frames in a strip under the photo. Delete on the tile asks: all of them, or keep only the top photo.
-Frames picked in Apple Photos and favorited ones keep tiles of their own, and **Bursts** in the sidebar shows every frame.
+Frames picked in Apple Photos and favorited ones keep tiles of their own.
 Not chosen: opening a burst out in the grid, which moves the photos below it each time, and a strip without the flipping.
+**Changed (2027-01-01, #984):** **Bursts** in the sidebar has one tile for each burst and counts bursts, where it had every frame: a
+wall of near-identical photos that didn't show where one burst ends. The stack there has all frames, and keeping only the top
+photo also keeps favorites and picked frames. Not chosen: a heading per burst with its frames below, and a suggested best frame,
+sorting by size or a review mode.
 
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.

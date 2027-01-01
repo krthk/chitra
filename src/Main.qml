@@ -23,8 +23,8 @@ ApplicationWindow {
     // library didn't open (made by a newer Chitra, or an older window has it, #729): reach them with ?. and
     // give bindings a value of the property's type, as Boolean(backend.info?.open).
     readonly property bool rightToLeft: Application.layoutDirection === Qt.RightToLeft
-    // These media types hold no videos; all other views can.
-    readonly property bool photosOnly: ["live", "portrait", "panoramas", "bursts", "screenshots", "animated"].includes(backend.activeView)
+    // These media types hold no videos; all other views can. Nor does Bursts, but a tile there is many photos.
+    readonly property bool photosOnly: ["live", "portrait", "panoramas", "screenshots", "animated"].includes(backend.activeView)
     // Wait for the saved session check and in-flight auth before offering credentials again.
     readonly property bool signInAvailable: !["resuming", "signing_in", "verifying_2fa", "authenticated", "clearing_library",
                                               "sidecar_missing", "library_not_lockable", "already_open"].includes(backend.authState)
@@ -1250,18 +1250,19 @@ ApplicationWindow {
         }
         const ids = backend.deletableIds()
         if (ids.length > 0 && !backend.listBurstsToDelete())
-            askToDelete(ids, [])
+            askToDelete(ids, ids, [])
     }
     Connections {
         target: backend.burst
-        function onDeletionListed(ids, folded) { win.askToDelete(ids, folded) }
+        function onDeletionListed(asked, ids, folded) { win.askToDelete(asked, ids, folded) }
     }
-    // foldedIds: those of them that are frames of a burst without a tile.
-    function askToDelete(ids, foldedIds) {
+    // ids are those asked for and what goes with the bursts among them; foldedIds are those of ids without a tile anywhere.
+    function askToDelete(asked, ids, foldedIds) {
         const removal = backend.removalTarget
         // Every delete asks first. Q41's delete-at-once for up to 20 photos waits for its Undo:
         // until a delete can be taken back in Chitra, none happens on one key press.
         const target = backend.deleteTarget
+        deleteDialog.askedIds = asked
         deleteDialog.targetIds = ids
         deleteDialog.foldedIds = foldedIds
         deleteDialog.albumId = removal.enabled ? removal.albumId : ""
@@ -5952,10 +5953,11 @@ ApplicationWindow {
         title: isBurst ? qsTr("Delete Burst")
                        : several ? qsTr("Delete %Ln Photos", "", targetIds.length)
                        : targetIsVideo ? qsTr("Delete Video") : qsTr("Delete Photo")
+        property var askedIds: []
         property var targetIds: []
         property var foldedIds: []
         readonly property bool several: targetIds.length > 1
-        readonly property bool isBurst: foldedIds.length > 0 && targetIds.length === foldedIds.length + 1
+        readonly property bool isBurst: askedIds.length === 1 && several
         property string targetFilename: ""
         property bool targetIsVideo: false
         // The user's own album they are in, if one is open: Remove from Album is offered too.
@@ -5976,10 +5978,11 @@ ApplicationWindow {
             sheet.count = Qt.binding(() => targetIds.length)
             sheet.inAlbum = Qt.binding(() => albumId !== "")
             sheet.isBurst = Qt.binding(() => isBurst)
-            sheet.hasBursts = Qt.binding(() => foldedIds.length > 0 && !isBurst)
+            sheet.foldedCount = Qt.binding(() => foldedIds.length)
+            sheet.hasBursts = Qt.binding(() => askedIds.length > 1 && targetIds.length > askedIds.length)
             sheet.keepTopChosen.connect(() => {
                 close()
-                backend.keepOnlyTopPhoto(targetIds.find(id => !foldedIds.includes(id)), foldedIds)
+                backend.keepOnlyTopPhoto(askedIds[0], foldedIds)
             })
             sheet.confirmed.connect(accept)
             sheet.removeChosen.connect(() => {

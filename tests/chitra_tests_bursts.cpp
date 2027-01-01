@@ -75,6 +75,7 @@ struct Stack {
     std::unique_ptr<chitra::CacheManager> cache;
     QThreadPool pool;
     QStringList asked, cancelled;
+    bool whole = false; // the view is Bursts
     std::unique_ptr<chitra::BurstController> burst;
 
     bool open() {
@@ -91,7 +92,7 @@ struct Stack {
         pool.setMaxThreadCount(1);
         burst = std::make_unique<chitra::BurstController>(&pool, db.get(), cache.get(), chitra::BurstController::Hooks{
             [this](const chitra::LightAsset &a) { asked << a.assetId; },
-            [this](const chitra::LightAsset &a) { cancelled << a.assetId; }, [](const QString &) {}});
+            [this](const chitra::LightAsset &a) { cancelled << a.assetId; }, [](const QString &) {}, [this] { return whole; }});
         burst->setRestMs(0);
         return true;
     }
@@ -122,8 +123,8 @@ const QString kTop = "icloud|b-4";
 class BurstTests : public ChitraTestBase {
     Q_OBJECT
 private slots:
-    // Which views show a folded frame, and that each library's counts are of what the view loads.
-    void foldedFramesAreInTheViewsOfFrames() {
+    // Which frames each view shows, and that each library's counts are of what the view loads.
+    void framesAreInTheViewsTheyBelongTo() {
         QTemporaryDir dir;
         QVERIFY(seedBursts(dir.path()));
         chitra::CatalogDb db(dir.filePath("catalog.db"));
@@ -137,7 +138,7 @@ private slots:
                 ids << "failed";
             return ids;
         };
-        chitra::CatalogFilter all, favorites, recent, live, bursts, source, album, deleted, held, day, added, found;
+        chitra::CatalogFilter all, favorites, recent, live, bursts, source, album, deleted, held, day, later, added, found;
         favorites.favoritesOnly = true;
         recent.addedSinceMs = 1;
         live.mediaKinds = chitra::MediaLive;
@@ -148,29 +149,32 @@ private slots:
         album.albumId = "A";
         deleted.deletedOnly = true;
         held.heldDeletionsOnly = true;
-        day = bursts; // a search for the bursts of a day: as any search, by their top photos
+        day = bursts; // a search for the bursts of a day, or of late, has one tile for each too
         day.firstDay = day.lastDay = 20260601;
-        added = bursts; // and so is one for those of late
+        later = bursts;
+        later.firstDay = 20260602;
+        added = bursts;
         added.addedSinceMs = 1;
         auto hits = std::make_shared<chitra::SearchHits>();
         for (const char *id : {"mine-1", "mine-2", "plain"})
             hits->keys.add("icloud", id);
         found.hits = hits;
         const QStringList tops{"plain", "pair-2", "pair-1", "fav-3", "fav-2", "ours-1", "mine-2"};
-        const QStringList frames{"pair-2", "pair-1", "fav-3", "fav-2", "fav-1", "ours-2", "ours-1", "mine-4", "mine-3", "mine-2", "mine-1"};
+        const QStringList ofEachBurst{"pair-1", "fav-3", "ours-1", "mine-2"};
         struct View { const char *name; chitra::CatalogFilter filter; QStringList ids; };
         const QVector<View> views{
             {"all", all, tops},
             {"favorites", favorites, {"fav-2"}},
             {"recent", recent, tops},
             {"live", live, {"mine-2"}},
-            {"bursts", bursts, frames},
-            {"bursts of iCloud", source, frames},
+            {"bursts", bursts, ofEachBurst},
+            {"bursts of iCloud", source, ofEachBurst},
             {"album", album, {"plain", "ours-2", "mine-2", "mine-1"}},
             {"deleted", deleted, {"gone-2", "gone-1"}},
             {"held", held, {"plain", "mine-3"}},
             {"bursts of a day", day, {"ours-1", "mine-2"}},
-            {"bursts added of late", added, tops.mid(1)},
+            {"bursts from a day on", later, {"pair-1", "fav-3"}},
+            {"bursts added of late", added, ofEachBurst},
             {"search", found, {"plain", "mine-2"}},
         };
         QCOMPARE(db.countAssets(), int(tops.size()));
@@ -195,7 +199,7 @@ private slots:
                     inDays += count;
                 }
                 QVERIFY2(inDays == want.size(), at);
-                if (view.filter == bursts || (view.filter.isBursts() && view.filter.sourceId.isEmpty()))
+                if (QByteArray(view.name) == "bursts")
                     QVERIFY2(db.countMediaKinds(library).value(6) == want.size(), at);
                 if (view.filter.mediaKinds == chitra::MediaLive)
                     QVERIFY2(db.countMediaKinds(library).value(1) == want.size(), at);
@@ -206,6 +210,14 @@ private slots:
                 }
             }
         }
+        // One taken over midnight is in the day of its top photo alone.
+        QVERIFY(execSql(db.dbPath(), "UPDATE assets SET local_day = 20260603 WHERE asset_id = 'pair-2';"));
+        QCOMPARE(db.loadDayCounts(bursts), (QVector<QPair<int, int>>{{20260602, 2}, {20260601, 2}}));
+        // A burst from before its frames were read has no id yet, and shows all the same.
+        QVERIFY(execSql(db.dbPath(), "UPDATE assets SET media_kinds = 64 WHERE asset_id = 'plain';"));
+        QCOMPARE(rows(bursts), QStringList{"plain"} + ofEachBurst);
+        QCOMPARE(db.countAssetsForFilter(bursts), 5);
+        QCOMPARE(db.countMediaKinds().value(6), 5);
         const QHash<QString, qint64> expiry = db.loadDeletedExpiry();
         QCOMPARE(QSet<QString>(expiry.keyBegin(), expiry.keyEnd()), (QSet<QString>{"icloud|gone-1", "icloud|gone-2"}));
     }
@@ -218,11 +230,13 @@ private slots:
         QVERIFY(db.open());
         using Counts = QHash<QString, int>;
         // Not "pair", of which nothing is folded, nor what has no top photo on screen. The favorite has its own tile.
-        QCOMPARE(db.loadBurstCounts(), (Counts{{"icloud|mine-2", 4}, {"icloud|ours-1", 2}, {"icloud|fav-3", 2}}));
+        QCOMPARE(db.loadBurstCounts().folded, (Counts{{"icloud|mine-2", 4}, {"icloud|ours-1", 2}, {"icloud|fav-3", 2}}));
+        // In Bursts they are in it, folded or not. What is hidden in iCloud, or deleted, never is.
+        QCOMPARE(db.loadBurstCounts().whole, (Counts{{"icloud|mine-2", 4}, {"icloud|ours-1", 2}, {"icloud|fav-3", 3}, {"icloud|pair-1", 2}}));
 
-        const auto frames = [&](const char *id, const char *source = "icloud") {
+        const auto frames = [&](const char *id, const char *source = "icloud", bool whole = false) {
             QStringList ids;
-            for (const chitra::LightAsset &a : db.loadBurstFrames(source, id))
+            for (const chitra::LightAsset &a : db.loadBurstFrames(source, id, whole))
                 ids << a.assetId;
             return ids;
         };
@@ -230,26 +244,36 @@ private slots:
         QCOMPARE(frames("mine-2"), mine);
         QCOMPARE(frames("ours-1"), (QStringList{"ours-1", "ours-2"}));
         QCOMPARE(frames("fav-3"), (QStringList{"fav-1", "fav-3"}));
-        for (const char *noTop : {"mine-4", "fav-1", "fav-2", "fav-hidden", "gone-2", "plain", "unknown"})
+        QCOMPARE(frames("mine-2", "icloud", true), mine);
+        QCOMPARE(frames("fav-3", "icloud", true), (QStringList{"fav-1", "fav-2", "fav-3"}));
+        QCOMPARE(frames("pair-1", "icloud", true), (QStringList{"pair-1", "pair-2"}));
+        for (const char *noTop : {"mine-4", "fav-1", "fav-2", "fav-hidden", "gone-2", "plain", "unknown"}) {
             QCOMPARE(frames(noTop), QStringList());
+            QCOMPARE(frames(noTop, "icloud", true), QStringList());
+        }
         QCOMPARE(frames("theirs", "icloud_shared"), QStringList());
+        // One that iCloud doesn't count as the burst's is a photo by itself, in Bursts as elsewhere.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET burst_id = 'pair' WHERE asset_id = 'plain';"));
+        QCOMPARE(db.loadBurstCounts().whole.value("icloud|pair-1"), 2);
+        QCOMPARE(frames("pair-1", "icloud", true), (QStringList{"pair-1", "pair-2"}));
         QVERIFY(execSql(dbPath, "UPDATE assets SET capture_epoch_ms = 5 WHERE asset_id LIKE 'mine%';")); // the same second
         QCOMPARE(frames("mine-2"), mine);
-        QCOMPARE(db.loadBurstFrames("icloud", "mine-2").value(0).thumbChecksum, QString("t-mine-1"));
+        QCOMPARE(db.loadBurstFrames("icloud", "mine-2", false).value(0).thumbChecksum, QString("t-mine-1"));
 
         // Another becomes the top photo, and the others but one get tiles of their own.
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 0, burst_top = asset_id = 'mine-3' WHERE asset_id LIKE 'mine%' AND asset_id != 'mine-4';"));
-        QCOMPARE(db.loadBurstCounts(), (Counts{{"icloud|mine-3", 2}, {"icloud|ours-1", 2}, {"icloud|fav-3", 2}}));
+        QCOMPARE(db.loadBurstCounts().folded, (Counts{{"icloud|mine-3", 2}, {"icloud|ours-1", 2}, {"icloud|fav-3", 2}}));
         QCOMPARE(frames("mine-3"), (QStringList{"mine-3", "mine-4"}));
         QCOMPARE(frames("mine-2"), QStringList());
 
         // One frame deleted and one hidden in iCloud count no more; once nothing is folded, it's no stack.
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_deleted = 1 WHERE asset_id = 'mine-1'; UPDATE assets SET is_hidden = 1 WHERE asset_id = 'mine-3';"
                                 "UPDATE assets SET burst_top = 1 WHERE asset_id = 'mine-2';"));
-        QCOMPARE(db.loadBurstCounts().value("icloud|mine-2"), 2);
+        QCOMPARE(db.loadBurstCounts().folded.value("icloud|mine-2"), 2);
         QCOMPARE(frames("mine-2"), (QStringList{"mine-2", "mine-4"}));
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 0 WHERE asset_id = 'mine-4';"));
-        QCOMPARE(db.loadBurstCounts(), (Counts{{"icloud|ours-1", 2}, {"icloud|fav-3", 2}}));
+        QCOMPARE(db.loadBurstCounts().folded, (Counts{{"icloud|ours-1", 2}, {"icloud|fav-3", 2}}));
+        QCOMPARE(db.loadBurstCounts().whole.value("icloud|mine-2"), 2);
     }
 
     // Every read for bursts goes by their index, and no other view is read another way for them.
@@ -269,7 +293,7 @@ private slots:
 
         const QString counts = plansOf(db, [&] { db.loadBurstCounts(); });
         QVERIFY2(counts.contains("SCAN a USING INDEX idx_assets_burst"), qPrintable(counts));
-        const QString frames = plansOf(db, [&] { db.loadBurstFrames("icloud", "mine-2"); });
+        const QString frames = plansOf(db, [&] { db.loadBurstFrames("icloud", "mine-2", true); });
         QVERIFY2(frames.contains("SEARCH a USING INDEX idx_assets_burst (burst_id=?)"), qPrintable(frames));
         const QString kinds = plansOf(db, [&] { db.countMediaKinds(); });
         QVERIFY2(kinds.contains("idx_assets_media_kinds") && kinds.contains("idx_assets_burst"), qPrintable(kinds));
@@ -394,9 +418,9 @@ private slots:
         };
         const QStringList all{"plain", "pair-2", "pair-1", "fav-3 x2", "fav-2", "ours-1 x2", "mine-2 x4"};
         QTRY_COMPARE(tiles(), all);
-        QCOMPARE(backend.mediaKindCounts().value(6).toInt(), 11);
+        QCOMPARE(backend.mediaKindCounts().value(6).toInt(), 4);
         backend.setView("bursts");
-        QTRY_COMPARE(tiles(), (QStringList{"pair-2", "pair-1", "fav-3", "fav-2", "fav-1", "ours-2", "ours-1", "mine-4", "mine-3", "mine-2", "mine-1"}));
+        QTRY_COMPARE(tiles(), (QStringList{"pair-1 x2", "fav-3 x3", "ours-1 x2", "mine-2 x4"}));
         backend.setView("live");
         QTRY_COMPARE(tiles(), QStringList{"mine-2 x4"});
         backend.setView("deleted");
@@ -409,7 +433,7 @@ private slots:
         QTRY_COMPARE(tiles(), all);
         backend.setLibrary("shared");
         QTRY_COMPARE(tiles(), QStringList{"ours-1 x2"});
-        QTRY_COMPARE(backend.mediaKindCounts().value(6).toInt(), 2);
+        QTRY_COMPARE(backend.mediaKindCounts().value(6).toInt(), 1);
     }
 
     void peekAsksForAtMostFourFrames() {
@@ -675,6 +699,13 @@ private slots:
         QVERIFY(!s.burst->listing());
         s.answer();
         QCOMPARE(lists.size(), 2);
+        // In Bursts a favorite goes with the rest, and isn't among those that go if the top photo is kept.
+        s.whole = true;
+        QVERIFY(s.sql("UPDATE assets SET is_favorite = 1, is_hidden = 0 WHERE asset_id = 'b-9'"));
+        s.burst->list({"b-4"}, {kTop}, done);
+        s.answer();
+        QCOMPARE(lists.value(2), QStringList{"b-4"} + folded);
+        QCOMPARE(lists.value(3), folded.mid(0, 8));
     }
 };
 

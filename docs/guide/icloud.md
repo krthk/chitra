@@ -96,6 +96,7 @@ effect at the next start. With writes on, you can:
   including in Shared Libraries.
 - **Delete**: move them to Recently Deleted (`Del`), after confirmation. For a burst, choose
   between all of its photos and all but the top photo; to delete one frame, open the burst and go to it.
+  In **Bursts** all of them includes your favorites and the frames you picked; if you keep only the top photo, those stay too.
 - With several photos selected, both act on all of them, up to 500 at a time. If some aren't
   favorites yet, Favorite adds those; if all are, it removes them. Delete asks first, with the
   number of photos. Chitra can't restore them yet: use Recently Deleted on iCloud.com or an Apple

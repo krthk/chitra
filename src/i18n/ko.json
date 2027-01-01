@@ -579,6 +579,7 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "앨범에 있는 사진은 보관함에 그대로 남습니다. 앨범은 모든 기기에서 사라지며, 이 동작은 취소할 수 없습니다.",
   "JPEG": "JPEG",
   "Keep Only Top Photo": "대표 사진만 남기기",
+  "Keep Only Top Photo also keeps your favorites and the photos you picked.": "‘대표 사진만 남기기’를 선택하면 즐겨찾기와 직접 고른 사진도 남습니다.",
   "Keep it": "유지",
   "Keep photo metadata": "사진 메타데이터 유지",
   "Keep timeline open": "타임라인 계속 열어 두기",

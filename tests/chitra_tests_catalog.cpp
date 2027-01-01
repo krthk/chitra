@@ -9,6 +9,15 @@
 
 #include <random>
 
+QStringList burstLines(const chitra::BurstCounts &counts) {
+    QStringList lines;
+    for (const auto &[what, of] : {std::pair("folded", &counts.folded), std::pair("whole", &counts.whole)}) {
+        for (auto it = of->cbegin(); it != of->cend(); ++it)
+            lines << QStringLiteral("burst %1 %2 %3").arg(it.key(), what).arg(it.value());
+    }
+    return lines;
+}
+
 // What a CatalogLoader shows of a library, kept up to date as the app does.
 struct LoadedLibrary {
     struct Shown {
@@ -91,8 +100,7 @@ struct LoadedLibrary {
         QStringList expiry;
         for (auto it = c.deletedExpiry.cbegin(); it != c.deletedExpiry.cend(); ++it)
             expiry << it.key() + ' ' + QString::number(it.value());
-        for (auto it = c.burstCounts.cbegin(); it != c.burstCounts.cend(); ++it)
-            expiry << it.key() + " burst " + QString::number(it.value());
+        expiry << burstLines(c.burstCounts);
         expiry.sort(); // a hash's order
         out.albums << expiry;
         return out;
@@ -291,9 +299,7 @@ QString everythingKeptByRevision(const QString &dbPath) {
     QStringList expiring;
     for (auto it = expiry.cbegin(); it != expiry.cend(); ++it)
         expiring << QStringLiteral("expiry %1 %2").arg(it.key()).arg(it.value());
-    const QHash<QString, int> bursts = db.loadBurstCounts();
-    for (auto it = bursts.cbegin(); it != bursts.cend(); ++it)
-        expiring << QStringLiteral("burst %1 %2").arg(it.key()).arg(it.value());
+    expiring << burstLines(db.loadBurstCounts());
     expiring.sort(); // a hash's order
     out << expiring;
     for (const chitra::Library chosen : kLibraries) {
@@ -1651,7 +1657,7 @@ private slots:
         LoadedLibrary app(dbPath);
         app.open();
         QCOMPARE(app.model.totalAssets(), 10);
-        QVERIFY(app.counts.burstCounts.isEmpty());
+        QVERIFY(app.counts.burstCounts.folded.isEmpty());
         const auto update = [&](bool verify, const chitra::CatalogFilter &filter = {}) { // during a sync, or at its end
             const int before = app.done;
             app.loader.startUpdate(1, filter, 1, 1, app.model.snapshot(), verify);
@@ -1675,17 +1681,18 @@ private slots:
             QVERIFY(update(false));
             QCOMPARE(app.model.totalAssets(), step.shown);
             QCOMPARE(app.counts.all, step.shown);
-            QCOMPARE(app.counts.burstCounts.value(top), step.stack);
+            QCOMPARE(app.counts.burstCounts.folded.value(top), step.stack);
             app.idle();
             QVERIFY2(app.shown() == LoadedLibrary::freshlyShown(dbPath), step.sql.constData());
             QCOMPARE(app.model.totalAssets(), step.shown);
         }
 
-        // Bursts has them all whatever is folded: a new folded frame comes with the new rows, without reading them all.
+        // Bursts has their top photo whatever is folded: of a new frame only the count tells, without reading all rows.
         chitra::CatalogFilter bursts;
         bursts.mediaKinds = chitra::MediaBurst;
         app.show(bursts);
-        QCOMPARE(app.model.totalAssets(), 5);
+        QCOMPARE(app.model.totalAssets(), 1);
+        QCOMPARE(app.counts.burstCounts.whole.value(top), 5);
         LibraryReads reads;
         LoadedLibrary watched(dbPath);
         watched.open(bursts);
@@ -1695,9 +1702,18 @@ private slots:
         watched.loader.startUpdate(1, bursts, 1, 1, watched.model.snapshot(), false);
         QVERIFY(watched.waitFor(2, 1));
         QCOMPARE(reads.count(LibraryReads::Grid), full);
-        QCOMPARE(watched.model.totalAssets(), 6);
-        QCOMPARE(watched.counts.mediaKinds.value(6), 6);
+        QCOMPARE(watched.model.totalAssets(), 1);
+        QCOMPARE(watched.counts.mediaKinds.value(6), 1);
+        QCOMPARE(watched.counts.burstCounts.whole.value(top), 6);
         QVERIFY(watched.shown().photos == LoadedLibrary::freshlyShown(dbPath, bursts).photos);
+        // A new frame that is the top photo takes the old one's place.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET burst_top = 0, is_hidden = 2 WHERE asset_id = " + id(2) + ";"
+                                + insertFrame + "VALUES ('icloud', 'best', 'PrimarySync', 20261130, 8, 'b', 64, 0);"
+                                "UPDATE assets SET burst_top = 1 WHERE asset_id = 'best';"));
+        watched.loader.startUpdate(1, bursts, 1, 1, watched.model.snapshot(), false);
+        QVERIFY(watched.waitFor(3, 1));
+        QCOMPARE(watched.model.totalAssets(), 1);
+        QCOMPARE(watched.model.compositeKeyAt(0), QString("icloud|best"));
     }
 
     // The top photo of a burst moves between two frames that both have a tile (#29): the grid's photos stay as they are.
@@ -1711,10 +1727,10 @@ private slots:
                                 " is_hidden = 2 * (asset_id = " + id(3) + ");"));
         LoadedLibrary app(dbPath);
         app.open();
-        QCOMPARE(app.counts.burstCounts, (QHash<QString, int>{{"icloud|" + rows[0].id, 2}}));
+        QCOMPARE(app.counts.burstCounts.folded, (QHash<QString, int>{{"icloud|" + rows[0].id, 2}}));
         QVERIFY(execSql(dbPath, "UPDATE assets SET burst_top = asset_id = " + id(1) + ";"));
         app.idle();
-        QCOMPARE(app.counts.burstCounts, (QHash<QString, int>{{"icloud|" + rows[1].id, 2}}));
+        QCOMPARE(app.counts.burstCounts.folded, (QHash<QString, int>{{"icloud|" + rows[1].id, 2}}));
     }
 
     // End to end: a sync that brought nothing reads neither the grid, the albums nor the open map again, and

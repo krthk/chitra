@@ -507,6 +507,7 @@ class FoldingTests(CatalogCase):
             ("else the first taken", [(2, {"at": 3}), (2, {"at": 1}), (2, {"at": 2})], [2, 0, 2]),
             ("taken at once", [(2, {}), (2, {}), (2, {})], [0, 2, 2]),
             ("not among iCloud's bursts, so Bursts would not show them", [(20, {}), (0, {}), (2, {})], [0, 0, 2]),
+            ("nor as the top photo, though taken first", [(0, {}), (2, {}), (2, {})], [0, 0, 2]),
             ("picked beside the top photo", [(20, {}), (8, {}), (2, {})], [0, 0, 2]),
             ("a favorite", [(20, {}), (2, {"is_favorite": True}), (2, {})], [0, 0, 2]),
             ("hidden in iCloud", [(20, {"is_hidden": True}), (2, {}), (2, {"is_hidden": True})], [1, 0, 1]),
@@ -542,6 +543,18 @@ class FoldingTests(CatalogCase):
         self.assertEqual(self.tiles(), {"A0": 2, "A1": 0})
         self.assertGreater(self.catalog.store_bursts("PrimarySync", {"A0": ("B", 20), "A1": ("B", 2)}), 0)
         self.assertEqual(self.tiles(), {"A0": 0, "A1": 2})
+
+    def test_changed_flags_say_whether_a_photo_is_of_the_burst(self) -> None:
+        def of_a_burst() -> list[int]:
+            return [kinds for kinds, in self.sql("SELECT media_kinds FROM assets ORDER BY asset_id")]
+
+        self.catalog.upsert_asset_batch([self.frame("A0", 20), self.frame("A1", 2), self.frame("A2", 0)])
+        self.sql("UPDATE assets SET media_kinds = media_kinds | 2")  # Live Photos too, which stays
+        self.assertGreater(self.catalog.store_bursts("PrimarySync", {"A1": ("B", 0), "A2": ("B", 2)}), 0)
+        self.assertEqual((of_a_burst(), self.tiles()), ([66, 2, 66], {"A0": 0, "A1": 0, "A2": 2}))
+        before = self.revision()
+        self.assertEqual(self.catalog.store_bursts("PrimarySync", {"A1": ("B", 0), "A2": ("B", 2)}), 0)
+        self.assertEqual(self.revision(), before)
 
     def test_the_top_photo_moves_between_two_with_a_tile(self) -> None:
         def top() -> list[tuple[str]]:

@@ -338,7 +338,8 @@ public:
     // ask about. False if it has none.
     Q_INVOKABLE bool listBurstsToDelete();
     Q_INVOKABLE void deleteAssets(const QStringList &assetIds);
-    // Deletes these frames of the burst with this top photo, as far as they are still folded under it.
+    // Deletes these frames of the burst with this top photo, as far as they are still folded under it: never a favorite
+    // or one the user picked.
     Q_INVOKABLE void keepOnlyTopPhoto(const QString &topId, const QStringList &frameIds);
     bool canUpload() const;
     bool canAlbums() const;
@@ -827,8 +828,9 @@ private:
     QString viewerKey() const; // of what it shows
     void followViewerPhoto();
     void showBurstFrame(bool other, bool byUser);
-    // How many photos the burst stack of this top photo has; 0: no stack, or a view where every frame has its tile.
-    int stackCount(const QString &key) const;
+    // The burst stacks of this view, by their top photos; none where every frame has its tile.
+    QHash<QString, int> stackCounts() const;
+    int stackCount(const QString &key) const { return stackCounts().value(key); } // 0: no stack
     void showBurstCounts();
     // Points the info panel at the viewer photo, the focused photo or the selection.
     void updateInfoSubject();

@@ -94,6 +94,7 @@ are crops made when the library is built (`--demo` has one too), with
 ```bash
 ./bin/qa shot --view grid --theme both                  # dark + light grid shots for PR before/after
 ./bin/qa shot --view burst                                # the viewer on the photo that is a burst of ten
+./bin/qa shot --view bursts                               # the same burst in Bursts
 ./bin/qa shot --view viewer --view info --view map      # multiple views in one run
 ./bin/qa shot --view grid --auth paused --theme dark    # simulate paused / attention / offline sync states
 ./bin/qa shot --view grid --lang ar --theme light       # RTL / Danish visual review
