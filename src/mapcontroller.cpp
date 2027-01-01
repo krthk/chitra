@@ -45,7 +45,7 @@ QDate captureDay(const GeoAsset &a) {
     const QDate local(a.localDay / 10000, a.localDay / 100 % 100, a.localDay % 100);
     if (a.localDay > 0 && local.isValid())
         return local;
-    return a.captureEpochMs > 0 ? QDateTime::fromMSecsSinceEpoch(a.captureEpochMs).date() : QDate();
+    return a.captureEpochMs != 0 ? QDateTime::fromMSecsSinceEpoch(a.captureEpochMs).date() : QDate();
 }
 
 } // namespace

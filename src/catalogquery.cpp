@@ -241,9 +241,9 @@ QString circleSql(const LatLon &center, double km, QLatin1String prefix, QVarian
 constexpr QLatin1String kWithRanked("WITH ranked AS MATERIALIZED (SELECT value ->> 0 AS source_id, value ->> 1 AS asset_id, "
                                     "value ->> 2 AS place FROM json_each(?)) ");
 
-// Zero (what sync stores for a photo without a date) or less is no time at all.
+// Zero is what sync stores for a photo without a date. One from before 1970 is less.
 QJsonValue isoTime(qint64 epochMs, int tzOffsetSec) {
-    if (epochMs <= 0)
+    if (epochMs == 0)
         return {};
     return QDateTime::fromMSecsSinceEpoch(epochMs, QTimeZone::fromSecondsAheadOfUtc(tzOffsetSec))
         .toString(Qt::ISODate);
@@ -586,7 +586,7 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         // The unary + keeps SQLite on the date-order index. An index that starts with the source
         // holds all it takes to list the whole library.
         const bool unfiltered = f.kind.isEmpty() && !f.favorite && !f.from.isValid() && !f.to.isValid()
-            && f.camera.isEmpty() && f.lens.isEmpty() && f.places.isEmpty() && !f.near && !f.noLocation && f.library == Library::Both
+            && f.camera.isEmpty() && f.lens.isEmpty() && f.fileNames.isEmpty() && f.places.isEmpty() && !f.near && !f.noLocation && f.library == Library::Both
             && f.regions.isEmpty() && f.towns.isEmpty() && f.around.isEmpty() && f.notTowns.isEmpty() && f.albums.isEmpty() && f.mediaKinds.isEmpty() && f.cameras.isEmpty()
             && f.windowMs <= 0 && f.excludeId.isEmpty();
         where << QStringLiteral("%1a.source_id IN (%2)")
@@ -620,6 +620,11 @@ bool Catalog::resolve(const Filters &f, Scope *scope, QString *error, Among amon
         narrow(QStringLiteral("a.local_day >= ?"), {f.from.year() * 10000 + f.from.month() * 100 + f.from.day()});
     if (f.to.isValid())
         narrow(QStringLiteral("a.local_day > 0 AND a.local_day <= ?"), {f.to.year() * 10000 + f.to.month() * 100 + f.to.day()}); // 0: no date
+
+    if (!f.fileNames.isEmpty()) // nothing indexes the names: read them once, then look for each photo's among those found
+        narrow(QStringLiteral("(a.source_id, a.master_id) IN (SELECT f.source_id, f.master_id FROM json_each(?) n CROSS JOIN masters f "
+                              "WHERE lower(substr(f.filename, 1, length(n.value))) = lower(n.value) "
+                              "AND substr(f.filename, length(n.value) + 1, 1) NOT GLOB '[0-9A-Za-z]')"), {jsonList(f.fileNames)});
 
     if (f.noLocation)
         where << QStringLiteral("(a.latitude IS NULL OR a.longitude IS NULL)");

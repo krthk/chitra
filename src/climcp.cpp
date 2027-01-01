@@ -118,6 +118,7 @@ constexpr Param kFilters[] = {
     {"favorite", Type::Boolean, "Only favorites."},
     {"camera", Type::String, "Part of the camera's make and model, for example \"iPhone 15\"."},
     {"lens", Type::String, "Part of the lens name."},
+    {"filename", Type::String, "The photo's file name, with or without its extension, any case: \"IMG_1234\". Several photos can share one."},
     {"place", Type::Strings,
      "A country, state or province (English name, all of it; for example \"Japan\" or "
      "\"Punjab, India\"), a continent or part of one (\"Southeast Asia\"), a nation of a country (\"England\"), a park, island, lake or coast (for example \"Yosemite\"), or a city "

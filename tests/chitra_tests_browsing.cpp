@@ -639,6 +639,8 @@ private slots:
             {5 * 3600 + 1800, at(16, 6, 0), at(16, 11, 30), "GMT+5:30"},
             {9 * 3600, at(14, 20, 30), at(15, 5, 30), "GMT+9"},                          // next day here
             {-8 * 3600, at(12, 2, 0), at(11, 18, 0), QString::fromUtf8("GMT\u22128")},   // previous day
+            {-8 * 3600, QDateTime(QDate(1958, 7, 4), QTime(2, 30), QTimeZone::UTC), QDateTime(QDate(1958, 7, 3), QTime(18, 30), QTimeZone::UTC),
+             QString::fromUtf8("GMT\u22128")}, // #628: before 1970
         };
 
         QTemporaryDir dir;

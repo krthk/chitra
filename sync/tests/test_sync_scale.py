@@ -8,6 +8,7 @@ patched page/chunk sizes so they finish in a few seconds.
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import itertools
 import os
 import random
@@ -27,6 +28,7 @@ import requests
 from pyicloud.exceptions import PyiCloudAPIResponseException
 from pyicloud.services.photos.exceptions import PhotosApiError, PhotosAuthError, PhotosRateLimited
 
+import fake_cloudkit
 from fake_cloudkit import FakeAlbum, Fault, FakeZone, build_zone_at_epoch
 from scale_harness import CatalogCase, db_active_names, EventSink, make_server, tuning_constants
 
@@ -420,9 +422,16 @@ class CrawlPipelineTests(_Tmp):
                 self.assertLessEqual(q.peak(), 4)
 
     def test_a_rewind_mid_pipeline_keeps_every_photo(self) -> None:
+        self._rewound_mid_pipeline(FakeZone(count=800))
+
+    def test_a_rewind_among_photos_from_before_1970_keeps_every_photo(self) -> None:
+        # #628: newest 2017, and older than 1970 from rank 190 or so on.
+        with patch.object(fake_cloudkit, "T0", dt.datetime(1820, 1, 1, tzinfo=dt.timezone.utc)):
+            self._rewound_mid_pipeline(FakeZone(count=800, step_sec=90 * 86400))
+
+    def _rewound_mid_pipeline(self, zone: FakeZone) -> None:
         # Photos already stored are deleted in iCloud while pages are fetched ahead: every
         # later rank moves up, the walk rewinds, and the pages in flight are dropped.
-        zone = FakeZone(count=800)
         removed: list[int] = []
         rewound: list[int] = []
         furthest = {"rank": 0}

@@ -621,6 +621,8 @@ private slots:
         QTRY_VERIFY((file = named(f.ui.root, "infoFile")) && file->isVisible());
         QQuickItem *details = named(f.ui.root, "infoFileDetails");
         QVERIFY(!details->isVisible());
+        // What is read from disk comes above it, and would move it from under the click.
+        QTRY_VERIFY(f.shown().value("ready").toBool() && f.row("infoPerson", 0) && f.row("infoAlbum", 0));
         click(f.ui.window, file);
         QTRY_VERIFY(details->isVisible());
         QVERIFY(f.ui.backend->info()->isFileOpen());

@@ -101,7 +101,7 @@ SearchChip chipOf(const QJsonObject &json) {
         chip.typed = json.value(QStringLiteral("typed")).toString();
         return chip;
     }
-    return {SearchChip::Kind(std::clamp(json.value(QStringLiteral("kind")).toInt(), int(SearchChip::Person), int(SearchChip::Camera))),
+    return {SearchChip::Kind(std::clamp(json.value(QStringLiteral("kind")).toInt(), int(SearchChip::Person), int(SearchChip::FileName))),
             json.value(QStringLiteral("label")).toString(), json.value(QStringLiteral("typed")).toString(), names,
             json.value(QStringLiteral("firstDay")).toInt(), json.value(QStringLiteral("lastDay")).toInt(), json.value(QStringLiteral("id")).toInt()};
 }
@@ -935,15 +935,16 @@ void SearchSuggestions::remember(const SearchQuery &query, const QString &cover,
     }
     // What only narrows the search before takes its place.
     const std::optional<SearchQuery> before = std::exchange(m_saved, query);
-    const auto hasAllOf = [](const SearchQuery &some, const SearchQuery &all, bool onlyPlaces) {
+    const auto hasAllOf = [](const SearchQuery &some, const SearchQuery &all, std::optional<SearchChip::Kind> only = {}) {
         return std::all_of(all.chips.cbegin(), all.chips.cend(), [&](const SearchChip &chip) {
-            return (onlyPlaces && chip.kind != SearchChip::Place)
+            return (only && chip.kind != *only)
                 || std::any_of(some.chips.cbegin(), some.chips.cend(), [&](const SearchChip &other) { return other.sameAs(chip); });
         });
     };
-    // Another place beside one widens it: photos in either are found.
-    const bool narrows = before && query.text.startsWith(before->text) && hasAllOf(query, *before, false)
-        && (!has(before->chips, SearchChip::Place) || hasAllOf(*before, query, true));
+    // Another place or file name beside one widens it: photos of either are found.
+    const auto widens = [&](SearchChip::Kind kind) { return has(before->chips, kind) && !hasAllOf(*before, query, kind); };
+    const bool narrows = before && query.text.startsWith(before->text) && hasAllOf(query, *before)
+        && !widens(SearchChip::Place) && !widens(SearchChip::FileName);
     const auto narrowed = [&](const Recent &other) { return narrows && sameQuery(other.query, *before); };
     m_libraryCovers.insert(recent.cover); // the search found it in the library chosen
     if (!m_recentsLoaded) {

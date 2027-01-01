@@ -11,7 +11,7 @@ catalog is opened with `query::Catalog::open(…, Upgrade::WhenAlone)`
 (`CatalogDb::upgradeAndOpenReadOnly`), which never creates it, upgrades an older one when nothing else uses
 the library ([who migrates](catalog-and-cache.md#schema-migrations-f03), #704) and refuses a newer one. It reads on a
 read-only connection. (SQLite may leave an empty `-wal` and a `-shm` beside a WAL database that no one else has open.) Hidden and deleted photos are excluded in
-every query. Filters that no index covers (camera, lens) scan the visible assets once,
+every query. Filters that no index covers (camera, lens, file name) scan the visible assets once,
 looking each one's details up by primary key.
 `--no-location` keeps only photos that lack a latitude or a longitude, so it can't be used with `--place` or `--near`.
 `search` orders by capture day and time, newest first; `--oldest` (`oldest` in MCP) is the

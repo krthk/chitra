@@ -800,6 +800,7 @@
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "Добавление в избранное, удаление и выгрузка фото, изменение альбомов. Если выключено, Chitra работает только для чтения.",
   "Favorites": "Избранное",
   "File": "Файл",
+  "File name: %1": "Имя файла: %1",
   "Filter shortcuts": "Фильтр сочетаний клавиш",
   "Find Similar Photos": "Найти похожие фото",
   "Finding faces: %1 of %2": "Поиск лиц: %1 из %2",

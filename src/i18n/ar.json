@@ -986,6 +986,7 @@
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "إضافة الصور إلى المفضلة وحذفها ورفعها، وتعديل الألبومات. عند الإيقاف، يكون Chitra للقراءة فقط.",
   "Favorites": "المفضلة",
   "File": "الملف",
+  "File name: %1": "اسم الملف: %1",
   "Filter shortcuts": "تصفية الاختصارات",
   "Find Similar Photos": "البحث عن صور مشابهة",
   "Finding faces: %1 of %2": "جارٍ البحث عن الوجوه: %1 من %2",

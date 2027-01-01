@@ -187,7 +187,7 @@ QString exportName(const CachedFile &file) {
             name = QFileInfo(name).completeBaseName() + QLatin1Char('.') + suffix;
         name = chitra::dragout::nameMatchingContent(name, file.path); // iCloud can serve a HEIC for that JPEG
     }
-    const QString time = file.captureEpochMs > 0
+    const QString time = file.captureEpochMs != 0
         ? QDateTime::fromMSecsSinceEpoch(file.captureEpochMs, QTimeZone::fromSecondsAheadOfUtc(file.tzOffsetSec))
               .toString(QStringLiteral("yyyyMMdd-HHmmss"))
         : QStringLiteral("undated");

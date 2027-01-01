@@ -58,6 +58,9 @@ struct Filters {
     bool favorite = false;
     QString camera; // case-insensitive substring of "make model"
     QString lens;
+    // A photo with any of these file names (#929), in any case and with or without its ending: "IMG_1234" also finds
+    // IMG_1234(1).JPG, as a name may go on with anything but a letter or digit.
+    QStringList fileNames;
     // A photo in any of these (#788): a country or state (all of it), a town photos are named after (those
     // photos), a park, island, lake or coast (all of it), else a city (within radiusKm); excludes `near`
     QStringList places;

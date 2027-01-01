@@ -541,6 +541,10 @@ the same time, and hands unfinished work from one to another.
 - Never write to the owner's real catalog or cache (`~/.local/share/chitra`,
   `~/.cache/chitra`). You *may* read it for diagnosis when the owner allows it, and
   use copies for experiments.
+- **A `chitra` you build opens the real library** unless `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
+  `XDG_STATE_HOME` and `HOME` all point into a scratch directory (the catalog is `$XDG_DATA_HOME/chitra/catalog.db`; no
+  `CHITRA_*` variable moves it). Commands count too: with a newer schema, even `chitra search` upgrades the catalog, and
+  the installed app then refuses it. On a private session bus it can't see that the app is open.
 - Don't install from your working tree into `~/.local`: the owner's installed app is
   separate from this checkout.
 - Keep machine details out of commits, PRs and issues: home directory paths,

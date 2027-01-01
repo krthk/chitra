@@ -921,6 +921,18 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!named(ui.root, "searchInput")->hasActiveFocus());
 
+        // #929: photos by file name, either of two.
+        pressChar(ui.window, '/');
+        typeText(ui.window, "2019-03-1.PNG 2020-05-0.png");
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend->totalCount(), 2, kWorkerMs);
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(0), QString("icloud|2020-05-0"));
+        QCOMPARE(ui.backend->rowModel()->compositeKeyAt(1), QString("icloud|2019-03-1"));
+        QTRY_COMPARE_WITH_TIMEOUT(chips(), 2, kWorkerMs);
+        QTRY_VERIFY((chip = named(ui.root, "searchChip1")));
+        QCOMPARE(QAccessible::queryAccessibleInterface(chip)->text(QAccessible::Name), QString("or File name: 2020-05-0.png"));
+        QCOMPARE(named(ui.root, "searchChipJoin1")->property("text").toString(), QString("or"));
+
         // In Places both keys go to its own field.
         pressChar(ui.window, 'P');
         QTRY_COMPARE_WITH_TIMEOUT(ui.backend->activeView(), QString("map"), kWorkerMs);

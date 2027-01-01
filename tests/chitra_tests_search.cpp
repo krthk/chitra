@@ -204,6 +204,17 @@ private slots:
         QTest::newRow("joining words") << "ben and rose in georgia" << "0:person(Ben Okafor) 1:person(Rose Carter) 2:place(Georgia)";
         QTest::newRow("quoted") << "\"japan\" beach \"exit\" dog" << "words(japan) 0:album(a4|a5) words(exit) text(dog)";
         QTest::newRow("one description") << "old georgia houses" << "text(old houses) 0:place(Georgia)";
+        // #929: by their shape, whatever files there are.
+        for (const char *name : {"IMG_1234", "img_1234.heic", "DSC01234", "dscf1234", "P1010001", "20240101_123456", "IMG-20240101-WA0001",
+                                 "_MG_0001", "sunset.jpg", "portrait.jxl", "layers.psd", "A1B2C3D4-0000-4000-8000-000000000001.MOV"})
+            QTest::newRow(name) << name << QStringLiteral("0:file(%1)").arg(QLatin1String(name));
+        QTest::newRow("file name among words") << "rose IMG_1234, IMG_1235 2024"
+            << "0:person(Rose Carter) 1:file(IMG_1234) 2:file(IMG_1235) 3:date(20240101-20241231)";
+        // One with spaces, or with a name in it, is quoted, and has its ending.
+        QTest::newRow("quoted file name") << QStringLiteral("rose \"Screenshot 2015.png\" \"\u82b1\u5b50.jpg\" \"IMG_1234\"")
+            << QStringLiteral("0:person(Rose Carter) file(Screenshot 2015.png) file(\u82b1\u5b50.jpg) words(IMG_1234)");
+        for (const char *words : {"nye2019", "nye-2019", "covid2020", "route 66", "iphone15", "e.g. cats", "jpg", "mp3 player", "f1 car", "snake_case", "b52s"})
+            QTest::newRow(words) << words << QStringLiteral("text(%1)").arg(QLatin1String(words));
         QTest::newRow("unspaced scripts") << QStringLiteral("\u82b1\u5b50\u306e\u30d3\u30c7\u30aa")
             << QStringLiteral("0:person(\u82b1\u5b50) 1:kind(Videos)");
     }
@@ -247,6 +258,9 @@ private slots:
         // Two places of one name.
         QCOMPARE(turn("georgia", 0), QString("0:place(Georgia, United States)"));
         QCOMPARE(turn("georgia", 0), QString("0:text(georgia)"));
+        turns.clear();
+        QCOMPARE(turn("IMG_1234", 0), QString("0:text(IMG_1234)"));
+        QCOMPARE(turn("IMG_1234", 0), QString("0:file(IMG_1234)"));
         turns.clear();
         // A year that became a word leaves room for another date.
         QCOMPARE(turn("2024 2025", 0), QString("0:text(2024) 1:date(20250101-20251231)"));
@@ -325,7 +339,10 @@ private slots:
             + member + "'a1', '" + id(0) + "');" + member + "'a1', '" + id(3) + "');" + member + "'a2', '" + id(8) + "');"
             + member + "'a2', '" + id(3) + "');" + member + "'a3', '" + id(3) + "');" + member + "'a3', '" + id(6) + "');"
             "INSERT INTO asset_details (source_id, asset_id, camera_make, camera_model) VALUES "
-            "('icloud', '" + id(1) + "', 'Canon', 'PowerShot 9'), ('icloud', '" + id(4) + "', 'Canon', 'PowerShot 9 X');"));
+            "('icloud', '" + id(1) + "', 'Canon', 'PowerShot 9'), ('icloud', '" + id(4) + "', 'Canon', 'PowerShot 9 X');"
+            "UPDATE masters SET filename = 'IMG_1234.HEIC' WHERE master_id IN ('m-" + id(1) + "', 'm-" + id(6) + "', 'm-" + id(9) + "');" // 9 is hidden
+            "UPDATE masters SET filename = 'IMG_12345.JPG' WHERE master_id = 'm-" + id(2) + "';"
+            "UPDATE masters SET filename = 'img_1234(1).jpg' WHERE master_id = 'm-" + id(3) + "';"));
         SearchWorker worker(opts.dataDir);
         QStringList all;
         for (const int row : {9, 8, 7, 6, 5, 4, 3, 2, 1, 0}) // oldest first
@@ -359,12 +376,18 @@ private slots:
         QCOMPARE(find("PowerShot 9"), QString("1")); // not the PowerShot 9 X
         QCOMPARE(find("canon powershot 9 x canada"), QString("4"));
         QCOMPARE(find("2025-01-01 japan"), QString("2"));
+        QCOMPARE(find("img_1234"), QString("1 3 6")); // #929
+        QCOMPARE(find("IMG_1234.heic"), QString("1 6"));
+        QCOMPARE(find("IMG_1234.heic japan"), QString("1"));
+        QCOMPARE(find("IMG_1234.heic IMG_12345"), QString("1 2 6"));
+        QCOMPARE(find("IMG_123"), QString());
         QCOMPARE(worker.asked().size(), 0); // the catalog knows
 
         QCOMPARE(find("dogs japan"), QString("2 1 0")); // in the order of the index
         QCOMPARE(find("trip dogs"), QString("8 3 0"));
         QCOMPARE(find("screenshots dogs"), QString("7 6 2"));
         QCOMPARE(find("powershot 9 dogs"), QString("1"));
+        QCOMPARE(find("IMG_1234.HEIC dogs"), QString("6 1"));
         QCOMPARE(find("\"exit\" canada"), QString("3 4"));
         QCOMPARE(find("\"exit\" trip best of"), QString("3"));
         // Not names here: a folder, a Shared Album, and a place where only a hidden photo is from.
@@ -3618,12 +3641,14 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
             {"alike2", 0.1320, 0.92, kNoon + 4 * kDay},
             {"undated1", 0.1310, 1, 0},
             {"undated2", 0.1305, 1, 0},
+            {"old1", 0.1300, 1, kNoon - 30000 * kDay}, // before 1970
+            {"old2", 0.1290, 1, kNoon - 30000 * kDay},
         };
         QStringList byScore;
         for (const Photo &photo : photos)
             byScore << photo.id;
         const QStringList lowered = {"burst1", "sameTimeOtherSubject", "dayLater1", "dayLater2", "burst2", "twoMinutes1", "lessAlike1", "lessAlike2",
-                                     "alike1", "undated1", "undated2", "burst3", "twoMinutes2", "alike2", "burst4"};
+                                     "alike1", "undated1", "undated2", "old1", "burst3", "twoMinutes2", "alike2", "old2", "burst4"};
 
         QTemporaryDir dir;
         const auto opts = backendOptions(dir);

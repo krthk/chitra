@@ -1,6 +1,6 @@
 // What the search field holds (#465), and how what the user typed is read (#566): "quoted words" are
-// text in photos, a date is a date, a name is the person, place, album, kind or camera called that,
-// and what is left describes the picture. Where words can be several of these the user can choose.
+// text in photos, a date is a date, a name is the person, place, album, kind or camera called that, a word
+// shaped like a file name is one (#929), and what is left describes the picture. Where words can be several of these the user can choose.
 // Pure: names and locale are passed in.
 
 #pragma once
@@ -23,13 +23,13 @@
 namespace chitra {
 
 struct SearchChip {
-    enum Kind { Person, Date, Words, Place, Album, MediaType, Camera, Similar };
+    enum Kind { Person, Date, Words, Place, Album, MediaType, Camera, Similar, FileName }; // saved with recent searches
     Kind kind = Person;
     QString label;     // as shown: "Anna", "June 2021", "green market"
     QString typed;     // what the user wrote for it, to turn it back into text
     // Person: any of these people, by their full names, or one by id (openPerson). Album: any of these
     // ids, which share the title. Camera: its "make model". Place: its Regions::key(), which outlasts its id, or
-    // a town's name; for kNearTown as it is shown, "Springfield, Missouri". Similar: the photo that the others are
+    // a town's name; for kNearTown as it is shown, "Springfield, Missouri". FileName: it, as typed. Similar: the photo that the others are
     // compared with, its source and its id.
     QStringList names;
     int firstDay = 0;  // Date: the days it covers, as local_day (yyyymmdd)
@@ -57,8 +57,8 @@ struct SearchChip {
 // A word as names are compared, without case or accents: "Anna," and "Anna's" are Anna.
 QString nameWord(const QString &token);
 
-// The chips in the order the bar shows them (#697): the photo to be like, people, places, dates, then albums, kinds and
-// cameras, then quoted words; within a group in the order they came.
+// The chips in the order the bar shows them (#697): the photo to be like, people, places, dates, then albums, kinds
+// and cameras, file names, then quoted words; within a group in the order they came.
 void groupChips(QVector<SearchChip> *chips);
 
 // The Date chip for these days (local_day, yyyymmdd): a day, month or year, or a stretch of them, described by

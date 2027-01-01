@@ -521,6 +521,7 @@
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "사진을 즐겨찾기하고, 삭제하고, 업로드하고, 앨범을 편집합니다. 끄면 Chitra는 읽기 전용입니다.",
   "Favorites": "즐겨찾기",
   "File": "파일",
+  "File name: %1": "파일 이름: %1",
   "Filter shortcuts": "단축키 필터링",
   "Find Similar Photos": "비슷한 사진 찾기",
   "Finding faces: %1 of %2": "얼굴 찾는 중: %1/%2",
