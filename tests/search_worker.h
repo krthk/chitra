@@ -262,7 +262,7 @@ public:
     }
     // Every question so far, as its arguments joined with spaces, without the paths. Each comes from a
     // process of its own, and one told to stop may say so after the next was asked: stopped() counts those.
-    // Descriptions ("describe dogs") are all asked of one helper, one at a time: the next waits for answered().
+    // Descriptions ("describe dogs"), and checks ("check dogs icloud:a icloud:b"), are all asked of one helper, one at a time: the next waits for answered().
     QStringList asked() const {
         return entries(false);
     }

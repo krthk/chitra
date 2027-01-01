@@ -3,13 +3,14 @@
 #include "source_dir.h"
 #include "autoindex.h"
 #include "basemap.h"
-#include "descriptionhelper.h"
+#include "bestmatches.h"
 #include "indexjob.h"
 #include "peoplecontroller.h"
 #include "searchcontroller.h"
 #include "searchsuggestions.h"
 #include "syncbridge.h"
 #include "townnames.h"
+#include "workerhelper.h"
 
 #include <algorithm>
 #include <random>
@@ -19,11 +20,33 @@ static chitra::indexworker::Command helperCommand(const QTemporaryDir &dir) {
     return chitra::IndexQuestion::prepare(chitra::DescriptionHelper::arguments(), {dir.path(), dir.path()}).command;
 }
 
-// Puts a process between the app and the worker, as uv is. Unlike uv it passes no signal on.
+static chitra::indexworker::Command checkCommand(const QTemporaryDir &dir) {
+    return chitra::IndexQuestion::prepare(chitra::CheckHelper::arguments(), {dir.path(), dir.path()}).command;
+}
+
+// Puts a process between the app and the worker, as uv is. Unlike uv it passes no signal on. Called again, one more.
+// Each adds its process id to "between.pids" as it starts.
 static bool startThroughAShell(const QTemporaryDir &dir) {
     const QString shell = dir.filePath("between");
     qputenv("CHITRA_INDEX_WORKER", '"' + shell.toUtf8() + "\" " + qgetenv("CHITRA_INDEX_WORKER"));
-    return write(shell, "#!/bin/sh\n\"$@\"\nexit $?\n") && QFile::setPermissions(shell, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return write(shell, "#!/bin/sh\necho $$ >> \"$0.pids\"\n\"$@\"\nexit $?\n") && QFile::setPermissions(shell, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+}
+
+// The worker and the two shells it was started through, once all three run: each start may take long by itself.
+static bool waitForChain(const QTemporaryDir &dir, const SearchWorker &worker, QList<qint64> *chain) {
+    const auto shells = [&] {
+        QFile file(dir.filePath("between.pids"));
+        return file.open(QIODevice::ReadOnly) ? file.readAll().split('\n') : QList<QByteArray>{{}};
+    };
+    for (const int started : {1, 2}) {
+        if (!QTest::qWaitFor([&] { return shells().size() > started; }, kWorkerMs))
+            return false;
+        *chain << shells().at(started - 1).toLongLong();
+    }
+    if (!QTest::qWaitFor([&] { return worker.helpers().size() == 1; }, kWorkerMs))
+        return false;
+    *chain << worker.helpers().first();
+    return SearchWorker::parentOf(chain->at(2)) == chain->at(1) && SearchWorker::parentOf(chain->at(1)) == chain->at(0);
 }
 
 // The town each photo is named by (#744), by its id.
@@ -2864,6 +2887,18 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         if (folder.isEmpty())
             return; // nothing to test by itself
         const chitra::Backend::Options opts = backendOptions(folder);
+        if (qEnvironmentVariableIsSet("CHITRA_TEST_APP_CHECKS")) {
+            chitra::CheckHelper helper;
+            QSignalSpy answered(&helper, &chitra::CheckHelper::answered);
+            std::printf("asks\n");
+            std::fflush(stdout);
+            helper.ask("dogs", {"icloud:a"}, chitra::IndexQuestion::prepare(chitra::CheckHelper::arguments(), {opts.dataDir, opts.cacheDir}).command);
+            QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, 4 * kWorkerMs);
+            std::printf("checked\n");
+            std::fflush(stdout);
+            QTest::qWait(4 * kWorkerMs);
+            return;
+        }
         chitra::Backend backend(opts, nullptr);
         QTRY_COMPARE_WITH_TIMEOUT(backend.rowModel()->loadedCount(), 4, kWorkerMs);
         backend.search()->run("dogs");
@@ -2871,6 +2906,306 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         std::printf("search: %d\n", backend.totalCount());
         std::fflush(stdout);
         QTest::qWait(4 * kWorkerMs);
+    }
+
+    // #994: what the reader says of the first photos puts those it confirms first.
+    void confirmedPhotosComeFirst_data() {
+        using chitra::Likely;
+        QTest::addColumn<QList<Likely>>("likely"); // of a, b, c, ...
+        QTest::addColumn<int>("confirmed");
+        QTest::addColumn<QString>("order");
+        const Likely none;
+        QTest::newRow("none asked about") << QList<Likely>() << 0 << "abcdefg";
+        QTest::newRow("none confirmed") << QList<Likely>{0.1, 0.49999, none, 0.0} << 0 << "abcdefg";
+        QTest::newRow("exactly between no and yes") << QList<Likely>{0.1, 0.5} << 1 << "bacdefg";
+        QTest::newRow("all, already in order") << QList<Likely>{0.9, 0.8, 0.7} << 3 << "abcdefg";
+        // Places 1, 2 and 3 in the list, 2, 0 and 1 by p: 3, 2 and 4 together. By p alone it would be c, d, b.
+        QTest::newRow("both places count") << QList<Likely>{0.2, 0.6, 1.0, 0.8, none} << 3 << "cbdaefg";
+        QTest::newRow("a tie goes by the list") << QList<Likely>{0.6, 0.9} << 2 << "abcdefg";
+        QTest::newRow("as likely, by the list") << QList<Likely>{none, 0.7, 0.3, 0.7, 0.7} << 3 << "bdeacfg";
+        // c is 2 + 1, a 0 + 2, g 6 + 0: the surest doesn't win from any place.
+        QTest::newRow("far down") << QList<Likely>{0.6, 0.0, 0.7, 0.0, 0.0, 0.0, 1.0} << 3 << "acgbdef";
+    }
+    void confirmedPhotosComeFirst() {
+        QFETCH(QList<chitra::Likely>, likely);
+        QFETCH(int, confirmed);
+        QFETCH(QString, order);
+        const QStringList list{"a", "b", "c", "d", "e", "f", "g"};
+        const QList<qsizetype> places = chitra::confirmedPlaces(likely);
+        QCOMPARE(places.size(), confirmed);
+        QCOMPARE(chitra::confirmedFirst(list, places).join(""), order);
+    }
+
+    void checkHelperAnswersForEachPhoto() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.answer({{"likely", QJsonObject{{"icloud:a", 0.9}, {"icloud:b", 0.0}, {"icloud:c", 1}}}});
+        chitra::CheckHelper helper;
+        QSignalSpy answered(&helper, &chitra::CheckHelper::answered), failed(&helper, &chitra::CheckHelper::failed);
+        const auto ask = [&](const QString &text, const QStringList &photos) {
+            const qsizetype before = answered.count();
+            helper.ask(text, photos, checkCommand(dir));
+            return QTest::qWaitFor([&] { return answered.count() > before; }, kWorkerMs)
+                ? chitra::CheckHelper::likely(answered.last().first().toByteArray()) : QList<chitra::Likely>();
+        };
+        using Likely = QList<chitra::Likely>;
+        QCOMPARE(ask("dogs", {"icloud:b", "icloud:x", "icloud:a"}), Likely({0.0, std::nullopt, 0.9}));
+        QCOMPARE(ask("dogs", {"icloud:a", "icloud:c"}), Likely({0.9, 1.0})); // others: another question
+        QCOMPARE(ask("dogs", {"icloud:c", "icloud:a"}), Likely({1.0, 0.9}));
+        QCOMPARE(ask("cats", {"icloud:a", "icloud:c"}), Likely({0.9, 1.0}));
+        QCOMPARE(ask("dogs", {"icloud:a", "icloud:c"}), Likely({0.9, 1.0})); // remembered
+        QCOMPARE(worker.asked(), QStringList({"check dogs icloud:b icloud:x icloud:a", "check dogs icloud:a icloud:c",
+                                              "check dogs icloud:c icloud:a", "check cats icloud:a icloud:c"}));
+        QCOMPARE(worker.helpers().size(), 1);
+        QCOMPARE(failed.count(), 0);
+    }
+
+    // One at a time: what nobody wants any more isn't asked, nor answered.
+    void checkHelperAnswersOnlyTheLastQuestion() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.answer({{"likely", QJsonObject{{"icloud:a", 0.9}, {"icloud:b", 0.2}}}});
+        worker.hold(true);
+        chitra::CheckHelper helper;
+        QSignalSpy answered(&helper, &chitra::CheckHelper::answered), failed(&helper, &chitra::CheckHelper::failed);
+        helper.ask("dogs", {"icloud:a"}, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        helper.ask("cats", {"icloud:a"}, checkCommand(dir));
+        helper.ask("cats", {"icloud:b"}, checkCommand(dir));
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs);
+        QCOMPARE(chitra::CheckHelper::likely(answered.first().first().toByteArray()), QList<chitra::Likely>({0.2}));
+        QCOMPARE(worker.asked(), QStringList({"check dogs icloud:a", "check cats icloud:b"}));
+        // Let go of, a question gets no answer, and the helper stays for the next.
+        worker.hold(true);
+        helper.ask("birds", {"icloud:a"}, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
+        helper.stop();
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.answered(), 3, kWorkerMs);
+        helper.ask("fish", {"icloud:a"}, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 2, kWorkerMs);
+        QCOMPARE(worker.asked().last(), QString("check fish icloud:a"));
+        QCOMPARE(worker.helpers().size(), 1);
+        QCOMPARE(failed.count(), 0);
+    }
+
+    void checkHelperThatBreaksIsReplaced_data() {
+        QTest::addColumn<QJsonObject>("how");
+        QTest::addColumn<int>("problem");
+        const int other = int(chitra::IndexProblem::Failed);
+        QTest::newRow("dies") << QJsonObject{{"die", true}} << other;
+        QTest::newRow("prints something else") << QJsonObject{{"garbled", true}} << other;
+        QTest::newRow("too few") << QJsonObject{{"p", QJsonArray{0.9}}} << other;
+        QTest::newRow("too many") << QJsonObject{{"p", QJsonArray{0.9, 0.9, 0.9}}} << other;
+        QTest::newRow("none") << QJsonObject{{"p", QJsonValue::Null}} << other;
+        QTest::newRow("no numbers") << QJsonObject{{"p", QJsonArray{0.9, "yes"}}} << other;
+        QTest::newRow("no model") << QJsonObject{{"code", "checker_missing"}, {"exit", 19}} << int(chitra::IndexProblem::NoChecker);
+        QTest::newRow("no GPU") << QJsonObject{{"code", "gpu_unavailable"}, {"exit", 20}} << other;
+        QTest::newRow("busy GPU") << QJsonObject{{"code", "gpu_busy"}, {"exit", 21}} << int(chitra::IndexProblem::GpuBusy);
+        QTest::newRow("no runtime") << QJsonObject{{"exit", 2}} << int(chitra::IndexProblem::NoRuntime);
+    }
+    void checkHelperThatBreaksIsReplaced() {
+        QFETCH(QJsonObject, how);
+        QFETCH(int, problem);
+        const QStringList photos{"icloud:a", "icloud:b"};
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        chitra::CheckHelper helper;
+        QSignalSpy answered(&helper, &chitra::CheckHelper::answered), failed(&helper, &chitra::CheckHelper::failed);
+        // One that never worked isn't tried twice.
+        worker.answer(how);
+        helper.ask("first", photos, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, kWorkerMs);
+        QCOMPARE(int(failed.first().first().value<chitra::IndexProblem>()), problem);
+        QCOMPARE(worker.helpers().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(worker.helpers().last()), kWorkerMs);
+        // One that did is replaced, once. What was wrong isn't remembered.
+        worker.answer({});
+        helper.ask("first", photos, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs);
+        QCOMPARE(worker.helpers().size(), 2);
+        worker.answer(how);
+        helper.ask("second", photos, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.helpers().size(), 3, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 2, kWorkerMs);
+        QCOMPARE(worker.helpers().size(), 3);
+        QCOMPARE(answered.count(), 1);
+    }
+
+    // #994: the window can load the model while the description is turned into a vector.
+    void checkHelperStartsBeforeAQuestion() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.answer({{"likely", QJsonObject{{"icloud:a", 0.9}}}});
+        chitra::CheckHelper helper;
+        QSignalSpy answered(&helper, &chitra::CheckHelper::answered), failed(&helper, &chitra::CheckHelper::failed);
+        helper.startEarly(checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(worker.helpers().size(), 1, kWorkerMs);
+        QCOMPARE(worker.asked(), QStringList());
+        helper.startEarly(checkCommand(dir)); // one is enough
+        helper.ask("dogs", {"icloud:a"}, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs);
+        QCOMPARE(worker.helpers().size(), 1);
+        // One that ends before it is asked anything is no news, and the next question starts another.
+        QCOMPARE(::kill(pid_t(worker.helpers().first()), SIGKILL), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(worker.helpers().first()), kWorkerMs);
+        helper.ask("cats", {"icloud:a"}, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 2, kWorkerMs);
+        QCOMPARE(worker.helpers().size(), 2);
+        QCOMPARE(failed.count(), 0);
+    }
+
+    // A photo that had no image to look at may have one the next time.
+    void checkHelperDoesNotRememberWhatItCouldNotLookAt() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.answer({{"likely", QJsonObject{{"icloud:a", 0.9}}}});
+        chitra::CheckHelper helper;
+        QSignalSpy answered(&helper, &chitra::CheckHelper::answered);
+        const auto last = [&] { return chitra::CheckHelper::likely(answered.last().first().toByteArray()); };
+        helper.ask("dogs", {"icloud:a", "icloud:b"}, checkCommand(dir));
+        QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs);
+        QCOMPARE(last(), QList<chitra::Likely>({0.9, std::nullopt}));
+        worker.answer({{"likely", QJsonObject{{"icloud:a", 0.9}, {"icloud:b", 0.7}}}});
+        for (int i = 2; i <= 3; ++i) { // then it is remembered
+            helper.ask("dogs", {"icloud:a", "icloud:b"}, checkCommand(dir));
+            QTRY_COMPARE_WITH_TIMEOUT(answered.count(), i, kWorkerMs);
+            QCOMPARE(last(), QList<chitra::Likely>({0.9, 0.7}));
+            QCOMPARE(worker.asked().size(), 2);
+        }
+    }
+
+    // The catalog may change while the reader looks: what is counted is what the search then finds.
+    void confirmedPhotosAreCountedAsTheyAreNow() {
+        QTemporaryDir dir;
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 2, 2);
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        SearchWorker worker(dir.path());
+        const QString a = rows[0].id, b = rows[1].id, c = rows[2].id, d = rows[3].id;
+        worker.find({a, b, c, d});
+        const QHash<QString, chitra::Likely> checked{{"icloud:" + a, 0.1}, {"icloud:" + b, 0.9}, {"icloud:" + c, 0.8}, {"icloud:" + d, {}}};
+        const auto search = [&](int limit, int offset) {
+            chitra::query::Catalog catalog(dir.path(), dir.path());
+            chitra::IndexReader index(dir.path());
+            chitra::query::IndexSearch wanted;
+            const qfloat16 vector[4] = {qfloat16(1.f), {}, {}, {}};
+            wanted.vector = QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector));
+            QString error;
+            return catalog.open(&error) && index.open(false) ? catalog.search({}, {limit, offset}, index, wanted, &error, &checked) : QJsonObject();
+        };
+        const auto summary = [](const QJsonObject &result) {
+            QStringList ids;
+            for (const QJsonValue &asset : result["assets"].toArray())
+                ids << asset["id"].toString();
+            return QStringLiteral("%1: %2 of %3").arg(ids.join(' ')).arg(result["confirmed_total"].toInt(-1)).arg(result["checked_total"].toInt(-1));
+        };
+        QCOMPARE(summary(search(10, 0)), QStringList({b, c, a, d}).join(' ') + ": 2 of 3");
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + b.toUtf8() + "';"));
+        QCOMPARE(summary(search(10, 0)), QStringList({c, a, d}).join(' ') + ": 1 of 2");
+        QCOMPARE(summary(search(1, 1)), a + ": 1 of 2");
+        QCOMPARE(summary(search(10, 500)), QString(": 1 of 2"));
+        QCOMPARE(summary(search(500, std::numeric_limits<int>::max())), QString(": 1 of 2"));
+    }
+
+    void checkHelperEndsWhenIdle() {
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.helperIdlesFor(0.2);
+        chitra::CheckHelper helper;
+        QSignalSpy answered(&helper, &chitra::CheckHelper::answered), failed(&helper, &chitra::CheckHelper::failed);
+        for (int i = 1; i <= 2; ++i) { // the next one starts another
+            helper.ask(QString::number(i), {"icloud:a"}, checkCommand(dir));
+            QTRY_COMPARE_WITH_TIMEOUT(answered.count(), i, kWorkerMs);
+            QCOMPARE(worker.helpers().size(), i);
+            QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(worker.helpers().last()), kWorkerMs);
+        }
+        QCOMPARE(failed.count(), 0);
+    }
+
+    // `check` runs under two uv processes, one inside the other: none of them is left, whatever ends it.
+    void checkHelperLeavesNothingRunning_data() {
+        QTest::addColumn<bool>("hangs");
+        QTest::addColumn<bool>("timesOut"); // and is killed for that, or else goes with the object
+        QTest::addColumn<bool>("frozen");   // so it can't end by itself
+        QTest::newRow("answers") << false << false << false;
+        QTest::newRow("hangs") << true << false << false;
+        QTest::newRow("hangs for too long") << true << true << false;
+        QTest::newRow("only a kill ends it") << false << false << true;
+    }
+    void checkHelperLeavesNothingRunning() {
+        QFETCH(bool, hangs);
+        QFETCH(bool, timesOut);
+        QFETCH(bool, frozen);
+        QTemporaryDir dir;
+        SearchWorker worker(dir.path());
+        worker.answer({{"hang", hangs ? "dogs" : ""}});
+        QVERIFY(startThroughAShell(dir) && startThroughAShell(dir));
+        QList<qint64> chain;
+        const auto cleanUp = qScopeGuard([&] { // a failed test leaves no frozen process either
+            for (const qint64 pid : std::as_const(chain)) {
+                if (SearchWorker::lives(pid))
+                    ::kill(pid_t(pid), SIGKILL);
+            }
+        });
+        {
+            // Of the question alone: it is asked once all of them run.
+            chitra::CheckHelper helper(nullptr, timesOut ? std::chrono::seconds(1) : chitra::CheckHelper::kDeadline);
+            QSignalSpy answered(&helper, &chitra::CheckHelper::answered), failed(&helper, &chitra::CheckHelper::failed);
+            helper.startEarly(checkCommand(dir));
+            QVERIFY(waitForChain(dir, worker, &chain));
+            QCOMPARE(SearchWorker::parentOf(chain.first()), QCoreApplication::applicationPid());
+            helper.ask("dogs", {"icloud:a"}, checkCommand(dir));
+            if (timesOut)
+                QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, kWorkerMs);
+            else if (hangs)
+                QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+            else
+                QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, kWorkerMs);
+            if (!timesOut)
+                QVERIFY(std::all_of(chain.cbegin(), chain.cend(), SearchWorker::lives));
+            if (frozen)
+                QCOMPARE(::kill(pid_t(chain.last()), SIGSTOP), 0);
+        }
+        for (const qint64 pid : std::as_const(chain))
+            QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
+    }
+
+    void checkHelperEndsWithAKilledApp_data() {
+        QTest::addColumn<bool>("hangs");
+        QTest::newRow("waits") << false;
+        QTest::newRow("hangs") << true;
+    }
+    void checkHelperEndsWithAKilledApp() {
+        QFETCH(bool, hangs);
+        QTemporaryDir dir;
+        const auto opts = backendOptions(dir);
+        QVERIFY(QDir().mkpath(opts.dataDir));
+        SearchWorker worker(opts.dataDir);
+        worker.answer({{"hang", hangs ? "dogs" : ""}});
+        QVERIFY(startThroughAShell(dir) && startThroughAShell(dir));
+        QProcess app;
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("CHITRA_TEST_APP_FOLDER", dir.path());
+        environment.insert("CHITRA_TEST_APP_CHECKS", "1");
+        app.setProcessEnvironment(environment);
+        app.setProcessChannelMode(QProcess::MergedChannels);
+        app.start(QCoreApplication::applicationFilePath(), {"SearchTests", "appToBeKilled"});
+        QByteArray said;
+        QTRY_VERIFY2_WITH_TIMEOUT((said += app.readAll()).contains("asks\n"), said, kWorkerMs);
+        QList<qint64> chain;
+        QVERIFY(waitForChain(dir, worker, &chain));
+        QCOMPARE(SearchWorker::parentOf(chain.first()), app.processId());
+        if (hangs)
+            QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 1, kWorkerMs);
+        else
+            QTRY_VERIFY2_WITH_TIMEOUT((said += app.readAll()).contains("checked\n"), said, kWorkerMs);
+        QVERIFY(std::all_of(chain.cbegin(), chain.cend(), SearchWorker::lives));
+        app.kill(); // SIGKILL
+        for (const qint64 pid : std::as_const(chain))
+            QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, kWorkerMs);
     }
 
     void backendSearchWithoutAVectorFails() {

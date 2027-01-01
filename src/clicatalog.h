@@ -14,10 +14,12 @@
 #include <initializer_list>
 #include <optional>
 
+#include "bestmatches.h"
 #include "catalogquery.h"
 #include "indexreader.h"
 
 namespace chitra {
+class CheckHelper;
 class DescriptionHelper;
 }
 
@@ -41,7 +43,11 @@ int runIndex(const QStringList &args); // returns the worker's exit code when it
 QByteArray askIndex(const QStringList &arguments, QString *error);
 // The vector of a description, as `embed` prints it. Starts the worker for each one, unless there is a helper to keep.
 QByteArray describe(const QString &text, QString *error);
-void keepDescriptionHelper(chitra::DescriptionHelper *helper); // of the caller, for as long as it answers commands; null: none
+// How likely each of these photos, as "source:id", fits the description, in their order: asks the reader (#994).
+// False, with what to do about it in *error, when that can't answer.
+bool checkPhotos(const QString &text, const QStringList &photos, QList<chitra::Likely> *likely, QString *error);
+// The helpers describe() and checkPhotos() ask, of the caller, for as long as it answers commands; null: none.
+void keepHelpers(chitra::DescriptionHelper *describer, chitra::CheckHelper *checker);
 // Why IndexReader has no answer, and what to do about it.
 QString indexError(const chitra::IndexFailure &failure);
 

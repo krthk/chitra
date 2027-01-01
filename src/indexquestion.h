@@ -1,5 +1,5 @@
 // One question to the image index worker, asked by the window without waiting for it: what is
-// indexed (IndexJob). Also why it has no answer, for every question to it (DescriptionHelper has the others).
+// indexed (IndexJob). Also why it has no answer, for every question to it (WorkerHelper has the others).
 
 #pragma once
 
@@ -25,6 +25,8 @@ enum class IndexProblem {
     NoUv,         // uv isn't installed
     NoRuntime,    // uv no longer has what the worker needs
     SampleLibrary,
+    NoChecker,    // the reader isn't here: what checks photos
+    GpuBusy,      // or has no room on the GPU now
     Failed,
 };
 QString indexProblemKey(IndexProblem problem); // for QML: "no-index"; "" for None

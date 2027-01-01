@@ -40,8 +40,8 @@
 #include "clicatalog.h"
 #include "clifetch.h"
 #include "clisync.h"
-#include "descriptionhelper.h"
 #include "dragout.h"
+#include "workerhelper.h"
 
 namespace cli {
 
@@ -144,6 +144,11 @@ constexpr Param kSearch[] = {
      "written in a photo raise its score too and attach an \"ocr\" snippet; for one word use ocr. A near-duplicate of a better result "
      "from the same moment comes a little later than its score says. Needs the local image "
      "index, which the user builds with `chitra index`. Not together with like."},
+    {"check", Type::Boolean,
+     "With text: a second model looks at the first 20 photos ranked by the description (no partial matches) and says whether each "
+     "fits it. Those it confirms come first, \"confirmed_total\" of \"checked_total\" it looked at, and each of these says "
+     "\"confirmed\": true or false; nothing is left out. Much surer than the score, but false is no proof that a photo doesn't "
+     "fit. It takes a few seconds the first time and about a second while the model stays loaded, and needs an optional model and an NVIDIA GPU on the user's computer: without them the search is an error."},
     {"like", Type::String, "An id from search: rank photos by how much they look like that one."},
     {"around", Type::String,
      "An id from search: only photos taken within window_minutes before or after that photo (closest in "
@@ -1064,9 +1069,10 @@ int serve(bool readOnly) {
         return runtimeError(error);
     catalog.close();
 
-    // The first search by description starts it, and it ends by itself. An agent often asks several times in a row.
-    chitra::DescriptionHelper helper;
-    keepDescriptionHelper(&helper);
+    // The first search that needs one starts it, and it ends by itself. An agent often asks several times in a row.
+    chitra::DescriptionHelper describer;
+    chitra::CheckHelper checker;
+    keepHelpers(&describer, &checker);
     Server server(output, readOnly);
     char *line = nullptr;
     size_t capacity = 0;
@@ -1074,7 +1080,7 @@ int serve(bool readOnly) {
         server.handle(QByteArray::fromRawData(line, length));
     std::free(line);
     ::close(output);
-    keepDescriptionHelper(nullptr);
+    keepHelpers(nullptr, nullptr);
     return server.failed() ? 1 : 0;
 }
 

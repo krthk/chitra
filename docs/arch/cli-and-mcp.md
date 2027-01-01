@@ -64,7 +64,8 @@ without its JSON.
 [the search field](image-index.md#search-in-the-app-465).
 
 A search by content, and how many photos each person is in, is answered [in this process](image-index.md#reading-the-index-559-560);
-only a description needs the worker, for its vector (`embed`).
+only a description needs the worker, for its vector (`embed`), and with `--check` for [what the reader says](image-index.md#who-asks-it)
+of the first 20 results (`check`).
 
 `chitra export` and `chitra show` (`src/cliexport.cpp`) read the catalog the same way.
 `export` copies files that `CacheManager` resolves inside the cache. The rest it

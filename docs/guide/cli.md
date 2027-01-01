@@ -202,6 +202,7 @@ shows. Then `search` can find them by a description, or by likeness to another p
 $ chitra index
 $ chitra search --text "a dog on a beach" --limit 10
 $ chitra search --text "cherry blossoms" --place Japan --from 2023-01-01
+$ chitra search --text "a dog catching a ball" --check
 $ chitra search --like AbC123 --kind photo
 ```
 
@@ -245,6 +246,13 @@ takes about 1.7 kB per photo.
 - **Near-duplicates come a little later** with `--text`: a photo moves down for each better one that looks alike
   and was taken within two minutes of it. Its `score` stays as it is, so the scores listed don't
   always go down. With `--like` the order is by score alone.
+- **`--check` has a second model look at the first 20 photos** ranked by `--text` (never partial matches) and puts those it confirms first. It knows much
+  better than the score whether a photo fits the description, but it makes mistakes too, so nothing is left out: the others follow in
+  their usual order. A confirmed photo says `confirmed`, and the last line how many there are:
+  `50 of 9120: 6 of 20 checked confirmed`. In the JSON each photo it looked at has `"confirmed": true` or `false`, and
+  `confirmed_total` and `checked_total` count the confirmed ones and all it looked at, on all pages. It is always the same 20, also with `--offset`. A photo without an
+  image on this computer can't be looked at, and has no `confirmed`. It takes a few seconds more, and needs an
+  NVIDIA GPU and that model, which is optional and which Chitra can't download from the app yet. Without them, or while other programs use the GPU's memory, the command says so and fails.
 - **`total` counts the photos ranked**: every indexed photo the filters allow, with at least
   `--min-score`, so with `--text` or `--like` it isn't a count of matches. For `--text` the JSON also reports
   `above_floor_total` (how many score at least 0.09, which is still no proof of a match).
@@ -261,7 +269,7 @@ takes about 1.7 kB per photo.
 
 With `--json`, a search with `--text`, `--like`, `--ocr` or `--person` says its `"order"`: `"content"` is best match
 first (with `--ocr` alone the best text match, with `--person` alone the surest face), `"date"` is by date. With `--text`
-or `--like` each photo has its `score`;
+or `--like` each photo has its `score`, and with `--check` the first 20 say whether they are `confirmed`;
 `chitra index --json` prints one JSON object per line as it goes, with a `done` for every two minutes of reading the photos that don't look like they hold text. `chitra index` exits with
 0 when done (also when `--fetch` could download nothing), 1 when it can't start, 130 when stopped, and otherwise with
 [the worker's code](../arch/image-index.md#image-index-435-445).
@@ -527,6 +535,9 @@ only shows what it would run, and `chitra mcp --remove` undoes it
 (`claude mcp remove --scope user chitra`, `codex mcp remove chitra`).
 
 Notes and errors from a tool name its arguments (`no_location`), not the command's options (`--no-location`).
+
+For a description, an agent can ask `search` to `check` the first 20 photos, [as `--check` does](#search-by-what-a-photo-shows). That takes a
+few seconds the first time. The server then keeps the model loaded until no search has asked for it for 90 seconds, and the next ones take about a second more.
 
 **For an agent that should only answer questions**, run the server as `chitra mcp --read-only`. It then
 has no tool that acts: no `export`, `show` or `propose_album`, whatever the agent makes of the hints that

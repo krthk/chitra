@@ -1474,9 +1474,36 @@ Matches Catalog::partialInRead(const Filters &filters, IndexReader &index, const
     return out;
 }
 
-QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error) {
+// photos: the beginning of the ranked list, with at least all that were to be looked at.
+static void putConfirmedFirst(const QHash<QString, Likely> &checked, QVector<Matches::Match> *photos, qint64 *lookedAt, qint64 *confirmed) {
+    QList<Likely> first;
+    for (qsizetype i = 0; i < std::min<qsizetype>(kCheckedPhotos, photos->size()); ++i) {
+        Matches::Match &photo = (*photos)[i];
+        first << checked.value(photo.key());
+        if (first.last()) {
+            photo.confirmed = isConfirmed(first.last());
+            ++*lookedAt;
+        }
+    }
+    const QList<qsizetype> places = confirmedPlaces(first);
+    *confirmed = places.size();
+    *photos = confirmedFirst(*photos, places);
+}
+
+QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error,
+                            const QHash<QString, Likely> *checked) {
     const ReadTransaction transaction(*m_db);
-    Matches matches = matchInRead(filters, index, wanted, page, error);
+    Page read = page;
+    if (checked) { // from the start, as the first photos are to be put in order and counted
+        read.offset = 0;
+        read.limit = int(std::clamp<qint64>(qint64(page.offset) + page.limit, kCheckedPhotos, std::numeric_limits<int>::max()));
+    }
+    Matches matches = matchInRead(filters, index, wanted, read, error);
+    qint64 lookedAt = 0, confirmed = 0;
+    if (checked) {
+        putConfirmedFirst(*checked, &matches.photos, &lookedAt, &confirmed);
+        matches.photos = matches.photos.mid(page.offset, page.limit);
+    }
     const bool foundGood = matches.aboveFloor > 0; // none is below a least score that is higher
     const bool hasPartial = error->isEmpty() && !index.partialParts(wanted.words).isEmpty();
     qsizetype partial = 0;
@@ -1504,6 +1531,10 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReade
     QJsonObject out = pageOf(matches, page, wanted.vector.isEmpty() && !wanted.surestFirst && !wanted.bestTextFirst, error);
     if (hasPartial)
         out.insert(QStringLiteral("partial_total"), qint64(partial));
+    if (checked) {
+        out.insert(QStringLiteral("checked_total"), lookedAt);
+        out.insert(QStringLiteral("confirmed_total"), confirmed);
+    }
     if (!wanted.description.isEmpty())
         out.insert(QStringLiteral("above_floor_total"), qint64(matches.aboveFloor));
     if (!matches.weakPeople.isEmpty() && !matches.photos.isEmpty())
@@ -1562,6 +1593,8 @@ QJsonObject Catalog::pageOf(const Matches &matches, const Page &page, bool byDat
             asset.insert(QStringLiteral("person"), *match.person);
         if (match.partial)
             asset.insert(QStringLiteral("partial"), true);
+        if (match.confirmed)
+            asset.insert(QStringLiteral("confirmed"), *match.confirmed);
         assets << asset;
     }
 
