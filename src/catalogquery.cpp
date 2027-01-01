@@ -1474,11 +1474,15 @@ Matches Catalog::partialInRead(const Filters &filters, IndexReader &index, const
     return out;
 }
 
-// photos: the beginning of the ranked list as it is now, past the first kCheckedPhotos: new ones may have moved a checked one down.
+// The part of the ranked list that the confirmed photos are looked for in and put in order: past the first kCheckedPhotos,
+// as new ones may have moved a checked one down.
+constexpr int kReordered = 2 * kCheckedPhotos;
+
+// photos: the ranked list as it is now, from its start, with at least kReordered if there are as many.
 static void putConfirmedFirst(const QHash<QString, Likely> &checked, QVector<Matches::Match> *photos, qint64 *lookedAt, qint64 *confirmed) {
     QList<Likely> likely;
-    likely.reserve(photos->size());
-    for (Matches::Match &photo : *photos) {
+    for (qsizetype i = 0; i < std::min<qsizetype>(kReordered, photos->size()); ++i) {
+        Matches::Match &photo = (*photos)[i];
         likely << checked.value(photo.key());
         if (likely.last()) {
             photo.confirmed = isConfirmed(likely.last());
@@ -1493,16 +1497,22 @@ static void putConfirmedFirst(const QHash<QString, Likely> &checked, QVector<Mat
 QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error,
                             const QHash<QString, Likely> *checked) {
     const ReadTransaction transaction(*m_db);
+    // A confirmed photo moves within the first kReordered only, so each place after those holds the same photo as without
+    // `checked`. Only a page that starts among them is cut from the new order, and so read from the start.
+    const bool reordered = checked && page.offset < kReordered;
     Page read = page;
-    if (checked) { // from the start, as the first photos are to be put in order and counted, with room for new ones above them
+    if (reordered) {
         read.offset = 0;
-        read.limit = int(std::clamp<qint64>(qint64(page.offset) + page.limit, 2 * kCheckedPhotos, std::numeric_limits<int>::max()));
+        read.limit = int(std::clamp<qint64>(qint64(page.offset) + page.limit, kReordered, std::numeric_limits<int>::max()));
     }
     Matches matches = matchInRead(filters, index, wanted, read, error);
     qint64 lookedAt = 0, confirmed = 0;
-    if (checked) {
+    if (reordered) {
         putConfirmedFirst(*checked, &matches.photos, &lookedAt, &confirmed);
         matches.photos = matches.photos.mid(page.offset, page.limit);
+    } else if (checked && error->isEmpty()) { // for the totals alone
+        Matches first = matchInRead(filters, index, wanted, {kReordered, 0}, error);
+        putConfirmedFirst(*checked, &first.photos, &lookedAt, &confirmed);
     }
     const bool foundGood = matches.aboveFloor > 0; // none is below a least score that is higher
     const bool hasPartial = error->isEmpty() && !index.partialParts(wanted.words).isEmpty();

@@ -24,6 +24,24 @@ static chitra::indexworker::Command checkCommand(const QTemporaryDir &dir) {
     return chitra::IndexQuestion::prepare(chitra::CheckHelper::arguments(), {dir.path(), dir.path()}).command;
 }
 
+// The photos by how they score for what SearchWorker::find() was given, with what the reader said of some.
+static QJsonObject searchChecked(const QTemporaryDir &dir, const chitra::query::Page &page, const QHash<QString, chitra::Likely> *checked) {
+    chitra::query::Catalog catalog(dir.path(), dir.path());
+    chitra::IndexReader index(dir.path());
+    chitra::query::IndexSearch wanted;
+    const qfloat16 vector[4] = {qfloat16(1.f), {}, {}, {}};
+    wanted.vector = QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector));
+    QString error;
+    return catalog.open(&error) && index.open(false) ? catalog.search({}, page, index, wanted, &error, checked) : QJsonObject();
+}
+
+static QStringList idsOf(const QJsonObject &result) {
+    QStringList ids;
+    for (const QJsonValue &asset : result["assets"].toArray())
+        ids << asset["id"].toString();
+    return ids;
+}
+
 // Puts a process between the app and the worker, as uv is. Unlike uv it passes no signal on. Called again, one more.
 // Each adds its process id to "between.pids" as it starts.
 static bool startThroughAShell(const QTemporaryDir &dir) {
@@ -3086,20 +3104,9 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         const QString a = rows[0].id, b = rows[1].id, c = rows[2].id, d = rows[3].id;
         worker.find({a, b, c, d});
         const QHash<QString, chitra::Likely> checked{{"icloud:" + a, 0.1}, {"icloud:" + b, 0.9}, {"icloud:" + c, 0.8}, {"icloud:" + d, {}}};
-        const auto search = [&](int limit, int offset) {
-            chitra::query::Catalog catalog(dir.path(), dir.path());
-            chitra::IndexReader index(dir.path());
-            chitra::query::IndexSearch wanted;
-            const qfloat16 vector[4] = {qfloat16(1.f), {}, {}, {}};
-            wanted.vector = QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector));
-            QString error;
-            return catalog.open(&error) && index.open(false) ? catalog.search({}, {limit, offset}, index, wanted, &error, &checked) : QJsonObject();
-        };
+        const auto search = [&](int limit, int offset) { return searchChecked(dir, {limit, offset}, &checked); };
         const auto summary = [](const QJsonObject &result) {
-            QStringList ids;
-            for (const QJsonValue &asset : result["assets"].toArray())
-                ids << asset["id"].toString();
-            return QStringLiteral("%1: %2 of %3").arg(ids.join(' ')).arg(result["confirmed_total"].toInt(-1)).arg(result["checked_total"].toInt(-1));
+            return QStringLiteral("%1: %2 of %3").arg(idsOf(result).join(' ')).arg(result["confirmed_total"].toInt(-1)).arg(result["checked_total"].toInt(-1));
         };
         QCOMPARE(summary(search(10, 0)), QStringList({b, c, a, d}).join(' ') + ": 2 of 3");
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + b.toUtf8() + "';"));
@@ -3124,23 +3131,8 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         }
         worker.find(ids, scores);
         const QString added = ids.first(), last = ids.last();
-        const auto search = [&](int limit, int offset, const QHash<QString, chitra::Likely> *checked) {
-            chitra::query::Catalog catalog(dir.path(), dir.path());
-            chitra::IndexReader index(dir.path());
-            chitra::query::IndexSearch wanted;
-            const qfloat16 vector[4] = {qfloat16(1.f), {}, {}, {}};
-            wanted.vector = QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector));
-            QString error;
-            return catalog.open(&error) && index.open(false) ? catalog.search({}, {limit, offset}, index, wanted, &error, checked) : QJsonObject();
-        };
-        const auto idsOf = [](const QJsonObject &result) {
-            QStringList found;
-            for (const QJsonValue &asset : result["assets"].toArray())
-                found << asset["id"].toString();
-            return found;
-        };
         QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + added.toUtf8() + "';"));
-        const QStringList before = idsOf(search(chitra::kCheckedPhotos, 0, nullptr));
+        const QStringList before = idsOf(searchChecked(dir, {chitra::kCheckedPhotos, 0}, nullptr));
         QCOMPARE(before, ids.mid(1)); // what is looked at, with `last` at place 20
         QHash<QString, chitra::Likely> checked;
         for (const QString &id : before)
@@ -3149,7 +3141,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
 
         const QStringList now = QStringList{last} + ids.first(chitra::kCheckedPhotos);
         for (const auto &[limit, offset] : {std::pair(50, 0), std::pair(1, 0), std::pair(1, 1), std::pair(5, 18)}) {
-            const QJsonObject result = search(limit, offset, &checked);
+            const QJsonObject result = searchChecked(dir, {limit, offset}, &checked);
             QCOMPARE(idsOf(result), now.mid(offset, limit));
             QCOMPARE(result["confirmed_total"].toInt(-1), 1);
             QCOMPARE(result["checked_total"].toInt(-1), chitra::kCheckedPhotos);
@@ -3158,6 +3150,40 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
                 QCOMPARE(asset["confirmed"], id == added ? QJsonValue(QJsonValue::Undefined) : QJsonValue(id == last));
             }
         }
+    }
+
+    // Only the first 40 places are put in order: the pages before, across and after that end are parts of one list.
+    void pagesOfConfirmedPhotosAreOfOneOrder() {
+        QTemporaryDir dir;
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 1, 60);
+        QVERIFY(seedICloudCatalog(dir.filePath("catalog.db"), rows));
+        SearchWorker worker(dir.path());
+        QStringList ids;
+        QList<double> scores;
+        for (const SyncRow &row : rows) {
+            ids << row.id;
+            scores << 0.9 - 0.01 * double(scores.size());
+        }
+        worker.find(ids, scores);
+        // New photos have moved the second one down since it was looked at, and the third one out of reach.
+        const QHash<QString, chitra::Likely> checked{{"icloud:" + ids[5], 0.9}, {"icloud:" + ids[35], 0.9}, {"icloud:" + ids[52], 0.9}, {"icloud:" + ids[7], 0.1}};
+        QStringList expected = ids;
+        expected.move(5, 0);
+        expected.move(35, 1);
+        for (const int limit : {1, 7, 15, 39, 40, 41, 60}) {
+            QStringList all;
+            for (int offset = 0; offset < ids.size(); offset += limit) {
+                const QJsonObject result = searchChecked(dir, {limit, offset}, &checked);
+                all << idsOf(result);
+                QCOMPARE(result["total"].toInt(), 60);
+                QCOMPARE(result["confirmed_total"].toInt(-1), 2);
+                QCOMPARE(result["checked_total"].toInt(-1), 3);
+            }
+            QCOMPARE(all, expected);
+        }
+        const QJsonObject deep = searchChecked(dir, {5, 50}, &checked), plain = searchChecked(dir, {5, 50}, nullptr);
+        QCOMPARE(idsOf(deep), ids.mid(50, 5));
+        QCOMPARE(deep["assets"], plain["assets"]);
     }
 
     void checkHelperEndsWhenIdle() {

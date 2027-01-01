@@ -391,8 +391,9 @@ a worker that hangs is given up on after 60 seconds, and all its processes end: 
 - **Who calls it:** `readCatalog` in `src/clicatalog.cpp`, between two reads. `Catalog::match` gives the first 20 of the ranking,
   the helper is asked with no read of the catalog or the index open, and `Catalog::search` gets the answers by the photos' ids, puts
   the confirmed first and then cuts the page. So every page is of one order, and `Catalog` starts no process. Ranking twice
-  is the price. A photo that comes or goes in between is not looked at, or not there and not counted. The second read covers
-  at least 40, so a checked photo still counts when new ones above it move it down.
+  is the price. A photo that comes or goes in between is not looked at, or not there and not counted. The second read looks
+  for the checked photos among the first 40, so one still counts when new ones above it move it down. No place after those
+  changes, so a page further down is read as it is without `--check`, and the 40 apart from it for the totals.
 - **What is checked** is the search's own ranked list. Partial matches come after it as ever. With no result nothing is
   asked, so that is no error, also without the reader.
 - **The answer:** `confirmed` is true or false for each photo the reader looked at. One without an image it can read
