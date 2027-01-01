@@ -115,28 +115,27 @@ QString libraryCountSql(const QString &key, const QString &indexHint, const QStr
 
 // Which rows a view is made of: live photos that aren't hidden, or (Recently Deleted) the
 // deleted ones iCloud still holds. Hidden photos (is_hidden 1) stay out of both: no view shows them yet. Frames
-// folded under their burst's top photo (2) are in some. prefix is the assets table alias ("a." or empty).
+// folded under their burst's top photo (2) are in some. Bursts has the top photos alone, and those of a burst that no
+// sync has read yet, which have no burst_id. prefix is the assets table alias ("a." or empty).
 QString visibleSql(const CatalogFilter &filter, QLatin1String prefix) {
     return (filter.deletedOnly ? QStringLiteral("%1in_recently_deleted != 0 AND %1is_deleted = 1 AND ").arg(prefix)
                                : QStringLiteral("%1is_deleted = 0 AND ").arg(prefix))
-        + (filter.isBursts() ? QStringLiteral("%1is_hidden IN (0, 2)") : filter.showsFolded() ? QStringLiteral("%1is_hidden != 1")
-                                                                       : QStringLiteral("%1is_hidden = 0")).arg(prefix);
+        + (filter.showsFolded() ? QStringLiteral("%1is_hidden != 1") : QStringLiteral("%1is_hidden = 0")).arg(prefix)
+        + (filter.isBursts() ? QStringLiteral(" AND (%1burst_top != 0 OR %1burst_id = '')").arg(prefix) : QString());
 }
 
-// The rows of a view that its counts read. Bursts adds its folded frames apart (foldedCountSql), as the
-// indexes of visible photos that libraryCountSql() counts from have none.
+// The rows of a view that its counts read. Those of Bursts take away the frames beside the top photos (otherFramesSql),
+// as the indexes of visible photos that libraryCountSql() counts from don't tell them apart.
 QString countedSql(const CatalogFilter &filter) {
     return (filter.isBursts() ? QStringLiteral("is_deleted = 0 AND is_hidden = 0") : visibleSql(filter, QLatin1String("")))
         + viewFilterSql(filter, QLatin1String(""));
 }
 
-// COUNT(*) of the folded frames that Bursts shows, grouped by `key` unless it is empty. `source` is ?1.
-QString foldedCountSql(const QString &key, const QString &source, bool hasSharedAlbums, Library library) {
-    return QStringLiteral("SELECT %1COUNT(*) FROM assets INDEXED BY idx_assets_burst WHERE burst_id != '' AND is_deleted = 0 "
-                          "AND is_hidden = 2 AND (media_kinds & %2) != 0")
-               .arg(key.isEmpty() ? QString() : key + QStringLiteral(", ")).arg(int(MediaBurst))
-        + sourceSql(source, QLatin1String("source_id"), hasSharedAlbums) + librarySql(library, QLatin1String(""))
-        + (key.isEmpty() ? QString() : QStringLiteral(" GROUP BY ") + key);
+// What is selected from the frames that have a tile beside their burst's top photo, but none in Bursts. The source is ?1.
+QString otherFramesSql(const QString &columns, const CatalogFilter &bursts, bool hasSharedAlbums) {
+    return QStringLiteral("SELECT %1 FROM assets INDEXED BY idx_assets_burst WHERE burst_id != '' AND burst_top = 0 AND ").arg(columns)
+        + countedSql(bursts) + sourceSql(bursts.sourceId, QLatin1String("source_id"), hasSharedAlbums)
+        + librarySql(bursts.viewLibrary(), QLatin1String(""));
 }
 
 // How long a statement waits for chitra-sync's write lock. Reads never wait (WAL); a
@@ -573,8 +572,9 @@ QVector<QPair<int, int>> CatalogDb::loadDayCounts(const CatalogFilter &filter) c
         else
             sql = libraryCountSql(QStringLiteral("local_day"), QString(), where, hasSharedAlbumsSourceLocked(), library);
         if (filter.isBursts())
-            sql = QStringLiteral("WITH days(local_day, n) AS (%1 UNION ALL %2) SELECT local_day, SUM(n) FROM days GROUP BY local_day")
-                      .arg(sql, foldedCountSql(QStringLiteral("local_day"), filter.sourceId, hasSharedAlbumsSourceLocked(), library));
+            sql = QStringLiteral("WITH days(local_day, n) AS (%1 UNION ALL %2 GROUP BY local_day) "
+                                 "SELECT local_day, SUM(n) FROM days GROUP BY local_day HAVING SUM(n) > 0")
+                      .arg(sql, otherFramesSql(QStringLiteral("local_day, -COUNT(*)"), filter, hasSharedAlbumsSourceLocked()));
         sql += QStringLiteral(" ORDER BY local_day DESC;");
     }
 
@@ -798,7 +798,7 @@ int CatalogDb::countAssetsForFilter(const CatalogFilter &filter) const {
         sql = libraryCountSql(QString(), hint, where, hasSharedAlbumsSourceLocked(), library);
     }
     if (filter.isBursts())
-        sql = QStringLiteral("SELECT (%1) + (%2)").arg(sql, foldedCountSql({}, sourceFilter, hasSharedAlbumsSourceLocked(), library));
+        sql = QStringLiteral("SELECT (%1) - (%2)").arg(sql, otherFramesSql(QStringLiteral("COUNT(*)"), filter, hasSharedAlbumsSourceLocked()));
     return Read(m_db, sql, m_readFailed).bind(sourceFilter).number();
 }
 
@@ -1036,26 +1036,36 @@ QVector<int> CatalogDb::countMediaKinds(Library library) const {
                 out[i] += count;
         }
     }
-    out[qCountTrailingZeroBits(unsigned(MediaBurst))] // whose view has the folded frames too
-        += Read(m_db, foldedCountSql({}, {}, hasSharedAlbumsSourceLocked(), library), m_readFailed).number();
+    CatalogFilter bursts;
+    bursts.library = library;
+    bursts.mediaKinds = MediaBurst;
+    out[qCountTrailingZeroBits(unsigned(MediaBurst))]
+        -= Read(m_db, otherFramesSql(QStringLiteral("COUNT(*)"), bursts, hasSharedAlbumsSourceLocked()), m_readFailed).number();
     return out;
 }
 
-QHash<QString, int> CatalogDb::loadBurstCounts() const {
+BurstCounts CatalogDb::loadBurstCounts() const {
     QMutexLocker locker(&m_mutex);
-    QHash<QString, int> out;
+    BurstCounts out;
     // Two libraries can each have the burst. The top photo is the sidecar's choice (_fold_bursts in db.py).
-    Read stmt(m_db, "SELECT a.source_id, MAX(CASE WHEN a.burst_top != 0 THEN a.asset_id END) AS top, COUNT(*) "
+    Read stmt(m_db, "SELECT a.source_id, MAX(CASE WHEN a.burst_top != 0 THEN a.asset_id END) AS top, "
+                    "       SUM(a.is_hidden = 2 OR a.burst_top != 0), COUNT(*) "
                     "FROM assets a INDEXED BY idx_assets_burst "
-                    "WHERE a.burst_id != '' AND a.is_deleted = 0 AND (a.is_hidden = 2 OR (a.burst_top != 0 AND a.is_hidden = 0)) "
-                    "GROUP BY a.burst_id, a.source_id, a.zone_name HAVING MAX(a.is_hidden) = 2 AND top IS NOT NULL;",
+                    "WHERE a.burst_id != '' AND a.is_deleted = 0 AND a.is_hidden != 1 "
+                    // A frame with a tile that iCloud doesn't count as the burst's is in no stack.
+                    "AND (a.is_hidden = 2 OR a.burst_top != 0 OR (a.media_kinds & 64) != 0) "
+                    "GROUP BY a.burst_id, a.source_id, a.zone_name HAVING COUNT(*) > 1 AND top IS NOT NULL;",
               m_readFailed);
-    while (stmt.next())
-        out.insert(stmt.text(0) + QLatin1Char('|') + stmt.text(1), stmt.integer(2));
+    while (stmt.next()) {
+        const QString key = stmt.text(0) + QLatin1Char('|') + stmt.text(1);
+        if (const int folded = int(stmt.integer(2)); folded > 1)
+            out.folded.insert(key, folded);
+        out.whole.insert(key, int(stmt.integer(3)));
+    }
     return out;
 }
 
-QVector<LightAsset> CatalogDb::loadBurstFrames(const QString &sourceId, const QString &assetId) const {
+QVector<LightAsset> CatalogDb::loadBurstFrames(const QString &sourceId, const QString &assetId, bool whole) const {
     QMutexLocker locker(&m_mutex);
     QVector<LightAsset> out;
     // The unary + keeps SQLite on idx_assets_burst.
@@ -1063,8 +1073,9 @@ QVector<LightAsset> CatalogDb::loadBurstFrames(const QString &sourceId, const QS
                       "WHERE a.burst_id != '' AND a.burst_id = (SELECT burst_id FROM assets WHERE source_id = ?1 AND asset_id = ?2 "
                       "                                            AND burst_top != 0 AND is_hidden = 0 AND is_deleted = 0) "
                       "AND +a.source_id = ?1 AND a.zone_name = (SELECT zone_name FROM assets WHERE source_id = ?1 AND asset_id = ?2) "
-                      "AND +a.is_deleted = 0 AND (+a.is_hidden = 2 OR a.asset_id = ?2) ORDER BY a.capture_epoch_ms, a.asset_id;");
-    stmt.bind(sourceId, assetId);
+                      "AND +a.is_deleted = 0 AND +a.is_hidden != 1 AND (+a.is_hidden = 2 OR a.asset_id = ?2 OR (?3 AND (a.media_kinds & 64) != 0)) "
+                      "ORDER BY a.capture_epoch_ms, a.asset_id;");
+    stmt.bind(sourceId, assetId, whole);
     while (stmt.next())
         out.push_back(rowToLightAsset(stmt));
     return out;

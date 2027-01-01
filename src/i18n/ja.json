@@ -579,6 +579,7 @@
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "中の写真はライブラリに残ります。アルバムはすべてのデバイスから削除され、この操作は取り消せません。",
   "JPEG": "JPEG",
   "Keep Only Top Photo": "メイン写真だけを残す",
+  "Keep Only Top Photo also keeps your favorites and the photos you picked.": "「メイン写真だけを残す」では、お気に入りと自分で選んだ写真も残ります。",
   "Keep it": "残す",
   "Keep photo metadata": "写真のメタデータを保持",
   "Keep timeline open": "タイムラインを開いたままにする",

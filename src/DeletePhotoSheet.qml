@@ -14,6 +14,8 @@ ColumnLayout {
     property int count: 1 // more than one: a selection
     readonly property bool several: count > 1
     property bool isBurst: false // all of them are one burst stack, which has one tile in the grid
+    property int foldedCount: 0 // those of them that go if its top photo is kept: no favorite, nor one the user picked
+    readonly property bool keepsOthers: isBurst && foldedCount > 0 && foldedCount < count - 1
     property bool hasBursts: false // a selection with such stacks
     property bool inAlbum: false // one of the user's own is open: they may only want the photo out of it
 
@@ -27,7 +29,8 @@ ColumnLayout {
         deleteCancelButton.forceActiveFocus(Qt.TabFocusReason)
         deleteCancelButton.Accessible.announce(
             root.inAlbum ? deleteDialogText.text + " " + deleteDialogKeeps.text
-            : root.hasBursts ? deleteDialogText.text + " " + deleteDialogBursts.text : deleteDialogText.text, Accessible.Assertive)
+            : root.hasBursts ? deleteDialogText.text + " " + deleteDialogBursts.text
+            : root.keepsOthers ? deleteDialogText.text + " " + deleteDialogKeepsOthers.text : deleteDialogText.text, Accessible.Assertive)
     }
 
     spacing: 12
@@ -63,6 +66,14 @@ ColumnLayout {
     }
 
     SheetText {
+        id: deleteDialogKeepsOthers
+        objectName: "deleteDialogKeepsOthers"
+        visible: root.keepsOthers
+        color: theme.colors.muted
+        text: qsTr("Keep Only Top Photo also keeps your favorites and the photos you picked.")
+    }
+
+    SheetText {
         id: deleteDialogKeeps
         objectName: "deleteDialogKeeps"
         visible: root.inAlbum
@@ -76,7 +87,7 @@ ColumnLayout {
         // One below the other where a narrow window has no room for the row.
         readonly property bool stacked: deleteConfirmButton.implicitWidth + deleteCancelButton.implicitWidth + 2 * columnSpacing
                                         + (root.inAlbum ? deleteRemoveButton.implicitWidth + columnSpacing : 0)
-                                        + (root.isBurst ? deleteKeepTopButton.implicitWidth + columnSpacing : 0) > root.width
+                                        + (root.foldedCount > 0 && root.isBurst ? deleteKeepTopButton.implicitWidth + columnSpacing : 0) > root.width
         Layout.fillWidth: true
         Layout.topMargin: 4
         columns: stacked ? 1 : 5
@@ -102,7 +113,7 @@ ColumnLayout {
             id: deleteKeepTopButton
             objectName: "deleteKeepTopButton"
             Layout.fillWidth: buttons.stacked
-            visible: root.isBurst
+            visible: root.isBurst && root.foldedCount > 0
             text: qsTr("Keep Only Top Photo")
             onClicked: root.keepTopChosen()
         }

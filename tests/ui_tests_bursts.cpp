@@ -1098,7 +1098,7 @@ private slots:
         QTRY_COMPARE(pictureInViewer(ui), shownInViewer(ui));
     }
 
-    // In an album, and in Bursts, every frame has its tile.
+    // In an album every frame has its tile.
     void everyFrameHasItsTileInAnAlbum() {
         UiHarness ui;
         QVERIFY(open(ui, {.sql = "INSERT INTO albums (source_id, album_id, zone_name, kind, title) VALUES ('icloud', 'A', 'PrimarySync', 'album', 'Trip');"
@@ -1123,6 +1123,102 @@ private slots:
         ui.backend->openViewer(0);
         QCOMPARE(burst(ui)->count(), 0);
         QVERIFY(!visibleNamed(ui, "burstStrip"));
+    }
+
+    // Bursts has one tile for each burst, with all its frames: also favorites, which have their own tile in the grid.
+    void burstsHasOneTileForEach() {
+        UiHarness ui;
+        QVERIFY(open(ui));
+        sync(ui, "UPDATE assets SET is_favorite = 1 WHERE asset_id IN ('b-0', 'b-5') OR asset_id LIKE 'c-%';");
+        QTRY_COMPARE(ui.backend->totalCount(), 9);
+        QTRY_COMPARE(badgeOf(ui, "b-2"), QString("4"));
+        QCOMPARE(ui.backend->mediaKindCounts().value(6).toInt(), 2);
+        ui.backend->setView("bursts");
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QTRY_COMPARE(badgeOf(ui, "b-2"), QString("6"));
+        QCOMPARE(badgeOf(ui, "c-1"), QString("3"));
+        QCOMPARE(named(ui.root, "photoCountLabel")->property("text").toString(), QString("2 items")); // of nine photos
+        QVERIFY(atRest(ui));
+        pointAt(ui, "b-2", 0, 6);
+        QTRY_COMPARE(pictureOf(ui, "b-2"), QString("b-0"));
+        QCOMPARE(badgeOf(ui, "b-2"), QString("1/6"));
+        pointAt(ui, "c-1", 2, 3);
+        QTRY_COMPARE(pictureOf(ui, "c-1"), QString("c-2"));
+        pointAway(ui);
+
+        ui.backend->openViewer(0);
+        QTRY_COMPARE(stripIds(ui), (QStringList{"b-0", "b-1", "b-2", "b-3", "b-4", "b-5"}));
+        QVERIFY(visibleNamed(ui, "burstStrip"));
+        pressKey(ui.window, Qt::Key_Period);
+        QTRY_COMPARE(pictureInViewer(ui), QString("b-3"));
+        QTRY_VERIFY(ui.backend->favoriteTarget().value("enabled").toBool());
+        ui.backend->toggleFavorite(); // no tile here comes of it
+        QTRY_COMPARE(commands(ui, "set_favorite").size(), 1);
+        catchUp(ui);
+        QCOMPARE(ui.backend->totalCount(), 2);
+        QCOMPARE(burst(ui)->count(), 6);
+        QCOMPARE(shownInViewer(ui), QString("b-3"));
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(stripIds(ui), (QStringList{"c-0", "c-1", "c-2"}));
+        QCOMPARE(shownInViewer(ui), QString("c-1"));
+        ui.backend->closeViewer();
+
+        ui.backend->setView("all");
+        QTRY_COMPARE(ui.backend->totalCount(), 10); // b-3 too
+        QTRY_COMPARE(badgeOf(ui, "b-2"), QString("3"));
+    }
+
+    void deletingInBursts() {
+        UiHarness ui;
+        QVERIFY(open(ui));
+        sync(ui, "UPDATE assets SET is_favorite = 1 WHERE asset_id IN ('b-0', 'b-5') OR asset_id LIKE 'c-%';");
+        QTRY_COMPARE(ui.backend->totalCount(), 9);
+        ui.backend->setView("bursts");
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        QTRY_COMPARE(badgeOf(ui, "b-2"), QString("6"));
+
+        // Both: every photo of them.
+        ui.backend->toggleSelected(0);
+        ui.backend->toggleSelected(1);
+        QCOMPARE(ui.backend->deleteTarget().value("count").toInt(), 9);
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(deleteDialog(ui)->property("opened").toBool());
+        QVERIFY(named(ui.root, "deleteDialogText")->property("text").toString().contains("9 photos"));
+        QVERIFY(visibleNamed(ui, "deleteDialogBursts"));
+        QVERIFY(!visibleNamed(ui, "deleteKeepTopButton") && !visibleNamed(ui, "deleteDialogKeepsOthers"));
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!deleteDialog(ui)->property("visible").toBool());
+        ui.backend->clearSelection();
+
+        // Favorites stay with the top photo, also one that became a favorite while the question was open.
+        ui.backend->pickIndex(0);
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(deleteDialog(ui)->property("opened").toBool());
+        QCOMPARE(named(ui.root, "deleteConfirmButton")->property("text").toString(), QString("Delete All 6"));
+        QVERIFY(visibleNamed(ui, "deleteDialogKeepsOthers") && !visibleNamed(ui, "deleteDialogBursts"));
+        settle(ui.window);
+        QVERIFY(ui.snapshot("delete-in-bursts"));
+        sync(ui, "UPDATE assets SET is_favorite = 1 WHERE asset_id = 'b-4';");
+        catchUp(ui);
+        settle(ui.window);
+        click(ui.window, named(ui.root, "deleteKeepTopButton"));
+        QTRY_COMPARE(commands(ui, "delete_asset").size(), 1);
+        QCOMPARE(idsIn(commands(ui, "delete_asset").first()), (QStringList{"b-1", "b-3"}));
+        QTRY_COMPARE(badgeOf(ui, "b-2"), QString("4"));
+
+        // Of favorites alone, there is nothing to keep the top photo from.
+        QTRY_VERIFY(!deleteDialog(ui)->property("visible").toBool());
+        QTRY_VERIFY(ui.backend->deleteTarget().value("enabled").toBool());
+        ui.backend->pickIndex(1);
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(deleteDialog(ui)->property("opened").toBool());
+        QVERIFY(named(ui.root, "deleteDialogText")->property("text").toString().contains("burst of 3 photos"));
+        QVERIFY(!visibleNamed(ui, "deleteKeepTopButton") && !visibleNamed(ui, "deleteDialogKeepsOthers"));
+        settle(ui.window);
+        click(ui.window, named(ui.root, "deleteConfirmButton"));
+        QTRY_COMPARE(commands(ui, "delete_asset").size(), 2);
+        QCOMPARE(idsIn(commands(ui, "delete_asset").last()), (QStringList{"c-0", "c-1", "c-2"}));
+        QTRY_COMPARE(ui.backend->totalCount(), 1);
     }
 
     void plainPhotosCostNothing() {

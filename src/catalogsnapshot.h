@@ -226,14 +226,14 @@ struct CatalogFilter {
     int lastDay = 0;
 
     bool isAlbum() const { return !albumId.isEmpty(); }
-    // The Bursts view, or a search for nothing but bursts, which shows the same. One narrowed by anything else isn't.
+    // The Bursts view, or a search for bursts, of some days or of any: one tile for each, whose stack has all its frames,
+    // also the favorites and picked ones that have tiles of their own elsewhere. A search for anything more finds photos.
     bool isBursts() const {
-        return mediaKinds == MediaBurst && !favoritesOnly && !hits && firstDay == 0 && lastDay == 0 && addedSinceMs == 0
-            && !editedOnly && !deletedOnly && !heldDeletionsOnly && !isAlbum();
+        return mediaKinds == MediaBurst && !favoritesOnly && !hits && !editedOnly && !deletedOnly && !heldDeletionsOnly && !isAlbum();
     }
     // Every frame of a burst has a tile of its own here, also those folded under its top photo elsewhere
-    // (assets.is_hidden = 2): these views are about the frames, or are lists the user made or has to check.
-    bool showsFolded() const { return isBursts() || isAlbum() || deletedOnly || heldDeletionsOnly; }
+    // (assets.is_hidden = 2): these views are lists the user made or has to check.
+    bool showsFolded() const { return isAlbum() || deletedOnly || heldDeletionsOnly; }
     // The library this view's photos are held to. Shared Albums belong to neither one, so
     // the choice doesn't reach into them. Nor into the review of held deletions: Apply takes
     // them all, so the user must see them all.
@@ -254,6 +254,15 @@ struct CatalogFilter {
     }
 };
 
+// How many photos are in the stack of each burst that has more than one, by the compositeKey of its top photo
+// (CatalogDb::loadBurstCounts).
+struct BurstCounts {
+    QHash<QString, int> folded; // the top photo and the frames folded under it
+    QHash<QString, int> whole;  // and those with tiles of their own: what its tile in Bursts stands for
+
+    bool operator==(const BurstCounts &o) const { return folded == o.folded && whole == o.whole; }
+};
+
 // Everything besides the grid rows that a catalog read refreshes, read on the loader
 // thread so the GUI never queries SQLite for them.
 struct CatalogCounts {
@@ -272,8 +281,7 @@ struct CatalogCounts {
     // Read only for the Recently Deleted view: compositeKey -> iCloud's dateExpunged (ms),
     // for the photos that have one. The grid's LightAsset doesn't carry it.
     QHash<QString, qint64> deletedExpiry;
-    // The bursts in every library: compositeKey of the top photo -> photos in its stack (CatalogDb::loadBurstCounts).
-    QHash<QString, int> burstCounts;
+    BurstCounts burstCounts; // in every library
     QVector<SourceInfo> sources; // sidebar sources with live item counts
     QVector<NamedPerson> people; // everyone with a name, pets too; the same in every library
 };

@@ -81,6 +81,7 @@ VIEW_PRESETS: dict[str, dict] = {
     "viewer": {"keys": "Return", "delay_ms": 1500, "info_open": False},
     # The viewer on the burst: capture_shot steps to it first (burst_keys).
     "burst": {"keys": "Return", "delay_ms": 1800, "info_open": False, "burst": True},
+    "bursts": {"keys": "", "delay_ms": 1400, "info_open": False, "view": "bursts"},
     "info": {"keys": "Return", "delay_ms": 1700, "info_open": True, "people": True, "details": True},
     "map": {"keys": "P", "delay_ms": 1800, "info_open": False, "covers": True},
     "deletions": {"keys": "", "delay_ms": 1400, "info_open": False, "held_deletions": 12},
@@ -1123,8 +1124,8 @@ def capture_shot(
     offscreen: bool = True,
 ) -> Path:
     preset = VIEW_PRESETS[view]
-    if preset.get("burst") and not shutil.which("jpegtran"):
-        raise RuntimeError("The burst view needs jpegtran, from libjpeg-turbo's tools")
+    if view in ("burst", "bursts") and not shutil.which("jpegtran"):
+        raise RuntimeError(f"The {view} view needs jpegtran, from libjpeg-turbo's tools")
     output_png.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="chitra-shot-") as tmp:

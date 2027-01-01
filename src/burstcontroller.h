@@ -1,4 +1,4 @@
-// Burst stacks (#29): the frames folded under a burst's top photo, read when something asks for them. Three do: the grid's
+// Burst stacks (#29): the frames a burst's top photo stands for in the view, read when something asks for them. Three do: the grid's
 // tile, which shows the frame under the pointer; the viewer, with all of them in a strip; and the delete question.
 // A stack is named by its top photo's composite key. See docs/arch/ui-and-grid.md, "Bursts".
 
@@ -67,6 +67,8 @@ public:
         std::function<void(const LightAsset &)> request; // download this frame's thumbnail; frameLoaded() says how it went
         std::function<void(const LightAsset &)> cancel;
         std::function<void(const QString &)> log; // for Diagnostics, and so the usage recording
+        // The view's stacks are BurstCounts::whole, not ::folded.
+        std::function<bool()> whole = [] { return false; };
     };
 
     BurstController(QThreadPool *pool, const CatalogDb *db, CacheManager *cache, Hooks hooks, QObject *parent = nullptr);
@@ -100,7 +102,7 @@ public:
     void setFavorite(const QSet<QString> &keys, bool favorite);
 
     bool listing() const { return m_listing; }
-    // Reads the photos of the stacks among these, and hands over all ids to delete and those of them that were folded.
+    // Reads the photos of the stacks among these, and hands over all ids to delete and those of them that are folded.
     using Listed = std::function<void(const QStringList &ids, const QStringList &folded)>;
     void list(const QStringList &ids, const QSet<QString> &tops, Listed done);
 
@@ -114,14 +116,16 @@ signals:
     void frameChanged(bool other, bool byUser);
     void topGone(); // the catalog has the top photo of the viewer's stack no more
     void listingChanged();
-    // The delete question can be asked. folded: those of ids that have no tile.
-    void deletionListed(const QStringList &ids, const QStringList &folded);
+    // The delete question can be asked, about `asked` with all photos of their stacks: ids. folded: those of them that
+    // have a tile nowhere. The others are the top photos, favorites, and frames the user picked.
+    void deletionListed(const QStringList &asked, const QStringList &ids, const QStringList &folded);
 
 private:
     struct Frame {
         LightAsset asset;
         bool here = false;   // its thumbnail is on disk
         bool failed = false; // or can't be had: not asked for again
+        bool folded = false; // read for list() alone
     };
     struct Peek {
         QString key;
@@ -152,7 +156,8 @@ private:
     // The photos of each of these stacks, read off the GUI thread. done() runs on it. Nothing is read, nor done() called,
     // if `gen` has moved on by then.
     using Gen = std::shared_ptr<std::atomic_int>;
-    void read(const QStringList &tops, bool pictures, const Gen &gen, std::function<void(const QVector<QVector<Frame>> &)> done);
+    enum class Also { Nothing, Pictures, Folded }; // fills in Frame::here, or Frame::folded
+    void read(const QStringList &tops, Also also, const Gen &gen, std::function<void(const QVector<QVector<Frame>> &)> done);
     void clearStack();
     void setFrames(QVector<LightAsset> frames, int current);
     void keepFrames(const QVector<LightAsset> &left);

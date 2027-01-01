@@ -167,7 +167,7 @@ public:
     bool favoriteValue(const QString &key, bool stored) const {
         return m_favoriteOverrides.contains(key) ? m_favoriteOverrideValue : stored;
     }
-    // CatalogCounts::burstCounts; empty in a view that shows every frame. False if they are as before.
+    // Those of BurstCounts that the view goes by; empty in one that shows every frame. False if they are as before.
     bool setBurstCounts(const QHash<QString, int> &counts);
     QString compositeKeyAt(int flatIndex) const;
     AssetLocator locatorAt(int flatIndex) const;

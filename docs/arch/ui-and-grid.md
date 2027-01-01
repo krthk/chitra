@@ -155,9 +155,7 @@ The sidecar folds the frames of a burst under its top photo: `assets.is_hidden` 
 in iCloud and 0 for one with a tile of its own. What asks for `is_hidden = 0` (All Photos, search, Places, every count)
 leaves folded frames out through the indexes it had. The exceptions:
 
-- **Views of every frame** (`CatalogFilter::showsFolded()`): Bursts, albums, Recently Deleted and the review of held
-  deletions. The counts of Bursts add the folded frames in a read of their own (`foldedCountSql`), by `idx_assets_burst`,
-  as the partial indexes of visible photos have none. A search that narrows Bursts, by a day for one, has the top photos.
+- **Views of every frame** (`CatalogFilter::showsFolded()`): albums, Recently Deleted and the review of held deletions.
 - **A photo asked for by its id** (`mayLeaveApp`, `chitra info` and `export`, an album's cover): only 1 is refused.
 
 A **stack** is a top photo and the frames folded under it. Picked and favorite frames have their own tile, so they are in
@@ -166,6 +164,13 @@ neither its count, its strip nor its deletion. `CatalogCounts.burstCounts` has t
 photo carries it in RAM. The sidecar says which photo that is (`assets.burst_top`).
 `CatalogDb::loadBurstFrames` reads the photos of one stack, oldest first. The zone is part of what a burst is: both
 libraries can have one of the same id.
+
+**Bursts** (`CatalogFilter::isBursts()`, also a search for bursts of some days) has one tile for each burst (#984): the top
+photo, whose stack there is the *whole* burst, with the picked and favorite frames (`BurstCounts::whole`, where the other views
+go by `::folded`). `Backend::stackCounts()` picks the one the view goes by. Its counts take the visible frames that aren't
+the top photo away in a read of their own (`otherFramesSql`), by `idx_assets_burst`, as the partial indexes of visible photos don't tell
+them apart. A burst that no sync has read yet (`burst_id` is empty) shows as it came. A search that finds photos by more than
+days and type shows those photos, by the rule of the other views.
 
 `BurstController` (`backend.burst`) reads frames when something asks, on the viewport pool, and drops answers that come
 late. A photo that is no stack never reaches it, and loads none of its QML. After a catalog change it looks up the frames
@@ -184,8 +189,9 @@ way again.
   the stack, without those deleted: a frame that is made a favorite gets a tile, and stays. Stepping reads ahead one
   frame that way instead of the grid's neighbours. A slideshow has the top photos alone.
 - **Delete** asks through `listBurstsToDelete()` where stacks are among the photos: `deletionListed` has every id, read
-  before the question is asked, so a sync meanwhile adds none to what was agreed to. `keepOnlyTopPhoto()` reads the stack
-  once more: if the top photo went meanwhile, one of the frames to delete has taken its place. A folded frame on show in the
+  before the question is asked, so a sync meanwhile adds none to what was agreed to. In Bursts that is the whole burst; keeping
+  the top photo takes the folded frames alone in every view, and the sheet says which others stay. `keepOnlyTopPhoto()` reads the
+  stack once more: if the top photo went meanwhile, one of the frames to delete has taken its place. A folded frame on show in the
   viewer is a single photo.
 
 ## Grid Scroll, Viewer Open & Drag/Export Flow

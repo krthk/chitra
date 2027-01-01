@@ -69,10 +69,10 @@ BurstController::BurstController(QThreadPool *pool, const CatalogDb *db, CacheMa
     connect(&m_rest, &QTimer::timeout, this, &BurstController::requestPeekFrame);
 }
 
-void BurstController::read(const QStringList &tops, bool pictures, const Gen &gen,
+void BurstController::read(const QStringList &tops, Also also, const Gen &gen,
                            std::function<void(const QVector<QVector<Frame>> &)> done) {
-    m_pool->start([self = QPointer<BurstController>(this), db = m_db, cache = m_cache, tops, pictures, gen, asked = gen->load(),
-                   done = std::move(done)] {
+    m_pool->start([self = QPointer<BurstController>(this), db = m_db, cache = m_cache, tops, also, whole = m_hooks.whole(), gen,
+                   asked = gen->load(), done = std::move(done)] {
         if (*gen != asked) // the pointer is past that tile
             return;
         QElapsedTimer timer;
@@ -81,11 +81,18 @@ void BurstController::read(const QStringList &tops, bool pictures, const Gen &ge
         for (const QString &top : tops) {
             const auto [sourceId, assetId] = splitCompositeKey(top);
             QVector<Frame> frames;
-            for (const LightAsset &asset : db->loadBurstFrames(sourceId, assetId)) {
+            QSet<QString> folded;
+            if (also == Also::Folded) {
+                for (const LightAsset &asset : db->loadBurstFrames(sourceId, assetId, false))
+                    folded.insert(asset.assetId);
+                folded.remove(assetId);
+            }
+            for (const LightAsset &asset : db->loadBurstFrames(sourceId, assetId, whole)) {
                 if (*gen != asked)
                     return;
                 Frame frame{asset};
-                if (pictures) {
+                frame.folded = folded.contains(asset.assetId);
+                if (also == Also::Pictures) {
                     for (const QString &key : CacheManager::lookupKeys(asset, CacheTier::Thumb))
                         frame.here = frame.here || !cache->lookupPath(key, CacheTier::Thumb, false).isEmpty();
                 }
@@ -117,7 +124,7 @@ bool BurstController::startPeek(const QString &key) {
 
 void BurstController::readPeek() {
     ++*m_peekGen;
-    read({m_peek.key}, true, m_peekGen, [this](const QVector<QVector<Frame>> &stacks) {
+    read({m_peek.key}, Also::Pictures, m_peekGen, [this](const QVector<QVector<Frame>> &stacks) {
         m_peek.frames = stacks.first();
         if (m_peek.frames.size() < 2) { // it changed since the grid was read
             endPeek();
@@ -244,7 +251,7 @@ void BurstController::openStack(const QString &key, int count) {
 
 void BurstController::readStack() {
     ++*m_stackGen;
-    read({m_stack.key}, false, m_stackGen, [this](const QVector<QVector<Frame>> &stacks) {
+    read({m_stack.key}, Also::Nothing, m_stackGen, [this](const QVector<QVector<Frame>> &stacks) {
         QVector<LightAsset> frames;
         for (const Frame &frame : stacks.first())
             frames.push_back(frame.asset);
@@ -391,7 +398,7 @@ void BurstController::list(const QStringList &ids, const QSet<QString> &tops, Li
             keys << key;
     }
     ++*m_listGen;
-    read(keys, false, m_listGen, [this, ids, keys, done = std::move(done)](const QVector<QVector<Frame>> &stacks) {
+    read(keys, Also::Folded, m_listGen, [this, ids, keys, done = std::move(done)](const QVector<QVector<Frame>> &stacks) {
         m_listing = false;
         emit listingChanged();
         QStringList all, folded;
@@ -399,10 +406,10 @@ void BurstController::list(const QStringList &ids, const QSet<QString> &tops, Li
             all << id;
             const qsizetype i = keys.indexOf(QStringLiteral("icloud|") + id);
             for (const Frame &frame : i < 0 ? QVector<Frame>() : stacks.at(i)) {
-                if (frame.asset.assetId != id) {
+                if (frame.asset.assetId != id)
                     all << frame.asset.assetId;
+                if (frame.folded)
                     folded << frame.asset.assetId;
-                }
             }
         }
         done(all, folded);
@@ -415,7 +422,7 @@ void BurstController::catalogChanged(const QHash<QString, int> &counts) {
     if (m_peek.index >= 0 && counts.value(m_peek.key) != peekCount()) {
         endPeek();
     } else if (m_peek.index >= 0) {
-        read({m_peek.key}, false, m_peekGen, [this](const QVector<QVector<Frame>> &stacks) {
+        read({m_peek.key}, Also::Nothing, m_peekGen, [this](const QVector<QVector<Frame>> &stacks) {
             const QVector<Frame> &now = stacks.first();
             if (!std::equal(now.cbegin(), now.cend(), m_peek.frames.cbegin(), m_peek.frames.cend(), [](const Frame &a, const Frame &b) {
                     return a.asset.compositeKey() == b.asset.compositeKey();

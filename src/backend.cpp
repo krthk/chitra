@@ -209,6 +209,7 @@ void Backend::initialize(bool autoStartICloud) {
             [this](const LightAsset &a) { requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Thumb, true); },
             [this](const LightAsset &a) { cancelUnlessAwaited(a.sourceId, a.assetId, CacheTier::Thumb); },
             [this](const QString &line) { appendDebugLog(line); },
+            [this] { return currentFilter().isBursts(); },
         });
     QQmlEngine::setObjectOwnership(m_burst.get(), QQmlEngine::CppOwnership);
     connect(m_burst.get(), &BurstController::frameChanged, this, &Backend::showBurstFrame);
@@ -1694,15 +1695,16 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         emit selectionChanged();
     if (remap.reopenViewerIndex >= 0 && !m_viewerOpen && m_rowModel.isLoaded(remap.reopenViewerIndex))
         openViewerAt(remap.reopenViewerIndex);
-    m_burst->catalogChanged(counts.burstCounts); // also if only folded frames changed, which no grid shows
+    m_burst->catalogChanged(stackCounts()); // also if only folded frames changed, which no grid shows
 }
 
-int Backend::stackCount(const QString &key) const {
-    return currentFilter().showsFolded() ? 0 : m_counts.burstCounts.value(key);
+QHash<QString, int> Backend::stackCounts() const {
+    const CatalogFilter filter = currentFilter();
+    return filter.isBursts() ? m_counts.burstCounts.whole : filter.showsFolded() ? QHash<QString, int>() : m_counts.burstCounts.folded;
 }
 
 void Backend::showBurstCounts() {
-    if (!m_rowModel.setBurstCounts(currentFilter().showsFolded() ? QHash<QString, int>() : m_counts.burstCounts))
+    if (!m_rowModel.setBurstCounts(stackCounts()))
         return;
     m_selectionWrite.revision = -1; // it counts the frames
     emit deleteChanged();
@@ -2500,7 +2502,7 @@ bool Backend::listBurstsToDelete() {
         if (ids.size() > kMaxAssetWrite)
             setNotice(tr("Select up to %Ln photos at a time", "", kMaxAssetWrite));
         else
-            emit m_burst->deletionListed(ids, folded);
+            emit m_burst->deletionListed(asked, ids, folded);
     });
     return true;
 }
@@ -3427,7 +3429,7 @@ void Backend::showSnapshot(SnapshotPtr snapshot, const CatalogCounts &counts, Re
 void Backend::replaceSnapshot(SnapshotPtr snapshot) {
     const QString before = gridGranularity();
     m_rowModel.resetSnapshot(std::move(snapshot));
-    showBurstCounts(); // another view may show every frame
+    showBurstCounts(); // another view may fold others, or none
     forgetLooks();
     m_summariesOf.clear(); // the cards are of other photos
     if (gridGranularity() != before)
@@ -6430,7 +6432,7 @@ void Backend::onLibraryCleared() {
         m_indexJob->abandon();
     // Nothing of the old library may stay reachable: views, history, details or pixels.
     m_burst->reset();
-    m_counts.burstCounts.clear();
+    m_counts.burstCounts = {};
     m_parked = {};
     m_pendingUploadFocus = {};
     m_pendingUploadViewer = {};
