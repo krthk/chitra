@@ -353,6 +353,18 @@ private slots:
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!menu->property("opened").toBool());
         QTRY_VERIFY(button->hasActiveFocus());
+        // A click on the button while it has the focus is still a mouse open (#813).
+        click(ui.window, button);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        settle(ui.window);
+        QVERIFY(!named(ui.root, "contextMenuItem_appPreferences")->hasActiveFocus());
+        click(ui.window, named(ui.root, "contextMenuItem_appPreferences"));
+        auto *opened = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY(opened->property("opened").toBool());
+        pressKey(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!opened->property("visible").toBool());
+        QTRY_VERIFY(!button->hasActiveFocus());
+        button->forceActiveFocus(Qt::TabFocusReason);
         click(ui.window, button);
         QTRY_VERIFY(menu->property("opened").toBool());
         click(ui.window, button);

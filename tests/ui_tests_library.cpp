@@ -5727,7 +5727,13 @@ serve(auth_resume=lambda msg: auth(apple_id=''),
     void widenedSidebarGivesWayToInfo() {
         QFETCH(QString, language);
         UiHarness ui;
-        QVERIFY(ui.init("sidebar-info-" + language, language, false, seedMultiYearCatalog));
+        const auto seed = [](const QString &data, const QString &root) {
+            return seedMultiYearCatalog(data, root)
+                && execCatalog(data, "INSERT INTO albums (source_id, album_id, kind, title) "
+                                     "VALUES ('icloud', 'long', 'album', 'Autumn in the mountains with the whole family');"
+                                     "INSERT INTO album_assets (source_id, album_id, asset_id) SELECT source_id, 'long', asset_id FROM assets;");
+        };
+        QVERIFY(ui.init("sidebar-info-" + language, language, false, seed));
         ui.backend->setSidebarWidth(360);
         auto *sidebar = named(ui.root, "sidebar");
         auto *area = named(ui.root, "gridArea");
@@ -5747,10 +5753,21 @@ serve(auth_resume=lambda msg: auth(apple_id=''),
             QTRY_COMPARE(sidebar->width(), width == 720 ? 220.0 : 180.0);
             settle(ui.window);
             QVERIFY(area->property("scrubberWidth").toInt() > 0);
-            // The buttons of the bar keep clear of its end.
-            auto *bar = named(ui.root, "gridBar");
-            const QRectF info = sceneRect(named(ui.root, "gridInfoButton"));
-            QVERIFY(sceneRect(bar).adjusted(15, 0, -15, 0).contains(info));
+            // The search and the buttons of the bar keep clear of its end, whatever the title (#947).
+            const QRectF bar = sceneRect(named(ui.root, "gridBar")).adjusted(15, 0, -15, 0);
+            const auto barFits = [&] {
+                return bar.contains(sceneRect(named(ui.root, "gridInfoButton"))) && bar.contains(sceneRect(named(ui.root, "searchBox")));
+            };
+            QVERIFY(barFits());
+            ui.backend->openAlbum("icloud", "long");
+            QTRY_COMPARE(named(ui.root, "viewHeading")->property("text").toString(), ui.backend->activeAlbumTitle());
+            settle(ui.window);
+            QVERIFY(barFits());
+            QVERIFY(named(ui.root, "viewHeading")->width() >= 48);
+            QVERIFY(ui.snapshot(QString::number(width) + "-album"));
+            ui.backend->setView("all");
+            QTRY_VERIFY(area->property("scrubberWidth").toInt() > 0);
+            settle(ui.window);
             QVERIFY2(tilesFit(), qPrintable(QStringLiteral("%1 wide in %2").arg(area->width()).arg(width)));
             QVERIFY(ui.snapshot(QString::number(width)));
             // Neither the slider following its limit nor a key at the limit saves the narrower width.

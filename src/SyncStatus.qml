@@ -242,7 +242,23 @@ Item {
                         event.accepted = true
                 }
                 Keys.onDownPressed: status.applicationMenuRequested(true)
-                onClicked: status.applicationMenuRequested(activeFocus)
+                // A click neither takes nor needs the focus, so having it doesn't tell a key from the mouse.
+                property bool bySpace: false
+                property bool byMouse: false
+                Keys.onSpacePressed: event => {
+                    bySpace = true
+                    event.accepted = false // the button handles it
+                }
+                onPressed: {
+                    byMouse = !bySpace
+                    bySpace = false
+                }
+                onCanceled: byMouse = false
+                onClicked: {
+                    const fromKeyboard = activeFocus && !byMouse
+                    byMouse = false
+                    status.applicationMenuRequested(fromKeyboard)
+                }
                 background: Rectangle {
                     radius: Math.min(5, theme.radius)
                     color: appMenuButton.down || appMenuButton.hovered ? theme.colors.selection : "transparent"

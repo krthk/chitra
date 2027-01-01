@@ -447,6 +447,32 @@ private slots:
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    // #879: the photos have the keyboard as they make way for People, or for an album with nothing in it.
+    void photosWithTheFocusMakeWay() {
+        UiHarness ui;
+        const auto seed = [](const QString &data, const QString &root) {
+            return seedPeopleCatalog(data, root)
+                && execCatalog(data, "INSERT INTO albums (source_id, album_id, kind, title) VALUES ('icloud', 'none', 'album', 'Empty');");
+        };
+        QVERIFY(ui.init("focused-photos", "en", false, seed));
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.people(peopleCounts());
+        auto *photos = named(ui.root, "gridArea");
+        QTRY_VERIFY(photos->activeFocusOnTab());
+        photos->forceActiveFocus(Qt::TabFocusReason);
+        ui.backend->openAlbum("icloud", "none");
+        QTRY_COMPARE(ui.backend->totalCount(), 0);
+        settle(ui.window);
+        ui.backend->setView("all");
+        QTRY_COMPARE(ui.backend->totalCount(), 648);
+        photos->forceActiveFocus(Qt::TabFocusReason);
+        click(ui.window, named(ui.root, "navPeople"));
+        QTRY_VERIFY_WITH_TIMEOUT(named(ui.root, "person_p-washington"), kWorkerMs);
+        QTRY_VERIFY(!photos->hasActiveFocus());
+        QVERIFY(!photos->activeFocusOnTab());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     // #911: nothing found from People, whose list had the keyboard: it is back in the field, too.
     void nothingFoundFromPeopleGoesBackToTheField() {
         UiHarness ui;

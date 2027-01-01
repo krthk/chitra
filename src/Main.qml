@@ -2062,7 +2062,8 @@ ApplicationWindow {
                                     objectName: "viewHeading"
                                     visible: !win.selecting && !barRow.searchInTiny
                                     Layout.fillWidth: true
-                                    Layout.minimumWidth: Math.min(160, Math.ceil(implicitWidth))
+                                    // The least a narrow bar leaves it beside the count, the search icon and the buttons.
+                                    Layout.minimumWidth: Math.min(160, Math.ceil(implicitWidth), Math.max(48, barRow.width - 250))
                                     Layout.maximumWidth: barRow.typing ? Layout.minimumWidth : Math.ceil(implicitWidth)
                                     textFormat: Text.PlainText
                                     text: backend.activeView === "album"
@@ -2673,7 +2674,8 @@ ApplicationWindow {
                             id: gridArea
                             transform: shelfSlide
                             objectName: "gridArea"
-                            activeFocusOnTab: backend.totalCount > 0 && !win.inPeople // the photos are a stop, before the rail
+                            // The photos are a stop, before the rail. Qt refuses to end that while they have the focus.
+                            activeFocusOnTab: activeFocus || (backend.totalCount > 0 && !win.inPeople)
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 

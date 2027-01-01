@@ -1645,6 +1645,12 @@ private slots:
             }
         }
 
+        // Columns held through a width change can be outside the limits: a step goes to the nearest one.
+        QCOMPARE(steppedColumns(24, 1, 3, 22), 22);
+        QCOMPARE(steppedColumns(24, -1, 3, 22), 0);
+        QCOMPARE(steppedColumns(2, -1, 3, 22), 3);
+        QCOMPARE(steppedColumns(2, 1, 3, 22), 0);
+
         // Wide and ultra-high-resolution displays (1080p, 4K@1x, 8K@1x) round-trip every
         // column from minColumns to maxColumns in both Days and All Photos.
         struct DisplayCase { double usable; double screen; double dpr; };

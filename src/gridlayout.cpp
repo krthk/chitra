@@ -123,7 +123,7 @@ int steppedColumns(int currentColumns, int dir, int minColumns, int maxColumns, 
     // too, so stepping away from Auto and back lands on it exactly.
     const int lo = qMax(1, minColumns);
     const int hi = qMax(lo, maxColumns);
-    const int cur = qBound(lo, currentColumns, hi);
+    const int cur = currentColumns; // can be outside them while a width change holds the columns
     if (dir == 0 || (dir > 0 && cur <= lo) || (dir < 0 && cur >= hi))
         return 0;
     // Zoom in (dir > 0): the nearest rung below, i.e. larger tiles; zoom out: the nearest above.
