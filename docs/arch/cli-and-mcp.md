@@ -204,6 +204,8 @@ clients find no `server/discover` and fall back to `initialize`. A tool is a com
 arguments are turned into a command line, `cli::capture` runs it, and its `--json` output
 is the result, so the rules above (hidden photos, limits of what is read or started) hold
 without a second implementation. A new tool is a line in `kTools` with its parameters.
+What a command says (notes, errors, why a file is `missing`) names its options, so the server rewrites those that are
+arguments of the tool called (`--no-location` to `` `no_location` ``) before it answers (#990).
 `chitra mcp --read-only` (#597) serves only the tools whose `readOnlyHint` is true: the others are left out of
 `tools/list`, and calling one gets the answer an unknown tool gets. Resources can only be read, so they stay. So does
 `get`, which can download into the cache but opens no window and writes nowhere else.
