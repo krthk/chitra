@@ -852,4 +852,21 @@ wall of near-identical photos that didn't show where one burst ends. The stack t
 photo also keeps favorites and picked frames. Not chosen: a heading per burst with its frames below, and a suggested best frame,
 sorting by size or a review mode.
 
+**Q87. How does search get more trustworthy (#992, #993, #994)?** ✅ **Decided (2027-01-01):** After an audit on a private
+set of graded searches, four things. The goal is a search that can be trusted both when it finds and when it doesn't.
+- *Quoted words* keep their exact matches first. Photos that only hold the words apart, or all but one of three or more,
+  follow as **Partial matches** (#992). One or two plain words are never loosened: that brought over a hundred photos a
+  search, most without the text. No matching of look-alike letters: it lowered every number.
+- *The text of every photo is read* (#993), not only of photos that look like text: words on shirts, banners and shop
+  fronts were mostly never read. Only photos that look like text get a larger image fetched for it. The cost is index
+  time, once a photo.
+- *Descriptions may come in two groups* (#994): **Best matches**, which a vision model has checked, then the list as it
+  is today. Nothing is removed on a model's word: the one measured would have hidden every answer of one search in
+  sixteen that had one.
+- *That model is optional,* with a switch in Preferences, and only for computers with a GPU. It works while a search
+  runs and never between searches.
+
+Not chosen: a larger model for the index (two were measured, neither better on held-out searches), a larger checking
+model (a little surer, four times slower), and a higher bar for what a description shows.
+
 Open questions are GitHub issues labelled `needs-decision`. When one is decided, record the decision here with the next Q number and close the issue.
