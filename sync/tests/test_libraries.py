@@ -3003,6 +3003,10 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
         state = self.srv.db.get_zone_state(reading_mod.USER_ALBUMS_SYNC_SENTINEL)
         return bool(state and state.initial_crawl_done)
 
+    def relations_read(self) -> bool:
+        state = self.srv.db.get_zone_state(reading_mod.ALBUM_RELATIONS_ZONE_KEY)
+        return bool(state and state.initial_crawl_done)
+
     def recently_deleted(self) -> dict[str, tuple[str, int]]:
         """The catalog's Recently Deleted: asset id -> (zone, expunge_epoch_ms)."""
         with self.srv.db._lock:
@@ -3130,6 +3134,30 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
         self.hosts.requests.clear()
         self.srv._run_sync("incremental")  # nothing changed
         self.assertEqual(len(self.hosts.sent("/changes/zone")), 3)
+        self.assertEqual(self.hosts.album_listings(), 0)
+
+    def test_an_account_without_albums_lists_them_once_until_one_is_made(self) -> None:
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.hosts.album_listings(), 1)
+        self.assertTrue(self.albums_synced())
+        self.hosts.requests.clear()
+        self.srv._run_sync("incremental")  # nothing changed
+        self.assertEqual(len(self.hosts.sent("/changes/zone")), 3)
+        self.assertEqual(self.hosts.album_listings(), 0)
+        # The first album, made on another device, comes as a change.
+        self.hosts.album("ALBUM-1", "Trip")
+        self.hosts.zone_changes = [{"recordName": "ALBUM-1", "recordType": "CPLAlbum", "recordChangeTag": "1",
+                                    "fields": {}}]
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.album_titles(), [("ALBUM-1", "Trip")])
+        self.assertTrue(self.relations_read())  # its photos from the Shared Library too
+
+    def test_a_personal_library_without_albums_lists_them_once(self) -> None:
+        self.hosts.personal_only()
+        self.srv._run_sync("incremental")
+        self.assertEqual(self.hosts.album_listings(), 1)
+        self.hosts.requests.clear()
+        self.srv._run_sync("incremental")
         self.assertEqual(self.hosts.album_listings(), 0)
 
     def test_albums_that_cannot_be_listed_are_skipped_for_the_sync_and_read_by_the_next(self) -> None:
