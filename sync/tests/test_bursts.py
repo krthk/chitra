@@ -507,6 +507,7 @@ class FoldingTests(CatalogCase):
             ("else the first taken", [(2, {"at": 3}), (2, {"at": 1}), (2, {"at": 2})], [2, 0, 2]),
             ("taken at once", [(2, {}), (2, {}), (2, {})], [0, 2, 2]),
             ("not among iCloud's bursts, so Bursts would not show them", [(20, {}), (0, {}), (2, {})], [0, 0, 2]),
+            ("nor as the top photo, though taken first", [(0, {}), (2, {}), (2, {})], [0, 0, 2]),
             ("picked beside the top photo", [(20, {}), (8, {}), (2, {})], [0, 0, 2]),
             ("a favorite", [(20, {}), (2, {"is_favorite": True}), (2, {})], [0, 0, 2]),
             ("hidden in iCloud", [(20, {"is_hidden": True}), (2, {}), (2, {"is_hidden": True})], [1, 0, 1]),

@@ -421,7 +421,8 @@ must not leave a photo with a number that the next member gets.
 `_fold_bursts` in `db.py` is the only code that decides it, in the transaction of each write that can change it
 (a stored photo, a deletion, a favorite), so no reader sees a burst half folded. The top is the frame with bit
 16, or if that is deleted or hidden the one with 4, then 8, then the first taken. Picked and favorite frames
-keep their tiles, as does one without the burst bit in `media_kinds`, which Bursts wouldn't show, and a photo
+keep their tiles, as does one without the burst bit in `media_kinds`, which is the top only if no other can be, as
+Bursts wouldn't show it, and a photo
 hidden in iCloud stays 1 and counts for nothing. A burst is one zone's: another with the same id in the other
 library is folded apart. A photo that leaves its burst has both bursts decided again. A tile that moves counts
 as a change in `catalog_batch`. A frame stored again unchanged stays folded and writes nothing.

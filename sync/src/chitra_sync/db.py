@@ -190,8 +190,8 @@ def _fold_bursts(cur: sqlite3.Cursor, burst_ids: Iterable[str]) -> int:
 
     The top is iCloud's (burst_flags 16), or if that is gone its default pick (4), one the user picked
     (8), or the first. Picked and favorite frames keep their tiles, and so does one that iCloud doesn't count
-    as a burst's (media_kinds), which Bursts wouldn't show. Deleted photos, and those hidden in iCloud, are
-    left out: none of them is the top one.
+    as a burst's (media_kinds). That one is the top only without any other, as Bursts wouldn't show it. Deleted
+    photos, and those hidden in iCloud, are left out: none of them is the top one.
 
     Call it in the transaction of any write that can change this, so that nobody reads what is in between."""
     if not (names := [b for b in burst_ids if b]):
@@ -206,7 +206,7 @@ def _fold_bursts(cur: sqlite3.Cursor, burst_ids: Iterable[str]) -> int:
                        a.is_favorite != 0 OR a.media_kinds & 64 = 0 OR coalesce(d.burst_flags, 0) & 8 != 0 AS own,
                        ROW_NUMBER() OVER (
                            PARTITION BY a.burst_id, a.zone_name, a.is_deleted = 0 AND a.is_hidden != 1
-                           ORDER BY d.burst_flags & 16 DESC, d.burst_flags & 4 DESC, d.burst_flags & 8 DESC,
+                           ORDER BY a.media_kinds & 64 DESC, d.burst_flags & 16 DESC, d.burst_flags & 4 DESC, d.burst_flags & 8 DESC,
                                     a.capture_epoch_ms, a.asset_id) AS nth
                 FROM json_each(?) j
                 CROSS JOIN assets a INDEXED BY idx_assets_burst ON a.burst_id = j.value AND a.burst_id != ''
