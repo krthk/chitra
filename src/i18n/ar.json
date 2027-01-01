@@ -1091,6 +1091,7 @@
   },
   "Move around": "التنقل",
   "Move between photos": "التنقل بين الصور",
+  "Move between sidebar rows, or open one": "التنقل بين صفوف الشريط الجانبي أو فتح أحدها",
   "Move this burst of %Ln photos to Recently Deleted?": {
     "zero": "نقل هذه اللقطات المتتابعة (%Ln صورة) إلى المحذوفة مؤخرًا؟",
     "one": "نقل هذه اللقطات المتتابعة (صورة واحدة) إلى المحذوفة مؤخرًا؟",

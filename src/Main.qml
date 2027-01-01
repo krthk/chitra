@@ -152,7 +152,7 @@ ApplicationWindow {
         if (scrubberRail && scrubberRail.activeFocus
                 && (!activeFocusItem || activeFocusItem === scrubberRail))
             win.focusVisibleContent()
-        else if (infoDrawer && activeFocusItem === infoDrawer) // the same, with a row of the Info panel
+        else if (activeFocusItem && (activeFocusItem === infoDrawer || sidebar.isList(activeFocusItem))) // the same, with a row of theirs
             win.focusVisibleContent()
     }
     readonly property bool typing: dialogTyping || help.opened || photoContextMenu.opened || applicationMenu.opened
@@ -1846,13 +1846,13 @@ ApplicationWindow {
                 glyphChevronLeft: win.glyphChevronLeft
                 glyphPlus: win.glyphPlus
                 onApplicationMenuRequested: fromKeyboard => win.toggleApplicationMenu(fromKeyboard)
-                onAlbumMenuRequested: (sourceId, albumId, title, itemCount, shared, sceneX, sceneY) => {
+                onAlbumMenuRequested: (sourceId, albumId, title, itemCount, shared, sceneX, sceneY, row) => {
                     albumContextMenu.sourceId = sourceId
                     albumContextMenu.albumId = albumId
                     albumContextMenu.albumTitle = title
                     albumContextMenu.itemCount = itemCount
                     albumContextMenu.isShared = shared
-                    albumContextMenu.openAt(sceneX, sceneY, false, null)
+                    albumContextMenu.openAt(sceneX, sceneY, row !== null, row)
                 }
                 onAuthenticationRequested: win.openAuthentication()
                 onPreferencesRequested: preferencesDialog.openSection("library")

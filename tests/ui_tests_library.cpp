@@ -4145,6 +4145,60 @@ serve(auth_resume=resume)
         QTRY_VERIFY(inViewport(named(ui.root, "userAlbum_1"), ui.root));
         QTRY_VERIFY(inViewport(named(ui.root, "sharedAlbum_0"), ui.root));
 
+        // #458: Tab goes from row to row, Return opens one, and the photos get the keyboard.
+        auto *photos = named(ui.root, "gridArea");
+        named(ui.root, "navAll")->forceActiveFocus(Qt::TabFocusReason);
+        QStringList stops;
+        for (int i = 0; i < 30 && !ui.window->activeFocusItem()->objectName().startsWith("sharedAlbum_"); ++i) {
+            stops << ui.window->activeFocusItem()->objectName();
+            pressKey(ui.window, Qt::Key_Tab);
+        }
+        stops << ui.window->activeFocusItem()->objectName();
+        const QStringList rows{"navAll", "navFavorites", "navRecent", "navMap", "userAlbum_0", "userAlbum_1", "sharedAlbum_0"};
+        QCOMPARE(stops.filter(QRegularExpression("^(nav|userAlbum|sharedAlbum)")), rows);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeAlbumId(), QString("sh-hike"));
+        QVERIFY(photos->hasActiveFocus());
+        named(ui.root, "userAlbum_1")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeAlbumId(), QString("alb-kyoto"));
+        QVERIFY(photos->hasActiveFocus());
+        named(ui.root, "navFavorites")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeView(), QString("favorites"));
+        named(ui.root, "navMap")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->activeView(), QString("map"));
+        named(ui.root, "navAll")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->totalCount(), 2);
+        // A folder folds in place and keeps the keyboard.
+        named(ui.root, "userAlbum_0")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 1);
+        QVERIFY(named(ui.root, "userAlbum_0")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 2);
+        // An album's menu opens from its row, and Escape goes back there.
+        auto *menu = ui.window->findChild<QObject *>("albumContextMenu");
+        for (const auto &key : {QKeyCombination(Qt::Key_Menu), Qt::SHIFT | Qt::Key_F10}) {
+            QTRY_VERIFY(named(ui.root, "userAlbum_1"));
+            named(ui.root, "userAlbum_1")->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, key.key(), key.keyboardModifiers());
+            QTRY_VERIFY(menu->property("opened").toBool());
+            QCOMPARE(menu->property("albumId").toString(), QString("alb-kyoto"));
+            QTRY_VERIFY(named(ui.root, "contextMenuItem_exportAlbum")->hasActiveFocus());
+            pressKey(ui.window, Qt::Key_Escape);
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QTRY_VERIFY(named(ui.root, "userAlbum_1")->hasActiveFocus());
+        }
+        // The focused row goes, here with its folder: the photos get the keyboard.
+        ui.backend->toggleAlbumFolder("folder-travel");
+        QTRY_VERIFY(photos->hasActiveFocus());
+        ui.backend->toggleAlbumFolder("folder-travel");
+        QTRY_COMPARE(ui.backend->userAlbums().size(), 2);
+        settle(ui.window);
+
         // Click folder row -> collapses child album; click again -> expands
         click(ui.window, named(ui.root, "userAlbum_0"));
         QTRY_COMPARE(ui.backend->userAlbums().size(), 1);

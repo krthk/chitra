@@ -56,6 +56,7 @@ Item {
                 { combos: [["+"], ["-"], ["0"]], action: qsTr("Zoom the map") },
                 { combos: [["T"]], action: qsTr("Switch timeline style") },
                 { combos: [["S"]], action: qsTr("Show or hide the sidebar") },
+                { combos: [["Tab"], ["Enter"]], action: qsTr("Move between sidebar rows, or open one") },
                 { combos: [["I"]], action: qsTr("Show or hide photo info; hold to peek") },
                 { combos: [["Shift", "L"]], action: qsTr("Switch between both libraries, Personal and Shared"), hidden: !backend.hasSharedLibrary }
             ] },

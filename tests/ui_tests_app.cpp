@@ -2465,7 +2465,7 @@ serve(auth_resume=resume, sync_start=sync_start)
         settle(ui.window);
         const QList<QPair<QString, QStringList>> expected = {
             {"move", {"← / → / ↑ / ↓ / H / J / K / L", "PgUp / PgDn", "Home / End", "g g / G", "[ / ]", "Ctrl+G", "Alt+← / Alt+→"}},
-            {"views", {"1 / 2 / 3 / 4", "+ / - / 0 / Ctrl+= / Ctrl+- / Ctrl+0", "Ctrl+wheel / pinch", "P", "+ / - / 0", "T", "S", "I"}},
+            {"views", {"1 / 2 / 3 / 4", "+ / - / 0 / Ctrl+= / Ctrl+- / Ctrl+0", "Ctrl+wheel / pinch", "P", "+ / - / 0", "T", "S", "Tab / Enter", "I"}},
             {"select", {"X", "Shift+X", "Ctrl+A", "Shift+Click", "Ctrl+Click", "Esc"}},
             {"photos", {"Enter / Space", "Ctrl+C", "Ctrl+S", "Ctrl+Shift+S", "Ctrl+O", "Menu / Shift+F10"}},
             {"viewer", {"← / →", "← / → / ↑ / ↓ / H / J / K / L", "+ / - / 0 / 1", "Space", "← / →", ", / .", "Shift+Space / Hold", "M", "Shift+S", "Esc"}},

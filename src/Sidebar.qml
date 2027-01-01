@@ -26,7 +26,8 @@ Rectangle {
     readonly property int coverSize: Math.round(22 * (1 + (surfaceScale - 1) * 0.6))
 
     signal applicationMenuRequested(bool fromKeyboard)
-    signal albumMenuRequested(string sourceId, string albumId, string title, int itemCount, bool shared, real sceneX, real sceneY)
+    // `row` is where the keyboard returns to, null for a menu opened with the mouse.
+    signal albumMenuRequested(string sourceId, string albumId, string title, int itemCount, bool shared, real sceneX, real sceneY, Item row)
     signal authenticationRequested()
     signal signOutRequested()
     signal libraryRemovalRequested()
@@ -45,6 +46,11 @@ Rectangle {
         return item instanceof SidebarStop
             || item instanceof SidebarCombo
             || item === newAlbumButton
+    }
+
+    // Whether this is a list itself, which has the focus once the row that had it is gone.
+    function isList(item): bool {
+        return item === userAlbumsListView || item === sharedAlbumsListView || item === sourcesListView
     }
 
     // Scrolls the sidebar so a row that got keyboard focus is on screen.
@@ -131,28 +137,6 @@ Rectangle {
         }
     }
 
-    // A row of the library that the keyboard doesn't stop at.
-    component SidebarPlainRow: SidebarRow {
-        id: plainRow
-        required property string label
-        property alias count: plainCount.count
-        property alias countShown: plainCount.visible
-        signal opened()
-        Accessible.name: label
-        Accessible.onPressAction: opened()
-        onClicked: opened()
-        Label {
-            text: plainRow.label
-            textFormat: Text.PlainText // a source's name is stored data
-            Layout.fillWidth: true
-            elide: Text.ElideRight
-        }
-        SidebarCount {
-            id: plainCount
-            lit: plainRow.isActive
-        }
-    }
-
     // Tab reaches it and Return opens it; arrows stay with the grid's shortcuts.
     component SidebarStop: SidebarRow {
         id: stop
@@ -165,10 +149,32 @@ Rectangle {
         Accessible.onPressAction: activated()
         Keys.onReturnPressed: activated()
         Keys.onEnterPressed: activated()
-        onClicked: activated()
+        onClicked: mouse => { if (mouse.button === Qt.LeftButton) activated() }
         onActiveFocusChanged: if (activeFocus) root.revealSidebarItem(stop)
         // A row emptied by sync hides; it must not keep focus (and Return) while hidden.
         onVisibleChanged: if (!visible && activeFocus) root.focusReleased()
+    }
+
+    // A row with a name and a count: a view of its own, or a source.
+    component SidebarPlainRow: SidebarStop {
+        id: plainRow
+        property alias count: plainCount.count
+        property alias countShown: plainCount.visible
+        signal opened()
+        onActivated: {
+            opened()
+            root.focusReleased()
+        }
+        Label {
+            text: plainRow.label
+            textFormat: Text.PlainText // a source's name is stored data
+            Layout.fillWidth: true
+            elide: Text.ElideRight
+        }
+        SidebarCount {
+            id: plainCount
+            lit: plainRow.isActive
+        }
     }
 
     // A row that opens a filtered library view (a media type, Recently Added, Edited).
@@ -237,7 +243,7 @@ Rectangle {
     }
 
     // An album of the user's, a folder of them, or a Shared Album.
-    component SidebarAlbumRow: SidebarRow {
+    component SidebarAlbumRow: SidebarStop {
         id: albumRow
         required property var modelData
         property bool shared: false
@@ -252,23 +258,39 @@ Rectangle {
         isActive: isActiveAlbum
         width: ListView.view ? ListView.view.width : 0
         height: root.rowHeight
-        border.width: isDropTarget ? 2 : 0
+        border.width: isDropTarget ? 2 : activeFocus ? 1 : 0
         trailingRoom: 8
         spacing: 7
         acceptedButtons: Qt.LeftButton | Qt.RightButton
-        Accessible.name: modelData.title
-        onClicked: mouse => {
-            if (mouse.button === Qt.RightButton) {
-                const count = modelData.itemCount || 0
-                if (!isFolder && (count > 0 || (!shared && backend.canAlbums))) {
-                    const p = mapToItem(null, mouse.x, mouse.y)
-                    root.albumMenuRequested(modelData.sourceId, modelData.albumId, modelData.title, count, shared, p.x, p.y)
-                }
-            } else if (isFolder) {
+        label: modelData.title
+        Accessible.expandable: isFolder
+        Accessible.expanded: isFolder && Boolean(modelData.expanded)
+        onActivated: {
+            if (isFolder) {
                 backend.toggleAlbumFolder(modelData.albumId)
             } else {
                 backend.openAlbum(modelData.sourceId, modelData.albumId)
+                root.focusReleased()
             }
+        }
+        function openMenu(x, y, fromKeyboard) {
+            const count = modelData.itemCount || 0
+            if (!isFolder && (count > 0 || (!shared && backend.canAlbums))) {
+                const p = mapToItem(null, x, y)
+                root.albumMenuRequested(modelData.sourceId, modelData.albumId, modelData.title, count, shared, p.x, p.y,
+                                        fromKeyboard ? albumRow : null)
+            }
+        }
+        onClicked: mouse => { if (mouse.button === Qt.RightButton) openMenu(mouse.x, mouse.y, false) }
+        function isMenuKey(event): bool {
+            return event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier) !== 0)
+        }
+        Keys.onShortcutOverride: event => { event.accepted = isMenuKey(event) } // before the photo's menu
+        Keys.onPressed: event => {
+            if (!isMenuKey(event))
+                return
+            openMenu(width / 2, height / 2, true)
+            event.accepted = true
         }
 
         Connections {
@@ -787,6 +809,7 @@ Rectangle {
                 }
 
                 ListView {
+                    id: sourcesListView
                     objectName: "sourcesList"
                     visible: backend.sources.length > 1
                     interactive: false
