@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QMutex>
 #include <QQuickAsyncImageProvider>
+#include <QReadWriteLock>
 #include <QThreadPool>
 
 #include <functional>
@@ -32,6 +33,13 @@ public:
     ThumbImageProvider(CatalogDb *db, CacheManager *cache,
                        FetchCallback fetchCb, CancelCallback cancelCb);
     ~ThumbImageProvider() override;
+
+    // Reads nothing more, and returns once no thread uses the catalog or the cache. Called before the window goes: the
+    // engine's image reader can leave the last responses it asked for behind, and each holds the provider, so it may
+    // never be destroyed and would outlive both.
+    void stop();
+    // The threads that decode. Public for unit tests.
+    QThreadPool *decodePool() { return &m_pool; }
 
     QQuickImageResponse *requestImageResponse(const QString &id, const QSize &requestedSize) override;
 
@@ -119,6 +127,8 @@ private:
     FetchCallback m_fetchCb;
     CancelCallback m_cancelCb;
     QThreadPool m_pool;
+    QReadWriteLock m_stopLock; // held to read while an image is asked for
+    bool m_stopped = false;
 
     // Byte-bounded decoded image caches; m_memMutex guards all four.
     mutable QMutex m_memMutex;

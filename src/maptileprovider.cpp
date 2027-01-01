@@ -67,7 +67,9 @@ MapTileProvider::MapTileProvider(const QString &basemapPath)
     m_renderPool.setMaxThreadCount(std::clamp(QThread::idealThreadCount() / 2, 2, 4));
 }
 
-MapTileProvider::~MapTileProvider() {
+MapTileProvider::~MapTileProvider() { stop(); }
+
+void MapTileProvider::stop() {
     m_stopping.store(true);
     m_renderPool.waitForDone();
 }

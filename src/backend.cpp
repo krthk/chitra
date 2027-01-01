@@ -860,6 +860,12 @@ ThumbImageProvider *Backend::createImageProvider() {
     return provider;
 }
 
+void Backend::detachImageProvider() {
+    if (m_imageProvider)
+        m_imageProvider->stop();
+    m_imageProvider = nullptr;
+}
+
 MapTileProvider *Backend::createMapTileProvider() {
     auto *provider = new MapTileProvider();
     m_mapTileProvider = provider;
@@ -875,6 +881,8 @@ void Backend::detachMapTileProvider() {
         m_info->setBasemap(nullptr);
     if (m_mapController)
         m_mapController->setTileProvider(nullptr);
+    if (m_mapTileProvider)
+        m_mapTileProvider->stop();
     m_mapTileProvider = nullptr;
 }
 

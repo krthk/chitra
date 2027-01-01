@@ -67,6 +67,10 @@ public:
     // Shared lazily-loaded Basemap instance (for screen-space labels, search, reverse geocoding).
     Basemap *basemap() const { return m_basemap.get(); }
 
+    // Draws nothing more, and returns once no thread is drawing. Called before the window goes: the engine's image reader
+    // can leave the last responses it asked for behind, and each holds the provider, so it may never be destroyed.
+    void stop();
+
     // Drops decoded tile cache AND unloads the basemap index/labels (0 idle RSS).
     void clearMemoryCache();
 
