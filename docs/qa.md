@@ -148,7 +148,8 @@ archive.archlinux.org. The floating `archlinux:base` image moves, so which packa
 be downgraded to the snapshot moves too; the setup step logs how many packages the
 cache lacked, and a push to `master` saves a new cache whenever it was missing any
 ([what is cached](qa-performance.md#ci-caches)).
-If setup fails, the next step probes the archive and logs the HTTP status and timings.
+A download that stalls is tried twice more before setup fails. Then the next step probes the
+archive and logs the HTTP status and timings.
 
 Locally the image is built with podman (docker works too) from `ci/Containerfile` and
 tagged by the contents of `ci/`. The checkout is mounted at its own path, so
