@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 from urllib.parse import parse_qs, urlparse
 
+from pydantic import ValidationError
+from pyicloud.common.cloudkit.models import CKErrorItem, CKLookupResponse, CKRecord
 from pyicloud.services.photos.service import PhotoAsset
 
 from .db import AssetDetails, AssetFace, AssetRow, FaceCropRow, LibraryMember, PersonRow, compute_local_day
@@ -519,6 +521,44 @@ BURST_KEYS = ["burstId", "burstFlags", "isDeleted", "isExpunged", "isSparsePriva
 def _burst_id(asset_rec: Any) -> str:
     raw = _field_val(asset_rec, "burstId")
     return raw if isinstance(raw, str) else ""
+
+
+class UnreadableRecord(CKErrorItem):
+    """In the place of a record that pyicloud can't parse. Its type isn't called ``recordType``, as a reader
+    that picks records by their type would take this for a whole one without its fields."""
+
+    serverErrorCode: str = "UNREADABLE"  # iCloud has no such code
+    kind: str = ""
+
+
+def readable_records(records: Iterable[Any]) -> list[Any]:
+    """The records of an answer as pyicloud parses them, each by itself: it refuses a whole answer for one
+    that it can't parse (#974), which is an UnreadableRecord here."""
+    parsed: list[Any] = []
+    for raw in records:
+        try:
+            parsed += CKLookupResponse.model_validate({"records": [raw]}).records
+        except ValidationError:
+            values = raw if isinstance(raw, dict) else {}
+            name, kind, code = (value if isinstance(value := values.get(key), str) else None
+                                for key in ("recordName", "recordType", "serverErrorCode"))
+            # An error entry stays one: a throttle means to ask again, not to pass the record over.
+            parsed.append(CKErrorItem(recordName=name, serverErrorCode=code) if code else
+                          UnreadableRecord(recordName=name, kind=kind or "", reason=_why_unreadable(raw)))
+    return parsed
+
+
+def _why_unreadable(raw: Any) -> str:
+    """Which part of the record pyicloud can't parse, without what it holds."""
+    fields = raw.get("fields") if isinstance(raw, dict) else None
+    each = [(f"{name}: ", {**raw, "fields": {name: value}}) for name, value in fields.items()] \
+        if isinstance(fields, dict) else []
+    for field, record in [*each, ("", raw)]:  # an error in a field doesn't say which one it is
+        try:
+            CKRecord.model_validate(record)
+        except ValidationError as exc:
+            return field + str(exc.errors(include_url=False, include_context=False, include_input=False)[0]["msg"])
+    return ""
 
 
 def _burst_frames(records: Iterable[Any]) -> dict[str, tuple[str, int]]:

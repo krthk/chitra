@@ -381,12 +381,13 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
     def test_a_throttled_record_in_an_exports_lookup_holds_the_lookup_after_it(self) -> None:
         """CloudKit throttles one record inside a 200 answer, through pyicloud's own session and client:
         exports wait from then on, so the lookup of a photo's new master record (the catalog has an old
-        one) waits too. A throttle of the photo's own master is its own (review of #850)."""
+        one) waits too. A throttle of the photo's own master is its own (review of #850). So it is beside a
+        record that makes pyicloud refuse the answer (#974)."""
         names = ["ASKED", "STALE", "BUSY"]
         stamp = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
-        for throttled, own in (("BUSY", False), ("M_ASKED", True)):
-            with self.subTest(throttled=throttled):
-                if own:  # afresh
+        for throttled, own, bad in (("BUSY", False, ""), ("M_ASKED", True, ""), ("BUSY", False, "M_BUSY"), ("M_ASKED", True, "BUSY")):
+            with self.subTest(throttled=throttled, bad=bad):
+                if own or bad:  # afresh
                     self.doCleanups()
                     self.setUp()
                 self.srv.db.upsert_asset_batch([dataclasses.replace(
@@ -397,12 +398,14 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
                 self.srv._auth_ready.clear()  # the download workers take nothing: the lookup runs here
                 answer = self.hosts.answer
 
-                def throttle(request: Any, throttled: str = throttled, answer: Any = answer) -> tuple[int, bytes]:
+                def throttle(request: Any, throttled: str = throttled, bad: str = bad, answer: Any = answer) -> tuple[int, bytes]:
                     status, body, *headers = answer(request)
                     if str(request.url).endswith("/records/lookup"):
                         reply = json.loads(body)
                         reply["records"] = [{"recordName": r["recordName"], "serverErrorCode": "THROTTLED"}
-                                            if r["recordName"] == throttled else r for r in reply["records"]]
+                                            if r["recordName"] == throttled else
+                                            r | {"fields": "not fields"} if r["recordName"] == bad else r
+                                            for r in reply["records"]]
                         body = json.dumps(reply).encode()
                     return status, body, *headers
 

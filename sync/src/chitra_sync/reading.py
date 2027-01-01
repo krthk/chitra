@@ -26,7 +26,14 @@ import requests
 import urllib3.exceptions
 from pydantic import ValidationError
 from pyicloud.common.cloudkit.errors import retry_after_of, status_of
-from pyicloud.common.cloudkit.models import CKRecord, CKTombstoneRecord, CKZoneChangesZoneReq, CKZoneID, CKZoneIDReq
+from pyicloud.common.cloudkit.models import (
+    CKRecord,
+    CKTombstoneRecord,
+    CKZoneChangesZone,
+    CKZoneChangesZoneReq,
+    CKZoneID,
+    CKZoneIDReq,
+)
 from pyicloud.exceptions import (
     PyiCloudAPIResponseException,
     PyiCloudAuthRequiredException,
@@ -60,6 +67,7 @@ from .records import (
     PEOPLE_KEYS,
     SHARED_LIBRARY_ZONES,
     SHARE_RECORD,
+    UnreadableRecord,
     _asset_details,
     _asset_record_kinds,
     _asset_to_row,
@@ -81,6 +89,7 @@ from .records import (
     _parse_relation_record_name,
     _person_row,
     _rendered_key,
+    readable_records,
 )
 from . import recording
 from .redact import redact_text
@@ -226,6 +235,53 @@ def _zone_id_req(lib: Any, zone_name: str) -> CKZoneIDReq:
     return CKZoneIDReq(**(getattr(lib, "zone_id", None) or {"zoneName": zone_name}))
 
 
+def _refused_answer(exc: Exception) -> dict[str, Any]:
+    """The answer that pyicloud refused because it can't parse it; empty if the request failed otherwise."""
+    answer = getattr(exc, "payload", None)
+    parsing = any(isinstance(err, ValidationError) for err in _exc_chain(exc))
+    return answer if parsing and isinstance(answer, dict) else {}
+
+
+def _lookup_records(client: Any, record_names: list[str], zone_id: CKZoneIDReq, **asks: Any) -> list[Any]:
+    """records/lookup, with an UnreadableRecord for each record that pyicloud can't parse (#974)."""
+    try:
+        return list(getattr(client.lookup(record_names=record_names, zone_id=zone_id, **asks), "records", None) or ())
+    except Exception as exc:
+        records = _refused_answer(exc).get("records")
+        if not isinstance(records, list):
+            raise
+        return readable_records(records)
+
+
+def _refused_page(exc: Exception) -> CKZoneChangesZone | None:
+    """The page of changes/zone that pyicloud refused for a record; None if that isn't why it failed."""
+    try:
+        zone = _refused_answer(exc)["zones"][0]
+        records = zone["records"]
+        page = CKZoneChangesZone.model_validate({**zone, "records": []})
+        # Without a list, nobody knows what changed: the position must not move past it.
+        return page.model_copy(update={"records": readable_records(records)}) if isinstance(records, list) else None
+    except (LookupError, TypeError, ValidationError):
+        return None
+
+
+def _change_pages(lib: Any, since: str | None, **asks: Any) -> Iterator[CKZoneChangesZone]:
+    """The pages of changes/zone after ``since``, with an UnreadableRecord for each record that pyicloud
+    can't parse (#974). It reads no further after such a page, so the next request is ours."""
+    while True:
+        try:
+            yield from _all_photos(lib)._client.iter_changes(
+                zone_req=CKZoneChangesZoneReq(zoneID=CKZoneID(**lib.zone_id), syncToken=since, **asks))
+            return
+        except Exception as exc:
+            if (page := _refused_page(exc)) is None:
+                raise
+        yield page
+        if not page.moreComing:
+            return
+        since = page.syncToken
+
+
 def _record_str(rec: Any, name: str) -> str:
     """An attribute of a record, which pyicloud hands over typed or as iCloud sent it."""
     return str((rec.get(name) if isinstance(rec, dict) else getattr(rec, name, None)) or "")
@@ -246,8 +302,7 @@ def _records_gone(lib: Any, zone_name: str, names: list[str]) -> dict[str, bool]
     gone: dict[str, bool] = {}
     per_request = 2 * LOOKUP_BATCH_ASSETS  # as many names as an asset lookup sends
     for start in range(0, len(names), per_request):
-        response = client.lookup(record_names=names[start:start + per_request], zone_id=zone_id)
-        for rec in getattr(response, "records", None) or ():
+        for rec in _lookup_records(client, names[start:start + per_request], zone_id):
             name, error = str(getattr(rec, "recordName", "")), getattr(rec, "serverErrorCode", None)
             if (getattr(rec, "deleted", False) is True  # a tombstone
                     or error == "NOT_FOUND"
@@ -268,16 +323,15 @@ def _zone_changes(lib: Any, since: str) -> Iterator[tuple[str, str, bool, bool, 
     they say of it isn't a whole record.
 
     An error entry in a record's place has no type either, and brings nothing: the record changed,
-    and only a lookup can tell how. One without a name is left out.
+    and only a lookup can tell how. So it is for a record that pyicloud can't parse, but that one has its
+    type. One without a name is left out.
 
     pyicloud's ``lib.iter_changes`` reads the same pages but drops the records' fields, and every
     error entry. Like it, this sets ``lib.current_sync_token`` to each page's token as the page
     arrives, an empty page's too.
     """
-    pages = _all_photos(lib)._client.iter_changes(zone_req=CKZoneChangesZoneReq(
-        zoneID=CKZoneID(**lib.zone_id), syncToken=since, reverse=False))
     last: dict[str | None, CKRecord | None] = {}  # by name, what the page says last; None if not whole
-    for page in pages:
+    for page in _change_pages(lib, since, reverse=False):
         token = page.syncToken
         lib.current_sync_token = token
         before, last = last, {rec.recordName: rec if _has_row_fields(rec) else None for rec in page.records}
@@ -290,7 +344,8 @@ def _zone_changes(lib: Any, since: str) -> Iterator[tuple[str, str, bool, bool, 
                 yield (rec.recordName, rec.recordType, bool(rec.deleted),
                        bool(_field_val(rec, "isSparsePrivateRecord", 0)), token, brought)
             elif rec.recordName:
-                yield rec.recordName, "", isinstance(rec, CKTombstoneRecord), False, token, {}
+                kind = rec.kind if isinstance(rec, UnreadableRecord) else ""
+                yield rec.recordName, kind, isinstance(rec, CKTombstoneRecord), False, token, {}
 
 
 class _RecentIds:
@@ -623,6 +678,7 @@ class CloudKitReading:
         cache: bool = True,
         strict: bool = False,
         have: dict[str, Any] | None = None,
+        unreadable: dict[str, str] | None = None,
         stopping: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Look up each ``(asset_id, master_id)`` and its master, LOOKUP_BATCH_ASSETS assets a request.
@@ -634,6 +690,9 @@ class CloudKitReading:
         A failed lookup is logged and its assets are missing from the result, except an
         auth or network error, which is raised. With ``strict`` every failure is raised: the caller
         needs to tell "not in iCloud any more" from "could not ask".
+
+        ``unreadable`` gets the assets missing from the result because pyicloud can't parse their record
+        or their master's, with what is wrong with it. That is no failure: asking again brings no more.
         """
         if not items:
             return {}
@@ -657,16 +716,17 @@ class CloudKitReading:
                 unknown.append((aid,))
 
         found: dict[str, Any] = {}
+        master_of = {aid: mid for aid, *mids in known for mid in mids}
+        bad: dict[str, str] = {}  # the records that can't be parsed, by name
 
         def _lookup(names: list[str]) -> list[Any]:
             asked = [n for n in names if n not in have]
             if not asked:
                 return [have[n] for n in names]
-            resp = _retry_transient(
-                lambda: client.lookup(record_names=asked, zone_id=_zone_id_req(lib, zone_name)),
-                stopping=is_stopping,
-            )
-            records = list(getattr(resp, "records", None) or [])
+            records = _retry_transient(
+                lambda: _lookup_records(client, asked, _zone_id_req(lib, zone_name)), stopping=is_stopping)
+            bad.update((rec.recordName, rec.reason) for rec in records
+                       if isinstance(rec, UnreadableRecord) and rec.recordName)
             if strict:
                 # CloudKit can throttle single records inside a successful response.
                 for rec in records:
@@ -694,16 +754,20 @@ class CloudKitReading:
                 try:
                     records = _lookup(names)
                     _store_processed(records)
-                    masters = dict.fromkeys(
-                        _extract_master_ref_name(rec) for rec in records
-                        if getattr(rec, "recordType", None) == "CPLAsset" and rec.recordName not in found)
-                    if missing := [name for name in masters if name and name not in names]:
+                    masters = {rec.recordName: name for rec in records
+                               if getattr(rec, "recordType", None) == "CPLAsset" and rec.recordName not in found
+                               and (name := _extract_master_ref_name(rec))}
+                    master_of |= masters
+                    if missing := [name for name in dict.fromkeys(masters.values()) if name not in names]:
                         _store_processed(records + _lookup(missing))
                 except Exception as exc:
                     if strict or _is_auth_error(exc) or _is_network_error(exc):
                         raise
                     self._log(f"Batched records/lookup failed in {zone_name}: {exc}")
 
+        if unreadable is not None and bad:
+            unreadable |= {aid: bad[name] for aid in dict(items) if aid not in found
+                           for name in (master_of.get(aid), aid) if name in bad}
         return found
 
     def _upsert_asset_batch(self, rows: list[AssetRow], **kwargs: Any) -> tuple[int, int]:
@@ -760,6 +824,19 @@ class CloudKitReading:
     def _record_skip(self, record_type: str, reason: str, record_id: str, detail: str = "") -> None:
         with self._skips_lock:
             recording.skipped(self._run_skips, record_type, reason, record_id, detail)
+
+    def _record_unreadable(self, records: Iterable[Any]) -> None:
+        for rec in records:
+            if isinstance(rec, UnreadableRecord):
+                self._record_skip(rec.kind, "ValidationError", rec.recordName or "", rec.reason or "")
+
+    def _record_missing(self, asset_id: str, unreadable: dict[str, str]) -> None:
+        """Record as skipped a photo that _batch_lookup_assets() didn't bring."""
+        if asset_id in unreadable:
+            self._log(f"Skipping photo {asset_id}: its record can't be read: {unreadable[asset_id]}")
+            self._record_skip("CPLAsset", "ValidationError", asset_id, unreadable[asset_id])
+        else:
+            self._record_skip("CPLAsset", "not_found", asset_id)
 
     def _zone_step(self, how: str, zone_name: str, step: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
         """One step of a run for one zone, timed in the recording. One that raised, ended short
@@ -1195,10 +1272,11 @@ class CloudKitReading:
                 ids = list(changed)
                 known = self.db.lookup_assets_zone_batch(ids)
                 items = [(rid, (known.get(rid) or {}).get("master_id") or None) for rid in ids]
+                unreadable: dict[str, str] = {}
                 resolved = self._batch_lookup_assets(
                     lib, zone_name, items, cache=False, strict=True,
                     have={n: rec for n, rec in brought.items() if rec},
-                    stopping=self._sync_stopping,
+                    unreadable=unreadable, stopping=self._sync_stopping,
                 )
                 if self._sync_stopping():
                     return
@@ -1207,7 +1285,7 @@ class CloudKitReading:
                 for rid in ids:
                     asset = resolved.pop(rid, None)
                     if asset is None:
-                        self._record_skip("CPLAsset", "not_found", rid)
+                        self._record_missing(rid, unreadable)
                         if not changed[rid]:
                             _albums_changed()  # an error entry, and no photo: it could be a new album's
                         continue
@@ -2539,15 +2617,14 @@ class CloudKitReading:
             by_name: dict[str, Any] = {}
             if batch:
                 try:
-                    resp = client.lookup(record_names=list(ask(batch)), zone_id=_zone_id_req(lib, zone_name),
-                                         desired_keys=keys)
+                    records = _lookup_records(client, list(ask(batch)), _zone_id_req(lib, zone_name), desired_keys=keys)
                 except Exception as exc:
                     if not self._sync_lost_session(exc):
                         reason = type(exc).__name__ if private_errors else exc
                         self._log(f"{what} backfill lookup failed in {zone_name}: {reason}")
                     self._ended_short()
                     return
-                for rec in getattr(resp, "records", None) or []:
+                for rec in records:
                     code = getattr(rec, "serverErrorCode", None)
                     if code in RETRYABLE_RECORD_ERRORS:
                         # Before the cursor moves, so the next sync looks this batch up again.
@@ -2556,6 +2633,7 @@ class CloudKitReading:
                         return
                     if not code and not getattr(rec, "deleted", None):  # a tombstone has no fields
                         by_name[str(getattr(rec, "recordName", ""))] = rec
+                self._record_unreadable(records)
                 cursor_rowid = batch[-1][0]
             done = len(batch) < limit
             stored += store(batch, by_name, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
@@ -2642,9 +2720,7 @@ class CloudKitReading:
         deletion) and these fields. Ends early when ``stop`` says so, at a failure and before a
         page with throttled records: the caller stores the position with each page, and a later
         sync goes on from there. The last page is the one without ``moreComing``."""
-        pages = _all_photos(lib)._client.iter_changes(zone_req=CKZoneChangesZoneReq(
-            zoneID=CKZoneID(**lib.zone_id), syncToken=token,
-            desiredRecordTypes=list(record_types), desiredKeys=keys))
+        pages = _change_pages(lib, token, desiredRecordTypes=list(record_types), desiredKeys=keys)
         read = False
         while not stop():
             try:
@@ -2666,6 +2742,7 @@ class CloudKitReading:
                     self._log(f"Reading {what} paused in {zone_name}: {rec.serverErrorCode}")
                     self._ended_short()
                     return
+            self._record_unreadable(page.records)
             self._run_pages += 1
             yield page
             read = True
@@ -2847,14 +2924,14 @@ class CloudKitReading:
         for start in range(0, len(crop_ids), per_request):
             names = crop_ids[start : start + per_request]
             try:
-                resp = client.lookup(record_names=names, zone_id=zone_id, desired_keys=[FACE_CROP_FILE_KEY])
+                records = _lookup_records(client, names, zone_id, desired_keys=[FACE_CROP_FILE_KEY])
             except Exception as exc:
                 if not self._sync_lost_session(exc):
                     self._log(f"Face crop lookup failed in {zone_name}: {exc}")
                 self._hold_face_crops(_throttle_wait_s(exc))
                 fail(*names)
                 break
-            for rec in getattr(resp, "records", None) or ():
+            for rec in records:
                 if (code := getattr(rec, "serverErrorCode", None)) in RETRYABLE_RECORD_ERRORS:
                     fail(str(rec.recordName))
                     self._hold_face_crops(CRAWL_THROTTLE_WAIT_S if code == "THROTTLED" else None)
@@ -3003,25 +3080,8 @@ class CloudKitReading:
         if not named:
             return
 
-        unreadable: set[str] = set()
         gone_rows: list[AssetRow] = []
         gone: set[str] = set()
-
-        def look_up(items: list[tuple[str, str | None]]) -> dict[str, Any]:
-            """The photos in full. One whose record pyicloud can't parse is left out: it refuses the whole
-            answer for it, and would hold up every burst after this page for good."""
-            try:
-                return self._batch_lookup_assets(lib, zone_name, items, cache=False, strict=True, stopping=interrupted)
-            except Exception as exc:
-                if not any(isinstance(err, ValidationError) for err in _exc_chain(exc)):
-                    raise
-                if len(items) == 1:
-                    self._log(f"Skipping burst frame {items[0][0]}: its record can't be read")
-                    self._record_skip("CPLAsset", "ValidationError", items[0][0], str(exc))
-                    unreadable.add(items[0][0])
-                    return {}
-            half = len(items) // 2
-            return look_up(items[:half]) | look_up(items[half:])
 
         for page in self._changed_pages(zone_name, lib, state.bursts_sync_token, ["CPLAsset"], BURST_KEYS,
                                         what="bursts", stop=interrupted,
@@ -3034,9 +3094,12 @@ class CloudKitReading:
             # in the other library or not as hidden or favorite as it is, and a deleted one that it shows.
             wrong = (binned & live.keys()) | {rec.recordName for rec in page.records if rec.recordName in frames
                                               and live.get(rec.recordName) != _favorite_and_hidden(rec)}
+            unreadable: dict[str, str] = {}
             try:
-                found = look_up([(rec.recordName, _extract_master_ref_name(rec)) for rec in page.records
-                                 if rec.recordName in wrong])
+                found = self._batch_lookup_assets(
+                    lib, zone_name, [(rec.recordName, _extract_master_ref_name(rec)) for rec in page.records
+                                     if rec.recordName in wrong],
+                    cache=False, strict=True, unreadable=unreadable, stopping=interrupted)
             except Exception as exc:
                 if not self._sync_lost_session(exc):
                     self._log(f"Reading bursts paused in {zone_name}: {exc}")
@@ -3044,8 +3107,8 @@ class CloudKitReading:
                 return
             if interrupted():  # maybe before the last lookup
                 return
-            for asset_id in wrong - found.keys() - unreadable:  # passed over, as by the photos' delta: asking again brings no more
-                self._record_skip("CPLAsset", "not_found", asset_id)
+            for asset_id in wrong - found.keys():  # passed over, as by the photos' delta: asking again brings no more
+                self._record_missing(asset_id, unreadable)
             rows: list[AssetRow] = []
             for asset_id, asset in found.items():
                 try:

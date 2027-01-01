@@ -252,8 +252,8 @@ next batch with the cursor saved, and goes on at the end of that sync. The iClou
 and [faces](#faces-confirmed-in-apple-photos-migration-020) passes come after them, and the one for
 [who added a photo](#who-added-a-shared-library-photo-migration-028) and for
 [bursts](#bursts-migration-029) last. All ask only for the
-fields they read. pyicloud rejects a whole response over one value it can't parse, so an
-unrelated field could otherwise fail the same batch at every sync. Media types show in the
+fields they read. A record with a value that pyicloud can't parse is passed
+over (#974), so an unrelated field could otherwise cost a photo its values. Media types show in the
 sidebar, so their pass still sends `catalog_batch`. The UI reads those like any other batch,
 and the whole view once at the `idle` a pass always stops with, also when it gives way.
 
