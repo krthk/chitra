@@ -1834,6 +1834,44 @@ private slots:
         QCOMPARE(sent().last(), "alb/1 " + second);
     }
 
+    // With changes to iCloud off, the app says so at once, and doesn't keep the files for later.
+    void importSaysThatChangesAreOff() {
+        QVERIFY(makeLibrary());
+        const QString log = m_dataHome.filePath("upload-commands"), photo = m_dataHome.filePath("new.png");
+        QFile::remove(log);
+        {
+            chitra::CatalogDb db(m_dataHome.filePath("chitra/catalog.db"));
+            QVERIFY(db.open());
+            QVERIFY(db.upsertAlbum({"icloud", "alb/1", "PrimarySync", "album", "Alps & Co", "", 0, true, "ok", 1}));
+        }
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(photo));
+        // As the real chitra-sync with writes off: signed in, and no capability.
+        const QString readOnly = fakeSidecar(m_dataHome.path(), "serve(auth_resume=lambda msg: auth())\n", "read-only-sync");
+        QVERIFY(!readOnly.isEmpty());
+        qputenv("CHITRA_ICLOUD_WRITES", "false");
+        const auto restore = qScopeGuard([] { qunsetenv("CHITRA_ICLOUD_WRITES"); });
+        SingleInstance running;
+        QVERIFY(running.claim());
+        chitra::Backend::Options options = chitra::Backend::defaultOptions();
+        QVERIFY(options.dataDir.startsWith(m_dataHome.path()) && options.cacheDir.startsWith(m_dataHome.path()));
+        options.sessionDir = m_dataHome.filePath("session");
+        options.syncExecutable = readOnly;
+        options.autoStartICloud = true;
+        chitra::Backend backend(options);
+        backend.serve(&running);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.authState(), QStringLiteral("authenticated"), 15000);
+        for (const QStringList &args : {QStringList{"import", photo}, QStringList{"import", photo, "--album", "alb/1"}}) {
+            backend.clearNotice();
+            auto process = chitraCli(args);
+            QTRY_VERIFY_WITH_TIMEOUT(ended(*process), 15000);
+            QCOMPARE(process->exitCode(), 0);
+            QTRY_VERIFY_WITH_TIMEOUT(backend.errorMessage().startsWith("Changes to iCloud are off."), 15000);
+        }
+        QVERIFY(!QFile::exists(log));
+    }
+
     // With no app running it starts one, which adds the files once it is connected and has read its albums.
     void importStartsTheApp() {
         QVERIFY(makeLibrary());

@@ -3582,10 +3582,11 @@ bool Backend::isConnecting() const {
 // A Chitra that `chitra import` started has neither a connection nor its albums yet. Once it has, or can't have
 // them, the files go the way of a drop, which also says what is wrong.
 void Backend::importWaiting() {
-    if (!m_uploads || m_importsWaiting.isEmpty() || (!canUpload() && isConnecting()))
+    const bool connecting = isConnecting() && m_icloudWrites; // with writes off there is nothing to wait for
+    if (!m_uploads || m_importsWaiting.isEmpty() || (!canUpload() && connecting))
         return;
     // Albums take files only once the libraries are open, later than the library itself does.
-    const bool albumsReady = m_albumsRead && (canAlbums() || canPostFiles() || !isConnecting());
+    const bool albumsReady = m_albumsRead && (canAlbums() || canPostFiles() || !connecting);
     for (const auto &[files, album] : std::exchange(m_importsWaiting, {})) {
         if (!album.isEmpty() && !albumsReady)
             m_importsWaiting.push_back({files, album});
