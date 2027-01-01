@@ -241,6 +241,11 @@ private:
     void closeLink();
     void sendCommand(const QString &cmd, const QJsonObject &extra = {});
     int ask(const QString &cmd, const QJsonObject &args); // the same; returns the id its answer carries
+    // Thumbnails are asked for and given up one by one as tiles scroll past, so those of a frame go out together,
+    // each as it was last wanted. Any other command sends them first: the server hears everything in order.
+    enum class ThumbWish { Cancelled, Normal, High };
+    void wishForThumbs(const QStringList &assetIds, ThumbWish wish);
+    void sendThumbWishes();
     void sendResume();
     void setAuthState(const QString &state); // without a hint
     bool canWrite(bool capability) const;
@@ -262,6 +267,9 @@ private:
     std::unique_ptr<QSocketNotifier> m_reader;
     std::unique_ptr<QSocketNotifier> m_writer;
     QByteArray m_unsent; // every command, until the welcome
+    QStringList m_wishedThumbs; // in the order asked
+    QHash<QString, ThumbWish> m_thumbWishes;
+    QTimer m_thumbWishTimer;
     QByteArray m_received;
     QProcess m_starter;
     QByteArray m_starterOut[2]; // stdout, stderr
