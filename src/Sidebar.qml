@@ -275,7 +275,8 @@ Rectangle {
         }
         function openMenu(x, y, fromKeyboard) {
             const count = modelData.itemCount || 0
-            if (!isFolder && (count > 0 || (!shared && backend.canAlbums))) {
+            const canChange = shared ? modelData.canPost && backend.canPostFiles && backend.canUpload : backend.canAlbums
+            if (!isFolder && (count > 0 || canChange)) {
                 const p = mapToItem(null, x, y)
                 root.albumMenuRequested(modelData.sourceId, modelData.albumId, modelData.title, count, shared, p.x, p.y,
                                         fromKeyboard ? albumRow : null)

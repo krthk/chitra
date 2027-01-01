@@ -96,7 +96,8 @@ iCloud may be settling the last post.
 ## Deleting an album
 
 **Delete Album…** in the menu of a user album's sidebar row asks in `DeleteAlbumSheet.qml`, then
-`Backend::deleteAlbum()` sends one `album_delete` (#672). Folders and Shared Albums have no menu.
+`Backend::deleteAlbum()` sends one `album_delete` (#672). Folders have no menu.
+A Shared Album's menu has Export Album…, and the ways to add files while it takes the user's posts (Q74).
 The album stays in the sidebar until iCloud confirms, then leaves it, and the Library takes its
 place if it was open; Back and Forward skip an album that isn't in the list. If the sidecar stops or
 the user signs out before the answer, the message says to check. The sidecar keeps a stale listing from
