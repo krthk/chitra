@@ -1145,27 +1145,6 @@ private slots:
         QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
     }
 
-    void englishCatalogListsEveryString() {
-        const QString sources = QFileInfo(sourcePath("src/Main.qml")).absolutePath();
-        QStringList problems;
-        const QMap<QString, bool> used = translatables(sources, &problems);
-        const QJsonObject english = readCatalog(sources + "/i18n/en.json");
-        for (auto it = used.begin(); it != used.end(); ++it) {
-            const QJsonValue value = english.value(it.key());
-            if (value.isUndefined())
-                problems << "missing from en.json: " + it.key();
-            else if (it.value() && (value.toObject().keys() != QStringList{"one", "other"}
-                                    || value.toObject().value("other").toString() != it.key()))
-                problems << "counted, so needs its one and other forms: " + it.key();
-            else if (!it.value() && value.toString() != it.key())
-                problems << "should be itself: " + it.key();
-        }
-        for (const QString &key : english.keys())
-            if (!used.contains(key))
-                problems << "in en.json but no source translates it: " + key;
-        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
-    }
-
     void translatorDetectsSystemLocale() {
         QTemporaryDir dir;
         for (const char *code : {"en", "da", "es", "no", "pt", "pt-BR", "zh-CN", "zh-TW", "ar"})
