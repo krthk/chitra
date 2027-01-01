@@ -1737,6 +1737,13 @@ private slots:
         QCOMPARE(ui.window->visibility(), visibilityBefore);
         QCOMPARE(ui.backend->focusedIndex(), 0);
         QTRY_COMPARE(ui.window->activeFocusItem(), focusBefore.data());
+        // A frame drawn before the window has its old size back fits the columns to the fullscreen width, and
+        // they change again once the width rests: a click before that can land on another photo.
+        auto *gridArea = named(ui.root, "gridArea");
+        auto *widthTimer = gridArea->findChild<QObject *>("widthSettleTimer");
+        QVERIFY(widthTimer);
+        QTRY_VERIFY(ui.root->size().toSize() == ui.window->size() && !widthTimer->property("running").toBool()
+                    && !gridArea->property("zoomBusy").toBool());
         ui.verifyTileRenderedColor("icloud|s0", isRedPixel, "red s0 tile");
         // Nobody picked the last slide, so Ctrl+click doesn't take it along (#671).
         click(ui.window, ui.visibleTile("icloud|s1"), Qt::ControlModifier);
