@@ -40,6 +40,7 @@ spec.loader.exec_module(chitra_index)
 # own environment has (its script header); CMakeLists.txt runs that suite with a Python that has it.
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 name_all_faces = chitra_index.name_all_faces
+gpu_problem = chitra_index.gpu_problem
 if os.environ.get("INDEX_NAMES") != "1":
     chitra_index.name_all_faces = lambda db, faces, args, report=None: None
 
@@ -47,6 +48,18 @@ if os.environ.get("INDEX_NAMES") != "1":
 def naming() -> mock._patch:
     """The worker names the faces, in this process."""
     return mock.patch.object(chitra_index, "name_all_faces", name_all_faces)
+
+
+def nvidia(capability: tuple[int, int] | None, version: int = 13000) -> mock._patch:
+    """A computer whose NVIDIA driver says this of its GPU; None: that call fails."""
+    def give(value):
+        return lambda out, *_: setattr(out._obj, "value", value) or 0
+
+    def attribute(out, which, device):
+        return give(capability[{75: 0, 76: 1}[which]])(out) if capability else 1
+    driver = mock.Mock(cuInit=lambda flags: 0, cuDeviceGetCount=give(1), cuDriverGetVersion=give(version),
+                       cuDeviceGet=give(0), cuDeviceGetAttribute=attribute)
+    return mock.patch.object(chitra_index.ctypes, "CDLL", return_value=driver)
 
 
 def vector(text: str) -> bytes:

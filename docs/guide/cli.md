@@ -207,7 +207,7 @@ $ chitra search --like AbC123 --kind photo
 
 It needs [uv](https://docs.astral.sh/uv/), which the Arch package and the installer bring. The first run
 downloads the models (795 MB) and the software that runs it: 380 MB, and with an NVIDIA GPU
-(driver 580 or newer) another 2.4 GB. **Your photos and what you search for never leave
+(a GTX 16 or RTX 20 series card or newer, with driver 580 or newer) another 2.4 GB. **Your photos and what you search for never leave
 this computer**. The app does [the same by itself](#getting-search-ready) while it is open, unless you turn that off.
 
 | Command | What it does |

@@ -87,6 +87,9 @@ READER_DEPENDENCIES = ["numpy==2.5.5", "onnxruntime-gpu[cuda,cudnn]==1.32.0", "p
                        "tokenizers==0.22.2"]
 EXCLUDE_NEWER = "2026-12-23T00:00:00Z"
 MIN_CUDA_VERSION = 13000  # what onnxruntime-gpu 1.32 is built for: driver 580 or newer
+# The oldest GPUs it has code for, GTX 16 and RTX 20: CUDA 13 dropped those before, and cmake_linux_x64_cuda_archs in
+# onnxruntime's py-cuda13-packaging-pipeline.yml starts at 75.
+MIN_COMPUTE_CAPABILITY = (7, 5)
 GPU_ENV_MARKER = "CHITRA_INDEX_GPU_RUNTIME"
 GPU_MEMORY_LIMIT = 2 << 30
 READER_THREADS = 4  # few_threads(): the fastest measured, for text and for faces
@@ -860,6 +863,7 @@ class Session:
 # --- the GPU runtime -------------------------------------------------------------------------
 
 OLD_DRIVER = "the NVIDIA driver is older than version 580"
+OLD_GPU = "the NVIDIA GPU is older than the GTX 16 and RTX 20 series"
 
 
 def gpu_problem() -> str | None:
@@ -873,6 +877,12 @@ def gpu_problem() -> str | None:
         return "no usable NVIDIA GPU"
     if cuda.cuDriverGetVersion(ctypes.byref(version)) != 0 or version.value < MIN_CUDA_VERSION:
         return OLD_DRIVER
+    device, major, minor = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+    # CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR and _MINOR. A GPU that doesn't say gets its chance.
+    if cuda.cuDeviceGet(ctypes.byref(device), 0) == 0 and cuda.cuDeviceGetAttribute(ctypes.byref(major), 75, device) == 0 \
+            and cuda.cuDeviceGetAttribute(ctypes.byref(minor), 76, device) == 0 \
+            and (major.value, minor.value) < MIN_COMPUTE_CAPABILITY:
+        return OLD_GPU
     return None
 
 
@@ -2752,7 +2762,7 @@ READER_SPARE_DISK = 300_000_000
 def reader_problem(reader) -> tuple[str, str] | None:
     """Why the reader can't ever run on this computer: a code for `reader status`, and in words."""
     if problem := gpu_problem():
-        return "old_driver" if problem == OLD_DRIVER else "no_gpu", problem
+        return {OLD_DRIVER: "old_driver", OLD_GPU: "old_gpu"}.get(problem, "no_gpu"), problem
     memory = gpu_memory()
     if memory and memory[1] < reader.gpu_memory + READER_SPARE_MEMORY:
         return "gpu_memory", "the GPU has too little memory"

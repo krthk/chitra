@@ -20,7 +20,7 @@ otherwise contact Microsoft. The worker is the only one that writes
   first `build` downloads it (756 MB), and the face models below (39 MB); nothing uses the network after that. Once it is
   there, the build removes the folders of the models used before it (`RETIRED_MODELS`). The smaller
   int8 weights are not an option: they push expected photos out of the top results.
-- **GPU:** `build` runs on an NVIDIA GPU with driver 580 or newer, and otherwise on the CPU;
+- **GPU:** `build` runs on an NVIDIA GPU of the GTX 16 or RTX 20 series or newer (`MIN_COMPUTE_CAPABILITY`) with driver 580 or newer, and otherwise on the CPU;
   other vendors' GPUs are not supported. The script declares the CPU runtime (380 MB). When
   there is a usable GPU, `build` restarts itself on a second dependency set with CUDA
   (2.4 GB), so machines without one never download it. If that can't be installed, or CUDA
@@ -302,7 +302,7 @@ yet: these are the worker's commands for it. `share/index/chitra_reader.py`, bes
 it; only `reader get` and `check` import that, so the other commands load nothing for it.
 
 - **Model:** Qwen3-VL-Reranker-2B (Apache 2.0), `Reader` in the worker, pinned to a revision and checksums.
-- **GPU only:** an NVIDIA GPU with driver 580 or newer and 4.5 GB of memory in all. A processor takes seconds a photo, so
+- **GPU only:** an NVIDIA GPU that `build` could use too, with 4.5 GB of memory in all. A processor takes seconds a photo, so
   the reader never falls back to it: whatever goes wrong with the GPU is an error. It was tried on one card, an RTX 4060 Ti.
 - **Packages:** `READER_DEPENDENCIES`, a set of its own beside the GPU runtime of `build`, whose packages it shares in uv's
   cache: what it adds, for `onnx` and `tokenizers`, is a 15 MB download. `reader get` downloads them when needed. `check`
@@ -338,7 +338,7 @@ it; only `reader get` and `check` import that, so the other commands load nothin
 
 | Command | Prints with `--json` (`reader get`: `--json-progress`) |
 |---|---|
-| `reader status` | `{"usable", "reason", "ready", "missing_bytes", "runtime_downloaded"}`. `reason` says why this computer can't use it: `no_gpu`, `old_driver`, `gpu_memory` (too little in all), or null. `missing_bytes`: what is still to download of the model, without what an interrupted download left; the weights count again when `ready.json` names another graph. `runtime_downloaded`: its packages start without the network |
+| `reader status` | `{"usable", "reason", "ready", "missing_bytes", "runtime_downloaded"}`. `reason` says why this computer can't use it: `no_gpu`, `old_driver`, `old_gpu` (CUDA 13 doesn't support it), `gpu_memory` (too little in all), or null. `missing_bytes`: what is still to download of the model, without what an interrupted download left; the weights count again when `ready.json` names another graph. `runtime_downloaded`: its packages start without the network |
 | `reader get` | Gets it ready, at a lower priority as `build`. Events as of `build`: `gpu_runtime_download`, `download`, `start` and `progress` (`stage` `reader`, in layers of the model, on the `provider` `cpu`), and last `done` with `self_check`, the two answers; null when it was ready. It first looks for room on the disk, 6.8 GB for all of it |
 | `check --text T [SOURCE:]ID...` | `{"p": [0.93, null]}`, in the order asked |
 | `check --serve` | The same for each line `{"text": T, "photos": [ID, ...]}` it reads from standard input. It loads the model at once, before the first line, and ends as [`embed --serve`](#the-description-helper-561) does: when its input closes, after 90 seconds without a line, with an error, or by SIGTERM |

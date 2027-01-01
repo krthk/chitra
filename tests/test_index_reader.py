@@ -17,7 +17,7 @@ import types
 import unittest
 from unittest import mock
 
-from index_worker import ROOT, WORKER, FakeChecker, WorkerTest, chitra_index, model_file
+from index_worker import ROOT, WORKER, FakeChecker, WorkerTest, chitra_index, gpu_problem, model_file, nvidia
 
 GB = 1 << 30
 WEIGHTS, TOKENIZER = FakeChecker.contents["model.safetensors"], FakeChecker.contents["tokenizer.json"]
@@ -384,6 +384,19 @@ class ReaderTest(WorkerTest):
             self.memory.return_value = memory
             chitra_index.gpu_runtime_downloaded.side_effect = [True]
             self.assertEqual(self.reader_status()["reason"], None)
+
+    def test_a_gpu_that_cuda_no_longer_supports_downloads_nothing(self):
+        chitra_index.gpu_problem.side_effect = gpu_problem
+        for capability, version, reason in (((7, 0), 13000, "old_gpu"), ((6, 1), 13000, "old_gpu"), ((6, 1), 12080, "old_driver"),
+                                            ((7, 5), 13000, None), ((8, 0), 13000, None), (None, 13000, None)):
+            with self.subTest(capability=capability, version=version), nvidia(capability, version):
+                self.assertEqual(self.reader_status()["reason"], reason)
+                if reason:
+                    self.assertFails("gpu_unavailable", "reader", "get", "--json-progress")
+                    self.assertFails("gpu_unavailable", "check", "--text", "1 0 0 0", "p", "--json")
+                    self.assertEqual((self.hub.asked, self.files()), ([], set()))
+        with nvidia(None):  # it doesn't say
+            self.get()
 
     def test_a_gpu_that_fails_is_an_error_and_never_the_processor(self):
         self.get()

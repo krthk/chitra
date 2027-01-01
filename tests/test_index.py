@@ -20,7 +20,7 @@ import types
 import unittest
 from unittest import mock
 
-from index_worker import ROOT, WORKER, FakeImages, FakeModel, FakeReader, WorkerTest, chitra_index, vector
+from index_worker import ROOT, WORKER, FakeImages, FakeModel, FakeReader, WorkerTest, chitra_index, gpu_problem, nvidia, vector
 
 
 class IndexTest(WorkerTest):
@@ -95,6 +95,19 @@ class IndexTest(WorkerTest):
             self.assertEqual((code, [event["message"] for event in events if event["event"] == "warning"]),
                              (0, [f"{reason}, using the CPU"]))
         execve.assert_called_once()
+
+    def test_a_build_leaves_an_old_gpu_or_driver_alone(self):
+        """It uses the processor, without a word and without downloading the GPU runtime."""
+        chitra_index.gpu_problem.side_effect = gpu_problem
+        self.patch(FakeModel, "gpu_runtime", new=True)
+        restart = self.patch(chitra_index, "restart_on_gpu_runtime", return_value="tried")
+        for capability, version, tried in (((6, 1), 13000, 0), ((8, 0), 12080, 0), ((7, 5), 13000, 1), (None, 13000, 1)):
+            with self.subTest(capability=capability, version=version), nvidia(capability, version):
+                restart.reset_mock()
+                self.library.add(f"{capability} {version}", b"1 0 0 0")
+                code, events = self.run_worker("build", "--json-progress")
+                self.assertEqual((code, len([event for event in events if event["event"] == "warning"])), (0, tried))
+                self.assertEqual(restart.call_count, tried)
 
     def test_status_says_whether_the_gpu_runtime_is_here(self):
         self.assertIs(self.status()["gpu_runtime_downloaded"], False)  # no GPU
