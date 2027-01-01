@@ -259,9 +259,10 @@ public:
 
     // Ownership transfers to QQmlEngine::addImageProvider.
     ThumbImageProvider *createImageProvider();
-    void detachImageProvider() { m_imageProvider = nullptr; }
+    // Before the engine that owns it goes: the provider's threads are done once this returns.
+    void detachImageProvider();
     MapTileProvider *createMapTileProvider();
-    void detachMapTileProvider();
+    void detachMapTileProvider(); // likewise
     FaceImageProvider *createFaceImageProvider() const;
     qint64 decodedImageCacheBytes() const;
 

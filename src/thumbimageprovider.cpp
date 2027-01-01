@@ -399,9 +399,21 @@ ThumbImageProvider::ThumbImageProvider(CatalogDb *db, CacheManager *cache,
     m_pool.setMaxThreadCount(qBound(2, QThread::idealThreadCount() / 2, 6));
 }
 
-ThumbImageProvider::~ThumbImageProvider() {
-    m_pool.clear();
+ThumbImageProvider::~ThumbImageProvider() { stop(); }
+
+void ThumbImageProvider::stop() {
+    {
+        QWriteLocker lock(&m_stopLock);
+        m_stopped = true;
+        prefetchDisplay(QString(), {});
+        m_pool.clear();
+    }
     m_pool.waitForDone();
+}
+
+bool ThumbImageProvider::stopped() const {
+    QReadLocker lock(&m_stopLock);
+    return m_stopped;
 }
 
 void ThumbImageProvider::setThumbnailBudget(qint64 bytes) {
@@ -637,6 +649,14 @@ void ThumbImageProvider::readAhead(const DisplayPrefetch &item, const QSize &req
 }
 
 QQuickImageResponse *ThumbImageProvider::requestImageResponse(const QString &id, const QSize &requestedSize) {
+    QReadLocker stopLock(&m_stopLock);
+    if (m_stopped) {
+        auto state = std::make_shared<ResponseState>();
+        auto *response = new AsyncPhotoResponse({}, {}, CacheTier::Thumb, state, {});
+        postToResponse(state, [](AsyncPhotoResponse *resp) { resp->deliver(makePlaceholder(QSize(1, 1), false)); });
+        return response;
+    }
+
     const ImageId parsed = parseImageId(id);
     const QString &tierStr = parsed.tierStr;
     const QString &sourceId = parsed.sourceId;

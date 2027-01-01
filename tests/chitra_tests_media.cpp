@@ -47,6 +47,35 @@ static QByteArray withLabels(QByteArray file, const QByteArray &labels) {
     return file + labels;
 }
 
+// Keeps an image provider's pool at work, on its one thread, until the provider stops: whoever doesn't
+// wait for the pool then is seen not to. One that waits without stopping is let go after a while, to fail.
+template <typename Provider>
+class HeldPool {
+public:
+    HeldPool(const Provider &provider, QThreadPool *pool) : m_pool(pool) {
+        pool->setMaxThreadCount(1);
+        pool->start([this] { m_gate.acquire(); });
+        m_opener.reset(QThread::create([this, &provider] {
+            const QDeadlineTimer deadline(5000);
+            while (!provider.stopped() && !m_over.load() && !deadline.hasExpired())
+                QThread::msleep(1);
+            m_gate.release();
+        }));
+        m_opener->start();
+    }
+    ~HeldPool() {
+        m_over.store(true);
+        m_opener->wait();
+        m_pool->waitForDone();
+    }
+
+private:
+    QThreadPool *m_pool;
+    QSemaphore m_gate;
+    std::atomic<bool> m_over{false};
+    std::unique_ptr<QThread> m_opener;
+};
+
 class MediaTests : public ChitraTestBase {
     Q_OBJECT
 
@@ -1647,6 +1676,34 @@ serve(auth_resume=lambda msg: threading.Thread(target=send, daemon=True).start()
         QCOMPARE(delivered.load(), 4 * 5);
     }
 
+    // As the window goes, the engine's image reader can leave responses behind that hold the provider,
+    // so its destructor can't be what ends the decodes: they use the catalog and the cache, which go next.
+    void detachedThumbnailsAreNoLongerDecoded() {
+        QTemporaryDir dir;
+        auto opts = backendOptions(dir);
+        QCOMPARE(seedCapLibrary(opts.dataDir, opts.cacheDir).size(), 24);
+        chitra::Backend backend(opts, new FakeFilePicker);
+        QTRY_COMPARE(backend.totalCount(), 20);
+        std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
+        HeldPool held(*provider, provider->decodePool());
+        const auto ask = [&] {
+            return std::unique_ptr<QQuickImageResponse>(
+                provider->requestImageResponse(QStringLiteral("thumb/icloud%7Ca2023-1"), QSize(64, 64)));
+        };
+        const auto left = ask(); // as the reader leaves it: neither cancelled nor deleted
+        QSignalSpy leftDone(left.get(), &QQuickImageResponse::finished);
+        backend.detachImageProvider();
+        QCOMPARE(provider->decodePool()->activeThreadCount(), 0);
+        // One asked for after that ends empty, and the one before it was never decoded.
+        const auto late = ask();
+        QSignalSpy lateDone(late.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(lateDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> empty(late->textureFactory());
+        QVERIFY(empty);
+        QCOMPARE(empty->image().size(), QSize(1, 1));
+        QCOMPARE(leftDone.count(), 0);
+    }
+
     // #522: images are looked up through kept statements on a connection of their own. Several
     // threads use it at once (Qt's reader, the decoders), here with chitra-sync's and the
     // app's own writes going on and responses deleted while results are posted. Every image that
@@ -2017,7 +2074,8 @@ serve(auth_resume=lambda msg: threading.Thread(target=send, daemon=True).start()
         backend.openViewer(0);
         auto display = requestImage(provider.get(), "display/icloud%7Cp0?r=0", QSize(2560, 2560));
         QVERIFY(display->errorString().isEmpty());
-        QCOMPARE(provider->displayCacheBytes(), qint64(400 * 300 * 4));
+        QTRY_VERIFY(!backend.viewerReadAheadPending());
+        QCOMPARE(provider->displayCacheBytes(), qint64(2 * 400 * 300 * 4)); // and the next photo, read ahead
         const qint64 thumbsBefore = provider->thumbnailCacheBytes();
         backend.closeViewer();
         QCOMPARE(provider->displayCacheBytes(), qint64(0));
@@ -4237,6 +4295,36 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
         QVERIFY2(last == otherLevel, qPrintable(order.join(' ')));
         // Nearer the view before farther from it.
         QVERIFY2(order.indexOf("dark/4/5/10") < order.indexOf("dark/4/8/5"), qPrintable(order.join(' ')));
+    }
+
+    // As the window goes, the engine's image reader can leave responses behind that hold the provider,
+    // so its destructor can't be what ends the drawing: threads still drew while the process exited.
+    void detachedMapTilesAreNoLongerDrawn() {
+        QTemporaryDir dir;
+        chitra::Backend::Options options;
+        options.dataDir = dir.filePath("data");
+        options.cacheDir = dir.filePath("cache");
+        options.sessionDir = dir.filePath("session");
+        options.syncExecutable = dir.filePath("no-sidecar");
+        options.autoStartICloud = false;
+        chitra::Backend backend(options);
+        std::unique_ptr<chitra::MapTileProvider> provider(backend.createMapTileProvider());
+        HeldPool held(*provider, provider->renderPool());
+        const auto ask = [&](const char *id) {
+            return std::unique_ptr<QQuickImageResponse>(provider->requestImageResponse(QString::fromLatin1(id), QSize(256, 256)));
+        };
+        const auto left = ask("dark/4/8/5"); // as the reader leaves it: neither cancelled nor deleted
+        QSignalSpy leftDone(left.get(), &QQuickImageResponse::finished);
+        backend.detachMapTileProvider();
+        QCOMPARE(provider->renderPool()->activeThreadCount(), 0);
+        // One asked for after that ends empty, and the one before it was never drawn.
+        const auto late = ask("dark/4/9/5");
+        QSignalSpy lateDone(late.get(), &QQuickImageResponse::finished);
+        QTRY_COMPARE(lateDone.count(), 1);
+        std::unique_ptr<QQuickTextureFactory> empty(late->textureFactory());
+        QVERIFY(empty);
+        QCOMPARE(empty->image().size(), QSize(1, 1));
+        QCOMPARE(leftDone.count(), 0);
     }
 
     // A tile whose image went away before a thread was free is not drawn. One asked for again
