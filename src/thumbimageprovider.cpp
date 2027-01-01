@@ -145,7 +145,7 @@ public:
 
 private:
     // Viewer images always; thumbnails and previews only when slow, failed, a placeholder or
-    // downloaded.
+    // downloaded. The others are counted, so that quick ones getting slower shows (#715).
     void record(bool ok, bool placeholder = false) {
         const rec::ImageTier tier = m_state->recRegion          ? rec::ImageTier::Region
             : m_tier == CacheTier::Display ? rec::ImageTier::Display
@@ -153,8 +153,11 @@ private:
                                            : rec::ImageTier::Thumb;
         const int64_t asked = m_state->recAsked;
         if ((tier == rec::ImageTier::Thumb || tier == rec::ImageTier::Preview) && ok
-            && m_state->recFrom != rec::ImageFrom::Download && rec::now() - asked < 30000000)
-            return;
+            && m_state->recFrom != rec::ImageFrom::Download) {
+            rec::load(tier, m_state->recFrom, asked);
+            if (rec::now() - asked < 30000000)
+                return;
+        }
         rec::image(tier, m_state->recFrom, rec::intern(QString(m_sourceId + QLatin1Char('|') + m_assetId)), asked,
                    m_state->recDecode, ok ? m_image.width() : 0, ok ? m_image.height() : 0, ok, placeholder);
     }

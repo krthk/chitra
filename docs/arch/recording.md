@@ -31,7 +31,8 @@ anywhere: the files stay in `$XDG_STATE_HOME/chitra/recording` (`CHITRA_RECORD_D
   is timed twice, from its press if that drew something before the release and from its release, and the longer is
   kept, so the time the button is held never counts); bursts of frames with the late ones; event-loop iterations over 8 ms;
   view, viewer and search changes; the search shelf opening, closing (and why) and the kind of what is picked
-  there; image loads by tier and where they came from; notices, errors, the Diagnostics
+  there; image loads by tier and where they came from (a quick thumbnail or preview is only counted, by how long it
+  took); notices, errors, the Diagnostics
   log and Qt warnings; sync phases; focus; startup milestones; marks (`!`). The exact fields are the comment at the
   top of `src/recorder.h`, which is the contract with the report.
 - **The report:** `python3 scripts/recording_report.py` reads the files and prints Markdown for an agent. It leads with

@@ -294,6 +294,11 @@ def image_times(group: list[Session]) -> dict[str, list[float]]:
         for e in s.of("image"):
             if isinstance(e.get("ms"), (int, float)) and e.get("ok", True) and not e.get("placeholder"):
                 d[f"{e.get('tier', '?')} from {e.get('from', '?')}"].append(float(e["ms"]))
+        # Quick thumbnails and previews have no event of their own, only a count per step of time.
+        for e in s.of("loads"):
+            for step, n in (e.get("ms") or {}).items():
+                lo, hi = (float(edge) for edge in step.split("-"))
+                d[f"{e.get('tier', '?')} from {e.get('from', '?')}, quick ones too"] += [(lo + hi) / 2] * int(n)
     return d
 
 

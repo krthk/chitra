@@ -435,6 +435,31 @@ private slots:
         rec::stop();
     }
 
+    // #715: quick thumbnails and previews are counted by how long they took, without an event each.
+    void quickLoadsAreCounted() {
+        QTemporaryDir dir;
+        QVERIFY(rec::start(dir.path(), {}));
+        const auto ago = [](int ms) { return rec::now() - ms * 1000000LL; };
+        for (int i = 0; i < 1000; ++i)
+            rec::load(rec::ImageTier::Thumb, rec::ImageFrom::Disk, ago(18));
+        rec::load(rec::ImageTier::Thumb, rec::ImageFrom::Disk, ago(600000));
+        rec::load(rec::ImageTier::Preview, rec::ImageFrom::Memory, ago(0));
+        rec::load(rec::ImageTier::Display, rec::ImageFrom::Disk, ago(18)); // has its own event
+        const uint64_t flushes = rec::flushesForTest();
+        rec::flushSoon("test");
+        QTRY_VERIFY(rec::flushesForTest() > flushes);
+        rec::load(rec::ImageTier::Thumb, rec::ImageFrom::Disk, ago(100));
+        rec::stop();
+        QStringList got;
+        for (const QJsonObject &o : withEv(recordedLines(dir.path()), "loads"))
+            got << o.value("tier").toString() + ' ' + o.value("from").toString() + ' '
+                       + QJsonDocument(o.value("ms").toObject()).toJson(QJsonDocument::Compact);
+        // Since the last line, and not in all.
+        QCOMPARE(got, QStringList({R"(thumb disk {"1024-2048":1,"16-24":1000})", R"(preview memory {"0-1":1})",
+                                   R"(thumb disk {"96-128":1})"}));
+        QCOMPARE(withEv(recordedLines(dir.path()), "image").size(), 0);
+    }
+
     // A writer that falls behind loses the oldest events and says how many.
     void overflowCountsDropped() {
         QTemporaryDir dir;
@@ -947,8 +972,15 @@ private slots:
             QCOMPARE(images.value(asset).value("placeholder").toBool(), true);
             QCOMPARE(images.value(asset).value("tier").toString(), QString("thumb"));
         }
-        // A video waiting to upload has no still to show: its stand-in is expected.
+        // A video waiting to upload has no still to show: its stand-in is expected, and counted as a quick load.
         QVERIFY(!images.value("upload|u3").value("placeholder").toBool());
+        const QList<QJsonObject> loads = withEv(recordedLines(recDir), "loads");
+        QCOMPARE(loads.size(), 1);
+        QCOMPARE(loads.first().value("tier").toString(), QString("thumb"));
+        int n = 0;
+        for (const QJsonValue &count : loads.first().value("ms").toObject())
+            n += count.toInt();
+        QCOMPARE(n, 1);
     }
 
     // Frames as bursts: a pause ends one, a slow frame doesn't, a long one goes out in parts.

@@ -52,6 +52,10 @@
 //              h; ok; placeholder: true when a stand-in was shown for a file that couldn't
 //              be decoded (ok is then false). Display and region always, thumb and preview
 //              when slow (30 ms), failed, a placeholder or downloaded
+//   loads      tier: thumb | preview; from: memory | disk; ms: {"16-24": n, …}: how many took how
+//              long, quick ones too, since the last such line (1024-2048 has the slower ones as
+//              well). Written with each flush, so a crash loses those since the last. Only images
+//              that were shown
 //   notice     text, len        error   text, len
 //   log        text, without the Diagnostics log's "[HH:mm:ss] " prefix
 //   qt         level: warning | critical | fatal; category; text (2000 a session, then
@@ -197,6 +201,8 @@ void view(uint32_t view, uint32_t album, bool viewer, int index, uint32_t search
 // placeholder: a stand-in was delivered because the file couldn't be decoded (not ok).
 void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_t decode, int w, int h, bool ok,
            bool placeholder = false);
+// A thumbnail or preview shown from memory or disk: counted by how long it took, which needs no event.
+void load(ImageTier tier, ImageFrom from, int64_t asked);
 void notice(const QString &text);
 void error(const QString &text);
 void log(const QString &text);
