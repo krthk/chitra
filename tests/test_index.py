@@ -20,7 +20,7 @@ import types
 import unittest
 from unittest import mock
 
-from index_worker import ROOT, WORKER, FakeImages, FakeModel, FakeReader, WorkerTest, chitra_index, vector
+from index_worker import ROOT, WORKER, FakeImages, FakeModel, FakeReader, WorkerTest, chitra_index, gpu_problem, nvidia, vector
 
 
 class IndexTest(WorkerTest):
@@ -76,6 +76,38 @@ class IndexTest(WorkerTest):
         with mock.patch.dict(os.environ, {chitra_index.GPU_ENV_MARKER: "1"}):
             self.build()
         self.nice.assert_called_once()
+
+    def test_a_build_restarts_on_the_gpu_runtime_or_says_why_not(self):
+        self.library.add("p", b"1 0 0 0")
+        chitra_index.gpu_problem.return_value = None
+        self.patch(FakeModel, "gpu_runtime", new=True)
+        uv = self.patch(chitra_index, "uv_path", return_value="/uv")
+        run = self.patch(chitra_index.subprocess, "run", return_value=mock.Mock(returncode=0))
+        execve = self.patch(os, "execve", side_effect=chitra_index.Cancelled)  # this process is no more
+        self.assertFails("cancelled", "build", "--json-progress")
+        command = execve.call_args.args[1]
+        self.assertEqual([command[at + 1] for at, arg in enumerate(command) if arg == "--with"], chitra_index.GPU_DEPENDENCIES)
+        self.assertEqual(command[command.index("python"):][:3], ["python", str(WORKER), "build"])
+        run.return_value.returncode = 1
+        for uv.return_value, reason in ((None, "uv not found"), ("/uv", "The GPU runtime couldn't be installed")):
+            self.library.add(reason, b"1 0 0 0")
+            code, events = self.run_worker("build", "--json-progress")
+            self.assertEqual((code, [event["message"] for event in events if event["event"] == "warning"]),
+                             (0, [f"{reason}, using the CPU"]))
+        execve.assert_called_once()
+
+    def test_a_build_leaves_an_old_gpu_or_driver_alone(self):
+        """It uses the processor, without a word and without downloading the GPU runtime."""
+        chitra_index.gpu_problem.side_effect = gpu_problem
+        self.patch(FakeModel, "gpu_runtime", new=True)
+        restart = self.patch(chitra_index, "restart_on_gpu_runtime", return_value="tried")
+        for capability, version, tried in (((6, 1), 13000, 0), ((8, 0), 12080, 0), ((7, 5), 13000, 1), (None, 13000, 1)):
+            with self.subTest(capability=capability, version=version), nvidia(capability, version):
+                restart.reset_mock()
+                self.library.add(f"{capability} {version}", b"1 0 0 0")
+                code, events = self.run_worker("build", "--json-progress")
+                self.assertEqual((code, len([event for event in events if event["event"] == "warning"])), (0, tried))
+                self.assertEqual(restart.call_count, tried)
 
     def test_status_says_whether_the_gpu_runtime_is_here(self):
         self.assertIs(self.status()["gpu_runtime_downloaded"], False)  # no GPU

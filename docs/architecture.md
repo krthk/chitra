@@ -131,7 +131,7 @@ Each subsystem's contracts, schema details, and lifecycle notes live in its own 
 | **Sidecar & Sync Engine** | [docs/arch/sync.md](arch/sync.md) | `chitra` ↔ `chitra-sync` control plane summary, capabilities, mass-delete guard, `catalog_batch` coalescing, initial crawl, `changes/zone`, Recently Deleted, download queue, first-sync discovery order, auth/sync lifecycle diagrams ([full wire spec](sync-protocol.md)) |
 | **Albums** | [docs/arch/albums.md](arch/albums.md) | Album proposals (`chitra propose album`), adding to user & Shared Albums, Shared Library waiting queue, deleting albums, removing photos |
 | **CLI & MCP Server** | [docs/arch/cli-and-mcp.md](arch/cli-and-mcp.md) | Headless CLI reads (`search`, `info`, `albums`, `people`, `stats`), command downloads, reads that sync, MCP server (`chitra mcp`, resources, large-file links) |
-| **Image Index, Search & People** | [docs/arch/image-index.md](arch/image-index.md) | `chitra_index.py` worker contract (SigLIP 2, PP-OCRv6, YuNet/SFace, face naming), description helper, `IndexReader`, in-app search & people, auto-indexing & setup |
+| **Image Index, Search & People** | [docs/arch/image-index.md](arch/image-index.md) | `chitra_index.py` worker contract (SigLIP 2, PP-OCRv6, YuNet/SFace, face naming), description helper, the reader that checks photos, `IndexReader`, in-app search & people, auto-indexing & setup |
 | **Usage Recording** | [docs/arch/recording.md](arch/recording.md) | Opt-in ring buffer (`Q64`), crash recovery, sync & index-after-close sessions, `scripts/recording_report.py` |
 
 ---

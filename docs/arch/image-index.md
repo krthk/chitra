@@ -9,7 +9,7 @@ photos are found by description, by likeness, by the text in them or by who is i
 the app and `chitra-sync` never load or start it by themselves, and it does nothing in the
 background. One command is one process (one of them, [`embed --serve`](#the-description-helper-561), is kept for a while), run as `uv run --script chitra_index.py …`; uv
 installs the dependencies named in the script on first use and starts them offline after.
-Only `build` may download. Everything that asks (`chitra index status`, `chitra search`, an
+Only `build` and [`reader get`](#the-reader-994) may download. Everything that asks (`chitra index status`, `chitra search`, an
 agent's included, and the app) runs it with uv's `--offline`, so it also answers without a
 network: with the runtime not in uv's cache it fails instead. The script switches off onnxruntime's telemetry, which would
 otherwise contact Microsoft. The worker is the only one that writes
@@ -20,7 +20,7 @@ otherwise contact Microsoft. The worker is the only one that writes
   first `build` downloads it (756 MB), and the face models below (39 MB); nothing uses the network after that. Once it is
   there, the build removes the folders of the models used before it (`RETIRED_MODELS`). The smaller
   int8 weights are not an option: they push expected photos out of the top results.
-- **GPU:** `build` runs on an NVIDIA GPU with driver 580 or newer, and otherwise on the CPU;
+- **GPU:** `build` runs on an NVIDIA GPU of the GTX 16 or RTX 20 series or newer (`MIN_COMPUTE_CAPABILITY`) with driver 580 or newer, and otherwise on the CPU;
   other vendors' GPUs are not supported. The script declares the CPU runtime (380 MB). When
   there is a usable GPU, `build` restarts itself on a second dependency set with CUDA
   (2.4 GB), so machines without one never download it. If that can't be installed, or CUDA
@@ -197,7 +197,10 @@ otherwise contact Microsoft. The worker is the only one that writes
 - **Removal:** removing the library, or replacing it with another account's, deletes `index.db`
   with the cached photos. Signing out alone keeps both.
 - **Interruption:** each batch is one transaction, so a build can be killed at any moment and
-  the next continues. Stop it with SIGINT or SIGTERM; uv passes both on, but SIGKILL to uv
+  the next continues. So does the download of a model, from the `.part` file the last try left (HTTP `Range`), if the
+  server states the length that is missing; any other answer leaves that file as it is. The checksum is of the whole file: if it
+  is wrong after going on, the same run downloads the file once more from its beginning. A `.part` that fails it is deleted, and so is one
+  that filled the disk. Stop it with SIGINT or SIGTERM; uv passes both on, but SIGKILL to uv
   leaves the worker running.
 
 | Command | Prints with `--json` (`build`: `--json-progress`) |
@@ -209,6 +212,7 @@ otherwise contact Microsoft. The worker is the only one that writes
 | `embed --serve` | The same for each line `{"text": T}` it reads from standard input, one line each, in order. [Ends by itself](#the-description-helper-561) |
 | `text [SOURCE:]ID...` | `[{"source", "id", "state", "rendition", "width", "height", "text"}]` in the order asked, `rendition` being `medium`, `original` or `thumb`; null where there is nothing |
 | `larger medium` | `[{"source", "id"}]`: photos whose text a medium size would help to read. First `needs_larger`, then `thumbnail_only`, each newest first. Cache it and run `build` again |
+| `reader status`, `reader get`, `check` | See [the reader](#the-reader-994) |
 | `larger thumb` | First photos needing a thumbnail to look for faces in (`faces.needs_larger`), then preview-embedded photos and videos without a cached thumbnail (`needs_thumbnail`, #644), each newest first. A `build --photo` of those downloaded also indexes or sharpens them |
 
 Every command takes `--data-dir` and `--cache-dir`, which default to the app's folders. A
@@ -216,7 +220,8 @@ failure ends the JSON output with `{"error": {"code", "message"}}`, or prints th
 stderr without the flag. Exit codes: 10 `model_missing`, 11 `index_missing`, 12
 `index_mismatch`, 13 `download_failed`, 14 `locked` (another build is running), 15
 `catalog_unavailable`, 17
-`ocr_missing` (no text has been looked for yet: run `build`), 18 `faces_missing` (nor faces), 64 `usage`, 70
+`ocr_missing` (no text has been looked for yet: run `build`), 18 `faces_missing` (nor faces), 19 `checker_missing`, 20
+`gpu_unavailable`, 21 `gpu_busy`, 22 `no_space` and 23 `self_check_failed` ([the reader's](#the-reader-994)), 64 `usage`, 70
 `internal`, 130 `cancelled`. uv exits with 1 or 2, and no JSON, when it can't start the script.
 
 `chitra index --fetch --json` and `--fetch-thumbnails` add their own events after the build's `done`, each with
@@ -288,6 +293,68 @@ search field has one, and so has `chitra mcp`. `chitra search` is over after one
   - *Cost:* the shelf's first count reads the scores in the rows of `face_photos` it goes through for people anyway. A
     table of their own took 40 ms more at 300,000 photos. Places, Years and Months read them on a pool thread when
     opened and drop them when closed.
+
+## The reader (#994)
+
+A second model looks at a photo and a question together and says how likely the one answers the other, p(yes). It is far
+surer than the vectors above, and far slower, so it is for the first results of a search. Nothing in the app starts it
+yet: these are the worker's commands for it. `share/index/chitra_reader.py`, beside the worker, writes its file and runs
+it; only `reader get` and `check` import that, so the other commands load nothing for it.
+
+- **Model:** Qwen3-VL-Reranker-2B (Apache 2.0), `Reader` in the worker, pinned to a revision and checksums.
+- **GPU only:** an NVIDIA GPU that `build` could use too, with 4.5 GB of memory in all. A processor takes seconds a photo, so
+  the reader never falls back to it: whatever goes wrong with the GPU is an error. It was tried on one card, an RTX 4060 Ti.
+- **Packages:** `READER_DEPENDENCIES`, a set of its own beside the GPU runtime of `build`, whose packages it shares in uv's
+  cache: what it adds, for `onnx` and `tokenizers`, is a 15 MB download. `reader get` downloads them when needed. `check`
+  restarts itself on them offline without looking first; with them gone from uv's cache, uv exits with 1 or 2 and no JSON.
+- **Files,** all in `<data>/models/qwen3-vl-reranker-2b/`: **to remove the reader, delete that folder** (stop `reader get`
+  and `check` first). There is no command for it. In `<revision>/` below it are `reader.onnx` and
+  `reader.onnx.data` (2.26 GB), `tokenizer.json` and `ready.json`, and while it is being made `model.safetensors` (4.26 GB,
+  `.part` while it downloads) and `making/`. `<data>/reader.lock` is held by a running `reader get`.
+- **Its file is made here:** `reader get` downloads the published weights, writes the model as one ONNX file with 8-bit
+  weights from them (about 10 seconds, 0.4 GB of memory), compares the checksums, and deletes the weights. The file is the
+  same to the last bit on every computer: each step is exact or rounded as IEEE 754 says, and three sets of numpy, onnx and
+  protobuf versions gave the same one. So its checksums are pinned (`Reader.made_files`), and another graph is another pin:
+  after such a change everyone downloads the weights again. One matrix stays in 16 bits: in 8 it moves every p by 0.03.
+- **Self-check:** the file being right says nothing of the GPU, its driver or the runtime. So `reader get` asks about a
+  picture drawn in code, with one question that fits it and one that doesn't. Each answer has to be within 0.1 of the value
+  recorded in `Reader.known`; another GPU or batch size moves a p by 0.05 at most.
+- **`ready.json`** is written last, and nothing uses the reader without it. It names the graph (the checksums above) and the runtime
+  (`READER_DEPENDENCIES`, and `EXCLUDE_NEWER`, which decides the CUDA libraries that come with them). If the worker expects others, the reader isn't ready: after a runtime update the next
+  `reader get` only repeats the self-check. That it exists is thus not enough; `reader status` says `ready`.
+- **Interruption:** the next `reader get` goes on with the rest of the download, or with the weights that are here, or with the
+  self-check alone. After `self_check_failed` that means the same failure again, in seconds and without a download, until something is
+  updated: whoever calls it by itself has to remember that it failed.
+- **Which image:** the cached thumbnail, else the preview, at 400 tokens of 32 by 32 pixels at most. A photo without one that
+  can be read, one that is hidden or deleted and an unknown ID are null.
+- **p(yes)** is the model's own number, from 0 to 1, with 0.5 between no and yes. It is the same each time for the same photos in the
+  same order; in a batch with others it can move by a few thousandths.
+- **Time and memory,** on that card: 20 thumbnails take 0.85 s, and 2.1 s with the start of `check` and the loading. Eight go
+  at a time, fewer if they or the question are large, as memory goes by the tokens of a batch (2,000 at most). Of a question over 256 tokens, some 200 words, only the start is asked: the largest pictures then go two at a time, and thumbnails four. onnxruntime may take 3 GB of the GPU, and gives
+  back after each run what it doesn't keep the weights in, so between questions it holds 2.3 GB, and 1.4 GB of ordinary memory.
+- **Beside a build:** it loads only with 3.5 GB of the GPU's memory free, and with 2 GB more while a build holds `index.lock`: a
+  build that loses the GPU stays on the processor for its whole run. With less, `gpu_busy`. One that starts later
+  has to do with what is left.
+
+| Command | Prints with `--json` (`reader get`: `--json-progress`) |
+|---|---|
+| `reader status` | `{"usable", "reason", "ready", "missing_bytes", "runtime_downloaded"}`. `reason` says why this computer can't use it: `no_gpu`, `old_driver`, `old_gpu` (CUDA 13 doesn't support it), `gpu_memory` (too little in all), or null. `missing_bytes`: what is still to download of the model, without what an interrupted download left; the weights count again when `ready.json` names another graph. `runtime_downloaded`: its packages start without the network |
+| `reader get` | Gets it ready, at a lower priority as `build`. Events as of `build`: `gpu_runtime_download`, `download`, `start` and `progress` (`stage` `reader`, in layers of the model, on the `provider` `cpu`), and last `done` with `self_check`, the two answers; null when it was ready. It first looks for room on the disk, 6.8 GB for all of it |
+| `check --text T [SOURCE:]ID...` | `{"p": [0.93, null]}`, in the order asked |
+| `check --serve` | The same for each line `{"text": T, "photos": [ID, ...]}` it reads from standard input. It loads the model at once, before the first line, and ends as [`embed --serve`](#the-description-helper-561) does: when its input closes, after 90 seconds without a line, with an error, or by SIGTERM |
+
+| Error | Meaning |
+|---|---|
+| `checker_missing` | `reader get` has yet to run, or to finish, or its file is of another version |
+| `gpu_unavailable` | No GPU it can use (`reader status` says why), or the GPU failed |
+| `gpu_busy` | Too little of the GPU's memory is free now |
+| `no_space` | `reader get`: the disk has too little room, or became full |
+| `self_check_failed` | `reader get`: the GPU gives wrong answers, or the file came out otherwise |
+| `locked` | Another `reader get` is running |
+| `download_failed` | `reader get`: the model or its packages. Run it again to go on |
+
+`tests/test_index_reader.py` covers this with a stand-in for the model; `tests/test_index_model.py` makes and runs the real one from
+weights that are on the disk already, and says how.
 
 ## Reading the index (#559, #560)
 

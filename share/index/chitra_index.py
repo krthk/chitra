@@ -20,6 +20,8 @@ text in them or by who is in them. This makes it; the app searches it (src/index
     uv run --script chitra_index.py embed  (--text TEXT | --serve) [--json]
     uv run --script chitra_index.py text   ID... [--json]
     uv run --script chitra_index.py larger (medium | thumb) [--json]
+    uv run --script chitra_index.py reader (status [--json] | get [--json-progress])
+    uv run --script chitra_index.py check  (--text TEXT ID... | --serve) [--json]
 
 Nothing runs this unless the user asks. `build` embeds the thumbnails Chitra has already
 cached, reads the text in photos likely to hold some, then finds the faces in all of them, into
@@ -37,11 +39,13 @@ from base64 import b64encode, b85decode
 from collections import Counter, deque, namedtuple
 from collections.abc import Callable, Iterable, Iterator, Set
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, redirect_stdout, suppress
 import ctypes
 from dataclasses import dataclass
+import errno
 import fcntl
 import hashlib
+import http.client
 from functools import partial
 from itertools import batched, chain, islice
 import json
@@ -77,14 +81,21 @@ READABLE_ORIGINALS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".gif",
 # else downloads it. Keep the shared pins equal to the ones above (tests/test_index.py checks).
 GPU_DEPENDENCIES = ["numpy==2.5.5", "onnxruntime-gpu[cuda,cudnn]==1.32.0", "opencv-python-headless==5.1.0.95",
                     "pillow==13.0.0", "rapidocr==3.10.1", "sentencepiece==0.2.3"]
+# What the reader (#994) runs on, always on the GPU. A set of its own: with these in the one above, a computer that has
+# that one would be told of a 2.4 GB download again. uv shares what both have.
+READER_DEPENDENCIES = ["numpy==2.5.5", "onnxruntime-gpu[cuda,cudnn]==1.32.0", "pillow==13.0.0", "onnx==1.24.0",
+                       "tokenizers==0.22.2"]
 EXCLUDE_NEWER = "2026-12-23T00:00:00Z"
 MIN_CUDA_VERSION = 13000  # what onnxruntime-gpu 1.32 is built for: driver 580 or newer
+# The oldest GPUs it has code for, GTX 16 and RTX 20: CUDA 13 dropped those before, and cmake_linux_x64_cuda_archs in
+# onnxruntime's py-cuda13-packaging-pipeline.yml starts at 75.
+MIN_COMPUTE_CAPABILITY = (7, 5)
 GPU_ENV_MARKER = "CHITRA_INDEX_GPU_RUNTIME"
 GPU_MEMORY_LIMIT = 2 << 30
 READER_THREADS = 4  # few_threads(): the fastest measured, for text and for faces
 BATTERY_THREADS = 2  # the same, on battery and for every model: faster than one, and less energy for each photo
 
-SERVE_IDLE_SECONDS = 90  # `embed --serve` ends when no description comes for this long
+SERVE_IDLE_SECONDS = 90  # `embed --serve` and `check --serve` end when nothing is asked for this long
 
 # Exit codes start at 10 because uv itself exits with 1 or 2 when it can't start the script.
 EXIT = {
@@ -96,10 +107,18 @@ EXIT = {
     "catalog_unavailable": 15,
     "ocr_missing": 17,
     "faces_missing": 18,
+    "checker_missing": 19,
+    "gpu_unavailable": 20,
+    "gpu_busy": 21,
+    "no_space": 22,
+    "self_check_failed": 23,
     "usage": 64,
     "internal": 70,
     "cancelled": 130,
 }
+
+
+DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
 
 
 class IndexFailure(Exception):
@@ -125,9 +144,18 @@ class ModelFile:
     sha256: str
 
 
+def size_of(path: Path) -> int | None:
+    """None without the file. One look, as another process may rename or delete it at any time."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
 class HubModel:
     """Files of one revision of a Hugging Face repository, kept in <data>/models."""
 
+    hub = "https://huggingface.co"
     name: str
     repo: str
     revision: str
@@ -136,44 +164,82 @@ class HubModel:
     def path(self, models: Path, file: ModelFile) -> Path:
         return models / self.name / self.revision[:12] / Path(file.name).name
 
-    def missing_bytes(self, models: Path) -> int:
+    def here(self, models: Path, file: ModelFile) -> bool:
         """Files get their final name only after their checksum matched, so size is enough here."""
-        return sum(f.size for f in self.files for p in [self.path(models, f)]
-                   if not (p.is_file() and p.stat().st_size == f.size))
+        return size_of(self.path(models, file)) == file.size
+
+    def wanted(self, models: Path) -> tuple[ModelFile, ...]:
+        """The files it has use for."""
+        return self.files
+
+    def missing_bytes(self, models: Path) -> int:
+        return sum(f.size for f in self.wanted(models) if not self.here(models, f))
 
     def downloaded(self, models: Path) -> bool:
         return self.missing_bytes(models) == 0
 
     def download(self, models: Path, report: Callable[[dict], None]) -> None:
-        total = sum(f.size for f in self.files)
+        total = sum(f.size for f in self.wanted(models))
         before = 0
-        for file in self.files:
+        for file in self.wanted(models):
             target = self.path(models, file)
-            if not (target.is_file() and target.stat().st_size == file.size):
+            if not self.here(models, file):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 self._fetch(file, target, lambda n: report(
                     {"event": "download", "done_bytes": before + n, "total_bytes": total}))
             before += file.size
         report({"event": "download", "done_bytes": total, "total_bytes": total})
 
+    @staticmethod
+    def partial(target: Path) -> Path:
+        return target.with_name(target.name + ".part")
+
     def _fetch(self, file: ModelFile, target: Path, progress: Callable[[int], None]) -> None:
-        url = f"https://huggingface.co/{self.repo}/resolve/{self.revision}/{file.name}"
-        part = target.with_name(target.name + ".part")
-        digest, done = hashlib.sha256(), 0
+        """Goes on from what an earlier run left. That stays when this one breaks off or is stopped, but not on a full
+        disk: it would stay full."""
+        part = self.partial(target)
         try:
-            with urllib.request.urlopen(url, timeout=60) as response, part.open("wb") as out:
-                while chunk := response.read(1 << 20):
-                    out.write(chunk)
-                    digest.update(chunk)
-                    done += len(chunk)
-                    progress(done)
-            if digest.hexdigest() != file.sha256:
+            right, resumed = self._receive(file, part, progress)
+            if resumed and not right:  # what was left may be to blame
+                part.unlink()
+                right, _ = self._receive(file, part, progress)
+            if not right:
+                part.unlink()
                 raise OSError("its checksum doesn't match")
             os.replace(part, target)
-        except (OSError, ValueError) as error:  # URLError and timeouts are OSErrors
+        except (OSError, ValueError, http.client.HTTPException) as error:  # URLError and timeouts are OSErrors
+            if getattr(error, "errno", None) in DISK_FULL:
+                part.unlink(missing_ok=True)
             raise IndexFailure("download_failed", f"Couldn't download {file.name}: {error}") from error
-        finally:
-            part.unlink(missing_ok=True)
+
+    def _receive(self, file: ModelFile, part: Path, progress: Callable[[int], None]) -> tuple[bool, bool]:
+        """Downloads what `part` lacks. Whether its checksum is right now, and whether some of it was there before."""
+        with part.open("ab+") as out:
+            if out.tell() > file.size:
+                out.truncate(0)
+            out.seek(0)
+            digest = hashlib.file_digest(out, "sha256")
+            done = before = out.tell()
+            if done < file.size:
+                request = urllib.request.Request(f"{self.hub}/{self.repo}/resolve/{self.revision}/{file.name}",
+                                                 headers={"Range": f"bytes={done}-"} if done else {})
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    whole, length = response.status != 206, response.length
+                    # Such as the page of a hotel's network. One without a length is left to the checksum, unless there is
+                    # something to lose.
+                    if length != file.size - (0 if whole else done) and (done or length is not None):
+                        raise OSError("the server sent something else")
+                    if whole and done:
+                        out.truncate(0)
+                        digest, done, before = hashlib.sha256(), 0, 0
+                    while chunk := response.read(1 << 20):
+                        out.write(chunk)
+                        digest.update(chunk)
+                        done += len(chunk)
+                        progress(done)
+                if done < file.size and length is not None:
+                    raise OSError("the connection was closed early")
+        return digest.hexdigest() == file.sha256, before > 0
 
 
 class Siglip2(HubModel):
@@ -365,7 +431,8 @@ def open_sessions(models: dict[Path, tuple[str, tuple[int, ...]]], use_gpu: bool
     warning = ""
     if use_gpu:
         try:
-            ort.preload_dlls(directory="")  # the CUDA libraries installed beside onnxruntime
+            with redirect_stdout(sys.stderr):  # it prints what it can't load; standard output is for the events
+                ort.preload_dlls(directory="")  # the CUDA libraries installed beside onnxruntime
             return start("CUDAExecutionProvider", {
                 "gpu_mem_limit": GPU_MEMORY_LIMIT, "arena_extend_strategy": "kSameAsRequested"}), "cuda", ""
         except Exception as error:  # onnxruntime raises its own types, all plain Exceptions
@@ -459,7 +526,8 @@ class TextReader:
             lambda config: few_threads(made(config), cpu=not config.get("use_cuda", False)))
         try:
             if use_gpu:
-                ort.preload_dlls(directory="")
+                with redirect_stdout(sys.stderr):
+                    ort.preload_dlls(directory="")
                 cuda = "EngineConfig.onnxruntime.cuda_ep_cfg"
                 try:
                     self.engine = rapidocr.RapidOCR(params=options | {
@@ -659,6 +727,108 @@ class FaceReader:
         return pack(self.embedder.run(None, {"data": pixels})[0])[0]
 
 
+class Reader(HubModel):
+    """Qwen3-VL-Reranker-2B (Apache 2.0): says how likely a photo answers a question (#994). GPU only.
+
+    What it runs is one file made here from the published weights (chitra_reader.py), which are then deleted: half the
+    size, and no one has to host it. Its folder has all there is of it; deleting that removes it."""
+
+    name = "qwen3-vl-reranker-2b"
+    repo = "Qwen/Qwen3-VL-Reranker-2B"
+    revision = "4bd860ac4f15ad1897a214615cccc700f8f71818"
+    weights = ModelFile("model.safetensors", 4255140312, "466ec01961061e9d7f804b4fb1625fb6f406106cd1567e026096d4736fa9d5b9")
+    tokenizer = ModelFile("tokenizer.json", 11422654, "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4")
+    files = (tokenizer, weights)
+    # The same bytes on every computer, whatever numpy, onnx and protobuf: all its sums are exact or rounded as IEEE 754
+    # says. The one that names the other comes last, so with it there, both are.
+    made_files = (ModelFile("reader.onnx.data", 2257932288, "7ad0868a01cd89040965212e1679355ada1eceab067ae4f721555adec3028bd4"),
+                  ModelFile("reader.onnx", 435163, "734add07cf588af61efe1556faccdd018062b57742934338c0958a7b67863d83"))
+    # What it says of the picture that chitra_reader.py draws, recorded with READER_DEPENDENCIES on an RTX 4060 Ti. Other
+    # hardware and batch sizes move a p by up to 0.05; a GPU that computes wrongly lands elsewhere, or on one value for both.
+    known = (("a red disc on a white background", 0.74), ("a dog on a beach", 0.24))
+    margin = 0.1
+    session_memory = 3 << 30  # of the GPU: what onnxruntime may take
+    gpu_memory = 7 << 29  # 3.5 GB: that and what CUDA itself takes
+    gpu_runtime = True
+
+    layers = 52  # that making it goes through
+
+    def wanted(self, models: Path) -> tuple[ModelFile, ...]:
+        """Not the weights, once the file is made from them."""
+        return tuple(f for f in self.files if f != self.weights or not self.made(models))
+
+    def left_bytes(self, models: Path) -> int:
+        """missing_bytes() without what an interrupted download left."""
+        left = 0
+        for file in self.wanted(models):
+            # Before the file itself, whose name it may be given meanwhile.
+            part = size_of(self.partial(self.path(models, file))) or 0
+            if not self.here(models, file):
+                left += file.size - (part if part <= file.size else 0)  # a longer one is of no use
+        return left
+
+    def made(self, models: Path) -> bool:
+        """By their sizes, which another graph's files may share: those don't count while ready.json names that."""
+        graph = self.versions()["graph"]
+        return self.marked(models).get("graph", graph) == graph and all(self.here(models, file) for file in self.made_files)
+
+    def marker(self, models: Path) -> Path:
+        return self.path(models, self.weights).with_name("ready.json")
+
+    def versions(self) -> dict:
+        """Another graph needs the weights again; another runtime only the self-check. The date is part of that: it decides
+        which CUDA libraries onnxruntime gets."""
+        return {"graph": [file.sha256 for file in self.made_files], "runtime": [*READER_DEPENDENCIES, EXCLUDE_NEWER]}
+
+    def marked(self, models: Path) -> dict:
+        """What ready.json says; nothing when it isn't there or is damaged."""
+        try:
+            marked = json.loads(self.marker(models).read_text())
+        except (OSError, ValueError):
+            return {}
+        return marked if isinstance(marked, dict) else {}
+
+    def ready(self, models: Path) -> bool:
+        return self.marked(models) == self.versions() and self.made(models) and self.here(models, self.tokenizer)
+
+    def drop_others(self, models: Path) -> None:
+        """Removes what is of no use, for its space: made files that aren't those, as another version's may be of the same
+        size, and a `.part` longer than its file."""
+        for file in self.files:
+            part = self.partial(self.path(models, file))
+            if (size_of(part) or 0) > file.size:
+                part.unlink()
+        for file in self.made_files:
+            if (path := self.path(models, file)).is_file() and not self.is_it(path, file):
+                path.unlink()
+
+    @staticmethod
+    def is_it(path: Path, file: ModelFile) -> bool:
+        with open(path, "rb") as content:
+            return hashlib.file_digest(content, "sha256").hexdigest() == file.sha256
+
+    def make(self, models: Path, step: Callable[[int], None]) -> None:
+        folder = self.marker(models).parent
+        making = folder / "making"
+        making.mkdir()
+        self.convert(self.path(models, self.weights), self.path(models, self.tokenizer), making, step)
+        for file in self.made_files:
+            if not self.is_it(making / file.name, file):
+                raise IndexFailure("self_check_failed", f"{file.name} didn't come out as expected")
+        for file in self.made_files:
+            os.replace(making / file.name, folder / file.name)
+
+    def convert(self, weights: Path, tokenizer: Path, folder: Path, step: Callable[[int], None]) -> None:
+        import chitra_reader
+
+        chitra_reader.make(weights, tokenizer, folder, step)
+
+    def session(self, models: Path):
+        import chitra_reader
+
+        return chitra_reader.Session(self.marker(models).parent, self.path(models, self.tokenizer), self.session_memory)
+
+
 def last_line(error: Exception) -> str:
     return (str(error).strip().splitlines() or [type(error).__name__])[-1]  # RapidOCR's hold a traceback
 
@@ -692,6 +862,10 @@ class Session:
 
 # --- the GPU runtime -------------------------------------------------------------------------
 
+OLD_DRIVER = "the NVIDIA driver is older than version 580"
+OLD_GPU = "the NVIDIA GPU is older than the GTX 16 and RTX 20 series"
+
+
 def gpu_problem() -> str | None:
     """None when an NVIDIA GPU can run the model, otherwise why not. Loads only the driver."""
     try:
@@ -702,8 +876,29 @@ def gpu_problem() -> str | None:
     if cuda.cuInit(0) != 0 or cuda.cuDeviceGetCount(ctypes.byref(count)) != 0 or count.value < 1:
         return "no usable NVIDIA GPU"
     if cuda.cuDriverGetVersion(ctypes.byref(version)) != 0 or version.value < MIN_CUDA_VERSION:
-        return "the NVIDIA driver is older than version 580"
+        return OLD_DRIVER
+    device, major, minor = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+    # CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR and _MINOR. A GPU that doesn't say gets its chance.
+    if cuda.cuDeviceGet(ctypes.byref(device), 0) == 0 and cuda.cuDeviceGetAttribute(ctypes.byref(major), 75, device) == 0 \
+            and cuda.cuDeviceGetAttribute(ctypes.byref(minor), 76, device) == 0 \
+            and (major.value, minor.value) < MIN_COMPUTE_CAPABILITY:
+        return OLD_GPU
     return None
+
+
+def gpu_memory() -> tuple[int, int] | None:
+    """(free, all) bytes of the GPU that CUDA would use; None when the driver doesn't say. Takes none of it."""
+    device, handle, bus, memory = ctypes.c_int(), ctypes.c_void_p(), ctypes.create_string_buffer(32), (ctypes.c_ulonglong * 3)()
+    try:
+        cuda, nvml = ctypes.CDLL("libcuda.so.1"), ctypes.CDLL("libnvidia-ml.so.1")
+        if cuda.cuInit(0) or cuda.cuDeviceGet(ctypes.byref(device), 0) or cuda.cuDeviceGetPCIBusId(bus, len(bus), device) \
+                or nvml.nvmlInit_v2() or nvml.nvmlDeviceGetHandleByPciBusId_v2(bus, ctypes.byref(handle)) \
+                or nvml.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(memory)):
+            return None
+        nvml.nvmlShutdown()
+    except (OSError, AttributeError):
+        return None
+    return memory[1], memory[0]
 
 
 GPU_PROBE = ("python", "-c", "import onnxruntime")
@@ -717,31 +912,34 @@ def gpu_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"} | {GPU_ENV_MARKER: "1"}
 
 
-def on_gpu_runtime(*command: str, offline: bool = False) -> list[str]:
+def on_gpu_runtime(*command: str, offline: bool = False, dependencies: list[str] = GPU_DEPENDENCIES) -> list[str]:
     return [uv_path(), "run", *(["--offline"] if offline else []), "--isolated", "--no-project",
             "--python", f"{sys.version_info.major}.{sys.version_info.minor}", "--exclude-newer", EXCLUDE_NEWER,
-            *(arg for dep in GPU_DEPENDENCIES for arg in ("--with", dep)), *command]
+            *(arg for dep in dependencies for arg in ("--with", dep)), *command]
 
 
-def gpu_runtime_downloaded() -> bool:
-    """Whether GPU_DEPENDENCIES start without the network. A fraction of a second either way."""
-    return bool(uv_path()) and subprocess.run(on_gpu_runtime(*GPU_PROBE, offline=True), env=gpu_env(),
+def gpu_runtime_downloaded(dependencies: list[str] = GPU_DEPENDENCIES) -> bool:
+    """Whether these start without the network. A fraction of a second either way."""
+    return bool(uv_path()) and subprocess.run(on_gpu_runtime(*GPU_PROBE, offline=True, dependencies=dependencies), env=gpu_env(),
                                               capture_output=True).returncode == 0
 
 
-def restart_on_gpu_runtime(argv: list[str], report: Callable[[dict], None]) -> None:
-    """Replace this process with the same command on GPU_DEPENDENCIES. Returns only if it can't."""
+def become(argv: list[str], dependencies: list[str]) -> None:
+    """Replace this process with the same command on these dependencies, which have to be here."""
+    os.execve(uv_path(), on_gpu_runtime("python", str(Path(__file__).resolve()), *argv, offline=True, dependencies=dependencies),
+              gpu_env())
+
+
+def restart_on_gpu_runtime(argv: list[str], report: Callable[[dict], None], dependencies: list[str] = GPU_DEPENDENCIES) -> str:
+    """The same, after downloading them if need be. Returns only if it can't, with the reason."""
     if not uv_path():
-        report({"event": "warning", "code": "gpu_runtime", "message": "uv not found, using the CPU"})
-        return
-    env = gpu_env()
-    if not gpu_runtime_downloaded():
+        return "uv not found"
+    if not gpu_runtime_downloaded(dependencies):
         report({"event": "gpu_runtime_download"})
-        if subprocess.run(on_gpu_runtime(*GPU_PROBE), env=env, stdout=subprocess.DEVNULL).returncode != 0:
-            report({"event": "warning", "code": "gpu_runtime",
-                    "message": "The GPU runtime couldn't be installed, using the CPU"})
-            return
-    os.execve(uv_path(), on_gpu_runtime("python", str(Path(__file__).resolve()), *argv, offline=True), env)
+        if subprocess.run(on_gpu_runtime(*GPU_PROBE, dependencies=dependencies), env=gpu_env(),
+                          stdout=subprocess.DEVNULL).returncode != 0:
+            return "The GPU runtime couldn't be installed"
+    become(argv, dependencies)
 
 
 # --- the catalog (read only) -----------------------------------------------------------------
@@ -1157,15 +1355,27 @@ def has_faces(db: sqlite3.Connection) -> bool:
 
 # --- commands --------------------------------------------------------------------------------
 
-def take_lock(data: Path):
+def take_lock(data: Path, name: str = "index.lock", taken: str = "Another build is already running"):
     """Held until the returned file is closed or the process ends, however it ends."""
-    lock = (data / "index.lock").open("w")
+    lock = (data / name).open("w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         lock.close()
-        raise IndexFailure("locked", "Another build is already running") from None
+        raise IndexFailure("locked", taken) from None
     return lock
+
+
+def building(data: Path) -> bool:
+    """Whether a build has the index. Tried without waiting, and let go of at once."""
+    try:
+        with (data / "index.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
 
 
 def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: Callable[[dict], None]) -> None:
@@ -1244,7 +1454,8 @@ def build(args: argparse.Namespace, model, ocr, faces, argv: list[str], report: 
             """Asked when there is work for it: this may restart the build on the GPU runtime."""
             nonlocal use_gpu
             if use_gpu and model.gpu_runtime and GPU_ENV_MARKER not in os.environ:
-                restart_on_gpu_runtime(argv, report)
+                reason = restart_on_gpu_runtime(argv, report)
+                report({"event": "warning", "code": "gpu_runtime", "message": f"{reason}, using the CPU"})
                 use_gpu = False
             return use_gpu
 
@@ -2458,15 +2669,15 @@ def need_faces(db: sqlite3.Connection) -> None:
         raise IndexFailure("faces_missing", "The faces in photos haven't been looked for yet; build the index again")
 
 
-def describer(args: argparse.Namespace, model) -> Callable[[str], dict]:
+def describer(args: argparse.Namespace, model) -> Callable[[dict], dict]:
     """Gives the vector of a description, as the index stores those of photos, for the app to rank them by."""
     models = args.data_dir / "models"
     if not model.downloaded(models):
         raise IndexFailure("model_missing", "The model isn't downloaded; build the index first")
     embedder = model.text_embedder(models)
 
-    def describe(text: str) -> dict:
-        [vector] = embedder.embed([text])
+    def describe(request: dict) -> dict:
+        [vector] = embedder.embed([request["text"]])
         return {"model": model.name, "revision": model.revision, "vector": b64encode(vector).decode()}
     return describe
 
@@ -2479,19 +2690,19 @@ def end_when_unread() -> None:
     os._exit(0)
 
 
-def serve(load: Callable[[], Callable[[str], dict]], idle: float) -> None:
-    """Answers each line {"text": T} with one, until the input ends or nothing comes for `idle` seconds.
+def serve(load: Callable[[], Callable[[dict], dict]], idle: float) -> None:
+    """Answers each line, an object like {"text": T}, with one, until the input ends or nothing comes for `idle` seconds.
 
     It must not outlive the app, also when it hangs in the model's code, where neither the end of the input is
     seen nor Python's signal handlers run: a SIGTERM ends it as it is, and so does the end of who reads."""
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     threading.Thread(target=end_when_unread, daemon=True).start()
-    describe = load()
+    answer = load()
     begun = b""
     while select.select([0], [], [], idle)[0] and (more := os.read(0, 1 << 16)):
         *lines, begun = (begun + more).split(b"\n")
         for line in lines:
-            print(json.dumps(describe(json.loads(line)["text"])), flush=True)
+            print(json.dumps(answer(json.loads(line))), flush=True)
 
 
 def larger(args: argparse.Namespace, model, ocr, faces) -> list[dict]:
@@ -2542,6 +2753,150 @@ def text(args: argparse.Namespace, model) -> list[dict]:
         return results
 
 
+# --- the reader (#994) -----------------------------------------------------------------------
+
+READER_SPARE_MEMORY = 1 << 30  # of the GPU, for the desktop that shares it
+READER_SPARE_DISK = 300_000_000
+
+
+def reader_problem(reader) -> tuple[str, str] | None:
+    """Why the reader can't ever run on this computer: a code for `reader status`, and in words."""
+    if problem := gpu_problem():
+        return {OLD_DRIVER: "old_driver", OLD_GPU: "old_gpu"}.get(problem, "no_gpu"), problem
+    memory = gpu_memory()
+    if memory and memory[1] < reader.gpu_memory + READER_SPARE_MEMORY:
+        return "gpu_memory", "the GPU has too little memory"
+    return None
+
+
+def need_gpu(reader) -> None:
+    if problem := reader_problem(reader):
+        raise IndexFailure("gpu_unavailable", f"Photos can't be checked on this computer: {problem[1]}")
+
+
+@contextmanager
+def on_the_gpu():
+    """The reader's work there. What goes wrong is an error: the processor, seconds a photo, never takes over."""
+    try:
+        yield
+    except Exception as error:  # onnxruntime raises its own types, all plain Exceptions
+        raise IndexFailure("gpu_unavailable", f"The GPU failed: {last_line(error)}") from error
+
+
+def open_reader(args: argparse.Namespace, reader):
+    """The reader on the GPU, if that has room. A build would stay on the processor for its whole run if it lost the
+    GPU, so while there is one the reader leaves it the memory it may take."""
+    need = reader.gpu_memory + (GPU_MEMORY_LIMIT if building(args.data_dir) else 0)
+    if (memory := gpu_memory()) and memory[0] < need:
+        raise IndexFailure("gpu_busy", "Other programs, or the indexing of photos, are using the GPU's memory")
+    with on_the_gpu():
+        return reader.session(args.data_dir / "models")
+
+
+def reader_status(args: argparse.Namespace, reader) -> dict:
+    models, problem = args.data_dir / "models", reader_problem(reader)
+    return {"usable": problem is None, "reason": problem and problem[0], "ready": reader.ready(models),
+            "missing_bytes": reader.left_bytes(models),
+            "runtime_downloaded": not problem and (not reader.gpu_runtime or gpu_runtime_downloaded(READER_DEPENDENCIES))}
+
+
+def get_reader(args: argparse.Namespace, reader, argv: list[str], report: Callable[[dict], None]) -> None:
+    """Downloads the weights, makes the reader's file from them and tries it. Whatever stops it, the next run goes on:
+    with the rest of the download, or after it. `ready.json`, without which nothing uses the reader, comes last."""
+    if not (args.data_dir / "catalog.db").is_file():
+        raise IndexFailure("catalog_unavailable", f"No catalog in {args.data_dir}")
+    need_gpu(reader)
+    if GPU_ENV_MARKER not in os.environ:  # as in build()
+        os.nice(10)
+    models, marker = args.data_dir / "models", reader.marker(args.data_dir / "models")
+    with take_lock(args.data_dir, "reader.lock", "The reader is already being downloaded"):
+        shutil.rmtree(marker.parent / "making", ignore_errors=True)  # of a run that was killed
+        if not reader.ready(models):
+            reader.drop_others(models)
+            marker.unlink(missing_ok=True)  # after that: until then it tells whose files they are
+        need = reader.left_bytes(models) + (0 if reader.made(models) else sum(file.size for file in reader.made_files))
+        if need and shutil.disk_usage(args.data_dir).free < need + READER_SPARE_DISK:
+            raise IndexFailure("no_space", f"It needs {(need + READER_SPARE_DISK) / 1e9:.1f} GB of free disk space")
+        if reader.gpu_runtime and GPU_ENV_MARKER not in os.environ:
+            raise IndexFailure("download_failed", restart_on_gpu_runtime(argv, report, READER_DEPENDENCIES))
+        values = None
+        if not reader.ready(models):
+            try:
+                fetch_reader(reader, models, report)
+                values = self_check(reader, open_reader(args, reader))
+                new = marker.with_suffix(".new")
+                new.write_text(json.dumps(reader.versions()))
+                os.replace(new, marker)
+            except (IndexFailure, OSError) as error:
+                cause = error.__cause__ if isinstance(error, IndexFailure) else error
+                if isinstance(cause, OSError) and cause.errno in DISK_FULL:
+                    raise IndexFailure("no_space", "The disk is full") from error
+                raise
+            finally:
+                shutil.rmtree(marker.parent / "making", ignore_errors=True)
+        report({"event": "done", "self_check": values})
+
+
+def fetch_reader(reader, models: Path, report: Callable[[dict], None]) -> None:
+    """The reader's file and its tokenizer, as far as they aren't here."""
+    if any(not reader.here(models, file) for file in reader.wanted(models)):
+        reader.download(models, report)
+    if not reader.made(models):
+        started = time.monotonic()
+        report({"event": "start", "stage": "reader", "total": reader.layers, "provider": "cpu"})
+        reader.make(models, lambda done: report(progress("reader", done, reader.layers, started, "cpu")))
+    reader.path(models, reader.weights).unlink(missing_ok=True)  # the made file's checksum matched: no more use
+
+
+def self_check(reader, session) -> list[float]:
+    """Whether this GPU and runtime compute what they should: a picture with a question that fits and one that doesn't."""
+    with on_the_gpu():
+        picture = session.drawn()
+        values = [round(session.read(question, [picture])[0], 4) for question, _ in reader.known]
+    if any(abs(value - known) > reader.margin for value, (_, known) in zip(values, reader.known)):
+        raise IndexFailure("self_check_failed", f"The GPU doesn't give the expected answers: {values}")
+    return values
+
+
+def checker(args: argparse.Namespace, reader, argv: list[str]) -> Callable[[dict], dict]:
+    """Gives for each of some photos how likely it answers a question, null for one without an image that can be read."""
+    need_gpu(reader)
+    if not reader.ready(args.data_dir / "models"):
+        raise IndexFailure("checker_missing", "What checks photos isn't downloaded, or is from another version")
+    if reader.gpu_runtime and GPU_ENV_MARKER not in os.environ:
+        if not uv_path():
+            raise IndexFailure("gpu_unavailable", "uv not found")
+        become(argv, READER_DEPENDENCIES)
+    session = open_reader(args, reader)
+
+    def check(request: dict) -> dict:
+        pictures = small_images(args, request["photos"], session.load)
+        there = [at for at, picture in enumerate(pictures) if picture is not None]
+        found: list[float | None] = [None] * len(pictures)
+        with on_the_gpu():
+            for at, p in zip(there, session.read(request["text"], [pictures[at] for at in there])):
+                found[at] = round(p, 4)
+        return {"p": found}
+    return check
+
+
+def small_images(args: argparse.Namespace, wanted: list[str], load: Callable[[str], object]) -> list:
+    """What `load` makes of each photo's thumbnail, else of its preview; None for one with neither."""
+    if not wanted:
+        return []  # to live_photos_since() that means all
+    names = [(photo, photo.removeprefix(f"{SOURCE}:")) for photo in wanted]  # an ID may contain a colon itself
+    photos = {photo.asset_id: photo for photo in
+              live_photos_since(args.data_dir / "catalog.db", frozenset(chain.from_iterable(names)), None)[0]}
+
+    def image(photo: Photo | None):
+        for rel in (*photo.thumbs, *photo.previews) if photo else ():
+            if path := cached_image(args.cache_dir, (rel,)):
+                with suppress(Exception):  # Pillow raises many types for a damaged file
+                    return load(path)
+        return None
+    return [image(photos.get(name) or photos.get(short)) for name, short in names]
+
+
 # --- command line ----------------------------------------------------------------------------
 
 def reporter(as_json: bool) -> Callable[[dict], None]:
@@ -2564,12 +2919,14 @@ def reporter(as_json: bool) -> Callable[[dict], None]:
             "gpu_runtime_download": "Installing the GPU runtime (about 2.4 GB, once)",
             "warning": "{message}",
             "start": "Naming the faces: {total} steps" if event.get("stage") == "names" else
+                     "Making its file, in {total} steps" if event.get("stage") == "reader" else
                      {"images": "Indexing", "text": "Reading the text in", "faces": "Looking for faces in"}.get(
                          event.get("stage"), "") + " {total} photos on {provider}",
             "progress": "{done} of {total} ({rate} a second)",
             "done": "Indexed {indexed}, again from a thumbnail {sharpened}, removed {removed}, unreadable {failed}, "
                     "no cached image {skipped_no_image}; read the text in {text[read]}, found {faces[found]} faces in {faces[read]}"
-                    if "indexed" in event else "Named {names[named]} faces" if event.get("names") else "The names were current",
+                    if "indexed" in event else "Ready to check photos" if "self_check" in event
+                    else "Named {names[named]} faces" if event.get("names") else "The names were current",
         }[kind].format(**event), flush=True)
     return report
 
@@ -2627,14 +2984,26 @@ def parse(argv: list[str]) -> argparse.Namespace:
     command = commands.add_parser("larger", parents=[common], help="photos that need a larger image than is cached")
     command.add_argument("size", choices=("medium", "thumb"), help="medium: to read text; thumb: to find faces")
     command.add_argument("--json", action="store_true")
+    command = commands.add_parser("reader", parents=[common], help="the model that checks photos, on an NVIDIA GPU only")
+    command.add_argument("action", choices=("status", "get"), help="get: download it (4.3 GB) and make it ready")
+    command.add_argument("--json", "--json-progress", dest="json", action="store_true")
+    command = commands.add_parser("check", parents=[common], help="how likely each photo fits a description, 0 to 1")
+    texts = command.add_mutually_exclusive_group(required=True)
+    texts.add_argument("--text")
+    texts.add_argument("--serve", action="store_true", help="read from standard input instead, "
+                       '{"text": TEXT, "photos": [ID, ...]} a line, until it ends or none comes for a while')
+    command.add_argument("ids", nargs="*", metavar="[SOURCE:]ID")
+    command.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "build":
         args.photo = frozenset(args.photo or ())
+    if args.command == "check" and args.serve == bool(args.ids):
+        parser.error("check takes photos with --text, and none with --serve")
     return args
 
 
-def main(argv: list[str], model=None, ocr=None, faces=None) -> int:
-    model, ocr, faces = model or Siglip2(), ocr or PpOcr(), faces or Faces()
+def main(argv: list[str], model=None, ocr=None, faces=None, reader=None) -> int:
+    model, ocr, faces, reader = model or Siglip2(), ocr or PpOcr(), faces or Faces(), reader or Reader()
     as_json = "--json" in argv or "--json-progress" in argv
     os.umask(0o077)
 
@@ -2654,9 +3023,19 @@ def main(argv: list[str], model=None, ocr=None, faces=None) -> int:
             print(json.dumps(result) if as_json else "\n".join(f"{k}: {v}" for k, v in result.items()))
         elif args.command == "embed" and args.serve:
             serve(partial(describer, args, model), SERVE_IDLE_SECONDS)
+        elif args.command == "reader" and args.action == "get":
+            get_reader(args, reader, argv, reporter(as_json))
+        elif args.command == "reader":
+            result = reader_status(args, reader)
+            print(json.dumps(result) if as_json else "\n".join(f"{k}: {v}" for k, v in result.items()))
+        elif args.command == "check" and args.serve:
+            serve(partial(checker, args, reader, argv), SERVE_IDLE_SECONDS)
+        elif args.command == "check":
+            result = checker(args, reader, argv)({"text": args.text, "photos": args.ids})
+            print(json.dumps(result) if as_json else "\n".join(f"{photo}  {p}" for photo, p in zip(args.ids, result["p"])))
         else:
             result = text(args, model) if args.command == "text" \
-                else describer(args, model)(args.text) if args.command == "embed" \
+                else describer(args, model)({"text": args.text}) if args.command == "embed" \
                 else larger(args, model, ocr, faces)
             rows = [result] if args.command == "embed" else result
             print(json.dumps(result) if as_json else "\n".join(

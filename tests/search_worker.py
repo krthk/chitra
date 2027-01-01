@@ -39,7 +39,8 @@ def held() -> None:
         time.sleep(0.01)
 
 
-def describe(text: str) -> dict:
+def describe(request: dict) -> dict:
+    text = request["text"]
     note(["describe", text])
     held()
     answer = json.loads(file.read_text()) if (file := folder / "answer.json").exists() else {}
