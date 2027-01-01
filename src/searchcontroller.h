@@ -26,10 +26,10 @@
 #include <optional>
 
 #include "catalogquery.h"
-#include "descriptionhelper.h"
 #include "indexquestion.h"
 #include "searchquery.h"
 #include "types.h"
+#include "workerhelper.h"
 
 namespace chitra {
 

@@ -20,6 +20,7 @@
 #include <functional>
 #include <optional>
 
+#include "bestmatches.h"
 #include "indexreader.h"
 #include "placedata.h"
 #include "types.h"
@@ -150,6 +151,9 @@ struct Matches {
         std::optional<double> person; // how alike the face is, to 6 decimals
         qint64 textRow = 0; // of the words in it, for IndexReader::textAround()
         bool partial = false; // not of IndexReader::TextPart::Exact
+        std::optional<bool> confirmed{}; // the reader says that it fits the description (#994), or not. None: it didn't look
+
+        QString key() const { return source + QLatin1Char(':') + id; } // as the image index worker takes it
     };
     QVector<Match> photos; // all of them, or the page that was asked for
     qsizetype total = 0;      // how many matched
@@ -246,7 +250,11 @@ public:
     // all matches are doubtful. Then come those of Found::partial, each "partial"; "total" counts them too, and
     // "partial_total" alone. The first page for a description also says what a place and the dates left out
     // ("no_location", "without_place_and_dates"). When it is the index that can't answer, its failure() says why.
-    QJsonObject search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error);
+    // checked: how likely each of the first kCheckedPhotos that match() found fits the description, by Match::key().
+    // The confirmed ones then come first (bestmatches.h), before the page is cut, and each that was looked at is "confirmed" or not.
+    // "checked_total" counts those, and "confirmed_total" the confirmed, of all pages and as the catalog is now. Null: not asked for.
+    QJsonObject search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error,
+                       const QHash<QString, Likely> *checked = nullptr);
     // Without reading more about each photo, nor the text around the words: at most the first `most`, or all.
     Matches match(const Filters &filters, IndexReader &index, const IndexSearch &wanted, int most, QString *error);
     // The country, the group of countries or states, or the major city that is called so, as it is shown, if no photo

@@ -16,7 +16,7 @@ import tempfile
 import time
 import unittest
 
-from index_worker import WORKER, FakeModel, Library, chitra_index, vector as index_vector
+from index_worker import WORKER, FakeChecker, FakeModel, Library, chitra_index, vector as index_vector
 from private_bus import private_bus
 
 BINARY = os.environ.get("CHITRA_BINARY", "")
@@ -34,6 +34,7 @@ PHOTOS = {
 }
 
 VISIBLE = ["best", "video", "paris", "weak", "opposite"]
+GB = 1 << 30
 
 
 def command(*parts) -> str:
@@ -254,46 +255,55 @@ class CliIndexTest(unittest.TestCase):
         self.assertEqual(notes("--from", "2024-01-01"), [])
         self.assertEqual(notes(), [])
 
+    def lives(self, pid: int) -> bool:
+        try:  # a zombie doesn't: when its parent was killed, whoever adopts it may never ask how it ended
+            return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in "ZX"
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+
+    def assert_gone(self, pid: int) -> None:
+        until = time.monotonic() + 60
+        while self.lives(pid) and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertFalse(self.lives(pid))
+
+    @contextlib.contextmanager
+    def mcp_server(self, **env: str):
+        """The process, and a function that calls its search tool: the JSON, or the text of an error."""
+        process = subprocess.Popen([BINARY, "mcp"], env=self.env | env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+        def ask(method: str, **params) -> dict:
+            process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n")
+            process.stdin.flush()
+            return json.loads(process.stdout.readline())["result"]
+
+        def search(**arguments) -> dict | str:
+            result = ask("tools/call", name="search", arguments=arguments)
+            text = result["content"][0]["text"]
+            return text if result.get("isError") else json.loads(text)
+
+        with process:
+            try:
+                ask("initialize", protocolVersion="2025-11-25", capabilities={}, clientInfo={"name": "test", "version": "1"})
+                yield process, search
+            finally:
+                process.kill()
+
     def test_the_mcp_server_keeps_a_helper_for_descriptions(self):
         self.build()
         pids = self.root / "helpers"
+        lives, assert_gone = self.lives, self.assert_gone
 
         def helpers() -> list[int]:
             return [int(pid) for pid in pids.read_text().split()] if pids.exists() else []
 
-        def lives(pid: int) -> bool:
-            try:  # a zombie doesn't: when its parent was killed, whoever adopts it may never ask how it ended
-                return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in "ZX"
-            except (FileNotFoundError, ProcessLookupError):
-                return False
-
-        def assert_gone(pid: int) -> None:
-            until = time.monotonic() + 60
-            while lives(pid) and time.monotonic() < until:
-                time.sleep(0.01)
-            self.assertFalse(lives(pid))
-
         @contextlib.contextmanager
         def server(**env: str):
-            process = subprocess.Popen([BINARY, "mcp"], env=self.env | {"SERVE_PIDS": str(pids)} | env, text=True,
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-
-            def ask(method: str, **params) -> dict:
-                process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n")
-                process.stdin.flush()
-                return json.loads(process.stdout.readline())["result"]
-
-            def search(**arguments) -> list[str] | str:
-                result = ask("tools/call", name="search", arguments=arguments)
-                text = result["content"][0]["text"]
-                return text if result.get("isError") else [a["id"] for a in json.loads(text)["assets"]]
-
-            with process:
-                try:
-                    ask("initialize", protocolVersion="2025-11-25", capabilities={}, clientInfo={"name": "test", "version": "1"})
-                    yield process, search
-                finally:
-                    process.kill()
+            with self.mcp_server(SERVE_PIDS=str(pids), **env) as (process, ask):
+                def search(**arguments) -> list[str] | str:
+                    found = ask(**arguments)
+                    return found if isinstance(found, str) else [a["id"] for a in found["assets"]]
+                yield process, search
 
         with server() as (process, search):
             self.assertEqual(search(like="weak", limit=1), ["paris"])
@@ -324,6 +334,220 @@ class CliIndexTest(unittest.TestCase):
             self.assertIn("`chitra index` installs it", search(text="1 0 0 0"))
         with server(CHITRA_INDEX_WORKER="", PATH=str(self.root / "bin")) as (_, search):
             self.assertIn("needs uv", search(text="1 0 0 0"))
+
+    # #994: `--check` has the reader look at the first 20, with a stand-in that compares the question with the thumbnail's vector.
+
+    def add_reader(self, **looks: bytes) -> None:
+        """Gets it ready, on a GPU with room, and changes what these photos show since they were indexed: only the reader sees it."""
+        reader = FakeChecker()
+        folder = reader.marker(self.library.data / "models").parent
+        folder.mkdir(parents=True)
+        (folder / "reader.onnx.data").write_bytes(reader.contents["model.safetensors"][::-1])
+        (folder / "reader.onnx").write_bytes(b"graph of words")
+        (folder / "tokenizer.json").write_bytes(reader.contents["tokenizer.json"])
+        reader.marker(self.library.data / "models").write_text(json.dumps(reader.versions()))
+        self.env |= {"READER_GPU": f"{16 * GB}:{16 * GB}", "ASKED": str(self.root / "asked")}
+        for asset, image in looks.items():
+            (self.library.cache / f"thumbs/{chitra_index.key_hash(f'ck-{asset}')}.jpg").write_bytes(image)
+
+    def asked(self) -> list[str]:
+        """What workers were started for since this was last called: "embed" or "check"."""
+        path = self.root / "asked"
+        lines = path.read_text().splitlines() if path.exists() else []
+        path.unlink(missing_ok=True)
+        return [line.split()[0] for line in lines]
+
+    def test_check_puts_the_confirmed_first(self):
+        self.build()
+        # By p: paris 1, weak 0.8, video 0.6. With their places in the list: paris, video, weak. "opposite" can't be read.
+        self.add_reader(best=b"0 1 0 0", video=b"3 4 0 0", paris=b"1 0 0 0", weak=b"4 3 0 0", opposite=b"no picture")
+        text = ("--text", "1 0 0 0")
+        plain = self.search(*text)
+        self.assertEqual(self.asked(), ["embed"])
+        self.assertEqual([a["id"] for a in plain["assets"]], VISIBLE)
+        self.assertNotIn("confirmed", json.dumps(plain))
+        result = self.search(*text, "--check")
+        self.assertEqual(self.asked(), ["embed", "check"])
+        self.assertEqual([(a["id"], a.get("confirmed")) for a in result["assets"]],
+                         [("paris", True), ("video", True), ("weak", True), ("best", False), ("opposite", None)])
+        self.assertEqual((result["confirmed_total"], result["checked_total"], result["total"], result["order"]), (3, 4, 5, "content"))
+        # Nothing else about a photo changes, nor about the rest of the answer.
+        known = {a["id"]: a for a in plain["assets"]}
+        for photo in result["assets"]:
+            photo.pop("confirmed", None)
+            self.assertEqual(photo, known[photo["id"]])
+        del result["confirmed_total"], result["checked_total"]
+        self.assertEqual(result | {"assets": 0, "catalog": 0}, plain | {"assets": 0, "catalog": 0})
+        for offset in range(6):  # a page is of this same order, wherever it starts
+            page = self.search(*text, "--check", "--limit", "2", "--offset", str(offset))
+            self.assertEqual([a["id"] for a in page["assets"]], ["paris", "video", "weak", "best", "opposite"][offset:offset + 2])
+            self.assertEqual((page["confirmed_total"], page["checked_total"]), (3, 4))
+        # The filters come first, and the least score.
+        self.assertEqual(self.ids(*text, "--check", "--favorite"), ["paris"])
+        self.assertEqual(self.ids(*text, "--check", "--min-score", "0.8"), ["video", "best"])
+        lines = self.run_cli("search", *text, "--check").stdout.splitlines()
+        self.assertEqual([(line.split()[0], line.endswith("  confirmed")) for line in lines[:-1]],
+                         [("paris", True), ("video", True), ("weak", True), ("best", False), ("opposite", False)])
+        self.assertEqual(lines[-1], "5 of 5: 3 of 4 checked confirmed")
+        self.assertEqual(self.run_cli("search", *text).stdout.splitlines()[-1], "5 of 5")
+
+    def test_check_looks_at_the_first_twenty_whatever_the_page(self):
+        names = [f"p{n:02}" for n in range(25)]
+        for n, name in enumerate(names):
+            self.library.add(name, f"100 {4 * (n + 1)} 0 0".encode())
+        self.library.sql("UPDATE assets SET is_favorite = asset_id GLOB 'p[0-9]*'")
+        self.build()
+        looks = dict.fromkeys(names, b"0 1 0 0")
+        self.add_reader(**looks | {"p19": b"1 0 0 0", "p20": b"1 0 0 0", "p03": b"1 0 0 0"})
+        search = ("--text", "1 0 0 0", "--favorite")
+        self.assertEqual(self.ids(*search), names)
+        ordered = ["p03", "p19", *(name for name in names if name not in ("p03", "p19"))]
+        result = self.search(*search, "--check")
+        self.assertEqual([a["id"] for a in result["assets"]], ordered)
+        self.assertEqual({a["id"]: a.get("confirmed") for a in result["assets"]},
+                         {name: name in ("p03", "p19") if name < "p20" else None for name in names})
+        for limit in (1, 7, 20):
+            pages = [self.search(*search, "--check", "--limit", str(limit), "--offset", str(offset)) for offset in range(0, 25, limit)]
+            self.assertEqual([photo for page in pages for photo in page["assets"]], result["assets"])
+            self.assertEqual({(page["confirmed_total"], page["checked_total"]) for page in pages}, {(2, 20)})
+
+    def test_check_leaves_partial_matches_where_they_are(self):
+        self.add_receipts()  # of these words "new" has all, "old" three
+        self.add_reader(old=b"1 0 0 0", new=b"1 0 0 0")
+        search = ("--ocr", "green market total harbour", "--text", "1 0 0 0", "--check")
+        result = self.search(*search)
+        self.assertEqual([(a["id"], a.get("confirmed"), a.get("partial")) for a in result["assets"]], [("new", True, None), ("old", None, True)])
+        self.assertEqual((result["confirmed_total"], result["partial_total"], result["total"]), (1, 1, 2))
+        page = self.search(*search, "--limit", "1", "--offset", "1")
+        self.assertEqual([a["id"] for a in page["assets"]], ["old"])
+        lines = self.run_cli("search", *search).stdout.splitlines()
+        self.assertIn("  confirmed  \"", lines[0])
+        self.assertEqual(lines[-1], "2 of 2: 1 exact, 1 partial; 1 of 1 checked confirmed")
+        # With only partial ones nothing is looked at.
+        self.asked()
+        search = ("--ocr", '"green market" harbour', "--text", "1 0 0 0", "--check")
+        result = self.search(*search)
+        self.assertEqual((len(result["assets"]), result["partial_total"], result["checked_total"], result["confirmed_total"]), (2, 2, 0, 0))
+        self.assertEqual(self.run_cli("search", *search).stdout.splitlines()[-1], "2 of 2: 0 exact, 2 partial")
+        self.assertEqual(self.asked(), ["embed", "embed"])
+
+    def test_check_that_cannot_run_is_an_error(self):
+        self.build()
+        search = ("search", "--text", "1 0 0 0", "--check")
+
+        def assert_error(said: str, **env: str) -> None:
+            for form in ((), ("--json",)):
+                run = self.run_cli(*search, *form, **env)
+                self.assertEqual((run.returncode, run.stdout), (1, ""))
+                self.assertIn(said, run.stderr)
+
+        gpu = f"{16 * GB}:{16 * GB}"
+        assert_error("chitra: the model that checks photos isn't on this computer. Search without --check\n", READER_GPU=gpu)
+        self.add_reader()
+        assert_error("the GPU has too little memory. Search without --check", READER_GPU=f"{GB}:{GB}")
+        assert_error("are using the GPU's memory. Try again later, or search without --check", READER_GPU=f"{GB}:{16 * GB}")
+        # A worker that turns descriptions into vectors as ever, and does this when asked to check.
+        script = self.root / "worker.sh"
+        for does, said in (("exit 2", "chitra: the software that runs the model that checks photos isn't on this computer, perhaps because uv's cache "
+                                       "was cleaned. Search without --check\n"), ("echo nonsense", "gave no answer for these photos. Search without --check"),
+                           ("read line; echo '{\"p\": [1]}'", "gave no answer for these photos. Search without --check"),
+                           ("echo went wrong >&2; exit 70", "went wrong. Search without --check")):
+            script.write_text(f"#!/bin/sh\nif [ \"$1\" = check ]; then {does}; exit; fi\nexec {self.env['CHITRA_INDEX_WORKER']} \"$@\"\n")
+            script.chmod(0o755)
+            with self.subTest(does=does):
+                assert_error(said, CHITRA_INDEX_WORKER=command(script))
+        self.assertEqual(self.ids(*search[1:]), VISIBLE)  # that was all that was wrong
+
+    def test_nothing_is_being_read_while_the_photos_are_checked(self):
+        self.build()
+        # Before it says that "video" and "paris" fit, a build writes: its log can be emptied only when nobody reads an older
+        # state. And "video" is hidden.
+        script = self.root / "worker.py"
+        script.write_text(f"""import json, os, sqlite3, sys
+if sys.argv[1] != "check":
+    os.execv(sys.executable, [sys.executable, {str(Path(__file__).with_name("index_worker.py"))!r}, *sys.argv[1:]])
+photos = json.loads(sys.stdin.readline())["photos"]
+for path, change in (({str(self.library.catalog)!r}, "UPDATE assets SET is_hidden = 1 WHERE asset_id = 'video'"),
+                     ({str(self.library.data / "index.db")!r}, "INSERT OR REPLACE INTO meta VALUES ('written', '1')")):
+    db = sqlite3.connect(path, timeout=0)
+    with db:
+        db.execute(change)
+    with open({str(self.root / "busy")!r}, "a") as out:
+        print(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], file=out)
+    db.close()
+print(json.dumps({{"p": [float(photo in ("icloud:video", "icloud:paris")) for photo in photos]}}), flush=True)
+""")
+        self.env["CHITRA_INDEX_WORKER"] = command(sys.executable, script)
+        result = self.search("--text", "1 0 0 0", "--check")
+        self.assertEqual((self.root / "busy").read_text().split(), ["0", "0"])
+        self.assertEqual([(a["id"], a["confirmed"]) for a in result["assets"]],
+                         [("paris", True), ("best", False), ("weak", False), ("opposite", False)])
+        self.assertEqual((result["confirmed_total"], result["checked_total"], result["total"]), (1, 4, 4))
+
+    def test_check_says_what_it_looks_at_and_how_long_it_takes(self):
+        said = " ".join(self.run_cli("search", "--help").stdout.split())
+        requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                     "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+        run = subprocess.run([BINARY, "mcp"], input="".join(json.dumps(r) + "\n" for r in requests), env=self.env,
+                             capture_output=True, text=True, timeout=60)
+        [search] = [tool for tool in json.loads(run.stdout.splitlines()[1])["result"]["tools"] if tool["name"] == "search"]
+        for text in said, search["inputSchema"]["properties"]["check"]["description"]:
+            self.assertIn("the first 20 photos ranked by the description (no partial matches)", text)
+            self.assertIn("a few seconds", text)
+
+    def test_check_with_nothing_to_look_at_asks_nobody(self):
+        self.build()
+        self.env["ASKED"] = str(self.root / "asked")  # and there is no reader: it would be an error
+        result = self.search("--text", "1 0 0 0", "--check", "--camera", "nikon")
+        self.assertEqual((result["assets"], result["confirmed_total"], result["checked_total"]), ([], 0, 0))
+        self.assertEqual(self.run_cli("search", "--text", "1 0 0 0", "--check", "--camera", "nikon").stdout, "0 of 0\n")
+        self.assertEqual(self.asked(), ["embed", "embed"])
+
+    def test_the_mcp_server_keeps_the_checker(self):
+        self.build()
+        self.add_reader(best=b"0 1 0 0", video=b"3 4 0 0", paris=b"1 0 0 0", weak=b"4 3 0 0", opposite=b"no picture")
+        pids = self.root / "helpers"
+        text = "1 0 0 0"
+
+        def checkers() -> list[int]:
+            # Each helper adds a line to both files as it starts, and the next one starts after it has answered.
+            kinds = [line.split()[0] for line in (self.root / "asked").read_text().splitlines()]
+            return [int(pid) for pid, kind in zip(pids.read_text().split(), kinds, strict=True) if kind == "check"]
+
+        def ids(result: dict) -> list[str]:
+            return [a["id"] for a in result["assets"]]
+
+        with self.mcp_server(SERVE_PIDS=str(pids)) as (process, search):
+            self.assertEqual(ids(search(text=text)), VISIBLE)
+            self.assertEqual(checkers(), [])
+            self.assertEqual(ids(search(text=text, check=False)), VISIBLE)
+            self.assertEqual(checkers(), [])
+            result = search(text=text, check=True)
+            self.assertEqual([(a["id"], a.get("confirmed")) for a in result["assets"]],
+                             [("paris", True), ("video", True), ("weak", True), ("best", False), ("opposite", None)])
+            self.assertEqual(result["confirmed_total"], 3)
+            self.assertEqual(ids(search(text=text, check=True, limit=2, offset=2)), ["weak", "best"])
+            self.assertEqual(ids(search(text="0 1 0 0", check=True)), ["weak", "video", "best", "paris", "opposite"])
+            self.assertEqual(search(text=text)["assets"][0]["id"], "best")
+            [checker] = checkers()
+            self.assertTrue(self.lives(checker))
+            self.assertIn("`check` needs `text`", search(like="best", check=True))
+            process.stdin.close()
+            self.assert_gone(checker)
+        with self.mcp_server(SERVE_PIDS=str(pids)) as (process, search):
+            search(text=text, check=True)
+            self.assertTrue(self.lives(checkers()[-1]))
+            process.kill()
+            self.assert_gone(checkers()[-1])
+        with self.mcp_server(SERVE_PIDS=str(pids), SERVE_IDLE="0.2") as (_, search):
+            for question, first in ((text, "paris"), ("0 1 0 0", "weak")):  # the second with another one
+                self.assertEqual(ids(search(text=question, check=True))[0], first)
+                self.assert_gone(checkers()[-1])
+        self.assertEqual(len(set(checkers())), 4)
+        with self.mcp_server(READER_GPU=f"{GB}:{16 * GB}") as (_, search):
+            self.assertIn("search without `check`", search(text=text, check=True))
+            self.assertEqual(ids(search(text=text)), VISIBLE)
 
     def test_the_mcp_search_tool_ranks_by_content(self):
         self.library.add_person("bo", "Bo", b"1 1 1 1\nface 0 1 0 0")
@@ -1297,7 +1521,8 @@ class CliIndexTest(unittest.TestCase):
                      ["search", "--person", " "], ["search", "--person", "", "--person", "Ana"], ["stats", "--by", "kind", "--person", ""], ["stats", "--by", "person", "--min-score", "0.5"], ["people", "--person", "Ana"],
                      ["search", "--min-score", "0.1"], ["search", "--ocr", "x", "--min-score", "0.1"], ["search", "--ocr", '"- *'],
                      ["search", "--ocr", ""], ["stats", "--by", "kind", "--ocr", "a"], ["search", "--text", "a", "--min-score", "nan"],
-                     ["stats", "--by", "kind", "--text", "a"]):
+                     ["stats", "--by", "kind", "--text", "a"], ["search", "--check"], ["search", "--like", "best", "--check"],
+                     ["search", "--ocr", "x", "--check"], ["stats", "--by", "kind", "--check"]):
             with self.subTest(args=args):
                 run = self.run_cli(*args)
                 self.assertEqual((run.returncode, run.stdout), (2, ""))

@@ -259,8 +259,10 @@ runs the real ones over the CC0 pack, rendered text and painted portraits (`fixt
 ## The description helper (#561)
 
 Starting Python and loading the text model takes most of a search by description; the vector itself takes a twentieth
-of a second. So `DescriptionHelper` (`src/descriptionhelper.*`) keeps one `embed --serve` for the next descriptions. The
+of a second. So `DescriptionHelper` (`src/workerhelper.*`) keeps one `embed --serve` for the next descriptions. The
 search field has one, and so has `chitra mcp`. `chitra search` is over after one search and runs `embed --text`.
+Its life, one question at a time and what happens when it breaks are the rules of its base class, `WorkerHelper`, so of
+[the checker's helper](#who-asks-it) too. **Memory** is about this one alone: the reader [takes far more](#the-reader-994), most of it on the GPU.
 
 - **Its life:** the first description starts it, never the app's start or another kind of search. It ends when no
   description comes for 90 seconds (`SERVE_IDLE_SECONDS`), a wait in `select()` that takes no CPU time. It also ends when its input
@@ -314,8 +316,9 @@ search field has one, and so has `chitra mcp`. `chitra search` is over after one
 ## The reader (#994)
 
 A second model looks at a photo and a question together and says how likely the one answers the other, p(yes). It is far
-surer than the vectors above, and far slower, so it is for the first results of a search. Nothing in the app starts it
-yet: these are the worker's commands for it. `share/index/chitra_reader.py`, beside the worker, writes its file and runs
+surer than the vectors above, and far slower, so it is for the first results of a search. Only [`chitra search --check` and
+the MCP server](#who-asks-it) ask it, the window doesn't yet, and nothing in the app gets it ready: these are the worker's
+commands for it. `share/index/chitra_reader.py`, beside the worker, writes its file and runs
 it; only `reader get` and `check` import that, so the other commands load nothing for it.
 
 - **Model:** Qwen3-VL-Reranker-2B (Apache 2.0), `Reader` in the worker, pinned to a revision and checksums.
@@ -372,6 +375,31 @@ it; only `reader get` and `check` import that, so the other commands load nothin
 
 `tests/test_index_reader.py` covers this with a stand-in for the model; `tests/test_index_model.py` makes and runs the real one from
 weights that are on the disk already, and says how.
+
+### Who asks it
+
+`chitra search --text … --check` and `check` of the MCP `search` tool. `CheckHelper` (`src/workerhelper.*`) runs `check --serve`
+by the rules of [the description helper](#the-description-helper-561), of which the two share all but the question and what
+counts as an answer: one p or null for each photo asked about. An answer with a null isn't remembered, as that photo's
+image may arrive. `WorkerHelper::startEarly()` loads the model before the first question is known; nothing uses it yet.
+`chitra mcp` keeps one for the next searches. `chitra search` has one for its single question, so that
+a worker that hangs is given up on after 60 seconds, and all its processes end: `check` is a `uv` within a `uv`.
+
+- **The order** is in `src/bestmatches.*`, pure functions of a list and what the reader says of its first 20 photos
+  (`kCheckedPhotos`). Those with a p of 0.5 or more are confirmed and come first, by the sum of two places: in the
+  list, and by p. On a tie the list decides. All others follow in the list's order, and none is left out.
+- **Who calls it:** `readCatalog` in `src/clicatalog.cpp`, between two reads. `Catalog::match` gives the first 20 of the ranking,
+  the helper is asked with no read of the catalog or the index open, and `Catalog::search` gets the answers by the photos' ids, puts
+  the confirmed first and then cuts the page. So every page is of one order, and `Catalog` starts no process. Ranking twice
+  is the price. A photo that comes or goes in between is not looked at, or not there and not counted. The second read looks
+  for the checked photos among the first 40, so one still counts when new ones above it move it down. No place after those
+  changes, so a page further down is read as it is without `--check`, and the 40 apart from it for the totals.
+- **What is checked** is the search's own ranked list. Partial matches come after it as ever. With no result nothing is
+  asked, so that is no error, also without the reader.
+- **The answer:** `confirmed` is true or false for each photo the reader looked at. One without an image it can read
+  has no `confirmed`, as the ones after the first 20. `checked_total` counts those it looked at
+  and `confirmed_total` the confirmed of them, whatever the page.
+- **When it can't answer** the search is an error that says what to do, never a list that looks checked.
 
 ## Reading the index (#559, #560)
 

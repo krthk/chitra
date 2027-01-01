@@ -24,6 +24,10 @@ IndexProblem indexProblemOf(const QString &code) {
         return IndexProblem::NotIndexed;
     if (code == QLatin1String("unknown_person")) // renamed since the name was read: nobody matches
         return IndexProblem::None;
+    if (code == QLatin1String("checker_missing"))
+        return IndexProblem::NoChecker;
+    if (code == QLatin1String("gpu_busy"))
+        return IndexProblem::GpuBusy;
     return IndexProblem::Failed;
 }
 
@@ -39,6 +43,8 @@ QString indexProblemKey(IndexProblem problem) {
     case IndexProblem::NoUv: return QStringLiteral("no-uv");
     case IndexProblem::NoRuntime: return QStringLiteral("no-runtime");
     case IndexProblem::SampleLibrary: return QStringLiteral("sample-library");
+    case IndexProblem::NoChecker: // the window has nothing to say of these
+    case IndexProblem::GpuBusy:
     case IndexProblem::Failed: break;
     }
     return QStringLiteral("failed");

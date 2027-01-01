@@ -123,6 +123,8 @@ QString assetLine(const QJsonObject &a) {
     }
     if (a.value(QStringLiteral("partial")).toBool())
         cells << QStringLiteral("partial");
+    if (a.value(QStringLiteral("confirmed")).toBool())
+        cells << QStringLiteral("confirmed");
     if (a.contains(QStringLiteral("ocr")))
         cells << QLatin1Char('"') + a.value(QStringLiteral("ocr")).toString() + QLatin1Char('"');
     if (a.contains(QStringLiteral("latitude")))
@@ -244,7 +246,7 @@ QString helpFor(const QString &command) {
                              "                                      and as (unknown) with none found\n"
                              "  --person <name>                     Only photos with this person. Give it again for photos\n"
                              "                                      with all of them in\n")
-            : QStringLiteral("Usage: chitra search [--text <description> | --like <id>] [--ocr <words>]\n"
+            : QStringLiteral("Usage: chitra search [--text <description> [--check] | --like <id>] [--ocr <words>]\n"
                              "                     [--person <name>] [filters] [--oldest] [--limit N] [--offset N] [--with-gps]\n"
                              "                     [--json]\n\n"
                              "Newest first, or with --oldest the other way round (photos without a date then come\n"
@@ -253,6 +255,10 @@ QString helpFor(const QString &command) {
                              "  --text <description>                What the photo shows, like \"a dog on a beach\".\n"
                              "                                      Several rare words that are in its text count too,\n"
                              "                                      and near-duplicates come a little later\n"
+                             "  --check                             With --text: a second model looks at the first 20 photos ranked\n"
+                             "                                      by the description (no partial matches) and puts those it\n"
+                             "                                      confirms first. Nothing is left out. Takes a few seconds more,\n"
+                             "                                      and needs an NVIDIA GPU and that model, which is optional\n"
                              "  --like <id>                         Photos that look like this one\n"
                              "  --min-score <number>                Leave out weaker matches (no default). For --text, below\n"
                              "                                      about 0.09 is mostly noise, and above it is no proof of\n"
@@ -332,7 +338,7 @@ static int readCatalog(const QStringList &args) {
 
     using Names = std::initializer_list<const char *>;
     CommandLine line(args,
-                     isSearch   ? Names{"json", "favorite", "no-location", "oldest", "with-gps"}
+                     isSearch   ? Names{"json", "favorite", "no-location", "oldest", "with-gps", "check"}
                      : isStats  ? Names{"json", "favorite", "no-location"}
                      : isInfo   ? Names{"json", "ocr", "with-gps"}
                      : isPeople ? Names{"json", "all", "photos"}
@@ -429,6 +435,8 @@ static int readCatalog(const QStringList &args) {
                 return usageError(command, QStringLiteral("--ocr needs a word to look for"));
             if (given("text") && given("like"))
                 return usageError(command, QStringLiteral("use --text or --like, not both"));
+            if (given("check") && !given("text"))
+                return usageError(command, QStringLiteral("--check needs --text: it is about a description"));
             page.oldestFirst = given("oldest");
             if (page.oldestFirst && byContent)
                 return usageError(command, QStringLiteral("--oldest can't be used with --text or --like: "
@@ -523,10 +531,29 @@ static int readCatalog(const QStringList &args) {
             if (!error.isEmpty())
                 return runtimeError(error);
         }
+        QHash<QString, chitra::Likely> checked;
+        if (given("check")) {
+            // The answer takes seconds, so nothing is being read meanwhile. The search goes by what the photos are called.
+            QStringList photos;
+            {
+                chitra::IndexReader index(paths.dataDir);
+                if (index.open(byText) && index.describedVector(vector, &wanted.vector)) {
+                    for (const query::Matches::Match &photo : catalog.match(filters, index, wanted, chitra::kCheckedPhotos, &error).photos)
+                        photos << photo.key();
+                }
+                if (!index.failure().code.isEmpty() || !error.isEmpty())
+                    return runtimeError(index.failure().code.isEmpty() ? error : indexError(index.failure()));
+            }
+            QList<chitra::Likely> likely;
+            if (!photos.isEmpty() && !checkPhotos(text, photos, &likely, &error))
+                return runtimeError(error);
+            for (qsizetype i = 0; i < likely.size(); ++i)
+                checked.insert(photos.at(i), likely.at(i));
+        }
         chitra::IndexReader index(paths.dataDir);
         if (index.open(byText) && (!described || index.describedVector(vector, &wanted.vector))
             && (like.source.isEmpty() || index.storedVector(like.source, like.id, &wanted.vector)))
-            result = catalog.search(filters, page, index, wanted, &error);
+            result = catalog.search(filters, page, index, wanted, &error, given("check") ? &checked : nullptr);
         if (!byText && !byPerson) // text is read and faces are looked for later: this number says nothing of them
             notIndexed = catalog.notIndexed(index);
         if (!index.failure().code.isEmpty())
@@ -631,8 +658,15 @@ static int readCatalog(const QStringList &args) {
         for (const QJsonValue &asset : assets)
             out(assetLine(asset.toObject()));
         const qint64 total = result.value(QStringLiteral("total")).toInteger(), partial = result.value(QStringLiteral("partial_total")).toInteger();
+        QStringList parts;
+        if (partial != 0)
+            parts << QStringLiteral("%1 exact, %2 partial").arg(total - partial).arg(partial);
+        if (given("check") && total > partial) // else there was nothing to look at
+            parts << QStringLiteral("%1 of %2 checked confirmed")
+                         .arg(result.value(QStringLiteral("confirmed_total")).toInteger())
+                         .arg(result.value(QStringLiteral("checked_total")).toInteger());
         const QString count = QStringLiteral("%1 of %2").arg(assets.size()).arg(total);
-        out(partial == 0 ? count : count + QStringLiteral(": %1 exact, %2 partial").arg(total - partial).arg(partial));
+        out(parts.isEmpty() ? count : count + QStringLiteral(": ") + parts.join(QStringLiteral("; ")));
         printWeak();
     } else if (isStats) {
         out(QStringLiteral("count  favorites  %1").arg(result.value(QStringLiteral("by")).toString()));

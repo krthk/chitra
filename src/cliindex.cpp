@@ -1,6 +1,6 @@
 // `chitra index`, and what `chitra search --text` and `chitra info --ocr` ask the image index worker
 // (#435, #445, #446). The rest of a search is read from the index itself (IndexReader).
-// The work is done by share/index/chitra_index.py, one process per command (but see keepDescriptionHelper()); its contract is
+// The work is done by share/index/chitra_index.py, one process per command (but see keepHelpers()); its contract is
 // in docs/architecture.md, "Image index". (The search field asks it too: SearchController.) `--fetch` and
 // `--fetch-thumbnails` have images large enough to read downloaded (clifetch.h).
 
@@ -30,8 +30,8 @@
 #include "backendoptions.h"
 #include "catalogdb.h"
 #include "clifetch.h"
-#include "descriptionhelper.h"
 #include "indexworker.h"
+#include "workerhelper.h"
 
 namespace cli {
 
@@ -61,7 +61,8 @@ constexpr int kFetchTimeoutSec = 300; // as for `chitra export`
 
 constexpr const char *kNoRuntime = "; if its runtime was never installed or uv's cache was cleaned, `chitra index` installs it";
 
-chitra::DescriptionHelper *keptHelper = nullptr;
+chitra::DescriptionHelper *keptDescriber = nullptr;
+chitra::CheckHelper *keptChecker = nullptr;
 
 // Finds the worker. False when it can't, with the reason.
 bool findWorker(const QStringList &arguments, bool offline, chitra::indexworker::Command *found, QString *error) {
@@ -794,32 +795,77 @@ QByteArray askIndex(const QStringList &arguments, QString *error) {
     return {};
 }
 
-void keepDescriptionHelper(chitra::DescriptionHelper *helper) { keptHelper = helper; }
+void keepHelpers(chitra::DescriptionHelper *describer, chitra::CheckHelper *checker) {
+    keptDescriber = describer;
+    keptChecker = checker;
+}
+
+// What the helper answers when it is asked. Empty when it can't, with the reason.
+static QByteArray answerOf(chitra::WorkerHelper &helper, const std::function<void()> &ask, chitra::IndexProblem *problem, QString *detail) {
+    QByteArray answer;
+    QEventLoop loop;
+    QObject::connect(&helper, &chitra::WorkerHelper::answered, &loop, [&](const QByteArray &json) {
+        answer = json;
+        loop.quit();
+    });
+    QObject::connect(&helper, &chitra::WorkerHelper::failed, &loop, [&](chitra::IndexProblem why, const QString &more) {
+        *problem = why;
+        *detail = more;
+        loop.quit();
+    });
+    // From inside the loop: a remembered question is answered at once.
+    QMetaObject::invokeMethod(&loop, ask, Qt::QueuedConnection);
+    loop.exec();
+    return answer;
+}
 
 QByteArray describe(const QString &text, QString *error) {
     using chitra::DescriptionHelper, chitra::IndexProblem;
-    if (!keptHelper)
+    if (!keptDescriber)
         return askIndex({QStringLiteral("embed"), QStringLiteral("--text=") + text}, error);
     chitra::indexworker::Command command;
     if (!findWorker(DescriptionHelper::arguments(), /*offline=*/true, &command, error))
         return {};
-    QByteArray vector;
-    QEventLoop loop;
-    QObject::connect(keptHelper, &DescriptionHelper::answered, &loop, [&](const QByteArray &json) {
-        vector = json;
-        loop.quit();
-    });
-    QObject::connect(keptHelper, &DescriptionHelper::failed, &loop, [&](IndexProblem problem, const QString &detail) {
+    IndexProblem problem = IndexProblem::None;
+    QString detail;
+    const QByteArray vector = answerOf(*keptDescriber, [&] { keptDescriber->ask(text, command); }, &problem, &detail);
+    if (problem != IndexProblem::None) {
         const char *code = problem == IndexProblem::NoIndex ? "index_missing" : problem == IndexProblem::OtherVersion ? "index_mismatch" : "";
         *error = errorText({{QStringLiteral("code"), QLatin1String(code)}, {QStringLiteral("message"), detail}});
         if (problem == IndexProblem::NoRuntime)
             *error += QLatin1String(kNoRuntime);
-        loop.quit();
-    });
-    // From inside the loop: a remembered description is answered at once.
-    QMetaObject::invokeMethod(&loop, [&] { keptHelper->ask(text, command); }, Qt::QueuedConnection);
-    loop.exec();
+    }
     return vector;
+}
+
+bool checkPhotos(const QString &text, const QStringList &photos, QList<chitra::Likely> *likely, QString *error) {
+    using chitra::CheckHelper, chitra::IndexProblem;
+    chitra::indexworker::Command command;
+    if (!findWorker(CheckHelper::arguments(), /*offline=*/true, &command, error))
+        return false;
+    // For one search too: it gives up on a worker that hangs, and ends all of its processes.
+    std::optional<CheckHelper> own;
+    CheckHelper &checker = keptChecker ? *keptChecker : own.emplace();
+    IndexProblem problem = IndexProblem::None;
+    QString detail;
+    *likely = CheckHelper::likely(answerOf(checker, [&] { checker.ask(text, photos, command); }, &problem, &detail));
+    switch (problem) {
+    case IndexProblem::None:
+        return true;
+    case IndexProblem::NoChecker:
+        *error = QStringLiteral("the model that checks photos isn't on this computer. Search without --check");
+        return false;
+    case IndexProblem::NoRuntime: // the description had its own just before
+        *error = QStringLiteral("the software that runs the model that checks photos isn't on this computer, perhaps because uv's "
+                                "cache was cleaned. Search without --check");
+        return false;
+    case IndexProblem::GpuBusy:
+        *error = detail + QStringLiteral(". Try again later, or search without --check");
+        return false;
+    default:
+        *error = detail + QStringLiteral(". Search without --check");
+        return false;
+    }
 }
 
 } // namespace cli

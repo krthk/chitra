@@ -4,7 +4,9 @@ In the folder it is given: answers with answer.json ({"ids": [...], "scores": [.
 "exit": n} or {"exit": n}; asked for a description's vector, always with the same one, the index holding
 the photos: search_worker.h), through the worker's own serve(), as "embed --serve" does. There "garbled": true
 prints something else, "vector": V gives that one, "hang": TEXT never answers that one, "die": true ends it without an answer, helper-pids gets its process id, asked.jsonl has
-["describe", TEXT] for each one, "answered" when that is answered, and "idle" in the folder is how many seconds it waits. Or, asked for its status, with status.json or, told to build (as the worker,
+["describe", TEXT] for each one, "answered" when that is answered, and "idle" in the folder is how many seconds it waits. As "check
+--serve" it does all the same, with ["check", TEXT, PHOTO...] for each one, and gives each photo the p that "likely" ({PHOTO: p})
+has for it, else null, or "p": [...] as it is. Or, asked for its status, with status.json or, told to build (as the worker,
 or as `chitra index`), with the lines in build.json (each from a list: with its first, until the last), and waits while "hold-build" exists, with the file "held-build" there once it does; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
 answer. Told to stop, it adds "stopped" to asked.jsonl, and ends as if it were done while "finishes-on-stop" exists."""
 from base64 import b64encode
@@ -40,8 +42,23 @@ def held() -> None:
 
 
 def describe(request: dict) -> dict:
-    text = request["text"]
-    note(["describe", text])
+    answer = misbehave(["describe", request["text"]])
+    if "vector" in answer:
+        return {"model": "fake", "revision": "1", "vector": answer["vector"]}
+    return {} if answer.get("silent") else {
+        "model": "fake", "revision": "1", "vector": b64encode(struct.pack("<4e", 1, 0, 0, 0)).decode()}
+
+
+def check(request: dict) -> dict:
+    answer = misbehave(["check", request["text"], *request["photos"]])
+    likely = answer.get("likely", {})
+    return {"p": answer.get("p", [likely.get(photo) for photo in request["photos"]])}
+
+
+def misbehave(asked: list[str]) -> dict:
+    """Notes the question and does what answer.json says is wrong, which may end this. Returns that file's answer."""
+    text = asked[1]
+    note(asked)
     held()
     answer = json.loads(file.read_text()) if (file := folder / "answer.json").exists() else {}
     while answer.get("hang") == text:
@@ -53,20 +70,17 @@ def describe(request: dict) -> dict:
     if answer.get("die") or "exit" in answer:
         os._exit(answer.get("exit", 0))
     note("answered")
-    if "vector" in answer:
-        return {"model": "fake", "revision": "1", "vector": answer["vector"]}
-    return {} if answer.get("silent") else {
-        "model": "fake", "revision": "1", "vector": b64encode(struct.pack("<4e", 1, 0, 0, 0)).decode()}
+    return answer
 
 
 signal.signal(signal.SIGTERM, stop)
-if arguments[0] == "embed":
+if arguments[0] in ("embed", "check"):
     from chitra_index import SERVE_IDLE_SECONDS, serve
 
     with open(folder / "helper-pids", "a") as pids:
         pids.write(f"{os.getpid()}\n")
     idle = folder / "idle"
-    serve(lambda: describe, float(idle.read_text()) if idle.exists() else SERVE_IDLE_SECONDS)
+    serve(lambda: describe if arguments[0] == "embed" else check, float(idle.read_text()) if idle.exists() else SERVE_IDLE_SECONDS)
     sys.exit()
 builds = arguments[0] in ("build", "index")
 name = {"status": "status", "build": "build", "index": "build"}.get(arguments[0], "answer")
