@@ -1474,18 +1474,18 @@ Matches Catalog::partialInRead(const Filters &filters, IndexReader &index, const
     return out;
 }
 
-// photos: the beginning of the ranked list, with at least all that were to be looked at.
+// photos: the beginning of the ranked list as it is now, past the first kCheckedPhotos: new ones may have moved a checked one down.
 static void putConfirmedFirst(const QHash<QString, Likely> &checked, QVector<Matches::Match> *photos, qint64 *lookedAt, qint64 *confirmed) {
-    QList<Likely> first;
-    for (qsizetype i = 0; i < std::min<qsizetype>(kCheckedPhotos, photos->size()); ++i) {
-        Matches::Match &photo = (*photos)[i];
-        first << checked.value(photo.key());
-        if (first.last()) {
-            photo.confirmed = isConfirmed(first.last());
+    QList<Likely> likely;
+    likely.reserve(photos->size());
+    for (Matches::Match &photo : *photos) {
+        likely << checked.value(photo.key());
+        if (likely.last()) {
+            photo.confirmed = isConfirmed(likely.last());
             ++*lookedAt;
         }
     }
-    const QList<qsizetype> places = confirmedPlaces(first);
+    const QList<qsizetype> places = confirmedPlaces(likely);
     *confirmed = places.size();
     *photos = confirmedFirst(*photos, places);
 }
@@ -1494,9 +1494,9 @@ QJsonObject Catalog::search(const Filters &filters, const Page &page, IndexReade
                             const QHash<QString, Likely> *checked) {
     const ReadTransaction transaction(*m_db);
     Page read = page;
-    if (checked) { // from the start, as the first photos are to be put in order and counted
+    if (checked) { // from the start, as the first photos are to be put in order and counted, with room for new ones above them
         read.offset = 0;
-        read.limit = int(std::clamp<qint64>(qint64(page.offset) + page.limit, kCheckedPhotos, std::numeric_limits<int>::max()));
+        read.limit = int(std::clamp<qint64>(qint64(page.offset) + page.limit, 2 * kCheckedPhotos, std::numeric_limits<int>::max()));
     }
     Matches matches = matchInRead(filters, index, wanted, read, error);
     qint64 lookedAt = 0, confirmed = 0;

@@ -3109,6 +3109,57 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         QCOMPARE(summary(search(500, std::numeric_limits<int>::max())), QString(": 1 of 2"));
     }
 
+    // A better match that a sync adds after the photos were looked at moves the last of them out of the first 20.
+    void confirmedPhotoCountsWhenANewOneMovesItDown() {
+        QTemporaryDir dir;
+        const QVector<SyncRow> rows = syncRows("s", QDate(2025, 1, 3), 1, chitra::kCheckedPhotos + 1);
+        const QString dbPath = dir.filePath("catalog.db");
+        QVERIFY(seedICloudCatalog(dbPath, rows));
+        SearchWorker worker(dir.path());
+        QStringList ids;
+        QList<double> scores;
+        for (const SyncRow &row : rows) {
+            ids << row.id;
+            scores << 0.9 - 0.02 * double(scores.size());
+        }
+        worker.find(ids, scores);
+        const QString added = ids.first(), last = ids.last();
+        const auto search = [&](int limit, int offset, const QHash<QString, chitra::Likely> *checked) {
+            chitra::query::Catalog catalog(dir.path(), dir.path());
+            chitra::IndexReader index(dir.path());
+            chitra::query::IndexSearch wanted;
+            const qfloat16 vector[4] = {qfloat16(1.f), {}, {}, {}};
+            wanted.vector = QByteArray(reinterpret_cast<const char *>(vector), sizeof(vector));
+            QString error;
+            return catalog.open(&error) && index.open(false) ? catalog.search({}, {limit, offset}, index, wanted, &error, checked) : QJsonObject();
+        };
+        const auto idsOf = [](const QJsonObject &result) {
+            QStringList found;
+            for (const QJsonValue &asset : result["assets"].toArray())
+                found << asset["id"].toString();
+            return found;
+        };
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 1 WHERE asset_id = '" + added.toUtf8() + "';"));
+        const QStringList before = idsOf(search(chitra::kCheckedPhotos, 0, nullptr));
+        QCOMPARE(before, ids.mid(1)); // what is looked at, with `last` at place 20
+        QHash<QString, chitra::Likely> checked;
+        for (const QString &id : before)
+            checked.insert("icloud:" + id, id == last ? 0.9 : 0.1);
+        QVERIFY(execSql(dbPath, "UPDATE assets SET is_hidden = 0 WHERE asset_id = '" + added.toUtf8() + "';"));
+
+        const QStringList now = QStringList{last} + ids.first(chitra::kCheckedPhotos);
+        for (const auto &[limit, offset] : {std::pair(50, 0), std::pair(1, 0), std::pair(1, 1), std::pair(5, 18)}) {
+            const QJsonObject result = search(limit, offset, &checked);
+            QCOMPARE(idsOf(result), now.mid(offset, limit));
+            QCOMPARE(result["confirmed_total"].toInt(-1), 1);
+            QCOMPARE(result["checked_total"].toInt(-1), chitra::kCheckedPhotos);
+            for (const QJsonValue &asset : result["assets"].toArray()) {
+                const QString id = asset["id"].toString();
+                QCOMPARE(asset["confirmed"], id == added ? QJsonValue(QJsonValue::Undefined) : QJsonValue(id == last));
+            }
+        }
+    }
+
     void checkHelperEndsWhenIdle() {
         QTemporaryDir dir;
         SearchWorker worker(dir.path());

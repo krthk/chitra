@@ -19,9 +19,9 @@ using Likely = std::optional<double>;
 
 inline bool isConfirmed(const Likely &p) { return p && *p >= kConfirmedFrom; }
 
-// The places in the list, from 0, of the confirmed ones of the first photos, best first: by their place in the list
+// The places in the list, from 0, of the confirmed photos, best first: by their place in the list
 // and by p together, as each alone is wrong at times. On a tie the list decides.
-QList<qsizetype> confirmedPlaces(const QList<Likely> &first);
+QList<qsizetype> confirmedPlaces(const QList<Likely> &list);
 
 // The list with the photos at `places` first, in that order, and then the others as they were.
 template <typename Photo>
