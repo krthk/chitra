@@ -14,6 +14,7 @@ import itertools
 import json
 from pathlib import Path
 import plistlib
+import sqlite3
 import tempfile
 import threading
 import time
@@ -2668,6 +2669,60 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
         self.assertEqual(self.title_of(album), "Theirs")
         self.album_sync()
         self.assertEqual(self.title_of(album), "Theirs")
+
+    def test_an_album_whose_name_icloud_does_not_say_is_not_renamed(self) -> None:
+        album = self.album_with_photos()
+        record = self.hosts.albums[album]
+        self.hosts.albums[album] = record | {
+            "fields": {name: value for name, value in record["fields"].items() if name != "albumNameEnc"}}
+        reply = self.rename(album)
+        self.assertEqual((reply["ok"], reply["code"]), (False, "album_rename_failed"))
+        self.assertEqual((self.sent_names(), self.title_of(album)), ([], "Trip"))
+        self.assertTrue(self.rename(album, "Summer", "")["ok"])  # the user saw it without one
+
+    def test_a_rename_found_elsewhere_gives_way_only_to_a_name_synced_meanwhile(self) -> None:
+        """The dialog opened on "Trip", and a sync stored "Paris" since. The lookup finds "Rome"."""
+        for meanwhile, kept in ((None, "Rome"), ("Venice", "Venice")):
+            with self.subTest(meanwhile=meanwhile):
+                self.setUp()
+                album = self.album_with_photos()
+                self.name_in_icloud(album, "Paris", "second")
+                self.album_sync()
+                self.assertEqual(self.title_of(album), "Paris")
+                self.name_in_icloud(album, "Rome", "third")
+
+                def renamed_again(endpoint: str, body: dict[str, Any]) -> None:
+                    if meanwhile and endpoint == "records/lookup":
+                        self.hosts.on_answered = lambda endpoint, body: None
+                        self.name_in_icloud(album, meanwhile, "fourth")
+                        self.album_sync()
+                self.hosts.on_answered = renamed_again
+                reply = self.rename(album)
+                self.assertEqual((reply["code"], reply["title"]), ("renamed_elsewhere", kept))
+                self.assertEqual((self.sent_names(), self.title_of(album)), ([], kept))
+
+    def test_a_listing_that_lags_a_rename_the_catalog_already_had_is_passed_over(self) -> None:
+        album = self.album_with_photos()
+        self.name_in_icloud(album, "Trip", "replaced")  # changed in another way: the catalog lacks this tag
+        before = json.loads(json.dumps(self.hosts.albums[album]))
+
+        def synced(endpoint: str, body: dict[str, Any]) -> None:
+            if endpoint == "records/modify":  # a sync brings our name before the rename's answer is handled
+                self.hosts.on_answered = lambda endpoint, body: None
+                self.album_sync()
+                self.assertEqual(self.title_of(album), "Summer")
+        self.hosts.on_answered = synced
+        self.assertTrue(self.rename(album)["ok"])
+        self.hosts.listed_as[album] = before
+        self.album_sync()
+        self.assertEqual(self.title_of(album), "Summer")
+
+    def test_a_rename_made_elsewhere_is_told_also_if_the_catalog_cannot_keep_it(self) -> None:
+        album = self.album_with_photos()
+        self.name_in_icloud(album, "Theirs")
+        with patch.object(self.srv.db, "rename_album", side_effect=sqlite3.OperationalError("disk I/O error")):
+            reply = self.rename(album)
+        self.assertEqual((reply["code"], reply["title"]), ("renamed_elsewhere", "Theirs"))
 
     def test_a_rename_the_catalog_could_not_keep_leaves_the_album_to_the_listing(self) -> None:
         album = self.album_with_photos()

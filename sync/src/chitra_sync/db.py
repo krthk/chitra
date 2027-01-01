@@ -1204,9 +1204,15 @@ class SyncDatabase:
             cur.execute("DELETE FROM album_adds_waiting WHERE album_id = ?", (album_id,))
             cur.execute("DELETE FROM album_removals WHERE source_id = 'icloud' AND album_id = ?", (album_id,))
 
-    def rename_album(self, album_id: str, title: str, old_title: str, stale_tag: str) -> None:
-        """A user album Chitra just renamed in iCloud, or found renamed there. If the catalog no longer has
-        ``old_title``, a sync has brought a newer name, which stays.
+    def album_title(self, album_id: str) -> str:
+        """The name the catalog has for this user album."""
+        row = self._row("SELECT title FROM albums WHERE source_id = 'icloud' AND album_id = ?", album_id)
+        return str(row[0]) if row else ""
+
+    def rename_album(self, album_id: str, title: str, before: str, stale_tag: str) -> str:
+        """A user album Chitra just renamed in iCloud, or found renamed there. Returns the name the catalog
+        has now: if that was no longer ``before``, its name when iCloud was asked, a sync has brought a
+        newer one, which stays.
 
         ``stale_tag`` is the change tag iCloud had it under before. A listing that still shows that one,
         or the one the catalog has, began before the rename or lags it (#272), and leaves the album as
@@ -1214,13 +1220,16 @@ class SyncDatabase:
         """
         new: set[tuple[str, str]] = set()
         with self._write(on_rollback=lambda: self._stale_album_tags.difference_update(new)) as cur:
-            row = cur.execute("SELECT sync_tag FROM albums WHERE source_id = 'icloud' AND album_id = ?"
-                              " AND is_deleted = 0 AND title = ?", (album_id, old_title)).fetchone()
-            if row is None:
-                return
-            new.update({(album_id, tag) for tag in (stale_tag, row[0]) if tag} - self._stale_album_tags)
+            row = cur.execute("SELECT title, sync_tag FROM albums WHERE source_id = 'icloud' AND album_id = ?"
+                              " AND is_deleted = 0", (album_id,)).fetchone()
+            now, tag = row or (title, "")
+            replaces = now == before and now != title
+            new.update({(album_id, old) for old in (stale_tag, tag if replaces else "") if old} - self._stale_album_tags)
             self._stale_album_tags |= new
+            if not replaces:
+                return str(now)
             cur.execute("UPDATE albums SET title = ? WHERE source_id = 'icloud' AND album_id = ?", (title, album_id))
+            return title
 
     def deleted_here(self, album_id: str) -> bool:
         """Whether Chitra deleted this album (see delete_album())."""

@@ -521,29 +521,29 @@ class CloudKitWriting:
 
     def _write_album_rename(self, reply: dict[str, Any], old_title: str) -> None:
         """Rename a user album in iCloud, then in the catalog. If it was renamed elsewhere since the user
-        saw it, that name stays, and the catalog and the answer have it."""
+        saw it, that name stays, and the catalog and the answer have it, or a newer one a sync brought."""
         result = {**reply, "ok": False, "code": "album_rename_failed"}
         session = self._current_session()  # before any request
         api = session[0]
         began = recording.clock()
 
-        def record(title: str, stale_tag: str) -> None:
-            self.db.rename_album(reply["album_id"], title, old_title, stale_tag)
-            self._emit({"event": "albums_updated"})
-
         try:
-            stale_tag = rename_album(self._library_to_write_to(), reply["album_id"], reply["title"], old_title,
-                                     authorize=lambda: self._may_write(api, "canAlbums"))
-            result["code"] = "not_confirmed"  # renamed in iCloud, whatever comes of the catalog
+            before = self.db.album_title(reply["album_id"])
+            elsewhere = False
+            # What is known of iCloud is the answer, whatever comes of the catalog.
+            try:
+                stale_tag = rename_album(self._library_to_write_to(), reply["album_id"], reply["title"], old_title,
+                                         authorize=lambda: self._may_write(api, "canAlbums"))
+                title, result["code"] = reply["title"], "not_confirmed"
+            except RenamedElsewhere as exc:
+                self._log("Album rename: the album was renamed elsewhere; it keeps that name")
+                elsewhere, title, stale_tag = True, exc.title, ""
+                result.update(code="renamed_elsewhere", title=title)
             if self._retired:  # signed out meanwhile: this catalog is someone else's now
                 return
-            record(reply["title"], stale_tag)
-            result = {**reply, "ok": True}
-        except RenamedElsewhere as exc:
-            self._log("Album rename: the album was renamed elsewhere; nothing was sent")
-            if not self._retired:
-                record(exc.title, "")
-                result.update(code="renamed_elsewhere", title=exc.title)
+            title = self.db.rename_album(reply["album_id"], title, before, stale_tag)
+            self._emit({"event": "albums_updated"})
+            result = {**result, "title": title} if elsewhere else {**reply, "ok": True}
         except NotConfirmed as exc:
             result["code"] = "not_confirmed"
             if isinstance(exc.__cause__, Exception):

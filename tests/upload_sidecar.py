@@ -314,14 +314,13 @@ for line in sys.stdin:
             emit({"event": "error", "id": message["id"], "code": "command_failed",
                   "message": "album_rename failed: TypeError"})
         elif mode.startswith("rename_elsewhere:"):
-            title = mode.partition(":")[2]
-            db.rename_album(message["album_id"], title, message["old_title"], "")
+            title = db.rename_album(message["album_id"], mode.partition(":")[2], db.album_title(message["album_id"]), "")
             emit({"event": "albums_updated"})
             emit({**reply, "ok": False, "code": "renamed_elsewhere", "title": title})
         elif mode == "rename_unwritten":
             emit({**reply, "ok": True})
         elif mode != "rename_silent":
-            db.rename_album(message["album_id"], message["title"], message["old_title"], "")
+            db.rename_album(message["album_id"], message["title"], db.album_title(message["album_id"]), "")
             emit({"event": "albums_updated"})
             emit({**reply, "ok": True})
     elif command in ("album_remove", "shared_album_remove"):

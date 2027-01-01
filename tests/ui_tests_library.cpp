@@ -3375,6 +3375,19 @@ serve(auth_resume=resume)
         QVERIFY(albumWrites(ui).isEmpty());
         QCOMPARE(rowTitle(ui, "TRIP"), QString("Trip"));
 
+        // From the row with the keyboard alone, and Escape goes back there.
+        albumRow(ui, "TRIP")->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Menu);
+        QTRY_VERIFY(albumMenu(ui)->property("opened").toBool());
+        for (int i = 0; i < 8 && !named(ui.root, "contextMenuItem_renameAlbum")->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Down);
+        pressKey(ui.window, Qt::Key_Return);
+        QTRY_VERIFY(renameAlbumDialog(ui)->property("opened").toBool());
+        QTRY_VERIFY(named(ui.root, "renameAlbumName")->hasActiveFocus());
+        pressKey(ui.window, Qt::Key_Escape);
+        QVERIFY(closed());
+        QTRY_VERIFY(albumRow(ui, "TRIP")->hasActiveFocus());
+
         // Return renames it, and the keys are the window's again.
         click(ui.window, albumRow(ui, "TRIP"));
         QTRY_COMPARE(ui.backend->activeAlbumId(), QString("TRIP"));

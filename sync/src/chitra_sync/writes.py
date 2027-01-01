@@ -313,15 +313,16 @@ class RenamedElsewhere(ValueError):
 
 
 def _update_album(library: Any, album_id: str, field_name: str, value: dict[str, Any], *,
-                  is_done: Callable[[Any | None], bool], authorize: Callable[[], bool]) -> str:
+                  is_done: Callable[[Any | None], bool | None], authorize: Callable[[], bool]) -> str:
     """One update that sets only this field of a user album, as pyicloud's PhotoAlbum does. Returns the
     change tag the album had before it, or "" if nothing had to be sent.
 
-    ``is_done`` says whether the album, None once it is gone, is as asked; asked before anything is
-    sent, it may also raise to stop the update. The update carries the change tag of a lookup made
-    just before. After a conflict the album is looked up and sent once more; while iCloud is too busy
-    for it, it is sent again. An answer that doesn't confirm the update is settled by looking the
-    album up. Raises ``NotConfirmed`` when iCloud may have taken it, anything else when it hasn't.
+    ``is_done`` says whether the album, None once it is gone, is as asked, or None if its record
+    doesn't tell, and then nothing is sent. Asked before that, it may also raise to stop the update.
+    The update carries the change tag of a lookup made just before. After a conflict the album is
+    looked up and sent once more; while iCloud is too busy for it, it is sent again. An answer that
+    doesn't confirm the update is settled by looking the album up. Raises ``NotConfirmed`` when iCloud
+    may have taken it, anything else when it hasn't.
     """
     client = library._client
     zone = CKZoneIDReq(**library.zone_id)
@@ -352,7 +353,10 @@ def _update_album(library: Any, album_id: str, field_name: str, value: dict[str,
 
     for last_try in (False, True):
         album = current()
-        if is_done(album):
+        done = is_done(album)
+        if done is None:
+            raise ValueError("iCloud didn't say how the album is now")
+        if done:
             return ""
         if (getattr(album, "recordType", None) != "CPLAlbum" or not album.recordChangeTag
                 or record_field_value(album, "albumType") not in (None, AlbumTypeEnum.ALBUM.value)):
@@ -392,10 +396,12 @@ def rename_album(library: Any, album_id: str, title: str, old_title: str, *,
     """Give a user album another name (``_update_album``, whose tag this returns). One that has the
     name already counts as done. Raises ``RenamedElsewhere`` if its name is no longer ``old_title``,
     also when that shows only after a conflict."""
-    def is_done(album: Any | None) -> bool:
+    def is_done(album: Any | None) -> bool | None:
         if album is None:
             raise ValueError("the album is gone")
         now = decode_encrypted_text(album, "albumNameEnc")
+        if now is None and old_title:
+            return None
         if now is not None and now not in (title, old_title):
             raise RenamedElsewhere(now)
         return now == title
