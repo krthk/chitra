@@ -31,6 +31,8 @@ CHANGES: dict[str, tuple[dict[str, Any], int, str, int]] = {
     "shared_album_remove": ({"album_id": "FRIENDS"}, 5,
                             "SELECT COUNT(*) FROM album_assets WHERE album_id = 'FRIENDS'", 0),
     "album_create": ({"title": "Trip"}, 1, "SELECT COUNT(*) FROM albums WHERE title = 'Trip'", 1),
+    "album_rename": ({"album_id": "AL", "title": "Trips", "old_title": "Album AL"}, 1,
+                     "SELECT COUNT(*) FROM albums WHERE album_id = 'AL' AND title = 'Trips'", 1),
     "album_delete": ({"album_id": "AL"}, 1, "SELECT COUNT(*) FROM albums WHERE album_id = 'AL' AND is_deleted = 0", 0),
     "delete_asset": ({"source_id": "icloud"}, 5,
                      "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_deleted = 0", 0),

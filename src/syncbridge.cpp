@@ -358,6 +358,14 @@ int ICloudSource::deleteAlbum(const QString &albumId) {
     return ask(QStringLiteral("album_delete"), {{QStringLiteral("album_id"), albumId}});
 }
 
+int ICloudSource::renameAlbum(const QString &albumId, const QString &title, const QString &oldTitle) {
+    if (!canWrite(m_capabilities.albums) || albumId.isEmpty() || title.isEmpty())
+        return 0;
+    return ask(QStringLiteral("album_rename"), {{QStringLiteral("album_id"), albumId},
+                                                {QStringLiteral("title"), title},
+                                                {QStringLiteral("old_title"), oldTitle}});
+}
+
 int ICloudSource::postToSharedAlbum(const QString &albumId, const QStringList &assetIds) {
     if (!canWrite(m_capabilities.sharedAlbums) || albumId.isEmpty() || assetIds.isEmpty())
         return 0;
@@ -760,6 +768,8 @@ void ICloudSource::handleMessage(const QJsonObject &obj) {
         emit albumWaiting(qMax(0, number("count")), albums);
     } else if (is("album_deleted")) {
         emit albumDeleted(number("id"), text("album_id"), flag("ok"), text("code"));
+    } else if (is("album_renamed")) {
+        emit albumRenamed(number("id"), flag("ok"), text("code"), text("title"));
     } else if (is("upload_queued")) {
         QList<qint64> ids;
         for (const QJsonValue &u : obj.value(QStringLiteral("uploads")).toArray())

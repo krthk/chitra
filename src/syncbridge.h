@@ -25,7 +25,7 @@ class QSocketNotifier;
 namespace chitra {
 
 // Sync Protocol version this UI speaks (docs/sync-protocol.md).
-inline constexpr int kSyncProtocolVersion = 32;
+inline constexpr int kSyncProtocolVersion = 33;
 // Photos one setFavorite(), deleteAssets(), removeFromAlbum() or removeFromSharedAlbum() takes (the sidecar
 // refuses more).
 inline constexpr int kMaxAssetWrite = 500;
@@ -143,6 +143,9 @@ public:
     // Deletes a user album, not its photos (v24, needs canAlbums). Returns the request id its
     // albumDeleted answer carries, or 0 when nothing was sent.
     int deleteAlbum(const QString &albumId);
+    // Renames a user album (v33, needs canAlbums), unless iCloud no longer has it under oldTitle. Returns
+    // the request id its albumRenamed answer carries, or 0 when nothing was sent.
+    int renameAlbum(const QString &albumId, const QString &title, const QString &oldTitle);
     // Posts them to a Shared Album (v26, needs canSharedAlbums), where other people see them. Returns
     // the request id that sharedAlbumProgress and its albumAdded answer carry, or 0 when nothing was sent.
     int postToSharedAlbum(const QString &albumId, const QStringList &assetIds);
@@ -197,6 +200,9 @@ signals:
     void albumWaiting(int count, const QStringList &albumIds);
     // code when not ok: not_confirmed if iCloud may have deleted it all the same.
     void albumDeleted(int requestId, const QString &albumId, bool ok, const QString &code);
+    // code when not ok: not_confirmed if iCloud may have renamed it all the same; renamed_elsewhere if it
+    // has another name since, which title then is.
+    void albumRenamed(int requestId, bool ok, const QString &code, const QString &title);
     // removed: out of the album, in the catalog too. failed: asset id -> code. Neither has any when the
     // sidecar turned the whole command down (code) and sent nothing. Answers removeFromAlbum and
     // removeFromSharedAlbum.

@@ -111,7 +111,7 @@ SHARED_STREAM_RESOLVE_WINDOW = 50   # 100 items per targeted webgetassets window
 SYNC_PROGRESS_MIN_INTERVAL_SEC = 0.8
 # Sync Protocol version this sidecar speaks (docs/sync-protocol.md). Versions only add
 # events, commands and fields, so a peer on an older version keeps working.
-PROTOCOL_VERSION = 32
+PROTOCOL_VERSION = 33
 # All that a guest (a command's connection, docs/sync-protocol.md) may do. No sign-in and no code: what needs the user
 # waits for the app. No write to iCloud either, and a sync only when _refuse_sync has nothing against it.
 DOWNLOADS_ONLY_COMMANDS = frozenset({"hello", "auth_resume", "fetch_assets", "cancel_fetches", "asset_link",
@@ -336,6 +336,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         self._writes_lock = threading.Lock()  # nothing is called while it is held
         self._asset_write_thread: threading.Thread | None = None
         self._album_delete_thread: threading.Thread | None = None
+        self._album_rename_thread: threading.Thread | None = None
         self._album_remove_thread: threading.Thread | None = None
         self._shared_album_remove_thread: threading.Thread | None = None
         self._discovery_thread: threading.Thread | None = None
@@ -360,6 +361,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         self._album_create_busy = False  # under _favorite_lock, like the other writes
         self._album_add_busy = False  # an album_add, an album_remove or _add_waiting runs
         self._album_delete_busy = False
+        self._album_rename_busy = False
         self._shared_album_remove_busy = False
         # The photos waiting to be added (#686) that the UI knows of, by album. Under _waiting_lock.
         self._waiting_lock = threading.Lock()
@@ -773,7 +775,8 @@ class SyncServer(CloudKitReading, CloudKitWriting):
         self._downloader.join(timeout=0.5)
         if self._asset_write_thread:
             self._asset_write_thread.join(timeout=2.0)
-        for album_write in (self._album_delete_thread, self._album_remove_thread, self._shared_album_remove_thread):
+        for album_write in (self._album_delete_thread, self._album_rename_thread, self._album_remove_thread,
+                            self._shared_album_remove_thread):
             if album_write:
                 album_write.join(timeout=2.0)
         if self._apply_thread:
@@ -995,6 +998,7 @@ class SyncServer(CloudKitReading, CloudKitWriting):
             "album_create": self._start_album_create,
             "album_add": self._start_album_add,
             "album_delete": self._start_album_delete,
+            "album_rename": self._start_album_rename,
             "album_remove": self._start_album_remove,
             "shared_album_add": self._start_shared_album_add,
             "shared_album_remove": self._start_shared_album_remove,

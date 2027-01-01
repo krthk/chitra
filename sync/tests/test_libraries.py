@@ -292,6 +292,19 @@ class CloudKitHosts:
         return sum(b["query"]["recordType"] == "CPLAlbumByPositionLive" for _, b in self.sent("/records/query"))
 
 
+class CommitFails:
+    """A catalog connection whose commits fail."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def commit(self) -> None:
+        raise OSError("disk full")
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
 class HostsCase(unittest.TestCase):
     """A signed-in sidecar with pyicloud's own libraries and session under it, over fake hosts."""
 
@@ -2220,16 +2233,6 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
                 assert db._lock.locked()
                 super().discard(item)
 
-        class CommitFails:
-            def __init__(self, conn: Any) -> None:
-                self._conn = conn
-
-            def commit(self) -> None:
-                raise OSError("disk full")
-
-            def __getattr__(self, name: str) -> Any:
-                return getattr(self._conn, name)
-
         for fails in ("write", "commit"):
             with self.subTest(fails), patch.object(db, "_deleted_albums", Marks()):
                 with (patch.object(db, "_mark_albums_deleted_locked", side_effect=OSError("disk full"))
@@ -2246,13 +2249,14 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
     def test_a_write_whose_worker_cannot_start_leaves_the_next_one_free(self) -> None:
         album = self.album_with_photos()
         self.seed_photos("P3")
-        for cmd in ("album_add", "album_remove", "album_delete", "album_create"):
+        for cmd in ("album_add", "album_remove", "album_delete", "album_rename", "album_create"):
             with self.subTest(cmd), patch.object(server_mod.threading.Thread, "start",
                                                  side_effect=RuntimeError("can't start new thread")):
                 with self.assertRaises(RuntimeError):  # the hub answers it as command_failed
                     self.srv.handle_command({"cmd": cmd, "id": 9, "album_id": album, "asset_ids": ["P3"],
-                                             "title": "Next"})
+                                             "title": "Next", "old_title": "Trip"})
         self.assertEqual(self.add(album, "P3")["added"], ["P3"])
+        self.assertTrue(self.rename(album)["ok"])
         self.assertTrue(self.delete(album)["ok"])
         self.assertTrue(self.create_album("Next")["ok"])
 
@@ -2308,6 +2312,374 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
         self.assertTrue(self.upload_into(album, "N1")["ok"])
         self.assertEqual(self.events("upload_state")[-1]["state"], "done")  # the photo is in iCloud
         self.assertEqual(self.events("auth_state")[-1]["state"], "session_expired")  # nothing more under it
+
+    # album_rename: a user album gets another name (#33).
+
+    def start_rename(self, album_id: Any, title: Any = "Summer", old_title: Any = "Trip") -> None:
+        self.srv.handle_command({"cmd": "album_rename", "id": 3, "album_id": album_id, "title": title,
+                                 "old_title": old_title})
+
+    def rename(self, album_id: str, title: str = "Summer", old_title: str = "Trip") -> dict[str, Any]:
+        with patch.object(writes_mod, "BUSY_BACKOFF_S", (0, 0, 0)):
+            self.start_rename(album_id, title, old_title)
+            self.srv._album_rename_thread.join(10)
+        return self.events("album_renamed")[-1]
+
+    def name_in_icloud(self, album_id: str, title: str, tag: str = "theirs") -> None:
+        """Another device's rename."""
+        record = self.hosts.albums[album_id]
+        name = {"type": "ENCRYPTED_BYTES", "value": base64.b64encode(title.encode()).decode()}
+        self.hosts.albums[album_id] = record | {"recordChangeTag": tag,
+                                                "fields": record["fields"] | {"albumNameEnc": name}}
+
+    def title_of(self, album_id: str) -> str:
+        return dict(self.album_titles())[album_id]
+
+    def sent_names(self) -> list[str]:
+        return [base64.b64decode(b["operations"][0]["record"]["fields"]["albumNameEnc"]["value"]).decode()
+                for b in self.deletes()]
+
+    def test_renaming_an_album_sets_only_its_name(self) -> None:
+        album = self.album_with_photos()
+        self.hosts.album("OTHER", "Other")
+        self.hosts.member("P1", "OTHER")
+        self.album_sync()
+        photos = self.rows("SELECT * FROM assets ORDER BY asset_id")
+        members = self.live_albums()
+        self.hosts.albums[album]["recordChangeTag"] = "tag-newer"  # another device touched it since
+        self.fresh()
+
+        title = "Été à 東京 🌸"
+        reply = self.rename(album, title)
+        self.assertEqual(reply, {"event": "album_renamed", "id": 3, "album_id": album, "title": title, "ok": True})
+        ((database, body),) = self.hosts.sent("/records/modify")
+        self.assertEqual((database, body["zoneID"], body["atomic"]), ("private", PERSONAL, True))
+        self.assertEqual(body["operations"], [{"operationType": "update", "record": {
+            "recordName": album, "recordType": "CPLAlbum", "recordChangeTag": "tag-newer", "pluginFields": {},
+            "fields": {"albumNameEnc": {"type": "ENCRYPTED_BYTES",
+                                        "value": base64.b64encode(title.encode()).decode()}}}}])
+        names = [e["event"] for e in _parse_events(self.out) if e["event"] != "asset_failed"]  # the sync's covers
+        self.assertEqual(names, ["albums_updated", "album_renamed"])
+        for _ in range(2):  # as renamed, and after the next sync has listed it
+            self.assertEqual(self.album_titles(), [("OTHER", "Other"), (album, title)])
+            self.assertEqual(self.live_albums(), members)
+            self.assertEqual(self.rows("SELECT * FROM assets ORDER BY asset_id"), photos)
+            self.album_sync()
+
+    def test_the_rename_is_the_one_pyicloud_sends(self) -> None:
+        album = self.album_with_photos()
+        lib = self.srv._libraries["root"]
+        listed = lib._convert_record_to_album(next(r for r in lib._fetch_album_records() if r.recordName == album))
+        self.fresh()
+        listed.rename("Summer")
+        self.hosts.album(album, "Trip")  # as it was, with the tag it had
+        writes_mod.rename_album(lib, album, "Summer", "Trip")
+        pyicloud_sent, chitra_sent = self.deletes()
+        self.assertEqual(chitra_sent, pyicloud_sent)
+
+    def test_an_album_that_has_the_new_name_already_counts_as_renamed(self) -> None:
+        album = self.album_with_photos()
+        self.name_in_icloud(album, "Summer")
+        self.assertTrue(self.rename(album)["ok"])
+        self.assertEqual(self.deletes(), [])
+        self.assertEqual(self.title_of(album), "Summer")
+        self.assertEqual([e["event"] for e in self.events("albums_updated", "album_renamed")],
+                         ["albums_updated", "album_renamed"])
+
+    def test_a_rename_made_elsewhere_wins(self) -> None:
+        # Seen by the first lookup, or only after the rename it was made for has turned ours down.
+        for when, sent in (("before the lookup", []), ("after the lookup", ["Summer"])):
+            with self.subTest(when):
+                self.setUp()
+                album = self.album_with_photos()
+                if sent:
+                    def renamed(endpoint: str, body: dict[str, Any]) -> None:
+                        if endpoint == "records/lookup" and album in [r["recordName"] for r in body["records"]]:
+                            self.hosts.on_answered = lambda endpoint, body: None
+                            self.name_in_icloud(album, "Theirs")
+                    self.hosts.on_answered = renamed
+                else:
+                    self.name_in_icloud(album, "Theirs")
+                reply = self.rename(album)
+                self.assertEqual(reply, {"event": "album_renamed", "id": 3, "album_id": album, "title": "Theirs",
+                                         "ok": False, "code": "renamed_elsewhere"})
+                self.assertEqual(self.sent_names(), sent)
+                self.assertEqual(self.title_of(album), "Theirs")
+                self.assertEqual([e["event"] for e in self.events("albums_updated", "album_renamed")],
+                                 ["albums_updated", "album_renamed"])
+
+    def test_a_rename_that_conflicts_with_another_change_is_sent_once_more(self) -> None:
+        for conflicts, ok in ((1, True), (2, False)):
+            with self.subTest(conflicts=conflicts):
+                self.setUp()
+                album = self.album_with_photos()
+
+                def changed_elsewhere(endpoint: str, body: dict[str, Any]) -> None:
+                    # Something else of the album changes after each lookup: its name stays, its tag doesn't.
+                    if (endpoint == "records/lookup" and album in [r["recordName"] for r in body["records"]]
+                            and len(self.deletes()) < conflicts):
+                        self.hosts.albums[album] = self.hosts.albums[album] | {
+                            "recordChangeTag": f"touched-{len(self.deletes())}"}
+                self.hosts.on_answered = changed_elsewhere
+                reply = self.rename(album)
+                self.assertEqual((reply["ok"], reply.get("code")), (ok, None if ok else "album_rename_failed"))
+                self.assertEqual([b["operations"][0]["record"]["recordChangeTag"] for b in self.deletes()],
+                                 ["tag-0", "touched-0"])
+                self.assertEqual(len(self.album_lookups(album)), 2)
+                self.assertEqual(self.title_of(album), "Summer" if ok else "Trip")
+
+    def test_a_rename_icloud_is_too_busy_for_is_sent_again_a_few_times_only(self) -> None:
+        for answers, ok in (([BUSY], True), ([atomic_error("TRIP")], True), ([BUSY] * 4, False)):
+            with self.subTest(answers=answers[:1], times=len(answers)):
+                self.setUp()
+                album = self.album_with_photos()
+                self.hosts.modify_answers = list(answers)
+                reply = self.rename(album)
+                self.assertEqual((reply["ok"], reply.get("code")), (ok, None if ok else "album_rename_failed"))
+                self.assertEqual(len(self.deletes()), 2 if ok else 4)
+                self.assertEqual(self.events("auth_state"), [])
+                self.assertEqual(self.title_of(album), "Summer" if ok else "Trip")
+
+    def test_a_rename_icloud_may_have_taken_is_never_sent_again(self) -> None:
+        for how, answer in (("no answer", {}), ("server error", (500, {"serverErrorCode": "INTERNAL_ERROR"})),
+                            ("unavailable", (503, {"serverErrorCode": "SERVICE_UNAVAILABLE"}))):
+            with self.subTest(how):
+                self.setUp()
+                album = self.album_with_photos()
+                lib = self.srv._libraries["root"]
+                real, sent = lib._client.modify, []
+
+                def modify(**kwargs: Any) -> Any:
+                    sent.append(kwargs)
+                    if how == "no answer":
+                        raise reading_mod.requests.Timeout("read timed out")
+                    return real(**kwargs)
+                self.hosts.modify_answers = [answer]
+                with patch.object(lib._client, "modify", modify):
+                    reply = self.rename(album)
+                self.assertEqual((reply["ok"], reply["code"]), (False, "not_confirmed"))
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(self.title_of(album), "Trip")  # the next sync settles it
+                self.assertEqual(self.events("albums_updated"), [])
+                self.assertEqual(self.events("auth_state"), [])
+
+    def test_a_refused_rename_changes_nothing(self) -> None:
+        for status, answer, expired in ((401, {"serverErrorCode": "AUTHENTICATION_FAILED"}, True),
+                                        (200, {"records": [{"recordName": "TRIP", "serverErrorCode": "ACCESS_DENIED"}]},
+                                         False)):
+            with self.subTest(status):
+                self.setUp()
+                album = self.album_with_photos()
+                self.hosts.modify_answers = [(status, answer)]
+                reply = self.rename(album)
+                self.assertEqual((reply["ok"], reply["code"]), (False, "album_rename_failed"))
+                self.assertEqual(len(self.deletes()), 1)
+                self.assertEqual([e["state"] for e in self.events("auth_state")], ["session_expired"] * expired)
+                self.assertEqual(self.title_of(album), "Trip")
+
+    def test_a_rename_answer_without_the_name_is_settled_by_a_lookup_alone(self) -> None:
+        unclear = {"recordName": "TRIP", "recordType": "CPLAlbum", "recordChangeTag": "tag-2", "fields": {}}
+        cases = {  # name: (the answer, whether iCloud took it, the lookup's answer, the code)
+            "taken, name left out": ([unclear], True, None, None),
+            "taken, no record": ([], True, None, None),
+            "not taken": ([unclear], False, None, "not_confirmed"),
+            "taken, the lookup fails": ([unclear], True, (500, {"serverErrorCode": "INTERNAL_ERROR"}), "not_confirmed"),
+        }
+        for name, (records, taken, lookup, code) in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                album = self.album_with_photos()
+                self.hosts.modify_answers = [(200, {"records": records})]
+
+                def on_answered(endpoint: str, body: dict[str, Any]) -> None:
+                    if endpoint == "records/modify":
+                        if taken:
+                            self.name_in_icloud(album, "Summer", "tag-2")
+                        self.hosts.lookup_answers_for[album] = [lookup] if lookup else []
+                self.hosts.on_answered = on_answered
+                reply = self.rename(album)
+                self.assertEqual((reply["ok"], reply.get("code")), (code is None, code))
+                self.assertEqual((len(self.deletes()), len(self.album_lookups(album))), (1, 2))
+                self.assertEqual(self.title_of(album), "Trip" if code else "Summer")
+
+    def test_a_deleted_album_or_a_folder_is_never_renamed(self) -> None:
+        # The catalog knows it as a live album; iCloud's record decides.
+        for how in ("marked deleted", "gone from the zone", "a folder"):
+            with self.subTest(how):
+                self.setUp()
+                album = self.album_with_photos()
+                if how == "marked deleted":
+                    self.hosts.albums[album]["fields"]["isDeleted"]["value"] = 1
+                elif how == "gone from the zone":
+                    del self.hosts.albums[album]
+                else:
+                    self.hosts.albums[album]["fields"]["albumType"]["value"] = 3
+                reply = self.rename(album)
+                self.assertEqual((reply["ok"], reply["code"]), (False, "album_rename_failed"))
+                self.assertEqual(self.deletes(), [])
+                self.assertEqual(self.title_of(album), "Trip")
+
+    def test_renaming_an_album_is_refused_without_a_request(self) -> None:
+        album = self.album_with_photos()
+        with self.srv.db._write() as cur:
+            cur.execute("INSERT INTO albums (source_id, album_id, zone_name, kind, title, is_deleted) VALUES"
+                        " ('icloud', 'FOLD', 'PrimarySync', 'folder', 'Travels', 0),"
+                        " ('icloud', 'OLD', 'PrimarySync', 'album', 'Old', 1),"
+                        " ('icloud_shared', 'THEIRS', '', 'shared', 'Family', 0)")
+        before = self.album_titles()
+        cases = [(bad, "Summer", "Trip", "invalid_request") for bad in (None, "", 7)]
+        cases += [(album, bad, "Trip", "invalid_request") for bad in (None, "", "   ", "Two\nlines", 7)]
+        cases += [(album, "Summer", bad, "invalid_request") for bad in (None, 7)]
+        cases += [(other, "Summer", "Trip", "album_unavailable") for other in ("FOLD", "OLD", "THEIRS", "UNKNOWN")]
+        cases.append((album, "Summer", "Trip", "writes_unavailable"))
+        for album_id, title, old_title, code in cases:
+            with self.subTest(album_id=album_id, title=title, old_title=old_title):
+                if code == "writes_unavailable":
+                    self.srv._auth_ready.clear()  # signed out
+                self.start_rename(album_id, title, old_title)
+                self.assertEqual(self.events("album_renamed")[-1], {
+                    "event": "album_renamed", "id": 3, "album_id": album_id, "title": title, "ok": False, "code": code})
+        # The photos' own lookups (for thumbnails) may run beside these; nothing else goes out.
+        self.assertEqual([ep for _, ep, _ in self.hosts.requests if ep != "/records/lookup"], [])
+        self.assertEqual([self.album_lookups(a) for a in (album, "FOLD", "OLD", "UNKNOWN")], [[]] * 4)
+        self.assertEqual(self.album_titles(), before)
+
+    def test_renaming_an_album_without_a_name(self) -> None:
+        album = self.album_with_photos()
+        self.name_in_icloud(album, "")
+        self.album_sync()
+        self.assertEqual(self.title_of(album), "")
+        self.fresh()
+        self.assertTrue(self.rename(album, "Summer", "")["ok"])
+        self.assertEqual((self.sent_names(), self.title_of(album)), (["Summer"], "Summer"))
+
+    def test_renames_and_deletes_take_turns_and_photos_come_and_go_meanwhile(self) -> None:
+        album = self.album_with_photos()
+        self.seed_photos("P3")
+        answers = {"album_rename": "album_renamed", "album_delete": "album_deleted", "album_add": "album_added",
+                   "album_remove": "album_removed"}
+        msg = {"album_id": album, "asset_ids": ["P3"], "title": "Summer", "old_title": "Trip"}
+        pairs = [("album_rename", "album_rename"), ("album_rename", "album_delete"), ("album_delete", "album_rename"),
+                 ("album_rename", "album_add"), ("album_rename", "album_remove"), ("album_add", "album_rename"),
+                 ("album_remove", "album_rename")]
+        for first, second in pairs:
+            with self.subTest(first=first, second=second):
+                self.fresh()
+                self.hosts.modify_answers = [(200, {"records": [{"recordName": album, "serverErrorCode": "BAD_REQUEST"}]})]
+                ready, go = self.held_at("records/modify")
+                self.srv.handle_command({"cmd": first, "id": 1, **msg})
+                self.assertTrue(ready.wait(10))
+                self.srv.handle_command({"cmd": second, "id": 2, **msg})
+                busy = first in ("album_rename", "album_delete") and second in ("album_rename", "album_delete")
+                if busy:  # answered at once
+                    refused = self.events(answers[second])[-1]
+                    self.assertEqual((refused["id"], refused["code"]), (2, "write_busy"))
+                go.set()
+                deadline = time.monotonic() + 10
+                wanted = {(answers[first], 1), (answers[second], 2)}
+                while (not wanted <= {(e["event"], e.get("id")) for e in self.events()}
+                       and time.monotonic() < deadline):
+                    time.sleep(0.01)
+                self.assertLessEqual(wanted, {(e["event"], e.get("id")) for e in self.events()})
+                if not busy:
+                    self.assertNotIn("write_busy", [e.get("code") for e in self.events(*answers.values())])
+
+    def test_signing_out_during_a_rename_leaves_the_catalog_alone(self) -> None:
+        for endpoint, sent in (("records/lookup", 0), ("records/modify", 1)):
+            with self.subTest(endpoint):
+                self.setUp()
+                album = self.album_with_photos()
+                ready, go = self.held_at(endpoint)
+                old = self.srv
+                self.start_rename(album)
+                self.assertTrue(ready.wait(10))
+                self.srv = old.handle_command({"cmd": "sign_out", "id": 7})
+                self.addCleanup(self.srv.shutdown)
+                go.set()
+                deadline = time.monotonic() + 10
+                while old._album_rename_busy and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertFalse(old._album_rename_busy)
+                self.assertEqual(len(self.deletes()), sent)  # nothing goes out once signed out
+                self.assertEqual(self.events("album_renamed"), [])
+                self.assertEqual(self.title_of(album), "Trip")
+
+    def test_a_listing_older_than_the_rename_does_not_bring_the_old_name_back(self) -> None:
+        """The rename lands while a sync waits for this answer, which still has the old name."""
+        def listing(body: dict[str, Any]) -> bool:
+            return body.get("query", {}).get("recordType") == "CPLAlbumByPositionLive"
+
+        def members(body: dict[str, Any]) -> bool:
+            return body.get("query", {}).get("recordType") == "CPLContainerRelationLiveByAssetDate"
+
+        def relation_feed(body: dict[str, Any]) -> bool:
+            return any("containerId" in z.get("desiredKeys", ()) for z in body.get("zones", ()))
+
+        for during in (listing, members, relation_feed):
+            with self.subTest(during=during.__name__):
+                self.setUp()
+                album = self.album_with_photos()
+                self.srv.db.mark_album_members_pending([album])
+                self.hosts.relations = [{"recordName": f"P2-IN-{album}", "recordType": "CPLContainerRelation", "fields": {
+                    "itemId": {"type": "STRING", "value": "P2"}, "containerId": {"type": "STRING", "value": album}}}]
+                renamed: list[dict[str, Any]] = []
+
+                def on_answered(endpoint: str, body: dict[str, Any]) -> None:
+                    if not renamed and during(body):
+                        renamed.append({})  # the rename's own requests come by here too
+                        renamed[0] = self.rename(album)
+                self.hosts.on_answered = on_answered
+                self.album_sync()
+                self.assertTrue(renamed and renamed[0]["ok"])
+                self.assertEqual(self.title_of(album), "Summer")
+                self.assertEqual(self.live_albums(), {album: ["P1", "P2"]})
+
+    def test_a_listing_that_lags_the_rename_does_not_bring_the_old_name_back(self) -> None:
+        for how in ("renamed here", "renamed elsewhere"):
+            with self.subTest(how):
+                self.setUp()
+                album = self.album_with_photos()
+                self.hosts.listed_as[album] = json.loads(json.dumps(self.hosts.albums[album]))
+                if how == "renamed elsewhere":
+                    self.name_in_icloud(album, "Summer")
+                    self.assertEqual(self.rename(album, "Mine")["code"], "renamed_elsewhere")
+                else:
+                    self.assertTrue(self.rename(album)["ok"])
+                self.fresh()
+                self.album_sync()
+                self.assertEqual(self.hosts.album_listings(), 1)  # which showed the old name
+                self.assertEqual(self.title_of(album), "Summer")
+                # A later name, under its own tag, comes through.
+                del self.hosts.listed_as[album]
+                self.name_in_icloud(album, "Autumn", "later")
+                self.album_sync()
+                self.assertEqual(self.title_of(album), "Autumn")
+
+    def test_a_newer_name_a_sync_brought_before_the_answer_stays(self) -> None:
+        album = self.album_with_photos()
+
+        def renamed_again(endpoint: str, body: dict[str, Any]) -> None:
+            if endpoint == "records/modify":  # iCloud has taken ours; then another device's, which a sync brings
+                self.hosts.on_answered = lambda endpoint, body: None
+                self.name_in_icloud(album, "Theirs", "newest")
+                self.album_sync()
+        self.hosts.on_answered = renamed_again
+        self.assertTrue(self.rename(album)["ok"])
+        self.assertEqual(self.title_of(album), "Theirs")
+        self.album_sync()
+        self.assertEqual(self.title_of(album), "Theirs")
+
+    def test_a_rename_the_catalog_could_not_keep_leaves_the_album_to_the_listing(self) -> None:
+        album = self.album_with_photos()
+        db = self.srv.db
+        with patch.object(db, "_conn", CommitFails(db._conn)), self.assertRaises(OSError):
+            db.rename_album(album, "Summer", "Trip", "tag-before")
+        self.assertEqual(db._stale_album_tags, set())
+        self.assertEqual(self.title_of(album), "Trip")
+        self.album_sync()  # the tag it still has is not passed over
+        self.name_in_icloud(album, "Summer", "tag-before")
+        self.album_sync()
+        self.assertEqual(self.title_of(album), "Summer")
 
     # album_remove: photos leave a user album and stay in the library (#33).
 

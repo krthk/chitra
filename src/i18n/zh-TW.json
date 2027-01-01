@@ -368,6 +368,7 @@
   "Couldn’t read this album’s photos.": "無法讀取此相簿的照片。",
   "Couldn’t read this photo.": "無法讀取這張照片。",
   "Couldn’t remove the whole library from this computer. Chitra will try again the next time it starts.": "無法從這部電腦上移除整個圖庫。Chitra 會在下次啟動時重試。",
+  "Couldn’t rename “%1”. Try again.": "無法重新命名「%1」。請再試一次。",
   "Couldn’t save the file.": "無法儲存檔案。",
   "Couldn’t save the pasted image.": "無法儲存貼上的影像。",
   "Couldn’t save the setting to config.toml. See Diagnostics for details.": "無法將設定儲存至 config.toml。開啟「診斷」（D）以檢視詳細資訊。",
@@ -784,6 +785,9 @@
   },
   "Removes the old library from this computer": "從這部電腦上移除舊圖庫",
   "Removing the library from this computer…": "正在從這部電腦上移除圖庫…",
+  "Rename": "重新命名",
+  "Rename Album": "重新命名相簿",
+  "Rename Album…": "重新命名相簿…",
   "Reset": "重置",
   "Reset %1 to its default": "將「%1」重置為預設值",
   "Reset to default": "重置為預設值",
@@ -1051,6 +1055,7 @@
   "iCloud didn’t confirm removing %Ln photos from “%1”. Check the album before trying again.": {
     "other": "iCloud 未確認從「%1」移除 %Ln 張照片。請先查看相簿，再重試。"
   },
+  "iCloud didn’t confirm renaming “%1”. Check your albums before trying again.": "iCloud 未確認重新命名「%1」。請先查看你的相簿，再重試。",
   "iCloud didn’t confirm “%1”. Check your albums before trying again.": "iCloud 未確認「%1」。請先查看你的相簿，再重試。",
   "iCloud is offline or signed out.": "iCloud 已離線或已登出。",
   "iCloud needs attention": "iCloud 需要處理",
@@ -1070,6 +1075,7 @@
   "“%1” is full: %Ln photos weren’t posted.": {
     "other": "「%1」已滿：%Ln 張照片未發佈。"
   },
+  "“%1” was renamed to “%2” on another device.": "「%1」已在另一部裝置上重新命名為「%2」。",
   "→ All Photos": "→ 所有照片",
   "→ Days": "→ 日",
   "→ Months": "→ 月",

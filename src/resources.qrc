@@ -43,6 +43,7 @@
         <file alias="BurstStrip.qml">BurstStrip.qml</file>
         <file alias="DeletePhotoSheet.qml">DeletePhotoSheet.qml</file>
         <file alias="DeleteAlbumSheet.qml">DeleteAlbumSheet.qml</file>
+        <file alias="RenameAlbumSheet.qml">RenameAlbumSheet.qml</file>
         <file alias="ExportSheet.qml">ExportSheet.qml</file>
         <file alias="RemovePostsSheet.qml">RemovePostsSheet.qml</file>
         <file alias="DiagnosticsSheet.qml">DiagnosticsSheet.qml</file>

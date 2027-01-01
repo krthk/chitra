@@ -96,6 +96,8 @@ VIEW_PRESETS: dict[str, dict] = {
     "sign-out": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "signOutDialog"},
     "delete-album": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "deleteAlbumDialog",
                      "open_with": {"albumTitle": "Nordic Coast"}},
+    "rename-album": {"keys": "", "delay_ms": 1400, "info_open": False, "open": "renameAlbumDialog",
+                     "open_with": {"albumTitle": "Nordic Coast"}},
     # Searches: "found" is what the index holds for them (stage_search), by number in the manifest;
     # without it there is no index yet.
     # "search" is in the README: "found" is what the real model finds for it (`chitra index`, then

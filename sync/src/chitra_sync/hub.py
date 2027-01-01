@@ -44,7 +44,7 @@ LOG_NAME = "chitra-sync.log"
 LOG_MAX_BYTES = 256 * 1024
 # The app's commands that SyncServer runs with _start_write(): changes the user made, never dropped (#784).
 CHANGE_COMMANDS = frozenset({"set_favorite", "delete_asset", "deletions_apply", "album_create", "album_add",
-                             "album_remove", "album_delete", "shared_album_remove"})
+                             "album_remove", "album_delete", "album_rename", "shared_album_remove"})
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 

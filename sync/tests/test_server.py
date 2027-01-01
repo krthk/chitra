@@ -2424,7 +2424,7 @@ class SyncProtocolV2Tests(ServerCase):
     def test_hello_announces_its_version_and_a_baseline_with_everything_off(self) -> None:
         self.srv.handle_command({"id": 1, "cmd": "hello", "protocol": 2, "icloud_writes": True})
         events = _parse_events(self.out)
-        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 32, "ok": True,
+        self.assertEqual(events[0], {"event": "hello", "id": 1, "protocol": 33, "ok": True,
                                      "video_streaming": True, "asset_links": True, "upload_posts": True})
         # Not signed in yet: nothing may be offered, whatever the switch says.
         self.assertEqual(events[1], self._all(False))
@@ -2866,6 +2866,11 @@ class SyncProtocolV2Tests(ServerCase):
                 self.srv.handle_command({"id": 4, "cmd": "album_delete", "album_id": "A"})
                 self.assertEqual(self.sent("album_deleted"),
                                  [{"event": "album_deleted", "id": 4, "album_id": "A", "ok": False,
+                                   "code": "writes_unavailable"}])
+                self.srv.handle_command({"id": 5, "cmd": "album_rename", "album_id": "A", "title": "Trip",
+                                         "old_title": ""})
+                self.assertEqual(self.sent("album_renamed"),
+                                 [{"event": "album_renamed", "id": 5, "album_id": "A", "title": "Trip", "ok": False,
                                    "code": "writes_unavailable"}])
                 # Uploading into an album needs the same.
                 self.srv.handle_command({"id": 3, "cmd": "upload", "album_id": "A", "files": [{"path": str(photo)}]})

@@ -1,4 +1,4 @@
-# Sync Protocol v32 (`chitra` ↔ `chitra-sync`)
+# Sync Protocol v33 (`chitra` ↔ `chitra-sync`)
 
 The contract between the UI process (`chitra`, `src/syncbridge.cpp`) and the sidecar
 (`chitra-sync`'s server, `sync/src/chitra_sync/hub.py` and `server.py`). The UI never talks to Apple;
@@ -198,6 +198,7 @@ file-based paths. There is no adaptive quality.
 | `album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v13. Add photos already in the Personal or the Shared Library to a live user album of the Personal library (needs `canAlbums`); see [Adding photos to an album](#adding-photos-to-an-album-v13). Replies `album_added` |
 | `album_waiting_cancel` | — | v28. Forget every photo waiting to be added to an album; nothing is sent for them. Replies `album_waiting`. Not for guests |
 | `album_delete` | `album_id` | v24. Delete a live user album of the Personal library, not the photos in it (needs `canAlbums`); see [Deleting an album](#deleting-an-album-v24). Replies `album_deleted` |
+| `album_rename` | `album_id`, `title` (as for `album_create`), `old_title` (the name the user saw, may be empty) | v33. Rename a live user album of the Personal library (needs `canAlbums`); see [Renaming an album](#renaming-an-album-v33). Replies `album_renamed`. Not for guests |
 | `shared_album_add` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v26. Post photos and videos of the Personal or the Shared Library to a Shared Album that takes the user's posts (needs `canSharedAlbums`); see [Posting to a Shared Album](#posting-to-a-shared-album-v26). Sends `shared_album_progress`, then replies `shared_album_added` |
 | `album_remove` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v29. Take photos out of a live user album; they stay in the library (needs `canAlbums`); see [Removing photos from an album](#removing-photos-from-an-album-v29). Replies `album_removed`. Not for guests |
 | `shared_album_remove` | `album_id`, `asset_ids` (1 to 500 distinct ids) | v29. Delete posts of a Shared Album, for everyone in it (needs `canSharedAlbums`); see the same section. Replies `shared_album_removed`. Not for guests |
@@ -290,6 +291,20 @@ next album sync shows it. An answer that doesn't say `isDeleted = 1` is settled 
 The catalog keeps the albums deleted this way as `is_deleted = 2`, so that an album listing that began
 before the deletion, or lags it (#272), doesn't bring one back, also after a restart. An upload on its
 way into the album, or queued for it, still uploads its photo, but no longer adds it to the album.
+
+### Renaming an album (v33)
+
+`album_rename` sets `albumNameEnc` (the name, base64), and nothing else, on the album's `CPLAlbum` record, as
+pyicloud does. It goes the way of [a deletion](#deleting-an-album-v24): the change tag of a lookup made just before,
+one more try after a conflict, a busy zone tried again, and nothing sent again when no clear answer comes. It takes
+turns with `album_delete` alone, as photos that come and go don't touch the album's record.
+
+The lookup also says what the album is called now. If that is neither `old_title` nor `title`, another device renamed
+it since the user saw it: nothing is sent, and the reply is `renamed_elsewhere`. If it is `title` already, that counts
+as renamed.
+
+A listing that began before the rename, or lags it, shows the album under a change tag from before, and leaves it as it
+is in the catalog. The sidecar remembers those tags until it exits.
 
 ### Posting to a Shared Album (v26)
 
@@ -404,8 +419,7 @@ remembered photo in an album's listing or the change feed, it looks its relation
 has it. Without a clear answer that page isn't stored, and the next sync reads it again. A deleted post's id is never
 used again, so those stay remembered, and the post itself is marked deleted.
 
-Other iCloud writes (hide, renaming albums)
-arrive in P2 as new commands, each gated by its capability below.
+Hiding arrives as a new command, gated by its capability below.
 
 ### Links to originals (v15)
 
@@ -487,6 +501,7 @@ reverted since the last sync, the file is the one `display` gets, as the origina
 | `album_added` | `id`, `album_id`, `ok`, `added` (asset ids), `waiting` (asset ids, v28), `failed` (each: `asset_id`, `code`: `not_addable` \| `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_add_failed`) | v13. Reply to `album_add`, once for the whole command. Every photo is in `added`, `waiting` or `failed` once the command was accepted; `ok` is true when none failed. Photos in `added` are already in the catalog's album (`albums_updated` comes first); those in `waiting` are Shared Library photos that a later sync adds ([above](#adding-photos-to-an-album-v13)), and `album_waiting` comes first when they changed what waits |
 | `album_waiting` | `count` (photos waiting in all), `albums` (each: `album_id`, `count`) | v28. The Shared Library photos waiting to be added to albums: sent at the app's `hello`, and whenever they change (an `album_add`, a sync's pass, `album_waiting_cancel`, which always gets one) |
 | `album_deleted` | `id`, `album_id`, `ok`, and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_delete_failed`, `not_confirmed`) | v24. Reply to `album_delete`. On success the album is already gone from the catalog (`albums_updated` comes first). `not_confirmed`: iCloud may have deleted it |
+| `album_renamed` | `id`, `album_id`, `title`, `ok`, and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_rename_failed`, `not_confirmed`, `renamed_elsewhere`) | v33. Reply to `album_rename`. On success the catalog already has the name (`albums_updated` comes first). `renamed_elsewhere`: nothing was changed, and `title` is the name iCloud has, as does the catalog. `not_confirmed`: iCloud may have renamed it |
 | `album_removed` | `id`, `album_id`, `ok`, `removed` (asset ids), `failed` (each: `asset_id`, `code`: `refused` \| `not_confirmed`), and `code` when not `ok` (`invalid_request`, `writes_unavailable`, `album_unavailable`, `write_busy`, `album_remove_failed`) | v29. Reply to `album_remove`. What is in `removed` has left the catalog's album (`albums_updated` comes first) |
 | `shared_album_removed` | The same, and in `failed` also `not_yours`; `code` may be `shared_album_remove_failed` | v29. Reply to `shared_album_remove` |
 | `shared_album_progress` | `id`, `album_id`, `done`, `total` (photos), `from_upload` (v30) | v26. How far a `shared_album_add` is: once before its first post, then after each photo that was posted or failed on its own. `total` leaves out the `not_addable` ones; a run that ends early never reaches it. With `from_upload: true` and `id` null, a run of the posts of uploaded files ([above](#posting-to-a-shared-album-v26)) |
@@ -569,7 +584,7 @@ A capability is true only when all of these hold:
 2. **The session is usable**: signed in, not expired, not offline, not blocked by
    Advanced Data Protection.
 3. **The sidecar implements that write.** `canFavorite`, `canDelete`, `canUpload`,
-   `canAlbums` (adding uploads or photos to a user album, and creating or deleting one) and `canSharedAlbums`
+   `canAlbums` (adding uploads or photos to a user album, removing photos from it, and creating, renaming or deleting one) and `canSharedAlbums`
    (posting to a Shared Album) are implemented today. Hide remains false. `WRITE_SUPPORT` in `server.py`
    declares the implemented commands.
 4. **For `canAlbums` only: the Personal library can take a new album.** pyicloud answers
