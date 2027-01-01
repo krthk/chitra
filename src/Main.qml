@@ -2937,7 +2937,7 @@ ApplicationWindow {
                                 const tile = hitAt(gridViewportClip.mapFromItem(null, at.x, at.y)).tile
                                 if (!tile || tile.flatIdx !== index)
                                     return
-                                peekByPointer = false
+                                peekByPointer = peekByPointer && tile === hoverTile // then leaving it still ends this
                                 peekTile = tile
                                 backend.burst.stepPeek(tile.compositeKey, step)
                             }
@@ -5903,7 +5903,7 @@ ApplicationWindow {
             sheet.hasBursts = Qt.binding(() => foldedIds.length > 0 && !isBurst)
             sheet.keepTopChosen.connect(() => {
                 close()
-                backend.deleteAssets(foldedIds)
+                backend.keepOnlyTopPhoto(targetIds.find(id => !foldedIds.includes(id)), foldedIds)
             })
             sheet.confirmed.connect(accept)
             sheet.removeChosen.connect(() => {

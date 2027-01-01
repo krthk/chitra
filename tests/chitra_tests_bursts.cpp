@@ -506,7 +506,7 @@ private slots:
         QCOMPARE(s.strip(), (QStringList{"b-1", "b-2", "b-3", "b-4", "b-5", "b-6", "b-7", "b-8"}));
         QCOMPARE(s.shown(), QString("b-8"));
         QVERIFY(s.burst->frameOnShow()->flags & chitra::FlagFavorite);
-        QCOMPARE(frameChanged, (QList<QVariantList>{{false}})); // the same photo, with a heart
+        QCOMPARE(frameChanged, (QList<QVariantList>{{false, false}})); // the same photo, with a heart
         s.burst->catalogChanged({{kTop, 7}});
         s.answer();
         QCOMPARE(frameChanged.size(), 1);
@@ -529,6 +529,101 @@ private slots:
         s.answer();
         QCOMPARE(s.shown(), QString("none"));
         QCOMPARE(stackChanged.size(), 0);
+    }
+
+    // One frame went and another came, which leaves the number as it was.
+    void aFrameReplacedIsToldWithoutTheCount() {
+        Stack s;
+        QVERIFY(s.open());
+        QSignalSpy frameChanged(s.burst.get(), &chitra::BurstController::frameChanged);
+        const auto replace = [&](const char *gone, const char *come) {
+            return s.sql(QByteArray("UPDATE assets SET is_deleted = (asset_id = '") + gone + "') WHERE asset_id IN ('" + gone + "', '" + come + "')");
+        };
+        QVERIFY(s.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'b-9'"));
+        s.burst->peek(kTop, 0.1);
+        s.answer();
+        s.burst->catalogChanged({{kTop, 9}});
+        s.answer();
+        QCOMPARE(s.burst->peekKey(), kTop); // nothing changed
+        QVERIFY(replace("b-3", "b-9"));
+        s.burst->catalogChanged({{kTop, 9}});
+        s.answer();
+        QCOMPARE(s.burst->peekKey(), QString());
+
+        s.burst->openStack(kTop, 9);
+        s.answer();
+        s.burst->show(s.strip().indexOf("b-2"));
+        frameChanged.clear();
+        QVERIFY(replace("b-2", "b-3"));
+        s.burst->catalogChanged({{kTop, 9}});
+        s.answer();
+        QCOMPARE(s.strip(), (QStringList{"b-0", "b-1", "b-4", "b-5", "b-6", "b-7", "b-8", "b-9"}));
+        QCOMPARE(frameChanged, (QList<QVariantList>{{true, false}})); // not by the user, so nothing is read ahead for it
+
+        // Opened from a tile while that was being checked.
+        s.burst->closeStack();
+        s.burst->peek(kTop, 0.1);
+        s.answer();
+        QVERIFY(replace("b-6", "b-2"));
+        s.burst->catalogChanged({{kTop, 9}});
+        s.burst->openStack(kTop, 9);
+        s.answer();
+        QVERIFY(!s.strip().contains("b-6"));
+    }
+
+    // The frames were read, and the answer waits behind the news that one of them is gone.
+    void aReadFromBeforeAChangeIsNotUsed() {
+        Stack s;
+        QVERIFY(s.open());
+        s.burst->stepPeek(kTop, 1);
+        s.pool.waitForDone();
+        QVERIFY(s.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'b-5'"));
+        s.burst->catalogChanged({{kTop, 9}});
+        s.answer();
+        QCOMPARE(s.burst->peekCount(), 9);
+        QCOMPARE(s.burst->peekIndex(), 5); // the step is kept: to b-6
+        s.burst->endPeek();
+
+        s.burst->openStack(kTop, 9);
+        s.burst->step(1);
+        s.pool.waitForDone();
+        QVERIFY(s.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'b-6'"));
+        s.burst->catalogChanged({{kTop, 8}});
+        s.answer();
+        QCOMPARE(s.strip(), (QStringList{"b-0", "b-1", "b-2", "b-3", "b-4", "b-7", "b-8", "b-9"}));
+        QCOMPARE(s.shown(), QString("b-7"));
+    }
+
+    void stepsBeforeTheReadGoFromThePointer() {
+        Stack s;
+        QVERIFY(s.open());
+        s.burst->peek(kTop, 0.15);
+        s.burst->stepPeek(kTop, 1);
+        s.burst->stepPeek(kTop, 1);
+        s.answer();
+        QCOMPARE(s.burst->peekIndex(), 3);
+        s.burst->endPeek();
+        s.burst->peek(kTop, 0.15);
+        s.burst->stepPeek(kTop, 1);
+        s.burst->peek(kTop, 0.75);
+        s.answer();
+        QCOMPARE(s.burst->peekIndex(), 7);
+    }
+
+    void tellsThatTheTopPhotoIsGone() {
+        Stack s;
+        QVERIFY(s.open());
+        QSignalSpy gone(s.burst.get(), &chitra::BurstController::topGone);
+        s.burst->openStack(kTop, 10);
+        s.answer();
+        QVERIFY(s.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'b-3'"));
+        s.burst->catalogChanged({{kTop, 9}});
+        s.answer();
+        QCOMPARE(gone.size(), 0);
+        QVERIFY(s.sql("UPDATE assets SET is_deleted = 1 WHERE asset_id = 'b-4'"));
+        s.burst->catalogChanged({});
+        s.answer();
+        QCOMPARE(gone.size(), 1);
     }
 
     void stackOpensOnTheFrameATileShows() {

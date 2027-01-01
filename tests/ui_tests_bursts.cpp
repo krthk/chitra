@@ -458,6 +458,13 @@ private slots:
         pointAt(ui, "c-1", 2, 3);
         QCOMPARE(pictureOf(ui, "b-2"), QString("b-2"));
         QTRY_COMPARE(pictureOf(ui, "c-1"), QString("c-2"));
+        // A step from the frame under the pointer, which still ends it by leaving.
+        ui.backend->pickIndex(1);
+        pointAt(ui, "b-2", 0, 6);
+        QTRY_COMPARE(pictureOf(ui, "b-2"), QString("b-0"));
+        step(Qt::Key_Period, "b-1");
+        pointAt(ui, "after", 0, 2);
+        QCOMPARE(pictureOf(ui, "b-2"), QString("b-2"));
     }
 
     void otherActionsTakeTheTopPhoto_data() {
@@ -859,6 +866,21 @@ private slots:
         QCOMPARE(burst(ui)->count(), 0);
     }
 
+    // That list keeps a photo that a sync deletes, but it is no stack then.
+    void aTopPhotoGoneFromAListOfPhotosTakesTheStripAlong() {
+        UiHarness ui;
+        QVERIFY(open(ui));
+        ui.backend->openViewerForKeys({key("before"), key("b-2")}, 1);
+        QTRY_COMPARE(burst(ui)->current(), kTop);
+        pressKey(ui.window, Qt::Key_Comma);
+        QTRY_COMPARE(pictureInViewer(ui), QString("b-1"));
+        sync(ui, "UPDATE assets SET is_deleted = 1 WHERE asset_id IN ('b-2', 'b-1');");
+        QTRY_COMPARE(burst(ui)->count(), 0);
+        QVERIFY(!visibleNamed(ui, "burstStrip"));
+        QCOMPARE(shownInViewer(ui), QString("b-2"));
+        QTRY_COMPARE(pictureInViewer(ui), QString("b-2"));
+    }
+
     void deletingABurst_data() {
         QTest::addColumn<QString>("button");
         QTest::addColumn<bool>("selected");
@@ -915,6 +937,38 @@ private slots:
             QTRY_VERIFY(!ui.visibleTile(key("b-2")));
             QTRY_COMPARE(ui.notices, QStringList{"6 photos deleted"});
         }
+    }
+
+    // The top photo went while the question was open, and a frame that was to be deleted took its place.
+    void keepingATopPhotoThatIsGoneDeletesNothing() {
+        UiHarness ui;
+        QVERIFY(open(ui));
+        ui.backend->pickIndex(1);
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(deleteDialog(ui)->property("opened").toBool());
+        settle(ui.window);
+        sync(ui, "UPDATE assets SET is_deleted = 1 WHERE asset_id = 'b-2';");
+        QTRY_VERIFY(ui.visibleTile(key("b-0")));
+        click(ui.window, named(ui.root, "deleteKeepTopButton"));
+        QTRY_VERIFY(!deleteDialog(ui)->property("opened").toBool());
+        QTRY_VERIFY(!burst(ui)->listing());
+        catchUp(ui);
+        QCOMPARE(commands(ui, "delete_asset").size(), 0);
+    }
+
+    // A frame that got a tile of its own meanwhile isn't deleted with the folded ones.
+    void keepingTheTopPhotoKeepsAFrameThatBecameAFavorite() {
+        UiHarness ui;
+        QVERIFY(open(ui));
+        ui.backend->pickIndex(1);
+        pressKey(ui.window, Qt::Key_Delete);
+        QTRY_VERIFY(deleteDialog(ui)->property("opened").toBool());
+        settle(ui.window);
+        sync(ui, "UPDATE assets SET is_favorite = 1 WHERE asset_id = 'b-0';");
+        QTRY_VERIFY(ui.visibleTile(key("b-0")));
+        click(ui.window, named(ui.root, "deleteKeepTopButton"));
+        QTRY_COMPARE(commands(ui, "delete_asset").size(), 1);
+        QCOMPARE(idsIn(commands(ui, "delete_asset").first()), (QStringList{"b-1", "b-3", "b-4", "b-5"}));
     }
 
     void deletingASelectionWithBursts() {
@@ -1027,6 +1081,11 @@ private slots:
         QTRY_COMPARE(pictureInViewer(ui), QString("b-5"));
         QTRY_COMPARE(ui.backend->totalCount(), 6);
         QCOMPARE(shownInViewer(ui), QString("b-5"));
+
+        // One goes and another comes: no count tells.
+        sync(ui, "UPDATE assets SET is_deleted = (asset_id = 'b-5') WHERE asset_id IN ('b-5', 'b-3');");
+        QTRY_COMPARE(stripIds(ui), (QStringList{"b-0", "b-1", "b-2"}));
+        QTRY_COMPARE(shownInViewer(ui), QString("b-2"));
 
         // The top photo goes: the viewer is on the next photo of the grid, whichever that is, with its own frames.
         sync(ui, "UPDATE assets SET is_deleted = 1 WHERE asset_id = 'b-2';");

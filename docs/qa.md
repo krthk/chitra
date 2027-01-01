@@ -88,7 +88,8 @@ Use `./bin/qa shot` to capture clean, reproducible screenshots against the curat
 100-item CC0 media pack ([fixtures/cc0/manifest.json](../fixtures/cc0/manifest.json),
 verified CC0 1.0 with stripped upstream EXIF and checked by
 `scripts/publication_check.py`). One of its photos is also a burst: its other frames
-are crops made when the library is built (`--demo` has one too), with `jpegtran`:
+are crops made when the library is built (`--demo` has one too), with
+`jpegtran` from libjpeg-turbo's tools; without it, the libraries have no burst:
 
 ```bash
 ./bin/qa shot --view grid --theme both                  # dark + light grid shots for PR before/after

@@ -212,6 +212,12 @@ void Backend::initialize(bool autoStartICloud) {
         });
     QQmlEngine::setObjectOwnership(m_burst.get(), QQmlEngine::CppOwnership);
     connect(m_burst.get(), &BurstController::frameChanged, this, &Backend::showBurstFrame);
+    connect(m_burst.get(), &BurstController::topGone, this, [this] {
+        if (m_mapViewerAssets.isEmpty()) // the grid's reload takes the viewer to another photo
+            return;
+        m_burst->closeStack(); // a list of its own keeps the photo, as any other that went
+        showBurstFrame(true, false);
+    });
     // A tile shows its top photo again once something is done with the photos.
     connect(this, &Backend::viewChanged, m_burst.get(), &BurstController::endPeek);
     connect(this, &Backend::selectionChanged, m_burst.get(), &BurstController::endPeek);
@@ -1676,8 +1682,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         emit selectionChanged();
     if (remap.reopenViewerIndex >= 0 && !m_viewerOpen && m_rowModel.isLoaded(remap.reopenViewerIndex))
         openViewerAt(remap.reopenViewerIndex);
-    if (assetsChanged || counts.burstCounts != before.burstCounts)
-        m_burst->catalogChanged(counts.burstCounts);
+    m_burst->catalogChanged(counts.burstCounts); // also if only folded frames changed, which no grid shows
 }
 
 int Backend::stackCount(const QString &key) const {
@@ -2167,11 +2172,11 @@ void Backend::followViewerPhoto() {
         m_burst->openStack(m_viewer.key, m_slideshowRunning ? 0 : stackCount(m_viewer.key));
 }
 
-void Backend::showBurstFrame(bool other) {
+void Backend::showBurstFrame(bool other, bool byUser) {
     if (!m_viewerOpen)
         return;
     if (other)
-        loadViewerPhoto();
+        loadViewerPhoto(byUser);
     emit viewerChanged();
 }
 
@@ -2486,6 +2491,16 @@ bool Backend::listBurstsToDelete() {
             emit m_burst->deletionListed(ids, folded);
     });
     return true;
+}
+
+void Backend::keepOnlyTopPhoto(const QString &topId, const QStringList &frameIds) {
+    // A sync may have made one of them the top photo since the question was asked.
+    m_burst->list({topId}, {QStringLiteral("icloud|") + topId}, [this, frameIds](const QStringList &, const QStringList &folded) {
+        QStringList left = frameIds;
+        left.removeIf([&](const QString &id) { return !folded.contains(id); });
+        if (!left.isEmpty())
+            deleteAssets(left);
+    });
 }
 
 void Backend::deleteAssets(const QStringList &assetIds) {

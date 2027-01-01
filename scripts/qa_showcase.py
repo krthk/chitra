@@ -567,7 +567,10 @@ def add_burst(db: sqlite3.Connection, asset_id: str, source: Path, camera: dict,
     """Make the photo ``asset_id`` the top of a burst of ``frames``, the others cropped from its file
     ``source`` and folded under it as sync folds them. Returns (asset_id, thumb_checksum,
     original_checksum, thumbnail, display image) of each added frame, whose files and cache entries
-    are the caller's to write."""
+    are the caller's to write. None, and no burst, without jpegtran (libjpeg-turbo's, which not every
+    distribution installs with the library): only the burst itself needs it."""
+    if not shutil.which("jpegtran"):
+        return []
     master_id, filename, width, height, thumb_ck, orig_ck, capture_ms = db.execute(
         "SELECT a.master_id, m.filename, m.width, m.height, m.thumb_checksum, m.original_checksum, a.capture_epoch_ms "
         "FROM assets a JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
@@ -577,7 +580,7 @@ def add_burst(db: sqlite3.Connection, asset_id: str, source: Path, camera: dict,
     top = frames // 3  # the picked frame is rarely the first one
     added = []
     for n, (x, y) in enumerate(BURST_CROPS[:frames - 1]):
-        # libjpeg-turbo's jpegtran, which Qt depends on: CMake runs this with the stdlib alone.
+        # CMake runs this with the stdlib alone, so no image library.
         jpeg = subprocess.run(["jpegtran", "-copy", "none", "-optimize", "-crop", f"{width}x{height}+{x}+{y}",
                                str(source)], check=True, capture_output=True).stdout
         frame_id = f"{asset_id}-{n + 1}"
@@ -1118,6 +1121,8 @@ def capture_shot(
     offscreen: bool = True,
 ) -> Path:
     preset = VIEW_PRESETS[view]
+    if preset.get("burst") and not shutil.which("jpegtran"):
+        raise RuntimeError("The burst view needs jpegtran, from libjpeg-turbo's tools")
     output_png.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="chitra-shot-") as tmp:

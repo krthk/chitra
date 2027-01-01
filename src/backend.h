@@ -334,6 +334,8 @@ public:
     // ask about. False if it has none.
     Q_INVOKABLE bool listBurstsToDelete();
     Q_INVOKABLE void deleteAssets(const QStringList &assetIds);
+    // Deletes these frames of the burst with this top photo, as far as they are still folded under it.
+    Q_INVOKABLE void keepOnlyTopPhoto(const QString &topId, const QStringList &frameIds);
     bool canUpload() const;
     bool canAlbums() const;
     bool canSharedAlbums() const; // posting to the Shared Albums that take the user's posts
@@ -814,7 +816,7 @@ private:
     std::optional<LightAsset> viewerPhoto() const; // its photo, whichever frame is on show
     QString viewerKey() const; // of what it shows
     void followViewerPhoto();
-    void showBurstFrame(bool other);
+    void showBurstFrame(bool other, bool byUser);
     // How many photos the burst stack of this top photo has; 0: no stack, or a view where every frame has its tile.
     int stackCount(const QString &key) const;
     void showBurstCounts();

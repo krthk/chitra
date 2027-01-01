@@ -110,7 +110,9 @@ public:
 signals:
     void peekChanged();
     void stackChanged();
-    void frameChanged(bool other); // the viewer shows another frame; false: the same one, changed in the catalog
+    // The viewer shows another frame, or (other = false) the same one, changed in the catalog. byUser: they went to it.
+    void frameChanged(bool other, bool byUser);
+    void topGone(); // the catalog has the top photo of the viewer's stack no more
     void listingChanged();
     // The delete question can be asked. folded: those of ids that have no tile.
     void deletionListed(const QStringList &ids, const QStringList &folded);
@@ -140,6 +142,9 @@ private:
     };
 
     bool startPeek(const QString &key); // false: it has begun
+    void readPeek();
+    void readStack();
+    void checkStack();
     void dropPeek();
     void showPeek(int index);
     void showPeekPicture();
@@ -148,6 +153,8 @@ private:
     // if `gen` has moved on by then.
     using Gen = std::shared_ptr<std::atomic_int>;
     void read(const QStringList &tops, bool pictures, const Gen &gen, std::function<void(const QVector<QVector<Frame>> &)> done);
+    // Those of these photos that the catalog still has, in the same way.
+    void stillThere(const QVector<LightAsset> &frames, const Gen &gen, std::function<void(const QVector<LightAsset> &)> done);
     void clearStack();
     void setFrames(QVector<LightAsset> frames, int current);
     void keepFrames(const QVector<LightAsset> &left);

@@ -167,7 +167,9 @@ photo carries it in RAM. The sidecar says which photo that is (`assets.burst_top
 libraries can have one of the same id.
 
 `BurstController` (`backend.burst`) reads frames when something asks, on the viewport pool, and drops answers that come
-late. A photo that is no stack never reaches it, and loads none of its QML.
+late. A photo that is no stack never reaches it, and loads none of its QML. After a catalog change it looks up the frames
+of what is open, as one can take another's place without a change in any count or in the grid, and starts a read under
+way again.
 
 - **In the grid** one tile at a time shows another frame than its top photo: `peek()` for the pointer, `stepPeek()` for
   `,` and `.`. `BurstPeek.qml`, one for the whole grid, is moved into that tile's picture, so the tile's badges, heart and
@@ -181,7 +183,8 @@ late. A photo that is no stack never reaches it, and loads none of its QML.
   the stack, without those deleted: a frame that is made a favorite gets a tile, and stays. Stepping reads ahead one
   frame that way instead of the grid's neighbours. A slideshow has the top photos alone.
 - **Delete** asks through `listBurstsToDelete()` where stacks are among the photos: `deletionListed` has every id, read
-  before the question is asked, so a sync meanwhile adds none to what was agreed to. A folded frame on show in the
+  before the question is asked, so a sync meanwhile adds none to what was agreed to. `keepOnlyTopPhoto()` reads the stack
+  once more: if the top photo went meanwhile, one of the frames to delete has taken its place. A folded frame on show in the
   viewer is a single photo.
 
 ## Grid Scroll, Viewer Open & Drag/Export Flow

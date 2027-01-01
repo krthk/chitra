@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QThreadPool>
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -67,6 +68,8 @@ void BurstController::read(const QStringList &tops, bool pictures, const Gen &ge
             const auto [sourceId, assetId] = splitCompositeKey(top);
             QVector<Frame> frames;
             for (const LightAsset &asset : db->loadBurstFrames(sourceId, assetId)) {
+                if (*gen != asked)
+                    return;
                 Frame frame{asset};
                 if (pictures) {
                     for (const QString &key : CacheManager::lookupKeys(asset, CacheTier::Thumb))
@@ -94,7 +97,13 @@ bool BurstController::startPeek(const QString &key) {
         return false;
     dropPeek();
     m_peek.key = key;
-    read({key}, true, m_peekGen, [this](const QVector<QVector<Frame>> &stacks) {
+    readPeek();
+    return true;
+}
+
+void BurstController::readPeek() {
+    ++*m_peekGen;
+    read({m_peek.key}, true, m_peekGen, [this](const QVector<QVector<Frame>> &stacks) {
         m_peek.frames = stacks.first();
         if (m_peek.frames.size() < 2) { // it changed since the grid was read
             endPeek();
@@ -103,14 +112,14 @@ bool BurstController::startPeek(const QString &key) {
         int top = 0;
         while (top < m_peek.frames.size() - 1 && m_peek.frames.at(top).asset.compositeKey() != m_peek.key)
             ++top;
-        showPeek(m_peek.at >= 0 ? int(std::floor(m_peek.at * peekCount())) : top + m_peek.steps);
+        showPeek((m_peek.at >= 0 ? int(std::floor(m_peek.at * peekCount())) : top) + m_peek.steps);
     });
-    return true;
 }
 
 void BurstController::peek(const QString &key, double at) {
     const bool started = startPeek(key);
     m_peek.at = at;
+    m_peek.steps = 0; // those were from where the pointer was
     if (started)
         emit peekChanged();
     else if (m_peek.index >= 0)
@@ -209,21 +218,27 @@ void BurstController::openStack(const QString &key, int count) {
             for (const Frame &frame : std::as_const(m_peek.frames))
                 frames.push_back(frame.asset);
             setFrames(std::move(frames), m_peek.index);
+            checkStack(); // the peek's own check may have been under way
         } else {
-            read({key}, false, m_stackGen, [this](const QVector<QVector<Frame>> &stacks) {
-                QVector<LightAsset> frames;
-                for (const Frame &frame : stacks.first())
-                    frames.push_back(frame.asset);
-                setFrames(std::move(frames), -1);
-                emit stackChanged();
-                if (const int steps = std::exchange(m_stack.steps, 0))
-                    step(steps);
-            });
+            readStack();
         }
     }
     endPeek();
     if (had || count > 1)
         emit stackChanged();
+}
+
+void BurstController::readStack() {
+    ++*m_stackGen;
+    read({m_stack.key}, false, m_stackGen, [this](const QVector<QVector<Frame>> &stacks) {
+        QVector<LightAsset> frames;
+        for (const Frame &frame : stacks.first())
+            frames.push_back(frame.asset);
+        setFrames(std::move(frames), -1);
+        emit stackChanged();
+        if (const int steps = std::exchange(m_stack.steps, 0))
+            step(steps);
+    });
 }
 
 void BurstController::closeStack() {
@@ -261,7 +276,7 @@ void BurstController::show(int index) {
         return;
     m_stack.current = index;
     m_stack.lastStep = 0;
-    emit frameChanged(true);
+    emit frameChanged(true, true);
     emit stackChanged();
 }
 
@@ -276,7 +291,7 @@ void BurstController::step(int delta) {
         return;
     m_stack.current = index;
     m_stack.lastStep = delta < 0 ? -1 : 1;
-    emit frameChanged(true);
+    emit frameChanged(true, true);
     emit stackChanged();
 }
 
@@ -326,9 +341,9 @@ void BurstController::keepFrames(const QVector<LightAsset> &left) {
     if (m_stack.count < 2)
         setFrames({}, -1);
     if (after.compositeKey() != before.compositeKey())
-        emit frameChanged(true);
+        emit frameChanged(true, false);
     else if (after.flags != before.flags || after.thumbChecksum != before.thumbChecksum)
-        emit frameChanged(false);
+        emit frameChanged(false, false);
     emit stackChanged();
 }
 
@@ -380,15 +395,44 @@ void BurstController::list(const QStringList &ids, const QSet<QString> &tops, Li
     });
 }
 
+// One frame can take another's place, which no count tells: what is open is compared frame by frame, and a read under
+// way starts again.
 void BurstController::catalogChanged(const QHash<QString, int> &counts) {
-    if (m_peek.index >= 0 && counts.value(m_peek.key) != peekCount())
+    if (m_peek.index >= 0 && counts.value(m_peek.key) != peekCount()) {
         endPeek();
-    if (m_stack.current < 0)
-        return;
-    m_pool->start([self = QPointer<BurstController>(this), db = m_db, frames = m_stack.frames.m_frames, gen = m_stackGen->load()] {
-        QMetaObject::invokeMethod(qApp, [self, left = db->stillThere(frames), gen] {
-            if (self && gen == *self->m_stackGen && self->m_stack.current >= 0)
-                self->keepFrames(left);
+    } else if (m_peek.index >= 0) {
+        QVector<LightAsset> frames;
+        for (const Frame &frame : std::as_const(m_peek.frames))
+            frames.push_back(frame.asset);
+        stillThere(frames, m_peekGen, [this](const QVector<LightAsset> &left) {
+            if (left.size() < peekCount())
+                endPeek();
+        });
+    } else if (!m_peek.key.isEmpty()) {
+        readPeek();
+    }
+    if (m_stack.current >= 0)
+        checkStack();
+    else if (m_stack.count > 0)
+        readStack();
+}
+
+void BurstController::checkStack() {
+    stillThere(m_stack.frames.m_frames, m_stackGen, [this](const QVector<LightAsset> &left) {
+        if (m_stack.current < 0)
+            return;
+        if (std::none_of(left.cbegin(), left.cend(), [this](const LightAsset &a) { return a.compositeKey() == m_stack.key; }))
+            emit topGone();
+        else
+            keepFrames(left);
+    });
+}
+
+void BurstController::stillThere(const QVector<LightAsset> &frames, const Gen &gen, std::function<void(const QVector<LightAsset> &)> done) {
+    m_pool->start([self = QPointer<BurstController>(this), db = m_db, frames, gen, asked = gen->load(), done = std::move(done)] {
+        QMetaObject::invokeMethod(qApp, [self, left = db->stillThere(frames), gen, asked, done] {
+            if (self && *gen == asked)
+                done(left);
         }, Qt::QueuedConnection);
     });
 }

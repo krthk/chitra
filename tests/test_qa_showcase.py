@@ -218,6 +218,7 @@ class ShowcaseTests(unittest.TestCase):
 
     @unittest.skipUnless((ROOT / "fixtures/cc0/manifest.json").is_file(),
                          "optional CC0 pack excluded from exported source tarballs")
+    @unittest.skipUnless(shutil.which("jpegtran"), "the showcase has a burst only with jpegtran")
     def test_the_showcase_burst_is_one_tile_and_its_preset_steps_to_it(self):
         showcase = load_showcase()
         with tempfile.TemporaryDirectory() as tmp:
@@ -245,6 +246,18 @@ class ShowcaseTests(unittest.TestCase):
                     "SELECT asset_id FROM assets WHERE source_id = 'icloud' AND is_hidden = 0 "
                     "ORDER BY capture_epoch_ms DESC")]
             self.assertEqual(plain[len(keys) - 1], top)
+
+    @unittest.skipUnless((ROOT / "fixtures/cc0/manifest.json").is_file(),
+                         "optional CC0 pack excluded from exported source tarballs")
+    def test_without_jpegtran_the_showcase_has_no_burst(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(showcase.shutil, "which", lambda _: None):
+            showcase.build_showcase_profile(ROOT, Path(tmp))
+            with closing(sqlite3.connect(Path(tmp) / "data/chitra/catalog.db")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*), SUM(burst_id != '') FROM assets "
+                                            "WHERE source_id = 'icloud'").fetchone(), (100, 0))
+            with self.assertRaisesRegex(RuntimeError, "jpegtran"):
+                showcase.capture_shot(ROOT, Path("chitra"), Path(tmp) / "burst.png", view="burst")
 
     @unittest.skipUnless((ROOT / "fixtures/cc0/manifest.json").is_file(),
                          "optional CC0 pack excluded from exported source tarballs")

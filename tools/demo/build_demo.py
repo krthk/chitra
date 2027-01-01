@@ -110,8 +110,7 @@ def build(out: Path) -> dict:
             db.executemany("INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, "
                            "last_access_epoch_ms) VALUES (?, ?, ?, ?, ?)",
                            [(key, tier, path, size, newest) for key, tier, path, size in entries])
-            # Without jpegtran the library has no burst: a sample isn't worth failing the app's build for.
-            if entry["id"] == BURST_PHOTO and shutil.which("jpegtran"):
+            if entry["id"] == BURST_PHOTO:
                 for frame_id, frame_thumb, frame_original, _, image in qa_showcase.add_burst(
                         db, asset_id, pack / entry["file"], entry.get("camera", {}), BURST_FRAMES):
                     name = f"{frame_id}.jpg"
