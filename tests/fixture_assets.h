@@ -162,6 +162,41 @@ inline bool seedAssets(chitra::CatalogDb &db, const QString &sourceId, const QVe
     return ok;
 }
 
+// A GIF of plain red, green (#208050) or blue frames, one for each of `frames` ('r', 'g', 'b'), each shown for delayMs.
+inline QByteArray gifBytes(const QSize &size, const QByteArray &frames, int delayMs = 100) {
+    const auto word = [](int n) { return QByteArray().append(char(n & 0xff)).append(char(n >> 8 & 0xff)); };
+    QByteArray out = "GIF89a" + word(size.width()) + word(size.height())
+        + QByteArray::fromHex("910000" "e02020" "208050" "2040e0" "000000") // four colors
+        + QByteArray::fromHex("21ff0b") + "NETSCAPE2.0" + QByteArray::fromHex("0301000000"); // loops for ever
+    for (const char color : frames) {
+        out += QByteArray::fromHex("21f90400") + word(delayMs / 10) + QByteArray::fromHex("0000") + ',' + word(0) + word(0)
+            + word(size.width()) + word(size.height()) + QByteArray::fromHex("0002");
+        // LZW kept trivial: a clear code before every two pixels holds the codes at three bits.
+        const int pixel = color == 'r' ? 0 : color == 'g' ? 1 : 2;
+        QByteArray data;
+        unsigned bits = 0, held = 0;
+        const auto code = [&](unsigned value) {
+            bits |= value << held;
+            for (held += 3; held >= 8; held -= 8, bits >>= 8)
+                data += char(bits & 0xff);
+        };
+        for (qint64 i = 0, n = qint64(size.width()) * size.height(); i < n; ++i) {
+            if (i % 2 == 0)
+                code(4);
+            code(pixel);
+        }
+        code(5);
+        data += char(bits & 0xff);
+        for (qsizetype at = 0; at < data.size(); at += 255) {
+            const QByteArray block = data.mid(at, 255);
+            out += char(block.size());
+            out += block;
+        }
+        out += '\0';
+    }
+    return out + ';';
+}
+
 // Stand-ins for `claude` and `codex` in <root>/bin, to be the whole PATH: they record their
 // arguments in <root>/log and, like the real ones, know whether they have the entry.
 inline bool fakeAgent(const QString &root, const QByteArray &name) {

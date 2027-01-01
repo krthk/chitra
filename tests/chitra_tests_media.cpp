@@ -1,5 +1,6 @@
 // Core tests: media. Run with `chitra_tests MediaTests [testFunction...]`.
 #include "chitra_test_support.h"
+#include "gifplayer.h"
 #include "infopanel.h"
 #include "mapcontroller.h"
 #include "maptileprovider.h"
@@ -9,6 +10,7 @@
 #include "thumbimageprovider.h"
 #include "thumbnailcap.h"
 
+#include <QQuickWindow>
 #include <random>
 #include <QtEndian>
 
@@ -5583,6 +5585,39 @@ serve(fetch_assets=fetch)
         QTRY_VERIFY(!backend.viewerReadAheadPending());
         QVERIFY(provider->displayCacheBytes() > bytesAfterFirstReadAhead);
         backend.closeViewer();
+    }
+
+    // #930: a GIF that can't be played, or would take too much memory, never covers the still.
+    void gifPlayerShowsOnlyWhatItCanPlay() {
+        QTemporaryDir dir;
+        const auto file = [&](const QString &name, const QByteArray &bytes) {
+            QFile f(dir.filePath(name));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() ? f.fileName() : QString();
+        };
+        const QByteArray good = fixtures::gifBytes({64, 48}, "rgb", 20);
+        QByteArray huge = good;
+        huge.replace(6, 4, QByteArray::fromHex("00200020")); // 8192 x 8192
+        QQuickWindow window;
+        window.resize(64, 48);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Plays it until it gave up (-1) or showed `frames` of them.
+        const auto play = [&](const QString &path, int frames) {
+            chitra::GifPlayer player(window.contentItem());
+            player.setSize({64, 48});
+            player.setPath(path);
+            return QTest::qWaitFor([&] { return player.failed() || player.framesShown() >= frames; }, 5000)
+                ? (player.failed() ? -1 : player.framesShown()) : -2;
+        };
+        QVERIFY(play(file("good.gif", good), 7) >= 7); // round more than twice
+        QCOMPARE(play(file("one.gif", fixtures::gifBytes({64, 48}, "r")), 2), -1);
+        QCOMPARE(play(file("huge.gif", huge), 1), -1);
+        QCOMPARE(play(file("empty.gif", {}), 1), -1);
+        QCOMPARE(play(file("cut-at-once.gif", fixtures::gifBytes({64, 48}, "r").left(200)), 1), -1);
+        QCOMPARE(play(dir.filePath("gone.gif"), 1), -1);
+        QCOMPARE(play(file("photo.gif", "\xff\xd8\xff\xe0 a JPEG by the wrong name"), 1), -1);
+        // Cut off in its last frame it plays what it has, as browsers do; many GIFs end a little wrong.
+        QVERIFY(play(file("cut.gif", good.left(good.size() - 200)), 4) >= 4);
     }
 };
 

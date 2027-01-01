@@ -311,6 +311,9 @@ Item {
                                           : ""
                 property int viewerImageRetryRev: 0
                 property int viewerThumbRetryRev: 0
+                readonly property var gifPlayer: gifLoader.item
+                readonly property bool gifPlaying: Boolean(gifPlayer) && gifPlayer.showing
+                onGifPlayingChanged: publishDetail()
 
                 readonly property bool needsFullRes: {
                     const a = backend.viewerAsset
@@ -515,7 +518,7 @@ Item {
                 }
 
                 function publishDetail() {
-                    if (!backend.viewerOpen || !userZoomed || viewerPage.viewerIsVideo) {
+                    if (!backend.viewerOpen || !userZoomed || viewerPage.viewerIsVideo || gifPlaying) {
                         clearDetail()
                         return
                     }
@@ -600,7 +603,7 @@ Item {
                     readonly property bool showingCurrent: backend.viewerOpen
                             && loadedKey !== "" && loadedKey === viewerZoom.photoKey
                             && status !== Image.Error
-                    visible: showingCurrent
+                    visible: showingCurrent && !viewerZoom.gifPlaying // a GIF may be see-through
                     // As if no strip of a burst's frames were there: its coming and going doesn't decode the photo
                     // again, and one read ahead is found. Not from the strip's height, which the layout sets later.
                     // Nor before the layout gave it a width, or opening a photo would decode it twice.
@@ -608,6 +611,18 @@ Item {
                         Math.ceil(viewerZoom.width * viewerZoom.dpr),
                         Math.max(1, Math.ceil((viewerPage.height - viewerPage.barHeight - 2 * viewerZoom.anchors.margins) * viewerZoom.dpr))
                     )
+                }
+
+                // Over the still from its first frame on.
+                Loader {
+                    id: gifLoader
+                    objectName: "viewerGif"
+                    x: viewerZoom.originX
+                    y: viewerZoom.originY
+                    width: viewerZoom.contentW * viewerZoom.zoomScale
+                    height: viewerZoom.contentH * viewerZoom.zoomScale
+                    active: backend.viewerOpen && backend.viewerGifPath !== ""
+                    source: "qrc:/GifView.qml"
                 }
 
                 DetailImage {

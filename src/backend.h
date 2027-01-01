@@ -177,6 +177,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool viewerOriginalLoading READ viewerOriginalLoading NOTIFY viewerOriginalChanged)
     Q_PROPERTY(bool viewerOriginalReady READ viewerOriginalReady NOTIFY viewerOriginalChanged)
     Q_PROPERTY(bool viewerOriginalFailed READ viewerOriginalFailed NOTIFY viewerOriginalChanged)
+    // The original of the animated GIF in the viewer, once it is here (#930).
+    Q_PROPERTY(QString viewerGifPath READ viewerGifPath NOTIFY viewerOriginalChanged)
     Q_PROPERTY(int focusedIndex READ focusedIndex NOTIFY focusChanged)
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     Q_PROPERTY(int selectionRevision READ selectionRevision NOTIFY selectionChanged)
@@ -401,6 +403,7 @@ public:
     bool viewerOriginalLoading() const { return m_viewerOriginalLoading; }
     bool viewerOriginalReady() const { return m_viewerOriginalReady; }
     bool viewerOriginalFailed() const { return m_viewerOriginalFailed; }
+    QString viewerGifPath() const { return m_viewerGifPath; }
     int focusedIndex() const { return m_focusedIndex; }
     // After Select All, the photos loaded so far (more join as a startup load streams in),
     // less the ones taken out; export and drag take exactly these.
@@ -1198,6 +1201,7 @@ private:
     bool m_viewerOriginalReady = false;
     bool m_viewerOriginalFailed = false;
     QString m_viewerOriginalKey;
+    QString m_viewerGifPath;
     int m_viewerProbeGen = 0;
     int m_viewerOriginalGen = 0;
     std::atomic<int> m_viewerMediaGen = 0;
