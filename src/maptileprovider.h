@@ -70,6 +70,7 @@ public:
     // Draws nothing more, and returns once no thread is drawing. Called before the window goes: the engine's image reader
     // can leave the last responses it asked for behind, and each holds the provider, so it may never be destroyed.
     void stop();
+    bool stopped() const { return m_stopping.load(); } // for tests: stop() has begun
 
     // Drops decoded tile cache AND unloads the basemap index/labels (0 idle RSS).
     void clearMemoryCache();

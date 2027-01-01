@@ -38,6 +38,7 @@ public:
     // engine's image reader can leave the last responses it asked for behind, and each holds the provider, so it may
     // never be destroyed and would outlive both.
     void stop();
+    bool stopped() const; // for tests: stop() has begun, and nothing queued is left
     // The threads that decode. Public for unit tests.
     QThreadPool *decodePool() { return &m_pool; }
 
@@ -127,7 +128,7 @@ private:
     FetchCallback m_fetchCb;
     CancelCallback m_cancelCb;
     QThreadPool m_pool;
-    QReadWriteLock m_stopLock; // held to read while an image is asked for
+    mutable QReadWriteLock m_stopLock; // held to read while an image is asked for
     bool m_stopped = false;
 
     // Byte-bounded decoded image caches; m_memMutex guards all four.

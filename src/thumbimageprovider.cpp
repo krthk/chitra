@@ -405,10 +405,15 @@ void ThumbImageProvider::stop() {
     {
         QWriteLocker lock(&m_stopLock);
         m_stopped = true;
+        prefetchDisplay(QString(), {});
+        m_pool.clear();
     }
-    prefetchDisplay(QString(), {});
-    m_pool.clear();
     m_pool.waitForDone();
+}
+
+bool ThumbImageProvider::stopped() const {
+    QReadLocker lock(&m_stopLock);
+    return m_stopped;
 }
 
 void ThumbImageProvider::setThumbnailBudget(qint64 bytes) {

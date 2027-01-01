@@ -47,31 +47,32 @@ static QByteArray withLabels(QByteArray file, const QByteArray &labels) {
     return file + labels;
 }
 
-// Keeps an image provider's pool at work, on its one thread, until letGoSoon(): long enough after it
-// that whoever doesn't wait for the pool is seen not to.
+// Keeps an image provider's pool at work, on its one thread, until the provider stops: whoever doesn't
+// wait for the pool then is seen not to. One that waits without stopping is let go after a while, to fail.
+template <typename Provider>
 class HeldPool {
 public:
-    explicit HeldPool(QThreadPool *pool) : m_pool(pool) {
+    HeldPool(const Provider &provider, QThreadPool *pool) : m_pool(pool) {
         pool->setMaxThreadCount(1);
         pool->start([this] { m_gate.acquire(); });
-    }
-    ~HeldPool() {
-        m_gate.release();
-        if (m_opener)
-            m_opener->wait();
-        m_pool->waitForDone();
-    }
-    void letGoSoon() {
-        m_opener.reset(QThread::create([this] {
-            QThread::msleep(200);
+        m_opener.reset(QThread::create([this, &provider] {
+            const QDeadlineTimer deadline(5000);
+            while (!provider.stopped() && !m_over.load() && !deadline.hasExpired())
+                QThread::msleep(1);
             m_gate.release();
         }));
         m_opener->start();
+    }
+    ~HeldPool() {
+        m_over.store(true);
+        m_opener->wait();
+        m_pool->waitForDone();
     }
 
 private:
     QThreadPool *m_pool;
     QSemaphore m_gate;
+    std::atomic<bool> m_over{false};
     std::unique_ptr<QThread> m_opener;
 };
 
@@ -1684,14 +1685,13 @@ serve(auth_resume=lambda msg: threading.Thread(target=send, daemon=True).start()
         chitra::Backend backend(opts, new FakeFilePicker);
         QTRY_COMPARE(backend.totalCount(), 20);
         std::unique_ptr<chitra::ThumbImageProvider> provider(backend.createImageProvider());
-        HeldPool held(provider->decodePool());
+        HeldPool held(*provider, provider->decodePool());
         const auto ask = [&] {
             return std::unique_ptr<QQuickImageResponse>(
                 provider->requestImageResponse(QStringLiteral("thumb/icloud%7Ca2023-1"), QSize(64, 64)));
         };
         const auto left = ask(); // as the reader leaves it: neither cancelled nor deleted
         QSignalSpy leftDone(left.get(), &QQuickImageResponse::finished);
-        held.letGoSoon();
         backend.detachImageProvider();
         QCOMPARE(provider->decodePool()->activeThreadCount(), 0);
         // One asked for after that ends empty, and the one before it was never decoded.
@@ -4309,13 +4309,12 @@ serve(log='sidecar_cmds.jsonl', fetch_assets=fetch)
         options.autoStartICloud = false;
         chitra::Backend backend(options);
         std::unique_ptr<chitra::MapTileProvider> provider(backend.createMapTileProvider());
-        HeldPool held(provider->renderPool());
+        HeldPool held(*provider, provider->renderPool());
         const auto ask = [&](const char *id) {
             return std::unique_ptr<QQuickImageResponse>(provider->requestImageResponse(QString::fromLatin1(id), QSize(256, 256)));
         };
         const auto left = ask("dark/4/8/5"); // as the reader leaves it: neither cancelled nor deleted
         QSignalSpy leftDone(left.get(), &QQuickImageResponse::finished);
-        held.letGoSoon();
         backend.detachMapTileProvider();
         QCOMPARE(provider->renderPool()->activeThreadCount(), 0);
         // One asked for after that ends empty, and the one before it was never drawn.

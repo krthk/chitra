@@ -70,7 +70,10 @@ MapTileProvider::MapTileProvider(const QString &basemapPath)
 MapTileProvider::~MapTileProvider() { stop(); }
 
 void MapTileProvider::stop() {
-    m_stopping.store(true);
+    {
+        QMutexLocker locker(&m_mutex); // a request under way starts its thread before this, or none
+        m_stopping.store(true);
+    }
     m_renderPool.waitForDone();
 }
 
@@ -180,13 +183,13 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
         : id;
     auto *resp = new MapTileResponse(this, key);
 
-    if (!coord.valid || m_stopping.load()) {
-        QMetaObject::invokeMethod(resp, [resp] { resp->finishEmpty(); }, Qt::QueuedConnection);
-        return resp;
-    }
-
     {
         QMutexLocker locker(&m_mutex);
+        if (!coord.valid || m_stopping.load()) {
+            locker.unlock();
+            QMetaObject::invokeMethod(resp, [resp] { resp->finishEmpty(); }, Qt::QueuedConnection);
+            return resp;
+        }
         if (const QImage *cached = m_memCache.object(key)) {
             QImage copy = *cached;
             locker.unlock();
@@ -203,9 +206,8 @@ QQuickImageResponse *MapTileProvider::requestImageResponse(const QString &id, co
             || std::any_of(m_pending.cbegin(), m_pending.cend(), [&](const PendingTile &t) { return t.key == key; }))
             return resp;
         m_pending.push_back({key, coord, pixelSize});
+        m_renderPool.start([this] { renderNext(); });
     }
-
-    m_renderPool.start([this] { renderNext(); });
 
     return resp;
 }
