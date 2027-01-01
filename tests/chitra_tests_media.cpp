@@ -5613,11 +5613,28 @@ serve(fetch_assets=fetch)
         QCOMPARE(play(file("one.gif", fixtures::gifBytes({64, 48}, "r")), 2), -1);
         QCOMPARE(play(file("huge.gif", huge), 1), -1);
         QCOMPARE(play(file("empty.gif", {}), 1), -1);
-        QCOMPARE(play(file("cut-at-once.gif", fixtures::gifBytes({64, 48}, "r").left(200)), 1), -1);
+        QByteArray broken = good; // in its first frame, of three: a code size that no GIF can have
+        const qsizetype codeSize = broken.indexOf(',') + 10;
+        QCOMPARE(broken.at(codeSize), '\x02');
+        broken[codeSize] = '\x0f';
+        QCOMPARE(play(file("broken-at-once.gif", broken), 1), -1);
         QCOMPARE(play(dir.filePath("gone.gif"), 1), -1);
         QCOMPARE(play(file("photo.gif", "\xff\xd8\xff\xe0 a JPEG by the wrong name"), 1), -1);
         // Cut off in its last frame it plays what it has, as browsers do; many GIFs end a little wrong.
         QVERIFY(play(file("cut.gif", good.left(good.size() - 200)), 4) >= 4);
+
+        // While the window draws nothing, nothing is read: at most the frame that was to come next.
+        chitra::GifPlayer player(window.contentItem());
+        player.setSize({64, 48});
+        player.setPath(file("hidden.gif", good));
+        QTRY_VERIFY(player.framesShown() >= 3);
+        window.hide();
+        QTest::qWait(200);
+        const int asked = player.framesAsked();
+        QTest::qWait(300);
+        QCOMPARE(player.framesAsked(), asked);
+        window.show();
+        QTRY_VERIFY(player.framesAsked() > asked + 3);
     }
 };
 

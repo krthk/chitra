@@ -17,7 +17,6 @@ public:
             return {};
         Frame frame;
         if (!m_reader->read(&frame.image)) {
-            m_count = 0;
             return {};
         }
         ++m_read;
@@ -31,13 +30,16 @@ public:
 
 private:
     bool rewind() {
-        m_read = m_count = 0;
+        m_read = 0;
         m_reader = std::make_unique<QImageReader>(m_path, "gif");
+        if (m_count > 0) // counting them goes through the whole file
+            return true;
         const QSize size = m_reader->size();
         if (size.isEmpty() || qint64(size.width()) * size.height() > kMaxPixels)
             return false;
-        m_count = m_reader->imageCount();
-        return m_count > 1;
+        const int count = m_reader->imageCount();
+        m_count = count > 1 ? count : 0;
+        return m_count > 0;
     }
 
     const QString m_path;
@@ -73,7 +75,12 @@ void GifPlayer::setPath(const QString &path) {
 }
 
 void GifPlayer::readNext() {
-    m_next.setFuture(QtConcurrent::run([reader = m_reader] { return reader->next(); }));
+    ++m_framesAsked;
+    // One still waiting for a thread when its GIF is left reads nothing.
+    m_next.setFuture(QtConcurrent::run([left = std::weak_ptr(m_reader)] {
+        const auto reader = left.lock();
+        return reader ? reader->next() : Frame();
+    }));
 }
 
 // Once the frame on screen had its time and the next one is read, whichever comes last.

@@ -591,7 +591,7 @@ Item {
                     objectName: "viewerThumb"
                     url: backend.viewerAsset.thumbUrl || ""
                     retryRev: viewerZoom.viewerThumbRetryRev
-                    visible: backend.viewerOpen && !viewerImage.showingCurrent
+                    visible: backend.viewerOpen && !viewerImage.showingCurrent && !viewerZoom.gifPlaying // a GIF may be see-through
                              && loadedKey !== "" && loadedKey === viewerZoom.photoKey
                 }
 
@@ -603,7 +603,7 @@ Item {
                     readonly property bool showingCurrent: backend.viewerOpen
                             && loadedKey !== "" && loadedKey === viewerZoom.photoKey
                             && status !== Image.Error
-                    visible: showingCurrent && !viewerZoom.gifPlaying // a GIF may be see-through
+                    visible: showingCurrent && !viewerZoom.gifPlaying
                     // As if no strip of a burst's frames were there: its coming and going doesn't decode the photo
                     // again, and one read ahead is found. Not from the strip's height, which the layout sets later.
                     // Nor before the layout gave it a width, or opening a photo would decode it twice.
@@ -613,7 +613,7 @@ Item {
                     )
                 }
 
-                // Over the still from its first frame on.
+                // Over the still from its first frame on. A window nobody sees keeps no frames in memory.
                 Loader {
                     id: gifLoader
                     objectName: "viewerGif"
@@ -622,6 +622,7 @@ Item {
                     width: viewerZoom.contentW * viewerZoom.zoomScale
                     height: viewerZoom.contentH * viewerZoom.zoomScale
                     active: backend.viewerOpen && backend.viewerGifPath !== ""
+                            && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
                     source: "qrc:/GifView.qml"
                 }
 

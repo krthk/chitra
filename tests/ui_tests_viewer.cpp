@@ -2215,14 +2215,11 @@ serve(auth_resume=resume, sync_start=synced, fetch_assets=fetches(handle))
         QTRY_VERIFY(isRedPixel(middle()));
         QTRY_VERIFY(isBluePixel(middle()));
 
-        // A hidden window draws nothing, so nothing of it is read; shown again, it goes on.
+        // A hidden window keeps nothing of it in memory; shown again, it plays.
         ui.window->hide();
-        QTest::qWait(400);
-        const int shown = player()->framesShown();
-        QTest::qWait(600);
-        QCOMPARE(player()->framesShown(), shown);
+        QTRY_VERIFY(!player());
         ui.window->show();
-        QTRY_VERIFY(player()->framesShown() > shown + 2);
+        QTRY_VERIFY(player() && player()->framesShown() > 2);
 
         // A slideshow shows the still, and the next photo asks for no original.
         ui.backend->startSlideshow();

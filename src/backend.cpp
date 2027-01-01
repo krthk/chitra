@@ -3762,6 +3762,8 @@ void Backend::scheduleViewerContentProbe() {
             content = display;
         }
         const QString gif = isGif(a) ? originalPath : QString();
+        if (!gif.isEmpty())
+            m_cache.noteUse(gif, paths.originalKey, CacheTier::Original);
         post([this, gen, content, display, gif] {
             if (gen != m_viewerProbeGen || !m_viewerOpen)
                 return;
@@ -3824,7 +3826,8 @@ void Backend::requestViewerOriginal() {
             // A sidecar that is already gone fails this synchronously, before we return.
             requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Original, true);
         });
-        region::preloadHeif();
+        if (!isGif(a))
+            region::preloadHeif();
     });
 }
 

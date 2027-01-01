@@ -22,8 +22,8 @@ class GifPlayer : public QQuickItem {
     Q_PROPERTY(bool showing READ showing NOTIFY showingChanged)
 
 public:
-    // A frame is held decoded about four times over (the reader's, the one shown, its texture and the next).
-    static constexpr qint64 kMaxPixels = 3840 * 2160;
+    // A frame is held decoded about four times over (the reader's, the one shown, its texture and the next): 56 MiB.
+    static constexpr qint64 kMaxPixels = 2560 * 1440;
 
     explicit GifPlayer(QQuickItem *parent = nullptr);
     ~GifPlayer() override;
@@ -33,6 +33,7 @@ public:
     bool showing() const { return m_showing; }
     // For the tests.
     int framesShown() const { return m_framesShown; }
+    int framesAsked() const { return m_framesAsked; } // of the pool thread
     bool failed() const { return !m_reader && !m_path.isEmpty(); }
 
 signals:
@@ -62,6 +63,7 @@ private:
     bool m_frameIsNew = false; // not in the scene yet
     bool m_showing = false;
     int m_framesShown = 0;
+    int m_framesAsked = 0;
 };
 
 } // namespace chitra
