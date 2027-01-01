@@ -15,7 +15,7 @@ A normal feature plan includes:
 Implement the relevant regression with the feature. Run focused tests while
 iterating, then `./bin/test` before pushing. CI runs `pr`, `sanitizer`, `bench-runtime`
 and `bench-static` on every PR, and nothing merges until all four pass. Every night
-that `master` changed, CI also runs `release` and `bin/sync-scale`
+that `master` changed, CI also runs `release`, `bin/sync-scale` and the Arch package build
 ([nightly.yml](../.github/workflows/nightly.yml)). Timing-sensitive checks run only in CI because several agents share the
 development machine; a local bench verdict is advisory unless the machine is quiet.
 
@@ -217,7 +217,8 @@ that one's jobs run again before it can land.
 The head may be behind `master`. Requiring an update would mean another full CI run for
 every open PR after each merge. The cost is that two PRs that pass alone can break
 together; `pr` and `sanitizer` run again on every `master` push to catch that, while
-`release`, `sync-scale`, and cumulative bench drift run nightly (`nightly.yml`). If
+`release`, `sync-scale`, the Arch package build (`packaging/build_arch_package.sh`, the release's own) and
+cumulative bench drift run nightly (`nightly.yml`). If
 `master` goes red, fix or revert it before landing anything else. Update the branch when an actual
 merge conflict or a concrete integration risk requires it, such as intervening changes
 to the same sync-write contract or migration sequence. Branch age, being behind

@@ -168,7 +168,7 @@ PR pass. Invariants:
 | `bench/` | 300k synthetic fixture generator, callgrind hot paths, bench lib (base-vs-head gate), `noise.json` (A/A noise), `calibrate.py` |
 | `bin/` | `build`, `test`, `qa`, `bench`, `sync-scale` entry points |
 | `scripts/` | QA runner implementation (`qa.py`, smoke, lint, migrations, live probe) |
-| `packaging/`, `.github/workflows/` | PKGBUILD template, CI (`pr`, `sanitizer`, `bench-runtime`, `bench-static` profiles; perf drift on master), nightly `release` + `sync-scale`, tag-driven release |
+| `packaging/`, `.github/workflows/` | PKGBUILD template, CI (`pr`, `sanitizer`, `bench-runtime`, `bench-static` profiles; perf drift on master), nightly `release`, `sync-scale` and Arch package build, tag-driven release |
 
 ## Build and test
 
@@ -197,7 +197,7 @@ owner's machine with a warm build; a profile's first run builds from scratch.
 | **2. Focused tests** | After each logical step, and before every WIP commit on your branch | Only the tests for the area you changed, including the new regression test. Qt: `QT_QPA_PLATFORM=offscreen build/chitra_tests <testFunction>`, or a whole domain with `build/chitra_tests <ClassName>` (list functions with `-functions`, classes with `-help`; same for `build/chitra_ui_tests`). Sidecar: `cd sync && PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_server.py' -k <name>`. Migrations: `build/chitra_migration_tests` | < 15 s |
 | **3. Full suite** | When a feature or fix is functionally complete, after a rebase/merge from `master`, and before asking for review | `./bin/test > build/test.log 2>&1; tail -15 build/test.log` | ~1.5 min |
 | **4. Gate** | Every push to a PR | CI runs `pr`, `sanitizer`, `bench-runtime` and `bench-static`; all four must pass before a merge. A job whose inputs the PR doesn't change passes without running its gate ([which](docs/qa.md#landing-changes)). Push once tier 3 and the extras below pass, then [babysit the PR](#plan--implement--verify--ship--hand-off). Avoid redundant runs: CI resources are finite, and local gates compete with other agents on the owner's machine | ~12–18 min, on CI |
-| **Nightly** | Automatic, when `master` changed | CI runs `release` and `bin/sync-scale` (`.github/workflows/nightly.yml`). A failure is a bug on `master`: open an issue or fix it | on CI |
+| **Nightly** | Automatic, when `master` changed | CI runs `release`, `bin/sync-scale` and the Arch package build (`.github/workflows/nightly.yml`). A failure is a bug on `master`: open an issue or fix it | on CI |
 | **5. Release / on request** | Before tagging a release, or when the owner asks | `./bin/qa release` + the [release checklist](.agents/skills/chitra-qa/checklists/release.md); `./bin/qa desktop` (opens real windows on the owner's Wayland session); `./bin/qa live-probe` (real cached iCloud session) | minutes, plus manual checks |
 
 **Extras before pushing, chosen by what changed** (nightly also runs the first two, but
