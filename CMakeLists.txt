@@ -333,6 +333,9 @@ set_tests_properties(chitra_index_tests PROPERTIES LABELS "pure-python")
 add_test(NAME chitra_index_faces_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_faces.py" -v)
 set_tests_properties(chitra_index_faces_tests PROPERTIES LABELS "pure-python")
+add_test(NAME chitra_index_reader_tests
+  COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_reader.py" -v)
+set_tests_properties(chitra_index_reader_tests PROPERTIES LABELS "pure-python")
 # Builds of some photos against builds of all, on seeded random libraries (#822).
 add_test(NAME chitra_index_batches_tests
   COMMAND "${CHITRA_SYNC_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests" -p "test_index_batches.py" -v)
@@ -410,3 +413,4 @@ install(FILES LICENSES/LGPL-3.0-only.txt LICENSES/GPL-3.0-only.txt
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/chitra)
 install(DIRECTORY "${CHITRA_DEMO_DIR}/" DESTINATION ${CMAKE_INSTALL_DATADIR}/chitra/demo)
 install(PROGRAMS share/index/chitra_index.py DESTINATION ${CMAKE_INSTALL_DATADIR}/chitra/index)
+install(FILES share/index/chitra_reader.py DESTINATION ${CMAKE_INSTALL_DATADIR}/chitra/index)

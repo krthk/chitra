@@ -5,7 +5,14 @@ Not part of ctest:
     CHITRA_INDEX_MODELS=build/index-models python -m unittest discover -s tests -p test_index_model.py -v
 
 Downloads the models (795 MB) into that folder once, and through uv the runtime: 160 MB, plus
-2.4 GB with an NVIDIA GPU. Needs uv. GPU tests skip themselves on a machine without one."""
+2.4 GB with an NVIDIA GPU. Needs uv. GPU tests skip themselves on a machine without one.
+
+The reader's test (#994) never downloads its 4.3 GB. It runs only when CHITRA_READER_WEIGHTS is a folder with model.safetensors
+and tokenizer.json of Reader.revision from Hugging Face, which it only reads, and takes 2.3 GB in CHITRA_INDEX_MODELS while it
+runs:
+
+    CHITRA_INDEX_MODELS=build/index-models CHITRA_READER_WEIGHTS=<folder> systemd-run --user --scope -p MemoryMax=12G \\
+        -p MemorySwapMax=0 python -m unittest discover -s tests -p test_index_model.py -k ReaderModelTest -v"""
 from base64 import b64decode
 import contextlib
 import json
@@ -21,6 +28,17 @@ import unittest
 from index_worker import ROOT, WORKER, Library, cc0_assets, chitra_index
 
 MODELS = os.environ.get("CHITRA_INDEX_MODELS")
+READER_WEIGHTS = os.environ.get("CHITRA_READER_WEIGHTS")
+
+# Questions for the reader: photos that fit, and some that plainly don't.
+READER = {
+    "a waterfall": ({"049-iceland-skogafoss", "051-iceland-dynjandi-falls"}, {"085-kingfisher-perch", "090-pineapple-crown-sky"}),
+    "a kingfisher bird": ({"085-kingfisher-perch"}, {"055-london-tower-bridge", "088-fresh-berries-plate"}),
+    "Tower Bridge in London": ({"055-london-tower-bridge"}, {"079-golden-sand-dunes", "086-market-strawberries"}),
+    "a pineapple": ({"090-pineapple-crown-sky"}, {"049-iceland-skogafoss", "084-golden-field-owl"}),
+    "strawberries": ({"086-market-strawberries"}, {"055-london-tower-bridge", "085-kingfisher-perch"}),
+    "an owl in a field": ({"084-golden-field-owl"}, {"056-venice-quiet-canal", "090-pineapple-crown-sky"}),
+}
 
 # Which photos each description must find: at least one of them first, and all of them
 # within the given rank.
@@ -356,6 +374,102 @@ class ModelTest(unittest.TestCase):
     @unittest.skipIf(chitra_index.gpu_problem(), "no usable NVIDIA GPU")
     def test_retrieval_on_the_gpu(self):
         self.assertEqual(self.check_retrieval()["provider"], "cuda")
+
+
+ON_THE_GPU_OR_NOT = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import chitra_index, chitra_reader
+reader, models = chitra_index.Reader(), Path(sys.argv[2])
+try:
+    session = chitra_reader.Session(reader.marker(models).parent, reader.path(models, reader.tokenizer), int(sys.argv[3]))
+    session.read("a red disc", [session.drawn()])
+except Exception as error:
+    print("failed")
+else:
+    print("ran")
+"""
+
+
+@unittest.skipUnless(MODELS and READER_WEIGHTS, "set CHITRA_INDEX_MODELS, and CHITRA_READER_WEIGHTS to the reader's weights")
+@unittest.skipIf(chitra_index.gpu_problem(), "no usable NVIDIA GPU")
+class ReaderModelTest(unittest.TestCase):
+    def workers(self, folder: str) -> list[str]:
+        """The processes that have this library's folder among their arguments, but for this one."""
+        found = []
+        for process in Path("/proc").iterdir():
+            with contextlib.suppress(OSError):
+                if process.name.isdecimal() and int(process.name) != os.getpid() and folder.encode() in (process / "cmdline").read_bytes():
+                    found.append(process.name)
+        return found
+
+    def test_the_gpu_says_how_much_memory_is_free(self):
+        free, total = chitra_index.gpu_memory()
+        self.assertGreater(total, 1 << 30)
+        self.assertLess(free, total)  # the driver itself takes some
+
+    def test_it_is_made_from_the_weights_and_tells_photos_apart(self):
+        reader = chitra_index.Reader()
+        Path(MODELS).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=Path(MODELS).resolve()) as folder:  # /tmp may be memory
+            library = Library(Path(folder))
+            models = library.data / "models"
+            for asset in cc0_assets():
+                library.add(asset["id"], (ROOT / "fixtures/cc0" / asset["file"]).read_bytes())
+            for file in reader.files:
+                path = reader.path(models, file)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(Path(READER_WEIGHTS, file.name).resolve())
+
+            def worker(*argv: str) -> list[dict]:
+                run = subprocess.run(["uv", "run", "--script", WORKER, *argv, *library.args], stdout=subprocess.PIPE, text=True)
+                self.assertEqual(run.returncode, 0, run.stdout)
+                return [json.loads(line) for line in run.stdout.splitlines()]
+
+            events = worker("reader", "get", "--json-progress")  # which compares the checksums of what it made
+            print("self-check", events[-1]["self_check"])
+            self.assertNotIn("download", {event["event"] for event in events})
+            [last] = [event for event in events if event["event"] == "progress"][-1:]
+            self.assertEqual((last["done"], last["total"]), (reader.layers, reader.layers))
+            self.assertTrue(Path(READER_WEIGHTS, "model.safetensors").is_file())
+            self.assertEqual(worker("reader", "status", "--json"),
+                             [{"usable": True, "reason": None, "ready": True, "missing_bytes": 0, "runtime_downloaded": True}])
+
+            command = ["uv", "run", "--offline", "--script", WORKER, "check", "--serve", "--json", *library.args]
+            for stop in (lambda helper: helper.stdin.close(), lambda helper: helper.terminate()):
+                with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as helper:
+                    for text, (fit, others) in READER.items():
+                        photos = sorted(fit | others)
+                        helper.stdin.write(json.dumps({"text": text, "photos": photos}) + "\n")
+                        helper.stdin.flush()
+                        found = dict(zip(photos, json.loads(helper.stdout.readline())["p"], strict=True))
+                        print(f"{text!r}: {found}")
+                        with self.subTest(text=text):
+                            self.assertGreater(min(found[photo] for photo in fit), 0.5)
+                            self.assertLess(max(found[photo] for photo in others), 0.5)
+                    self.assertTrue(self.workers(folder))
+                    stop(helper)
+                    helper.stdout.read()  # which ends when the last of them has
+                    helper.wait(60)
+                self.assertEqual(self.workers(folder), [])
+
+            # All of the pack at once, in many sizes and up to the largest, within its memory.
+            every = [asset["id"] for asset in cc0_assets()]
+            # The second is of letters so rare that each takes several tokens.
+            for question in ("a city " + "and its lights " * 100, "\U00013000\U00013080" * 1500):
+                [answer] = worker("check", "--json", "--text", question, *every)
+                self.assertNotIn(None, answer["p"])
+
+            # Without the memory or the GPU it fails, and prints nothing of its own where the answers go. By default onnxruntime
+            # says so there, and goes on with the processor.
+            packages = [arg for dep in chitra_index.READER_DEPENDENCIES for arg in ("--with", dep)]
+            for name, memory, env in (("too little memory", 1 << 30, {}), ("no GPU", reader.session_memory, {"CUDA_VISIBLE_DEVICES": "-1"})):
+                with self.subTest(name):
+                    run = subprocess.run(["uv", "run", "--isolated", "--no-project", *packages, "python", "-c", ON_THE_GPU_OR_NOT,
+                                          WORKER.parent, models, str(memory)], stdout=subprocess.PIPE, text=True, check=True,
+                                         env=os.environ | env)
+                    self.assertEqual(run.stdout.split(), ["failed"])
 
 
 if __name__ == "__main__":

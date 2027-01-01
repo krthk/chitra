@@ -4,8 +4,11 @@ Run as a script it is the worker with a stand-in model, for tests that need a re
 KILL_AFTER=<signal>:<batches> makes it signal itself once that many batches are embedded, and
 KILL_AFTER_TEXTS once that many photos' text is read, KILL_AFTER_FACES once that many were looked at for faces.
 ASKED is a file that gets a line with the arguments of each one.
-SERVE_IDLE is how many seconds `embed --serve` waits, and SERVE_PIDS a file that gets a line for each one started."""
+SERVE_IDLE is how many seconds `embed --serve` and `check --serve` wait, and SERVE_PIDS a file that gets a line for each one
+started. READER_GPU=<free>:<all>, in bytes, is a GPU for the reader, without which there is none, KILL_READER=<signal> makes
+it signal itself while it makes its file, and READER_HUB is where that downloads from."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -176,6 +179,56 @@ class FakeFaceReader:
         return found
 
 
+def model_file(name: str, content: bytes):
+    return chitra_index.ModelFile(name, len(content), hashlib.sha256(content).hexdigest())
+
+
+class FakeChecker(chitra_index.Reader):
+    """The reader, with a question and a photo that fit as much as their vectors are alike. Its file is the weights turned
+    round, and it counts its sessions."""
+    repo, revision, gpu_runtime, layers = "fake/reader", "1", False, 2
+    contents = {"model.safetensors": b"0123456789" * 300, "tokenizer.json": b"words"}
+    weights, tokenizer = (model_file(*item) for item in contents.items())
+    files = (tokenizer, weights)
+    made_files = (model_file("reader.onnx.data", contents["model.safetensors"][::-1]), model_file("reader.onnx", b"graph of words"))
+    known = (("1 0 0 0", 1.0), ("0 1 0 0", 0.0))
+
+    def __init__(self, hub: str = ""):
+        self.hub, self.sessions, self.fails, self.off_by = hub, 0, "", 0.0
+
+    def convert(self, weights: Path, tokenizer: Path, folder: Path, step) -> None:
+        (folder / "reader.onnx.data").write_bytes(weights.read_bytes()[::-1])
+        step(1)
+        if signum := os.environ.get("KILL_READER"):
+            os.kill(os.getpid(), int(signum))
+            time.sleep(30)
+        (folder / "reader.onnx").write_bytes(b"graph of " + tokenizer.read_bytes())
+        step(2)
+
+    def session(self, models: Path):
+        self.sessions += 1
+        if self.fails == "start":
+            raise RuntimeError("no CUDA")
+        return FakeSession(self)
+
+
+class FakeSession:
+    def __init__(self, reader: FakeChecker):
+        self.reader = reader
+
+    def load(self, path: str) -> bytes:
+        return vector(Path(path).read_text())
+
+    def drawn(self) -> bytes:
+        return vector("1 0 0 0")
+
+    def read(self, question: str, pictures: list[bytes]) -> list[float]:
+        if self.reader.fails == "run":
+            raise RuntimeError("out of memory")
+        return [sum(a * b for a, b in zip(*(struct.unpack("<4e", v) for v in (vector(question), picture)))) + self.reader.off_by
+                for picture in pictures]
+
+
 def stop_after(variable: str, done: int) -> None:
     signum, _, after = os.environ.get(variable, "").partition(":")
     if signum and done == int(after):
@@ -270,7 +323,7 @@ class WorkerTest(unittest.TestCase):
         self.nice = self.patch(os, "nice")
         self.patch(chitra_index, "gpu_problem", return_value="none in this test")
         self.library = Library(Path(folder.name))
-        self.model, self.ocr, self.faces = FakeModel(), FakeOcr(), FakeFaces()
+        self.model, self.ocr, self.faces, self.reader = FakeModel(), FakeOcr(), FakeFaces(), FakeChecker()
 
     def patch(self, target, name: str, **options) -> mock.Mock:
         patcher = mock.patch.object(target, name, **options)
@@ -281,7 +334,7 @@ class WorkerTest(unittest.TestCase):
         """The exit code and every JSON line."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = chitra_index.main([*argv, *self.library.args], self.model, self.ocr, self.faces)
+            code = chitra_index.main([*argv, *self.library.args], self.model, self.ocr, self.faces, self.reader)
         return code, [json.loads(line) for line in out.getvalue().splitlines()]
 
     def build(self, *argv: str) -> dict:
@@ -348,4 +401,6 @@ if __name__ == "__main__":
             pids.write(f"{os.getpid()}\n")
     with open(os.environ.get("ASKED", os.devnull), "a") as asked:
         asked.write(" ".join(sys.argv[1:]) + "\n")
-    sys.exit(chitra_index.main(sys.argv[1:], FakeModel(), FakeOcr(), FakeFaces()))
+    if gpu := os.environ.get("READER_GPU"):
+        chitra_index.gpu_problem, chitra_index.gpu_memory = lambda: None, lambda: tuple(map(int, gpu.split(":")))
+    sys.exit(chitra_index.main(sys.argv[1:], FakeModel(), FakeOcr(), FakeFaces(), FakeChecker(os.environ.get("READER_HUB", ""))))
