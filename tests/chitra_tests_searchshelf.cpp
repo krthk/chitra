@@ -543,10 +543,10 @@ private slots:
             shelf.remember({{}, {}}, {}); // nothing at all
             shelf.endSearch();
             // "No location" is no place of the map, and comes back as it was (#664).
-            shelf.remember({{anna, Chip{Chip::Place, "No location", {}, {}, 0, 0, Chip::kNoLocation}}, "dogs"}, {});
+            shelf.remember({{anna, Chip{Chip::Place, "No location", {}, {}, 0, 0, Chip::kNoLocation}, Chip{Chip::FileName, "IMG_1", "IMG_1", {"IMG_1"}}}, "dogs"}, {});
             QVERIFY(loaded.wait(kWorkerMs));
             QCOMPARE(shelf.recents().size(), chitra::SearchSuggestions::kMaxRecents);
-            QCOMPARE(shelf.recents().value(0).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "No location", "dogs"}));
+            QCOMPARE(shelf.recents().value(0).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "No location", "IMG_1", "dogs"}));
             QCOMPARE(ShelfLibrary::listed(shelf.recents().mid(1, 2), {"label", "chips"}), QString("beach 0, Anna 1"));
             QCOMPARE(shelf.recents().value(3).toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2019"}));
             QCOMPARE(shelf.recents().last().toMap().value("label").toString(), QLocale().createSeparatedList({"Anna", "2011"}));
@@ -555,6 +555,7 @@ private slots:
         } // saved by now
         chitra::SearchSuggestions again({library.opts.dataDir, library.opts.cacheDir, false});
         QTRY_COMPARE_WITH_TIMEOUT(again.recents(), kept, kWorkerMs);
+        QCOMPARE(again.recent(0)->query.chips.last().kind, chitra::SearchChip::FileName); // #929
     }
 
     // What only narrows the search before takes its place, until the field is empty again.

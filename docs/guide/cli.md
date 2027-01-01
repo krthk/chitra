@@ -26,6 +26,7 @@ Filters all have to match:
 | `--kind <kind>` | `photo`, `video`, `live`, `portrait`, `panorama`, `timelapse`, `slomo`, `burst`, `screenshot` or `animated` |
 | `--favorite` | Favorites |
 | `--camera <text>`, `--lens <text>` | Part of the camera's or lens's name, ignoring case for the letters A to Z |
+| `--filename <name>` | A file name, ignoring case for the letters A to Z, with or without its ending: `IMG_1234` also finds `IMG_1234(1).JPG`, but not `IMG_12345.JPG`. Several photos can share one |
 | `--place <name>` | Anywhere in a country, state or province (English names), in a continent, a part of one or a nation of a country (`Europe`, `Southeast Asia`, `England`), or in a park, island, lake or coast; the photos named after a town, without those around it that the search field adds; or within `--radius` km (default 25) of a city. Repeat it for a photo in any of several places |
 | `--near <lat>,<lon>` | Within `--radius` km of a point |
 | `--no-location` | Only photos without a location, which `--place` and `--near` never find; not together with them |

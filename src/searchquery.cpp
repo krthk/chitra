@@ -216,11 +216,25 @@ int groupOf(SearchChip::Kind kind) {
     case SearchChip::Album:
     case SearchChip::MediaType:
     case SearchChip::Camera:
+    case SearchChip::FileName:
         return 4;
     case SearchChip::Words:
         break;
     }
     return 5;
+}
+
+// The file name that a word is, or nothing (#929). By its shape alone: it ends as photos and videos do, or is what cameras
+// and apps call them: IMG_1234, DSC01234, IMG-20240101-WA0001. Not "nye2019".
+QString fileNameOf(QString word) {
+    static const QRegularExpression shape(
+        QStringLiteral("^(?:.+\\.(?:heic|heif|jpe?g|png|gif|webp|avif|tiff?|bmp|dng|cr[23]|nef|arw|raf|orf|rw2|mov|mp4|m4v|avi|3gp)"
+                       "|(?=.*\\d).*_.*"
+                       "|[a-z]{1,4}-?(?!(?:19|20)\\d\\d$)\\d{4,}(?:-[a-z\\d-]+)?)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    while (word.endsWith(QLatin1Char(',')) || word.endsWith(QLatin1Char(';')))
+        word.chop(1);
+    return shape.match(word).hasMatch() ? word : QString();
 }
 
 struct Token {
@@ -648,6 +662,8 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
                 meanings << *date;
         }
         meanings += names.meanings(joinedKey(keys));
+        if (const QString file = count == 1 ? fileNameOf(words) : QString(); !file.isEmpty())
+            meanings << SearchChip{SearchChip::FileName, file, {}, {file}};
         for (SearchChip &meaning : meanings)
             meaning.typed = words;
         return meanings;

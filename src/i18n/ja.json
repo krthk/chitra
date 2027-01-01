@@ -521,6 +521,7 @@
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "写真のお気に入り登録・削除・アップロードと、アルバムの編集ができます。オフのとき、Chitraは読み取り専用です。",
   "Favorites": "お気に入り",
   "File": "ファイル",
+  "File name: %1": "ファイル名: %1",
   "Filter shortcuts": "ショートカットを絞り込む",
   "Find Similar Photos": "似た写真を検索",
   "Finding faces: %1 of %2": "顔を検出中: %1 / %2",

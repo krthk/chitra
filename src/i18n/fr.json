@@ -707,6 +707,7 @@
   "Favorite, delete and upload photos, and edit albums. When off, Chitra is read-only.": "Gérez vos favoris, supprimez et envoyez des photos, et modifiez des albums. Si désactivé, Chitra est en lecture seule.",
   "Favorites": "Favoris",
   "File": "Fichier",
+  "File name: %1": "Nom du fichier : %1",
   "Filter shortcuts": "Filtrer les raccourcis",
   "Find Similar Photos": "Rechercher des photos similaires",
   "Finding faces: %1 of %2": "Recherche des visages : %1 sur %2",

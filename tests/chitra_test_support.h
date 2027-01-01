@@ -791,6 +791,7 @@ inline QString described(const chitra::SearchQuery &query) {
                   : chip.kind == chitra::SearchChip::Place ? "place(" + chip.label + ')'
                   : chip.kind == chitra::SearchChip::MediaType ? "kind(" + chip.label + ')'
                   : chip.kind == chitra::SearchChip::Camera ? "camera(" + chip.label + ')'
+                  : chip.kind == chitra::SearchChip::FileName ? "file(" + chip.names.join('|') + ')'
                                                             : "words(" + chip.label + ')');
     }
     if (!query.text.isEmpty())

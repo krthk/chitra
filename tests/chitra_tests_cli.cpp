@@ -112,6 +112,18 @@ private slots:
         QCOMPARE(ids([](auto &f) { f.lens = "35MM"; }), QStringList{"a2"});
         QCOMPARE(ids([](auto &f) { f.camera = "apple"; f.lens = "back"; }), QStringList{"a1"});
 
+        // #929: a whole name or all but its ending, in any case; never a hidden or deleted photo.
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "UPDATE masters SET filename = 'IMG_3.PNG' WHERE master_id IN ('m-east', 'm-hidden', 'm-deleted');"
+                        "UPDATE masters SET filename = 'IMG_34.PNG' WHERE master_id = 'm-west';"));
+        for (const char *name : {"img_3", "IMG_3.png"})
+            QCOMPARE(ids([&](auto &f) { f.fileNames = {name}; }), (QStringList{"a3", "east"}));
+        QCOMPARE(ids([](auto &f) { f.fileNames = {"IMG_3", "img_4.jpg"}; }), (QStringList{"a3", "a4", "east"}));
+        QCOMPARE(ids([](auto &f) { f.fileNames = {"IMG_3"}; f.camera = "apple"; f.places = {"Versailles"}; }), QStringList{"a3"});
+        QCOMPARE(ids([](auto &f) { f.fileNames = {"IMG_2", "IMG_3"}; f.album = "Trip"; }), QStringList{"a2"});
+        for (const char *name : {"MG_3", "IMG_3.P", "IMG%3", "IMG_3.PNG.PNG"})
+            QCOMPARE(ids([&](auto &f) { f.fileNames = {name}; }), QStringList());
+
         QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.857, 2.352}; f.radiusKm = 5; }), QStringList{"a1"});
         QCOMPARE(ids([](auto &f) { f.near = cliq::LatLon{48.857, 2.352}; }), (QStringList{"a1", "a3"}));
         // The very edge of the circle, 24.99 km away in each direction; 25.01 km is outside.
@@ -998,6 +1010,13 @@ private slots:
         const QJsonObject years = catalog.stats(cliq::StatsBy::Year, {}, &error);
         QCOMPARE(cliGroups(years), (QStringList{"2021:2:0", "2024:2:1", "?:1:0", "2023:1:1"}));
         QVERIFY(years.value("groups").toArray().at(2).toObject().value("key").isNull());
+
+        // #628: a scan from before 1970 has its date, and comes before those without one.
+        QVERIFY(execSql(dir.filePath("catalog.db"),
+                        "UPDATE assets SET capture_epoch_ms = -362784600000, tz_offset_sec = -28800, local_day = 19580703 WHERE asset_id = 'west';"));
+        const QJsonObject old = catalog.search({}, {}, &error);
+        QCOMPARE(cliIds(old), (QStringList{"a2", "a1", "a3", "east", "west", "a4"}));
+        QCOMPARE(old.value("assets").toArray().at(4).toObject().value("captured").toString(), QString("1958-07-03T18:30:00-08:00"));
         QVERIFY2(error.isEmpty(), qPrintable(error));
     }
 
@@ -1734,6 +1753,8 @@ private slots:
         QCOMPARE(cliGroups(data(call("stats", {{"by", "year"}, {"place", QJsonArray{"Versailles", "Paris"}}}))),
                  (QStringList{"2023:1:1", "2024:1:1"}));
         QCOMPARE(cliIds(data(call("search", {{"place", "Versailles"}}))), QStringList{"a3"}); // one need not come in a list
+        QCOMPARE(cliIds(data(call("search", {{"filename", "img_3"}}))), QStringList{"a3"});
+        QCOMPARE(cliGroups(data(call("stats", {{"by", "year"}, {"filename", "IMG_4.jpg"}}))), QStringList{"2022:1:0"});
         // What --place matched is passed on.
         const QJsonObject georgia = call("search", {{"place", "Georgia"}});
         QVERIFY(georgia.value("content").toArray().at(1).toObject().value("text").toString().contains("United States"));
@@ -2523,6 +2544,11 @@ private slots:
         QCOMPARE(run({"export", "a2", "east", "west", "--to", to, "--json"}), 0);
         QCOMPARE(exported(), (QStringList{"a2 medium 20240501-130000_IMG_2.heic", "east thumb undated_IMG%1%3.jpg",
                                           "west thumb undated_IMG%1%3_2.jpg"}));
+
+        // #628: a photo from before 1970 has its date in the name.
+        QVERIFY(execSql(dbPath, "UPDATE assets SET capture_epoch_ms = -362784600000 WHERE asset_id = 'west';"));
+        QCOMPARE(run({"export", "west", "--to", to, "--json"}), 0);
+        QCOMPARE(exported(), QStringList{"west thumb 19580703-143000_IMG%1%3.jpg"});
 
         // A copy that fails (the cached "file" is a folder) leaves the link it would replace.
         const QString link = to + "/20240501-130000_IMG_2.jpg";

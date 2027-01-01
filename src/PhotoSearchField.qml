@@ -320,13 +320,13 @@ FocusScope {
         clearing = false
     }
 
-    // How a chip combines with the one before it: people must all be there ("and"), places are either ("or").
+    // How a chip combines with the one before it: people must all be there ("and"), places and file names are either ("or").
     function connector(index) {
         const chips = search.chips
         const chip = chips[index], before = chips[index - 1]
         if (!before || before.kind !== chip.kind)
             return ""
-        return chip.kind === "person" ? "and" : chip.kind === "place" ? "or" : ""
+        return chip.kind === "person" ? "and" : chip.kind === "place" || chip.kind === "file" ? "or" : ""
     }
 
     // Read out with the word before it, as the bar shows it.
@@ -341,7 +341,8 @@ FocusScope {
     function chipName(chip) {
         const forms = {
             person: qsTr("Person: %1"), date: qsTr("Date: %1"), words: qsTr("Text in photos: %1"), place: qsTr("Place: %1"),
-            album: qsTr("Album: %1"), kind: qsTr("Kind: %1"), camera: qsTr("Camera: %1"), similar: "%1"
+            album: qsTr("Album: %1"), kind: qsTr("Kind: %1"), camera: qsTr("Camera: %1"), similar: "%1",
+            file: qsTr("File name: %1")
         }
         return forms[chip.kind].arg(chip.label)
     }
@@ -453,7 +454,7 @@ FocusScope {
                 readonly property string joined: root.connector(index)
                 spacing: 4
 
-                // "and" between people, "or" between places; nothing between chips of different kinds.
+                // "and" between people, "or" between places or file names; nothing between chips of different kinds.
                 Text {
                     objectName: "searchChipJoin" + chipCell.index
                     visible: chipCell.joined !== ""

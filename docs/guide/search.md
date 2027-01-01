@@ -8,7 +8,7 @@ Press `/` or `Ctrl+F`, or click the search field. Type what you are looking for 
 
 Descriptions, quoted words and people need Chitra to index your photos first. It does that
 [by itself](cli.md#getting-search-ready), on this computer. Places, dates, albums, media
-types and cameras work without it. Nothing you search for leaves this computer.
+types, cameras and file names work without it. Nothing you search for leaves this computer.
 
 ## What you can type
 
@@ -21,10 +21,11 @@ types and cameras work without it. Nothing you search for leaves this computer.
 | `"green market"` | Photos with those words in them, such as signs, receipts and screenshots |
 | `videos`, `screenshots`, `favorites` | Those **Media Types**, by their names in your language or in English |
 | `iPhone 15 Pro` | Photos taken with that camera |
+| `IMG_1234`, `sunset.jpg` | Photos with that file name, with or without its ending. Several names find photos with any of them |
 | The title of an album | Photos in that album. Shared Albums aren't searched |
 
 Put them together to narrow a search: `Anna 2019 snow`. Everything has to match, except that several
-places mean any of them. Several people must all be in the photo.
+places or file names mean any of them. Several people must all be in the photo.
 
 **Descriptions are a best guess.** A large library may show some photos that only look alike, and a small one
 shows nothing if nothing matches. When several photos of one moment look alike, the best comes first and
@@ -45,6 +46,9 @@ Place: Japan*. Names count when they are whole. Capitals and accents don't matte
 
 Where a word can mean several things, that part is a button. Click it for the next meaning, or reach it with
 `Shift`+`Tab` and press `Enter`. The last meaning is always the plain word.
+
+A file name is recognized by its shape: a word with an ending like `.jpg`, or one that looks like a camera's or an app's,
+such as `IMG_1234` or `DSC01234`. If yours isn't, add its ending.
 
 After you search, names, dates and quoted words become chips. Remove one with its `×`, or press `Backspace` before
 the text to turn the last one back into words. It then counts as a plain word until you change that in the bar.

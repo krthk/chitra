@@ -66,7 +66,7 @@ QString townOf(const SearchQuery &query) {
 }
 
 const char *kindKey(SearchChip::Kind kind) {
-    static constexpr const char *kKeys[] = {"person", "date", "words", "place", "album", "kind", "camera", "similar"};
+    static constexpr const char *kKeys[] = {"person", "date", "words", "place", "album", "kind", "camera", "similar", "file"};
     return kKeys[kind];
 }
 
@@ -669,6 +669,8 @@ query::Filters SearchController::filtersFor(const QVector<SearchChip> &chips, Li
             filters.albums << chip.names;
         else if (chip.kind == SearchChip::Camera)
             filters.cameras << chip.names;
+        else if (chip.kind == SearchChip::FileName)
+            filters.fileNames << chip.names;
         else if (chip.kind == SearchChip::MediaType && chip.id == SearchChip::kFavorites)
             filters.favorite = true;
         else if (chip.kind == SearchChip::MediaType)

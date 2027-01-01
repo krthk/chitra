@@ -101,7 +101,7 @@ SearchChip chipOf(const QJsonObject &json) {
         chip.typed = json.value(QStringLiteral("typed")).toString();
         return chip;
     }
-    return {SearchChip::Kind(std::clamp(json.value(QStringLiteral("kind")).toInt(), int(SearchChip::Person), int(SearchChip::Camera))),
+    return {SearchChip::Kind(std::clamp(json.value(QStringLiteral("kind")).toInt(), int(SearchChip::Person), int(SearchChip::FileName))),
             json.value(QStringLiteral("label")).toString(), json.value(QStringLiteral("typed")).toString(), names,
             json.value(QStringLiteral("firstDay")).toInt(), json.value(QStringLiteral("lastDay")).toInt(), json.value(QStringLiteral("id")).toInt()};
 }

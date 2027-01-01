@@ -384,8 +384,9 @@ selection, viewer, Info and export every view has. `SearchController` is created
    there, the catalog is read as before. Such a search counts as a read at that revision, so a sync that brings nothing
    doesn't read it again. Places, albums,
    kinds and cameras are `query::Filters`, as on the command line, but by id: the name was looked up while typing; a
-   town by its name (`Filters::towns`), with the photos around it (#894, below). Every chip must
-   match, but places: a photo in any of them will do (#697), towns, countries and states alike. Without a description,
+   town by its name (`Filters::towns`), with the photos around it (#894, below). A file name (#929) is recognized by its
+   shape (`fileNameOf()`), not looked up while typing. Every chip must
+   match, but places and file names: a photo in any of them will do (#697), towns, countries and states alike. Without a description,
    quoted text or a person they need no index.
    Dates, favorites and one kind alone are a plain `CatalogFilter`, as a view's.
    A description with a place is matched once more on the same thread, with `noLocation` in place of the places and

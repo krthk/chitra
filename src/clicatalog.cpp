@@ -274,6 +274,7 @@ QString helpFor(const QString &command) {
             "  --kind <%1>\n"
             "  --favorite\n"
             "  --camera <text>, --lens <text>      Part of the name, any case\n"
+            "  --filename <name>                   Any case, with or without its ending: IMG_1234\n"
             "  --place <name>                      All of a continent, country, state (\"Punjab, India\"), park,\n"
             "                                      island or lake; the photos named after a town; or near a city.\n"
             "                                      Repeat it for photos in any of several places\n"
@@ -331,9 +332,9 @@ static int readCatalog(const QStringList &args) {
                      : isInfo   ? Names{"json", "ocr", "with-gps"}
                      : isPeople ? Names{"json", "all", "photos"}
                                 : Names{"json"},
-                     isSearch  ? Names{"from", "to", "album", "kind", "camera", "lens", "place", "near", "radius", "library", "person",
+                     isSearch  ? Names{"from", "to", "album", "kind", "camera", "lens", "filename", "place", "near", "radius", "library", "person",
                                        "text", "like", "min-score", "around", "window-minutes", "limit", "offset", "ocr"}
-                     : isStats ? Names{"from", "to", "album", "kind", "camera", "lens", "place", "near", "radius", "library", "person", "by"}
+                     : isStats ? Names{"from", "to", "album", "kind", "camera", "lens", "filename", "place", "near", "radius", "library", "person", "by"}
                                : Names{});
     if (const auto ended = line.parse(helpFor(command)))
         return *ended;
@@ -355,7 +356,7 @@ static int readCatalog(const QStringList &args) {
     page.withGps = (isSearch || isInfo) && given("with-gps");
 
     if (isSearch || isStats) {
-        QVector<const char *> named{"from", "to", "album", "kind", "camera", "lens", "place", "person"};
+        QVector<const char *> named{"from", "to", "album", "kind", "camera", "lens", "filename", "place", "person"};
         if (isSearch)
             named << "text" << "like";
         for (const char *name : std::as_const(named)) {
@@ -377,6 +378,8 @@ static int readCatalog(const QStringList &args) {
         filters.favorite = given("favorite");
         filters.camera = value("camera");
         filters.lens = value("lens");
+        if (given("filename"))
+            filters.fileNames = {value("filename").trimmed()};
         filters.places = line.values("place");
         if (given("near")) {
             const QStringList parts = value("near").split(QLatin1Char(','));
