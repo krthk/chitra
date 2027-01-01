@@ -24,6 +24,7 @@
     "other": "%1, in %Ln photos with %2"
   },
   "%1, selected": "%1, selected",
+  "%1/%2": "%1/%2",
   "%1s": "%1s",
   "%Ln columns": {
     "one": "%Ln column",
@@ -308,6 +309,10 @@
     "other": "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them."
   },
   "Buffering…": "Buffering…",
+  "Burst of %Ln photos": {
+    "one": "Burst of %Ln photo",
+    "other": "Burst of %Ln photos"
+  },
   "Bursts": "Bursts",
   "Cache limit": "Cache limit",
   "Camera": "Camera",
@@ -478,6 +483,11 @@
   },
   "Delete Album": "Delete Album",
   "Delete Album…": "Delete Album…",
+  "Delete All %Ln": {
+    "one": "Delete All %Ln",
+    "other": "Delete All %Ln"
+  },
+  "Delete Burst": "Delete Burst",
   "Delete Photo": "Delete Photo",
   "Delete Video": "Delete Video",
   "Delete photo or video, or remove it from an album": "Delete photo or video, or remove it from an album",
@@ -614,6 +624,7 @@
   "Fit to photo": "Fit to photo",
   "Folders hold albums, not photos. Drop on an album inside it.": "Folders hold albums, not photos. Drop on an album inside it.",
   "Format": "Format",
+  "Frame %1 of %2": "Frame %1 of %2",
   "Frees %1. Signing in again downloads the library from iCloud.": "Frees %1. Signing in again downloads the library from iCloud.",
   "Full Size": "Full Size",
   "GB": "GB",
@@ -658,6 +669,7 @@
   "Install uv to search photos": "Install uv to search photos",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "Keep Only Top Photo",
   "Keep it": "Keep it",
   "Keep photo metadata": "Keep photo metadata",
   "Keep timeline open": "Keep timeline open",
@@ -703,6 +715,10 @@
   },
   "Move around": "Move around",
   "Move between photos": "Move between photos",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "one": "Move this burst of %Ln photo to Recently Deleted?",
+    "other": "Move this burst of %Ln photos to Recently Deleted?"
+  },
   "Move this photo to Recently Deleted?": "Move this photo to Recently Deleted?",
   "Move this video to Recently Deleted?": "Move this video to Recently Deleted?",
   "Moved photo to Recently Deleted": "Moved photo to Recently Deleted",
@@ -1047,6 +1063,7 @@
   "This export format isn’t supported on this computer.": "This export format isn’t supported on this computer.",
   "This file is still uploading to iCloud.": "This file is still uploading to iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.",
+  "This includes every photo of the bursts you selected.": "This includes every photo of the bursts you selected.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "This photo isn’t downloaded, and iCloud can’t be reached.",
   "This photo isn’t indexed yet": "This photo isn’t indexed yet",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.",
@@ -1059,6 +1076,7 @@
   "Together": "Together",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.",
   "Too many photos to copy at once. Export them instead.": "Too many photos to copy at once. Export them instead.",
+  "Top": "Top",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Try again. If it keeps happening, see Diagnostics for details.",
   "Try other words, or remove a part of the search.": "Try other words, or remove a part of the search.",

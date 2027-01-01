@@ -56,7 +56,7 @@ public:
     bool isVideo = false;
     bool isLivePhoto = false;
     bool isNew = false;
-    int burstCount = 0; // the frames of the burst it is the top photo of; 0: not a stack
+    int burstCount = 0; // the photos of the burst stack it is the top photo of, itself too; 0: not a stack
 };
 
 // The tile slots every grid row shares: one empty row per slot. A row's Repeater creates
@@ -167,8 +167,8 @@ public:
     bool favoriteValue(const QString &key, bool stored) const {
         return m_favoriteOverrides.contains(key) ? m_favoriteOverrideValue : stored;
     }
-    // CatalogCounts::burstCounts; empty in a view that shows every frame.
-    void setBurstCounts(const QHash<QString, int> &counts);
+    // CatalogCounts::burstCounts; empty in a view that shows every frame. False if they are as before.
+    bool setBurstCounts(const QHash<QString, int> &counts);
     QString compositeKeyAt(int flatIndex) const;
     AssetLocator locatorAt(int flatIndex) const;
     // Binary search by the locator's grid position, then a linear scan if the photo moved.
@@ -197,6 +197,7 @@ public:
     GridRow rowAt(int row) const;
 
     Q_INVOKABLE QVariantMap assetAt(int flatIndex) const;
+    Q_INVOKABLE int burstCountAt(int flatIndex) const { return m_burstCounts.value(compositeKeyAt(flatIndex)); }
     Q_INVOKABLE int rowForAssetIndex(int flatIndex) const;
     Q_INVOKABLE int firstRowForYearMonth(int year, int month) const;
     Q_INVOKABLE int firstRowForYear(int year) const;

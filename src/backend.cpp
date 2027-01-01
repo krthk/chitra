@@ -35,6 +35,7 @@
 #include "albumproposal.h"
 #include "autoindex.h"
 #include "buildinfo.h"
+#include "burstcontroller.h"
 #include "cachepass.h"
 #include "cli.h"
 #include "climcp.h"
@@ -202,6 +203,28 @@ void Backend::initialize(bool autoStartICloud) {
     // starts on first use and exits when idle.
     m_viewportPool.setMaxThreadCount(1);
     m_viewportPool.setExpiryTimeout(1000);
+    m_burst = std::make_unique<BurstController>(
+        &m_viewportPool, &m_db, &m_cache,
+        BurstController::Hooks{
+            [this](const LightAsset &a) { requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Thumb, true); },
+            [this](const LightAsset &a) { cancelUnlessAwaited(a.sourceId, a.assetId, CacheTier::Thumb); },
+            [this](const QString &line) { appendDebugLog(line); },
+        });
+    QQmlEngine::setObjectOwnership(m_burst.get(), QQmlEngine::CppOwnership);
+    connect(m_burst.get(), &BurstController::frameChanged, this, &Backend::showBurstFrame);
+    connect(m_burst.get(), &BurstController::topGone, this, [this] {
+        if (m_mapViewerAssets.isEmpty()) // the grid's reload takes the viewer to another photo
+            return;
+        m_burst->closeStack(); // a list of its own keeps the photo, as any other that went
+        showBurstFrame(true, false);
+    });
+    // A tile shows its top photo again once something is done with the photos.
+    connect(this, &Backend::viewChanged, m_burst.get(), &BurstController::endPeek);
+    connect(this, &Backend::selectionChanged, m_burst.get(), &BurstController::endPeek);
+    connect(this, &Backend::focusChanged, m_burst.get(), [this] {
+        if (m_focused.key != m_burst->peekKey())
+            m_burst->endPeek();
+    });
     exporting::allowLargePhotos();
     // Bounded conversion workers so batch HEIC/TIFF/PDF exports keep RSS flat and never starve grid work.
     m_exportPool.setMaxThreadCount(qBound(1, QThread::idealThreadCount() / 2, 2));
@@ -652,7 +675,7 @@ void Backend::initialize(bool autoStartICloud) {
     connect(m_icloudSource.get(), &ICloudSource::videoStreamReady, this,
             [this](const QString &sourceId, const QString &assetId, const QString &url) {
                 const QString key = sourceId + QLatin1Char('|') + assetId;
-                if (!m_viewerOpen || m_viewer.key != key || m_waitingVideoKey != key)
+                if (!m_viewerOpen || viewerKey() != key || m_waitingVideoKey != key)
                     return;
                 if (url.isEmpty()) {
                     downloadInsteadOfStream();
@@ -679,6 +702,8 @@ void Backend::initialize(bool autoStartICloud) {
                 else asset.flags &= ~FlagFavorite;
             }
         }
+        const QList<QString> storedKeys = stored.keys();
+        m_burst->setFavorite(QSet<QString>(storedKeys.cbegin(), storedKeys.cend()), m_favoriteValue);
         const int failed = asked - int(stored.size());
         // Where some of a selection couldn't be unfavorited, those stay selected by themselves: F
         // again then tries them, where F on the whole selection would put the others back.
@@ -734,6 +759,7 @@ void Backend::initialize(bool autoStartICloud) {
                     emit viewerChanged();
                 }
             }
+            m_burst->framesDeleted(deleted);
             if (m_mapController) {
                 for (const QString &key : std::as_const(deleted))
                     m_mapController->pruneDrawerAsset(key);
@@ -765,6 +791,7 @@ void Backend::initialize(bool autoStartICloud) {
         appendDebugLog(QStringLiteral("iCloud downloads stopped."));
         cancelActiveViewportThumbs(); // a lookup begun before sign-out must not queue work for the next session
         failPendingTransfers();
+        m_burst->endPeek();
         onAlbumDeleted(m_albumDeletion, {}, false, QStringLiteral("not_confirmed"));
     });
     connect(m_icloudSource.get(), &ICloudSource::libraryCleared, this, &Backend::onLibraryCleared);
@@ -866,6 +893,7 @@ QObject *Backend::albumProposalObject() { return m_albumProposal.get(); }
 QObject *Backend::albumPickerObject() { return m_albumPicker.get(); }
 QObject *Backend::albumRemovalObject() { return m_albumRemoval.get(); }
 QObject *Backend::exporterObject() { return m_exporter.get(); }
+QObject *Backend::burstObject() { return m_burst.get(); }
 bool Backend::removingFromAlbum() const { return m_albumRemoval && m_albumRemoval->removing(); }
 
 SyncCapabilities Backend::syncCapabilities() const {
@@ -961,6 +989,8 @@ void Backend::attachSource(ICloudSource *source) {
                     m_imageProvider && m_imageProvider->onAssetReady(sourceId, assetId, tier, localPath);
                 if (tier == CacheTier::Thumb && !deliveredToWaiter)
                     emit assetThumbReady(key);
+                if (tier == CacheTier::Thumb)
+                    m_burst->frameLoaded(key, true);
 
                 if (tier == CacheTier::Display && m_waitingClipboardKey == key) {
                     m_waitingClipboardKey.clear();
@@ -996,7 +1026,7 @@ void Backend::attachSource(ICloudSource *source) {
 
                 onDragAssetReady(key, tier, localPath);
 
-                const bool inViewer = m_viewerOpen && key == m_viewer.key;
+                const bool inViewer = m_viewerOpen && key == viewerKey();
                 if (inViewer && (tier == CacheTier::Display || tier == CacheTier::Original)) {
                     if (tier == CacheTier::Display)
                         setViewerImageError({});
@@ -1041,7 +1071,7 @@ void Backend::attachSource(ICloudSource *source) {
                    qint64 receivedBytes, qint64 totalBytes) {
                 if (tier != CacheTier::Video || !m_viewerOpen)
                     return;
-                if (sourceId + QLatin1Char('|') + assetId != m_viewer.key)
+                if (sourceId + QLatin1Char('|') + assetId != viewerKey())
                     return;
                 m_viewerMediaReceivedBytes = qMax<qint64>(0, receivedBytes);
                 m_viewerMediaTotalBytes = qMax<qint64>(0, totalBytes);
@@ -1195,16 +1225,18 @@ void Backend::onAssetFailed(const QString &sourceId, const QString &assetId, Cac
     if (tier == CacheTier::Original && m_openWith.waitingKey == key)
         failOpenWith(why);
     onDragAssetFailed(key, tier, why);
-    if (tier == CacheTier::Display && m_viewerOpen && key == m_viewer.key)
+    if (tier == CacheTier::Display && m_viewerOpen && key == viewerKey())
         setViewerImageError(reason.isEmpty() ? tr("Couldn’t load this photo.") : reason);
     if (tier == CacheTier::Original && m_viewerOriginalLoading && key == m_viewerOriginalKey) {
         // Keep the display image. No error dialog: offline and a failed original
         // must not loop or block zoom (#10).
         failViewerOriginal();
     }
-    if (tier == CacheTier::Thumb)
+    if (tier == CacheTier::Thumb) {
         m_activeViewportThumbIds.remove(assetId);
-    if (tier == CacheTier::Video && m_viewerOpen && key == m_viewer.key)
+        m_burst->frameLoaded(key, false);
+    }
+    if (tier == CacheTier::Video && m_viewerOpen && key == viewerKey())
         failViewerVideo(true, reason.isEmpty() ? tr("Couldn’t load this video.") : reason);
 }
 
@@ -1243,7 +1275,7 @@ void Backend::failPendingTransfers() {
     ++m_transferSessionGen;
     if (m_imageProvider) {
         const QStringList failed = m_imageProvider->failWaitersFor(QStringLiteral("Source disconnected"));
-        if (m_viewerOpen && failed.contains(m_viewer.key))
+        if (m_viewerOpen && failed.contains(viewerKey()))
             setViewerImageError(unavailableDownloadReason(CacheTier::Display));
     }
     failViewerOriginal();
@@ -1255,7 +1287,7 @@ void Backend::failPendingTransfers() {
 
     if (m_waitingVideoKey.isEmpty())
         return;
-    const bool watched = m_viewerOpen && m_viewer.key == m_waitingVideoKey;
+    const bool watched = m_viewerOpen && viewerKey() == m_waitingVideoKey;
     const QString cached = m_finishedStreamPath;
     if (watched && m_waitingVideoKey == m_finishedStreamKey && !cached.isEmpty()) {
         // The download behind the stream finished and the file is cached, but the stream is gone:
@@ -1582,7 +1614,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     m_countsLoaded = true;
     const CatalogCounts before = m_counts;
     m_counts = counts;
-    m_rowModel.setBurstCounts(currentFilter().showsFolded() ? QHash<QString, int>() : counts.burstCounts);
+    showBurstCounts();
     const bool peopleChanged = counts.people != before.people;
     const bool countsChanged = counts.all != before.all || counts.wholeLibrary != before.wholeLibrary
         || counts.favorites != before.favorites || counts.geo != before.geo || counts.mediaKinds != before.mediaKinds
@@ -1622,6 +1654,7 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
     if (prevViewerOpen && m_viewerOpen && m_viewer.key != prevViewerKey)
         noteViewerPhoto(false);
     else if (prevViewerOpen && !m_viewerOpen) {
+        m_burst->closeStack();
         resetViewerZoomFetch();
         endSlideshow();
     }
@@ -1649,6 +1682,18 @@ void Backend::applyCounts(const CatalogCounts &counts, bool assetsChanged) {
         emit selectionChanged();
     if (remap.reopenViewerIndex >= 0 && !m_viewerOpen && m_rowModel.isLoaded(remap.reopenViewerIndex))
         openViewerAt(remap.reopenViewerIndex);
+    m_burst->catalogChanged(counts.burstCounts); // also if only folded frames changed, which no grid shows
+}
+
+int Backend::stackCount(const QString &key) const {
+    return currentFilter().showsFolded() ? 0 : m_counts.burstCounts.value(key);
+}
+
+void Backend::showBurstCounts() {
+    if (!m_rowModel.setBurstCounts(currentFilter().showsFolded() ? QHash<QString, int>() : m_counts.burstCounts))
+        return;
+    m_selectionWrite.revision = -1; // it counts the frames
+    emit deleteChanged();
 }
 
 int Backend::findPendingUploadTarget(const QString &targetKey, const AssetLocator &hint) const {
@@ -2109,6 +2154,33 @@ void Backend::openNewAlbum() {
 }
 
 std::optional<LightAsset> Backend::currentViewerLightAsset() const {
+    if (m_viewerOpen) {
+        if (auto frame = m_burst->frameOnShow())
+            return frame;
+    }
+    return viewerPhoto();
+}
+
+QString Backend::viewerKey() const {
+    const auto frame = m_burst->frameOnShow();
+    return frame ? frame->compositeKey() : m_viewer.key;
+}
+
+// The strip of frames is of the photo the viewer is on: a slideshow has none.
+void Backend::followViewerPhoto() {
+    if (m_burst->stackKey() != m_viewer.key)
+        m_burst->openStack(m_viewer.key, m_slideshowRunning ? 0 : stackCount(m_viewer.key));
+}
+
+void Backend::showBurstFrame(bool other, bool byUser) {
+    if (!m_viewerOpen)
+        return;
+    if (other)
+        loadViewerPhoto(byUser);
+    emit viewerChanged();
+}
+
+std::optional<LightAsset> Backend::viewerPhoto() const {
     if (!m_viewerOpen || m_viewerIndex < 0)
         return std::nullopt;
     if (!m_mapViewerAssets.isEmpty()) {
@@ -2168,6 +2240,15 @@ void Backend::updateInfoSubject() {
 
     // The viewer header always shows the place; the grid needs details only with the drawer open.
     if (m_viewerOpen) {
+        if (const auto frame = m_burst->frameOnShow()) {
+            QVector<LightAsset> neighbours;
+            for (int step : {1, -1}) {
+                if (const auto a = m_burst->frameAt(m_burst->current() + step))
+                    neighbours.push_back(*a);
+            }
+            m_info->setSubject(*frame, neighbours, true);
+            return;
+        }
         describe(m_viewerIndex);
         return;
     }
@@ -2208,17 +2289,6 @@ void Backend::updateInfoSubject() {
     describe(m_focusedIndex);
 }
 
-namespace {
-QString viewerImageUrl(const LightAsset &a, const QString &tier) {
-    const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(a.compositeKey()));
-    const QString revPart = a.thumbChecksum.isEmpty()
-        ? QStringLiteral("0")
-        : QString::fromUtf8(QUrl::toPercentEncoding(tier == QLatin1String("thumb") ? a.thumbChecksum
-                                                                                   : a.thumbChecksum.left(16)));
-    return QStringLiteral("image://chitra/%1/%2?r=%3").arg(tier, encodedKey, revPart);
-}
-} // namespace
-
 QVariantMap Backend::lightAssetToViewerMap(const LightAsset &a) {
     return QVariantMap{
         {QStringLiteral("flatIndex"), -1},
@@ -2235,15 +2305,16 @@ QVariantMap Backend::lightAssetToViewerMap(const LightAsset &a) {
         {QStringLiteral("isEdited"), a.isEdited()},
         {QStringLiteral("isShared"), a.isShared()},
         {QStringLiteral("isNew"), false},
-        {QStringLiteral("thumbUrl"), viewerImageUrl(a, QStringLiteral("thumb"))},
-        {QStringLiteral("displayUrl"), viewerImageUrl(a, QStringLiteral("display"))},
+        {QStringLiteral("thumbUrl"), imageUrl(a, QStringLiteral("thumb"))},
+        {QStringLiteral("displayUrl"), imageUrl(a, QStringLiteral("display"))},
         {QStringLiteral("dateText"), QLocale().toString(captureTime(a.captureEpochMs, a.tzOffsetSec), QLocale::ShortFormat)},
     };
 }
 
 QVariantMap Backend::viewerAsset() const {
-    QVariantMap asset = viewerAssetAt(m_viewerIndex);
-    if (!m_mapViewerAssets.isEmpty() && !asset.isEmpty())
+    const auto frame = m_viewerOpen ? m_burst->frameOnShow() : std::nullopt;
+    QVariantMap asset = frame ? lightAssetToViewerMap(*frame) : viewerAssetAt(m_viewerIndex);
+    if ((frame || !m_mapViewerAssets.isEmpty()) && !asset.isEmpty())
         asset.insert(QStringLiteral("isFavorite"), m_rowModel.favoriteValue(
             asset.value(QStringLiteral("compositeKey")).toString(), asset.value(QStringLiteral("isFavorite")).toBool()));
     return asset;
@@ -2267,6 +2338,7 @@ const Backend::SelectionWrite &Backend::selectionWrite() const {
             continue;
         }
         m_selectionWrite.assets.push_back(locator);
+        m_selectionWrite.folded += qMax(0, stackCount(locator.key) - 1);
         if (!m_rowModel.favoriteValue(locator.key, asset.isFavorite()))
             m_selectionWrite.notFavorite.push_back(locator);
     }
@@ -2322,12 +2394,14 @@ void Backend::toggleFavorite() {
         return;
     const bool favorite = !target.value(QStringLiteral("isFavorite")).toBool();
     const bool ofSelection = !m_viewerOpen && selectedCount() > 0;
+    const auto frame = m_viewerOpen ? m_burst->frameOnShow() : std::nullopt;
     // Of a mixed selection, only those that aren't favorites yet.
-    const QVector<AssetLocator> assets = !ofSelection ? QVector<AssetLocator>{m_viewerOpen ? m_viewer : m_focused}
+    const QVector<AssetLocator> assets = !ofSelection ? QVector<AssetLocator>{frame ? locatorOf(*frame) : m_viewerOpen ? m_viewer : m_focused}
                                          : favorite   ? selectionWrite().notFavorite
                                                       : selectionWrite().assets;
     if (!m_icloudSource->setFavorite(assetIds(assets), favorite))
         return;
+    m_burst->endPeek();
     m_writeSkipped = ofSelection ? selectedCount() - int(selectionWrite().assets.size()) : 0;
     for (const AssetLocator &asset : assets)
         m_favoriteAssets.insert(asset.key, asset);
@@ -2366,6 +2440,14 @@ void Backend::reconcileFavoriteWrite() {
 
 QVariantMap Backend::deleteTarget() const {
     QVariantMap asset = writeTarget(canDelete());
+    if (!m_viewerOpen && selectedCount() > 0 && selectionWrite().folded > 0) { // a burst's frames go with its top photo
+        const int count = asset.value(QStringLiteral("count")).toInt() + selectionWrite().folded;
+        asset.insert(QStringLiteral("count"), count);
+        if (count > kMaxAssetWrite) {
+            asset.insert(QStringLiteral("tooMany"), true);
+            asset.insert(QStringLiteral("enabled"), false);
+        }
+    }
     asset.insert(QStringLiteral("pending"), m_deleteKeys.contains(asset.value(QStringLiteral("compositeKey")).toString()));
     return asset;
 }
@@ -2391,6 +2473,36 @@ QStringList Backend::deletableIds() const {
     return {target.value(QStringLiteral("assetId")).toString()};
 }
 
+bool Backend::listBurstsToDelete() {
+    const QStringList asked = deletableIds();
+    QSet<QString> tops;
+    for (const QString &id : asked) { // a folded frame is the top photo of none
+        if (const QString key = QStringLiteral("icloud|") + id; stackCount(key) > 0)
+            tops.insert(key);
+    }
+    if (tops.isEmpty())
+        return false;
+    m_burst->list(asked, tops, [this, asked](const QStringList &ids, const QStringList &folded) {
+        if (deletableIds() != asked) // the photos it was asked for aren't the ones chosen now
+            return;
+        if (ids.size() > kMaxAssetWrite)
+            setNotice(tr("Select up to %Ln photos at a time", "", kMaxAssetWrite));
+        else
+            emit m_burst->deletionListed(ids, folded);
+    });
+    return true;
+}
+
+void Backend::keepOnlyTopPhoto(const QString &topId, const QStringList &frameIds) {
+    // A sync may have made one of them the top photo since the question was asked.
+    m_burst->list({topId}, {QStringLiteral("icloud|") + topId}, [this, frameIds](const QStringList &, const QStringList &folded) {
+        QStringList left = frameIds;
+        left.removeIf([&](const QString &id) { return !folded.contains(id); });
+        if (!left.isEmpty())
+            deleteAssets(left);
+    });
+}
+
 void Backend::deleteAssets(const QStringList &assetIds) {
     if (!m_icloudSource || !m_deleteKeys.isEmpty() || !m_favoriteAssets.isEmpty()
         || !m_icloudSource->deleteAssets(assetIds))
@@ -2406,7 +2518,7 @@ void Backend::deleteAssets(const QStringList &assetIds) {
             m_deleteIsVideo = m_rowModel.assetRef(idx).isVideo();
     }
     const bool ofSelection = !m_viewerOpen && selectedCount() > 0;
-    m_writeSkipped = ofSelection ? qMax(0, selectedCount() - int(assetIds.size())) : 0;
+    m_writeSkipped = ofSelection ? selectedCount() - int(selectionWrite().assets.size()) : 0;
     m_deleteSelection = ofSelection ? m_selectionRevision : -1;
     emit deleteChanged();
     emit favoriteChanged();
@@ -3245,6 +3357,7 @@ void Backend::showSnapshot(SnapshotPtr snapshot, const CatalogCounts &counts, Re
 void Backend::replaceSnapshot(SnapshotPtr snapshot) {
     const QString before = gridGranularity();
     m_rowModel.resetSnapshot(std::move(snapshot));
+    showBurstCounts(); // another view may show every frame
     forgetLooks();
     m_summariesOf.clear(); // the cards are of other photos
     if (gridGranularity() != before)
@@ -3316,11 +3429,14 @@ void Backend::openViewer(int flatIndex) {
     if (!m_rowModel.isLoaded(flatIndex))
         return;
     const NavEntry leaving = captureNav();
-    openViewerAt(flatIndex);
+    openViewerAt(flatIndex, true);
     commitNavigation(leaving);
 }
 
-void Backend::openViewerAt(int flatIndex) {
+void Backend::openViewerAt(int flatIndex, bool frameOnTile) {
+    if (!frameOnTile)
+        m_burst->endPeek();
+    m_burst->closeStack();
     cancelSearch(); // it would close the photo when it is done
     m_mapViewerAssets.clear();
     m_viewerDetached = false;
@@ -3404,6 +3520,7 @@ void Backend::showViewerAssets(QVector<LightAsset> assets, int index, bool detac
     if (assets.isEmpty())
         return;
     cancelSearch();
+    m_burst->reset();
     m_mapViewerAssets = std::move(assets);
     m_viewerDetached = detached;
     m_viewerOpen = true;
@@ -3437,6 +3554,7 @@ void Backend::closeViewer() {
     // that is announced, so its images don't reload on the way out.
     endSlideshow();
     m_viewer = {};
+    m_burst->closeStack();
     m_mapViewerAssets.clear();
     m_viewerDetached = false;
     m_viewerContentW = 0;
@@ -3471,6 +3589,7 @@ void Backend::resetViewerZoomFetch() {
 }
 
 void Backend::noteViewerPhoto(bool userStep) {
+    followViewerPhoto();
     resetViewerZoomFetch();
     setViewerImageError({});
     const auto asset = currentViewerLightAsset();
@@ -3500,9 +3619,18 @@ void Backend::noteViewerPhoto(bool userStep) {
 void Backend::readViewerNeighboursAhead() {
     const auto current = currentViewerLightAsset();
     // A slideshow reads its own next photo ahead, at the screen's size.
-    if (!current || !m_imageProvider || !m_mapViewerAssets.isEmpty() || m_slideshowRunning)
+    if (!current || !m_imageProvider || m_slideshowRunning)
         return;
     QVector<ThumbImageProvider::DisplayPrefetch> neighbours;
+    // Going through the frames of a burst: the next one, and no photo of the grid.
+    if (const int step = m_burst->lastStep()) {
+        if (const auto next = m_burst->frameAt(m_burst->current() + step))
+            neighbours.push_back({imageUrl(*next, QStringLiteral("display")), *next});
+        m_imageProvider->prefetchDisplay(imageUrl(*current, QStringLiteral("display")), neighbours);
+        return;
+    }
+    if (!m_mapViewerAssets.isEmpty())
+        return;
     // The way the user is stepping first: with large images only that one fits.
     for (const int delta : {m_viewerStepDirection, -m_viewerStepDirection}) {
         const int i = m_viewerIndex + delta;
@@ -3510,9 +3638,9 @@ void Backend::readViewerNeighboursAhead() {
             continue;
         LightAsset asset = m_rowModel.assetDetail(i);
         if (!asset.isVideo())
-            neighbours.push_back({viewerImageUrl(asset, QStringLiteral("display")), std::move(asset)});
+            neighbours.push_back({imageUrl(asset, QStringLiteral("display")), std::move(asset)});
     }
-    m_imageProvider->prefetchDisplay(viewerImageUrl(*current, QStringLiteral("display")), neighbours);
+    m_imageProvider->prefetchDisplay(imageUrl(*current, QStringLiteral("display")), neighbours);
 }
 
 // The one place the read-ahead pair is dropped: every step, reload, close and hide.
@@ -3617,8 +3745,9 @@ void Backend::requestViewerOriginal() {
 }
 
 void Backend::loadViewerPhoto(bool userStep) {
+    followViewerPhoto();
     if (canDownload()) {
-        const auto [sourceId, assetId] = splitCompositeKey(m_viewer.key);
+        const auto [sourceId, assetId] = splitCompositeKey(viewerKey());
         requestAssetFromSource(sourceId, assetId, CacheTier::Display, true);
     }
     noteViewerPhoto(userStep);
@@ -3695,6 +3824,11 @@ void Backend::startSlideshow() {
         dropViewerReadAhead();
         emit viewerOriginalChanged();
         clearViewerMedia(true);
+        if (m_burst->count() > 0) { // it shows the top photo alone
+            m_burst->closeStack();
+            noteViewerPhoto(false);
+            emit viewerChanged();
+        }
     }
     if (!m_opts.portalService.isEmpty()) {
         m_idleInhibitor = std::make_unique<IdleInhibitor>(QDBusConnection::sessionBus(), m_opts.portalService,
@@ -3710,6 +3844,8 @@ void Backend::stopSlideshow(const QString &notice) {
         closeViewer(); // the grid already follows the photo the slideshow stopped on
     } else {
         endSlideshow();
+        m_burst->closeStack();
+        followViewerPhoto();
         prepareViewerMedia();
     }
     if (!notice.isEmpty())
@@ -4078,13 +4214,13 @@ void Backend::failUnavailableDownloads() {
     if (!m_waitingVideoKey.isEmpty() && m_waitingVideoKey != m_finishedStreamKey) {
         if (m_icloudSource)
             m_icloudSource->cancelVideoStream();
-        failViewerVideo(m_viewerOpen && m_viewer.key == m_waitingVideoKey,
+        failViewerVideo(m_viewerOpen && viewerKey() == m_waitingVideoKey,
                         tr("The video download was interrupted. Try again."));
     }
     if (m_imageProvider) {
         const QString reason = unavailableDownloadReason(CacheTier::Display);
         const QStringList failed = m_imageProvider->failWaitersFor(reason, CacheTier::Display);
-        if (m_viewerOpen && failed.contains(m_viewer.key))
+        if (m_viewerOpen && failed.contains(viewerKey()))
             setViewerImageError(reason);
     }
 }
@@ -4101,7 +4237,7 @@ void Backend::retryViewerMedia() {
 
 void Backend::fallbackViewerStream() {
     if (!m_viewerOpen || !m_viewerMediaUrl.startsWith(QLatin1String("http://127.0.0.1:"))
-        || m_waitingVideoKey != m_viewer.key)
+        || m_waitingVideoKey != viewerKey())
         return;
     m_finishedStreamKey.clear();
     downloadInsteadOfStream();
@@ -4145,10 +4281,8 @@ void Backend::stopLivePhotoPlayback() {
         return;
     m_viewerLivePlaying = false;
     m_pendingLivePlay = false;
-    if (m_viewerOpen && m_rowModel.isLoaded(m_viewerIndex)
-        && !m_rowModel.assetRef(m_viewerIndex).isVideo()) {
+    if (const auto shown = currentViewerLightAsset(); shown && !shown->isVideo())
         m_viewerMediaLoading = false;
-    }
     emit viewerMediaChanged();
 }
 
@@ -4837,9 +4971,9 @@ QString Backend::skippedUploadsText(int count) const {
 }
 
 std::optional<LightAsset> Backend::actionTarget(int flatIndex) const {
-    if (flatIndex < 0 && m_viewerOpen && !m_mapViewerAssets.isEmpty())
+    if (flatIndex < 0 && m_viewerOpen)
         return currentViewerLightAsset();
-    const int idx = (flatIndex >= 0) ? flatIndex : (m_viewerOpen ? m_viewerIndex : m_focusedIndex);
+    const int idx = (flatIndex >= 0) ? flatIndex : m_focusedIndex;
     if (!m_rowModel.isLoaded(idx))
         return std::nullopt;
     return m_rowModel.assetDetail(idx);
@@ -4894,6 +5028,7 @@ QString Backend::newBatchDir(const QString &root, int id) {
 }
 
 void Backend::copyAssetToClipboard(int flatIndex) {
+    m_burst->endPeek();
     ++m_clipboardCopy; // a newer copy replaces one still downloading or being written
     m_waitingClipboardKey.clear();
     m_clipboardLookupKey.clear();
@@ -5135,6 +5270,7 @@ void Backend::finishClipboardFiles(const QString &reason) {
 }
 
 void Backend::openWith(int flatIndex) {
+    m_burst->endPeek();
     const std::optional<LightAsset> target = actionTarget(flatIndex);
     if (!target)
         return;
@@ -5607,6 +5743,7 @@ void Backend::failExport(const QString &msg) {
 }
 
 QVector<LightAsset> Backend::exportTargets() {
+    m_burst->endPeek();
     QVector<LightAsset> targets;
     if (m_viewerOpen) {
         // The photo on screen, whatever is still selected in the grid behind it.
@@ -5702,6 +5839,7 @@ void Backend::beginDragOut(int flatIndex, const QColor &accent, const QColor &ac
         resetDragOut(); // its release never came
     }
     m_dragAlbum.reset();
+    m_burst->endPeek();
 
     std::optional<LightAsset> pressed;
     if (flatIndex < 0)
@@ -6221,6 +6359,8 @@ void Backend::onLibraryCleared() {
     if (m_indexJob)
         m_indexJob->abandon();
     // Nothing of the old library may stay reachable: views, history, details or pixels.
+    m_burst->reset();
+    m_counts.burstCounts.clear();
     m_parked = {};
     m_pendingUploadFocus = {};
     m_pendingUploadViewer = {};
@@ -6672,7 +6812,7 @@ NavEntry Backend::captureNav() const {
         if (!m_mapViewerAssets.isEmpty() && !m_viewerDetached) {
             e.viewerAssets = m_mapViewerAssets;
             e.viewerIndex = m_viewerIndex;
-        } else if (const auto a = currentViewerLightAsset()) {
+        } else if (const auto a = viewerPhoto()) {
             e.viewerAssets = {*a};
             e.viewerIndex = 0;
             e.viewerInGrid = true;

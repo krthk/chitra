@@ -16,6 +16,9 @@
 
 namespace chitra {
 
+// The URL of a photo's "thumb" or "display" picture.
+QString imageUrl(const LightAsset &asset, const QString &tier);
+
 class CacheManager;
 class CatalogDb;
 

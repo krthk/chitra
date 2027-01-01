@@ -13,9 +13,12 @@ ColumnLayout {
     property bool isVideo: false
     property int count: 1 // more than one: a selection
     readonly property bool several: count > 1
+    property bool isBurst: false // all of them are one burst stack, which has one tile in the grid
+    property bool hasBursts: false // a selection with such stacks
     property bool inAlbum: false // one of the user's own is open: they may only want the photo out of it
 
     signal confirmed()
+    signal keepTopChosen()
     signal removeChosen()
     signal cancelled()
 
@@ -23,7 +26,8 @@ ColumnLayout {
     function focusDefault() {
         deleteCancelButton.forceActiveFocus(Qt.TabFocusReason)
         deleteCancelButton.Accessible.announce(
-            root.inAlbum ? deleteDialogText.text + " " + deleteDialogKeeps.text : deleteDialogText.text, Accessible.Assertive)
+            root.inAlbum ? deleteDialogText.text + " " + deleteDialogKeeps.text
+            : root.hasBursts ? deleteDialogText.text + " " + deleteDialogBursts.text : deleteDialogText.text, Accessible.Assertive)
     }
 
     spacing: 12
@@ -32,7 +36,9 @@ ColumnLayout {
         id: deleteDialogText
         objectName: "deleteDialogText"
         font.bold: true
-        text: root.several
+        text: root.isBurst
+              ? qsTr("Move this burst of %Ln photos to Recently Deleted?", "", root.count)
+              : root.several
               ? qsTr("Move %Ln photos to Recently Deleted?", "", root.count)
               : root.filename !== ""
               ? qsTr("Move %1 to Recently Deleted?").arg(root.filename)
@@ -49,6 +55,14 @@ ColumnLayout {
     }
 
     SheetText {
+        id: deleteDialogBursts
+        objectName: "deleteDialogBursts"
+        visible: root.hasBursts
+        color: theme.colors.muted
+        text: qsTr("This includes every photo of the bursts you selected.")
+    }
+
+    SheetText {
         id: deleteDialogKeeps
         objectName: "deleteDialogKeeps"
         visible: root.inAlbum
@@ -61,10 +75,11 @@ ColumnLayout {
         id: buttons
         // One below the other where a narrow window has no room for the row.
         readonly property bool stacked: deleteConfirmButton.implicitWidth + deleteCancelButton.implicitWidth + 2 * columnSpacing
-                                        + (root.inAlbum ? deleteRemoveButton.implicitWidth + columnSpacing : 0) > root.width
+                                        + (root.inAlbum ? deleteRemoveButton.implicitWidth + columnSpacing : 0)
+                                        + (root.isBurst ? deleteKeepTopButton.implicitWidth + columnSpacing : 0) > root.width
         Layout.fillWidth: true
         Layout.topMargin: 4
-        columns: stacked ? 1 : 4
+        columns: stacked ? 1 : 5
         columnSpacing: 10
         rowSpacing: 8
 
@@ -77,10 +92,19 @@ ColumnLayout {
             id: deleteConfirmButton
             objectName: "deleteConfirmButton"
             Layout.fillWidth: buttons.stacked
-            text: qsTr("Delete")
+            text: root.isBurst ? qsTr("Delete All %Ln", "", root.count) : qsTr("Delete")
             Accessible.description: root.several ? "" : qsTr("Moves this item to iCloud Recently Deleted")
             textColor: theme.colors.red
             onClicked: root.confirmed()
+        }
+
+        SecondaryButton {
+            id: deleteKeepTopButton
+            objectName: "deleteKeepTopButton"
+            Layout.fillWidth: buttons.stacked
+            visible: root.isBurst
+            text: qsTr("Keep Only Top Photo")
+            onClicked: root.keepTopChosen()
         }
 
         SecondaryButton {

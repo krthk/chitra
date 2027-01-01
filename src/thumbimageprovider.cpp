@@ -377,6 +377,15 @@ QString imageIdForUrl(const QString &url) {
 
 } // namespace
 
+QString imageUrl(const LightAsset &a, const QString &tier) {
+    const QString encodedKey = QString::fromUtf8(QUrl::toPercentEncoding(a.compositeKey()));
+    const QString revPart = a.thumbChecksum.isEmpty()
+        ? QStringLiteral("0")
+        : QString::fromUtf8(QUrl::toPercentEncoding(tier == QLatin1String("thumb") ? a.thumbChecksum
+                                                                                   : a.thumbChecksum.left(16)));
+    return QStringLiteral("image://chitra/%1/%2?r=%3").arg(tier, encodedKey, revPart);
+}
+
 ThumbImageProvider::ThumbImageProvider(CatalogDb *db, CacheManager *cache,
                                        FetchCallback fetchCb, CancelCallback cancelCb)
     : m_db(db),

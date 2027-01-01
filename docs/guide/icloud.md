@@ -94,7 +94,8 @@ effect at the next start. With writes on, you can:
 
 - **Favorite** or unfavorite photos and videos with `F` or the viewer's heart,
   including in Shared Libraries.
-- **Delete**: move them to Recently Deleted (`Del`), after confirmation.
+- **Delete**: move them to Recently Deleted (`Del`), after confirmation. For a burst, choose
+  between all of its photos and all but the top photo; to delete one frame, open the burst and go to it.
 - With several photos selected, both act on all of them, up to 500 at a time. If some aren't
   favorites yet, Favorite adds those; if all are, it removes them. Delete asks first, with the
   number of photos. Chitra can't restore them yet: use Recently Deleted on iCloud.com or an Apple

@@ -28,6 +28,7 @@ between fit and full detail.
 | `Enter` / `Space` | Open or close viewer; play/pause video |
 | `Shift+Space` / press-and-hold | Play Live Photo motion clip in viewer |
 | `←` `→` (while playing) / `,` `.` | Seek video (±5 s) or step frames |
+| `,` `.` on a burst | Show its previous or next frame, in the grid and in the viewer |
 | `M` | Mute or unmute video |
 | `X` / `Shift+Click` / `Ctrl+Click` | Select several photos to favorite, add to an album, copy, export or delete together |
 | Click the tick on a photo | Select or deselect it; while photos are selected, a click anywhere on a photo does |

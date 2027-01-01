@@ -125,6 +125,7 @@ ApplicationWindow {
                                          || Boolean(backend.albumPicker?.checking)
                                          || Boolean(backend.albumRemoval?.checking)
                                          || Boolean(backend.exporter?.loading)
+                                         || Boolean(backend.burst?.listing)
     // Return and Space press the focused header control, sidebar row, or timeline rail control instead of opening a photo.
     readonly property bool headerControlFocused: sidebar.headerFocused || bannerActionBtn.activeFocus || newPhotosBadge.activeFocus
                                                  || demoSignInBtn.activeFocus || deletionsBanner.controlFocused
@@ -160,6 +161,7 @@ ApplicationWindow {
                                    || searchFocused
     // Bare keys and shortcuts that act on the photos.
     readonly property bool photoKeys: !win.typing && !win.photosInert
+    onTypingChanged: if (typing) gridArea.endPeek()
     // A field that takes typed text has the keys, in a dialog or not.
     readonly property bool textFocused: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
 
@@ -916,15 +918,27 @@ ApplicationWindow {
         enabled: !win.typing && (win.viewerIsVideo || win.viewerIsLivePhoto)
         onActivated: win.setVideoMuted(!win.videoMuted)
     }
+    // The frames of a video, or of a burst.
+    readonly property bool canStepFrame: win.viewerIsVideo ? !win.typing && Boolean(win.activeVideoPlayer)
+                                       : backend.viewerOpen ? win.photoKeys && Boolean(backend.burst) && backend.burst.count > 1
+                                       : win.photoKeys && win.inGrid && !gridArea.isCompressedView
+    function stepFrame(step) {
+        if (win.viewerIsVideo)
+            win.activeVideoPlayer.stepFrame(step)
+        else if (backend.viewerOpen)
+            backend.burst.step(step)
+        else
+            gridArea.stepPeek(step)
+    }
     Shortcut {
         sequence: ","
-        enabled: !win.typing && win.viewerIsVideo && Boolean(win.activeVideoPlayer)
-        onActivated: win.activeVideoPlayer.stepFrame(-1)
+        enabled: win.canStepFrame
+        onActivated: win.stepFrame(-1)
     }
     Shortcut {
         sequence: "."
-        enabled: !win.typing && win.viewerIsVideo && Boolean(win.activeVideoPlayer)
-        onActivated: win.activeVideoPlayer.stepFrame(1)
+        enabled: win.canStepFrame
+        onActivated: win.stepFrame(1)
     }
     function stepAcross(step) {
         if (backend.viewerOpen && viewerPage.zoom.userZoomed)
@@ -1214,6 +1228,7 @@ ApplicationWindow {
     // A grid tile's screen-reader name: what it is, its day, and whether it is a favorite or selected.
     function tileAccessibleName(data, selected) {
         const kind = data.isVideo ? (data.durationText ? qsTr("Video, %1").arg(data.durationText) : qsTr("Video"))
+                                  : data.burstCount > 0 ? qsTr("Burst of %Ln photos", "", data.burstCount)
                                   : (data.isLivePhoto ? qsTr("Live Photo") : qsTr("Photo"))
         let name = qsTr("%1, %2").arg(kind).arg(backend.rowModel.dayLabel(data.localDay))
         if (data.isFavorite)
@@ -1233,12 +1248,21 @@ ApplicationWindow {
             return
         }
         const ids = backend.deletableIds()
-        if (ids.length === 0)
-            return
+        if (ids.length > 0 && !backend.listBurstsToDelete())
+            askToDelete(ids, [])
+    }
+    Connections {
+        target: backend.burst
+        function onDeletionListed(ids, folded) { win.askToDelete(ids, folded) }
+    }
+    // foldedIds: those of them that are frames of a burst without a tile.
+    function askToDelete(ids, foldedIds) {
+        const removal = backend.removalTarget
         // Every delete asks first. Q41's delete-at-once for up to 20 photos waits for its Undo:
         // until a delete can be taken back in Chitra, none happens on one key press.
         const target = backend.deleteTarget
         deleteDialog.targetIds = ids
+        deleteDialog.foldedIds = foldedIds
         deleteDialog.albumId = removal.enabled ? removal.albumId : ""
         deleteDialog.albumTitle = removal.enabled ? removal.albumTitle : ""
         deleteDialog.targetFilename = target.filename || ""
@@ -2861,6 +2885,72 @@ ApplicationWindow {
                             function clearHover() {
                                 hoverHeading = null
                                 hoverTile = null
+                                if (peekByPointer)
+                                    endPeek()
+                            }
+
+                            // The burst's tile that shows the frame under the pointer, or the one stepped to with , and .
+                            // instead of its top photo (#29). backend.burst reads the frames; BurstPeek.qml draws them.
+                            property Item peekTile: null
+                            property bool peekByPointer: false
+                            property bool peekUsed: false
+                            property point peekPointer: Qt.point(-1, -1)
+                            readonly property string peekText: peekTile && backend.burst.peekIndex >= 0
+                                ? qsTr("%1/%2").arg(number(backend.burst.peekIndex + 1)).arg(number(backend.burst.peekCount)) : ""
+                            onPeekTileChanged: {
+                                if (peekTile)
+                                    peekUsed = true
+                                else
+                                    backend.burst.endPeek() // also when the tile was destroyed
+                            }
+                            function number(n): string {
+                                return n.toLocaleString(Qt.locale(), "f", 0)
+                            }
+                            function endPeek() {
+                                peekByPointer = false
+                                peekTile = null
+                            }
+                            // Only a pointer that moved flips through the frames, not photos moving under it, and not with a
+                            // button down: what was pressed is what a click opens, and a drag takes the top photo.
+                            function peekUnderPointer() {
+                                const pos = gridHover.point.position
+                                const moved = pos.x !== peekPointer.x || pos.y !== peekPointer.y
+                                peekPointer = pos
+                                const tile = hoverTile
+                                if (!tile || tile.burstCount === 0) {
+                                    if (peekByPointer)
+                                        endPeek()
+                                    return
+                                }
+                                if (!moved || gridTileMouse.pressed || gridTileDrag.active || win.typing)
+                                    return
+                                const at = gridViewportClip.mapToItem(tile, pos).x / tile.width
+                                peekByPointer = true
+                                peekTile = tile
+                                backend.burst.peek(tile.compositeKey, win.rightToLeft ? 1 - at : at)
+                            }
+                            function stepPeek(step) {
+                                const index = backend.focusedIndex
+                                if (backend.rowModel.burstCountAt(index) === 0)
+                                    return
+                                const at = win.gridTileAnchorScenePos(index) // brings its row into view
+                                const tile = hitAt(gridViewportClip.mapFromItem(null, at.x, at.y)).tile
+                                if (!tile || tile.flatIdx !== index)
+                                    return
+                                peekByPointer = peekByPointer && tile === hoverTile // then leaving it still ends this
+                                peekTile = tile
+                                backend.burst.stepPeek(tile.compositeKey, step)
+                            }
+                            Connections {
+                                target: gridArea.peekTile ? backend.burst : null
+                                function onPeekChanged() {
+                                    if (backend.burst.peekKey === "")
+                                        gridArea.endPeek()
+                                }
+                            }
+                            Connections {
+                                target: gridArea.peekTile // recycled for another photo
+                                function onCompositeKeyChanged() { gridArea.endPeek() }
                             }
                             // The day's heading row or the tile at a place in the viewport.
                             function hitAt(viewportPos) {
@@ -2875,11 +2965,13 @@ ApplicationWindow {
                             function updateHover() {
                                 if (!takesHover || !gridHover.hovered) {
                                     clearHover()
+                                    peekPointer = gridHover.point.position
                                     return
                                 }
                                 const hit = hitAt(gridHover.point.position)
                                 hoverHeading = hit.heading
                                 hoverTile = hit.tile
+                                peekUnderPointer()
                             }
                             function toggleTile(flatIndex) {
                                 backend.toggleSelected(flatIndex)
@@ -4169,6 +4261,7 @@ ApplicationWindow {
                             // Shared drag-out handler (#2, #375): one DragHandler for the whole grid
                             // instead of one (plus two DragAxes) on every tile.
                             DragHandler {
+                                id: gridTileDrag
                                 objectName: "gridTileDrag"
                                 target: null
                                 enabled: !gridArea.isCompressedView && !backend.viewerOpen && !win.photosInert
@@ -4275,6 +4368,19 @@ ApplicationWindow {
                                         backend.toggleSelected(tile.flatIdx)
                                     gridArea.clickToggledKey = ""
                                     backend.openViewer(tile.flatIdx)
+                                }
+                            }
+
+                            // Inside the tile's own picture, so that the tile's badges, heart and rings stay above it.
+                            Loader {
+                                objectName: "burstPeekLoader"
+                                parent: gridArea.peekTile ? gridArea.peekTile.picture : null
+                                width: parent ? parent.width : 0
+                                height: parent ? parent.height : 0
+                                active: gridArea.peekUsed
+                                sourceComponent: BurstPeek {
+                                    decodePixels: gridArea.settledDecodePixels
+                                    rightToLeft: win.rightToLeft
                                 }
                             }
 
@@ -4523,6 +4629,8 @@ ApplicationWindow {
                                                 readonly property string durationText: tileData ? tileData.durationText : ""
                                                 // A file waiting to upload, by its id; "" for a photo.
                                                 readonly property string uploadId: tileData ? tileData.uploadId : ""
+                                                readonly property int burstCount: tileData ? tileData.burstCount : 0
+                                                readonly property alias picture: tileImg
                                                 readonly property bool isFocused: flatIdx >= 0 && backend.focusedIndex === flatIdx && win.ringShown
                                                 readonly property bool isTileSelected: {
                                                     if (backend.selectedCount <= 0 || flatIdx < 0)
@@ -4649,7 +4757,7 @@ ApplicationWindow {
                                                     readonly property bool isVideo: tile.isVideo
                                                     readonly property bool isLive: tile.isLivePhoto
                                                     readonly property int hPad: gridArea.chromeTier === 2 ? 5 : 3
-                                                    visible: isVideo || isLive
+                                                    visible: isVideo || isLive || tile.burstCount > 0
                                                     anchors.bottom: parent.bottom
                                                     anchors.left: parent.left
                                                     anchors.margins: gridArea.chromeTier === 2 ? 5 : (gridArea.chromeTier === 1 ? 4 : 3)
@@ -4667,7 +4775,7 @@ ApplicationWindow {
                                                         anchors.verticalCenter: parent.verticalCenter
                                                         width: gridArea.chromeTier >= 1 ? 12 : 10
                                                         height: width
-                                                        text: mediaOverlay.isVideo ? "\ue001" : mediaOverlay.isLive ? "\ue000" : ""
+                                                        text: tile.burstCount > 0 ? "\ue007" : mediaOverlay.isVideo ? "\ue001" : mediaOverlay.isLive ? "\ue000" : ""
                                                         font.family: "Chitra Media"
                                                         font.pixelSize: width
                                                         color: "#FFFFFF"
@@ -4681,7 +4789,11 @@ ApplicationWindow {
                                                         // Compact tiles keep LIVE: the glyph alone only says "photo". Empty when not
                                                         // shown: every tile re-evaluates this on a column change, and hidden text is
                                                         // still laid out.
-                                                        readonly property string badgeText: mediaOverlay.isVideo
+                                                        readonly property string badgeText: tile.burstCount > 0
+                                                            ? (gridArea.chromeTier === 0 ? ""
+                                                               : gridArea.peekTile === tile && gridArea.peekText !== "" ? gridArea.peekText
+                                                               : gridArea.number(tile.burstCount))
+                                                            : mediaOverlay.isVideo
                                                             ? (gridArea.chromeTier === 2 ? tile.durationText : "")
                                                             : mediaOverlay.isLive && gridArea.chromeTier >= 1 ? gridArea.liveBadgeText : ""
                                                         visible: text.length > 0
@@ -5761,10 +5873,13 @@ ApplicationWindow {
         loaderName: "deleteSheetLoader"
         source: "qrc:/DeletePhotoSheet.qml"
         width: Math.min(468, win.width - 48)
-        title: several ? qsTr("Delete %Ln Photos", "", targetIds.length)
+        title: isBurst ? qsTr("Delete Burst")
+                       : several ? qsTr("Delete %Ln Photos", "", targetIds.length)
                        : targetIsVideo ? qsTr("Delete Video") : qsTr("Delete Photo")
         property var targetIds: []
+        property var foldedIds: []
         readonly property bool several: targetIds.length > 1
+        readonly property bool isBurst: foldedIds.length > 0 && targetIds.length === foldedIds.length + 1
         property string targetFilename: ""
         property bool targetIsVideo: false
         // The user's own album they are in, if one is open: Remove from Album is offered too.
@@ -5784,6 +5899,12 @@ ApplicationWindow {
             sheet.isVideo = Qt.binding(() => targetIsVideo)
             sheet.count = Qt.binding(() => targetIds.length)
             sheet.inAlbum = Qt.binding(() => albumId !== "")
+            sheet.isBurst = Qt.binding(() => isBurst)
+            sheet.hasBursts = Qt.binding(() => foldedIds.length > 0 && !isBurst)
+            sheet.keepTopChosen.connect(() => {
+                close()
+                backend.keepOnlyTopPhoto(targetIds.find(id => !foldedIds.includes(id)), foldedIds)
+            })
             sheet.confirmed.connect(accept)
             sheet.removeChosen.connect(() => {
                 close()

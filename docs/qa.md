@@ -87,10 +87,13 @@ Include in the handoff or PR:
 Use `./bin/qa shot` to capture clean, reproducible screenshots against the curated
 100-item CC0 media pack ([fixtures/cc0/manifest.json](../fixtures/cc0/manifest.json),
 verified CC0 1.0 with stripped upstream EXIF and checked by
-`scripts/publication_check.py`):
+`scripts/publication_check.py`). One of its photos is also a burst: its other frames
+are crops made when the library is built (`--demo` has one too), with
+`jpegtran` from libjpeg-turbo's tools; without it, the libraries have no burst:
 
 ```bash
 ./bin/qa shot --view grid --theme both                  # dark + light grid shots for PR before/after
+./bin/qa shot --view burst                                # the viewer on the photo that is a burst of ten
 ./bin/qa shot --view viewer --view info --view map      # multiple views in one run
 ./bin/qa shot --view grid --auth paused --theme dark    # simulate paused / attention / offline sync states
 ./bin/qa shot --view grid --lang ar --theme light       # RTL / Danish visual review
@@ -434,6 +437,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/chitra_tests_settings.cpp` | `SettingsTests` | config, theme, translations, app startup |
 | `tests/chitra_tests_sync.cpp` | `SyncTests` | sidecar protocol, sign-in and out, uploads, downloads, demo |
 | `tests/ui_tests_app.cpp` | `AppUiTests` | menus, Preferences, dialogs, Go to Date |
+| `tests/ui_tests_bursts.cpp` | `BurstUiTests` | burst stacks: flipping through a tile, the viewer's strip, deleting |
 | `tests/ui_tests_gestures.cpp` | `GestureUiTests` | real-time wheel and touchpad input |
 | `tests/ui_tests_grid.cpp` | `GridUiTests` | grid, scrubber, zoom, thumbnails, keyboard |
 | `tests/ui_tests_library.cpp` | `LibraryUiTests` | sidebar, albums, uploads, actions on photos |

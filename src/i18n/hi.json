@@ -24,6 +24,7 @@
     "other": "%1, %2 के साथ %Ln फ़ोटो में"
   },
   "%1, selected": "%1, चयनित",
+  "%1/%2": "%1/%2",
   "%1s": "%1 का दशक",
   "%Ln columns": {
     "one": "%Ln कॉलम",
@@ -308,6 +309,10 @@
     "other": "%Ln फ़ोटो ऑफ़लाइन देखें। इस कंप्यूटर खाते का इस्तेमाल करने वाला कोई भी व्यक्ति उन्हें अब भी देख सकता है।"
   },
   "Buffering…": "बफ़र हो रहा है…",
+  "Burst of %Ln photos": {
+    "one": "%Ln फ़ोटो का बर्स्ट",
+    "other": "%Ln फ़ोटो का बर्स्ट"
+  },
   "Bursts": "बर्स्ट",
   "Cache limit": "कैश सीमा",
   "Camera": "कैमरा",
@@ -478,6 +483,11 @@
   },
   "Delete Album": "ऐल्बम डिलीट करें",
   "Delete Album…": "ऐल्बम डिलीट करें…",
+  "Delete All %Ln": {
+    "one": "सभी %Ln डिलीट करें",
+    "other": "सभी %Ln डिलीट करें"
+  },
+  "Delete Burst": "बर्स्ट डिलीट करें",
   "Delete Photo": "फ़ोटो डिलीट करें",
   "Delete Video": "वीडियो डिलीट करें",
   "Delete photo or video, or remove it from an album": "फ़ोटो या वीडियो डिलीट करें, या उसे ऐल्बम से हटाएँ",
@@ -614,6 +624,7 @@
   "Fit to photo": "तस्वीर के अनुसार फ़िट",
   "Folders hold albums, not photos. Drop on an album inside it.": "फ़ोल्डर में ऐल्बम होते हैं, फ़ोटो नहीं। इसके अंदर किसी ऐल्बम पर छोड़ें।",
   "Format": "फ़ॉर्मैट",
+  "Frame %1 of %2": "%2 में से फ़्रेम %1",
   "Frees %1. Signing in again downloads the library from iCloud.": "%1 जगह ख़ाली होगी। फिर से साइन इन करने पर लाइब्रेरी iCloud से डाउनलोड होगी।",
   "Full Size": "पूरा आकार",
   "GB": "GB",
@@ -658,6 +669,7 @@
   "Install uv to search photos": "फ़ोटो खोजने के लिए uv इंस्टॉल करें",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "इसकी फ़ोटो आपकी लाइब्रेरी में बनी रहेंगी। ऐल्बम आपके सभी डिवाइस से हट जाएगा और इसे पूर्ववत नहीं किया जा सकता।",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "केवल मुख्य फ़ोटो रखें",
   "Keep it": "इसे रखें",
   "Keep photo metadata": "तस्वीर का मेटाडेटा रखें",
   "Keep timeline open": "टाइमलाइन खुली रखें",
@@ -703,6 +715,10 @@
   },
   "Move around": "आगे-पीछे जाएँ",
   "Move between photos": "एक फ़ोटो से दूसरी पर जाएँ",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "one": "%Ln फ़ोटो के इस बर्स्ट को हाल ही में डिलीट किए गए में भेजें?",
+    "other": "%Ln फ़ोटो के इस बर्स्ट को हाल ही में डिलीट किए गए में भेजें?"
+  },
   "Move this photo to Recently Deleted?": "इस फ़ोटो को हाल ही में डिलीट किए गए में भेजें?",
   "Move this video to Recently Deleted?": "इस वीडियो को हाल ही में डिलीट किए गए में भेजें?",
   "Moved photo to Recently Deleted": "फ़ोटो हाल ही में डिलीट किए गए में भेजा गया",
@@ -1047,6 +1063,7 @@
   "This export format isn’t supported on this computer.": "यह एक्सपोर्ट फ़ॉर्मैट इस कंप्यूटर पर समर्थित नहीं है।",
   "This file is still uploading to iCloud.": "यह फ़ाइल अभी iCloud पर भेजी जा रही है।",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "इससे %1 जगह ख़ाली होगी। आपके फ़ोटो iCloud में बने रहेंगे और फिर से साइन इन करने पर लाइब्रेरी डाउनलोड होगी।",
+  "This includes every photo of the bursts you selected.": "इसमें आपके चुने हुए बर्स्ट की हर फ़ोटो शामिल है।",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "यह फ़ोटो डाउनलोड नहीं है, और iCloud तक पहुँच नहीं हो पा रही।",
   "This photo isn’t indexed yet": "यह फ़ोटो अभी इंडेक्स नहीं हुई है",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "यह फ़ोटो लाइब्रेरी Chitra के नए संस्करण से बनी है (स्कीमा %1; यह संस्करण %2 तक समर्थन करता है)। इसे खोलने के लिए Chitra अपडेट करें। लाइब्रेरी में कोई बदलाव नहीं किया गया।",
@@ -1059,6 +1076,7 @@
   "Together": "साथ में",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "इनमें से बहुत से फ़ोटो ड्रैग करने के लिए अभी डाउनलोड होने बाकी हैं। कम फ़ोटो ड्रैग करें या एक्सपोर्ट का उपयोग करें।",
   "Too many photos to copy at once. Export them instead.": "एक बार में कॉपी करने के लिए फ़ोटो बहुत ज़्यादा हैं। इसके बजाय उन्हें एक्सपोर्ट करें।",
+  "Top": "मुख्य",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "कोई तारीख, जगह, ऐल्बम या वीडियो जैसा प्रकार आज़माएँ। अपनी लाइब्रेरी में आप फ़ोटो में क्या है, उससे भी खोज सकते हैं।",
   "Try again. If it keeps happening, see Diagnostics for details.": "फिर से कोशिश करें। अगर ऐसा होता रहे, तो विवरण के लिए डायग्नोस्टिक्स देखें।",
   "Try other words, or remove a part of the search.": "दूसरे शब्द आज़माएँ, या खोज का कोई हिस्सा हटाएँ।",

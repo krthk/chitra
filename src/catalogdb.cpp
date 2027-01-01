@@ -1047,7 +1047,7 @@ QHash<QString, int> CatalogDb::loadBurstCounts() const {
     // Two libraries can each have the burst. The top photo is the sidecar's choice (_fold_bursts in db.py).
     Read stmt(m_db, "SELECT a.source_id, MAX(CASE WHEN a.burst_top != 0 THEN a.asset_id END) AS top, COUNT(*) "
                     "FROM assets a INDEXED BY idx_assets_burst "
-                    "WHERE a.burst_id != '' AND a.is_deleted = 0 AND a.is_hidden != 1 "
+                    "WHERE a.burst_id != '' AND a.is_deleted = 0 AND (a.is_hidden = 2 OR (a.burst_top != 0 AND a.is_hidden = 0)) "
                     "GROUP BY a.burst_id, a.source_id, a.zone_name HAVING MAX(a.is_hidden) = 2 AND top IS NOT NULL;",
               m_readFailed);
     while (stmt.next())
@@ -1060,12 +1060,26 @@ QVector<LightAsset> CatalogDb::loadBurstFrames(const QString &sourceId, const QS
     QVector<LightAsset> out;
     // The unary + keeps SQLite on idx_assets_burst.
     SqlStatement stmt(m_db, CHITRA_LIGHT_ASSETS
-                      "WHERE a.burst_id != '' AND a.burst_id = (SELECT burst_id FROM assets WHERE source_id = ?1 AND asset_id = ?2) "
+                      "WHERE a.burst_id != '' AND a.burst_id = (SELECT burst_id FROM assets WHERE source_id = ?1 AND asset_id = ?2 "
+                      "                                            AND burst_top != 0 AND is_hidden = 0 AND is_deleted = 0) "
                       "AND +a.source_id = ?1 AND a.zone_name = (SELECT zone_name FROM assets WHERE source_id = ?1 AND asset_id = ?2) "
-                      "AND +a.is_deleted = 0 AND +a.is_hidden != 1 ORDER BY a.capture_epoch_ms, a.asset_id;");
+                      "AND +a.is_deleted = 0 AND (+a.is_hidden = 2 OR a.asset_id = ?2) ORDER BY a.capture_epoch_ms, a.asset_id;");
     stmt.bind(sourceId, assetId);
     while (stmt.next())
         out.push_back(rowToLightAsset(stmt));
+    return out;
+}
+
+QVector<LightAsset> CatalogDb::stillThere(const QVector<LightAsset> &photos) const {
+    QMutexLocker locker(&m_mutex);
+    QVector<LightAsset> out;
+    for (const LightAsset &photo : photos) {
+        SqlStatement stmt(m_db, CHITRA_LIGHT_ASSETS
+                          "WHERE a.source_id = ?1 AND a.asset_id = ?2 AND a.is_deleted = 0 AND a.is_hidden != 1;");
+        stmt.bind(photo.sourceId, photo.assetId);
+        if (stmt.next())
+            out.push_back(rowToLightAsset(stmt));
+    }
     return out;
 }
 

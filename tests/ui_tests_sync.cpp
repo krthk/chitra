@@ -221,10 +221,12 @@ private slots:
         QVERIFY(!named(ui.root, "clearCacheButton")->isVisible());
         pressKey(ui.window, Qt::Key_Escape);
         QTRY_VERIFY(!diagnostics->property("opened").toBool());
+        const QStringList media = QDir(ui.dir.filePath("cache/demo")).entryList(QDir::Files);
+        QVERIFY(media.size() >= 54); // and the frames of a burst, if jpegtran was there to make them
         ui.backend->clearOriginalsCache();
         QTest::qWait(200);
         QVERIFY(QFileInfo::exists(newest.at(0).second));
-        QCOMPARE(QDir(ui.dir.filePath("cache/demo")).entryList(QDir::Files).size(), 54);
+        QCOMPARE(QDir(ui.dir.filePath("cache/demo")).entryList(QDir::Files), media);
 
         // Nothing to refresh or pause: R and Shift+R start nothing, and the
         // shortcuts overlay doesn't list them.

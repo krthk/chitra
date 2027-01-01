@@ -27,6 +27,7 @@
     "other": "%1, em %Ln fotos com %2"
   },
   "%1, selected": "%1, selecionado",
+  "%1/%2": "%1/%2",
   "%1s": "anos %1",
   "%Ln columns": {
     "one": "%Ln coluna",
@@ -369,6 +370,11 @@
     "other": "Veja %Ln fotos offline. Qualquer pessoa que use esta conta do computador ainda poderá vê-las."
   },
   "Buffering…": "Em buffer…",
+  "Burst of %Ln photos": {
+    "one": "Sequência de %Ln foto",
+    "many": "Sequência de %Ln fotos",
+    "other": "Sequência de %Ln fotos"
+  },
   "Bursts": "Sequências",
   "Cache limit": "Limite do cache",
   "Camera": "Câmera",
@@ -553,6 +559,12 @@
   },
   "Delete Album": "Apagar Álbum",
   "Delete Album…": "Apagar Álbum…",
+  "Delete All %Ln": {
+    "one": "Apagar Todas as %Ln",
+    "many": "Apagar Todas as %Ln",
+    "other": "Apagar Todas as %Ln"
+  },
+  "Delete Burst": "Apagar Sequência",
   "Delete Photo": "Apagar Foto",
   "Delete Video": "Apagar Vídeo",
   "Delete photo or video, or remove it from an album": "Apagar foto ou vídeo, ou remover de um álbum",
@@ -705,6 +717,7 @@
   "Fit to photo": "Ajustar à foto",
   "Folders hold albums, not photos. Drop on an album inside it.": "Pastas contêm álbuns, não fotos. Solte em um álbum dentro dela.",
   "Format": "Formato",
+  "Frame %1 of %2": "Imagem %1 de %2",
   "Frees %1. Signing in again downloads the library from iCloud.": "Libera %1. Ao iniciar sessão novamente, a fototeca é baixada do iCloud.",
   "Full Size": "Tamanho original",
   "GB": "GB",
@@ -749,6 +762,7 @@
   "Install uv to search photos": "Instale o uv para buscar fotos",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "As fotos dele continuam na sua fototeca. O álbum desaparecerá de todos os seus dispositivos, e isso não pode ser desfeito.",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "Manter Só a Foto Principal",
   "Keep it": "Manter",
   "Keep photo metadata": "Manter metadados da foto",
   "Keep timeline open": "Manter a linha do tempo aberta",
@@ -795,6 +809,11 @@
   },
   "Move around": "Navegar",
   "Move between photos": "Mover entre as fotos",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "one": "Mover esta sequência de %Ln foto para Apagados?",
+    "many": "Mover esta sequência de %Ln fotos para Apagados?",
+    "other": "Mover esta sequência de %Ln fotos para Apagados?"
+  },
   "Move this photo to Recently Deleted?": "Mover esta foto para Apagados?",
   "Move this video to Recently Deleted?": "Mover este vídeo para Apagados?",
   "Moved photo to Recently Deleted": "Foto movida para Apagados",
@@ -1153,6 +1172,7 @@
   "This export format isn’t supported on this computer.": "Este formato de exportação não é compatível com este computador.",
   "This file is still uploading to iCloud.": "Este arquivo ainda está a caminho do iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Isso libera %1. Suas fotos continuam no iCloud e, ao iniciar sessão novamente, a fototeca é baixada.",
+  "This includes every photo of the bursts you selected.": "Isso inclui todas as fotos das sequências selecionadas.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Esta foto não foi baixada e não há como acessar o iCloud.",
   "This photo isn’t indexed yet": "Esta foto ainda não foi indexada",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Esta fototeca foi criada por uma versão mais recente do Chitra (esquema %1; esta versão suporta até %2). Atualize o Chitra para abri-la. A fototeca não foi alterada.",
@@ -1165,6 +1185,7 @@
   "Together": "Juntos",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Muitas dessas fotos ainda precisam ser baixadas para serem arrastadas. Arraste menos ou use Exportar.",
   "Too many photos to copy at once. Export them instead.": "Fotos demais para copiar de uma vez. Exporte-as.",
+  "Top": "Principal",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Tente uma data, um lugar, um álbum ou um tipo, como vídeos. Na sua própria fototeca, você também pode buscar pelo que aparece nas fotos.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Tente novamente. Se continuar acontecendo, veja os detalhes em Diagnóstico.",
   "Try other words, or remove a part of the search.": "Tente outras palavras ou remova uma parte da busca.",

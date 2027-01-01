@@ -45,7 +45,11 @@ opens Chitra's sign-in.
   selected. `Esc` ends selecting.
 - `Ctrl+Click` a photo to select it together with the one you clicked, opened or moved to before.
 - Photos carry a badge only when there is something to say: a video's length, **LIVE** on a
-  Live Photo, a heart on a favorite.
+  Live Photo, the number of photos on a burst, a heart on a favorite.
+- A **burst** is one tile with its top photo. Move the mouse across it, or press `,` and `.` on it, to
+  flip through its frames; a frame that isn't downloaded yet shows once you stay on it. Open it, and the frame
+  on show opens, with [all of them under it](#view-photos-and-videos). Frames you picked in Apple Photos, and
+  favorites, have tiles of their own.
 - The new-photos badge jumps to newly added photos. Seen markers clear when you leave
   the view or return to the window.
 
@@ -83,6 +87,8 @@ opens Chitra's sign-in.
 - View HEIC images and zoom to full detail: mouse wheel or pinch to zoom, drag to pan,
   double-click to switch between fit and 100%.
 - Play videos and Live Photos.
+- A burst has its frames in a row under the photo. Click one, or step with `,` and `.`; the arrow keys go to
+  the next photo as ever. What you do, such as favorite, export or delete, is done to the frame on show.
 - The bar above a photo holds the way back, its place and date, and icons for favorite, copy,
   export, photo info and **More**, which opens the same menu as a right-click on
   the photo, with [**Find Similar Photos**](#find-photos). The heart is there with [changes to iCloud](icloud.md#making-changes-in-icloud) on.
