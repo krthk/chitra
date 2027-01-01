@@ -82,6 +82,7 @@ from .reading import (
     _is_network_error,
     _is_refusal,
     _is_transient_transport_error,
+    _lookup_records,
     _sync_error_text,
     _throttle_wait_s,
     _wait_unless,
@@ -2766,9 +2767,11 @@ class SyncServer(CloudKitReading, CloudKitWriting):
                 if library is None:
                     return None
                 album = _all_photos(library)
-                # The library as _batch_lookup_assets reads it, but its lookups go through ask().
+                # The library as _batch_lookup_assets reads it, but its lookups go through ask(), which must see
+                # the throttled records of an answer that pyicloud refuses for another one too.
                 asking = SimpleNamespace(zone_id=getattr(library, "zone_id", None), all=SimpleNamespace(
-                    _client=SimpleNamespace(lookup=lambda **names: ask(lambda: album._client.lookup(**names))),
+                    _client=SimpleNamespace(lookup=lambda **names: ask(
+                        lambda: SimpleNamespace(records=_lookup_records(album._client, **names)))),
                     _process_photo_list_response=album._process_photo_list_response))
                 resolved = self._batch_lookup_assets(asking, zone_name, pairs)
         if asset_id in resolved:

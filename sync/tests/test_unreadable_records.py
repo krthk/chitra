@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from fake_cloudkit import FakeTransport, real_session
+from fake_cloudkit import FACE_OF_PERSON, FakeTransport, real_session
 from pyicloud.common.cloudkit.models import CKZoneIDReq
 from pyicloud.services.photos.client import PhotosCloudKitClient
 from pyicloud.services.photos.exceptions import PhotosApiError
@@ -84,13 +84,15 @@ class UnreadableRecordTests(LiveSyncCase):
                 self.assertEqual(self.favorites(1, 2, 3, 5, 6), [True, False, True, True, True])
                 self.assertEqual(self.token(), self.end())
 
-    def test_a_deletion_is_still_one(self) -> None:
-        name = self.zone.asset_name(2)
+    def test_a_deletion_on_the_same_page(self) -> None:
+        deleted, bad = self.zone.asset_name(2), self.zone.asset_name(3)
+        self.zone.changes_page = 20
         self.zone.remove_permanently([2])
-        self.zone.unreadable.add(name)
+        self.zone.unreadable |= {deleted, bad}  # a deletion is one whatever else its record holds
         self.change(3)
-        self.assertEqual(self.sync_skips(), [])
-        self.assertEqual(self.sql("SELECT is_deleted FROM assets WHERE asset_id = ?", name), [(1,)])
+        self.assertEqual(self.sync_skips(), [("CPLAsset", "ValidationError", bad)])
+        self.assertEqual(self.sql("SELECT asset_id, is_deleted FROM assets WHERE asset_id IN (?, ?)"
+                                  " ORDER BY asset_id", deleted, bad), [(deleted, 1), (bad, 0)])
 
     def test_a_throttled_lookup_beside_it_keeps_the_position(self) -> None:
         self.zone.unreadable.add(self.zone.asset_name(2))
@@ -109,8 +111,16 @@ class UnreadableRecordTests(LiveSyncCase):
     def test_a_person_and_a_photos_faces(self) -> None:
         self.zone.set_person("P1", "Ada")
         self.zone.set_person("P2", "Grace")
+        bad, good = self.zone.asset_name(2), self.zone.asset_name(3)
+        for name in (bad, good):
+            self.zone.set_faces(name, FACE_OF_PERSON)
+        self.change(2, 3)
         self.sync()
-        self.zone.unreadable |= {"P1", self.zone.asset_name(2)}
+        in_photos = "SELECT asset_id, person_id FROM asset_faces ORDER BY asset_id"
+        self.assertEqual(self.sql(in_photos), [(bad, "person"), (good, "person")])
+        for name in (bad, good):
+            self.zone.set_faces(name, FACE_OF_PERSON.replace(b"person", b"friend"))
+        self.zone.unreadable |= {"P1", bad}
         self.zone.set_person("P1", "Ada L")
         self.zone.set_person("P2", "Grace H")
         self.zone.set_person("P3", "Mary")
@@ -118,6 +128,7 @@ class UnreadableRecordTests(LiveSyncCase):
         skips = self.sync_skips()
         self.assertEqual(self.sql("SELECT full_name FROM people ORDER BY person_id"), [("Ada",), ("Grace H",), ("Mary",)])
         self.assertIn(("CPLPerson", "ValidationError", "P1"), skips)
+        self.assertEqual(self.sql(in_photos), [(bad, "person"), (good, "friend")], "the bad one keeps its faces")
         self.assertEqual(self.sql("SELECT people_backfilled, faces_backfilled FROM sync_zones WHERE zone_name = ?",
                                   self.zone.name), [(1, 1)])
 
@@ -125,7 +136,7 @@ class UnreadableRecordTests(LiveSyncCase):
         self.zone.unreadable.add(self.zone.asset_name(2))
         self.sql("UPDATE sync_zones SET details_backfilled = 0, details_backfill_rowid = 0")
         self.sql("DELETE FROM asset_details")
-        self.sync()
+        self.assertEqual(self.sync_skips(), [("CPLAsset", "ValidationError", self.zone.asset_name(2))])
         self.assertEqual(self.sql("SELECT details_backfilled FROM sync_zones WHERE zone_name = ?", self.zone.name), [(1,)])
         stored = {name for name, in self.sql("SELECT asset_id FROM asset_details")}
         self.assertEqual({self.zone.asset_name(k) for k in range(20)} - stored, {self.zone.asset_name(2)})
@@ -152,11 +163,21 @@ class ReadableRecordsTests(unittest.TestCase):
             found = reading_mod._lookup_records(client, ["A1", "A2"], zone)
             with self.assertRaises(PhotosApiError):  # more than a record is bad
                 reading_mod._lookup_records(client, ["A1"], zone)
+            for records in ("none", {}, {"recordName": "A1"}):  # no list: nobody knows what changed
+                transport.answer = lambda _request, records=records: (200, json.dumps({"zones": [{
+                    "zoneID": {"zoneName": "PrimarySync"}, "syncToken": "new", "records": records}]}).encode())
+                with self.subTest(records=records), self.assertRaises(PhotosApiError):
+                    list(reading_mod._zone_changes(lib, "old"))
         self.assertEqual(changes, [("A1", "CPLAsset", False, False, "one"), ("A2", "CPLAsset", False, False, "two"),
                                    ("A1", "CPLAsset", False, False, "two"), ("A3", "CPLAsset", False, False, "end")])
         self.assertEqual([rec.recordName for rec in found], ["A1", "A2"])
         self.assertEqual([json.loads(sent.body)["zones"][0]["syncToken"] for sent in transport.requests[:3]],
                          ["old", "one", "two"])
+
+    def test_a_bad_error_entry_keeps_its_code(self) -> None:
+        (busy,) = readable_records([{"recordName": "A1", "serverErrorCode": "THROTTLED", "reason": {"not": "a text"}}])
+        self.assertEqual((busy.recordName, busy.serverErrorCode), ("A1", "THROTTLED"))
+        self.assertNotIsInstance(busy, UnreadableRecord)
 
     def test_what_is_bad_is_said_without_its_value(self) -> None:
         good = {"recordName": "A1", "recordType": "CPLAsset", "fields": {"isFavorite": {"type": "INT64", "value": 1}}}

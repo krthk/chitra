@@ -242,10 +242,10 @@ def _refused_answer(exc: Exception) -> dict[str, Any]:
     return answer if parsing and isinstance(answer, dict) else {}
 
 
-def _lookup_records(client: Any, names: list[str], zone_id: CKZoneIDReq, **asks: Any) -> list[Any]:
+def _lookup_records(client: Any, record_names: list[str], zone_id: CKZoneIDReq, **asks: Any) -> list[Any]:
     """records/lookup, with an UnreadableRecord for each record that pyicloud can't parse (#974)."""
     try:
-        return list(getattr(client.lookup(record_names=names, zone_id=zone_id, **asks), "records", None) or ())
+        return list(getattr(client.lookup(record_names=record_names, zone_id=zone_id, **asks), "records", None) or ())
     except Exception as exc:
         records = _refused_answer(exc).get("records")
         if not isinstance(records, list):
@@ -257,8 +257,10 @@ def _refused_page(exc: Exception) -> CKZoneChangesZone | None:
     """The page of changes/zone that pyicloud refused for a record; None if that isn't why it failed."""
     try:
         zone = _refused_answer(exc)["zones"][0]
+        records = zone["records"]
         page = CKZoneChangesZone.model_validate({**zone, "records": []})
-        return page.model_copy(update={"records": readable_records(zone["records"])})
+        # Without a list, nobody knows what changed: the position must not move past it.
+        return page.model_copy(update={"records": readable_records(records)}) if isinstance(records, list) else None
     except (LookupError, TypeError, ValidationError):
         return None
 
@@ -822,6 +824,11 @@ class CloudKitReading:
     def _record_skip(self, record_type: str, reason: str, record_id: str, detail: str = "") -> None:
         with self._skips_lock:
             recording.skipped(self._run_skips, record_type, reason, record_id, detail)
+
+    def _record_unreadable(self, records: Iterable[Any]) -> None:
+        for rec in records:
+            if isinstance(rec, UnreadableRecord):
+                self._record_skip(rec.kind, "ValidationError", rec.recordName or "", rec.reason or "")
 
     def _record_missing(self, asset_id: str, unreadable: dict[str, str]) -> None:
         """Record as skipped a photo that _batch_lookup_assets() didn't bring."""
@@ -2626,6 +2633,7 @@ class CloudKitReading:
                         return
                     if not code and not getattr(rec, "deleted", None):  # a tombstone has no fields
                         by_name[str(getattr(rec, "recordName", ""))] = rec
+                self._record_unreadable(records)
                 cursor_rowid = batch[-1][0]
             done = len(batch) < limit
             stored += store(batch, by_name, zone_name=zone_name, last_rowid=cursor_rowid, done=done)
@@ -2734,9 +2742,7 @@ class CloudKitReading:
                     self._log(f"Reading {what} paused in {zone_name}: {rec.serverErrorCode}")
                     self._ended_short()
                     return
-            for rec in page.records:
-                if isinstance(rec, UnreadableRecord):
-                    self._record_skip(rec.kind, "ValidationError", rec.recordName or "", rec.reason or "")
+            self._record_unreadable(page.records)
             self._run_pages += 1
             yield page
             read = True

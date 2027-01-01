@@ -540,9 +540,11 @@ def readable_records(records: Iterable[Any]) -> list[Any]:
             parsed += CKLookupResponse.model_validate({"records": [raw]}).records
         except ValidationError:
             values = raw if isinstance(raw, dict) else {}
-            name, kind = (value if isinstance(value := values.get(key), str) else None
-                          for key in ("recordName", "recordType"))
-            parsed.append(UnreadableRecord(recordName=name, kind=kind or "", reason=_why_unreadable(raw)))
+            name, kind, code = (value if isinstance(value := values.get(key), str) else None
+                                for key in ("recordName", "recordType", "serverErrorCode"))
+            # An error entry stays one: a throttle means to ask again, not to pass the record over.
+            parsed.append(CKErrorItem(recordName=name, serverErrorCode=code) if code else
+                          UnreadableRecord(recordName=name, kind=kind or "", reason=_why_unreadable(raw)))
     return parsed
 
 
