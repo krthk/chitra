@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -196,6 +197,75 @@ class ShowcaseTests(unittest.TestCase):
             self.assertEqual(shared_albums, 2)
             display_bytes = (session / "cache/chitra" / display_rel).read_bytes()
             self.assertTrue(display_bytes.startswith(b"\xff\xd8\xff\xe1"))
+
+    def assert_burst(self, db, cache: Path, top: str, frames: int) -> None:
+        """One tile for the burst, and every frame with an image of its own, as sync folds them."""
+        rows = db.execute("SELECT asset_id, is_hidden, burst_top, media_kinds & 64, burst_flags, capture_epoch_ms "
+                          "FROM assets JOIN asset_details USING (source_id, asset_id) "
+                          "WHERE burst_id != '' ORDER BY capture_epoch_ms").fetchall()
+        self.assertEqual(len(rows), frames)
+        self.assertEqual([row[0] for row in rows if row[1] == 0], [top])
+        for asset, hidden, is_top, kind, flags, _ in rows:
+            self.assertEqual((hidden, is_top, kind, flags), (0, 1, 64, 20) if asset == top else (2, 0, 64, 2))
+        self.assertEqual({b[5] - a[5] for a, b in zip(rows, rows[1:])}, {100})
+        images = {}
+        for tier, key in (("thumb", "m.thumb_checksum"), ("display", "'icloud|' || a.asset_id")):
+            paths = db.execute(f"SELECT c.rel_path FROM assets a JOIN masters m USING (source_id, master_id) "
+                               f"JOIN cache_entries c ON c.cache_key = {key} AND c.tier = '{tier}' "
+                               f"WHERE a.burst_id != ''").fetchall()
+            images[tier] = {(cache / path).read_bytes() for path, in paths}
+            self.assertEqual(len(images[tier]), frames, tier)
+
+    @unittest.skipUnless((ROOT / "fixtures/cc0/manifest.json").is_file(),
+                         "optional CC0 pack excluded from exported source tarballs")
+    def test_the_showcase_burst_is_one_tile_and_its_preset_steps_to_it(self):
+        showcase = load_showcase()
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            showcase.build_showcase_profile(ROOT, session, held_deletions=12, recently_deleted=True)
+            with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
+                top = "cc0-012"
+                self.assert_burst(db, session / "cache/chitra", top, 10)
+                # No tile more than the pack has, and no frame among the photos to delete.
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' "
+                                            "AND is_hidden = 0").fetchone(), (100,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM pending_deletions JOIN assets "
+                                            "USING (source_id, asset_id) WHERE is_hidden != 0").fetchone(), (0,))
+                grid = [row[0] for row in db.execute(
+                    "SELECT asset_id FROM assets WHERE source_id = 'icloud' AND is_hidden = 0 AND is_deleted = 0 "
+                    "ORDER BY capture_epoch_ms DESC")]
+            # The tile is as many steps along the grid as the preset takes.
+            showcase.build_showcase_profile(ROOT, session / "plain")
+            keys = showcase.burst_keys(session / "plain").split()
+            self.assertEqual(keys[-1], "Return")
+            self.assertEqual(set(keys[:-1]), {"Right"})
+            self.assertEqual(grid[0], "cc0-001")
+            with closing(sqlite3.connect(session / "plain/data/chitra/catalog.db")) as db:
+                plain = [row[0] for row in db.execute(
+                    "SELECT asset_id FROM assets WHERE source_id = 'icloud' AND is_hidden = 0 "
+                    "ORDER BY capture_epoch_ms DESC")]
+            self.assertEqual(plain[len(keys) - 1], top)
+
+    @unittest.skipUnless((ROOT / "fixtures/cc0/manifest.json").is_file(),
+                         "optional CC0 pack excluded from exported source tarballs")
+    @unittest.skipUnless(shutil.which("jpegtran"), "the sample library has a burst only with jpegtran")
+    def test_the_sample_library_has_a_burst(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "demo"
+            subprocess.run([sys.executable, str(ROOT / "tools/demo/build_demo.py"), str(out)],
+                           check=True, capture_output=True)
+            with closing(sqlite3.connect(out / "catalog.db")) as db:
+                top, = db.execute("SELECT asset_id FROM assets WHERE burst_top").fetchone()
+                # Cache entries are relative to the cache folder, whose demo/ is the media folder.
+                db.execute("UPDATE cache_entries SET rel_path = replace(rel_path, 'demo/', 'media/')")
+                self.assert_burst(db, out, top, 6)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM assets WHERE is_hidden = 0").fetchone()[0],
+                                 len(json.loads((out / "manifest.json").read_text())["assets"]))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM cache_entries WHERE tier = 'original' "
+                                            "AND rel_path LIKE 'media/%.jpg' AND cache_key LIKE 'demoor%'").fetchone()[0],
+                                 db.execute("SELECT COUNT(*) FROM masters WHERE item_type = 'image'").fetchone()[0])
+            added = sum(p.stat().st_size for p in (out / "media").glob("*-*-?.jpg") if p.stem.startswith("demo-"))
+            self.assertLess(added, 1_000_000)
 
     def test_the_proposal_preset_proposes_photos_of_the_showcase_on_a_private_bus(self):
         showcase = load_showcase()

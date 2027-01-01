@@ -87,10 +87,12 @@ Include in the handoff or PR:
 Use `./bin/qa shot` to capture clean, reproducible screenshots against the curated
 100-item CC0 media pack ([fixtures/cc0/manifest.json](../fixtures/cc0/manifest.json),
 verified CC0 1.0 with stripped upstream EXIF and checked by
-`scripts/publication_check.py`):
+`scripts/publication_check.py`). One of its photos is also a burst: its other frames
+are crops made when the library is built (`--demo` has one too), with `jpegtran`:
 
 ```bash
 ./bin/qa shot --view grid --theme both                  # dark + light grid shots for PR before/after
+./bin/qa shot --view burst                                # the viewer on the photo that is a burst of ten
 ./bin/qa shot --view viewer --view info --view map      # multiple views in one run
 ./bin/qa shot --view grid --auth paused --theme dark    # simulate paused / attention / offline sync states
 ./bin/qa shot --view grid --lang ar --theme light       # RTL / Danish visual review

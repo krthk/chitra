@@ -31,6 +31,9 @@ import qa_showcase  # noqa: E402  (EXIF, file names and album layout shared with
 from chitra_sync import schema  # noqa: E402
 
 PHOTOS_PER_ALBUM = 6
+# One of the smaller photos near the top of the grid is a burst (#29): the added size stays under 1 MB.
+BURST_PHOTO = "010-morning-latte"
+BURST_FRAMES = 6
 # The owner asked for two Live Photos and one video (#178); these are the smallest clips that
 # still play long enough to notice.
 MOTION_IDS = ("003-kyoto-blossoms-live", "013-alpine-ridge-live", "005-paris-sunset-video")
@@ -107,6 +110,18 @@ def build(out: Path) -> dict:
             db.executemany("INSERT OR REPLACE INTO cache_entries (cache_key, tier, rel_path, size_bytes, "
                            "last_access_epoch_ms) VALUES (?, ?, ?, ?, ?)",
                            [(key, tier, path, size, newest) for key, tier, path, size in entries])
+            # Without jpegtran the library has no burst: a sample isn't worth failing the app's build for.
+            if entry["id"] == BURST_PHOTO and shutil.which("jpegtran"):
+                for frame_id, frame_thumb, frame_original, _, image in qa_showcase.add_burst(
+                        db, asset_id, pack / entry["file"], entry.get("camera", {}), BURST_FRAMES):
+                    name = f"{frame_id}.jpg"
+                    (media / name).write_bytes(image)
+                    db.executemany(
+                        "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        [(key, tier, f"demo/{name}", len(image), newest)
+                         for key, tier in ((frame_thumb, "thumb"), (f"icloud|{frame_id}", "display"),
+                                           (frame_original, "original"))])
             if entry.get("album") in albums:
                 albums[entry["album"]].append((asset_id, capture))
 

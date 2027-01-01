@@ -21,6 +21,13 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 SHARED_ZONE = "SharedSync-CC0-SHOWCASE-0001"
 
+# The photo that is a burst (#29): near the top of the grid, and not one another preset is about.
+BURST_PHOTO = "012-autumn-maple-pebbles"
+BURST_FRAMES = 10
+# Where each other frame is cut from the photo, as a camera moving a little. Multiples of 16, which
+# jpegtran can cut without decoding.
+BURST_CROPS = ((0, 0), (16, 0), (16, 16), (32, 16), (48, 16), (48, 32), (64, 32), (64, 48), (48, 48))
+
 # Omarchy's Catppuccin and Catppuccin Latte palettes, as it ships them, so dark/light
 # PR and documentation screenshots are deterministic across machines and CI.
 THEME_PALETTES: dict[str, str] = {
@@ -72,6 +79,8 @@ VIEW_PRESETS: dict[str, dict] = {
     "months": {"keys": "2", "delay_ms": 1600, "info_open": False, "covers": True},
     "years": {"keys": "1", "delay_ms": 1600, "info_open": False, "covers": True},
     "viewer": {"keys": "Return", "delay_ms": 1500, "info_open": False},
+    # The viewer on the burst: capture_shot steps to it first (burst_keys).
+    "burst": {"keys": "Return", "delay_ms": 1800, "info_open": False, "burst": True},
     "info": {"keys": "Return", "delay_ms": 1700, "info_open": True, "people": True, "details": True},
     "map": {"keys": "P", "delay_ms": 1800, "info_open": False, "covers": True},
     "deletions": {"keys": "", "delay_ms": 1400, "info_open": False, "held_deletions": 12},
@@ -554,6 +563,55 @@ def _asset_filename(idx: int, entry: dict) -> str:
     return f"IMG_{num}.HEIC"
 
 
+def add_burst(db: sqlite3.Connection, asset_id: str, source: Path, camera: dict, frames: int) -> list[tuple]:
+    """Make the photo ``asset_id`` the top of a burst of ``frames``, the others cropped from its file
+    ``source`` and folded under it as sync folds them. Returns (asset_id, thumb_checksum,
+    original_checksum, thumbnail, display image) of each added frame, whose files and cache entries
+    are the caller's to write."""
+    master_id, filename, width, height, thumb_ck, orig_ck, capture_ms = db.execute(
+        "SELECT a.master_id, m.filename, m.width, m.height, m.thumb_checksum, m.original_checksum, a.capture_epoch_ms "
+        "FROM assets a JOIN masters m ON m.source_id = a.source_id AND m.master_id = a.master_id "
+        "WHERE a.source_id = 'icloud' AND a.asset_id = ?", (asset_id,)).fetchone()
+    width, height = width - 64, height - 48
+    burst_id = f"{asset_id}-burst"
+    top = frames // 3  # the picked frame is rarely the first one
+    added = []
+    for n, (x, y) in enumerate(BURST_CROPS[:frames - 1]):
+        # libjpeg-turbo's jpegtran, which Qt depends on: CMake runs this with the stdlib alone.
+        jpeg = subprocess.run(["jpegtran", "-copy", "none", "-optimize", "-crop", f"{width}x{height}+{x}+{y}",
+                               str(source)], check=True, capture_output=True).stdout
+        frame_id = f"{asset_id}-{n + 1}"
+        frame_thumb, frame_orig = f"{thumb_ck}-{n + 1}", f"{orig_ck}-{n + 1}"
+        taken = capture_ms + (n - top + (n >= top)) * 100
+        db.execute(
+            "INSERT INTO masters (source_id, master_id, filename, item_type, width, height, original_checksum, "
+            "thumb_checksum, medium_checksum, resources_json, is_deleted) "
+            "VALUES ('icloud', ?, ?, 'image', ?, ?, ?, ?, '', '{}', 0)",
+            (f"m-{frame_id}", f"{Path(filename).stem}_{n + 1}{Path(filename).suffix}", width, height,
+             frame_orig, frame_thumb))
+        db.execute(
+            "INSERT INTO assets (source_id, asset_id, zone_name, master_id, capture_epoch_ms, tz_offset_sec, "
+            "local_day, added_epoch_ms, is_hidden, latitude, longitude, media_kinds, burst_id) "
+            "SELECT source_id, ?, zone_name, ?, ?, tz_offset_sec, local_day, ?, 2, latitude, longitude, 64, ? "
+            "FROM assets WHERE source_id = 'icloud' AND asset_id = ?",
+            (frame_id, f"m-{frame_id}", taken, taken, burst_id, asset_id))
+        db.execute("INSERT INTO asset_details (source_id, asset_id, burst_flags) VALUES ('icloud', ?, 2)", (frame_id,))
+        added.append((frame_id, frame_thumb, frame_orig, jpeg, inject_synthetic_exif(jpeg, camera)))
+    db.execute("UPDATE assets SET burst_id = ?, burst_top = 1, media_kinds = media_kinds | 64 "
+               "WHERE source_id = 'icloud' AND asset_id = ?", (burst_id, asset_id))
+    db.execute("INSERT INTO asset_details (source_id, asset_id, burst_flags) VALUES ('icloud', ?, 20)", (asset_id,))
+    return added
+
+
+def burst_keys(session: Path) -> str:
+    """The keys that open the burst in the viewer: along the grid, newest first, to its tile."""
+    with closing(sqlite3.connect(session / "data/chitra/catalog.db")) as db:
+        newer, = db.execute(
+            "SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND is_hidden = 0 AND is_deleted = 0 "
+            "AND capture_epoch_ms > (SELECT capture_epoch_ms FROM assets WHERE burst_top)").fetchone()
+    return " ".join(["Right"] * newer + ["Return"])
+
+
 def build_showcase_profile(
     root: Path,
     session: Path,
@@ -691,6 +749,16 @@ def build_showcase_profile(
             if album_name in album_members:
                 album_members[album_name].append((asset_id, capture_ms))
 
+            if entry.get("id") == BURST_PHOTO:
+                for frame_id, frame_ck, _, thumb, display in add_burst(
+                        db, asset_id, src_jpg, entry.get("camera", {}), BURST_FRAMES):
+                    for key, tier, data in ((frame_ck, "thumb", thumb), (f"icloud|{frame_id}", "display", display)):
+                        rel = f"{tier}{'s' if tier == 'thumb' else ''}/cc0/{frame_id}.jpg"
+                        (cache_root / rel).write_bytes(data)
+                        db.execute(
+                            "INSERT INTO cache_entries (cache_key, tier, rel_path, size_bytes, last_access_epoch_ms) "
+                            "VALUES (?, ?, ?, ?, ?)", (key, tier, rel, len(data), max_capture))
+
         if recently_deleted:
             noon = datetime.combine(datetime.now().date(), datetime.min.time()).timestamp() * 1000 + 12 * 3600_000
             picked = [row[0] for row in db.execute(
@@ -792,7 +860,7 @@ def build_showcase_profile(
         # Every few photos, so that the review looks like a library and not like its newest days.
         db.execute(
             "INSERT INTO pending_deletions (source_id, asset_id, held) SELECT 'icloud', asset_id, 1 FROM assets "
-            "WHERE source_id = 'icloud' ORDER BY substr(asset_id, -1), asset_id LIMIT ?",
+            "WHERE source_id = 'icloud' AND is_hidden = 0 ORDER BY substr(asset_id, -1), asset_id LIMIT ?",
             (held_deletions,),
         )
 
@@ -1050,8 +1118,6 @@ def capture_shot(
     offscreen: bool = True,
 ) -> Path:
     preset = VIEW_PRESETS[view]
-    actual_keys = preset["keys"] if keys is None else keys
-    actual_delay = preset["delay_ms"] if delay_ms is None else delay_ms
     output_png.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="chitra-shot-") as tmp:
@@ -1062,6 +1128,12 @@ def capture_shot(
             info_open=bool(preset["info_open"]), held_deletions=preset.get("held_deletions", 0),
             recently_deleted=bool(preset.get("recently_deleted")),
         )
+        actual_keys = preset["keys"] if keys is None else keys
+        actual_delay = preset["delay_ms"] if delay_ms is None else delay_ms
+        if preset.get("burst") and keys is None:
+            actual_keys = burst_keys(session)
+            if delay_ms is None:
+                actual_delay += 300 * actual_keys.count("Right")  # the app presses a key every 300 ms
         env = showcase_environment(session, os.environ, auth=auth, offscreen=offscreen)
         env["OMARCHY_LOOK_SCREENSHOT"] = str(staged_png)
         env["OMARCHY_LOOK_SIZE"] = size
