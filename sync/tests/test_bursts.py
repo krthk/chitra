@@ -544,6 +544,18 @@ class FoldingTests(CatalogCase):
         self.assertGreater(self.catalog.store_bursts("PrimarySync", {"A0": ("B", 20), "A1": ("B", 2)}), 0)
         self.assertEqual(self.tiles(), {"A0": 0, "A1": 2})
 
+    def test_changed_flags_say_whether_a_photo_is_of_the_burst(self) -> None:
+        def of_a_burst() -> list[int]:
+            return [kinds for kinds, in self.sql("SELECT media_kinds FROM assets ORDER BY asset_id")]
+
+        self.catalog.upsert_asset_batch([self.frame("A0", 20), self.frame("A1", 2), self.frame("A2", 0)])
+        self.sql("UPDATE assets SET media_kinds = media_kinds | 2")  # Live Photos too, which stays
+        self.assertGreater(self.catalog.store_bursts("PrimarySync", {"A1": ("B", 0), "A2": ("B", 2)}), 0)
+        self.assertEqual((of_a_burst(), self.tiles()), ([66, 2, 66], {"A0": 0, "A1": 0, "A2": 2}))
+        before = self.revision()
+        self.assertEqual(self.catalog.store_bursts("PrimarySync", {"A1": ("B", 0), "A2": ("B", 2)}), 0)
+        self.assertEqual(self.revision(), before)
+
     def test_the_top_photo_moves_between_two_with_a_tile(self) -> None:
         def top() -> list[tuple[str]]:
             return self.sql("SELECT asset_id FROM assets WHERE burst_top != 0")

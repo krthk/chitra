@@ -1714,8 +1714,10 @@ class SyncDatabase:
         rows = [(burst_id, flags, asset_id, zone_name) for asset_id, (burst_id, flags) in frames.items()]
         with self._write() as cur:
             bursts = {burst_id for burst_id, _ in frames.values()}.union(_bursts_of(cur, list(frames)))
-            cur.executemany("UPDATE assets SET burst_id = ?1 WHERE source_id = 'icloud' AND asset_id = ?3"
-                            " AND zone_name = ?4 AND burst_id != ?1", rows)
+            # The burst bit of media_kinds is whether there are flags (MEDIA_BURST in records.py).
+            cur.executemany("UPDATE assets SET burst_id = ?1, media_kinds = (media_kinds & ~64) | (?2 != 0) * 64"
+                            " WHERE source_id = 'icloud' AND asset_id = ?3 AND zone_name = ?4"
+                            " AND (burst_id != ?1 OR (media_kinds & 64 != 0) != (?2 != 0))", rows)
             changed = max(0, cur.rowcount)  # -1 for no rows
             cur.executemany("INSERT INTO asset_details (source_id, asset_id, burst_flags)"
                             " SELECT source_id, asset_id, ?2 FROM assets WHERE source_id = 'icloud' AND asset_id = ?3"
