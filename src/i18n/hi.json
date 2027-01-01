@@ -299,10 +299,12 @@
   "Back to Favorites": "पसंदीदा पर वापस जाएँ",
   "Back to Places": "स्थान पर वापस जाएँ",
   "Back to photo": "फ़ोटो पर वापस जाएँ",
+  "Best": "सर्वश्रेष्ठ",
   "Best %Ln matches": {
     "one": "सबसे अच्छा %Ln परिणाम",
     "other": "सबसे अच्छे %Ln परिणाम"
   },
+  "Best matches": "सबसे अच्छे मिलान",
   "Both Libraries": "दोनों लाइब्रेरी",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "one": "%Ln फ़ोटो ऑफ़लाइन देखें। इस कंप्यूटर खाते का इस्तेमाल करने वाला कोई भी व्यक्ति उसे अब भी देख सकता है।",
@@ -711,6 +713,7 @@
   "Months": "महीने",
   "Months run from 1 to 12": "महीने 1 से 12 तक होते हैं",
   "More": "अधिक",
+  "More matches": "अन्य मिलान",
   "Most Photos": "सर्वाधिक फ़ोटो",
   "Move %1 to Recently Deleted?": "%1 को हाल ही में डिलीट किए गए में भेजें?",
   "Move %Ln photos to Recently Deleted?": {
@@ -746,6 +749,7 @@
   "No Shared Library photos here": "यहाँ शेयर की गई लाइब्रेरी की कोई फ़ोटो नहीं है",
   "No app chooser is available, so %1 was sent to its default app.": "कोई ऐप चयनकर्ता उपलब्ध नहीं है, इसलिए %1 को उसके डिफ़ॉल्ट ऐप में भेजा गया।",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "कोई ऐप चयनकर्ता उपलब्ध नहीं है। xdg-desktop-portal और अपने डेस्कटॉप के लिए बैकएंड (जैसे xdg-desktop-portal-gtk या xdg-desktop-portal-kde) इंस्टॉल करें, फिर पुनः प्रयास करें।",
+  "No clear match. These photos come closest.": "कोई स्पष्ट मिलान नहीं। ये फ़ोटो सबसे करीब हैं।",
   "No deletions to review": "समीक्षा के लिए कोई डिलीशन नहीं",
   "No favorite photos yet": "अभी तक कोई पसंदीदा फ़ोटो नहीं है",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "कोई फ़ाइल चयनकर्ता उपलब्ध नहीं है। xdg-desktop-portal और अपने डेस्कटॉप के लिए बैकएंड (जैसे xdg-desktop-portal-gtk या xdg-desktop-portal-kde) इंस्टॉल करें, फिर पुनः प्रयास करें।",

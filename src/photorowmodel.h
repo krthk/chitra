@@ -89,8 +89,8 @@ class PhotoRowModel : public QAbstractListModel {
     // timeline shows read them, as the buckets made its width feed back into itself through the column count.
     Q_PROPERTY(int monthBucketCount READ monthBucketCount NOTIFY bucketCountsChanged)
     Q_PROPERTY(int yearBucketCount READ yearBucketCount NOTIFY bucketCountsChanged)
-    // The groups below a search's own photos, for the timeline's last stops, each {day, title, count}: kPartialDay or
-    // kNearbyDay, its heading and how many.
+    // The groups below a search's own photos, for the timeline's last stops, each {day, name, stop, title, count}: kBestDay
+    // and the rest, "Best", "More", "Partial" or "Nearby", that as the stop says it, its heading and how many.
     Q_PROPERTY(QVariantList groupsBelow READ groupsBelow NOTIFY bucketCountsChanged)
 
 public:
@@ -189,8 +189,8 @@ public:
     // Undated photos never match; -1 when the view has no dated photo. Reads only the day
     // skeleton, so it answers before a startup load has finished.
     int indexOnOrAfterDay(int localDay, bool *earlier = nullptr) const;
-    // The local_day of a photo from the day skeleton, loaded or not; 0 when out of range, kPartialDay or
-    // kNearbyDay for one below a search's own.
+    // The local_day of a photo from the day skeleton, loaded or not; 0 when out of range, the group's (kBestDay and the
+    // rest) for one below a search's own.
     Q_INVOKABLE int localDayAt(int flatIndex) const;
     // Linear scan; prefer findAsset.
     Q_INVOKABLE int indexForKey(const QString &compositeKey) const;
@@ -273,6 +273,9 @@ private:
     // How many days there are, without the groups below.
     int dayCount() const;
     QString sectionLabel(const CatalogSnapshot &snap, int localDay) const;
+    // Whether there is a timeline for the groups below: beside days, or when a check made them of the ranking itself
+    // (#994). Else a ranking has none, and they only have their headings.
+    bool hasStopsBelow() const { return m_snap && !m_snap->below.isEmpty() && (!m_snap->ranked || m_snap->below.first().localDay > kPartialDay); }
     void applyDenseUpdate(SnapshotPtr next, int firstChangedDay);
     void rebuildBuckets();
     QString formatDayLabel(int localDay) const;

@@ -299,10 +299,12 @@
   "Back to Favorites": "Tilbage til Favoritter",
   "Back to Places": "Tilbage til Steder",
   "Back to photo": "Tilbage til foto",
+  "Best": "Bedst",
   "Best %Ln matches": {
     "one": "Bedste resultat",
     "other": "De bedste %Ln resultater"
   },
+  "Best matches": "Bedste match",
   "Both Libraries": "Begge biblioteker",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "one": "Se %Ln foto offline. Alle, der bruger denne computerkonto, kan stadig se det.",
@@ -711,6 +713,7 @@
   "Months": "Måneder",
   "Months run from 1 to 12": "Måneder går fra 1 til 12",
   "More": "Mere",
+  "More matches": "Flere match",
   "Most Photos": "Flest fotos",
   "Move %1 to Recently Deleted?": "Flyt %1 til Senest slettet?",
   "Move %Ln photos to Recently Deleted?": {
@@ -746,6 +749,7 @@
   "No Shared Library photos here": "Ingen fotos fra det delte bibliotek her",
   "No app chooser is available, so %1 was sent to its default app.": "Der er ingen appvælger, så %1 blev sendt til sin standardapp.",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Der er ingen appvælger. Installer xdg-desktop-portal og en backend til dit skrivebord, fx xdg-desktop-portal-gtk eller xdg-desktop-portal-kde, og prøv så igen.",
+  "No clear match. These photos come closest.": "Intet klart match. Disse fotos kommer tættest på.",
   "No deletions to review": "Ingen sletninger at gennemse",
   "No favorite photos yet": "Ingen favoritfotos endnu",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Der er ingen filvælger. Installer xdg-desktop-portal og en backend til dit skrivebord, fx xdg-desktop-portal-gtk eller xdg-desktop-portal-kde, og prøv så igen.",

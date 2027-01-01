@@ -299,10 +299,12 @@
   "Back to Favorites": "Zurück zu Favoriten",
   "Back to Places": "Zurück zu Orte",
   "Back to photo": "Zurück zum Foto",
+  "Best": "Beste",
   "Best %Ln matches": {
     "one": "Bester Treffer",
     "other": "Die besten %Ln Treffer"
   },
+  "Best matches": "Beste Treffer",
   "Both Libraries": "Beide Mediatheken",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "one": "%Ln Foto offline ansehen. Wer dieses Benutzerkonto verwendet, kann es weiterhin sehen.",
@@ -711,6 +713,7 @@
   "Months": "Monate",
   "Months run from 1 to 12": "Monate gehen von 1 bis 12",
   "More": "Mehr",
+  "More matches": "Weitere Treffer",
   "Most Photos": "Meiste Fotos",
   "Move %1 to Recently Deleted?": "%1 in „Zuletzt gelöscht“ bewegen?",
   "Move %Ln photos to Recently Deleted?": {
@@ -746,6 +749,7 @@
   "No Shared Library photos here": "Hier sind keine Fotos aus der geteilten Mediathek",
   "No app chooser is available, so %1 was sent to its default app.": "Keine App-Auswahl verfügbar, daher wurde %1 an die Standard-App übergeben.",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Keine App-Auswahl verfügbar. Installiere xdg-desktop-portal und ein Backend für deinen Desktop, z. B. xdg-desktop-portal-gtk oder xdg-desktop-portal-kde, und versuche es erneut.",
+  "No clear match. These photos come closest.": "Kein eindeutiger Treffer. Diese Fotos kommen am nächsten.",
   "No deletions to review": "Keine Löschungen zu prüfen",
   "No favorite photos yet": "Noch keine Favoriten",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Keine Dateiauswahl verfügbar. Installiere xdg-desktop-portal und ein Backend für deinen Desktop, z. B. xdg-desktop-portal-gtk oder xdg-desktop-portal-kde, und versuche es erneut.",

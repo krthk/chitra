@@ -240,9 +240,11 @@
   "Back to Favorites": "즐겨찾기로 돌아가기",
   "Back to Places": "장소로 돌아가기",
   "Back to photo": "사진으로 돌아가기",
+  "Best": "최적",
   "Best %Ln matches": {
     "other": "상위 %Ln개 결과"
   },
+  "Best matches": "가장 일치하는 항목",
   "Both Libraries": "두 보관함 모두",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "other": "사진 %Ln장을 오프라인에서 탐색합니다. 이 컴퓨터 계정을 사용하는 사람은 계속 볼 수 있습니다."
@@ -618,6 +620,7 @@
   "Months": "월별",
   "Months run from 1 to 12": "월은 1부터 12까지입니다",
   "More": "더 보기",
+  "More matches": "기타 일치 항목",
   "Most Photos": "사진 많은순",
   "Move %1 to Recently Deleted?": "%1 항목을 최근 삭제된 항목으로 이동할까요?",
   "Move %Ln photos to Recently Deleted?": {
@@ -651,6 +654,7 @@
   "No Shared Library photos here": "여기에 공유 보관함 사진이 없습니다",
   "No app chooser is available, so %1 was sent to its default app.": "사용할 수 있는 앱 선택기가 없어 %1 파일을 기본 앱으로 보냈습니다.",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "사용할 수 있는 앱 선택기가 없습니다. xdg-desktop-portal 및 데스크톱용 백엔드(예: xdg-desktop-portal-gtk 또는 xdg-desktop-portal-kde)를 설치한 다음 다시 시도하세요.",
+  "No clear match. These photos come closest.": "확실히 일치하는 사진이 없습니다. 가장 비슷한 사진입니다.",
   "No deletions to review": "검토할 삭제 항목 없음",
   "No favorite photos yet": "즐겨찾기한 사진이 아직 없습니다",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "사용할 수 있는 파일 선택기가 없습니다. xdg-desktop-portal 및 데스크톱용 백엔드(예: xdg-desktop-portal-gtk 또는 xdg-desktop-portal-kde)를 설치한 다음 다시 시도하세요.",

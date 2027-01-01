@@ -358,11 +358,13 @@
   "Back to Favorites": "Volver a Favoritos",
   "Back to Places": "Volver a Lugares",
   "Back to photo": "Volver a la foto",
+  "Best": "Mejores",
   "Best %Ln matches": {
     "one": "Mejor resultado",
     "many": "Los %Ln mejores resultados",
     "other": "Los %Ln mejores resultados"
   },
+  "Best matches": "Mejores coincidencias",
   "Both Libraries": "Ambas fototecas",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "one": "Consulta %Ln foto sin conexión. Cualquiera que use esta cuenta del equipo podrá seguir viéndola.",
@@ -804,6 +806,7 @@
   "Months": "Meses",
   "Months run from 1 to 12": "Los meses van del 1 al 12",
   "More": "Más",
+  "More matches": "Más coincidencias",
   "Most Photos": "Más fotos",
   "Move %1 to Recently Deleted?": "¿Mover %1 a Eliminado?",
   "Move %Ln photos to Recently Deleted?": {
@@ -841,6 +844,7 @@
   "No Shared Library photos here": "No hay fotos de la fototeca compartida aquí",
   "No app chooser is available, so %1 was sent to its default app.": "No hay ningún selector de aplicaciones disponible, así que %1 se envió a su aplicación predeterminada.",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "No hay ningún selector de aplicaciones disponible. Instala xdg-desktop-portal y un backend para tu escritorio, como xdg-desktop-portal-gtk o xdg-desktop-portal-kde, e inténtalo de nuevo.",
+  "No clear match. These photos come closest.": "Ninguna coincidencia clara. Estas fotos son las que más se acercan.",
   "No deletions to review": "No hay eliminaciones que revisar",
   "No favorite photos yet": "Aún no hay fotos favoritas",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "No hay ningún selector de archivos disponible. Instala xdg-desktop-portal y un backend para tu escritorio, como xdg-desktop-portal-gtk o xdg-desktop-portal-kde, e inténtalo de nuevo.",

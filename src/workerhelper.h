@@ -36,6 +36,7 @@ public:
     // Loads the model before the first question is known, if no helper runs. Why it can't is for that question to hear.
     void startEarly(const indexworker::Command &command);
     void stop() { m_wanted.reset(); } // no answer will come; the helper stays
+    void end(); // nor does the helper stay, until it is asked again
 
 signals:
     void answered(const QByteArray &json); // the line the worker printed

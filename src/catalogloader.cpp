@@ -21,17 +21,15 @@ bool readPhotos(const CatalogDb &db, const CatalogFilter &filter, CatalogSnapsho
         return !cancelled();
     };
     bool read = db.streamGridAssets(filter, -1, add);
-    const auto addBelow = [&](const SearchHitsPtr &hits, int *from) {
-        if (!read || !hits)
-            return;
-        *from = into->size();
-        CatalogFilter below = filter;
-        below.hits = hits;
-        read = db.streamGridAssets(below, -1, add);
-    };
     if (filter.hits) {
-        addBelow(filter.hits->partial, &into->partialFrom);
-        addBelow(filter.hits->nearby, &into->nearbyFrom);
+        for (const SearchHits::Group &group : filter.hits->below) {
+            if (!read)
+                break;
+            into->beginBelow(group.day);
+            CatalogFilter below = filter;
+            below.hits = group.hits;
+            read = db.streamGridAssets(below, -1, add);
+        }
         into->nearbyTown = filter.hits->nearbyTown;
     }
     into->text.squeeze();

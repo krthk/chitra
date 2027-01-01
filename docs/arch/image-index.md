@@ -316,8 +316,8 @@ Its life, one question at a time and what happens when it breaks are the rules o
 ## The reader (#994)
 
 A second model looks at a photo and a question together and says how likely the one answers the other, p(yes). It is far
-surer than the vectors above, and far slower, so it is for the first results of a search. Only [`chitra search --check` and
-the MCP server](#who-asks-it) ask it, the window doesn't yet, and nothing in the app gets it ready: these are the worker's
+surer than the vectors above, and far slower, so it is for the first results of a search. [`chitra search --check` and
+the MCP server](#who-asks-it) ask it. [The window](#the-check-in-the-window-994) can, but nothing turns that on yet, and nothing in the app gets it ready: these are the worker's
 commands for it. `share/index/chitra_reader.py`, beside the worker, writes its file and runs
 it; only `reader get` and `check` import that, so the other commands load nothing for it.
 
@@ -381,7 +381,7 @@ weights that are on the disk already, and says how.
 `chitra search --text … --check` and `check` of the MCP `search` tool. `CheckHelper` (`src/workerhelper.*`) runs `check --serve`
 by the rules of [the description helper](#the-description-helper-561), of which the two share all but the question and what
 counts as an answer: one p or null for each photo asked about. An answer with a null isn't remembered, as that photo's
-image may arrive. `WorkerHelper::startEarly()` loads the model before the first question is known; nothing uses it yet.
+image may arrive. `WorkerHelper::startEarly()` loads the model before the first question is known, for the window.
 `chitra mcp` keeps one for the next searches. `chitra search` has one for its single question, so that
 a worker that hangs is given up on after 60 seconds, and all its processes end: `check` is a `uv` within a `uv`.
 
@@ -526,7 +526,8 @@ selection, viewer, Info and export every view has. `SearchController` is created
    preposition, by the rule a town is read by. A name that `SearchNames` has a place for has photos there.
    Of the others only a country, a group or a city of the map's largest size class is named, never a state or a smaller
    town, whose names are often words. The photos are asked first (`Catalog::absentPlaceCalled`): the names can be of
-   before a sync. The search itself doesn't change. Over the photos shows one line: this, else the photos without a location, else the faces' note.
+   before a sync. The search itself doesn't change. Over the photos shows one line: this, else the photos without a location, else the faces' note. That a check confirmed nothing
+   comes before them all, and only the line with Show stays below it.
 
 **The old photos stay until that first part arrives**: view, layout and photos switch in one turn.
 Until then they are inert (`win.photosInert` in `Main.qml`, #911): a MouseArea over the grid takes the buttons but not the
@@ -540,7 +541,7 @@ generation, so what still arrives is dropped. A failure shows as a search withou
 `SearchState.qml` says why.
 
 With a description or a photo to be like the snapshot is `ranked`: the best 200 in rank order, as one group without a
-day, which the row model lays out dense and without the timeline. `gridGranularity` reads
+day, which the row model lays out dense and without the timeline ([a checked one](#the-check-in-the-window-994) has groups). `gridGranularity` reads
 `all` for as long as it is shown; the user's own choice is untouched. Without one, the photos
 go by date like any view.
 
@@ -598,9 +599,8 @@ opens, and about 110 ms for the first word typed, off the GUI thread.
 
 **Partial matches** (#992). `Catalog::find` asks for each part that the words have (`IndexReader::partialParts`) with the
 same filters and order, and appends them as `Found::partial`: first every word apart, then all but one.
-`SearchHits::partial` and the snapshot's `partialFrom` hold them as one group below the search's own photos
-(`kPartialDay`), in the way described next for the photos around a town, which come after them and always match
-exactly. `Catalog::search`, for the command line and MCP, goes on with them where the page's exact ones end: each is
+They are one group below the search's own photos (`kPartialDay`), in the way described next for the photos around a town,
+which come after them and always match exactly. `Catalog::search`, for the command line and MCP, goes on with them where the page's exact ones end: each is
 `partial`, `total` counts both and `partial_total` them alone.
 
 **Photos around a town** (#894). `Catalog::find` is what the field asks: the photos `match` finds, and when every place
@@ -612,16 +612,18 @@ They are ordered by how far the town each is named after is from the closest sea
 a description by its scores, with the same floor and at most 200 of their own. `matchByDate` for the photos of Solvang
 takes 1 ms and `find` 4 ms in a library of 300k; for a city with 37,000 photos and 73,000 more around it, 35 and 210 ms.
 
-`SearchHits::nearby` holds them, and the snapshot shows them after its own photos, from `nearbyFrom` on, as one last
-`DayGroup` of the day `kNearbyDay` (-2, after `kPartialDay`, -1, so days stay strictly decreasing): a heading ("Near Solvang", or "Nearby" for
-several towns) in every layout, also the dense one, which has no others. Its photos are in the search's order, not by
+**Groups below.** `SearchHits::below` lists the groups of a search in the order shown, and `CatalogSnapshot::below` has each
+as a `DayGroup` after the search's own photos, with a day below 0 in place of a date: `kBestDay` and `kMoreDay` of
+[a check](#the-check-in-the-window-994), `kPartialDay`, `kNearbyDay`, from -1 down, so days stay strictly decreasing. An empty one isn't there. A group has a heading
+("Near Solvang", or "Nearby" for several towns) in every layout, also the dense one, which has no others. Its photos are in the search's order, not by
 date, so months, the timeline's years, Go to Date and selecting a day leave the group out, and `findAsset` looks for one of them
 in `belowByDate`. A search that finds only photos below is `ranked`: it has no days to show. The Years and Months
 layouts show the town's own. The shelf's years and dates are of the town's own too, but its people are counted in both
 parts, as both are on screen: a count for a city takes about 360 ms in place of 170, for Solvang 113 in place of 110.
 
 The timeline has a last stop for each group below (`StopsBelow` in `TimelineRail.qml`, #915), and shows for one month when
-there is one. `PhotoRowModel::groupsBelow` says what they are of. An `activeYear` below 0 in `Main.qml` is the group's day:
+there is one. `PhotoRowModel::groupsBelow` says what they are of. A ranking has no years, and stops only when it was checked
+and has two groups or more. An `activeYear` below 0 in `Main.qml` is the group's day:
 the view's top is there, or its focused photo is, as after a jump to a group too short to come to the top.
 From Years and Months the stop opens the last tile layout.
 
@@ -640,6 +642,33 @@ A search is one step of the history however often it changes. One opened from a 
 a person (`SearchController::open`: its people, its town, those similar to it) is a step of its own, also over results. The grid it began from is parked
 (its snapshot, kept only while the search is open), so `Esc` puts it back at once on the same row
 even at 300k photos, and then reads what the catalog reported meanwhile.
+
+### The check in the window (#994)
+
+`SearchController::setChecking()` turns it on. It is off, nothing sets it yet, and then a search does nothing of this. On, a
+description's ranked photos wait for [the reader](#the-reader-994) before they are shown:
+
+1. The thread that prepares the description helper's command prepares the checker's too. `CheckHelper` starts with the search, so its
+   model loads while the photos are found. If the checker can't be started the search goes on without.
+2. What was found is held in `m_unchecked`, and the first 20 of its own photos are asked about. The photos of before stay on
+   screen, under "Searching…", so nothing that is shown changes its order. Without a photo of its own nothing is
+   asked: partial matches and photos around a town aren't checked.
+3. The confirmed photos, in the order of `confirmedPlaces`, are the group **Best matches**, and the others **More matches**, as they
+   were. The groups of every search follow. None confirmed: the list as it was found, and a line that says so
+   (`SearchResult::confirmed` is 0). If no image of the 20 was here to look at, there is no line either (-1, as without a check).
+   The bar's "Best 200 matches" is for a list without these two groups.
+
+It waits for 6 seconds at most (`kCheckWait`, a single-shot timer that runs only then). After that, or when the check
+fails, the list is shown as it was found, with no message, and Diagnostics gets "Search not checked after … ms: …"; a usage
+recording has that line too, and one for each check that was answered. A newer search, `Esc`, leaving and closing end the
+check with the search.
+
+After two checks in a row without an answer (too slow, or failed), or at once if the reader isn't there, no search is checked
+until the switch is turned off and on or the app restarts. An answer starts the count again; a full GPU and a check that was dropped don't count.
+
+A search that an index run has start over (`runAgain()`) does so at once if it waits for its check, so it waits for one. The same
+search again asks the same question, which the helper remembers. Going back to a search, or a
+sync, shows its result as it is, without another check.
 
 ## People in the app (#466)
 

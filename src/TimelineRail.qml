@@ -23,8 +23,10 @@ FocusScope {
     property bool photosOnly: false
     property real surfaceScale: 1.0
     // The groups below a search's own photos, which aren't by date: the last stops, below the years (#915). Each is a
-    // {day, title, count}, and the active one's day is activeYear.
+    // {day, name, stop, title, count}, and the active one's day is activeYear. There are no years beside those of a
+    // ranking (#994), so nothing to show in another style.
     property var groupsBelow: []
+    readonly property bool hasYears: yearBuckets.length > 0
 
     signal jumpToYearMonthRequested(int year, int month, string label)
     signal jumpToYearRequested(int year)
@@ -32,7 +34,7 @@ FocusScope {
     signal toggleStyleRequested()
     signal toggleHeatmapPinnedRequested()
 
-    readonly property bool isHeatmap: timelineStyle === "heatmap"
+    readonly property bool isHeatmap: timelineStyle === "heatmap" && hasYears
     readonly property int ribbonWidth: Math.round(76 * (1 + (surfaceScale - 1) * 0.65))
     readonly property int heatmapCompactWidth: Math.round(58 * (1 + (surfaceScale - 1) * 0.5))
     readonly property int heatmapExpandedWidth: Math.round(178 * (1 + (surfaceScale - 1) * 0.75))
@@ -685,16 +687,15 @@ FocusScope {
     component StopsBelow: Repeater {
         id: stopsBelow
         required property bool shown
-        model: [-1, -2] // kPartialDay, kNearbyDay
+        model: ["Best", "More", "Partial", "Nearby"] // the names PhotoRowModel::groupsBelow has
         delegate: Loader {
             id: stopBelow
-            required property int modelData
-            readonly property var group: root.groupsBelow.find(group => group.day === modelData)
+            required property string modelData
+            readonly property var group: root.groupsBelow.find(group => group.name === modelData)
             readonly property string title: group?.title ?? ""
             readonly property int count: group?.count ?? 0
-            readonly property bool partial: modelData === -1
-            readonly property string stopName: partial ? "timelinePartial" : "timelineNearby"
-            readonly property bool current: root.activeYear === modelData
+            readonly property string stopName: "timeline" + modelData
+            readonly property bool current: count > 0 && root.activeYear === group.day
 
             active: stopsBelow.shown && count > 0
             visible: active
@@ -714,7 +715,7 @@ FocusScope {
 
                     function activate() {
                         root.selectDecadeForJump(-1)
-                        root.jumpToGroupBelowRequested(stopBelow.modelData)
+                        root.jumpToGroupBelowRequested(stopBelow.group.day)
                     }
                     function scrub() {
                         root.showCallout(bandBelow, stopBelow.title, stopBelow.count)
@@ -750,7 +751,7 @@ FocusScope {
                         elide: Text.ElideRight
                         fontSizeMode: Text.HorizontalFit
                         minimumPixelSize: 8
-                        text: stopBelow.partial ? qsTr("Partial") : qsTr("Nearby")
+                        text: stopBelow.group?.stop ?? ""
                         font.pixelSize: root.yearLabelPx
                         font.bold: bandBelow.lit
                         color: bandBelow.lit ? theme.accent : theme.colors.muted
@@ -981,6 +982,7 @@ FocusScope {
             // Compact top style toggle button (Fisheye -> Heatmap)
             RailToggle {
                 objectName: "timelineStyleToggle"
+                visible: root.hasYears
                 Layout.fillWidth: true
                 Layout.fillHeight: false
                 Layout.preferredHeight: 22
@@ -994,7 +996,7 @@ FocusScope {
             // Flat years view when all populated years fit comfortably in the rail.
             ColumnLayout {
                 id: fisheyeYearsCol
-                visible: !root.decadeCollapsed
+                visible: root.hasYears && !root.decadeCollapsed
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 2
@@ -1219,6 +1221,11 @@ FocusScope {
             }
 
             StopsBelow { shown: !root.isHeatmap }
+
+            Item { // without years, the stops are at the top
+                visible: !root.hasYears
+                Layout.fillHeight: true
+            }
         }
     }
 

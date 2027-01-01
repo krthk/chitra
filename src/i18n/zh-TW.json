@@ -240,9 +240,11 @@
   "Back to Favorites": "返回喜好項目",
   "Back to Places": "返回地點",
   "Back to photo": "返回照片",
+  "Best": "最佳",
   "Best %Ln matches": {
     "other": "最相符的 %Ln 張"
   },
+  "Best matches": "最符合的照片",
   "Both Libraries": "兩個圖庫",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "other": "可離線瀏覽 %Ln 張照片。使用這個電腦帳號的任何人仍可看到它們。"
@@ -618,6 +620,7 @@
   "Months": "月",
   "Months run from 1 to 12": "月份範圍為 1 到 12",
   "More": "更多",
+  "More matches": "其他符合的照片",
   "Most Photos": "照片最多",
   "Move %1 to Recently Deleted?": "要將 %1 移至「最近刪除」嗎？",
   "Move %Ln photos to Recently Deleted?": {
@@ -651,6 +654,7 @@
   "No Shared Library photos here": "這裡沒有共享圖庫的照片",
   "No app chooser is available, so %1 was sent to its default app.": "沒有可用的應用程式選擇器，已將 %1 交給預設應用程式。",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "沒有可用的應用程式選擇器。請安裝 xdg-desktop-portal 以及適用於您桌面的後端（例如 xdg-desktop-portal-gtk 或 xdg-desktop-portal-kde），然後再試一次。",
+  "No clear match. These photos come closest.": "沒有明確符合的照片。這些照片最接近。",
   "No deletions to review": "沒有要檢視的刪除項目",
   "No favorite photos yet": "尚無喜好照片",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "沒有可用的檔案選擇器。請安裝 xdg-desktop-portal 以及適用於您桌面的後端（例如 xdg-desktop-portal-gtk 或 xdg-desktop-portal-kde），然後再試一次。",

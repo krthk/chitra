@@ -15,6 +15,7 @@
 #include <memory>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 #include "photokeys.h"
 #include "types.h"
@@ -151,10 +152,13 @@ struct GridPhotos {
     void add(const LightAsset &a); // without the flags only the grid keeps
 };
 
-// DayGroup::localDay of the groups below a search's own photos: those that match the words only in part (#992), and last those
-// taken around a town (#894). They come after every day, also after 0, the photos without a date.
-constexpr int kPartialDay = -1;
-constexpr int kNearbyDay = -2;
+// DayGroup::localDay of the groups below a search's own photos. They come after every day, also after 0, the photos without
+// a date, and in this order: the two that a checked ranking is made of (#994), which has no photos of its own, those that
+// match the words only in part (#992), and those taken around a town (#894).
+constexpr int kBestDay = -1;
+constexpr int kMoreDay = -2;
+constexpr int kPartialDay = -3;
+constexpr int kNearbyDay = -4;
 
 struct DayGroup {
     int localDay = 0;
@@ -201,11 +205,13 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
 struct SearchHits {
     PhotoKeys keys;      // best first, or newest first
     bool ranked = false; // in that order and without days, not by date
-    // Below them, each under a heading of its own and in this order: the photos that match the words only in part (#992), and
-    // those taken around the town (#894). Null: none.
-    std::shared_ptr<const SearchHits> partial;
-    std::shared_ptr<const SearchHits> nearby;
-    QString nearbyTown; // of the heading; empty: there are several
+    // Below them, each under a heading of its own, by decreasing day (kBestDay and the rest). None has groups itself.
+    struct Group {
+        int day = 0;
+        std::shared_ptr<const SearchHits> hits;
+    };
+    std::vector<Group> below;
+    QString nearbyTown; // of kNearbyDay's heading; empty: there are several
 };
 using SearchHitsPtr = std::shared_ptr<const SearchHits>;
 
@@ -291,9 +297,8 @@ struct CatalogCounts {
 
 // items' size is the total of photos; those at >= loaded are placeholders.
 struct CatalogSnapshot : GridPhotos {
-    // Strictly decreasing localDay; a ranked snapshot is one group, of day 0. After either, the photos of a search's
-    // SearchHits::partial are one of kPartialDay and those of SearchHits::nearby one of kNearbyDay, whatever days they
-    // were taken on: the groups below.
+    // Strictly decreasing localDay; a ranked snapshot is one group, of day 0. After either come `below`, whatever days their
+    // photos were taken on.
     QVector<DayGroup> days;
     bool ranked = false;      // items are in a search's order (complete from the start), not by date
     int loaded = 0;           // items[0, loaded) carry data (startup fills the rest in chunks)
@@ -302,18 +307,19 @@ struct CatalogSnapshot : GridPhotos {
     // there, none of its photos' edits changed, though a snapshot cut from another can't know their hash (#864).
     qint64 revision = 0;
 
-    int partialFrom = -1;     // where each of these begins in items, up to the next or the end; -1: none
-    int nearbyFrom = -1;
+    QVector<DayGroup> below;  // the groups of SearchHits::below that have photos
     QString nearbyTown;       // SearchHits::nearbyTown
-    QVector<int> belowByDate; // the indices of both in grid order, to find one by when it was taken
+    QVector<int> belowByDate; // the indices of their photos in grid order, to find one by when it was taken
 
     bool fullyLoaded() const { return loaded >= items.size(); }
     // How many photos come before those: all, mostly. And how many of `days` do.
-    int ownCount() const { return partialFrom >= 0 ? partialFrom : nearbyFrom >= 0 ? nearbyFrom : size(); }
-    int ownDayCount() const { return int(days.size()) - (partialFrom >= 0) - (nearbyFrom >= 0); }
+    int ownCount() const { return below.isEmpty() ? size() : below.first().first; }
+    int ownDayCount() const { return int(days.size() - below.size()); }
 
-    // Rebuilds days from items' localDay (items must already be grouped by day, unless ranked), partialFrom and
-    // nearbyFrom, with belowByDate. No photo of its own at either: there are none.
+    // The photos added from here on are of this group, after those of the groups before it.
+    void beginBelow(int day) { below.push_back({day, size(), 0}); }
+    // Rebuilds days from items' localDay (items must already be grouped by day, unless ranked) and where the groups below
+    // begin, with belowByDate. Groups without a photo are dropped.
     void rebuildDays();
     // Days from (localDay, count) pairs in grid order; items are sized to the total.
     void setSkeleton(const QVector<QPair<int, int>> &dayCounts);

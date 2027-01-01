@@ -417,12 +417,14 @@
   "Back to Favorites": "Назад в «Избранное»",
   "Back to Places": "Назад в «Места»",
   "Back to photo": "Назад к фото",
+  "Best": "Лучшие",
   "Best %Ln matches": {
     "one": "%Ln лучший результат",
     "few": "%Ln лучших результата",
     "many": "%Ln лучших результатов",
     "other": "%Ln лучших результата"
   },
+  "Best matches": "Лучшие совпадения",
   "Both Libraries": "Обе медиатеки",
   "Browse %Ln photos offline. Anyone who uses your account on this computer can still see them.": {
     "one": "Просмотр %Ln фото офлайн. Его по-прежнему увидит любой, кто пользуется этой учётной записью компьютера.",
@@ -897,6 +899,7 @@
   "Months": "Месяцы",
   "Months run from 1 to 12": "Месяцы — от 1 до 12",
   "More": "Ещё",
+  "More matches": "Другие совпадения",
   "Most Photos": "Больше всего фото",
   "Move %1 to Recently Deleted?": "Переместить %1 в «Недавно удалённые»?",
   "Move %Ln photos to Recently Deleted?": {
@@ -936,6 +939,7 @@
   "No Shared Library photos here": "Здесь нет фото из общей медиатеки",
   "No app chooser is available, so %1 was sent to its default app.": "Диалог выбора приложения недоступен, поэтому файл %1 передан приложению по умолчанию.",
   "No app chooser is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Диалог выбора приложения недоступен. Установите xdg-desktop-portal и бэкенд для вашего окружения рабочего стола, например xdg-desktop-portal-gtk или xdg-desktop-portal-kde, затем повторите попытку.",
+  "No clear match. These photos come closest.": "Явных совпадений нет. Эти фото ближе всего.",
   "No deletions to review": "Нет удалений для просмотра",
   "No favorite photos yet": "Избранных фото пока нет",
   "No file picker is available. Install xdg-desktop-portal and a backend for your desktop, such as xdg-desktop-portal-gtk or xdg-desktop-portal-kde, then try again.": "Диалог выбора файлов недоступен. Установите xdg-desktop-portal и бэкенд для вашего окружения рабочего стола, например xdg-desktop-portal-gtk или xdg-desktop-portal-kde, затем повторите попытку.",

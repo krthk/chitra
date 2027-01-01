@@ -67,6 +67,109 @@ static bool waitForChain(const QTemporaryDir &dir, const SearchWorker &worker, Q
     return SearchWorker::parentOf(chain->at(2)) == chain->at(1) && SearchWorker::parentOf(chain->at(1)) == chain->at(0);
 }
 
+// A library of 30 photos, 25 of which are found for every description, and a window on it whose best matches are checked.
+struct CheckedLibrary {
+    QTemporaryDir dir;
+    chitra::Backend::Options opts = backendOptions(dir);
+    QVector<SyncRow> rows;
+    std::unique_ptr<SearchWorker> worker;
+    std::unique_ptr<chitra::Backend> backend;
+    QList<int> ranking; // rows, best first
+    QDate today{2026, 6, 1};
+
+    bool make() {
+        opts.today = [this] { return today; };
+        rows = syncRows("s", QDate(2025, 1, 30), 30, 1);
+        if (!QDir().mkpath(opts.dataDir) || !seedICloudCatalog(QDir(opts.dataDir).filePath("catalog.db"), rows))
+            return false;
+        worker = std::make_unique<SearchWorker>(opts.dataDir);
+        for (int place = 0; place < 25; ++place)
+            ranking << (place * 7 + 3) % 30;
+        rank();
+        confirm({});
+        backend = std::make_unique<chitra::Backend>(opts, nullptr);
+        setWait(std::chrono::minutes(10));
+        backend->search()->setChecking(true);
+        return QTest::qWaitFor([&] { return backend->rowModel()->loadedCount() == 30; }, kWorkerMs);
+    }
+    void rank() {
+        QStringList ids;
+        for (const int row : ranking)
+            ids << rows[row].id;
+        worker->find(ids);
+    }
+    QString key(int place) const { return "icloud:" + rows[ranking[place]].id; }
+    // How likely the photos at these places of the ranking answer a question; the others don't.
+    // Long, but where the bound is tested: a process may take seconds to start.
+    void setWait(std::chrono::milliseconds wait) { search()->setCheckWait(wait); }
+    // Lets the check that is held answer, and waits until the app has read that.
+    bool letCheckAnswer() {
+        QSignalSpy read(search()->findChild<QProcess *>(), &QProcess::readyReadStandardOutput); // after the app's own slot
+        worker->holdChecks(false);
+        return read.wait(kWorkerMs);
+    }
+    void confirm(const QMap<int, double> &ps) {
+        QJsonObject likely;
+        for (int place = 0; place < ranking.size(); ++place)
+            likely.insert(key(place), ps.value(place, 0.1));
+        worker->checks({{"likely", likely}});
+    }
+    chitra::SearchController *search() const { return backend->search(); }
+    // Writes to the catalog, which is then read again: a day has passed.
+    bool change(const QByteArray &sql) {
+        today = today.addDays(1);
+        const bool written = execSql(QDir(opts.dataDir).filePath("catalog.db"), sql);
+        backend->refreshNow();
+        return written;
+    }
+    bool ends() const { return QTest::qWaitFor([&] { return !search()->isRunning(); }, kWorkerMs); }
+    // What a search shows: the places in the ranking of its photos, after each heading.
+    QString run(const QString &text) {
+        backend->leaveSearch();
+        search()->run(text);
+        return ends() ? shown() : QString("still running");
+    }
+    QString shown() const {
+        if (backend->activeView() != "search" || !search()->problem().isEmpty())
+            return backend->activeView() + ' ' + search()->problem();
+        const chitra::PhotoRowModel &model = *backend->rowModel();
+        QStringList out;
+        for (int row = 0; row < model.rowCount(); ++row) {
+            const auto at = model.rowAt(row);
+            if (at.isHeader)
+                out << '[' + model.index(row).data(chitra::PhotoRowModel::HeaderLabelRole).toString() + ']';
+            for (int i = at.startIndex; !at.isHeader && i < at.startIndex + at.count; ++i)
+                out << QString::number(placeOf(model.compositeKeyAt(i)));
+        }
+        return out.join(' ');
+    }
+    qsizetype placeOf(const QString &compositeKey) const {
+        for (int place = 0; place < ranking.size(); ++place) {
+            if (rows[ranking[place]].id == compositeKey.section('|', 1))
+                return place;
+        }
+        return -1;
+    }
+    static QString places(int from, int to, const QList<int> &without = {}) {
+        QStringList out;
+        for (int place = from; place < to; ++place) {
+            if (!without.contains(place))
+                out << QString::number(place);
+        }
+        return out.join(' ');
+    }
+    // The texts checked so far.
+    QStringList checks() const {
+        QStringList out;
+        for (const QString &asked : worker->asked()) {
+            if (asked.startsWith("check "))
+                out << asked.section(' ', 1, 1);
+        }
+        return out;
+    }
+    QStringList logged() const { return backend->debugLogs().filter("Search not checked"); }
+};
+
 // The town each photo is named by (#744), by its id.
 static QHash<QString, QString> townsIn(const QString &dbPath) {
     QHash<QString, QString> towns;
@@ -1119,7 +1222,7 @@ private slots:
                 return QString("still running");
             QStringList found;
             for (int i = 0; i < backend.rowModel()->totalAssets(); ++i) {
-                if (i == backend.rowModel()->snapshot()->nearbyFrom)
+                if (i == backend.rowModel()->snapshot()->ownCount())
                     found << "|"; // and those taken around it (#894)
                 found << QString::number(all.size() - 1 - all.indexOf(backend.rowModel()->compositeKeyAt(i).section('|', 1)));
             }
@@ -3283,6 +3386,330 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         for (const qint64 pid : std::as_const(chain))
             QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
         QTRY_COMPARE_WITH_TIMEOUT(app.state(), QProcess::NotRunning, kWorkerMs);
+    }
+
+    // #994: with the switch on, the photos a description found are shown once the best of them are checked: those it
+    // confirms first, then the others as they were. With it off nothing of that happens.
+    void checkedMatchesComeFirst() {
+        CheckedLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend &backend = *library.backend;
+        chitra::SearchController *search = library.search();
+        SearchWorker &worker = *library.worker;
+        const QString plain = CheckedLibrary::places(0, 25);
+
+        search->setChecking(false);
+        QCOMPARE(library.run("birds"), plain);
+        QCOMPARE(search->confirmed(), -1);
+        QCOMPARE(worker.asked(), QStringList{"describe birds"});
+        QCOMPARE(worker.helpers().size(), 1);
+
+        // Its process starts with the search. What is on screen stays until the answer.
+        search->setChecking(true);
+        library.confirm({{2, 0.6}, {7, 1.0}, {4, 0.9}, {5, 0.4}});
+        backend.leaveSearch();
+        const chitra::SnapshotPtr before = backend.rowModel()->snapshot();
+        worker.hold(true);
+        search->run("dogs");
+        QTRY_COMPARE_WITH_TIMEOUT(worker.helpers().size(), 2, kWorkerMs);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 2, kWorkerMs);
+        QCOMPARE(worker.asked().last(), QString("describe dogs"));
+        worker.holdChecks(true);
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.asked().size(), 3, kWorkerMs);
+        QStringList first{"check", "dogs"};
+        for (int place = 0; place < chitra::kCheckedPhotos; ++place)
+            first << library.key(place);
+        QCOMPARE(worker.asked().last(), first.join(' '));
+        QCoreApplication::processEvents();
+        QVERIFY(search->isRunning());
+        QCOMPARE(backend.activeView(), QString("all"));
+        QCOMPARE(backend.rowModel()->snapshot(), before);
+        worker.holdChecks(false);
+        QVERIFY(library.ends());
+        // Places 4, 7 and 2, by p 7, 4 and 2: the sums are 5, 7 and 4.
+        QCOMPARE(library.shown(), "[Best matches] 2 4 7 [More matches] " + CheckedLibrary::places(0, 25, {2, 4, 7}));
+        QCOMPARE(search->confirmed(), 3);
+        QVERIFY(search->isRanked());
+        // The picture of the recent search is its first photo.
+        QTRY_VERIFY_WITH_TIMEOUT(search->suggestions()->recents().value(0).toMap().value("cover").toString().contains(library.rows[library.ranking[2]].id), kWorkerMs);
+
+        // As in any results: the viewer, ranges and all of it go by what is shown.
+        backend.openViewer(4);
+        QCOMPARE(library.placeOf(backend.viewerAsset().value("compositeKey").toString()), 1);
+        backend.stepViewer(-1);
+        backend.stepViewer(-1);
+        QCOMPARE(library.placeOf(backend.viewerAsset().value("compositeKey").toString()), 7);
+        backend.closeViewer();
+        backend.setFocusedIndex(1);
+        backend.toggleSelected(1);
+        backend.selectRangeTo(3);
+        QStringList selected;
+        for (int i = 0; i < 25; ++i) {
+            if (backend.isSelected(i))
+                selected << QString::number(library.placeOf(backend.rowModel()->compositeKeyAt(i)));
+        }
+        QCOMPARE(selected.join(' '), QString("4 7 0"));
+        backend.selectAll();
+        QCOMPARE(backend.selectedCount(), 25);
+        backend.clearSelection();
+        // A photo deleted since goes, and the rest stays in its place.
+        QVERIFY(library.change("UPDATE assets SET is_deleted = 1 WHERE asset_id = '" + library.rows[library.ranking[4]].id.toUtf8() + "';"));
+        QTRY_COMPARE_WITH_TIMEOUT(library.shown(), "[Best matches] 2 7 [More matches] " + CheckedLibrary::places(0, 25, {2, 4, 7}), kWorkerMs);
+        backend.leaveSearch();
+        QVERIFY(library.change("UPDATE assets SET is_deleted = 0;"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalCount(), 30, kWorkerMs);
+
+        // None of them: as they were found.
+        library.confirm({{2, 0.3}});
+        QCOMPARE(library.run("cats"), plain);
+        QCOMPARE(search->confirmed(), 0);
+        // All there are.
+        library.ranking = library.ranking.mid(0, 3);
+        library.rank();
+        library.confirm({{0, 0.9}, {1, 0.8}, {2, 0.7}});
+        QCOMPARE(library.run("fish"), QString("[Best matches] 0 1 2"));
+        // The same again is remembered. Other searches, and one that finds nothing, have nothing to check.
+        QCOMPARE(library.run("fish"), QString("[Best matches] 0 1 2"));
+        QCOMPARE(library.checks(), QStringList({"dogs", "cats", "fish"}));
+        QVERIFY(library.run("\"exit\"").contains("January"));
+        QCOMPARE(search->confirmed(), -1);
+        library.ranking.clear();
+        library.rank();
+        QCOMPARE(library.run("nothing"), QString());
+        QCOMPARE(library.checks().size(), 3);
+        QCOMPARE(worker.helpers().size(), 2);
+        QCOMPARE(library.logged(), QStringList());
+    }
+
+    // #994: whatever goes wrong with a check, the photos are shown as they were found, and Diagnostics says why.
+    // After two in a row, or one without the reader, searches are checked no more. A full GPU passes.
+    void aFailedCheckShowsWhatWasFound_data() {
+        QTest::addColumn<QJsonObject>("how");
+        QTest::addColumn<int>("most"); // checks
+        QTest::newRow("dies") << QJsonObject{{"die", true}} << 2;
+        QTest::newRow("prints something else") << QJsonObject{{"garbled", true}} << 2;
+        QTest::newRow("too few answers") << QJsonObject{{"p", QJsonArray{0.9}}} << 2;
+        QTest::newRow("no model") << QJsonObject{{"code", "checker_missing"}, {"exit", 1}} << 1;
+        QTest::newRow("uv without the runtime") << QJsonObject{{"exit", 2}} << 2;
+        QTest::newRow("no room on the GPU") << QJsonObject{{"code", "gpu_busy"}, {"exit", 1}} << 100;
+    }
+    void aFailedCheckShowsWhatWasFound() {
+        QFETCH(QJsonObject, how);
+        QFETCH(int, most);
+        CheckedLibrary library;
+        QVERIFY(library.make());
+        const QString plain = CheckedLibrary::places(0, 25), checked = "[Best matches] 3 [More matches] " + CheckedLibrary::places(0, 25, {3});
+        library.worker->checks(how);
+        for (int search = 1; search <= 3; ++search) {
+            QCOMPARE(library.run(QStringLiteral("dogs%1").arg(search)), plain);
+            QCOMPARE(library.search()->confirmed(), -1);
+            QCOMPARE(library.checks().size(), std::min(search, most));
+            QCOMPARE(library.logged().size(), std::min(search, most));
+        }
+        library.confirm({{3, 0.9}});
+        QCOMPARE(library.run("cats"), most > 3 ? checked : plain);
+        // Turned off and on, it is tried again.
+        library.search()->setChecking(false);
+        library.search()->setChecking(true);
+        QCOMPARE(library.run("fish"), checked);
+    }
+
+    // #994: no search waits longer than that for its check. What comes later is for the next time.
+    void aSlowCheckIsNotWaitedFor() {
+        CheckedLibrary library;
+        QVERIFY(library.make());
+        using namespace std::chrono_literals;
+        chitra::SearchController *search = library.search();
+        const QString plain = CheckedLibrary::places(0, 25), checked = "[Best matches] 3 [More matches] " + CheckedLibrary::places(0, 25, {3});
+        library.confirm({{3, 0.9}});
+        library.worker->holdChecks(true); // it never answers in time
+        search->setCheckWait(0ms);
+        QCOMPARE(library.run("dogs"), plain);
+        QCOMPARE(search->confirmed(), -1);
+        QCOMPARE(library.logged().size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(library.checks(), QStringList{"dogs"}, kWorkerMs);
+        // Its answer comes, to nobody.
+        QVERIFY(library.letCheckAnswer());
+        QCOMPARE(library.shown(), plain);
+        library.setWait(10min);
+        QCOMPARE(library.run("dogs"), checked); // it was remembered
+        QCOMPARE(library.checks().size(), 1);
+        QCOMPARE(library.worker->helpers().size(), 2);
+    }
+
+    // #994: two checks in a row without an answer end it, whatever came of them later. An answer starts the count again,
+    // and a full GPU does nothing to it.
+    void checksEndAfterTwoWithoutAnAnswer() {
+        CheckedLibrary library;
+        QVERIFY(library.make());
+        using namespace std::chrono_literals;
+        SearchWorker &worker = *library.worker;
+        const QString plain = CheckedLibrary::places(0, 25), checked = "[Best matches] 3 [More matches] " + CheckedLibrary::places(0, 25, {3});
+        int searches = 0;
+        const auto run = [&] { return library.run(QStringLiteral("dogs%1").arg(++searches)); };
+        const auto isTooSlow = [&] {
+            const qsizetype before = library.checks().size();
+            worker.holdChecks(true);
+            library.setWait(0ms);
+            const bool shown = run() == plain;
+            library.setWait(10min);
+            return shown && QTest::qWaitFor([&] { return library.checks().size() == before + 1; }, kWorkerMs);
+        };
+        const auto restart = [&] {
+            library.search()->setChecking(false);
+            library.search()->setChecking(true);
+        };
+
+        // It fails once nobody waits for it, so no search hears of that.
+        QVERIFY(isTooSlow());
+        worker.checks({{"die", true}});
+        worker.holdChecks(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!library.search()->findChild<QProcess *>(), kWorkerMs);
+        QVERIFY(isTooSlow());
+        library.confirm({{3, 0.9}});
+        worker.holdChecks(false);
+        QCOMPARE(run(), plain);
+        QCOMPARE(library.checks().size(), 2);
+
+        // Slow twice, but it answered in between.
+        restart();
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY(isTooSlow());
+            worker.holdChecks(false);
+            QCOMPARE(run(), checked);
+        }
+
+        // A full GPU between two that are slow is no answer, and doesn't count either.
+        QVERIFY(isTooSlow());
+        QVERIFY(library.letCheckAnswer());
+        worker.checks({{"code", "gpu_busy"}, {"exit", 1}});
+        QCOMPARE(run(), plain);
+        QCOMPARE(run(), plain);
+        library.confirm({{3, 0.9}});
+        QVERIFY(isTooSlow());
+        worker.holdChecks(false);
+        const qsizetype asked = library.checks().size();
+        QCOMPARE(run(), plain);
+        QCOMPARE(library.checks().size(), asked);
+    }
+
+    // #994: without the image of a single one of them nothing was checked, and nothing is said of them.
+    void aCheckThatSawNothingIsNone() {
+        CheckedLibrary library;
+        QVERIFY(library.make());
+        const QString plain = CheckedLibrary::places(0, 25);
+        library.worker->checks({{"likely", QJsonObject{}}});
+        for (const char *text : {"dogs", "cats", "birds"}) { // it does answer, so it is asked again
+            QCOMPARE(library.run(text), plain);
+            QCOMPARE(library.search()->confirmed(), -1);
+        }
+        QCOMPARE(library.checks().size(), 3);
+        QCOMPARE(library.logged(), QStringList());
+        library.worker->checks({{"likely", QJsonObject{{library.key(19), 0.1}}}});
+        QCOMPARE(library.run("fish"), plain);
+        QCOMPARE(library.search()->confirmed(), 0);
+    }
+
+    // #994: what replaces or ends a search ends its check, and an answer that comes then is for nobody.
+    void aCheckEndsWithItsSearch() {
+        CheckedLibrary library;
+        QVERIFY(library.make());
+        chitra::Backend &backend = *library.backend;
+        chitra::SearchController *search = library.search();
+        SearchWorker &worker = *library.worker;
+        worker.checks({{"likely", QJsonObject{{"dogs " + library.key(3), 0.9}, {"cats " + library.key(5), 0.9}}}});
+        QStringList ended;
+        connect(search, &chitra::SearchController::found, this, [&](const chitra::SearchResultPtr &result) { ended << result->query.text; });
+        const auto startChecking = [&](const QString &text) {
+            const qsizetype before = library.checks().size();
+            worker.holdChecks(true);
+            search->run(text);
+            return QTest::qWaitFor([&] { return library.checks().size() == before + 1; }, kWorkerMs);
+        };
+        QVERIFY(startChecking("dogs"));
+        search->run("cats");
+        QTRY_VERIFY_WITH_TIMEOUT(worker.asked().contains("describe cats"), kWorkerMs);
+        worker.holdChecks(false);
+        QVERIFY(library.ends());
+        QCOMPARE(library.shown(), "[Best matches] 5 [More matches] " + CheckedLibrary::places(0, 25, {5}));
+        QCOMPARE(ended, QStringList{"cats"});
+        QCOMPARE(library.checks(), QStringList({"dogs", "cats"}));
+
+        // Escape, and going somewhere else.
+        int asked = 0;
+        for (const std::function<void()> &leave : {std::function<void()>([&] { backend.leaveSearch(); }), {[&] { backend.setView("favorites"); }},
+                                                   {[&] { backend.setView("all"); }}}) {
+            const QString text = QStringLiteral("birds%1").arg(++asked);
+            backend.leaveSearch();
+            QVERIFY(startChecking(text));
+            leave();
+            QVERIFY(!search->isRunning());
+            const QString view = backend.activeView();
+            QVERIFY(library.letCheckAnswer());
+            QCoreApplication::processEvents();
+            QCOMPARE(backend.activeView(), view);
+            QCOMPARE(ended.size(), 1);
+        }
+
+        // Turned off meanwhile, the search goes on without, and the process is gone.
+        backend.setView("all");
+        QVERIFY(startChecking("trees"));
+        const QList<qint64> helpers = worker.helpers();
+        QCOMPARE(helpers.size(), 2);
+        search->setChecking(false);
+        QVERIFY(library.ends());
+        QCOMPARE(library.shown(), CheckedLibrary::places(0, 25));
+        QCOMPARE(ended, QStringList({"cats", "trees"}));
+        QTRY_COMPARE_WITH_TIMEOUT(int(SearchWorker::lives(helpers[0])) + int(SearchWorker::lives(helpers[1])), 1, kWorkerMs);
+        // Closing the window during a check leaves nothing.
+        search->setChecking(true);
+        QVERIFY(startChecking("boats"));
+        QCOMPARE(worker.helpers().size(), 3);
+        library.backend.reset();
+        for (const qint64 pid : worker.helpers())
+            QTRY_VERIFY_WITH_TIMEOUT(!SearchWorker::lives(pid), kWorkerMs);
+    }
+
+    // #994: an index run that ends while the best matches are checked has the search start over at once, with what it finds
+    // now: it waits for one check, and is shown once.
+    void aCheckIsNotWaitedForTwice() {
+        CheckedLibrary library;
+        QVERIFY(library.make());
+        chitra::SearchController *search = library.search();
+        SearchWorker &worker = *library.worker;
+        // It starts over before that check has ended: only the next one is waited for, and too slow.
+        using namespace std::chrono_literals;
+        worker.holdChecks(true);
+        search->run("cats");
+        QTRY_COMPARE_WITH_TIMEOUT(library.checks().size(), 1, kWorkerMs);
+        search->runAgain();
+        search->setCheckWait(0ms);
+        QVERIFY(library.ends());
+        QCOMPARE(library.shown(), CheckedLibrary::places(0, 25));
+        QCOMPARE(library.logged().size(), 1);
+        QVERIFY(library.letCheckAnswer());
+
+        search->setCheckWait(10min);
+        worker.holdChecks(true);
+        QSignalSpy found(search, &chitra::SearchController::found);
+        search->run("dogs");
+        QTRY_COMPARE_WITH_TIMEOUT(library.checks().size(), 2, kWorkerMs);
+        std::reverse(library.ranking.begin(), library.ranking.end());
+        library.rank();
+        library.confirm({{3, 0.9}});
+        search->runAgain();
+        QVERIFY(search->isRunning());
+        worker.holdChecks(false);
+        QVERIFY(library.ends());
+        QCOMPARE(library.shown(), "[Best matches] 3 [More matches] " + CheckedLibrary::places(0, 25, {3}));
+        QCOMPARE(found.count(), 1);
+        QCOMPARE(library.checks().size(), 3);
+        // Shown, and run again with nothing new: the answer is remembered, and nothing moves.
+        search->rerun();
+        QVERIFY(library.ends());
+        QCOMPARE(library.shown(), "[Best matches] 3 [More matches] " + CheckedLibrary::places(0, 25, {3}));
+        QCOMPARE(library.checks().size(), 3);
     }
 
     void backendSearchWithoutAVectorFails() {
@@ -6432,13 +6859,10 @@ for line in sys.stdin:
                 };
                 db.beginRead();
                 bool ok = db.streamGridAssets(filter, -1, add);
-                for (const bool partial : {true, false}) {
-                    const auto hits = !filter.hits ? nullptr : partial ? filter.hits->partial : filter.hits->nearby;
-                    if (!hits)
-                        continue;
-                    (partial ? snap->partialFrom : snap->nearbyFrom) = snap->size();
+                for (const auto &group : filter.hits ? filter.hits->below : std::vector<chitra::SearchHits::Group>()) {
+                    snap->beginBelow(group.day);
                     chitra::CatalogFilter below = filter;
-                    below.hits = hits;
+                    below.hits = group.hits;
                     ok = db.streamGridAssets(below, -1, add) && ok;
                 }
                 db.endRead();
@@ -6475,11 +6899,12 @@ for line in sys.stdin:
                 auto shared = std::make_shared<chitra::SearchHits>();
                 if (below(2) == 0) {
                     shared->keys = hits;
-                } else { // some of them around a town (#894) or partial matches (#992), in orders of their own
-                    std::vector<qsizetype> parts[2];
-                    const int groups = 1 + below(2);
+                } else { // some of them in groups below, in orders of their own; or all, as of a checked ranking (#994)
+                    std::vector<qsizetype> parts[4];
+                    const int groups = 1 + below(4);
+                    const bool all = below(4) == 0;
                     for (qsizetype at = 0; at < hits.size(); ++at) {
-                        if (below(3) == 0)
+                        if (all || below(3) == 0)
                             parts[below(groups)].push_back(at);
                         else
                             shared->keys.add(hits.source(at), hits.id(at));
@@ -6490,7 +6915,7 @@ for line in sys.stdin:
                         group->ranked = true;
                         for (const qsizetype at : parts[i])
                             group->keys.add(hits.source(at), hits.id(at));
-                        (i == 0 ? shared->nearby : shared->partial) = group;
+                        shared->below.push_back({chitra::kBestDay - i, group});
                     }
                 }
                 filter.hits = shared;
@@ -6509,8 +6934,7 @@ for line in sys.stdin:
                 }
                 QVERIFY2(inMemory(hits), where);
                 QCOMPARE(keysOf(*ram), keysOf(*sql));
-                QCOMPARE(ram->nearbyFrom, sql->nearbyFrom);
-                QCOMPARE(ram->partialFrom, sql->partialFrom);
+                QCOMPARE(ram->below.size(), sql->below.size());
                 nearbyPhotos += ram->size() - ram->ownCount();
                 if (exact) {
                     for (int i = 0; i < sql->size(); ++i)

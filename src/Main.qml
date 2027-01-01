@@ -853,7 +853,7 @@ ApplicationWindow {
     Shortcut { sequence: "2"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "months" }
     Shortcut { sequence: "3"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "days" }
     Shortcut { sequence: "4"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && backend.totalCount > 0; onActivated: backend.gridGranularity = "all" }
-    Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && gridArea.showTimeline; onActivated: backend.toggleTimelineStyle() }
+    Shortcut { sequence: "T"; enabled: !win.typing && !backend.viewerOpen && !win.inMap && gridArea.showTimeline && scrubberRail.hasYears; onActivated: backend.toggleTimelineStyle() }
     Shortcut {
         sequence: "Escape"
         enabled: !win.dialogTyping && !sidebar.syncDetailsOpen && !photoContextMenu.opened && !applicationMenu.opened
@@ -2086,8 +2086,9 @@ ApplicationWindow {
                                     text: {
                                         if (win.searchWait > 0)
                                             return qsTr("Searching…")
-                                        // More photos scored as matches than are shown: say that these are the best.
-                                        if (win.inSearch && backend.search.capped)
+                                        // More photos scored as matches than are shown: say that these are the best. Where a
+                                        // check confirmed some, the heading over those says so.
+                                        if (win.inSearch && backend.search.capped && backend.search.confirmed <= 0)
                                             return qsTr("Best %Ln matches", "", backend.totalCount)
                                         return win.photosOnly
                                             ? qsTr("%Ln photos", "", backend.totalCount)
@@ -2598,13 +2599,21 @@ ApplicationWindow {
                             color: theme.colors.muted
                         }
 
-                        // The notes over a search's photos, of which one shows: a place that no photo is in (#914), else
-                        // photos without a location (#664), else that people go by likeness.
+                        // The notes over a search's photos, of which one shows: that a check confirmed none of the best (#994),
+                        // else a place that no photo is in (#914), else photos without a location (#664), else that people go by
+                        // likeness. But the way to the photos without a location stays below the first.
+                        SearchNote {
+                            id: noClearMatchNote
+                            objectName: "noClearMatchNote"
+                            visible: win.inSearch && backend.search.confirmed === 0 && !backend.search.outdated && backend.totalCount > 0 && !win.removingLibrary
+                            text: qsTr("No clear match. These photos come closest.")
+                        }
+
                         SearchNote {
                             id: absentPlaceNote
                             objectName: "absentPlaceNote"
                             readonly property string place: win.inSearch ? backend.search.absentPlace : "" // reading it creates it
-                            visible: place !== "" && backend.totalCount > 0 && !win.removingLibrary
+                            visible: place !== "" && backend.totalCount > 0 && !win.removingLibrary && !noClearMatchNote.visible
                             text: qsTr("No photos with a location in %1. These may look like it.").arg(absentPlaceNote.place)
                         }
 
@@ -2665,7 +2674,7 @@ ApplicationWindow {
                         SearchNote {
                             objectName: "byFaceNote"
                             visible: win.inSearch && backend.search.byFace !== "" && !backend.search.outdated && backend.totalCount > 0 && !win.removingLibrary
-                                     && !absentPlaceNote.visible && !unlocatedNote.visible
+                                     && !noClearMatchNote.visible && !absentPlaceNote.visible && !unlocatedNote.visible
                             text: win.inSearch && backend.search.byFace === "unsure" // reading it creates it
                                 ? qsTr("These are weak matches and may be someone else.")
                                 : qsTr("Matched by face, so a few may be someone else.")
@@ -2731,7 +2740,8 @@ ApplicationWindow {
                                 Accessible.ignored: true
                             }
                             readonly property bool showTimeline: backend.rowModel.yearBucketCount > 0
-                                && (backend.rowModel.monthBucketCount > 1 || backend.rowModel.groupsBelow.length > 0)
+                                ? backend.rowModel.monthBucketCount > 1 || backend.rowModel.groupsBelow.length > 0
+                                : win.rankedSearch && backend.rowModel.groupsBelow.length > 1
                             readonly property int scrubberWidth: showTimeline ? scrubberRail.restingWidth : 0
                             readonly property int dayHeaderHeight: Math.round(42 * (1 + (win.surfaceScale - 1) * 0.5))
                             readonly property int usableWidth: Math.max(96, width - scrubberWidth - 24)
@@ -5031,7 +5041,8 @@ ApplicationWindow {
                             Rectangle {
                                 id: denseDatePill
                                 objectName: "denseDatePill"
-                                visible: backend.gridGranularity === "all" && backend.totalCount > 0 && !win.rankedSearch
+                                visible: backend.gridGranularity === "all" && backend.totalCount > 0
+                                         && (!win.rankedSearch || backend.rowModel.groupsBelow.length > 0)
                                          && (gridArea.activeYear > 0 || gridArea.belowHeadingPassed)
                                 z: 10
                                 anchors.top: parent.top

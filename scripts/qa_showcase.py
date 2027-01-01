@@ -120,6 +120,11 @@ VIEW_PRESETS: dict[str, dict] = {
         87: "Fresh Fruit Market\nOpen daily", 86: "fresh fruit market", 88: "From the fresh fruit market",
         42: "Market breakfast\nwith fresh fruit", 90: "Fruit of the day\nFresh from the market",
         89: "Fresh coffee\nMarket Street", 41: "Market coffee\nFresh every morning"}},
+    # A description whose best matches are checked (#994), "likely" being how likely each photo shows it: three do, and none.
+    "search-best": {"keys": "", "delay_ms": 2200, "info_open": False, "search": "mountains at sunset",
+                    "found": (17, 98, 30, 1, 34, 100, 4, 96, 97, 99, 35), "likely": {98: 0.97, 1: 0.93, 100: 0.71}},
+    "search-unclear": {"keys": "", "delay_ms": 2200, "info_open": False, "search": "a red tractor",
+                       "found": (84, 79, 12, 40, 80, 37), "likely": {}},
     # Find Similar Photos (#932), of the newest photo: in its menu, and what it finds.
     "similar-menu": {"keys": "Menu Down Down", "delay_ms": 1400, "info_open": False, "found": (1, 98, 35, 30, 34, 4)},
     "similar": {"keys": "Menu Down Down Return", "delay_ms": 1800, "info_open": False,
@@ -1182,6 +1187,10 @@ def capture_shot(
             env.update(stage_search(root, session, preset.get("found")))
         if preset.get("texts"):
             stage_texts(session, preset["texts"])
+        if "likely" in preset:
+            env["CHITRA_LOOK_CHECK"] = "1"
+            (session / "index-worker/check.json").write_text(json.dumps(
+                {"likely": {f"icloud:cc0-{number:03d}": preset["likely"].get(number, 0.1) for number in preset["found"]}}))
         if preset.get("held"):
             env.update(stage_search(root, session, preset["held"]))
             (session / "index-worker/hold").touch()

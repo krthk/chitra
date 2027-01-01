@@ -236,7 +236,9 @@ int main(int argc, char *argv[]) {
                 backend.openAlbum(album.section(u'/', 0, 0), album.section(u'/', 1));
             });
         }
-        // A search, as if typed and entered.
+        // A search, as if typed and entered, whose best matches are checked (#994) when that is asked too.
+        if (qEnvironmentVariableIsSet("CHITRA_LOOK_CHECK"))
+            backend.search()->setChecking(true);
         if (const QString search = qEnvironmentVariable("CHITRA_LOOK_SEARCH"); !search.isEmpty())
             backend.search()->run(search);
         // Typed in the search field, and not entered (#566).

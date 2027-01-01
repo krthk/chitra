@@ -225,6 +225,7 @@ struct SearchResult {
     PhotoLook look{}; // the cover's, when the index was read
     QString absentPlace{}; // one the description names that no photo is in, as it is shown: "Zürich"
     bool opened = false; // from a photo or a person, and not made of the search shown: a step of history of its own
+    int confirmed = -1; // how many of the first photos a check confirmed (#994): kBestDay's; -1: it looked at none
 };
 using SearchResultPtr = std::shared_ptr<const SearchResult>;
 

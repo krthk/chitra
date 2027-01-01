@@ -5,6 +5,9 @@
 // the photos are found on another, and the model that a description needs is in a process that
 // DescriptionHelper keeps. Created when the field is first used.
 //
+// With setChecking(), what a description found waits once more before it is shown (#994): CheckHelper's model looks at the
+// first photos, and those it confirms come first, under a heading of their own.
+//
 // One search runs at a time. A newer one, or anything that makes its answer unwanted, stops it,
 // and what still arrives from it is dropped.
 //
@@ -18,9 +21,11 @@
 #include <QObject>
 #include <QStringList>
 #include <QThreadPool>
+#include <QTimer>
 #include <QVariantList>
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -60,6 +65,8 @@ class SearchController : public QObject {
     Q_PROPERTY(int unlocated READ unlocated NOTIFY resultChanged)
     // The place the description names that no photo is in (#914); "": none.
     Q_PROPERTY(QString absentPlace READ absentPlace NOTIFY resultChanged)
+    // How many of the best a check confirmed (#994), which are then a group of their own; -1: it looked at none.
+    Q_PROPERTY(int confirmed READ confirmed NOTIFY resultChanged)
     // The shelf's lists (SearchSuggestions), made when first read.
     Q_PROPERTY(QObject *suggestions READ suggestionsObject CONSTANT)
 
@@ -67,11 +74,18 @@ public:
     // How many ranked photos are shown at most: every indexed photo has a score, and further down
     // they have less to do with the description.
     static constexpr int kMaxRanked = 200;
+    // How long the photos found wait for their check at most, before they are shown without it.
+    static constexpr std::chrono::milliseconds kCheckWait = std::chrono::seconds(6);
+    static constexpr int kMostMissed = 2;
 
     SearchController(const IndexQuestion::Paths &paths, QObject *parent = nullptr);
     ~SearchController() override;
 
     void setLibrary(Library library);
+    // Whether the best matches of a description are checked: only where the reader is ready, and off until told. On again
+    // also tries it again after it failed. Off ends its process.
+    void setChecking(bool on);
+    void setCheckWait(std::chrono::milliseconds wait) { m_checkWait.setInterval(wait); } // for tests
 
     QVariantList chips() const;
     QString text() const { return m_query.text; }
@@ -87,6 +101,7 @@ public:
     QString problemPerson() const { return m_shown ? m_shown->person : QString(); }
     int unlocated() const;
     QString absentPlace() const;
+    int confirmed() const { return m_shown ? m_shown->confirmed : -1; }
 
     QVariantList reading() const;
     Q_INVOKABLE void prepare(); // the field has the keyboard: soon there is something to read
@@ -160,7 +175,7 @@ public:
     // The same search again: the library it is held to changed.
     void rerun();
     // Once more when the search that runs has ended: what it reads has changed.
-    void runAgain() { m_again = m_running; }
+    void runAgain();
     // The grid shows this now (null: no search), so the field does too. Stops what is running.
     void show(SearchResultPtr result);
     // Stops a running search, and the field goes back to what the grid shows.
@@ -201,6 +216,10 @@ private:
     const SearchQuery &picked() const; // what the shelf's picks add to
     void end(IndexProblem problem, const QString &detail = {});
     void endWith(SearchResult result);
+    void check(SearchResult result); // asks about its first photos, and keeps it until then
+    void checked(const QByteArray &answer);
+    void showUnchecked(const QString &why); // as they were found: the check failed
+    SearchResult takeUnchecked();
 
     const IndexQuestion::Paths m_paths;
     Library m_library = Library::Both;
@@ -228,6 +247,13 @@ private:
     SearchResultPtr m_found; // told with found(), and not shown yet
     std::atomic<int> m_generation = 0; // changed on the GUI thread only
     DescriptionHelper m_helper; // starts nothing before the first description
+    bool m_checking = false;    // setChecking()
+    int m_missedChecks = 0;     // in a row, without an answer: at kMostMissed no search waits for one again
+    CheckHelper m_checker{this}; // starts nothing before a description is checked
+    std::optional<indexworker::Command> m_checkCommand; // the search that runs is to be checked, with this
+    std::optional<SearchResult> m_unchecked;            // what it found, while it is
+    QTimer m_checkWait;                                 // runs only then
+    qint64 m_checkBegan = 0;                            // rec::now()
     QVector<NamedPerson> m_named;
     std::unique_ptr<SearchSuggestions> m_suggestions; // null until the shelf asks for it, or there is a search to remember; a child
     QThreadPool m_pool; // one thread

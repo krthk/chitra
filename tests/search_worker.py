@@ -6,7 +6,8 @@ the photos: search_worker.h), through the worker's own serve(), as "embed --serv
 prints something else, "vector": V gives that one, "hang": TEXT never answers that one, "die": true ends it without an answer, helper-pids gets its process id, asked.jsonl has
 ["describe", TEXT] for each one, "answered" when that is answered, and "idle" in the folder is how many seconds it waits. As "check
 --serve" it does all the same, with ["check", TEXT, PHOTO...] for each one, and gives each photo the p that "likely" ({PHOTO: p})
-has for it, else null, or "p": [...] as it is. Or, asked for its status, with status.json or, told to build (as the worker,
+has for it ("TEXT PHOTO" for one question alone), else null, or "p": [...] as it is; check.json, if there, is its answer.json, and
+it also waits while "hold-check" exists. Or, asked for its status, with status.json or, told to build (as the worker,
 or as `chitra index`), with the lines in build.json (each from a list: with its first, until the last), and waits while "hold-build" exists, with the file "held-build" there once it does; adds its arguments to asked.jsonl, and while the file "hold" exists doesn't
 answer. Told to stop, it adds "stopped" to asked.jsonl, and ends as if it were done while "finishes-on-stop" exists."""
 from base64 import b64encode
@@ -50,17 +51,21 @@ def describe(request: dict) -> dict:
 
 
 def check(request: dict) -> dict:
-    answer = misbehave(["check", request["text"], *request["photos"]])
+    text, photos = request["text"], request["photos"]
+    answer = misbehave(["check", text, *photos])
     likely = answer.get("likely", {})
-    return {"p": answer.get("p", [likely.get(photo) for photo in request["photos"]])}
+    return {"p": answer.get("p", [likely.get(f"{text} {photo}", likely.get(photo)) for photo in photos])}
 
 
 def misbehave(asked: list[str]) -> dict:
     """Notes the question and does what answer.json says is wrong, which may end this. Returns that file's answer."""
-    text = asked[1]
+    kind, text = asked[:2]
     note(asked)
     held()
-    answer = json.loads(file.read_text()) if (file := folder / "answer.json").exists() else {}
+    while kind == "check" and (folder / "hold-check").exists():
+        time.sleep(0.01)
+    own = folder / f"{kind}.json"
+    answer = json.loads(file.read_text()) if (file := own if own.exists() else folder / "answer.json").exists() else {}
     while answer.get("hang") == text:
         time.sleep(1)
     if "code" in answer:

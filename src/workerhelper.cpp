@@ -55,6 +55,11 @@ void WorkerHelper::startEarly(const indexworker::Command &command) {
     start();
 }
 
+void WorkerHelper::end() {
+    stop();
+    discard();
+}
+
 void WorkerHelper::start() {
     m_proven = false;
     m_process = new QProcess(this);

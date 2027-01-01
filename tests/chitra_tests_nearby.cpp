@@ -113,13 +113,13 @@ bool searchEnds(chitra::SearchController *search) {
     return QTest::qWaitFor([&] { return !search->isRunning(); }, kWorkerMs);
 }
 
-// A search's snapshot: photos of these days, newest first, and partial and nearby ones of theirs, in that order.
+// A search's snapshot: photos of these days, newest first, and below them those of each group, in that order.
 struct Shot {
     int id;
     int day;
 };
 chitra::SnapshotPtr snapshotOf(QVector<Shot> own, const QVector<Shot> &nearby, bool ranked, const QString &town = "Solvang",
-                                const QVector<Shot> &partial = {}) {
+                                const QVector<Shot> &partial = {}, const QVector<Shot> &best = {}, const QVector<Shot> &more = {}) {
     if (!ranked)
         std::sort(own.begin(), own.end(), [](const Shot &a, const Shot &b) { return a.day != b.day ? a.day > b.day : a.id > b.id; });
     chitra::SnapshotPtr snap = chitra::makeSnapshot();
@@ -131,13 +131,13 @@ chitra::SnapshotPtr snapshotOf(QVector<Shot> own, const QVector<Shot> &nearby, b
     for (const Shot &shot : own)
         add(shot);
     snap->ranked = ranked;
-    snap->partialFrom = snap->size();
-    for (const Shot &shot : partial)
-        add(shot);
-    snap->nearbyFrom = snap->size();
+    for (const auto &[day, group] : {std::pair{chitra::kBestDay, &best}, {chitra::kMoreDay, &more}, {chitra::kPartialDay, &partial},
+                                     {chitra::kNearbyDay, &nearby}}) {
+        snap->beginBelow(day);
+        for (const Shot &shot : *group)
+            add(shot);
+    }
     snap->nearbyTown = town;
-    for (const Shot &shot : nearby)
-        add(shot);
     snap->rebuildDays();
     snap->loaded = snap->size();
     return snap;
@@ -532,18 +532,19 @@ private slots:
     }
 
     // The grid's rows with the section, by days and dense, at every width: they are what the photos say, and the
-    // model's signals tell a view of each change, whatever comes and goes on either side of the heading.
+    // model's signals tell a view of each change, whatever comes and goes on either side of a heading. A checked ranking
+    // (#994) has nothing above the first.
     void theSectionsRowsFollowEveryChange() {
         std::mt19937 random(894);
         const auto below = [&](int n) { return int(random() % quint32(n)); };
         const QVector<int> days{20250103, 20250102, 20241231, 20230615, 0};
-        for (const bool ranked : {false, true}) {
+        for (const auto &[ranked, checked] : {std::pair{false, false}, {true, false}, {true, true}}) {
             chitra::PhotoRowModel model;
             QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
-            QVector<Shot> own, partial, nearby;
+            QVector<Shot> own, best, more, partial, nearby;
             int next = 0;
-            const auto change = [&] {
-                for (QVector<Shot> *part : {&own, &partial, &nearby}) {
+            const auto change = [&, checked = checked] {
+                for (QVector<Shot> *part : checked ? QVector<QVector<Shot> *>{&best, &more, &partial, &nearby} : QVector<QVector<Shot> *>{&own, &partial, &nearby}) {
                     for (int i = below(4); i > 0 && !part->isEmpty(); --i)
                         part->removeAt(below(int(part->size())));
                     if (below(12) == 0)
@@ -555,7 +556,7 @@ private slots:
                     nearby.insert(below(int(nearby.size()) + 1), own.takeAt(below(int(own.size()))));
             };
             change();
-            model.resetSnapshot(snapshotOf(own, nearby, ranked, "Solvang", partial));
+            model.resetSnapshot(snapshotOf(own, nearby, ranked, "Solvang", partial, best, more));
             // What a view that only follows the signals has.
             QVector<Cells> view = allCells(model);
             connect(&model, &QAbstractItemModel::modelReset, this, [&] { view = allCells(model); });
@@ -580,7 +581,7 @@ private slots:
                     break;
                 default: {
                     change();
-                    const chitra::SnapshotPtr after = snapshotOf(own, nearby, ranked, "Solvang", partial);
+                    const chitra::SnapshotPtr after = snapshotOf(own, nearby, ranked, "Solvang", partial, best, more);
                     const auto runs = chitra::dayRuns(model.snapshot()->days, after->days, chitra::changedDays(*model.snapshot(), *after));
                     if (runs.isEmpty())
                         model.adoptEquivalentSnapshot(after);
@@ -598,7 +599,7 @@ private slots:
                         expected << row.join(' ');
                     }
                 };
-                const int count = int(own.size()), nearbyFrom = count + int(partial.size()), total = nearbyFrom + int(nearby.size());
+                const int count = int(own.size());
                 if (ranked || model.denseMode()) {
                     tiles(0, count);
                 } else {
@@ -611,13 +612,16 @@ private slots:
                         i = end;
                     }
                 }
-                if (nearbyFrom > count) {
-                    expected << QStringLiteral("[Partial matches %1 0]").arg(nearbyFrom - count);
-                    tiles(count, nearbyFrom);
-                }
-                if (total > nearbyFrom) {
-                    expected << QStringLiteral("[Near Solvang %1 0]").arg(total - nearbyFrom);
-                    tiles(nearbyFrom, total);
+                int total = count;
+                QMap<int, int> dayOf; // of each photo in a group
+                for (const auto &[day, title, group] : {std::tuple{chitra::kBestDay, "Best matches", &best}, {chitra::kMoreDay, "More matches", &more},
+                                                        {chitra::kPartialDay, "Partial matches", &partial}, {chitra::kNearbyDay, "Near Solvang", &nearby}}) {
+                    if (group->isEmpty())
+                        continue;
+                    expected << QStringLiteral("[%1 %2 0]").arg(QLatin1String(title)).arg(group->size());
+                    tiles(total, total + int(group->size()));
+                    for (qsizetype i = 0; i < group->size(); ++i)
+                        dayOf.insert(total++, day);
                 }
                 QCOMPARE(rowTexts(model), expected);
                 QCOMPARE(view, allCells(model));
@@ -625,8 +629,7 @@ private slots:
                     const chitra::PhotoRowModel::GridRow row = model.rowAt(model.rowForAssetIndex(i));
                     QVERIFY(!row.isHeader && i >= row.startIndex && i < row.startIndex + row.count);
                     QCOMPARE(model.findAsset(model.locatorAt(i), false), i); // found by its date, without a look at all
-                    QCOMPARE(model.localDayAt(i) == chitra::kPartialDay, i >= count && i < nearbyFrom);
-                    QCOMPARE(model.localDayAt(i) == chitra::kNearbyDay, i >= nearbyFrom);
+                    QCOMPARE(std::min(0, model.localDayAt(i)), dayOf.value(i));
                 }
                 QCOMPARE(model.findAsset({"icloud|gone", 20250102, 1}), -1);
             }
@@ -720,6 +723,39 @@ private slots:
             QCOMPARE(model.adjacentYearMonth(3, -1), 202411);
             QCOMPARE(model.indexNear({"icloud|gone", 20250103, 0, 1}), 3);
         }
+    }
+
+    // A checked ranking (#994) is two groups with no photo above them, and the others follow. It has no days, but each
+    // group has its stop, which a ranking's groups don't have otherwise.
+    void aCheckedRankingIsTwoSections() {
+        chitra::PhotoRowModel model;
+        model.setColumns(2);
+        const QVector<Shot> best{{5, 20190101}, {2, 20250103}, {9, 0}}, more{{1, 20250103}}, partial{{3, 20250610}}, nearby{{6, 20190101}};
+        model.resetSnapshot(snapshotOf({}, nearby, true, "Solvang", partial, best, more));
+        QCOMPARE(rowTexts(model), (QStringList{"[Best matches 3 0]", "p00005@0 p00002@1", "p00009@2", "[More matches 1 0]", "p00001@3", "[Partial matches 1 0]",
+                                               "p00003@4", "[Near Solvang 1 0]", "p00006@5"}));
+        QCOMPARE(groupsBelow(model), QString("Best matches 3, More matches 1, Partial matches 1, Near Solvang 1"));
+        QVERIFY(model.snapshot()->daysMonotonic());
+        QCOMPARE(model.yearBucketCount(), 0);
+        QCOMPARE(model.indexOnOrAfterDay(20250101), -1);
+        QCOMPARE(model.headingRowBelow(chitra::kBestDay), 0);
+        QCOMPARE(model.headingRowBelow(chitra::kMoreDay), 3);
+        QCOMPARE(model.headingRowBelow(chitra::kNearbyDay), 7);
+        QCOMPARE(model.adjacentYearMonth(0, 1), -1);
+        QCOMPARE(model.adjacentGroupBelow(0, -1), 0);
+        QCOMPARE(model.adjacentGroupBelow(0, 1), chitra::kMoreDay);
+        QCOMPARE(model.adjacentGroupBelow(3, 1), chitra::kPartialDay);
+        QCOMPARE(model.adjacentGroupBelow(3, -1), chitra::kBestDay);
+        // Up and down keep the column over the headings.
+        QCOMPARE(model.moveRowPreservingColumn(1, 1), 2);
+        QCOMPARE(model.moveRowPreservingColumn(2, 1), 3);
+        QCOMPARE(model.moveRowPreservingColumn(3, -1), 2);
+        // The last confirmed one goes: the rest is still in groups. Without a check, they have no stops.
+        model.resetSnapshot(snapshotOf({}, nearby, true, "Solvang", partial, {}, more));
+        QCOMPARE(groupsBelow(model), QString("More matches 1, Partial matches 1, Near Solvang 1"));
+        model.resetSnapshot(snapshotOf(more, nearby, true, "Solvang", partial));
+        QCOMPARE(groupsBelow(model), QString());
+        QCOMPARE(model.headingRowBelow(chitra::kPartialDay), -1);
     }
 
     // #992: after the exact matches come the photos with a phrase's words apart, then, for three words or more, those
@@ -1071,6 +1107,20 @@ private slots:
         // With a description each part is in its order.
         QCOMPARE(run("dogs \"blue\" \"harbour\" \"festival\""), QString("6 0 | 9 4 1 5 3 |  []"));
         QVERIFY(search->isRanked());
+        // After a check (#994) those of its own are the first two groups.
+        search->setCheckWait(std::chrono::minutes(10));
+        search->setChecking(true);
+        library.worker->checks({{"likely", QJsonObject{{"icloud:" + library.rows[0].id, 0.9}, {"icloud:" + library.rows[9].id, 0.9}}}});
+        QCOMPARE(run("dogs \"blue\" \"harbour\" \"festival\""),
+                 QString(" | 9 4 1 5 3 |  [Best matches 1, More matches 1, Partial matches 5]"));
+        QCOMPARE(rowTexts(*backend.rowModel()).filter("["), (QStringList{"[Best matches 1 0]", "[More matches 1 0]", "[Partial matches 5 0]"}));
+        QCOMPARE(library.numbers({backend.rowModel()->compositeKeyAt(0).section('|', 1), backend.rowModel()->compositeKeyAt(1).section('|', 1)}), QString("0 6"));
+        // Only those of its own are asked about. Here it has none.
+        const qsizetype asked = library.worker->asked().size();
+        QCOMPARE(run("dogs \"blue\" \"harbour\" \"nowhere\""), QString(" | 9 6 4 0 |  []"));
+        QCOMPARE(search->confirmed(), -1);
+        QCOMPARE(library.worker->asked().size(), asked);
+        search->setChecking(false);
         // A face that is hardly Anna's is no surer for the words.
         for (const auto &[likeness, byFace] : {std::pair{1., "likely"}, {0.48, "unsure"}}) {
             library.worker->faces("p1", {library.rows[0].id}, likeness);
@@ -1176,6 +1226,16 @@ private slots:
         QVERIFY(searchEnds(search));
         QCOMPARE(library.shown(backend), QString(" | 6 2"));
         QCOMPARE(backend.rowModel()->index(0).data(chitra::PhotoRowModel::HeaderLabelRole).toString(), QString("Near Solvang"));
+        // Checked (#994), the town's own are two groups, and those around it follow.
+        find({9, 6, 3, 2, 0, 5});
+        worker.checks({{"likely", QJsonObject{{"icloud:" + library.rows[0].id, 0.9}, {"icloud:" + library.rows[6].id, 0.9}}}});
+        search->setCheckWait(std::chrono::minutes(10));
+        search->setChecking(true);
+        search->run("wine bottle in solvang");
+        QVERIFY(searchEnds(search));
+        QCOMPARE(library.shown(backend), QString(" | 0 3 6 2 5"));
+        QCOMPARE(groupsBelow(*backend.rowModel()), QString("Best matches 1, More matches 1, Near Solvang 3"));
+        QCOMPARE(worker.asked().last(), "check wine bottle in icloud:" + library.rows[3].id + " icloud:" + library.rows[0].id);
     }
 
     // A town that no photo is named after is never the first meaning of a word: it is one turn away, before the plain
