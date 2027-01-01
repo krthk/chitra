@@ -2044,7 +2044,8 @@ serve(auth_resume=lambda msg: threading.Thread(target=send, daemon=True).start()
         backend.openViewer(0);
         auto display = requestImage(provider.get(), "display/icloud%7Cp0?r=0", QSize(2560, 2560));
         QVERIFY(display->errorString().isEmpty());
-        QCOMPARE(provider->displayCacheBytes(), qint64(400 * 300 * 4));
+        QTRY_VERIFY(!backend.viewerReadAheadPending());
+        QCOMPARE(provider->displayCacheBytes(), qint64(2 * 400 * 300 * 4)); // and the next photo, read ahead
         const qint64 thumbsBefore = provider->thumbnailCacheBytes();
         backend.closeViewer();
         QCOMPARE(provider->displayCacheBytes(), qint64(0));
