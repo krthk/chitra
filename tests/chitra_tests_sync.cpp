@@ -351,6 +351,7 @@ exit 1
         source.start(true);
         QVERIFY(server.accept());
         QVERIFY(!server.readLine().isEmpty());
+        source.requestAsset("seen", chitra::CacheTier::Thumb, true); // still waiting for its frame to end
         server.hangUp();
         QVERIFY(server.accept());
         QVERIFY(!server.readLine().isEmpty());
@@ -358,6 +359,7 @@ exit 1
         QVERIFY(server.send("welcome\n"));
         QCOMPARE(server.readCommand().value("cmd").toString(), QString("hello"));
         QCOMPARE(server.readCommand().value("cmd").toString(), QString("auth_resume"));
+        QCOMPARE(server.readCommand().value("asset_ids").toArray(), QJsonArray{"seen"});
         QVERIFY(source.isRunning());
         QVERIFY(server.send("=0\n"));
         QTRY_VERIFY(!source.isRunning());
@@ -4302,7 +4304,7 @@ serve(hello={'protocol': 6, 'video_streaming': True}, auth_resume=auth_resume, o
             return out.mid(before);
         };
         // The album's cover and the previews, which the backend asks for by itself.
-        QTRY_VERIFY(sent().join(' ').contains("preview_source"));
+        QTRY_VERIFY(sent().join(' ').contains("preview_source") && sent().join(' ').contains("sh-photo"));
         before = sent().size();
         chitra::ICloudSource *source = h.backend->icloudSource();
         for (const char *id : {"a", "b", "c"})

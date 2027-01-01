@@ -1148,12 +1148,12 @@ void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_
             0, us(now() - asked), us(decode), uint32_t(std::max(0, w)), uint32_t(std::max(0, h)));
 }
 
-void load(ImageTier tier, ImageFrom from, int64_t asked) {
+void load(ImageTier tier, ImageFrom from, int64_t took) {
     if (tier > ImageTier::Preview || from > ImageFrom::Disk)
         return;
     if (Use u; u) {
         const auto after = std::upper_bound(std::begin(kLoadSteps), std::end(kLoadSteps),
-                                            std::max<int64_t>(0, now() - asked) / 1000000);
+                                            std::max<int64_t>(0, took) / 1000000);
         u.s->loads[int(tier)][int(from)][after - std::begin(kLoadSteps) - 1].fetch_add(1, std::memory_order_relaxed);
     }
 }

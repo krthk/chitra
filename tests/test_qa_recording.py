@@ -233,6 +233,7 @@ class RecordingReportTests(unittest.TestCase):
             self.write(day, [session(sid, commit, f"{day}T10:00:00+05:30"),
                              {"ev": "loads", "s": sid, "t": 500, "tier": "thumb", "from": "disk", "ms": steps},
                              {"ev": "loads", "s": sid, "t": 500, "tier": "preview", "from": "disk", "ms": {"4-6": 50}},
+                             {"ev": "image", "s": sid, "t": 600, "tier": "thumb", "from": "disk", "ms": 9, "ok": False},
                              {"ev": "quit", "s": sid, "t": 9999}])
         rows = {line.split("|")[2].strip(): line
                 for line in self.section(self.run_report(), "### Images").splitlines() if line.startswith("|")}
@@ -240,6 +241,7 @@ class RecordingReportTests(unittest.TestCase):
         self.assertIn("**worse**", thumbs)
         self.assertIn("1100/800", thumbs)
         self.assertIn("20 → 40", thumbs)
+        self.assertIn("1 → 1", thumbs)  # the failures, which are not among the loads
         self.assertNotIn("**worse**", rows["preview from disk, quick ones too"])
 
     def test_marks_newest_first_across_sessions(self):

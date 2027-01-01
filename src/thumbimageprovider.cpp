@@ -154,8 +154,9 @@ private:
         const int64_t asked = m_state->recAsked;
         if ((tier == rec::ImageTier::Thumb || tier == rec::ImageTier::Preview) && ok
             && m_state->recFrom != rec::ImageFrom::Download) {
-            rec::load(tier, m_state->recFrom, asked);
-            if (rec::now() - asked < 30000000)
+            const int64_t took = rec::now() - asked;
+            rec::load(tier, m_state->recFrom, took);
+            if (took < 30000000)
                 return;
         }
         rec::image(tier, m_state->recFrom, rec::intern(QString(m_sourceId + QLatin1Char('|') + m_assetId)), asked,

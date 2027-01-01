@@ -202,7 +202,7 @@ void view(uint32_t view, uint32_t album, bool viewer, int index, uint32_t search
 void image(ImageTier tier, ImageFrom from, uint32_t asset, int64_t asked, int64_t decode, int w, int h, bool ok,
            bool placeholder = false);
 // A thumbnail or preview shown from memory or disk: counted by how long it took, which needs no event.
-void load(ImageTier tier, ImageFrom from, int64_t asked);
+void load(ImageTier tier, ImageFrom from, int64_t took);
 void notice(const QString &text);
 void error(const QString &text);
 void log(const QString &text);

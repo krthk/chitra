@@ -3137,6 +3137,7 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
         self.assertEqual(self.hosts.album_listings(), 0)
 
     def test_an_account_without_albums_lists_them_once_until_one_is_made(self) -> None:
+        self.hosts.photos_in = {"SharedSync-A": ["SA1"]}
         self.srv._run_sync("incremental")
         self.assertEqual(self.hosts.album_listings(), 1)
         self.assertTrue(self.albums_synced())
@@ -3148,9 +3149,15 @@ class NewAlbumThroughPyiCloudTests(HostsCase):
         self.hosts.album("ALBUM-1", "Trip")
         self.hosts.zone_changes = [{"recordName": "ALBUM-1", "recordType": "CPLAlbum", "recordChangeTag": "1",
                                     "fields": {}}]
+        self.hosts.member("SA1", "ALBUM-1")
+        self.hosts.relations = list(self.hosts.members.values())
+        self.hosts.unlisted_members = set(self.hosts.members)  # an album's listing has no Shared Library photo
         self.srv._run_sync("incremental")
         self.assertEqual(self.album_titles(), [("ALBUM-1", "Trip")])
-        self.assertTrue(self.relations_read())  # its photos from the Shared Library too
+        self.assertTrue(self.relations_read())
+        with self.srv.db._lock:
+            members = self.srv.db._conn.execute("SELECT album_id, asset_id FROM album_assets").fetchall()
+        self.assertEqual([tuple(row) for row in members], [("ALBUM-1", "SA1")])
 
     def test_a_personal_library_without_albums_lists_them_once(self) -> None:
         self.hosts.personal_only()

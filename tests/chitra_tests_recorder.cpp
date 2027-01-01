@@ -439,16 +439,16 @@ private slots:
     void quickLoadsAreCounted() {
         QTemporaryDir dir;
         QVERIFY(rec::start(dir.path(), {}));
-        const auto ago = [](int ms) { return rec::now() - ms * 1000000LL; };
+        const int64_t ms = 1000000;
         for (int i = 0; i < 1000; ++i)
-            rec::load(rec::ImageTier::Thumb, rec::ImageFrom::Disk, ago(18));
-        rec::load(rec::ImageTier::Thumb, rec::ImageFrom::Disk, ago(600000));
-        rec::load(rec::ImageTier::Preview, rec::ImageFrom::Memory, ago(0));
-        rec::load(rec::ImageTier::Display, rec::ImageFrom::Disk, ago(18)); // has its own event
+            rec::load(rec::ImageTier::Thumb, rec::ImageFrom::Disk, 18 * ms);
+        rec::load(rec::ImageTier::Thumb, rec::ImageFrom::Disk, 600000 * ms);
+        rec::load(rec::ImageTier::Preview, rec::ImageFrom::Memory, 0 * ms);
+        rec::load(rec::ImageTier::Display, rec::ImageFrom::Disk, 18 * ms); // has its own event
         const uint64_t flushes = rec::flushesForTest();
         rec::flushSoon("test");
         QTRY_VERIFY(rec::flushesForTest() > flushes);
-        rec::load(rec::ImageTier::Thumb, rec::ImageFrom::Disk, ago(100));
+        rec::load(rec::ImageTier::Thumb, rec::ImageFrom::Disk, 100 * ms);
         rec::stop();
         QStringList got;
         for (const QJsonObject &o : withEv(recordedLines(dir.path()), "loads"))
