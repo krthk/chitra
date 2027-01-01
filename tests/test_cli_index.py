@@ -399,7 +399,7 @@ class CliIndexTest(unittest.TestCase):
                          [("old", "GREEN MARKET Total 30.66"), ("new", "Total for the green harbour market")])
         self.assertEqual((result["order"], result["total"]), ("content", 2))
         self.assertNotIn("score", result["assets"][0])
-        self.assertEqual(self.ids("--ocr", '"green market"'), ["old"])
+        self.assertEqual(self.ids("--ocr", '"green market"'), ["old", "new"])  # "new" has them apart (#992)
         self.assertEqual(self.ids("--ocr", "total", "--favorite"), ["old"])
         self.assertEqual(self.ids("--ocr", "total", "--from", "2024-01-01", "--kind", "screenshot"), ["new"])
         self.assertEqual(self.ids("--ocr", "total", "--limit", "1", "--offset", "1"), ["new"])
@@ -415,6 +415,65 @@ class CliIndexTest(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout), (2, ""))
             self.assertIn("--oldest", run.stderr)
         self.assertNotIn("ocr", self.search("--favorite")["assets"][0])
+
+    def test_partial_matches_follow_and_say_so(self):
+        # #992: of "green market total harbour", "new" has all, "old" three; "secret" is hidden.
+        self.add_receipts()
+        words = ("--ocr", "green market total harbour")
+        result = self.search(*words)
+        self.assertEqual([(a["id"], a.get("partial")) for a in result["assets"]], [("new", None), ("old", True)])
+        self.assertEqual((result["total"], result["partial_total"], result["order"]), (2, 1, "content"))
+        self.assertEqual(result["assets"][1]["ocr"], "GREEN MARKET Total 30.66")
+        page = self.search(*words, "--limit", "1", "--offset", "1")
+        self.assertEqual(([a["id"] for a in page["assets"]], page["total"], page["partial_total"]), (["old"], 2, 1))
+        self.assertEqual(self.ids(*words, "--favorite"), ["old"])
+        # After those with all the words, whatever the order is.
+        self.assertEqual(self.ids(*words, "--oldest"), ["new", "old"])
+        self.assertEqual(self.ids(*words, "--text", "1 0 0 0"), ["new", "old"])
+        self.assertEqual(self.ids("--ocr", "total", "--text", "1 0 0 0"), ["old", "new"])
+        # As text: a word before the snippet, and how many of each.
+        lines = self.run_cli("search", *words).stdout.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("new ") and "  partial  " not in lines[0], lines)
+        self.assertTrue(lines[1].startswith("old ") and lines[1].endswith('  partial  "GREEN MARKET Total 30.66"'), lines)
+        self.assertEqual(lines[2], "2 of 2: 1 exact, 1 partial")
+        # A phrase: "new" has its words apart. With a third word "old" lacks that one, and comes after it in any order.
+        phrase = ("--ocr", '"green market"')
+        found = self.search(*phrase)
+        self.assertEqual([(a["id"], a.get("partial"), a["ocr"]) for a in found["assets"]],
+                         [("old", None, "GREEN MARKET Total 30.66"), ("new", True, "Total for the green harbour market")])
+        self.assertEqual((found["total"], found["partial_total"]), (2, 1))
+        self.assertEqual(self.run_cli("search", *phrase).stdout.splitlines()[-1], "2 of 2: 1 exact, 1 partial")
+        three = ("--ocr", '"green market" harbour')
+        for order in ((), ("--oldest",), ("--text", "1 0 0 0")):
+            self.assertEqual([(a["id"], a.get("partial")) for a in self.search(*three, *order)["assets"]], [("new", True), ("old", True)])
+        self.assertEqual(self.run_cli("search", *three).stdout.splitlines()[-1], "2 of 2: 0 exact, 2 partial")
+        # Two words, or one in quotes: as ever.
+        for words in ("market harbour", '"harbour"'):
+            self.assertEqual(self.run_cli("search", "--ocr", words).stdout.splitlines()[-1], "1 of 1")
+            self.assertNotIn("partial_total", self.search("--ocr", words))
+
+    def test_the_mcp_search_tool_marks_partial_matches(self):
+        self.add_receipts()
+        requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                     "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                     "params": {"name": "search", "arguments": {"ocr": "green market total harbour"}}},
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                     "params": {"name": "search", "arguments": {"ocr": '"green market"'}}}]
+        run = subprocess.run([BINARY, "mcp"], input="".join(json.dumps(r) + "\n" for r in requests), env=self.env,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        results = {reply["id"]: reply["result"] for reply in map(json.loads, run.stdout.splitlines()) if "id" in reply}
+        for call, exact, partial in ((2, "new", "old"), (4, "old", "new")):
+            found = json.loads(results[call]["content"][0]["text"])
+            self.assertEqual([(a["id"], a.get("partial")) for a in found["assets"]], [(exact, None), (partial, True)])
+            self.assertEqual((found["total"], found["partial_total"]), (2, 1))
+        tool = next(tool for tool in results[3]["tools"] if tool["name"] == "search")
+        for name in ('"partial": true', '"partial_total"'):
+            self.assertIn(name, tool["inputSchema"]["properties"]["ocr"]["description"])
 
     def test_ocr_with_a_description_or_a_likeness_ranks_the_matches(self):
         self.add_receipts()

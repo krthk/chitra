@@ -301,6 +301,13 @@ unless there is a description to turn into a vector. It reads these tables and n
   `index_mismatch`, `ocr_missing` and `faces_missing`. That, and whether the people asked for can be found, is checked before the model is loaded, and `embed`'s model against it after.
 - `ocr` and `ocr_text`: the photos with all the words, each at the start of a word, or `"together"` in
   quotes, ignoring case and accents. The text around the words is read only for the photos of the page that is printed.
+  For a quoted phrase, or three different words or more, further queries find partial matches (#992,
+  `IndexReader::TextPart`). They take the quotes away: each word between spaces that was in quotes is the start of a word like
+  the others, or a whole word if it has under four letters and digits. One that the table's tokenizer splits (a date,
+  "don't") stays together. `WordsApart` is the photos with all of those, without the exact ones, and `AllButOne`, for three or more, those that lack one.
+  The latter halves the words: one half lacks a word and the other is whole, and so on. So it names each of n words about
+  log n times, where a list of what is left without each word would name them n − 1 times: with 80 pasted words and 60,000
+  synthetic texts that took 2.8 s, and this takes 0.2. `bm25()` counts each word of a photo once in either.
 - `embeddings`: a photo's vector (`--like`), and the ranking by a vector. Scores compare within one search only: a good
   match of a description is around 0.1, a similar photo far higher.
 - `ocr_text` again for a description (`--text`, not `--like`; #594): its words, split and folded by the table's own tokenizer, each once and
@@ -477,6 +484,13 @@ locations, the first pass takes about 5 s, one after a sync of a few photos abou
 nothing to name about 1.4 s. The towns add about 20 ms to the names (about 280 ms), nothing to the shelf's count when it
 opens, and about 110 ms for the first word typed, off the GUI thread.
 
+**Partial matches** (#992). `Catalog::find` asks for each part that the words have (`IndexReader::partialParts`) with the
+same filters and order, and appends them as `Found::partial`: first every word apart, then all but one.
+`SearchHits::partial` and the snapshot's `partialFrom` hold them as one group below the search's own photos
+(`kPartialDay`), in the way described next for the photos around a town, which come after them and always match
+exactly. `Catalog::search`, for the command line and MCP, goes on with them where the page's exact ones end: each is
+`partial`, `total` counts both and `partial_total` them alone.
+
 **Photos around a town** (#894). `Catalog::find` is what the field asks: the photos `match` finds, and when every place
 is a town, in the same read, the others within `kNearbyKm` (25 km) of a town's edge (`Filters::around`, by
 `idx_assets_geo`; `Filters::notTowns` leaves out those named after the searched towns). A town chip is a name, which many
@@ -487,15 +501,15 @@ a description by its scores, with the same floor and at most 200 of their own. `
 takes 1 ms and `find` 4 ms in a library of 300k; for a city with 37,000 photos and 73,000 more around it, 35 and 210 ms.
 
 `SearchHits::nearby` holds them, and the snapshot shows them after its own photos, from `nearbyFrom` on, as one last
-`DayGroup` of the day `kNearbyDay` (-1, so days stay strictly decreasing): a heading ("Near Solvang", or "Nearby" for
+`DayGroup` of the day `kNearbyDay` (-2, after `kPartialDay`, -1, so days stay strictly decreasing): a heading ("Near Solvang", or "Nearby" for
 several towns) in every layout, also the dense one, which has no others. Its photos are in the search's order, not by
 date, so months, the timeline's years, Go to Date and selecting a day leave the group out, and `findAsset` looks for one of them
-in `nearbyByDate`. A search that finds only such photos is `ranked`: it has no days to show. The Years and Months
+in `belowByDate`. A search that finds only photos below is `ranked`: it has no days to show. The Years and Months
 layouts show the town's own. The shelf's years and dates are of the town's own too, but its people are counted in both
 parts, as both are on screen: a count for a city takes about 360 ms in place of 170, for Solvang 113 in place of 110.
 
-The timeline has a last stop for them (`NearbyStop` in `TimelineRail.qml`, #915), and shows for one month when there is
-one. `PhotoRowModel::nearbyTitle` and `nearbyCount` say what it is of. `activeYear` -1 in `Main.qml` stands for the group:
+The timeline has a last stop for each group below (`StopsBelow` in `TimelineRail.qml`, #915), and shows for one month when
+there is one. `PhotoRowModel::groupsBelow` says what they are of. An `activeYear` below 0 in `Main.qml` is the group's day:
 the view's top is there, or its focused photo is, as after a jump to a group too short to come to the top.
 From Years and Months the stop opens the last tile layout.
 

@@ -151,9 +151,10 @@ struct GridPhotos {
     void add(const LightAsset &a); // without the flags only the grid keeps
 };
 
-// DayGroup::localDay of the last group of a search for a town: the photos taken around it (#894). It comes after every
-// day, also after 0, the photos without a date.
-constexpr int kNearbyDay = -1;
+// DayGroup::localDay of the groups below a search's own photos: those that match the words only in part (#992), and last those
+// taken around a town (#894). They come after every day, also after 0, the photos without a date.
+constexpr int kPartialDay = -1;
+constexpr int kNearbyDay = -2;
 
 struct DayGroup {
     int localDay = 0;
@@ -200,7 +201,9 @@ inline qint64 recentlyAddedSinceMs(const QDate &today) {
 struct SearchHits {
     PhotoKeys keys;      // best first, or newest first
     bool ranked = false; // in that order and without days, not by date
-    // Below them, under a heading of their own: the photos taken around the town, in this order (#894). Null: none.
+    // Below them, each under a heading of its own and in this order: the photos that match the words only in part (#992), and
+    // those taken around the town (#894). Null: none.
+    std::shared_ptr<const SearchHits> partial;
     std::shared_ptr<const SearchHits> nearby;
     QString nearbyTown; // of the heading; empty: there are several
 };
@@ -289,7 +292,8 @@ struct CatalogCounts {
 // items' size is the total of photos; those at >= loaded are placeholders.
 struct CatalogSnapshot : GridPhotos {
     // Strictly decreasing localDay; a ranked snapshot is one group, of day 0. After either, the photos of a search's
-    // SearchHits::nearby are one of kNearbyDay, whatever days they were taken on.
+    // SearchHits::partial are one of kPartialDay and those of SearchHits::nearby one of kNearbyDay, whatever days they
+    // were taken on: the groups below.
     QVector<DayGroup> days;
     bool ranked = false;      // items are in a search's order (complete from the start), not by date
     int loaded = 0;           // items[0, loaded) carry data (startup fills the rest in chunks)
@@ -298,16 +302,18 @@ struct CatalogSnapshot : GridPhotos {
     // there, none of its photos' edits changed, though a snapshot cut from another can't know their hash (#864).
     qint64 revision = 0;
 
-    int nearbyFrom = -1;      // items[nearbyFrom, size()) are those; -1: none
+    int partialFrom = -1;     // where each of these begins in items, up to the next or the end; -1: none
+    int nearbyFrom = -1;
     QString nearbyTown;       // SearchHits::nearbyTown
-    QVector<int> nearbyByDate; // their indices in grid order, to find one by when it was taken
+    QVector<int> belowByDate; // the indices of both in grid order, to find one by when it was taken
 
     bool fullyLoaded() const { return loaded >= items.size(); }
-    // How many photos come before those: all, mostly.
-    int ownCount() const { return nearbyFrom < 0 ? size() : nearbyFrom; }
+    // How many photos come before those: all, mostly. And how many of `days` do.
+    int ownCount() const { return partialFrom >= 0 ? partialFrom : nearbyFrom >= 0 ? nearbyFrom : size(); }
+    int ownDayCount() const { return int(days.size()) - (partialFrom >= 0) - (nearbyFrom >= 0); }
 
-    // Rebuilds days from items' localDay (items must already be grouped by day, unless ranked) and nearbyFrom, with
-    // nearbyByDate. No photo at nearbyFrom: there are none.
+    // Rebuilds days from items' localDay (items must already be grouped by day, unless ranked), partialFrom and
+    // nearbyFrom, with belowByDate. No photo of its own at either: there are none.
     void rebuildDays();
     // Days from (localDay, count) pairs in grid order; items are sized to the total.
     void setSkeleton(const QVector<QPair<int, int>> &dayCounts);
@@ -348,9 +354,9 @@ SnapshotPtr mergeInserted(const CatalogSnapshot &base, GridPhotos inserted, QSet
 // Shares source's GridText arenas without copying strings. Requires source.daysMonotonic().
 SnapshotPtr sliceDays(const CatalogSnapshot &source, int firstDay, int lastDay);
 // The photos of `hits` in `library`, a whole library's snapshot in grid order, taken on days in [firstDay, lastDay] as
-// sliceDays() takes them, in library's order, then its nearby ones in theirs, and sharing its text: what CatalogLoader
-// reads for a search that isn't ranked, or has nearby photos only, while library is the catalog's (#862). Null when library lacks one of the hits, which only the
-// catalog has then, or isn't fully loaded.
+// sliceDays() takes them, in library's order, then the groups below in theirs, and sharing its text: what CatalogLoader
+// reads for a search that isn't ranked, or has only groups below, while library is the catalog's (#862). Null when
+// library lacks one of the hits, which only the catalog has then, or isn't fully loaded.
 SnapshotPtr pickHits(const CatalogSnapshot &library, const SearchHits &hits, int firstDay, int lastDay);
 
 } // namespace chitra

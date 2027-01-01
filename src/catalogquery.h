@@ -136,6 +136,7 @@ struct IndexSearch {
     bool bestTextFirst = false;      // without a vector or surestFirst: by FTS5 bm25() relevance, ties newest first
     QString description{}; // the vector is of this: its words count in the text of photos too, and a photo
                            // comes later for each better one of the same moment
+    IndexReader::TextPart part = IndexReader::TextPart::Exact; // which of the photos that match the words
 };
 
 // The photos the index found that the filters allow, in the order asked for.
@@ -148,6 +149,7 @@ struct Matches {
         std::optional<QString> ocr;
         std::optional<double> person; // how alike the face is, to 6 decimals
         qint64 textRow = 0; // of the words in it, for IndexReader::textAround()
+        bool partial = false; // not of IndexReader::TextPart::Exact
     };
     QVector<Match> photos; // all of them, or the page that was asked for
     qsizetype total = 0;      // how many matched
@@ -159,6 +161,9 @@ struct Matches {
 // What a search finds: the photos of its filters, and for towns also those taken around them (#894).
 struct Found {
     Matches photos;
+    // Those of the same filters that match the words only in part (#992): with every word but not the phrases, then with
+    // every word but one, each in the same kind of order.
+    Matches partial;
     // The photos of the other filters near a town of the search, without `photos`: those named after the closest town
     // first and newest first in each town, or by the description.
     Matches nearby;
@@ -238,7 +243,8 @@ public:
     // album or place, or a failed query).
     QJsonObject search(const Filters &filters, const Page &page, QString *error);
     // Those of the index search, with their "score", "ocr" and "person", and "person_weak": the names of whom
-    // all matches are doubtful. The first page for a description also says what a place and the dates left out
+    // all matches are doubtful. Then come those of Found::partial, each "partial"; "total" counts them too, and
+    // "partial_total" alone. The first page for a description also says what a place and the dates left out
     // ("no_location", "without_place_and_dates"). When it is the index that can't answer, its failure() says why.
     QJsonObject search(const Filters &filters, const Page &page, IndexReader &index, const IndexSearch &wanted, QString *error);
     // Without reading more about each photo, nor the text around the words: at most the first `most`, or all.
@@ -252,8 +258,8 @@ public:
     IndexReader::PeopleCounts countPhotos(Library library, IndexReader &index, QString *error);
     // All that the filters allow, newest first. Whoever no longer wants them gets some of them.
     Matches match(const Filters &filters, const std::function<bool()> &stopped, QString *error);
-    // One of these two, with the index for what is wanted of it (null: nothing is), and for places that are all towns
-    // the photos around them. `most` is of each part.
+    // One of these two, with the index for what is wanted of it (null: nothing is), the photos that match its words
+    // only in part, and for places that are all towns the photos around them. `most` is of each part.
     Found find(const Filters &filters, IndexReader *index, const IndexSearch &wanted, int most,
                const std::function<bool()> &stopped, QString *error);
     Names names(QString *error);
@@ -264,7 +270,7 @@ public:
     // The shelf of the photos that the filters, and wanted.people and wanted.words, allow, in one read of each: their
     // places and people only when asked for. The people and those of `wanted` need the index, whose failure() says
     // why when it is the one that can't answer. Given one for neither, it only says which photos look best.
-    // For towns, people are counted in the photos around them too, as find() shows those (#894); nothing else is.
+    // People are counted in the other photos that find() shows too: around towns, and partial matches.
     // Whoever no longer wants it gets nothing.
     Shelf shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places, bool people,
                 const std::function<bool()> &stopped, QString *error);
@@ -301,6 +307,8 @@ private:
     Matches matchByDate(const Filters &filters, const std::function<bool()> &stopped, QString *error);
     // Only the photos of the page are kept; the others are counted.
     Matches matchInRead(const Filters &filters, IndexReader &index, const IndexSearch &wanted, const Page &page, QString *error);
+    // The parts of Found::partial one after the other, as one list.
+    Matches partialInRead(const Filters &filters, IndexReader &index, const IndexSearch &wanted, const Page &page, QString *error);
     QJsonObject pageOf(const Matches &matches, const Page &page, bool byDate, QString *error);
     bool listAlbums(QVector<AlbumInfo> *albums, QString *error);
     struct ResolvedPlace { // one of

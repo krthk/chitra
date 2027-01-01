@@ -114,6 +114,12 @@ VIEW_PRESETS: dict[str, dict] = {
     "search-shelf": {"keys": "", "delay_ms": 2200, "info_open": False, "type": " ", "people": True},
     "search-dates": {"keys": "", "delay_ms": 2600, "info_open": False, "type": " ", "people": True, "open": "searchDates"},
     "search-person": {"keys": "", "delay_ms": 1800, "info_open": False, "search": "Anna", "found": (32, 83, 4, 97, 96)},
+    # Words in quotes (#992), with "texts" as what was read in the photos: three with the phrase, then two with its words
+    # apart and two without one of them. In the All layout, where both groups fit.
+    "search-partial": {"keys": "4", "delay_ms": 1800, "info_open": False, "search": '"fresh fruit market"', "found": (), "texts": {
+        87: "Fresh Fruit Market\nOpen daily", 86: "fresh fruit market", 88: "From the fresh fruit market",
+        42: "Market breakfast\nwith fresh fruit", 90: "Fruit of the day\nFresh from the market",
+        89: "Fresh coffee\nMarket Street", 41: "Market coffee\nFresh every morning"}},
     # Find Similar Photos (#932), of the newest photo: in its menu, and what it finds.
     "similar-menu": {"keys": "Menu Down Down", "delay_ms": 1400, "info_open": False, "found": (1, 98, 35, 30, 34, 4)},
     "similar": {"keys": "Menu Down Down Return", "delay_ms": 1800, "info_open": False,
@@ -973,6 +979,14 @@ def stage_search(root: Path, session: Path, found: tuple[int, ...] | None) -> di
     return {"CHITRA_INDEX_WORKER": f'"{sys.executable}" "{root / "tests/search_worker.py"}" "{worker}"', **STAND_INS}
 
 
+def stage_texts(session: Path, texts: dict[int, str]) -> None:
+    """Say in the image index that stage_search made that these texts were read in these photos."""
+    with closing(sqlite3.connect(session / "data/chitra/index.db")) as db, db:
+        db.executemany("INSERT INTO ocr (id, source_id, asset_id, state, image_key, rule) VALUES (?, 'icloud', ?, 'read', 0, '')",
+                       [(number, f"cc0-{number:03d}") for number in texts])
+        db.executemany("INSERT INTO ocr_text (rowid, text) VALUES (?, ?)", texts.items())
+
+
 def stage_index(root: Path, session: Path, status: dict) -> dict[str, str]:
     """An index worker that answers ``status``, and is a third of the way when told to build."""
     worker = session / "index-worker"
@@ -1166,6 +1180,8 @@ def capture_shot(
             env["CHITRA_LOOK_SEARCH"] = preset["search"]
         if (preset.get("search") or preset.get("found")) and not preset.get("people"):
             env.update(stage_search(root, session, preset.get("found")))
+        if preset.get("texts"):
+            stage_texts(session, preset["texts"])
         if preset.get("held"):
             env.update(stage_search(root, session, preset["held"]))
             (session / "index-worker/hold").touch()

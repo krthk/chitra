@@ -102,8 +102,8 @@ QString plainName(QString name) {
     return plain;
 }
 
-// The FTS5 query for the words; empty when there is no letter or digit in them.
-QByteArray ftsQuery(const QString &words) {
+// The words as FTS5 takes them: each the start of a word, a quoted phrase as it stands. None has no letter or digit.
+QStringList ftsTerms(const QString &words) {
     QStringList terms;
     const auto add = [&terms](const QString &term, QLatin1String end) {
         for (qsizetype i = 0; i < term.size(); ++i) {
@@ -132,7 +132,92 @@ QByteArray ftsQuery(const QString &words) {
             at = end;
         }
     }
-    return terms.join(QLatin1String(" AND ")).toUtf8();
+    return terms;
+}
+
+QString allOf(const QStringList &terms) {
+    return terms.join(QLatin1String(" AND "));
+}
+
+// All of two terms or more but at most one: it is in one half, and the other half is whole. Listing the terms that are
+// left for each one missing would name each of them as often as there are terms.
+QString allButOneOf(const QStringList &terms) {
+    const QStringList left = terms.mid(0, terms.size() / 2), right = terms.mid(terms.size() / 2);
+    const auto lacking = [](const QStringList &half, const QStringList &whole) {
+        return half.size() < 2 ? allOf(whole) : allButOneOf(half) + QLatin1String(" AND ") + allOf(whole);
+    };
+    return QStringLiteral("((%1) OR (%2))").arg(lacking(left, right), lacking(right, left));
+}
+
+// The words FTS5's own tokenizer, set up as the worker does for `ocr_text`, splits the text into and folds.
+bool tokenize(sqlite3 *db, const QByteArray &text, QByteArrayList *words) {
+    fts5_api *fts = nullptr;
+    SqlStatement api(db, "SELECT fts5(?)"); // how SQLite hands it out
+    api.setPointer(1, &fts, "fts5_api_ptr");
+    api.next();
+    void *context = nullptr;
+    fts5_tokenizer tokenizer;
+    Fts5Tokenizer *split = nullptr;
+    const char *options[] = {"remove_diacritics", "2"};
+    if (!fts || fts->xFindTokenizer(fts, "unicode61", &context, &tokenizer) != SQLITE_OK
+        || tokenizer.xCreate(context, options, 2, &split) != SQLITE_OK)
+        return false;
+    const int read = tokenizer.xTokenize(split, words, FTS5_TOKENIZE_QUERY, text.constData(), int(text.size()),
+                                         [](void *words, int, const char *word, int bytes, int, int) {
+        static_cast<QByteArrayList *>(words)->append(QByteArray(word, bytes));
+        return SQLITE_OK;
+    });
+    tokenizer.xDelete(split);
+    return read == SQLITE_OK;
+}
+
+// The words with their quotes taken away, each different one once: what stands between spaces is a word, also where the
+// tokenizer splits it (a date, don't). Each is the start of a word, but a short one that was in quotes a whole word, or
+// "i love you" would find every word with an i. Unquoted ones stay as the exact part has them, however short: so all its
+// photos have all of these.
+struct LooseTerms {
+    QStringList terms;
+    bool quoted = false; // some were in quotes
+    bool phrase = false; // and two or more together
+};
+
+LooseTerms looseTerms(sqlite3 *db, const QString &words) {
+    LooseTerms out;
+    for (const QString &term : ftsTerms(words)) {
+        const bool quoted = term.endsWith(QLatin1Char('"'));
+        QString inner = term.mid(1, term.lastIndexOf(QLatin1Char('"')) - 1);
+        std::replace_if(inner.begin(), inner.end(), isSpace, QLatin1Char(' '));
+        int count = 0;
+        for (const QString &word : inner.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+            QByteArrayList parts;
+            if (!tokenize(db, word.toUtf8(), &parts))
+                return {};
+            if (parts.isEmpty()) // a dash
+                continue;
+            ++count;
+            const QString whole = QLatin1Char('"') + QString::fromUtf8(parts.join(' ')) + QLatin1Char('"'), start = whole + QLatin1Char('*');
+            const bool isWhole = quoted && size_t(QString::fromUtf8(parts.join()).toUcs4().size()) < kPrefixLetters;
+            if (const qsizetype at = out.terms.indexOf(start); at >= 0 && isWhole)
+                out.terms[at] = whole; // both: a whole word is the start of one
+            else if (at < 0 && !out.terms.contains(whole))
+                out.terms << (isWhole ? whole : start);
+        }
+        out.quoted |= quoted;
+        out.phrase |= quoted && count > 1;
+    }
+    return out;
+}
+
+// The FTS5 query for the photos of a part; empty when the words have no such part.
+QByteArray ftsQuery(sqlite3 *db, const QString &words, IndexReader::TextPart part) {
+    const QString exact = allOf(ftsTerms(words));
+    if (part == IndexReader::TextPart::Exact)
+        return exact.toUtf8();
+    const LooseTerms loose = looseTerms(db, words);
+    const bool three = loose.terms.size() >= 3;
+    if (part == IndexReader::TextPart::AllButOne)
+        return three ? QStringLiteral("%1 NOT (%2)").arg(allButOneOf(loose.terms), allOf(loose.terms)).toUtf8() : QByteArray();
+    return loose.phrase || (loose.quoted && three) ? QStringLiteral("(%1) NOT (%2)").arg(allOf(loose.terms), exact).toUtf8() : QByteArray();
 }
 
 // Eight sums side by side, which the compiler turns into vector instructions: it may not change the order
@@ -172,34 +257,21 @@ std::string_view view(const QByteArray &bytes) {
     return {bytes.constData(), size_t(bytes.size())};
 }
 
-// The FTS5 queries for the words of a description that can count, each word once. FTS5's own tokenizer, set up as
-// the worker does for `ocr_text`, splits and folds them, so each matches what it would with --ocr.
+// The FTS5 queries for the words of a description that can count, each word once. They are split and folded as the text
+// was, so each matches what it would with --ocr.
 bool evidenceQueries(sqlite3 *db, const QString &description, QByteArrayList *queries) {
-    fts5_api *fts = nullptr;
-    SqlStatement api(db, "SELECT fts5(?)"); // how SQLite hands it out
-    api.setPointer(1, &fts, "fts5_api_ptr");
-    api.next();
-    void *context = nullptr;
-    fts5_tokenizer tokenizer;
-    Fts5Tokenizer *words = nullptr;
-    const char *options[] = {"remove_diacritics", "2"};
-    if (!fts || fts->xFindTokenizer(fts, "unicode61", &context, &tokenizer) != SQLITE_OK
-        || tokenizer.xCreate(context, options, 2, &words) != SQLITE_OK)
+    QByteArrayList words;
+    if (!tokenize(db, description.toUtf8(), &words))
         return false;
-    const QByteArray text = description.toUtf8();
-    const int read = tokenizer.xTokenize(words, queries, FTS5_TOKENIZE_QUERY, text.constData(), int(text.size()),
-                                         [](void *queries, int, const char *word, int bytes, int, int) {
-        const auto letters = QString::fromUtf8(word, bytes).toUcs4();
+    for (const QByteArray &word : std::as_const(words)) {
+        const auto letters = QString::fromUtf8(word).toUcs4();
         if (letters.size() > 1 || (letters.size() == 1 && QChar::isDigit(letters[0]))) {
-            const QByteArray query = '"' + QByteArray(word, bytes) + (size_t(letters.size()) >= kPrefixLetters ? "\"*" : "\"");
-            auto *all = static_cast<QByteArrayList *>(queries);
-            if (!all->contains(query))
-                all->append(query);
+            const QByteArray query = '"' + word + (size_t(letters.size()) >= kPrefixLetters ? "\"*" : "\"");
+            if (!queries->contains(query))
+                queries->append(query);
         }
-        return SQLITE_OK;
-    });
-    tokenizer.xDelete(words);
-    return read == SQLITE_OK;
+    }
+    return true;
 }
 
 } // namespace
@@ -315,8 +387,17 @@ bool IndexReader::open(bool needsText, bool checkEmbeddingModel) {
     return true;
 }
 
-bool IndexReader::findText(const QString &words, QVector<TextMatch> *matches) {
-    const QByteArray query = ftsQuery(words);
+QVector<IndexReader::TextPart> IndexReader::partialParts(const QString &words) {
+    QVector<TextPart> parts;
+    for (const TextPart part : {TextPart::WordsApart, TextPart::AllButOne}) {
+        if (!ftsQuery(m_db, words, part).isEmpty())
+            parts << part;
+    }
+    return parts;
+}
+
+bool IndexReader::findText(const QString &words, QVector<TextMatch> *matches, TextPart part) {
+    const QByteArray query = ftsQuery(m_db, words, part);
     if (query.isEmpty())
         return fail("usage", QStringLiteral("--ocr needs a word to look for"));
     SqlStatement rows(m_db, "SELECT o.id, o.source_id, o.asset_id, bm25(ocr_text) FROM ocr_text JOIN ocr o ON o.id = ocr_text.rowid WHERE ocr_text MATCH ?");
@@ -326,8 +407,8 @@ bool IndexReader::findText(const QString &words, QVector<TextMatch> *matches) {
     return rows.failed() ? failRead() : true;
 }
 
-bool IndexReader::textAround(const QString &words, qint64 row, QString *text) {
-    const QByteArray query = ftsQuery(words);
+bool IndexReader::textAround(const QString &words, qint64 row, QString *text, bool partial) {
+    const QByteArray query = partial ? looseTerms(m_db, words).terms.join(QLatin1String(" OR ")).toUtf8() : ftsQuery(m_db, words, TextPart::Exact);
     SqlStatement match(m_db, "SELECT snippet(ocr_text, 0, '', '', '…', 16) FROM ocr_text WHERE ocr_text MATCH ? AND rowid = ?");
     match.bind(query, row);
     if (match.next()) {

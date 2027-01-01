@@ -278,9 +278,14 @@ $ chitra search --ocr invoice --text "a photo of a printed letter" --json
 $ chitra info AbC123 --ocr
 ```
 
-- **All words must be there**, in any order and case, with or without accents. Each matches
+- **Photos with all the words come first**, in any order and case, with or without accents. Each matches
   the start of a word (`invoice` finds "invoices"); words in double quotes must stand
   together exactly.
+- **Partial matches follow**: photos that have the quoted words apart, then, for three different words or more, photos
+  with all but one, as one may be hidden or misread. Each says `partial` before its text (`"partial": true` in the
+  JSON), and the last line how many there are: `12 of 12: 9 exact, 3 partial`. In the JSON `total` counts both and
+  `partial_total` the partial ones. With `"order": "date"` too the exact photos come first, then
+  those of each kind of partial match, each by date.
 - **Best text match first** (FTS5 `bm25()` relevance, ties newest first; `--oldest` for chronological order, or in the order of `--text`, `--like` or `--person`). All filters work.
   Each photo comes with the text around the match (`ocr` in the JSON), and `chitra info <id>
   --ocr` prints all of it (`ocr`, `ocr_state`, `ocr_read_from`).

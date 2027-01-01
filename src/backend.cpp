@@ -4511,9 +4511,9 @@ int Backend::jumpToYear(int year) {
     return jumpTo(qBound(0, m_rowModel.firstRowForYear(year), rowCount - 1), m_rowModel.firstIndexForYear(year));
 }
 
-int Backend::jumpToNearby() {
-    const int row = m_rowModel.nearbyHeadingRow();
-    return row < 0 ? -1 : jumpTo(row, m_rowModel.snapshot()->nearbyFrom);
+int Backend::jumpToGroupBelow(int day) {
+    const int row = m_rowModel.headingRowBelow(day);
+    return row < 0 ? -1 : jumpTo(row, m_rowModel.indexInDay(day, 0));
 }
 
 QVariantMap Backend::describeDate(const QString &text) const {

@@ -126,6 +126,11 @@ SearchNames searchNames(const query::Names &found) {
     return names;
 }
 
+// The best of what was found: a search shows its own photos, then the partial matches, then those nearby.
+const query::Matches &firstPart(const query::Found &found) {
+    return !found.photos.photos.isEmpty() ? found.photos : !found.partial.photos.isEmpty() ? found.partial : found.nearby;
+}
+
 } // namespace
 
 SearchController::SearchController(const IndexQuestion::Paths &paths, QObject *parent) : QObject(parent), m_paths(paths) {
@@ -734,7 +739,7 @@ void SearchController::findInIndex(const QByteArray &answer) {
                         break;
                 }
             }
-            const auto &photos = found.photos.photos.isEmpty() ? found.nearby.photos : found.photos.photos;
+            const auto &photos = firstPart(found).photos;
             if (index.failure().code.isEmpty() && !photos.isEmpty())
                 look = index.look(photos.first().source, photos.first().id);
         }
@@ -773,16 +778,18 @@ void SearchController::showHits(int generation, const query::Found &found, bool 
         }
         return hits;
     };
-    const bool onlyNearby = found.photos.photos.isEmpty() && !found.nearby.photos.isEmpty(); // and so without a day to show
-    const auto all = hitsOf(found.photos, ranked || onlyNearby);
+    const query::Matches &first = firstPart(found);
+    // Only photos below its own: there is no day to show.
+    const auto all = hitsOf(found.photos, ranked || (found.photos.photos.isEmpty() && !first.photos.isEmpty()));
+    if (!found.partial.photos.isEmpty())
+        all->partial = hitsOf(found.partial, true);
     if (!found.nearby.photos.isEmpty()) {
         all->nearby = hitsOf(found.nearby, true);
         all->nearbyTown = nearbyTown;
     }
     const SearchHitsPtr hits = all;
-    const query::Matches &first = onlyNearby ? found.nearby : found.photos;
     const QString cover = first.photos.isEmpty() ? QString() : first.photos.first().source + QLatin1Char('|') + first.photos.first().id;
-    const bool capped = ranked && std::max(found.photos.total, found.nearby.total) > kMaxRanked;
+    const bool capped = ranked && std::max({found.photos.total, found.partial.total, found.nearby.total}) > kMaxRanked;
     QMetaObject::invokeMethod(this, [this, generation, hits, capped, weak = !first.weakPeople.isEmpty(), error, cover, unlocated, look, absentPlace] {
         if (generation != m_generation)
             return;

@@ -14,19 +14,25 @@ namespace chitra {
 
 namespace {
 
-// Every photo of a filter, into an empty snapshot; for a search those around its town after its own. False: not all.
+// Every photo of a filter, into an empty snapshot; for a search the groups below after its own. False: not all.
 bool readPhotos(const CatalogDb &db, const CatalogFilter &filter, CatalogSnapshot *into, const std::function<bool()> &cancelled) {
     const auto add = [&](const GridAssetRow &row) {
         into->add(row);
         return !cancelled();
     };
     bool read = db.streamGridAssets(filter, -1, add);
-    if (read && filter.hits && filter.hits->nearby) {
-        into->nearbyFrom = into->size();
+    const auto addBelow = [&](const SearchHitsPtr &hits, int *from) {
+        if (!read || !hits)
+            return;
+        *from = into->size();
+        CatalogFilter below = filter;
+        below.hits = hits;
+        read = db.streamGridAssets(below, -1, add);
+    };
+    if (filter.hits) {
+        addBelow(filter.hits->partial, &into->partialFrom);
+        addBelow(filter.hits->nearby, &into->nearbyFrom);
         into->nearbyTown = filter.hits->nearbyTown;
-        CatalogFilter nearby = filter;
-        nearby.hits = filter.hits->nearby;
-        read = db.streamGridAssets(nearby, -1, add);
     }
     into->text.squeeze();
     into->rebuildDays();
