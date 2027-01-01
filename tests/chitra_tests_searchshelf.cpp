@@ -324,6 +324,21 @@ private slots:
         // Without spaces around it.
         inLanguage("ja", [&] {
             QCOMPARE(read(QStringLiteral("\u5148\u9031\u306e\u732b"), "ja_JP", today), QStringLiteral("date(20261220-20261226) text(\u306e\u732b)"));
+            // A file's name stays whole, whatever it has in it: "yesterday.jpg", "Hanako.jpg".
+            for (const QString &file : {QStringLiteral("\u6628\u65e5.jpg"), QStringLiteral("\u82b1\u5b50.jpg")}) {
+                chitra::SearchNames names;
+                names.addPerson(QStringLiteral("\u82b1\u5b50"));
+                const auto query = chitra::readSearch(file, {}, names, QLocale("ja_JP"), today).query;
+                QCOMPARE(query.chips.size(), 1);
+                QCOMPARE(query.chips.first().kind, chitra::SearchChip::FileName);
+                QCOMPARE(query.chips.first().names, QStringList{file});
+                QVERIFY(query.text.isEmpty());
+            }
+        });
+        // The longest wins: "last week" over somebody called as its last two characters.
+        inLanguage("zh-CN", [&] {
+            QCOMPARE(read(QStringLiteral("\u4e0a\u4e2a\u661f\u671f"), "zh_CN", today, {QStringLiteral("\u661f\u671f")}),
+                     described(chitra::readSearch("last week", {}, {}, QLocale("zh_CN"), today).query));
         });
     }
 

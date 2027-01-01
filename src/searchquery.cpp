@@ -649,22 +649,26 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
         text.replace(match.capturedStart(), match.capturedLength(), QStringLiteral(" %1 ").arg(kBreak));
     }
 
-    // Set names in scripts without spaces apart. Longest first, and no part of one is another's:
+    // Set names and "yesterday" in scripts without spaces apart, but not in a file's name. Longest first, and no part of one is another's:
     // where each begins, and its length.
     QMap<qsizetype, qsizetype> apart;
     if (isUnspaced(text)) {
-        QStringList dates;
+        QStringList known = names.unspaced();
         for (const RelativeDate &date : relative) {
             if (isUnspaced(date.words))
-                dates << date.words;
+                known << date.words;
         }
-        std::sort(dates.begin(), dates.end(), [](const QString &a, const QString &b) { return a.size() > b.size(); });
-        for (const QString &name : names.unspaced() + dates) {
+        std::stable_sort(known.begin(), known.end(), [](const QString &a, const QString &b) { return a.size() > b.size(); });
+        const auto inFileName = [&](qsizetype at) {
+            const qsizetype begin = text.lastIndexOf(QLatin1Char(' '), at) + 1, end = text.indexOf(QLatin1Char(' '), at);
+            return endsAsFile(text.mid(begin, end < 0 ? -1 : end - begin));
+        };
+        for (const QString &name : std::as_const(known)) {
             for (qsizetype at = text.indexOf(name, 0, Qt::CaseInsensitive); at >= 0; at = text.indexOf(name, at + name.size(), Qt::CaseInsensitive)) {
                 const auto after = apart.lowerBound(at);
                 const bool free = (after == apart.cend() || after.key() >= at + name.size())
                     && (after == apart.cbegin() || std::prev(after).key() + std::prev(after).value() <= at);
-                if (free)
+                if (free && !inFileName(at))
                     apart.insert(at, name.size());
             }
         }
