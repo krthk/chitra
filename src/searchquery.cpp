@@ -216,25 +216,34 @@ int groupOf(SearchChip::Kind kind) {
     case SearchChip::Album:
     case SearchChip::MediaType:
     case SearchChip::Camera:
-    case SearchChip::FileName:
         return 4;
+    case SearchChip::FileName: // side by side, as a photo with any of them is found
+        return 5;
     case SearchChip::Words:
         break;
     }
-    return 5;
+    return 6;
+}
+
+// Whether this ends as the files of photos and videos do.
+bool endsAsFile(const QString &name) {
+    static const QRegularExpression ending(
+        QStringLiteral(".\\.(?:heic|heif|jpe?g|png|gif|webp|avif|jxl|jp2|j2k|jpf|jpx|tiff?|bmp|psd|dng|cr[23]|nef|arw|raf|orf|rw2"
+                       "|mov|mp4|m4v|avi|3gp)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    return ending.match(name).hasMatch();
 }
 
 // The file name that a word is, or nothing (#929). By its shape alone: it ends as photos and videos do, or is what cameras
 // and apps call them: IMG_1234, DSC01234, IMG-20240101-WA0001. Not "nye2019".
 QString fileNameOf(QString word) {
     static const QRegularExpression shape(
-        QStringLiteral("^(?:.+\\.(?:heic|heif|jpe?g|png|gif|webp|avif|tiff?|bmp|dng|cr[23]|nef|arw|raf|orf|rw2|mov|mp4|m4v|avi|3gp)"
-                       "|(?=.*\\d).*_.*"
+        QStringLiteral("^(?:(?=.*\\d).*_.*"
                        "|[a-z]{1,4}-?(?!(?:19|20)\\d\\d$)\\d{4,}(?:-[a-z\\d-]+)?)$"),
         QRegularExpression::CaseInsensitiveOption);
     while (word.endsWith(QLatin1Char(',')) || word.endsWith(QLatin1Char(';')))
         word.chop(1);
-    return shape.match(word).hasMatch() ? word : QString();
+    return endsAsFile(word) || shape.match(word).hasMatch() ? word : QString();
 }
 
 struct Token {
@@ -594,12 +603,14 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
     out.query.chips = before;
     QString text = typed.simplified();
 
-    // Quoted words first: nothing in them is a date or a name.
+    // Quoted words first: nothing in them is a date or a name. With a file's ending they are one's name, which may have spaces.
     static const QRegularExpression quoted(QStringLiteral("[\"\u201c\u201d\u201e\u00ab\u00bb]([^\"\u201c\u201d\u201e\u00ab\u00bb]*)[\"\u201c\u201d\u201e\u00ab\u00bb]"));
     QVector<SearchChip> phrases; // for each break
     for (auto match = quoted.match(text); match.hasMatch(); match = quoted.match(text)) {
         const QString phrase = match.captured(1).simplified();
-        phrases << SearchChip{SearchChip::Words, phrase, QLatin1Char('"') + phrase + QLatin1Char('"'), {}};
+        const bool file = endsAsFile(phrase);
+        phrases << SearchChip{file ? SearchChip::FileName : SearchChip::Words, phrase, QLatin1Char('"') + phrase + QLatin1Char('"'),
+                              file ? QStringList{phrase} : QStringList()};
         text.replace(match.capturedStart(), match.capturedLength(), QStringLiteral(" %1 ").arg(kBreak));
     }
 

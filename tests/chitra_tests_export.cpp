@@ -2214,6 +2214,15 @@ serve(fetch_assets=fetch)
         QCOMPARE(checkPage(multi.pages[0], {612, 792}, {80, 120}, red, 36), QString());
         QCOMPARE(checkPage(multi.pages[1], {792, 612}, {64, 48}, Qt::white, 36), QString());
         QCOMPARE(checkPage(multi.pages[2], {612, 792}, {90, 90}, green, 36), QString());
+
+        // #628: a photo from before 1970 has its date, in the PDF and as the file's.
+        constexpr qint64 kOld = -362784600000;
+        const QString outOld = dir.filePath("old.pdf");
+        VERIFY_EXPORTED(pdf.begin(outOld, opt, "Scan", kOld, 0));
+        VERIFY_EXPORTED(pdf.addImagePage(srcJpg));
+        VERIFY_EXPORTED(pdf.finish());
+        QVERIFY(readFile(outOld).contains("/CreationDate (D:19580704023000+00'00')"));
+        QCOMPARE(QFileInfo(outOld).lastModified().toMSecsSinceEpoch(), kOld);
     }
 
     void exportPreservesAndStripsExifAndLocationAcrossFormats() {

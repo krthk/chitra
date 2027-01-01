@@ -206,10 +206,13 @@ private slots:
         QTest::newRow("one description") << "old georgia houses" << "text(old houses) 0:place(Georgia)";
         // #929: by their shape, whatever files there are.
         for (const char *name : {"IMG_1234", "img_1234.heic", "DSC01234", "dscf1234", "P1010001", "20240101_123456", "IMG-20240101-WA0001",
-                                 "_MG_0001", "sunset.jpg", "A1B2C3D4-0000-4000-8000-000000000001.MOV"})
+                                 "_MG_0001", "sunset.jpg", "portrait.jxl", "layers.psd", "A1B2C3D4-0000-4000-8000-000000000001.MOV"})
             QTest::newRow(name) << name << QStringLiteral("0:file(%1)").arg(QLatin1String(name));
         QTest::newRow("file name among words") << "rose IMG_1234, IMG_1235 2024"
             << "0:person(Rose Carter) 1:file(IMG_1234) 2:file(IMG_1235) 3:date(20240101-20241231)";
+        // One with spaces, or with a name in it, is quoted, and has its ending.
+        QTest::newRow("quoted file name") << QStringLiteral("rose \"Screenshot 2015.png\" \"\u82b1\u5b50.jpg\" \"IMG_1234\"")
+            << QStringLiteral("0:person(Rose Carter) file(Screenshot 2015.png) file(\u82b1\u5b50.jpg) words(IMG_1234)");
         for (const char *words : {"nye2019", "nye-2019", "covid2020", "route 66", "iphone15", "e.g. cats", "jpg", "mp3 player", "f1 car", "snake_case", "b52s"})
             QTest::newRow(words) << words << QStringLiteral("text(%1)").arg(QLatin1String(words));
         QTest::newRow("unspaced scripts") << QStringLiteral("\u82b1\u5b50\u306e\u30d3\u30c7\u30aa")

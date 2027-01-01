@@ -48,7 +48,8 @@ Where a word can mean several things, that part is a button. Click it for the ne
 `Shift`+`Tab` and press `Enter`. The last meaning is always the plain word.
 
 A file name is recognized by its shape: a word with an ending like `.jpg`, or one that looks like a camera's or an app's,
-such as `IMG_1234` or `DSC01234`. If yours isn't, add its ending.
+such as `IMG_1234` or `DSC01234`. If yours isn't, add its ending. Put a name
+with spaces in quotes, with its ending: `"Screenshot 2015.png"`.
 
 After you search, names, dates and quoted words become chips. Remove one with its `×`, or press `Backspace` before
 the text to turn the last one back into words. It then counts as a plain word until you change that in the bar.

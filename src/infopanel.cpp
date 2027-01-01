@@ -615,7 +615,7 @@ void InfoPanel::setSelection(const GridPhotos &photos) {
     int first = 0, last = 0;
     for (const GridAsset &a : photos.items) {
         videos += a.isVideo() ? 1 : 0;
-        if (a.captureEpochMs == 0)
+        if (a.localDay == 0) // no date
             continue;
         first = first == 0 ? a.localDay : std::min(first, a.localDay);
         last = std::max(last, a.localDay);

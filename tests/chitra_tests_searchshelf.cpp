@@ -118,7 +118,7 @@ private slots:
     void chipsKeepToGroups() {
         using Chip = chitra::SearchChip;
         QVector<Chip> chips;
-        for (const auto &[kind, label] : {std::pair{Chip::Words, "exit"}, {Chip::Camera, "X"}, {Chip::Date, "2025"}, {Chip::Place, "Japan"},
+        for (const auto &[kind, label] : {std::pair{Chip::Words, "exit"}, {Chip::FileName, "IMG_1"}, {Chip::Camera, "X"}, {Chip::FileName, "IMG_2"}, {Chip::Date, "2025"}, {Chip::Place, "Japan"},
                                           {Chip::Person, "Anna"}, {Chip::Album, "Trip"}, {Chip::Place, "Chile"}, {Chip::Person, "Ben"}}) {
             Chip chip;
             chip.kind = kind;
@@ -129,7 +129,7 @@ private slots:
         QStringList labels;
         for (const Chip &chip : chips)
             labels << chip.label;
-        QCOMPARE(labels.join(' '), QString("Anna Ben Japan Chile 2025 X Trip exit"));
+        QCOMPARE(labels.join(' '), QString("Anna Ben Japan Chile 2025 X Trip IMG_1 IMG_2 exit"));
 
         // Whatever order they are typed in.
         ShelfLibrary library;
@@ -566,6 +566,8 @@ private slots:
         QTest::newRow("a place beside someone") << "Anna;Anna @Japan" << "Anna @Japan";
         QTest::newRow("someone beside a place") << "@Japan;Anna @Japan" << "Anna @Japan";
         QTest::newRow("another place, which widens it") << "@Japan;@Japan @Canada" << "@Japan @Canada; @Japan";
+        QTest::newRow("another file name, which widens it") << "Img_1;Img_1 Img_2" << "Img_1 Img_2; Img_1";
+        QTest::newRow("a place beside a file name") << "Img_1;Img_1 @Japan" << "Img_1 @Japan";
         QTest::newRow("another year") << "Anna 2019;Anna 2020" << "Anna 2020; Anna 2019";
         QTest::newRow("a longer description") << "beach;beach shells" << "beach shells";
         QTest::newRow("another description") << "beach;sunset" << "sunset; beach";
@@ -587,6 +589,8 @@ private slots:
             for (const QString &word : typed.split(' ')) {
                 if (word.startsWith('@'))
                     out.chips << chitra::SearchChip{chitra::SearchChip::Place, word, word, {word}};
+                else if (word.contains('_'))
+                    out.chips << chitra::SearchChip{chitra::SearchChip::FileName, word, word, {word}};
                 else if (word.at(0).isUpper())
                     out.chips << chitra::SearchChip{chitra::SearchChip::Person, word, word, {word}};
                 else if (word.at(0).isDigit())

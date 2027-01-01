@@ -1790,7 +1790,7 @@ class CloudKitReading:
                 if page is None or start == 0 or frontier is None or rewinds >= CRAWL_MAX_REWINDS:
                     return page, start
                 first_ms = page[0][0].capture_epoch_ms if page else -1
-                if page and (first_ms <= 0 or first_ms >= frontier):
+                if page and (first_ms == 0 or first_ms >= frontier):
                     return page, start
                 # The page starts below the frontier (or past the end): rows moved up.
                 # Pages already in flight were fetched at offsets that shift has invalidated.
@@ -1804,7 +1804,7 @@ class CloudKitReading:
         def _ingest_page(page: list[tuple[AssetRow, Any]], *, pin_head: bool) -> None:
             nonlocal eager_queued, pinned_count, frontier
             for row, asset in page:
-                if row.capture_epoch_ms > 0 and (frontier is None or row.capture_epoch_ms < frontier):
+                if row.capture_epoch_ms != 0 and (frontier is None or row.capture_epoch_ms < frontier):
                     frontier = row.capture_epoch_ms
                 if not row.asset_id or row.asset_id in seen:
                     continue

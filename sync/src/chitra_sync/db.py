@@ -744,7 +744,7 @@ class SyncDatabase:
         which stores the remote album newest first, so this is where it stopped.
         """
         return self._row("SELECT MIN(capture_epoch_ms) FROM assets WHERE source_id = 'icloud' AND zone_name = ?"
-                         " AND capture_epoch_ms > 0", zone_name)[0]
+                         " AND capture_epoch_ms != 0", zone_name)[0]
 
     def count_zone_assets(self, zone_name: str) -> int:
         return self._row("SELECT COUNT(*) FROM assets WHERE source_id = 'icloud' AND zone_name = ?"

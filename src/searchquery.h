@@ -57,8 +57,8 @@ struct SearchChip {
 // A word as names are compared, without case or accents: "Anna," and "Anna's" are Anna.
 QString nameWord(const QString &token);
 
-// The chips in the order the bar shows them (#697): the photo to be like, people, places, dates, then albums, kinds,
-// cameras and file names, then quoted words; within a group in the order they came.
+// The chips in the order the bar shows them (#697): the photo to be like, people, places, dates, then albums, kinds
+// and cameras, file names, then quoted words; within a group in the order they came.
 void groupChips(QVector<SearchChip> *chips);
 
 // The Date chip for these days (local_day, yyyymmdd): a day, month or year, or a stretch of them, described by

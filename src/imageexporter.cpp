@@ -1049,7 +1049,7 @@ Result PdfDocumentExporter::finish() {
         QByteArray info = "<< /Creator " + pdfHexString(QStringLiteral("Chitra"));
         if (!m_title.isEmpty())
             info += " /Title " + pdfHexString(m_title);
-        if (m_creationEpochMs > 0)
+        if (m_creationEpochMs != 0)
             info += " /CreationDate " + pdfDateString(m_creationEpochMs, m_tzOffsetSec);
         writeObject(infoId, {info + " >>"});
     }
@@ -1075,7 +1075,7 @@ Result PdfDocumentExporter::finish() {
     m_active = false;
     if (!ok)
         return Result::failure(ErrorCode::WriteFailed, m_file.errorString());
-    if (m_options.includeMetadata && m_creationEpochMs > 0)
+    if (m_options.includeMetadata && m_creationEpochMs != 0)
         applyCaptureTimestamp(m_destPath, m_creationEpochMs);
     return Result::success();
 }
