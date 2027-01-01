@@ -122,9 +122,10 @@ DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
 
 
 class IndexFailure(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, **more: int):
         super().__init__(message)
         self.code = code
+        self.more = more  # for the JSON
 
 
 class ReadFailed(Exception):
@@ -2908,9 +2909,13 @@ def get_reader(args: argparse.Namespace, reader, argv: list[str], report: Callab
         if not reader.ready(models):
             reader.drop_others(models)
             marker.unlink(missing_ok=True)  # after that: until then it tells whose files they are
-        need = reader.left_bytes(models) + (0 if reader.made(models) else sum(file.size for file in reader.made_files))
-        if need and shutil.disk_usage(args.data_dir).free < need + READER_SPARE_DISK:
-            raise IndexFailure("no_space", f"It needs {(need + READER_SPARE_DISK) / 1e9:.1f} GB of free disk space")
+
+        def needed() -> int:
+            need = reader.left_bytes(models) + (0 if reader.made(models) else sum(file.size for file in reader.made_files))
+            return need and need + READER_SPARE_DISK
+
+        if shutil.disk_usage(args.data_dir).free < (need := needed()):
+            raise IndexFailure("no_space", f"It needs {need / 1e9:.1f} GB of free disk space", needed_bytes=need)
         if reader.gpu_runtime and GPU_ENV_MARKER not in os.environ:
             raise IndexFailure("download_failed", restart_on_gpu_runtime(argv, report, READER_DEPENDENCIES))
         values = None
@@ -2924,7 +2929,7 @@ def get_reader(args: argparse.Namespace, reader, argv: list[str], report: Callab
             except (IndexFailure, OSError) as error:
                 cause = error.__cause__ if isinstance(error, IndexFailure) else error
                 if isinstance(cause, OSError) and cause.errno in DISK_FULL:
-                    raise IndexFailure("no_space", "The disk is full") from error
+                    raise IndexFailure("no_space", "The disk is full", needed_bytes=needed()) from error
                 raise
             finally:
                 shutil.rmtree(marker.parent / "making", ignore_errors=True)
@@ -3137,13 +3142,13 @@ def main(argv: list[str], model=None, ocr=None, faces=None, reader=None) -> int:
                 "  ".join(printable(value) for value in row.values() if value is not None) for row in rows))
         return 0
     except Cancelled:
-        code, message = "cancelled", "Stopped; what was indexed is kept"
+        code, message, more = "cancelled", "Stopped; what was indexed is kept", {}
     except IndexFailure as failure:
-        code, message = failure.code, str(failure)
+        code, message, more = failure.code, str(failure), failure.more
     except Exception as error:  # the caller reads JSON, not a traceback
-        code, message = "internal", f"{type(error).__name__}: {error}"
+        code, message, more = "internal", f"{type(error).__name__}: {error}", {}
     if as_json:
-        print(json.dumps({"error": {"code": code, "message": message}}), flush=True)
+        print(json.dumps({"error": {"code": code, "message": message, **more}}), flush=True)
     else:
         print(message, file=sys.stderr)
     return EXIT[code]

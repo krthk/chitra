@@ -191,8 +191,10 @@ signals:
     void found(const chitra::SearchResultPtr &result);
     void emptied(); // Enter with nothing to search for
     void logged(const QString &line);
+    void checkingStopped(); // kMostMissed: no search is checked until setChecking() turns it off and on
 
 private:
+    void missedChecks(int more);
     void start(const QString &text, QVector<SearchChip> chips);
     void start(SearchQuery query);
     void open(SearchQuery query); // the same, as SearchResult::opened

@@ -21,6 +21,9 @@ inline constexpr qint64 kLargerImageBytes = 3'000'000; // to add up many: one ca
 inline constexpr int kFetchLimit = 500;
 inline constexpr int kFetchThumbnailsLimit = 5000;
 
+// "795 MB", "4.3 GB", in the user's language.
+QString sized(qint64 bytes);
+
 struct Command {
     enum class Problem { None, NoScript, NoUv };
     Problem problem = Problem::None;

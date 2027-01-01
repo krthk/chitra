@@ -50,6 +50,7 @@ public:
         holdIndex(false);
         holdBuild(false);
         holdStop(false);
+        holdReader(false);
         qunsetenv("CHITRA_INDEX_WORKER");
         qunsetenv("CHITRA_INDEX_MODEL");
         qunsetenv("CHITRA_INDEX_FACE_MODEL");
@@ -211,6 +212,39 @@ public:
     void build(const QJsonArray &lines, int exit = 0) {
         write(m_dir.filePath("build.json"), QJsonDocument(QJsonObject{{"lines", lines}, {"exit", exit}}).toJson());
     }
+    // The model that checks photos (#994): what "reader status" answers, and what "reader get" prints.
+    void readerStatus(const QJsonObject &status) {
+        const QString model = m_dir.filePath("models/qwen3-vl-reranker-2b/revision");
+        if (status["ready"].toBool() && QDir().mkpath(model)) // not ready without it
+            write(model + "/ready.json", "{}");
+        write(m_dir.filePath("reader-status.json"), QJsonDocument(status).toJson());
+    }
+    void readerIsMissing() {
+        readerStatus({{"usable", true}, {"ready", false}, {"missing_bytes", qint64(4'266'562'966)}, {"runtime_downloaded", true}});
+    }
+    void readerIsReady() { readerStatus({{"usable", true}, {"ready", true}, {"missing_bytes", 0}, {"runtime_downloaded", true}}); }
+    void readerGets(const QJsonArray &lines, int exit = 0) {
+        write(m_dir.filePath("reader-get.json"), QJsonDocument(QJsonObject{{"lines", lines}, {"exit", exit}}).toJson());
+    }
+    // neededBytes: as no_space has it. `then`: what "reader status" says from then on.
+    void readerFails(const QString &code, int exit, qint64 neededBytes = 0, const QJsonObject &then = {}) {
+        QJsonObject error{{"code", code}, {"message", "as the test asked"}}, answer{{"exit", exit}};
+        if (neededBytes > 0)
+            error["needed_bytes"] = neededBytes;
+        answer["lines"] = QJsonArray{QJsonObject{{"error", error}}};
+        if (!then.isEmpty())
+            answer["then"] = then;
+        write(m_dir.filePath("reader-get.json"), QJsonDocument(answer).toJson());
+    }
+    void holdReader(bool on) {
+        if (on)
+            write(m_dir.filePath("hold-reader"), "");
+        else
+            QFile::remove(m_dir.filePath("hold-reader"));
+    }
+    // The process of every "reader get" so far.
+    QList<qint64> readers() const { return pids("reader-pids"); }
+    QList<qint64> readerQuestions() const { return pids("reader-status-pids"); } // of every "reader status"
     void finishesOnStop() { write(m_dir.filePath("finishes-on-stop"), ""); }
     // One after another; the last stays.
     void builds(const QList<QJsonArray> &runs) {
@@ -287,14 +321,7 @@ public:
     int stopped() const { return int(entries(true).count("stopped")); }
     int answered() const { return int(entries(true).count("answered")); }
     // The process of every helper started so far.
-    QList<qint64> helpers() const {
-        QList<qint64> pids;
-        for (const QByteArray &line : readAll(m_dir.filePath("helper-pids")).split('\n')) {
-            if (!line.isEmpty())
-                pids << line.toLongLong();
-        }
-        return pids;
-    }
+    QList<qint64> helpers() const { return pids("helper-pids"); }
     void helperIdlesFor(double seconds) { write(m_dir.filePath("idle"), QByteArray::number(seconds)); }
     static qint64 parentOf(qint64 pid) {
         const QByteArray stat = readAll(QStringLiteral("/proc/%1/stat").arg(pid));
@@ -341,6 +368,14 @@ private:
         if (sqlite3_exec(db, statements.constData(), nullptr, nullptr, nullptr) != SQLITE_OK)
             qFatal("could not write the index: %s", sqlite3_errmsg(db));
         sqlite3_close(db);
+    }
+    QList<qint64> pids(const QString &file) const {
+        QList<qint64> out;
+        for (const QByteArray &line : readAll(m_dir.filePath(file)).split('\n')) {
+            if (!line.isEmpty())
+                out << line.toLongLong();
+        }
+        return out;
     }
     QStringList entries(bool stops) const {
         QStringList out;

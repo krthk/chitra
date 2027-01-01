@@ -83,14 +83,24 @@ void IndexQuestion::ask(const indexworker::Command &command, bool background) {
     m_worker->start();
 }
 
-void IndexQuestion::stop() {
-    if (QProcess *worker = std::exchange(m_worker, nullptr)) {
-        // SIGTERM, which uv passes on; nobody waits for it. SIGKILL would leave the worker behind.
+QProcess *IndexQuestion::letGo() {
+    QProcess *worker = std::exchange(m_worker, nullptr);
+    if (worker) { // nobody waits for it
         worker->disconnect(this);
         worker->setParent(QCoreApplication::instance());
         connect(worker, &QProcess::finished, worker, &QObject::deleteLater);
-        indexworker::stop(*worker);
     }
+    return worker;
+}
+
+void IndexQuestion::stop() {
+    if (QProcess *worker = letGo())
+        indexworker::stop(*worker); // SIGTERM, which uv passes on. SIGKILL for uv alone would leave the worker behind.
+}
+
+void IndexQuestion::kill() {
+    if (QProcess *worker = letGo())
+        indexworker::kill(*worker);
 }
 
 void IndexQuestion::finished() {

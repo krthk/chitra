@@ -173,23 +173,21 @@ SearchController::SearchController(const IndexQuestion::Paths &paths, QObject *p
     m_checkWait.setInterval(kCheckWait);
     connect(&m_checker, &CheckHelper::answered, this, &SearchController::checked);
     connect(&m_checker, &CheckHelper::failed, this, [this](IndexProblem problem, const QString &detail) {
-        if (problem == IndexProblem::NoChecker)
-            m_missedChecks = kMostMissed;
-        else if (problem != IndexProblem::GpuBusy) // which passes, and is told at once
-            ++m_missedChecks;
         showUnchecked(detail);
+        if (problem != IndexProblem::GpuBusy) // which passes, and is told at once
+            missedChecks(problem == IndexProblem::NoChecker ? kMostMissed : 1);
     });
     // It started with a search that hasn't asked it anything, and may not.
     connect(&m_checker, &CheckHelper::failedUnasked, this, [this](IndexProblem problem, const QString &detail) {
         if (problem != IndexProblem::NoChecker) // a check that is asked for will say so
             return;
-        m_missedChecks = kMostMissed;
         m_checkCommand.reset();
         emit logged(QStringLiteral("Search not checked: %1").arg(detail));
+        missedChecks(kMostMissed);
     });
     connect(&m_checkWait, &QTimer::timeout, this, [this] {
-        ++m_missedChecks;
         showUnchecked(QStringLiteral("no answer yet"));
+        missedChecks(1);
     });
 }
 
@@ -923,6 +921,13 @@ void SearchController::checked(const QByteArray &answer) {
     if (rec::on())
         rec::log(QStringLiteral("Search checked in %1 ms: %2 of %3 confirmed").arg((rec::now() - m_checkBegan) / 1000000).arg(places.size()).arg(lookedAt));
     endWith(std::move(result));
+}
+
+void SearchController::missedChecks(int more) {
+    const bool gaveUp = m_missedChecks >= kMostMissed;
+    m_missedChecks += more;
+    if (!gaveUp && m_missedChecks >= kMostMissed)
+        emit checkingStopped();
 }
 
 void SearchController::showUnchecked(const QString &why) {

@@ -3,6 +3,9 @@
 #include "autoindex.h"
 #include "indexjob.h"
 #include "peoplecontroller.h"
+#include "readerjob.h"
+
+#include <QSettings>
 
 class SearchSetupUiTests : public UiTestBase {
     Q_OBJECT
@@ -723,6 +726,343 @@ private slots:
         QVERIFY(preferences);
         QTRY_VERIFY_WITH_TIMEOUT(preferences->property("opened").toBool(), kWorkerMs);
         QVERIFY(!popup->property("visible").toBool());
+    }
+
+    // #994: the setting for more accurate search is there once the computer is known to be able, and says how far its model is.
+    void preferencesSayWhetherPhotosCanBeChecked_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("window");
+        QTest::newRow("en") << "en" << false << QSize(1100, 700);
+        QTest::newRow("de, small") << "de" << true << QSize(720, 480);
+        QTest::newRow("ar") << "ar" << true << QSize(1100, 700);
+    }
+
+    void preferencesSayWhetherPhotosCanBeChecked() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, window);
+        const auto translated = [](const char *text) { return QCoreApplication::translate("ReaderJob", text); };
+        UiHarness ui;
+        ui.reader = chitra::Backend::Options::Reader::Get;
+        QVERIFY(ui.init("check-setting-" + language, language, light, seedMultiYearCatalog));
+        ui.window->resize(window);
+        QTRY_COMPARE(ui.root->size().toSize(), window);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.readerStatus({{"usable", false}, {"reason", "no_gpu"}});
+        worker.readerGets({QJsonObject{{"event", "download"}, {"done_bytes", 1'240'000'000}, {"total_bytes", qint64(4'266'562'966)}}});
+        worker.holdReader(true);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        const auto status = [&] {
+            auto *line = named(ui.root, "settingStatus_search.check");
+            return line && line->isVisible() ? line->property("text").toString() : QString();
+        };
+        const auto openOrClose = [&](bool open) {
+            pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+            return QTest::qWaitFor([&] { return dialog->property(open ? "opened" : "visible").toBool() == open; }, kWorkerMs);
+        };
+        QVERIFY(!ui.backend->hasReaderJob());
+
+        // It isn't there before that is known.
+        worker.hold(true);
+        QVERIFY(openOrClose(true));
+        auto *toggle = named(ui.root, "settingToggle_search.check");
+        auto *row = named(ui.root, "setting_search.check");
+        QTRY_COMPARE_WITH_TIMEOUT(worker.readerQuestions().size(), 1, kWorkerMs);
+        QVERIFY(!row->isVisible());
+        worker.hold(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.backend->readerJob()->isAsking(), kWorkerMs);
+        QVERIFY(!row->isVisible());
+        ui.snapshot("absent");
+
+        // Asked again each time it opens.
+        QVERIFY(openOrClose(false));
+        worker.readerIsMissing();
+        QVERIFY(openOrClose(true));
+        QTRY_VERIFY_WITH_TIMEOUT(row->isVisible(), kWorkerMs);
+        QVERIFY(toggle->isEnabled());
+        QVERIFY(!named(ui.root, "settingRestartNote_search.check")->isVisible());
+        QCOMPARE(status(), QString());
+        QCOMPARE(worker.asked(), QStringList({"reader status", "reader status"}));
+        QVERIFY(worker.readers().isEmpty());
+
+        click(ui.window, named(ui.root, "preferencesSection_search"));
+        settle(ui.window);
+        toggle->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Space);
+        QVERIFY(toggle->property("on").toBool());
+        const QString downloading = translated("Downloading… %1 of %2")
+                                        .arg(chitra::indexworker::sized(1'240'000'000), chitra::indexworker::sized(4'266'562'966));
+        QTRY_COMPARE_WITH_TIMEOUT(status(), downloading, kWorkerMs);
+        QVERIFY(toggle->hasActiveFocus()); // it stays usable all the while
+        settle(ui.window);
+        auto *line = named(ui.root, "settingStatus_search.check");
+        auto *page = named(ui.root, "preferencesSettings");
+        QVERIFY(sceneRect(page).contains(sceneRect(line)));
+        QVERIFY(!sceneRect(line).intersects(sceneRect(toggle)));
+        ui.snapshot("downloading");
+        // Nothing over the photos.
+        QCOMPARE(ui.backend->noticeMessage(), QString());
+        worker.holdReader(false);
+        QTRY_COMPARE_WITH_TIMEOUT(status(), translated("Ready"), kWorkerMs);
+        settle(ui.window);
+        ui.snapshot("ready");
+        QVERIFY(toggle->hasActiveFocus());
+
+        pressKey(ui.window, Qt::Key_Space);
+        QCOMPARE(status(), QString());
+        QVERIFY(toggle->isEnabled() && !toggle->property("on").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(ui.dir.filePath("data/models/qwen3-vl-reranker-2b")), kWorkerMs);
+        QVERIFY(ui.notices.isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // Where it can't be used there is no row, unless it is on: then it says why and can be turned off, and goes.
+    void preferencesHaveCheckingOnlyWhereItWorks_data() {
+        QTest::addColumn<QJsonObject>("status");
+        QTest::addColumn<QString>("text");
+        const auto cannot = [](const char *reason) { return QJsonObject{{"usable", false}, {"reason", reason}}; };
+        QTest::newRow("no GPU") << cannot("no_gpu") << "Needs an NVIDIA graphics card.";
+        QTest::newRow("old driver") << cannot("old_driver") << "Needs NVIDIA driver 580 or newer.";
+        QTest::newRow("old GPU") << cannot("old_gpu") << "Needs a newer NVIDIA graphics card.";
+        QTest::newRow("small GPU") << cannot("gpu_memory") << "Needs a graphics card with more memory.";
+        QTest::newRow("nothing indexed") << QJsonObject{{"exit", 2}} << "Available once your photos are indexed.";
+        QTest::newRow("no uv") << QJsonObject() << "Needs uv, a free tool that isn’t installed yet.";
+        QTest::newRow("sample library") << QJsonObject() << "The sample library can’t be searched by content";
+    }
+
+    void preferencesHaveCheckingOnlyWhereItWorks() {
+        QFETCH(QJsonObject, status);
+        QFETCH(QString, text);
+        const QByteArrayView tag(QTest::currentDataTag());
+        UiHarness ui;
+        ui.reader = chitra::Backend::Options::Reader::Get;
+        ui.demo = tag == "sample library";
+        QVERIFY(ui.init("check-absent", "en", false, seedMultiYearCatalog));
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.readerStatus(status);
+        if (tag == "nothing indexed")
+            worker.removeIndex();
+        const QByteArray path = qgetenv("PATH");
+        const auto restore = qScopeGuard([&] { qputenv("PATH", path); });
+        if (tag == "no uv") {
+            qunsetenv("CHITRA_INDEX_WORKER");
+            qputenv("PATH", ui.dir.path().toUtf8());
+        }
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), kWorkerMs);
+        chitra::ReaderJob *job = ui.backend->readerJob();
+        QTRY_VERIFY_WITH_TIMEOUT(!job->isAsking(), kWorkerMs);
+        QCOMPARE(job->statusText(), text);
+        auto *row = named(ui.root, "setting_search.check");
+        auto *toggle = named(ui.root, "settingToggle_search.check");
+        QVERIFY(!row->isVisible());
+
+        ui.backend->setSetting("search.check", true); // as in config.toml
+        QVERIFY(row->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!job->isAsking(), kWorkerMs);
+        auto *line = named(ui.root, "settingStatus_search.check");
+        QVERIFY(line->isVisible());
+        QCOMPARE(line->property("text").toString(), text);
+        QVERIFY(worker.readers().isEmpty());
+        toggle->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(toggle->isEnabled());
+        pressKey(ui.window, Qt::Key_Space);
+        QVERIFY(!ui.backend->readerJob()->isReady() && !toggle->property("on").toBool());
+        QVERIFY(!row->isVisible());
+        QVERIFY(named(ui.root, "preferencesSections")->hasActiveFocus());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // The last answer is remembered, so the row doesn't come and go as Preferences opens. A new one corrects it.
+    void preferencesRememberWhetherPhotosCanBeChecked() {
+        UiHarness ui;
+        ui.reader = chitra::Backend::Options::Reader::Get;
+        QString ini;
+        QVERIFY(ui.init("check-remembered", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            ini = QDir(dataDir).filePath("settings.ini");
+            QSettings(ini, QSettings::IniFormat).setValue("search/check_compatible", true);
+            return seedMultiYearCatalog(dataDir, rootDir);
+        }));
+        const auto remembered = [&] { return QSettings(ini, QSettings::IniFormat).value("search/check_compatible").toBool(); };
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.readerStatus({{"usable", false}, {"reason", "no_gpu"}});
+        worker.hold(true);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        const auto openOrClose = [&](bool open) {
+            pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+            return QTest::qWaitFor([&] { return dialog->property(open ? "opened" : "visible").toBool() == open; }, kWorkerMs);
+        };
+        QVERIFY(openOrClose(true));
+        auto *row = named(ui.root, "setting_search.check");
+        auto *toggle = named(ui.root, "settingToggle_search.check");
+        auto *line = named(ui.root, "settingStatus_search.check");
+        chitra::ReaderJob *job = ui.backend->readerJob();
+        QVERIFY(job->isAsking());
+        QVERIFY(row->isVisible() && toggle->isEnabled() && !line->isVisible());
+
+        // No such card any more. The keyboard was in that row.
+        toggle->forceActiveFocus(Qt::TabFocusReason);
+        worker.hold(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!row->isVisible(), kWorkerMs);
+        QVERIFY(named(ui.root, "preferencesSections")->hasActiveFocus());
+        QTRY_VERIFY_WITH_TIMEOUT(!remembered(), kWorkerMs);
+
+        // There is one again, and the next opening doesn't wait for the answer.
+        QVERIFY(openOrClose(false));
+        worker.readerIsMissing();
+        QVERIFY(openOrClose(true));
+        QTRY_VERIFY_WITH_TIMEOUT(row->isVisible(), kWorkerMs);
+        QTRY_VERIFY_WITH_TIMEOUT(remembered(), kWorkerMs);
+        QVERIFY(openOrClose(false));
+        worker.hold(true);
+        QVERIFY(openOrClose(true));
+        QVERIFY(job->isAsking() && row->isVisible());
+        // Turned on before that.
+        worker.readerStatus({{"usable", false}, {"reason", "old_driver"}});
+        toggle->forceActiveFocus(Qt::TabFocusReason);
+        pressKey(ui.window, Qt::Key_Space);
+        QCOMPARE(line->property("text").toString(), QString("Preparing…"));
+        worker.hold(false);
+        QTRY_COMPARE_WITH_TIMEOUT(line->property("text").toString(), QString("Needs NVIDIA driver 580 or newer."), kWorkerMs);
+        QVERIFY(row->isVisible() && toggle->hasActiveFocus());
+        QVERIFY(worker.readers().isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // What failed has a button in its row, for the mouse and the keyboard. And a switch that is on can be turned off, also
+    // where it can't work.
+    void preferencesRetryTheModel_data() {
+        QTest::addColumn<QString>("language");
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<QSize>("window");
+        QTest::addColumn<bool>("keyboard");
+        QTest::newRow("en") << "en" << false << QSize(1100, 700) << false;
+        QTest::newRow("de, small") << "de" << true << QSize(720, 480) << true;
+        QTest::newRow("ar") << "ar" << true << QSize(1100, 700) << true;
+    }
+
+    void preferencesRetryTheModel() {
+        QFETCH(QString, language);
+        QFETCH(bool, light);
+        QFETCH(QSize, window);
+        QFETCH(bool, keyboard);
+        const auto translated = [](const char *text) { return QCoreApplication::translate("ReaderJob", text); };
+        UiHarness ui;
+        ui.reader = chitra::Backend::Options::Reader::Get;
+        QVERIFY(ui.init("check-retry-" + language, language, light, seedMultiYearCatalog));
+        ui.window->resize(window);
+        QTRY_COMPARE(ui.root->size().toSize(), window);
+        SearchWorker worker(ui.dir.filePath("data"));
+        worker.readerIsMissing();
+        worker.readerFails("self_check_failed", 23);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        const auto openOrClose = [&](bool open) {
+            pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+            return QTest::qWaitFor([&] { return dialog->property(open ? "opened" : "visible").toBool() == open; }, kWorkerMs);
+        };
+        const auto status = [&] { return named(ui.root, "settingStatus_search.check")->property("text").toString(); };
+        QVERIFY(openOrClose(true));
+        auto *toggle = named(ui.root, "settingToggle_search.check");
+        auto *retry = named(ui.root, "settingRetry_search.check");
+        QVERIFY(toggle && retry);
+        QTRY_VERIFY_WITH_TIMEOUT(toggle->isVisible(), kWorkerMs);
+        QVERIFY(!retry->isVisible());
+        click(ui.window, named(ui.root, "preferencesSection_search"));
+        settle(ui.window);
+        click(ui.window, toggle);
+        QTRY_COMPARE_WITH_TIMEOUT(status(), translated("Couldn’t set up checking on this graphics card. See Diagnostics."), kWorkerMs);
+        QTRY_VERIFY(retry->isVisible());
+        const QString part = ui.dir.filePath("data/models/qwen3-vl-reranker-2b/revision/model.safetensors.part");
+        QVERIFY(QFile::exists(part));
+        worker.readerGets({});
+        worker.holdReader(true);
+
+        // Opening Preferences again starts nothing.
+        QVERIFY(openOrClose(false));
+        QVERIFY(openOrClose(true));
+        QVERIFY(retry->isVisible());
+        QCOMPARE(worker.asked(), QStringList({"reader status", "reader status", "reader get"}));
+
+        if (keyboard) {
+            toggle->forceActiveFocus(Qt::TabFocusReason);
+            pressKey(ui.window, Qt::Key_Backtab, Qt::ShiftModifier);
+            QTRY_VERIFY(retry->hasActiveFocus());
+        } else {
+            click(ui.window, named(ui.root, "preferencesSection_search"));
+        }
+        settle(ui.window);
+        auto *page = named(ui.root, "preferencesSettings");
+        QVERIFY(sceneRect(page).contains(sceneRect(retry)));
+        QVERIFY(!sceneRect(retry).intersects(sceneRect(toggle)));
+        QVERIFY(!sceneRect(retry).intersects(sceneRect(named(ui.root, "settingStatus_search.check"))));
+        ui.snapshot("failed");
+        if (keyboard)
+            pressKey(ui.window, Qt::Key_Return);
+        else
+            click(ui.window, retry);
+        QTRY_COMPARE_WITH_TIMEOUT(worker.readers().size(), 2, kWorkerMs);
+        QVERIFY(!retry->isVisible());
+        QVERIFY(toggle->hasActiveFocus());
+        QVERIFY(QFile::exists(part)); // it goes on with that
+        worker.holdReader(false);
+        QTRY_COMPARE_WITH_TIMEOUT(status(), translated("Ready"), kWorkerMs);
+        QCOMPARE(worker.asked(), QStringList({"reader status", "reader status", "reader get", "reader status", "reader get"}));
+
+        // Another graphics card since, or none: on, but not to be used.
+        click(ui.window, toggle);
+        QVERIFY(!toggle->property("on").toBool());
+        worker.readerStatus({{"usable", false}, {"reason", "no_gpu"}});
+        click(ui.window, toggle);
+        QTRY_COMPARE_WITH_TIMEOUT(status(), translated("Needs an NVIDIA graphics card."), kWorkerMs);
+        QVERIFY(toggle->isEnabled() && toggle->property("on").toBool());
+        click(ui.window, toggle);
+        QTRY_VERIFY(!toggle->property("on").toBool());
+        QVERIFY(!toggle->isVisible());
+        QVERIFY(ui.notices.isEmpty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    // CHITRA_SEARCH_CHECK has it on: the switch is locked, but what failed can be tried again, and the keyboard keeps its place.
+    void preferencesRetryUnderTheEnvironment() {
+        const QByteArray saved = qgetenv("CHITRA_SEARCH_CHECK");
+        const auto restore = qScopeGuard([&] { saved.isNull() ? qunsetenv("CHITRA_SEARCH_CHECK") : qputenv("CHITRA_SEARCH_CHECK", saved); });
+        qputenv("CHITRA_SEARCH_CHECK", "1");
+        UiHarness ui;
+        ui.reader = chitra::Backend::Options::Reader::Get;
+        std::unique_ptr<SearchWorker> worker;
+        QVERIFY(ui.init("check-locked", "en", false, [&](const QString &dataDir, const QString &rootDir) {
+            if (!seedMultiYearCatalog(dataDir, rootDir))
+                return false;
+            worker = std::make_unique<SearchWorker>(dataDir);
+            worker->readerIsMissing();
+            worker->readerFails("download_failed", 13);
+            return true;
+        }));
+        QTRY_VERIFY_WITH_TIMEOUT(ui.backend->hasReaderJob() && ui.backend->readerJob()->hasFailed(), kWorkerMs);
+        pressKey(ui.window, Qt::Key_Comma, Qt::ControlModifier);
+        auto *dialog = ui.window->findChild<QObject *>("preferencesDialog");
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(), kWorkerMs);
+        auto *toggle = named(ui.root, "settingToggle_search.check");
+        auto *retry = named(ui.root, "settingRetry_search.check");
+        auto *line = named(ui.root, "settingStatus_search.check");
+        QVERIFY(toggle->property("on").toBool() && !toggle->isEnabled());
+        QVERIFY(named(ui.root, "settingLockedNote_search.check")->isVisible());
+        QVERIFY(line->isVisible());
+        QCOMPARE(line->property("text").toString(), QString("Couldn’t download. Chitra tries again the next time it starts."));
+        for (int i = 0; i < 30 && !retry->hasActiveFocus(); ++i)
+            pressKey(ui.window, Qt::Key_Tab);
+        QVERIFY(retry->hasActiveFocus());
+        QVERIFY(sceneRect(named(ui.root, "preferencesSettings")).contains(sceneRect(retry)));
+        ui.snapshot("failed");
+        worker->readerGets({});
+        pressKey(ui.window, Qt::Key_Return);
+        QVERIFY(!retry->isVisible());
+        QVERIFY(named(ui.root, "preferencesSections")->hasActiveFocus());
+        QTRY_COMPARE_WITH_TIMEOUT(line->property("text").toString(), QString("Ready"), kWorkerMs);
+        QCOMPARE(worker->asked(), QStringList({"reader status", "reader get", "reader status", "reader get"}));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
     // #483: the cloud and its menu say everything that goes on: what matters most first, the rest below it.

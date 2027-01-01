@@ -442,7 +442,8 @@ class CliIndexTest(unittest.TestCase):
                 self.assertIn(said, run.stderr)
 
         gpu = f"{16 * GB}:{16 * GB}"
-        assert_error("chitra: the model that checks photos isn't on this computer. Search without --check\n", READER_GPU=gpu)
+        assert_error("chitra: the model that checks photos isn't ready on this computer: turn on “More accurate search” in "
+                     "Chitra's Preferences, which downloads it\n", READER_GPU=gpu)
         self.add_reader()
         assert_error("the GPU has too little memory. Search without --check", READER_GPU=f"{GB}:{GB}")
         assert_error("are using the GPU's memory. Try again later, or search without --check", READER_GPU=f"{GB}:{16 * GB}")

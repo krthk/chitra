@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QLocale>
 #include <QProcess>
 #include <QStandardPaths>
 
@@ -19,6 +20,10 @@ namespace chitra::indexworker {
 namespace {
 constexpr int kCancelled = 130; // the worker's own exit code for it
 constexpr int kIdleNice = 19;
+}
+
+QString sized(qint64 bytes) {
+    return QLocale().formattedDataSize(bytes, bytes < 1'000'000'000 ? 0 : 1, QLocale::DataSizeSIFormat);
 }
 
 QString findBesideApp(const QString &file, const QString &appDir) {

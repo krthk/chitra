@@ -91,6 +91,7 @@ bool UiHarness::init(const QString &prefix,
     options.demo = demo;
     options.openSignIn = openSignIn;
     options.autoIndex = autoIndex;
+    options.reader = reader;
     options.powerSupplies = dir.filePath("power");
     options.openUrl = [this](const QUrl &url) {
         openedUrls << url;

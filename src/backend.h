@@ -63,6 +63,7 @@ class MapTileProvider;
 class PeopleController;
 class PortalRequest;
 class PreviewPreparation;
+class ReaderJob;
 class SearchController;
 class TownNames;
 class SettingsStore;
@@ -87,6 +88,8 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(bool indexRunning READ isIndexRunning NOTIFY indexRunningChanged)
     // Runs it by itself (AutoIndex).
     Q_PROPERTY(QObject *autoIndex READ autoIndexObject CONSTANT)
+    // The model that checks photos (ReaderJob), for Preferences. Reading it creates it.
+    Q_PROPERTY(QObject *readerJob READ readerJobObject CONSTANT)
     Q_PROPERTY(bool peopleOpening READ isPeopleOpening NOTIFY peopleOpeningChanged)
     // Adding photos to iCloud (F3.7): drop, Import, paste, Undo, and the upload queue's state.
     Q_PROPERTY(QObject *uploads READ uploadsObject CONSTANT)
@@ -284,6 +287,9 @@ public:
     IndexJob *indexJob();
     AutoIndex *autoIndex() { return m_autoIndex.get(); }
     QObject *autoIndexObject() const;
+    ReaderJob *readerJob();
+    bool hasReaderJob() const { return bool(m_readerJob); } // tests
+    QObject *readerJobObject();
     void startSignOut(bool removeLibrary);
     // Runs `then` once no index run is left that could write to the library's files.
     void whenIndexStopped(std::function<void()> then);
@@ -1079,6 +1085,11 @@ private:
     void doubtIndex(const QString &problem);
     std::unique_ptr<AutoIndex> m_autoIndex;
     bool m_autoIndexStarted = false; // the first catalog load is over
+    void updateChecking(bool turnedOffHere = false, bool atStart = false);
+    void removeUnwantedModel();
+    std::unique_ptr<ReaderJob> m_readerJob; // null until search.check is on or Preferences opens
+    bool m_checks = false;                  // search.check, as it was last applied
+    bool m_modelUnwanted = false;           // turned off in Preferences: its model goes once that is saved
     std::unique_ptr<PeopleController> m_people; // null until People is opened
     std::unique_ptr<UploadController> m_uploads;
     std::unique_ptr<AlbumProposal> m_albumProposal;

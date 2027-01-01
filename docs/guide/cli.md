@@ -252,7 +252,7 @@ takes about 1.7 kB per photo.
   `50 of 9120: 6 of 20 checked confirmed`. In the JSON each photo it looked at has `"confirmed": true` or `false`, and
   `confirmed_total` and `checked_total` count the confirmed ones and all it looked at, on all pages. It is always the same 20, also with `--offset`. A photo without an
   image on this computer can't be looked at, and has no `confirmed`. It takes a few seconds more, and needs an
-  NVIDIA GPU and that model, which is optional and which Chitra can't download from the app yet. Without them, or while other programs use the GPU's memory, the command says so and fails.
+  NVIDIA GPU and that model, which Chitra downloads when you turn on [**More accurate search**](search.md#best-matches) in Preferences. Without them, or while other programs use the GPU's memory, the command says so and fails.
 - **`total` counts the photos ranked**: every indexed photo the filters allow, with at least
   `--min-score`, so with `--text` or `--like` it isn't a count of matches. For `--text` the JSON also reports
   `above_floor_total` (how many score at least 0.09, which is still no proof of a match).
