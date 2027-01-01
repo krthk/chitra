@@ -272,7 +272,7 @@ struct CatalogCounts {
     // Read only for the Recently Deleted view: compositeKey -> iCloud's dateExpunged (ms),
     // for the photos that have one. The grid's LightAsset doesn't carry it.
     QHash<QString, qint64> deletedExpiry;
-    // The bursts in every library: compositeKey of the top photo -> frames (CatalogDb::loadBurstCounts).
+    // The bursts in every library: compositeKey of the top photo -> photos in its stack (CatalogDb::loadBurstCounts).
     QHash<QString, int> burstCounts;
     QVector<SourceInfo> sources; // sidebar sources with live item counts
     QVector<NamedPerson> people; // everyone with a name, pets too; the same in every library

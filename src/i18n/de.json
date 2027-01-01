@@ -24,6 +24,7 @@
     "other": "%1, auf %Ln Fotos mit %2"
   },
   "%1, selected": "%1, ausgewählt",
+  "%1/%2": "%1/%2",
   "%1s": "%1er",
   "%Ln columns": {
     "one": "%Ln Spalte",
@@ -308,6 +309,10 @@
     "other": "%Ln Fotos offline ansehen. Wer dieses Benutzerkonto verwendet, kann sie weiterhin sehen."
   },
   "Buffering…": "Wird gepuffert…",
+  "Burst of %Ln photos": {
+    "one": "Serie mit %Ln Foto",
+    "other": "Serie mit %Ln Fotos"
+  },
   "Bursts": "Serien",
   "Cache limit": "Cache-Limit",
   "Camera": "Kamera",
@@ -478,6 +483,11 @@
   },
   "Delete Album": "Album löschen",
   "Delete Album…": "Album löschen…",
+  "Delete All %Ln": {
+    "one": "Alle %Ln löschen",
+    "other": "Alle %Ln löschen"
+  },
+  "Delete Burst": "Serie löschen",
   "Delete Photo": "Foto löschen",
   "Delete Video": "Video löschen",
   "Delete photo or video, or remove it from an album": "Foto oder Video löschen oder aus einem Album entfernen",
@@ -614,6 +624,7 @@
   "Fit to photo": "An Foto anpassen",
   "Folders hold albums, not photos. Drop on an album inside it.": "Ordner enthalten Alben, keine Fotos. Auf einem Album darin ablegen.",
   "Format": "Format",
+  "Frame %1 of %2": "Bild %1 von %2",
   "Frees %1. Signing in again downloads the library from iCloud.": "Gibt %1 frei. Wenn du dich wieder anmeldest, wird die Mediathek aus iCloud geladen.",
   "Full Size": "Volle Größe",
   "GB": "GB",
@@ -658,6 +669,7 @@
   "Install uv to search photos": "Installiere uv, um Fotos zu durchsuchen",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Die Fotos darin bleiben in deiner Mediathek. Das Album verschwindet von all deinen Geräten. Das kann nicht widerrufen werden.",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "Nur Hauptfoto behalten",
   "Keep it": "Behalten",
   "Keep photo metadata": "Fotometadaten behalten",
   "Keep timeline open": "Zeitleiste geöffnet lassen",
@@ -703,6 +715,10 @@
   },
   "Move around": "Navigieren",
   "Move between photos": "Zwischen Fotos wechseln",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "one": "Diese Serie mit %Ln Foto in „Zuletzt gelöscht“ bewegen?",
+    "other": "Diese Serie mit %Ln Fotos in „Zuletzt gelöscht“ bewegen?"
+  },
   "Move this photo to Recently Deleted?": "Dieses Foto in „Zuletzt gelöscht“ bewegen?",
   "Move this video to Recently Deleted?": "Dieses Video in „Zuletzt gelöscht“ bewegen?",
   "Moved photo to Recently Deleted": "Foto in „Zuletzt gelöscht“ bewegt",
@@ -751,7 +767,7 @@
   "Not Now": "Nicht jetzt",
   "Nothing logged yet.": "Noch nichts protokolliert.",
   "Nothing to paste. Copy a photo or a photo file first.": "Nichts zum Einsetzen. Kopiere zuerst ein Foto oder eine Bilddatei.",
-  "One frame back or forward": "Ein Einzelbild zurück oder vor",
+  "One frame back or forward in a video or burst": "Ein Bild zurück oder vor in einem Video oder einer Serie",
   "Only files on this computer can be added. Save the image first, then add the file.": "Es können nur Dateien auf diesem Computer hinzugefügt werden. Speichere das Bild zuerst und füge dann die Datei hinzu.",
   "Open": "Öffnen",
   "Open Config File": "Konfigurationsdatei öffnen",
@@ -1047,6 +1063,7 @@
   "This export format isn’t supported on this computer.": "Dieses Exportformat wird auf diesem Computer nicht unterstützt.",
   "This file is still uploading to iCloud.": "Diese Datei ist noch auf dem Weg zu iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Dadurch werden %1 frei. Deine Fotos bleiben in iCloud, und beim nächsten Anmelden wird die Mediathek neu geladen.",
+  "This includes every photo of the bursts you selected.": "Dazu gehören alle Fotos der ausgewählten Serien.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Dieses Foto ist nicht geladen, und iCloud ist nicht erreichbar.",
   "This photo isn’t indexed yet": "Dieses Foto ist noch nicht indexiert",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Diese Fotomediathek wurde mit einer neueren Version von Chitra erstellt (Schema %1; diese Version unterstützt bis zu %2). Aktualisiere Chitra, um sie zu öffnen. Die Mediathek wurde nicht geändert.",
@@ -1059,6 +1076,7 @@
   "Together": "Zusammen",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Zu viele dieser Fotos müssen zum Ziehen noch geladen werden. Ziehe weniger Fotos oder nutze „Exportieren“.",
   "Too many photos to copy at once. Export them instead.": "Zu viele Fotos, um sie auf einmal zu kopieren. Exportiere sie stattdessen.",
+  "Top": "Hauptfoto",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Versuche es mit einem Datum, einem Ort, einem Album oder einer Art wie Videos. In deiner eigenen Mediathek kannst du auch nach Bildinhalten suchen.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Versuche es erneut. Passiert das wieder, findest du Details unter „Diagnose“.",
   "Try other words, or remove a part of the search.": "Versuche andere Wörter oder entferne einen Teil der Suche.",

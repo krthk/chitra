@@ -27,6 +27,7 @@
     "other": "%1, sur %Ln photos avec %2"
   },
   "%1, selected": "%1, sélectionné",
+  "%1/%2": "%1/%2",
   "%1s": "années %1",
   "%Ln columns": {
     "one": "%Ln colonne",
@@ -369,6 +370,11 @@
     "other": "Parcourez %Ln photos hors ligne. Toute personne utilisant ce compte d’ordinateur peut encore les voir."
   },
   "Buffering…": "Mise en mémoire tampon…",
+  "Burst of %Ln photos": {
+    "one": "Rafale de %Ln photo",
+    "many": "Rafale de %Ln de photos",
+    "other": "Rafale de %Ln photos"
+  },
   "Bursts": "Rafales",
   "Cache limit": "Limite du cache",
   "Camera": "Appareil photo",
@@ -553,6 +559,12 @@
   },
   "Delete Album": "Supprimer l’album",
   "Delete Album…": "Supprimer l’album…",
+  "Delete All %Ln": {
+    "one": "Supprimer les %Ln",
+    "many": "Supprimer les %Ln",
+    "other": "Supprimer les %Ln"
+  },
+  "Delete Burst": "Supprimer la rafale",
   "Delete Photo": "Supprimer la photo",
   "Delete Video": "Supprimer la vidéo",
   "Delete photo or video, or remove it from an album": "Supprimer la photo ou la vidéo, ou la retirer d’un album",
@@ -705,6 +717,7 @@
   "Fit to photo": "Adapter à la photo",
   "Folders hold albums, not photos. Drop on an album inside it.": "Les dossiers contiennent des albums, pas des photos. Déposez sur un album à l’intérieur.",
   "Format": "Format",
+  "Frame %1 of %2": "Image %1 sur %2",
   "Frees %1. Signing in again downloads the library from iCloud.": "Libère %1. À la prochaine connexion, la photothèque est téléchargée depuis iCloud.",
   "Full Size": "Taille réelle",
   "GB": "Go",
@@ -749,6 +762,7 @@
   "Install uv to search photos": "Installez uv pour rechercher des photos",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Les photos qu’il contient restent dans votre photothèque. L’album disparaîtra de tous vos appareils, et cette action est irréversible.",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "Garder seulement la photo principale",
   "Keep it": "La conserver",
   "Keep photo metadata": "Conserver les métadonnées",
   "Keep timeline open": "Garder la chronologie ouverte",
@@ -795,6 +809,11 @@
   },
   "Move around": "Se déplacer",
   "Move between photos": "Passer d’une photo à l’autre",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "one": "Déplacer cette rafale de %Ln photo vers Supprimées récemment ?",
+    "many": "Déplacer cette rafale de %Ln de photos vers Supprimées récemment ?",
+    "other": "Déplacer cette rafale de %Ln photos vers Supprimées récemment ?"
+  },
   "Move this photo to Recently Deleted?": "Déplacer cette photo vers Supprimées récemment ?",
   "Move this video to Recently Deleted?": "Déplacer cette vidéo vers Supprimées récemment ?",
   "Moved photo to Recently Deleted": "Photo déplacée vers Supprimées récemment",
@@ -843,7 +862,7 @@
   "Not Now": "Plus tard",
   "Nothing logged yet.": "Rien dans le journal pour l’instant.",
   "Nothing to paste. Copy a photo or a photo file first.": "Rien à coller. Copiez d’abord une photo ou un fichier photo.",
-  "One frame back or forward": "Une image en arrière ou en avant",
+  "One frame back or forward in a video or burst": "Une image en arrière ou en avant dans une vidéo ou une rafale",
   "Only files on this computer can be added. Save the image first, then add the file.": "Seuls les fichiers présents sur cet ordinateur peuvent être ajoutés. Enregistrez d’abord l’image, puis ajoutez le fichier.",
   "Open": "Ouvrir",
   "Open Config File": "Ouvrir le fichier de configuration",
@@ -1153,6 +1172,7 @@
   "This export format isn’t supported on this computer.": "Ce format d’exportation n’est pas pris en charge sur cet ordinateur.",
   "This file is still uploading to iCloud.": "Ce fichier est encore en cours d’envoi vers iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Cela libère %1. Vos photos restent dans iCloud et la photothèque est téléchargée à la prochaine connexion.",
+  "This includes every photo of the bursts you selected.": "Cela comprend toutes les photos des rafales sélectionnées.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Cette photo n’est pas téléchargée et iCloud est injoignable.",
   "This photo isn’t indexed yet": "Cette photo n’est pas encore indexée",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Cette photothèque a été créée par une version plus récente de Chitra (schéma %1 ; cette version prend en charge jusqu’à %2). Mettez Chitra à jour pour l’ouvrir. La photothèque n’a pas été modifiée.",
@@ -1165,6 +1185,7 @@
   "Together": "Ensemble",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Trop de ces photos doivent encore être téléchargées pour être glissées. Glissez-en moins ou utilisez Exporter.",
   "Too many photos to copy at once. Export them instead.": "Trop de photos à copier d’un coup. Exportez-les plutôt.",
+  "Top": "Principale",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Essayez une date, un lieu, un album ou un type, comme les vidéos. Dans votre photothèque, vous pouvez aussi chercher ce qui figure sur vos photos.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Réessayez. Si cela se reproduit, consultez Diagnostics pour en savoir plus.",
   "Try other words, or remove a part of the search.": "Essayez d’autres mots, ou retirez une partie de la recherche.",

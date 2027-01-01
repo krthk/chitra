@@ -455,11 +455,12 @@ void PhotoRowModel::setFavoriteOverrides(const QSet<QString> &keys, bool value) 
     refreshTiles();
 }
 
-void PhotoRowModel::setBurstCounts(const QHash<QString, int> &counts) {
+bool PhotoRowModel::setBurstCounts(const QHash<QString, int> &counts) {
     if (counts == m_burstCounts)
-        return;
+        return false;
     m_burstCounts = counts;
     refreshTiles();
+    return true;
 }
 
 void PhotoRowModel::refreshTiles() {

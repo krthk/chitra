@@ -436,6 +436,7 @@ each, holding one test class per domain. A new test goes in the class for what i
 | `tests/chitra_tests_settings.cpp` | `SettingsTests` | config, theme, translations, app startup |
 | `tests/chitra_tests_sync.cpp` | `SyncTests` | sidecar protocol, sign-in and out, uploads, downloads, demo |
 | `tests/ui_tests_app.cpp` | `AppUiTests` | menus, Preferences, dialogs, Go to Date |
+| `tests/ui_tests_bursts.cpp` | `BurstUiTests` | burst stacks: flipping through a tile, the viewer's strip, deleting |
 | `tests/ui_tests_gestures.cpp` | `GestureUiTests` | real-time wheel and touchpad input |
 | `tests/ui_tests_grid.cpp` | `GridUiTests` | grid, scrubber, zoom, thumbnails, keyboard |
 | `tests/ui_tests_library.cpp` | `LibraryUiTests` | sidebar, albums, uploads, actions on photos |

@@ -30,6 +30,7 @@
     "other": "%1: %Ln фото, где есть и %2"
   },
   "%1, selected": "%1, выбрано",
+  "%1/%2": "%1/%2",
   "%1s": "%1-е",
   "%Ln columns": {
     "one": "%Ln столбец",
@@ -430,6 +431,12 @@
     "other": "Просмотр %Ln фото офлайн. Их по-прежнему увидит любой, кто пользуется этой учётной записью компьютера."
   },
   "Buffering…": "Буферизация…",
+  "Burst of %Ln photos": {
+    "one": "Серия из %Ln фото",
+    "few": "Серия из %Ln фото",
+    "many": "Серия из %Ln фото",
+    "other": "Серия из %Ln фото"
+  },
   "Bursts": "Серии",
   "Cache limit": "Лимит кэша",
   "Camera": "Камера",
@@ -628,6 +635,13 @@
   },
   "Delete Album": "Удалить альбом",
   "Delete Album…": "Удалить альбом…",
+  "Delete All %Ln": {
+    "one": "Удалить все %Ln",
+    "few": "Удалить все %Ln",
+    "many": "Удалить все %Ln",
+    "other": "Удалить все %Ln"
+  },
+  "Delete Burst": "Удалить серию",
   "Delete Photo": "Удалить фото",
   "Delete Video": "Удалить видео",
   "Delete photo or video, or remove it from an album": "Удалить фото или видео либо убрать из альбома",
@@ -796,6 +810,7 @@
   "Fit to photo": "По размеру фото",
   "Folders hold albums, not photos. Drop on an album inside it.": "Папки содержат альбомы, а не фото. Перетащите на альбом внутри папки.",
   "Format": "Формат",
+  "Frame %1 of %2": "Кадр %1 из %2",
   "Frees %1. Signing in again downloads the library from iCloud.": "Освободит %1. При следующем входе медиатека загрузится из iCloud.",
   "Full Size": "Полный размер",
   "GB": "ГБ",
@@ -840,6 +855,7 @@
   "Install uv to search photos": "Установите uv для поиска по фото",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Фото из него останутся в медиатеке. Альбом исчезнет со всех ваших устройств, и отменить это нельзя.",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "Оставить только главное фото",
   "Keep it": "Оставить",
   "Keep photo metadata": "Сохранять метаданные фото",
   "Keep timeline open": "Не закрывать временную шкалу",
@@ -887,6 +903,12 @@
   },
   "Move around": "Перемещение",
   "Move between photos": "Переход между фото",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "one": "Переместить эту серию из %Ln фото в «Недавно удалённые»?",
+    "few": "Переместить эту серию из %Ln фото в «Недавно удалённые»?",
+    "many": "Переместить эту серию из %Ln фото в «Недавно удалённые»?",
+    "other": "Переместить эту серию из %Ln фото в «Недавно удалённые»?"
+  },
   "Move this photo to Recently Deleted?": "Переместить это фото в «Недавно удалённые»?",
   "Move this video to Recently Deleted?": "Переместить это видео в «Недавно удалённые»?",
   "Moved photo to Recently Deleted": "Фото перемещено в «Недавно удалённые»",
@@ -935,7 +957,7 @@
   "Not Now": "Не сейчас",
   "Nothing logged yet.": "В журнале пока пусто.",
   "Nothing to paste. Copy a photo or a photo file first.": "Нечего вставлять. Сначала скопируйте фото или файл изображения.",
-  "One frame back or forward": "На кадр назад или вперёд",
+  "One frame back or forward in a video or burst": "На кадр назад или вперёд в видео или серии",
   "Only files on this computer can be added. Save the image first, then add the file.": "Можно добавлять только файлы с этого компьютера. Сначала сохраните изображение, затем добавьте файл.",
   "Open": "Открыть",
   "Open Config File": "Открыть файл конфигурации",
@@ -1259,6 +1281,7 @@
   "This export format isn’t supported on this computer.": "Этот формат экспорта не поддерживается на этом компьютере.",
   "This file is still uploading to iCloud.": "Этот файл ещё отправляется в iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Это освободит %1. Ваши фото останутся в iCloud, а при следующем входе медиатека загрузится снова.",
+  "This includes every photo of the bursts you selected.": "Сюда входят все фото выбранных серий.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Это фото не загружено, а iCloud недоступен.",
   "This photo isn’t indexed yet": "Это фото ещё не проиндексировано",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Эта медиатека создана более новой версией Chitra (схема %1; эта версия поддерживает до %2). Обновите Chitra, чтобы открыть её. Медиатека не изменялась.",
@@ -1271,6 +1294,7 @@
   "Together": "Вместе",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Слишком много этих фото ещё не загружено для перетаскивания. Перетащите меньше или используйте «Экспортировать».",
   "Too many photos to copy at once. Export them instead.": "Слишком много фото, чтобы скопировать за раз. Лучше экспортируйте их.",
+  "Top": "Главное",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Попробуйте дату, место, альбом или тип, например видео. В своей медиатеке можно искать и по тому, что изображено на фото.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Повторите попытку. Если это повторяется, подробности — в «Диагностике».",
   "Try other words, or remove a part of the search.": "Попробуйте другие слова или уберите часть запроса.",

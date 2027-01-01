@@ -86,7 +86,7 @@ Item {
                 { combos: [["+"], ["-"], ["0"], ["1"]], action: qsTr("Zoom in, out, fit or 100%") },
                 { combos: [["Space"]], action: qsTr("Play or pause a video, or close a photo") },
                 { combos: [["←"], ["→"]], action: qsTr("Seek in a playing video") },
-                { combos: [[","], ["."]], action: qsTr("One frame back or forward") },
+                { combos: [[","], ["."]], action: qsTr("One frame back or forward in a video or burst") },
                 { combos: [["Shift", "Space"], ["Hold"]], action: qsTr("Play Live Photo") },
                 { combos: [["M"]], action: qsTr("Mute or unmute video") },
                 { combos: [["Shift", "S"]], action: qsTr("Slideshow: Esc ends, ← → step, Space pauses") },

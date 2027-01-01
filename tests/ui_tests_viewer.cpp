@@ -1034,6 +1034,8 @@ private slots:
         // n0 on screen and n1 read ahead, both at full size (and whatever the viewer
         // asked for before it was laid out).
         QTRY_VERIFY(provider->displayCacheBytes() >= qint64(2 * 400 * 300 * 4));
+        QTRY_VERIFY(!ui.backend->viewerReadAheadPending());
+        QVERIFY(provider->displayCacheBytes() < qint64(3 * 400 * 300 * 4)); // neither was decoded at two sizes
         QVERIFY(saveSolidPng(QDir(cacheRoot).filePath(chitra::CacheManager::shardedRelPath(
                                  chitra::CacheTier::Display, QStringLiteral("icloud|n1"), "png")),
                              Qt::black, 400, 300));

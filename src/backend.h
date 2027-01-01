@@ -48,6 +48,7 @@ namespace chitra {
 
 class AlbumPicker;
 class AlbumRemoval;
+class BurstController;
 class AlbumProposal;
 class AutoIndex;
 class ExportController;
@@ -93,6 +94,7 @@ class Backend : public QObject, private QAccessible::ActivationObserver {
     Q_PROPERTY(QObject *albumPicker READ albumPickerObject CONSTANT)
     Q_PROPERTY(QObject *albumRemoval READ albumRemovalObject CONSTANT)
     Q_PROPERTY(QObject *exporter READ exporterObject CONSTANT)
+    Q_PROPERTY(QObject *burst READ burstObject CONSTANT)
     // Demo mode (#178): a sample library in its own process, read-only and never signed in.
     Q_PROPERTY(bool demoMode READ demoMode CONSTANT)
     // A recording runs (diagnostics.record, recorder.h): ! marks the moment. Set before the QML loads.
@@ -296,6 +298,8 @@ public:
     QObject *albumRemovalObject();
     ExportController *exporter() { return m_exporter.get(); }
     QObject *exporterObject();
+    BurstController *burst() { return m_burst.get(); }
+    QObject *burstObject();
     CatalogDb *database() { return &m_db; }
     CacheManager *cacheManager() { return &m_cache; }
     ICloudSource *icloudSource() { return m_icloudSource.get(); }
@@ -326,6 +330,9 @@ public:
     QVariantMap deleteTarget() const;
     // The asset ids Delete would move to Recently Deleted, for the window to ask about; empty when it can't.
     Q_INVOKABLE QStringList deletableIds() const;
+    // Where deletableIds() has burst stacks (#29): reads their frames, and burst.deletionListed then has all the ids to
+    // ask about. False if it has none.
+    Q_INVOKABLE bool listBurstsToDelete();
     Q_INVOKABLE void deleteAssets(const QStringList &assetIds);
     bool canUpload() const;
     bool canAlbums() const;
@@ -802,7 +809,15 @@ private:
     std::atomic<int> m_coverLookup{0};
     std::atomic<int> m_mapLookup{0};
     std::atomic<int> m_mapDrawerLookup{0}; // open beside the markers, so neither replaces the other
+    // What the viewer shows: its photo, or another frame of its burst stack.
     std::optional<LightAsset> currentViewerLightAsset() const;
+    std::optional<LightAsset> viewerPhoto() const; // its photo, whichever frame is on show
+    QString viewerKey() const; // of what it shows
+    void followViewerPhoto();
+    void showBurstFrame(bool other);
+    // How many photos the burst stack of this top photo has; 0: no stack, or a view where every frame has its tile.
+    int stackCount(const QString &key) const;
+    void showBurstCounts();
     // Points the info panel at the viewer photo, the focused photo or the selection.
     void updateInfoSubject();
     // The selected photos that have loaded, in grid order.
@@ -836,7 +851,7 @@ private:
     // Another view's photos in the grid; the layout may follow (gridGranularity).
     void replaceSnapshot(SnapshotPtr snapshot);
     void applyGridGranularity(const QString &granularity);
-    void openViewerAt(int flatIndex);
+    void openViewerAt(int flatIndex, bool frameOnTile = false); // frameOnTile: on the frame that the tile shows
     // Opens the viewer on a list of photos (Places), or detached on one grid photo while the
     // grid it belongs to is still loading after Back/Forward.
     void showViewerAssets(QVector<LightAsset> assets, int index, bool detached);
@@ -1054,6 +1069,7 @@ private:
     std::unique_ptr<AlbumPicker> m_albumPicker;
     std::unique_ptr<AlbumRemoval> m_albumRemoval;
     std::unique_ptr<ExportController> m_exporter;
+    std::unique_ptr<BurstController> m_burst;
     void onRemovalFinished(const QString &albumId, bool shared, const QStringList &ids, bool all);
     bool removingFromAlbum() const;
     bool sharedAlbumOpen() const;
@@ -1116,7 +1132,7 @@ private:
 
     bool m_viewerOpen = false;
     int m_viewerIndex = -1;
-    AssetLocator m_viewer;
+    AssetLocator m_viewer; // the grid's photo, also while another frame of its burst is on show (m_burst)
     QVector<LightAsset> m_mapViewerAssets; // non-empty when opened from Map, or detached (below)
     bool m_viewerDetached = false;         // a grid photo shown before its grid has loaded
     bool m_slideshowRunning = false;
@@ -1146,6 +1162,7 @@ private:
         QVector<AssetLocator> assets;
         QVector<AssetLocator> notFavorite; // those of them that aren't
         QVector<AssetLocator> posts; // photos of a Shared Album, which can only be removed from it
+        int folded = 0; // the frames of the burst stacks among the assets, without their top photos
     };
     mutable SelectionWrite m_selectionWrite;
     const SelectionWrite &selectionWrite() const;

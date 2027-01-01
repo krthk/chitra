@@ -21,6 +21,7 @@
     "other": "%1、%2 と一緒の写真 %Ln 枚"
   },
   "%1, selected": "%1、選択済み",
+  "%1/%2": "%1/%2",
   "%1s": "%1年代",
   "%Ln columns": {
     "other": "%Ln 列"
@@ -247,6 +248,9 @@
     "other": "%Ln 枚の写真をオフラインで閲覧できます。このコンピュータのアカウントを使う人は引き続き写真を見られます。"
   },
   "Buffering…": "バッファリング中…",
+  "Burst of %Ln photos": {
+    "other": "写真 %Ln 枚のバースト"
+  },
   "Bursts": "バースト",
   "Cache limit": "キャッシュ上限",
   "Camera": "カメラ",
@@ -403,6 +407,10 @@
   },
   "Delete Album": "アルバムを削除",
   "Delete Album…": "アルバムを削除…",
+  "Delete All %Ln": {
+    "other": "%Ln 枚すべて削除"
+  },
+  "Delete Burst": "バーストを削除",
   "Delete Photo": "写真を削除",
   "Delete Video": "ビデオを削除",
   "Delete photo or video, or remove it from an album": "写真またはビデオを削除、またはアルバムから削除",
@@ -523,6 +531,7 @@
   "Fit to photo": "写真に合わせる",
   "Folders hold albums, not photos. Drop on an album inside it.": "フォルダには写真ではなくアルバムを入れます。中のアルバムにドロップしてください。",
   "Format": "フォーマット",
+  "Frame %1 of %2": "%2 枚中 %1 枚目",
   "Frees %1. Signing in again downloads the library from iCloud.": "%1を解放します。もう一度サインインすると、ライブラリがiCloudからダウンロードされます。",
   "Full Size": "フルサイズ",
   "GB": "GB",
@@ -567,6 +576,7 @@
   "Install uv to search photos": "写真を検索するには uv をインストールしてください",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "中の写真はライブラリに残ります。アルバムはすべてのデバイスから削除され、この操作は取り消せません。",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "メイン写真だけを残す",
   "Keep it": "残す",
   "Keep photo metadata": "写真のメタデータを保持",
   "Keep timeline open": "タイムラインを開いたままにする",
@@ -611,6 +621,9 @@
   },
   "Move around": "移動",
   "Move between photos": "写真の間を移動",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "other": "写真 %Ln 枚のこのバーストを「最近削除した項目」に移動しますか？"
+  },
   "Move this photo to Recently Deleted?": "この写真を「最近削除した項目」に移動しますか？",
   "Move this video to Recently Deleted?": "このビデオを「最近削除した項目」に移動しますか？",
   "Moved photo to Recently Deleted": "写真を「最近削除した項目」に移動しました",
@@ -659,7 +672,7 @@
   "Not Now": "今はしない",
   "Nothing logged yet.": "ログはまだありません。",
   "Nothing to paste. Copy a photo or a photo file first.": "ペーストできる項目がありません。先に写真または画像ファイルをコピーしてください。",
-  "One frame back or forward": "1コマ戻るまたは進む",
+  "One frame back or forward in a video or burst": "ビデオやバーストで1コマ戻るまたは進む",
   "Only files on this computer can be added. Save the image first, then add the file.": "このコンピュータ上のファイルのみ追加できます。先に画像を保存してからファイルを追加してください。",
   "Open": "開く",
   "Open Config File": "設定ファイルを開く",
@@ -941,6 +954,7 @@
   "This export format isn’t supported on this computer.": "この書き出し形式はこのコンピュータでは対応していません。",
   "This file is still uploading to iCloud.": "このファイルはiCloudへ送信中です。",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "%1を解放します。写真はiCloudに残り、もう一度サインインするとライブラリがダウンロードされます。",
+  "This includes every photo of the bursts you selected.": "選択したバーストの写真もすべて含まれます。",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "この写真は未ダウンロードで、iCloudに接続できません。",
   "This photo isn’t indexed yet": "この写真はまだインデックスされていません",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "この写真ライブラリは新しいバージョンの Chitra で作成されました（スキーマ %1、このバージョンは最大 %2 まで対応）。開くには Chitra をアップデートしてください。ライブラリは変更されていません。",
@@ -953,6 +967,7 @@
   "Together": "一緒の写真",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "ドラッグするには未ダウンロードの写真が多すぎます。点数を減らすか、「書き出す」を使用してください。",
   "Too many photos to copy at once. Export them instead.": "写真が多すぎて一度にコピーできません。代わりに書き出してください。",
+  "Top": "メイン",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "日付、場所、アルバム、またはビデオなどの種類で試してください。自分のライブラリなら、写真の内容でも検索できます。",
   "Try again. If it keeps happening, see Diagnostics for details.": "もう一度お試しください。繰り返し起こる場合は、「診断」で詳細を確認してください。",
   "Try other words, or remove a part of the search.": "別の言葉を試すか、検索の一部を取り除いてください。",

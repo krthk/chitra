@@ -24,6 +24,7 @@
     "other": "%1, på %Ln fotos med %2"
   },
   "%1, selected": "%1, valgt",
+  "%1/%2": "%1/%2",
   "%1s": "%1'erne",
   "%Ln columns": {
     "one": "%Ln kolonne",
@@ -308,6 +309,10 @@
     "other": "Se %Ln fotos offline. Alle, der bruger denne computerkonto, kan stadig se dem."
   },
   "Buffering…": "Indlæser buffer…",
+  "Burst of %Ln photos": {
+    "one": "Serie med %Ln foto",
+    "other": "Serie med %Ln fotos"
+  },
   "Bursts": "Serier",
   "Cache limit": "Cachegrænse",
   "Camera": "Kamera",
@@ -478,6 +483,11 @@
   },
   "Delete Album": "Slet album",
   "Delete Album…": "Slet album…",
+  "Delete All %Ln": {
+    "one": "Slet alle %Ln",
+    "other": "Slet alle %Ln"
+  },
+  "Delete Burst": "Slet serie",
   "Delete Photo": "Slet foto",
   "Delete Video": "Slet video",
   "Delete photo or video, or remove it from an album": "Slet foto eller video, eller fjern det fra et album",
@@ -614,6 +624,7 @@
   "Fit to photo": "Tilpas til billede",
   "Folders hold albums, not photos. Drop on an album inside it.": "Mapper indeholder albummer, ikke fotos. Slip på et album i mappen.",
   "Format": "Format",
+  "Frame %1 of %2": "Billede %1 af %2",
   "Frees %1. Signing in again downloads the library from iCloud.": "Frigør %1. Når du logger ind igen, hentes biblioteket fra iCloud.",
   "Full Size": "Fuld størrelse",
   "GB": "GB",
@@ -658,6 +669,7 @@
   "Install uv to search photos": "Installer uv for at søge i fotos",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Fotoene i det bliver i dit bibliotek. Albummet forsvinder fra alle dine enheder, og det kan ikke fortrydes.",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "Behold kun hovedfotoet",
   "Keep it": "Behold det",
   "Keep photo metadata": "Bevar billedmetadata",
   "Keep timeline open": "Hold tidslinjen åben",
@@ -703,6 +715,10 @@
   },
   "Move around": "Navigér",
   "Move between photos": "Gå mellem fotos",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "one": "Flyt denne serie med %Ln foto til Senest slettet?",
+    "other": "Flyt denne serie med %Ln fotos til Senest slettet?"
+  },
   "Move this photo to Recently Deleted?": "Flyt dette foto til Senest slettet?",
   "Move this video to Recently Deleted?": "Flyt denne video til Senest slettet?",
   "Moved photo to Recently Deleted": "Flyttede foto til Senest slettet",
@@ -751,7 +767,7 @@
   "Not Now": "Ikke nu",
   "Nothing logged yet.": "Intet i loggen endnu.",
   "Nothing to paste. Copy a photo or a photo file first.": "Intet at indsætte. Kopiér først et foto eller en fotofil.",
-  "One frame back or forward": "Ét billede tilbage eller frem",
+  "One frame back or forward in a video or burst": "Ét billede tilbage eller frem i en video eller serie",
   "Only files on this computer can be added. Save the image first, then add the file.": "Kun filer på denne computer kan tilføjes. Gem billedet først, og tilføj så filen.",
   "Open": "Åbn",
   "Open Config File": "Åbn konfigurationsfil",
@@ -1047,6 +1063,7 @@
   "This export format isn’t supported on this computer.": "Dette eksportformat understøttes ikke på denne computer.",
   "This file is still uploading to iCloud.": "Filen er stadig på vej til iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Det frigør %1. Dine fotos bliver i iCloud, og biblioteket hentes, når du logger ind igen.",
+  "This includes every photo of the bursts you selected.": "Det omfatter alle fotos i de valgte serier.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Fotoet er ikke hentet, og iCloud kan ikke nås.",
   "This photo isn’t indexed yet": "Dette foto er ikke indekseret endnu",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Dette fotobibliotek blev lavet af en nyere version af Chitra (skema %1; denne version understøtter op til %2). Opdater Chitra for at åbne det. Biblioteket blev ikke ændret.",
@@ -1059,6 +1076,7 @@
   "Together": "Sammen",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "For mange af disse fotos skal stadig downloades, før de kan trækkes. Træk færre, eller brug Eksportér.",
   "Too many photos to copy at once. Export them instead.": "Der er for mange fotos til at kopiere på én gang. Eksportér dem i stedet.",
+  "Top": "Hovedfoto",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Prøv en dato, et sted, et album eller en type som videoer. I dit eget bibliotek kan du også søge på det, fotoene viser.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Prøv igen. Bliver det ved, så se Diagnostik for detaljer.",
   "Try other words, or remove a part of the search.": "Prøv andre ord, eller fjern en del af søgningen.",

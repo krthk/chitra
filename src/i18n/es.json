@@ -27,6 +27,7 @@
     "other": "%1, en %Ln fotos con %2"
   },
   "%1, selected": "%1, seleccionado",
+  "%1/%2": "%1/%2",
   "%1s": "años %1",
   "%Ln columns": {
     "one": "%Ln columna",
@@ -369,6 +370,11 @@
     "other": "Consulta %Ln fotos sin conexión. Cualquiera que use esta cuenta del equipo podrá seguir viéndolas."
   },
   "Buffering…": "Cargando búfer…",
+  "Burst of %Ln photos": {
+    "one": "Ráfaga de %Ln foto",
+    "many": "Ráfaga de %Ln de fotos",
+    "other": "Ráfaga de %Ln fotos"
+  },
   "Bursts": "Ráfagas",
   "Cache limit": "Límite de caché",
   "Camera": "Cámara",
@@ -553,6 +559,12 @@
   },
   "Delete Album": "Eliminar álbum",
   "Delete Album…": "Eliminar álbum…",
+  "Delete All %Ln": {
+    "one": "Eliminar las %Ln",
+    "many": "Eliminar las %Ln",
+    "other": "Eliminar las %Ln"
+  },
+  "Delete Burst": "Eliminar ráfaga",
   "Delete Photo": "Eliminar foto",
   "Delete Video": "Eliminar video",
   "Delete photo or video, or remove it from an album": "Eliminar foto o video, o quitarlo de un álbum",
@@ -705,6 +717,7 @@
   "Fit to photo": "Ajustar a la foto",
   "Folders hold albums, not photos. Drop on an album inside it.": "Las carpetas contienen álbumes, no fotos. Suelta sobre un álbum en su interior.",
   "Format": "Formato",
+  "Frame %1 of %2": "Toma %1 de %2",
   "Frees %1. Signing in again downloads the library from iCloud.": "Libera %1. Al volver a iniciar sesión, la fototeca se descarga de iCloud.",
   "Full Size": "Tamaño completo",
   "GB": "GB",
@@ -749,6 +762,7 @@
   "Install uv to search photos": "Instala uv para buscar fotos",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "Las fotos que contiene se quedan en tu fototeca. El álbum desaparecerá de todos tus dispositivos y no se puede deshacer.",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "Conservar solo la foto principal",
   "Keep it": "Conservarla",
   "Keep photo metadata": "Conservar metadatos de la foto",
   "Keep timeline open": "Mantener abierta la línea de tiempo",
@@ -795,6 +809,11 @@
   },
   "Move around": "Moverse",
   "Move between photos": "Moverse entre las fotos",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "one": "¿Mover esta ráfaga de %Ln foto a Eliminado?",
+    "many": "¿Mover esta ráfaga de %Ln de fotos a Eliminado?",
+    "other": "¿Mover esta ráfaga de %Ln fotos a Eliminado?"
+  },
   "Move this photo to Recently Deleted?": "¿Mover esta foto a Eliminado?",
   "Move this video to Recently Deleted?": "¿Mover este video a Eliminado?",
   "Moved photo to Recently Deleted": "Foto movida a Eliminado",
@@ -843,7 +862,7 @@
   "Not Now": "Ahora no",
   "Nothing logged yet.": "Aún no hay nada en el registro.",
   "Nothing to paste. Copy a photo or a photo file first.": "Nada que pegar. Copia primero una foto o un archivo de foto.",
-  "One frame back or forward": "Un fotograma atrás o adelante",
+  "One frame back or forward in a video or burst": "Un fotograma atrás o adelante en un vídeo o una ráfaga",
   "Only files on this computer can be added. Save the image first, then add the file.": "Solo se pueden añadir archivos de este equipo. Guarda la imagen primero y luego añade el archivo.",
   "Open": "Abrir",
   "Open Config File": "Abrir archivo de configuración",
@@ -1153,6 +1172,7 @@
   "This export format isn’t supported on this computer.": "Este formato de exportación no es compatible con este ordenador.",
   "This file is still uploading to iCloud.": "Este archivo todavía se está subiendo a iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Esto libera %1. Tus fotos siguen en iCloud y, al volver a iniciar sesión, se descarga la fototeca.",
+  "This includes every photo of the bursts you selected.": "Esto incluye todas las fotos de las ráfagas seleccionadas.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Esta foto no está descargada y no se puede acceder a iCloud.",
   "This photo isn’t indexed yet": "Esta foto aún no está indexada",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Esta fototeca fue creada por una versión más reciente de Chitra (esquema %1; esta versión admite hasta %2). Actualiza Chitra para abrirla. La fototeca no se modificó.",
@@ -1165,6 +1185,7 @@
   "Together": "Juntos",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Demasiadas fotos aún deben descargarse para arrastrarlas. Arrastra menos o usa Exportar.",
   "Too many photos to copy at once. Export them instead.": "Son demasiadas fotos para copiarlas de una vez. Mejor expórtalas.",
+  "Top": "Principal",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Prueba con una fecha, un lugar, un álbum o un tipo, como videos. En tu propia fototeca también puedes buscar por lo que aparece en las fotos.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Inténtalo de nuevo. Si sigue pasando, consulta Diagnóstico para ver los detalles.",
   "Try other words, or remove a part of the search.": "Prueba con otras palabras o quita una parte de la búsqueda.",

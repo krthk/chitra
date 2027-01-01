@@ -190,7 +190,10 @@ Item {
                     Label {
                         objectName: "viewerSubtitle"
                         readonly property var i: viewerTitleBlock.info
-                        text: [i.place ? i.dateText : "", i.timeText].filter(p => !!p).join(" · ")
+                        readonly property string frame: !backend.viewerOpen || !backend.burst || backend.burst.current < 0 ? ""
+                            : qsTr("Frame %1 of %2").arg(Number(backend.burst.current + 1).toLocaleString(Qt.locale(), "f", 0))
+                                                    .arg(Number(backend.burst.count).toLocaleString(Qt.locale(), "f", 0))
+                        text: [i.place ? i.dateText : "", i.timeText, frame].filter(p => !!p).join(" · ")
                         visible: text !== ""
                         font.pixelSize: 12
                         color: theme.colors.muted
@@ -598,9 +601,12 @@ Item {
                             && loadedKey !== "" && loadedKey === viewerZoom.photoKey
                             && status !== Image.Error
                     visible: showingCurrent
-                    sourceSize: Qt.size(
-                        Math.max(1, Math.ceil(viewerZoom.width * viewerZoom.dpr)),
-                        Math.max(1, Math.ceil(viewerZoom.height * viewerZoom.dpr))
+                    // As if no strip of a burst's frames were there: its coming and going doesn't decode the photo
+                    // again, and one read ahead is found. Not from the strip's height, which the layout sets later.
+                    // Nor before the layout gave it a width, or opening a photo would decode it twice.
+                    sourceSize: viewerZoom.width <= 0 ? Qt.size(1, 1) : Qt.size(
+                        Math.ceil(viewerZoom.width * viewerZoom.dpr),
+                        Math.max(1, Math.ceil((viewerPage.height - viewerPage.barHeight - 2 * viewerZoom.anchors.margins) * viewerZoom.dpr))
                     )
                 }
 
@@ -1087,6 +1093,19 @@ Item {
                 visible: backend.viewerIndex >= 0 && backend.viewerIndex < backend.viewerTotalCount - 1
                 text: "›"
                 onClicked: backend.stepViewer(1)
+            }
+        }
+
+        // The frames of a burst. Its height is there from the photo's first frame on, so the photo never moves.
+        Loader {
+            id: burstStrip
+            objectName: "burstStripLoader"
+            active: backend.viewerOpen && !backend.slideshowRunning && Boolean(backend.burst) && backend.burst.count > 1
+            visible: active
+            Layout.fillWidth: true
+            sourceComponent: BurstStrip {
+                rightToLeft: viewerPage.rightToLeft
+                badgeFill: viewerPage.badgeFill
             }
         }
     }

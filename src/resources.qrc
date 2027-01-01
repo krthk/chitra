@@ -39,6 +39,8 @@
         <file alias="TwoFactorSheet.qml">TwoFactorSheet.qml</file>
         <file alias="AccountMismatchSheet.qml">AccountMismatchSheet.qml</file>
         <file alias="UploadConfirmSheet.qml">UploadConfirmSheet.qml</file>
+        <file alias="BurstPeek.qml">BurstPeek.qml</file>
+        <file alias="BurstStrip.qml">BurstStrip.qml</file>
         <file alias="DeletePhotoSheet.qml">DeletePhotoSheet.qml</file>
         <file alias="DeleteAlbumSheet.qml">DeleteAlbumSheet.qml</file>
         <file alias="ExportSheet.qml">ExportSheet.qml</file>

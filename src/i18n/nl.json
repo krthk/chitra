@@ -24,6 +24,7 @@
     "other": "%1, op %Ln foto's met %2"
   },
   "%1, selected": "%1, geselecteerd",
+  "%1/%2": "%1/%2",
   "%1s": "jaren %1",
   "%Ln columns": {
     "one": "%Ln kolom",
@@ -308,6 +309,10 @@
     "other": "Bekijk %Ln foto's offline. Iedereen die dit computeraccount gebruikt, kan ze nog zien."
   },
   "Buffering…": "Bufferen…",
+  "Burst of %Ln photos": {
+    "one": "Burst van %Ln foto",
+    "other": "Burst van %Ln foto's"
+  },
   "Bursts": "Bursts",
   "Cache limit": "Cachelimiet",
   "Camera": "Camera",
@@ -478,6 +483,11 @@
   },
   "Delete Album": "Verwijder album",
   "Delete Album…": "Verwijder album…",
+  "Delete All %Ln": {
+    "one": "Verwijder alle %Ln",
+    "other": "Verwijder alle %Ln"
+  },
+  "Delete Burst": "Verwijder burst",
   "Delete Photo": "Verwijder foto",
   "Delete Video": "Verwijder video",
   "Delete photo or video, or remove it from an album": "Foto of video verwijderen, of uit een album halen",
@@ -614,6 +624,7 @@
   "Fit to photo": "Aanpassen aan foto",
   "Folders hold albums, not photos. Drop on an album inside it.": "Mappen bevatten albums, geen foto's. Zet neer op een album erin.",
   "Format": "Formaat",
+  "Frame %1 of %2": "Beeld %1 van %2",
   "Frees %1. Signing in again downloads the library from iCloud.": "Maakt %1 vrij. Als je weer inlogt, wordt de bibliotheek uit iCloud gedownload.",
   "Full Size": "Volledige grootte",
   "GB": "GB",
@@ -658,6 +669,7 @@
   "Install uv to search photos": "Installeer uv om foto’s te zoeken",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "De foto's erin blijven in je bibliotheek. Het album verdwijnt van al je apparaten en dit kan niet ongedaan worden gemaakt.",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "Bewaar alleen hoofdfoto",
   "Keep it": "Bewaren",
   "Keep photo metadata": "Fotometadata behouden",
   "Keep timeline open": "Houd tijdlijn open",
@@ -703,6 +715,10 @@
   },
   "Move around": "Navigeren",
   "Move between photos": "Tussen foto’s bewegen",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "one": "Deze burst van %Ln foto verplaatsen naar Recent verwijderd?",
+    "other": "Deze burst van %Ln foto's verplaatsen naar Recent verwijderd?"
+  },
   "Move this photo to Recently Deleted?": "Deze foto verplaatsen naar Recent verwijderd?",
   "Move this video to Recently Deleted?": "Deze video verplaatsen naar Recent verwijderd?",
   "Moved photo to Recently Deleted": "Foto verplaatst naar Recent verwijderd",
@@ -751,7 +767,7 @@
   "Not Now": "Niet nu",
   "Nothing logged yet.": "Nog niets gelogd.",
   "Nothing to paste. Copy a photo or a photo file first.": "Niets om te plakken. Kopieer eerst een foto of fotobestand.",
-  "One frame back or forward": "Eén beeld terug of vooruit",
+  "One frame back or forward in a video or burst": "Eén beeld terug of vooruit in een video of burst",
   "Only files on this computer can be added. Save the image first, then add the file.": "Alleen bestanden op deze computer kunnen worden toegevoegd. Bewaar de afbeelding eerst en voeg daarna het bestand toe.",
   "Open": "Open",
   "Open Config File": "Open configuratiebestand",
@@ -1047,6 +1063,7 @@
   "This export format isn’t supported on this computer.": "Deze exportindeling wordt niet ondersteund op deze computer.",
   "This file is still uploading to iCloud.": "Dit bestand is nog onderweg naar iCloud.",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "Dit maakt %1 vrij. Je foto's blijven in iCloud en de bibliotheek wordt gedownload als je weer inlogt.",
+  "This includes every photo of the bursts you selected.": "Dit omvat alle foto's van de geselecteerde bursts.",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "Deze foto is niet gedownload en iCloud is niet bereikbaar.",
   "This photo isn’t indexed yet": "Deze foto is nog niet geïndexeerd",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "Deze fotobibliotheek is gemaakt met een nieuwere versie van Chitra (schema %1; deze versie ondersteunt tot %2). Werk Chitra bij om haar te openen. De bibliotheek is niet gewijzigd.",
@@ -1059,6 +1076,7 @@
   "Together": "Samen",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "Te veel van deze foto's moeten nog worden gedownload om ze te slepen. Sleep er minder of gebruik Exporteer.",
   "Too many photos to copy at once. Export them instead.": "Te veel foto’s om in één keer te kopiëren. Exporteer ze in plaats daarvan.",
+  "Top": "Hoofdfoto",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "Probeer een datum, een plaats, een album of een type, zoals video’s. In je eigen bibliotheek kun je ook zoeken op wat er op je foto’s staat.",
   "Try again. If it keeps happening, see Diagnostics for details.": "Probeer het opnieuw. Blijft het gebeuren, zie dan Diagnostiek voor details.",
   "Try other words, or remove a part of the search.": "Probeer andere woorden of verwijder een deel van de zoekopdracht.",

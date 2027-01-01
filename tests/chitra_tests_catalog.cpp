@@ -1662,12 +1662,12 @@ private slots:
         const QByteArray insertFrame = "INSERT INTO assets (source_id, asset_id, zone_name, local_day, capture_epoch_ms, burst_id, media_kinds, is_hidden) ";
         const QVector<Step> steps{
             {"UPDATE assets SET is_hidden = 2 WHERE asset_id IN (" + id(1) + ", " + id(3) + ");", 8, 3},
-            {"UPDATE assets SET is_hidden = 0 WHERE asset_id = " + id(3) + ";", 9, 3}, // picked: a tile of its own, and still of the burst
+            {"UPDATE assets SET is_hidden = 0 WHERE asset_id = " + id(3) + ";", 9, 2}, // picked: a tile of its own, and no more in the stack
             // New frames: one folded, one picked, as the sidecar inserts them.
             {insertFrame + "VALUES ('icloud', 'new-folded', 'PrimarySync', 20261130, 5, 'b', 64, 2),"
-                           " ('icloud', 'new-picked', 'PrimarySync', 20261130, 6, 'b', 64, 0);", 10, 5},
+                           " ('icloud', 'new-picked', 'PrimarySync', 20261130, 6, 'b', 64, 0);", 10, 3},
             // As many leave as come: only reading every row tells, which the end of a sync does.
-            {"UPDATE assets SET is_hidden = 2 - is_hidden WHERE asset_id IN (" + id(1) + ", " + id(3) + ");", 10, 5},
+            {"UPDATE assets SET is_hidden = 2 - is_hidden WHERE asset_id IN (" + id(1) + ", " + id(3) + ");", 10, 3},
             {"UPDATE assets SET is_hidden = 0 WHERE burst_id = 'b';", 12, 0},
         };
         for (const Step &step : steps) {
@@ -1711,10 +1711,10 @@ private slots:
                                 " is_hidden = 2 * (asset_id = " + id(3) + ");"));
         LoadedLibrary app(dbPath);
         app.open();
-        QCOMPARE(app.counts.burstCounts, (QHash<QString, int>{{"icloud|" + rows[0].id, 4}}));
+        QCOMPARE(app.counts.burstCounts, (QHash<QString, int>{{"icloud|" + rows[0].id, 2}}));
         QVERIFY(execSql(dbPath, "UPDATE assets SET burst_top = asset_id = " + id(1) + ";"));
         app.idle();
-        QCOMPARE(app.counts.burstCounts, (QHash<QString, int>{{"icloud|" + rows[1].id, 4}}));
+        QCOMPARE(app.counts.burstCounts, (QHash<QString, int>{{"icloud|" + rows[1].id, 2}}));
     }
 
     // End to end: a sync that brought nothing reads neither the grid, the albums nor the open map again, and

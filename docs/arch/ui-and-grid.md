@@ -159,11 +159,30 @@ leaves folded frames out through the indexes it had. The exceptions:
   as the partial indexes of visible photos have none. A search that narrows Bursts, by a day for one, has the top photos.
 - **A photo asked for by its id** (`mayLeaveApp`, `chitra info` and `export`, an album's cover): only 1 is refused.
 
-`CatalogCounts.burstCounts` has the number of frames by the top photo's key, for the bursts with a folded frame.
+A **stack** is a top photo and the frames folded under it. Picked and favorite frames have their own tile, so they are in
+neither its count, its strip nor its deletion. `CatalogCounts.burstCounts` has the size of each by the top photo's key.
 `PhotoRowModel::setBurstCounts` puts it on that photo's tile (`GridTile.burstCount`) where frames are folded, so no
 photo carries it in RAM. The sidecar says which photo that is (`assets.burst_top`).
-`CatalogDb::loadBurstFrames` reads the frames of one burst, oldest first. The zone is part of what a burst is: both
+`CatalogDb::loadBurstFrames` reads the photos of one stack, oldest first. The zone is part of what a burst is: both
 libraries can have one of the same id.
+
+`BurstController` (`backend.burst`) reads frames when something asks, on the viewport pool, and drops answers that come
+late. A photo that is no stack never reaches it, and loads none of its QML.
+
+- **In the grid** one tile at a time shows another frame than its top photo: `peek()` for the pointer, `stepPeek()` for
+  `,` and `.`. `BurstPeek.qml`, one for the whole grid, is moved into that tile's picture, so the tile's badges, heart and
+  rings stay above it. Only a pointer that moved flips, not photos moving under it. A frame without a thumbnail keeps the
+  last picture on screen and is downloaded after a rest of 150 ms, at most four at a time; leaving the tile cancels them.
+  `openViewer()` opens the frame on show. Every other action ends the peek first and takes the top photo.
+- **In the viewer** `m_viewer` and `m_viewerIndex` stay the grid's photo. What is on screen is `viewerKey()` and
+  `currentViewerLightAsset()`, which are the frame if another one than the top photo is on show: compare with those
+  when a download, a write or an action is about the viewer's photo. `BurstStrip.qml` takes its height as soon as
+  `count` is known, before the frames are read, so the photo never moves. The strip keeps its frames while the viewer is on
+  the stack, without those deleted: a frame that is made a favorite gets a tile, and stays. Stepping reads ahead one
+  frame that way instead of the grid's neighbours. A slideshow has the top photos alone.
+- **Delete** asks through `listBurstsToDelete()` where stacks are among the photos: `deletionListed` has every id, read
+  before the question is asked, so a sync meanwhile adds none to what was agreed to. A folded frame on show in the
+  viewer is a single photo.
 
 ## Grid Scroll, Viewer Open & Drag/Export Flow
 

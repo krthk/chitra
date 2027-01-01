@@ -21,6 +21,7 @@
     "other": "%1，與%2同在 %Ln 張照片中"
   },
   "%1, selected": "%1，已選取",
+  "%1/%2": "%1/%2",
   "%1s": "%1年代",
   "%Ln columns": {
     "other": "%Ln 欄"
@@ -247,6 +248,9 @@
     "other": "可離線瀏覽 %Ln 張照片。使用這個電腦帳號的任何人仍可看到它們。"
   },
   "Buffering…": "正在緩衝…",
+  "Burst of %Ln photos": {
+    "other": "%Ln 張照片的連拍"
+  },
   "Bursts": "連拍",
   "Cache limit": "快取上限",
   "Camera": "相機",
@@ -403,6 +407,10 @@
   },
   "Delete Album": "刪除相簿",
   "Delete Album…": "刪除相簿…",
+  "Delete All %Ln": {
+    "other": "刪除全部 %Ln 張"
+  },
+  "Delete Burst": "刪除連拍",
   "Delete Photo": "刪除照片",
   "Delete Video": "刪除影片",
   "Delete photo or video, or remove it from an album": "刪除照片或影片，或從相簿移除",
@@ -523,6 +531,7 @@
   "Fit to photo": "符合照片尺寸",
   "Folders hold albums, not photos. Drop on an album inside it.": "資料夾用來整理相簿，不能直接放置照片。請拖放到其中的相簿上。",
   "Format": "格式",
+  "Frame %1 of %2": "第 %1 張，共 %2 張",
   "Frees %1. Signing in again downloads the library from iCloud.": "可釋放 %1。再次登入時會從 iCloud 下載圖庫。",
   "Full Size": "原始大小",
   "GB": "GB",
@@ -567,6 +576,7 @@
   "Install uv to search photos": "安裝 uv 以搜尋照片",
   "Its photos stay in your library. The album is removed from all your devices, and this can’t be undone.": "其中的照片會保留在您的圖庫中。相簿將從您的所有裝置上消失，且此操作無法還原。",
   "JPEG": "JPEG",
+  "Keep Only Top Photo": "只保留主照片",
   "Keep it": "保留",
   "Keep photo metadata": "保留照片中繼資料",
   "Keep timeline open": "讓時間軸保持展開",
@@ -611,6 +621,9 @@
   },
   "Move around": "瀏覽",
   "Move between photos": "在照片之間移動",
+  "Move this burst of %Ln photos to Recently Deleted?": {
+    "other": "要將這組 %Ln 張照片的連拍移至「最近刪除」嗎？"
+  },
   "Move this photo to Recently Deleted?": "要將這張照片移至「最近刪除」嗎？",
   "Move this video to Recently Deleted?": "要將這部影片移至「最近刪除」嗎？",
   "Moved photo to Recently Deleted": "已將照片移至「最近刪除」",
@@ -659,7 +672,7 @@
   "Not Now": "稍後再說",
   "Nothing logged yet.": "尚無記錄。",
   "Nothing to paste. Copy a photo or a photo file first.": "沒有可貼上的內容。請先拷貝照片或照片檔案。",
-  "One frame back or forward": "後退或前進一格",
+  "One frame back or forward in a video or burst": "在影片或連拍中後退或前進一格",
   "Only files on this computer can be added. Save the image first, then add the file.": "只能加入這部電腦上的檔案。請先儲存影像，再加入檔案。",
   "Open": "開啟",
   "Open Config File": "開啟設定檔",
@@ -941,6 +954,7 @@
   "This export format isn’t supported on this computer.": "這部電腦不支援此輸出格式。",
   "This file is still uploading to iCloud.": "此檔案仍在傳送至 iCloud。",
   "This frees %1. Your photos stay in iCloud, and signing in again downloads the library.": "這會釋放 %1。您的照片仍保留在 iCloud 中，再次登入時會下載圖庫。",
+  "This includes every photo of the bursts you selected.": "這包括所選連拍中的每張照片。",
   "This photo isn’t downloaded, and iCloud can’t be reached.": "這張照片尚未下載，而且無法連線至 iCloud。",
   "This photo isn’t indexed yet": "此照片尚未索引",
   "This photo library was made by a newer version of Chitra (schema %1; this version supports up to %2). Update Chitra to open it. The library was not changed.": "此照片圖庫由較新版本的 Chitra 建立（結構描述 %1；此版本最高支援 %2）。請更新 Chitra 以開啟它。圖庫未變更。",
@@ -953,6 +967,7 @@
   "Together": "合照",
   "Too many of these photos still need downloading to drag them. Drag fewer, or use Export.": "這些照片中有太多尚未下載，無法直接拖移。請拖移較少張數，或使用「輸出」。",
   "Too many photos to copy at once. Export them instead.": "照片太多，無法一次拷貝。請改用輸出。",
+  "Top": "主照片",
   "Try a date, a place, an album or a type such as videos. In your own library, you can also search by what’s in your photos.": "可以試試日期、地點、相簿或影片等類型。在您自己的圖庫中，還可以依照片內容搜尋。",
   "Try again. If it keeps happening, see Diagnostics for details.": "請再試一次。如果問題一再發生，請查看「診斷」瞭解詳情。",
   "Try other words, or remove a part of the search.": "請嘗試其他字詞，或移除部分搜尋條件。",
