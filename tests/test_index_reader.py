@@ -147,6 +147,7 @@ class ReaderTest(WorkerTest):
                 (self.folder / "model.safetensors.part").write_bytes(left)
                 self.hub.ranges = ranges
                 self.hub.asked.clear()
+                self.assertEqual(self.reader_status()["missing_bytes"], len(WEIGHTS) - (len(left) if len(left) <= len(WEIGHTS) else 0))
                 self.get()
                 self.assertEqual(self.hub.asked, [("model.safetensors", wanted) for wanted in asked])
                 for file in self.folder.iterdir():
@@ -158,6 +159,43 @@ class ReaderTest(WorkerTest):
         self.assertNotReady("download_failed")
         self.assertEqual(self.hub.asked[1:], [("model.safetensors", "bytes=1000-"), ("model.safetensors", None)])
         self.assertEqual(self.files(), {"tokenizer.json"})
+
+    def test_a_part_that_is_too_long_makes_room_before_the_disk_is_looked_at(self):
+        part = self.folder / "model.safetensors.part"
+        self.folder.mkdir(parents=True)
+        part.write_bytes(WEIGHTS + b"x")
+        need = sum(file.size for file in (*self.reader.files, *self.reader.made_files)) + chitra_index.READER_SPARE_DISK
+        self.patch(chitra_index.shutil, "disk_usage",
+                   side_effect=lambda _: mock.Mock(free=need - (part.stat().st_size if part.exists() else 0)))
+        self.get()
+
+    def test_status_while_a_download_or_the_making_ends(self):
+        """Then files are renamed or deleted between two looks at them."""
+        weights = self.folder / "model.safetensors"
+        part = weights.with_name("model.safetensors.part")
+        self.folder.mkdir(parents=True)
+        (self.folder / "tokenizer.json").write_bytes(TOKENIZER)
+        for name, seen, first, change in (
+                ("renamed before the part is looked at", part, True, lambda: part.replace(weights)),
+                ("renamed after it", part, False, lambda: part.replace(weights)),
+                ("deleted after the file is looked at", weights, False, weights.unlink)):
+            with self.subTest(name):
+                weights.unlink(missing_ok=True)
+                seen.write_bytes(WEIGHTS)
+                changes = [change]
+
+                def around(look):
+                    def looked(path, **how):
+                        if first and path == seen and changes:
+                            changes.pop()()
+                        result = look(path, **how)
+                        if path == seen and changes:
+                            changes.pop()()
+                        return result
+                    return looked
+                with mock.patch.object(Path, "is_file", around(Path.is_file)), mock.patch.object(Path, "stat", around(Path.stat)):
+                    self.assertEqual(self.reader_status()["missing_bytes"], 0)
+                self.assertEqual(changes, [])
 
     def test_a_wrong_checksum_is_refused(self):
         self.hub.contents["model.safetensors"] = b"x" * len(WEIGHTS)
@@ -263,12 +301,14 @@ class ReaderTest(WorkerTest):
 
     def test_another_runtime_needs_the_self_check_and_another_graph_the_weights(self):
         self.get()
-        self.patch(chitra_index, "READER_DEPENDENCIES", new=["onnxruntime-gpu==2"])
         self.hub.asked.clear()
-        self.assertEqual((self.reader_status()["ready"], self.reader_status()["missing_bytes"]), (False, 0))
-        self.assertFails("checker_missing", "check", "--text", "1 0 0 0", "p", "--json")
-        self.assertEqual(self.get(), [{"event": "done", "self_check": [1.0, 0.0]}])
-        self.assertEqual(self.hub.asked, [])
+        for name, other in (("READER_DEPENDENCIES", ["onnxruntime-gpu==2"]), ("EXCLUDE_NEWER", "2030-01-01T00:00:00Z")):
+            with self.subTest(name):
+                self.patch(chitra_index, name, new=other)
+                self.assertEqual((self.reader_status()["ready"], self.reader_status()["missing_bytes"]), (False, 0))
+                self.assertFails("checker_missing", "check", "--text", "1 0 0 0", "p", "--json")
+                self.assertEqual(self.get(), [{"event": "done", "self_check": [1.0, 0.0]}])
+                self.assertEqual(self.hub.asked, [])
         # A new graph's file, which may well be as large as the old one.
         data, graph = self.reader.made_files
         self.reader.made_files = (model_file(data.name, WEIGHTS), graph)
@@ -530,6 +570,11 @@ class ModuleTest(unittest.TestCase):
             self.module.Session(Path("x"), Path("x"), GB)
         self.assertEqual((out.getvalue(), log.getvalue()), ("", "Failed to load libcublas.so\n"))
         self.assertEqual(self.ort.InferenceSession.call_args.kwargs["enable_fallback"], 0)
+
+    def test_without_cuda_there_is_no_session(self):
+        self.ort.InferenceSession.return_value.get_providers.return_value = ["CPUExecutionProvider"]
+        with self.assertRaisesRegex(RuntimeError, "CUDAExecutionProvider"):
+            self.module.Session(Path("x"), Path("x"), GB)
 
 
 if __name__ == "__main__":

@@ -320,7 +320,7 @@ it; only `reader get` and `check` import that, so the other commands load nothin
   picture drawn in code, with one question that fits it and one that doesn't. Each answer has to be within 0.1 of the value
   recorded in `Reader.known`; another GPU or batch size moves a p by 0.05 at most.
 - **`ready.json`** is written last, and nothing uses the reader without it. It names the graph (the checksums above) and the runtime
-  (`READER_DEPENDENCIES`). If the worker expects others, the reader isn't ready: after a runtime update the next
+  (`READER_DEPENDENCIES`, and `EXCLUDE_NEWER`, which decides the CUDA libraries that come with them). If the worker expects others, the reader isn't ready: after a runtime update the next
   `reader get` only repeats the self-check. That it exists is thus not enough; `reader status` says `ready`.
 - **Interruption:** the next `reader get` goes on with the rest of the download, or with the weights that are here, or with the
   self-check alone. After `self_check_failed` that means the same failure again, in seconds and without a download, until something is

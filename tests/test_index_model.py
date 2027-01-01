@@ -411,6 +411,8 @@ class ReaderModelTest(unittest.TestCase):
 
     def test_it_is_made_from_the_weights_and_tells_photos_apart(self):
         reader = chitra_index.Reader()
+        for file in reader.files:  # or the worker would download it
+            self.assertEqual(chitra_index.size_of(Path(READER_WEIGHTS, file.name)), file.size, f"{file.name} in CHITRA_READER_WEIGHTS")
         Path(MODELS).mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=Path(MODELS).resolve()) as folder:  # /tmp may be memory
             library = Library(Path(folder))
@@ -459,6 +461,7 @@ class ReaderModelTest(unittest.TestCase):
             # The second is of letters so rare that each takes several tokens.
             for question in ("a city " + "and its lights " * 100, "\U00013000\U00013080" * 1500):
                 [answer] = worker("check", "--json", "--text", question, *every)
+                self.assertEqual(len(answer["p"]), len(every))
                 self.assertNotIn(None, answer["p"])
 
             # Without the memory or the GPU it fails, and prints nothing of its own where the answers go. By default onnxruntime

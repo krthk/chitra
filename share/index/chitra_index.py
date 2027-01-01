@@ -141,6 +141,14 @@ class ModelFile:
     sha256: str
 
 
+def size_of(path: Path) -> int | None:
+    """None without the file. One look, as another process may rename or delete it at any time."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
 class HubModel:
     """Files of one revision of a Hugging Face repository, kept in <data>/models."""
 
@@ -155,8 +163,7 @@ class HubModel:
 
     def here(self, models: Path, file: ModelFile) -> bool:
         """Files get their final name only after their checksum matched, so size is enough here."""
-        path = self.path(models, file)
-        return path.is_file() and path.stat().st_size == file.size
+        return size_of(self.path(models, file)) == file.size
 
     def wanted(self, models: Path) -> tuple[ModelFile, ...]:
         """The files it has use for."""
@@ -749,8 +756,13 @@ class Reader(HubModel):
 
     def left_bytes(self, models: Path) -> int:
         """missing_bytes() without what an interrupted download left."""
-        parts = [self.partial(self.path(models, f)) for f in self.wanted(models) if not self.here(models, f)]
-        return self.missing_bytes(models) - sum(part.stat().st_size for part in parts if part.is_file())
+        left = 0
+        for file in self.wanted(models):
+            # Before the file itself, whose name it may be given meanwhile.
+            part = size_of(self.partial(self.path(models, file))) or 0
+            if not self.here(models, file):
+                left += file.size - (part if part <= file.size else 0)  # a longer one is of no use
+        return left
 
     def made(self, models: Path) -> bool:
         """By their sizes, which another graph's files may share: those don't count while ready.json names that."""
@@ -761,8 +773,9 @@ class Reader(HubModel):
         return self.path(models, self.weights).with_name("ready.json")
 
     def versions(self) -> dict:
-        """Another graph needs the weights again; another runtime only the self-check."""
-        return {"graph": [file.sha256 for file in self.made_files], "runtime": READER_DEPENDENCIES}
+        """Another graph needs the weights again; another runtime only the self-check. The date is part of that: it decides
+        which CUDA libraries onnxruntime gets."""
+        return {"graph": [file.sha256 for file in self.made_files], "runtime": [*READER_DEPENDENCIES, EXCLUDE_NEWER]}
 
     def marked(self, models: Path) -> dict:
         """What ready.json says; nothing when it isn't there or is damaged."""
@@ -776,7 +789,12 @@ class Reader(HubModel):
         return self.marked(models) == self.versions() and self.made(models) and self.here(models, self.tokenizer)
 
     def drop_others(self, models: Path) -> None:
-        """Removes made files that aren't those: another version's may be of the same size."""
+        """Removes what is of no use, for its space: made files that aren't those, as another version's may be of the same
+        size, and a `.part` longer than its file."""
+        for file in self.files:
+            part = self.partial(self.path(models, file))
+            if (size_of(part) or 0) > file.size:
+                part.unlink()
         for file in self.made_files:
             if (path := self.path(models, file)).is_file() and not self.is_it(path, file):
                 path.unlink()
