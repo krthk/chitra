@@ -1068,11 +1068,19 @@
   "in %Ln": {
     "other": "%Ln 枚"
   },
+  "last month": "先月",
+  "last week": "先週",
+  "last year": "去年, 昨年",
   "or": "または",
   "or %1": "または %1",
   "photos of “%1”": "「%1」の写真",
   "seconds": "秒",
+  "this month": "今月",
+  "this week": "今週",
+  "this year": "今年",
   "to": "から",
+  "today": "今日",
+  "yesterday": "昨日",
   "“%1” doesn’t take posts any more.": "「%1」には投稿できなくなりました。",
   "“%1” is full: %Ln photos weren’t posted.": {
     "other": "「%1」は上限に達しています: 写真 %Ln 枚は投稿されませんでした。"

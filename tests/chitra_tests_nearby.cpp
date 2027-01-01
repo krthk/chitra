@@ -723,7 +723,7 @@ private slots:
         using Chip = chitra::SearchChip;
         using Near = chitra::NearTowns;
         const auto read = [](const QString &text, const chitra::SearchNames &names, const QVector<chitra::SearchTurn> &turns = {}, const QVector<Chip> &chips = {}) {
-            return chitra::readSearch(text, chips, names, QLocale("en"), 2025, turns);
+            return chitra::readSearch(text, chips, names, QLocale("en"), QDate(2025, 7, 1), turns);
         };
         const auto meanings = [](const chitra::SearchReading &reading, qsizetype part = 0) {
             QStringList out;

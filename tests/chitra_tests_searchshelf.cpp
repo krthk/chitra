@@ -271,6 +271,77 @@ private slots:
         }
     }
 
+    // "yesterday" and the like are the days they mean today, in the app's language and in English (#917).
+    void relativeDatesAreDays() {
+        QTemporaryDir dir;
+        const QString language = dir.filePath("language");
+        const auto inLanguage = [&](const QString &code, const auto &check) {
+            QVERIFY(write(language, code.toUtf8() + "\n"));
+            Translator translator(language);
+            QCoreApplication::installTranslator(&translator);
+            const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+            check();
+        };
+        const auto read = [](const QString &typed, const QString &locale, const QDate &today, const QStringList &people = {}) {
+            chitra::SearchNames names;
+            for (const QString &person : people)
+                names.addPerson(person);
+            return described(chitra::readSearch(typed, {}, names, QLocale(locale), today).query);
+        };
+        // A Friday, so that every one of them crosses into the year before.
+        const QDate today(2027, 1, 1);
+        const QStringList keys{"today", "yesterday", "this week", "last week", "this month", "last month", "this year", "last year"};
+        const QStringList mondayFirst{"20270101-20270101", "20261231-20261231", "20261228-20270103", "20261221-20261227",
+                                      "20270101-20270131", "20261201-20261231", "20270101-20271231", "20260101-20261231"};
+        inLanguage("en", [&] {
+            for (qsizetype i = 0; i < keys.size(); ++i)
+                QCOMPARE(read(keys[i], "en_GB", today), "date(" + mondayFirst[i] + ")");
+            // The week begins on Sunday here, also on a Sunday.
+            QCOMPARE(read("this week", "en_US", today), QString("date(20261227-20270102)"));
+            QCOMPARE(read("last week", "en_US", QDate(2026, 12, 27)), QString("date(20261220-20261226)"));
+            QCOMPARE(read("this week", "en_GB", QDate(2026, 12, 27)), QString("date(20261221-20261227)"));
+            QCOMPARE(read("last month", "en_US", QDate(2028, 3, 31)), QString("date(20280201-20280229)"));
+            QCOMPARE(read("Ben on the beach Last Week", "en_GB", today, {"Ben Ode"}),
+                     QString("date(20261221-20261227) person(Ben Ode) text(on the beach)"));
+            QCOMPARE(read("the last weekend", "en_GB", today), QString("text(the last weekend)"));
+            QCOMPARE(read("\"last week\"", "en_GB", today), QString("words(last week)"));
+        });
+        // As each language has them, every way it lists; and in English there too.
+        for (const QString &file : QDir(":/i18n").entryList({"*.json"}, QDir::Files)) {
+            const QString code = file.chopped(5);
+            const QJsonObject catalog = QJsonDocument::fromJson(fixtures::readFile(":/i18n/" + file)).object();
+            inLanguage(code, [&] {
+                for (qsizetype i = 0; i < keys.size(); ++i) {
+                    const QStringList ways = catalog.value(keys[i]).toString().split(',') << keys[i];
+                    for (const QString &way : ways) {
+                        const QString found = read(way.trimmed(), "en_GB", today);
+                        QVERIFY2(found == "date(" + mondayFirst[i] + ")", qPrintable(code + ": " + way + " is " + found));
+                    }
+                }
+            });
+        }
+        inLanguage("fr", [&] { QCOMPARE(read("l'annee derniere", "fr_FR", today), QString("date(20260101-20261231)")); });
+        // Without spaces around it.
+        inLanguage("ja", [&] {
+            QCOMPARE(read(QStringLiteral("\u5148\u9031\u306e\u732b"), "ja_JP", today), QStringLiteral("date(20261220-20261226) text(\u306e\u732b)"));
+            // A file's name stays whole, whatever it has in it: "yesterday.jpg", "Hanako.jpg".
+            for (const QString &file : {QStringLiteral("\u6628\u65e5.jpg"), QStringLiteral("\u82b1\u5b50.jpg")}) {
+                chitra::SearchNames names;
+                names.addPerson(QStringLiteral("\u82b1\u5b50"));
+                const auto query = chitra::readSearch(file, {}, names, QLocale("ja_JP"), today).query;
+                QCOMPARE(query.chips.size(), 1);
+                QCOMPARE(query.chips.first().kind, chitra::SearchChip::FileName);
+                QCOMPARE(query.chips.first().names, QStringList{file});
+                QVERIFY(query.text.isEmpty());
+            }
+        });
+        // The longest wins: "last week" over somebody called as its last two characters.
+        inLanguage("zh-CN", [&] {
+            QCOMPARE(read(QStringLiteral("\u4e0a\u4e2a\u661f\u671f"), "zh_CN", today, {QStringLiteral("\u661f\u671f")}),
+                     described(chitra::readSearch("last week", {}, {}, QLocale("zh_CN"), today).query));
+        });
+    }
+
     // What a date chip says, typed as it shows it, searches for the same days, in every language Chitra speaks:
     // Backspace turns it back into words, and someone may type what they saw (#710).
     void dateChipsReadBackInEveryLanguage_data() {
@@ -932,7 +1003,7 @@ serve(auth_resume=lambda msg: auth(apple_id=''), sign_out=sign_out)
         shelf->endSearch();
         QCOMPARE(back(search->pickRecent(0)), QString("Japan | text Japan"));
         // Words with nothing in them are no words to keep as they are.
-        const chitra::SearchReading empty = chitra::readSearch({}, {}, chitra::SearchNames(), QLocale(), 2026, {chitra::SearchTurn{{}, 0, true, {}}});
+        const chitra::SearchReading empty = chitra::readSearch({}, {}, chitra::SearchNames(), QLocale(), QDate(2026, 7, 1), {chitra::SearchTurn{{}, 0, true, {}}});
         QVERIFY(empty.pieces.isEmpty() && empty.query.isEmpty());
     }
 

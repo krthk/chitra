@@ -293,7 +293,7 @@ bool SearchController::turn(int part) {
 }
 
 SearchReading SearchController::readNow(const QString &text, const QVector<SearchChip> &chips) const {
-    return readSearch(text, chips, *m_names, QLocale(), QDate::currentDate().year(), m_turns);
+    return readSearch(text, chips, *m_names, QLocale(), QDate::currentDate(), m_turns);
 }
 
 void SearchController::loadNames() {

@@ -1068,11 +1068,19 @@
   "in %Ln": {
     "other": "%Ln장"
   },
+  "last month": "지난달, 지난 달",
+  "last week": "지난주, 지난 주",
+  "last year": "작년, 지난해",
   "or": "또는",
   "or %1": "또는 %1",
   "photos of “%1”": "“%1” 사진",
   "seconds": "초",
+  "this month": "이번 달, 이번달",
+  "this week": "이번 주, 이번주",
+  "this year": "올해",
   "to": "~",
+  "today": "오늘",
+  "yesterday": "어제",
   "“%1” doesn’t take posts any more.": "“%1” 앨범에는 더 이상 게시할 수 없습니다.",
   "“%1” is full: %Ln photos weren’t posted.": {
     "other": "“%1” 앨범이 가득 찼습니다. 사진 %Ln장을 게시하지 못했습니다."

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <QDate>
 #include <QHash>
 #include <QLocale>
 #include <QString>
@@ -205,9 +206,10 @@ struct SearchReading {
 };
 
 // Reads `text` typed after `before`'s chips, which stay; a new date replaces theirs. A date can also be a
-// stretch, its ends joined by "–", " - ", "..", or "to" in the app's language or English ("sep – nov 2025").
+// stretch, its ends joined by "–", " - ", "..", or "to" in the app's language or English ("sep – nov 2025"),
+// or one of "yesterday", "last week" and the like, which become the days they mean on `today`.
 SearchReading readSearch(const QString &text, const QVector<SearchChip> &before, const SearchNames &names,
-                         const QLocale &locale, int thisYear, const QVector<SearchTurn> &turns = {});
+                         const QLocale &locale, const QDate &today, const QVector<SearchTurn> &turns = {});
 
 // A search that has ended, as the grid shows it and the history keeps it.
 struct SearchResult {

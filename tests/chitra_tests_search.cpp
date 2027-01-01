@@ -221,7 +221,7 @@ private slots:
     void searchReadsNamesOfEveryKind() {
         QFETCH(QString, typed);
         QFETCH(QString, expected);
-        const auto reading = chitra::readSearch(typed, {}, everyName(), QLocale(QLocale::English), 2026);
+        const auto reading = chitra::readSearch(typed, {}, everyName(), QLocale(QLocale::English), QDate(2026, 7, 1));
         QCOMPARE(pieces(reading), expected);
         // What the line shows is what is searched for.
         for (const chitra::SearchReading::Piece &piece : reading.pieces) {
@@ -234,7 +234,7 @@ private slots:
     void searchReadingsTurnToThePlainWord() {
         const chitra::SearchNames names = everyName();
         QVector<chitra::SearchTurn> turns;
-        const auto read = [&](const QString &typed) { return chitra::readSearch(typed, {}, names, QLocale(QLocale::English), 2026, turns); };
+        const auto read = [&](const QString &typed) { return chitra::readSearch(typed, {}, names, QLocale(QLocale::English), QDate(2026, 7, 1), turns); };
         const auto turn = [&](const QString &typed, int part) {
             turns = read(typed).turned(part, turns);
             return pieces(read(typed));
@@ -271,7 +271,7 @@ private slots:
         chitra::SearchNames withTowns = names;
         withTowns.add({"Marina"}, {chitra::SearchChip::Place, "Marina", {}, {"Marina"}, 0, 0, chitra::SearchChip::kTown});
         withTowns.add({"Mountain View"}, {chitra::SearchChip::Place, "Mountain View", {}, {"Mountain View"}, 0, 0, chitra::SearchChip::kTown});
-        const auto readT = [&](const QString &typed) { return chitra::readSearch(typed, {}, withTowns, QLocale(QLocale::English), 2026, turns); };
+        const auto readT = [&](const QString &typed) { return chitra::readSearch(typed, {}, withTowns, QLocale(QLocale::English), QDate(2026, 7, 1), turns); };
         const auto turnT = [&](const QString &typed, int part) {
             turns = readT(typed).turned(part, turns);
             return pieces(readT(typed));
@@ -811,7 +811,7 @@ private slots:
         chitra::SearchNames names;
         for (const auto &place : found.places)
             names.add(place.names, {chitra::SearchChip::Place, place.label, {}, {place.key}, 0, 0, place.region});
-        const auto reading = chitra::readSearch("Georgia, United States", {}, names, QLocale("en"), 2025, {});
+        const auto reading = chitra::readSearch("Georgia, United States", {}, names, QLocale("en"), QDate(2025, 7, 1), {});
         QCOMPARE(reading.query.chips.size(), 1);
         QCOMPARE(reading.query.chips.first().label, QString("Georgia, United States"));
     }
@@ -872,7 +872,7 @@ private slots:
                 groups << place.label;
         }
         QVERIFY(groups.contains("Europe") && !groups.contains("Africa") && !groups.contains("Wales"));
-        const auto america = chitra::readSearch("america", {}, names, QLocale("en"), 2025, {});
+        const auto america = chitra::readSearch("america", {}, names, QLocale("en"), QDate(2025, 7, 1), {});
         QCOMPARE(america.parts.size(), 1);
         QCOMPARE(america.parts[0].meanings.size(), 2);
         QCOMPARE(america.parts[0].meanings[1].label, QString("United States"));
@@ -1223,7 +1223,7 @@ private slots:
         names.add({"Hong Kong"}, {Chip::Place, "Hong Kong", {}, {"Hong Kong"}, 0, 0, 7});
         const auto labels = [&](const QString &typed) {
             QStringList out;
-            const auto reading = chitra::readSearch(typed, {}, names, QLocale("en"), 2025, {});
+            const auto reading = chitra::readSearch(typed, {}, names, QLocale("en"), QDate(2025, 7, 1), {});
             for (const Chip &chip : reading.query.chips)
                 out << chip.label;
             if (!reading.query.text.isEmpty())
@@ -1259,7 +1259,7 @@ private slots:
         chitra::SearchNames names;
         names.add({"Georgia"}, {Chip::Place, "Georgia", {}, {"Georgia"}, 0, 0, 7});
         names.add({"Georgia"}, {Chip::Place, "Georgia", {}, {"Georgia"}, 0, 0, Chip::kTown});
-        const chitra::SearchReading reading = chitra::readSearch("georgia", {}, names, QLocale("en"), 2025, {});
+        const chitra::SearchReading reading = chitra::readSearch("georgia", {}, names, QLocale("en"), QDate(2025, 7, 1), {});
         QCOMPARE(reading.query.chips.value(0).id, 7);
         QCOMPARE(reading.parts.value(0).meanings.size(), 2);
         QCOMPARE(reading.parts.value(0).meanings.value(1).id, Chip::kTown);
@@ -1283,7 +1283,7 @@ private slots:
         // A name with other letters in it is found in a run of characters, whatever their case.
         chitra::SearchNames names;
         names.add({QStringLiteral("京都Trip")}, {chitra::SearchChip::Album, QStringLiteral("京都Trip"), {}, {"a2"}});
-        const auto query = chitra::readSearch(QStringLiteral("京都tripの写真"), {}, names, QLocale("ja"), 2025, {}).query;
+        const auto query = chitra::readSearch(QStringLiteral("京都tripの写真"), {}, names, QLocale("ja"), QDate(2025, 7, 1), {}).query;
         QCOMPARE(query.chips.size(), 1);
         QCOMPARE(query.chips.first().names, QStringList{"a2"});
     }

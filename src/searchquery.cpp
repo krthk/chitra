@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <iterator>
 #include <optional>
+#include <tuple>
 
 namespace chitra {
 
@@ -39,6 +40,11 @@ QString nameKey(const QStringList &words) {
     for (const QString &word : words)
         folded << nameWord(word);
     return joinedKey(folded);
+}
+
+// As relativeDates() has them: l’année and l'année are one word.
+QString relativeKey(QString key) {
+    return key.replace(QChar(0x2019), QLatin1Char('\''));
 }
 
 // Written without spaces between words.
@@ -200,6 +206,34 @@ std::optional<SearchChip> readDates(const QString &text, const QLocale &locale, 
         return std::nullopt;
     // Either way round.
     return dateChip(std::min(start.firstLocalDay(), end.firstLocalDay()), std::max(start.lastLocalDay(), end.lastLocalDay()), locale);
+}
+
+// "yesterday" and the like: the days they mean on `today`, by each way the app's language and English have to say
+// them. A week begins as it does where the user lives.
+struct RelativeDate {
+    QString words; // as the language writes it
+    QDate first, last;
+};
+QHash<QString, RelativeDate> relativeDates(const QDate &today, const QLocale &locale) {
+    const QDate week = today.addDays(-((today.dayOfWeek() - locale.firstDayOfWeek() + 7) % 7));
+    const QDate month(today.year(), today.month(), 1), year(today.year(), 1, 1);
+    const std::tuple<const char *, QString, QDate, QDate> all[] = {
+        // Translators: every usual way to write it, with commas between them.
+        {"today", Text::tr("today", "typed in a search"), today, today},
+        {"yesterday", Text::tr("yesterday", "typed in a search"), today.addDays(-1), today.addDays(-1)},
+        {"this week", Text::tr("this week", "typed in a search"), week, week.addDays(6)},
+        {"last week", Text::tr("last week", "typed in a search"), week.addDays(-7), week.addDays(-1)},
+        {"this month", Text::tr("this month", "typed in a search"), month, month.addMonths(1).addDays(-1)},
+        {"last month", Text::tr("last month", "typed in a search"), month.addMonths(-1), month.addDays(-1)},
+        {"this year", Text::tr("this year", "typed in a search"), year, year.addYears(1).addDays(-1)},
+        {"last year", Text::tr("last year", "typed in a search"), year.addYears(-1), year.addDays(-1)},
+    };
+    QHash<QString, RelativeDate> dates;
+    for (const auto &[english, translated, first, last] : all) {
+        for (const QString &way : (translated + QLatin1Char(',') + QLatin1String(english)).split(QLatin1Char(','), Qt::SkipEmptyParts))
+            dates.insert(relativeKey(nameKey(way.simplified().split(QLatin1Char(' ')))), {way.simplified(), first, last});
+    }
+    return dates;
 }
 
 // Which group of the bar a chip is in, in its order.
@@ -598,10 +632,11 @@ QStringList placeNamesIn(const QString &description) {
 }
 
 SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before, const SearchNames &names,
-                         const QLocale &locale, int thisYear, const QVector<SearchTurn> &turns) {
+                         const QLocale &locale, const QDate &today, const QVector<SearchTurn> &turns) {
     SearchReading out;
     out.query.chips = before;
     QString text = typed.simplified();
+    const QHash<QString, RelativeDate> relative = relativeDates(today, locale);
 
     // Quoted words first: nothing in them is a date or a name. With a file's ending they are one's name, which may have spaces.
     static const QRegularExpression quoted(QStringLiteral("[\"\u201c\u201d\u201e\u00ab\u00bb]([^\"\u201c\u201d\u201e\u00ab\u00bb]*)[\"\u201c\u201d\u201e\u00ab\u00bb]"));
@@ -614,16 +649,26 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
         text.replace(match.capturedStart(), match.capturedLength(), QStringLiteral(" %1 ").arg(kBreak));
     }
 
-    // Set names in scripts without spaces apart. Longest first, and no part of one is another's:
+    // Set names and "yesterday" in scripts without spaces apart, but not in a file's name. Longest first, and no part of one is another's:
     // where each begins, and its length.
     QMap<qsizetype, qsizetype> apart;
     if (isUnspaced(text)) {
-        for (const QString &name : names.unspaced()) {
+        QStringList known = names.unspaced();
+        for (const RelativeDate &date : relative) {
+            if (isUnspaced(date.words))
+                known << date.words;
+        }
+        std::stable_sort(known.begin(), known.end(), [](const QString &a, const QString &b) { return a.size() > b.size(); });
+        const auto inFileName = [&](qsizetype at) {
+            const qsizetype begin = text.lastIndexOf(QLatin1Char(' '), at) + 1, end = text.indexOf(QLatin1Char(' '), at);
+            return endsAsFile(text.mid(begin, end < 0 ? -1 : end - begin));
+        };
+        for (const QString &name : std::as_const(known)) {
             for (qsizetype at = text.indexOf(name, 0, Qt::CaseInsensitive); at >= 0; at = text.indexOf(name, at + name.size(), Qt::CaseInsensitive)) {
                 const auto after = apart.lowerBound(at);
                 const bool free = (after == apart.cend() || after.key() >= at + name.size())
                     && (after == apart.cbegin() || std::prev(after).key() + std::prev(after).value() <= at);
-                if (free)
+                if (free && !inFileName(at))
                     apart.insert(at, name.size());
             }
         }
@@ -669,8 +714,11 @@ SearchReading readSearch(const QString &typed, const QVector<SearchChip> &before
         }
         const QString words = wordsAt(from, count);
         if (!dated && digit && count <= kLongestDate) {
-            if (const std::optional<SearchChip> date = readDates(words, locale, thisYear))
+            if (const std::optional<SearchChip> date = readDates(words, locale, today.year()))
                 meanings << *date;
+        } else if (const auto date = relative.constFind(relativeKey(joinedKey(keys))); !dated && date != relative.cend()) {
+            meanings << dateChip(date->first.year() * 10000 + date->first.month() * 100 + date->first.day(),
+                                 date->last.year() * 10000 + date->last.month() * 100 + date->last.day(), locale);
         }
         meanings += names.meanings(joinedKey(keys));
         if (const QString file = count == 1 ? fileNameOf(words) : QString(); !file.isEmpty())
