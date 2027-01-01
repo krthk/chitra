@@ -86,7 +86,7 @@ opens Chitra's sign-in.
 
 - View HEIC images and zoom to full detail: mouse wheel or pinch to zoom, drag to pan,
   double-click to switch between fit and 100%.
-- Play videos and Live Photos.
+- Play videos, Live Photos and animated GIFs. A GIF moves once its original is downloaded, which starts when you open it.
 - A burst has its frames in a row under the photo. Click one, or step with `,` and `.`; the arrow keys go to
   the next photo as ever. What you do, such as favorite, export or delete, is done to the frame on show.
 - The bar above a photo holds the way back, its place and date, and icons for favorite, copy,

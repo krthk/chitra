@@ -44,6 +44,7 @@
 #include "dragout.h"
 #include "exportcontroller.h"
 #include "filepicker.h"
+#include "gifplayer.h"
 #include "gridlayout.h"
 #include "idleinhibitor.h"
 #include "indexafterclose.h"
@@ -153,6 +154,7 @@ Backend::Backend(const Options &opts, FilePicker *filePicker, QObject *parent)
       m_thumbBudgetBytes(ThumbImageProvider::kDefaultThumbBudgetBytes) {
     m_recentSinceMs = recentlyAddedSinceMs(m_opts.today ? m_opts.today() : QDate::currentDate());
     QAccessible::installActivationObserver(this);
+    qmlRegisterType<GifPlayer>("Chitra", 1, 0, "GifPlayer");
     initialize(opts.autoStartICloud);
 }
 
@@ -3654,6 +3656,7 @@ void Backend::resetViewerZoomFetch() {
     m_viewerOriginalReady = false;
     m_viewerOriginalFailed = false;
     m_viewerOriginalKey.clear();
+    m_viewerGifPath.clear();
     ++m_viewerProbeGen;
     ++m_viewerOriginalGen;
 }
@@ -3724,6 +3727,12 @@ bool Backend::viewerReadAheadPending() const {
     return m_viewerPrefetchTimer.isActive() || (m_imageProvider && m_imageProvider->readAheadPending());
 }
 
+namespace {
+bool isGif(const LightAsset &a) {
+    return a.filename.endsWith(QLatin1String(".gif"), Qt::CaseInsensitive);
+}
+} // namespace
+
 void Backend::scheduleViewerContentProbe() {
     const auto asset = currentViewerLightAsset();
     if (!asset || !m_viewerOpen)
@@ -3752,9 +3761,16 @@ void Backend::scheduleViewerContentProbe() {
         } else if (display.isValid()) {
             content = display;
         }
-        post([this, gen, content, display] {
+        const QString gif = isGif(a) ? originalPath : QString();
+        if (!gif.isEmpty())
+            m_cache.noteUse(gif, paths.originalKey, CacheTier::Original);
+        post([this, gen, content, display, gif] {
             if (gen != m_viewerProbeGen || !m_viewerOpen)
                 return;
+            if (const QString playable = m_slideshowRunning ? QString() : gif; m_viewerGifPath != playable) {
+                m_viewerGifPath = playable;
+                emit viewerOriginalChanged();
+            }
             const int cw = content.isValid() ? content.width() : m_viewerContentW;
             const int ch = content.isValid() ? content.height() : m_viewerContentH;
             const int dw = display.isValid() ? display.width() : m_viewerDisplayW;
@@ -3810,7 +3826,8 @@ void Backend::requestViewerOriginal() {
             // A sidecar that is already gone fails this synchronously, before we return.
             requestAssetFromSource(a.sourceId, a.assetId, CacheTier::Original, true);
         });
-        region::preloadHeif();
+        if (!isGif(a))
+            region::preloadHeif();
     });
 }
 
@@ -4165,6 +4182,8 @@ void Backend::prepareViewerMedia() {
         return;
 
     const LightAsset &a = *maybeAsset;
+    if (isGif(a)) // only the original moves
+        requestViewerOriginal();
     if (!a.isVideo() && !a.isLivePhoto())
         return;
 

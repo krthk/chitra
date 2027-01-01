@@ -1,5 +1,6 @@
 // Click-through UI tests: viewer. Run with `chitra_ui_tests ViewerUiTests [testFunction...]`.
 #include "ui_test_support.h"
+#include "gifplayer.h"
 #include "infopanel.h"
 #include "maptileprovider.h"
 #include "thumbimageprovider.h"
@@ -2131,6 +2132,113 @@ serve(auth_resume=resume, sync_start=synced, fetch_assets=fetches(deliver))
 
     // #177 / Q25: video download (unknown & known MB progress), Live Photo clip load, and zoomed
     // full-resolution original requests all share the single quiet corner status clear of controls.
+    // #930: an animated GIF plays over its still once its original is here, and stops when it is out of sight.
+    void viewerPlaysAnimatedGifs() {
+        UiHarness ui;
+        const auto failureShot = qScopeGuard([&] {
+            if (QTest::currentTestFailed())
+                ui.snapshot("failure");
+        });
+        QVERIFY(writeFile(ui.dir.filePath("moving.gif"), fixtures::gifBytes({320, 240}, "rb", 150)));
+        const QString mock = fakeSidecar(ui.dir.path(), kPutOnGate + R"PY(
+def handle(asset, tier):
+    if tier != 'original':
+        return
+    note('originals.log', asset)
+    if asset == 'gif' and gate('release.flag'):
+        put(asset, tier, 'originals/00/00/gif.gif', 'moving.gif', 'orig_gif')
+serve(auth_resume=resume, sync_start=synced, fetch_assets=fetches(handle))
+)PY");
+        QVERIFY(!mock.isEmpty());
+        QVERIFY(ui.init("viewer-gif", "en", false, [](const QString &dataDir, const QString &rootDir) {
+            chitra::CatalogDb db(QDir(dataDir).filePath("catalog.db"));
+            if (!addICloudSource(db))
+                return false;
+            chitra::CacheManager cache(&db, QDir(rootDir).filePath("cache"));
+            const QByteArray green = solidPngBytes(QColor("#208050"), 320, 240); // iCloud's still of each
+            QVector<chitra::LightAsset> assets;
+            for (const QString name : {"gif.GIF", "photo.HEIC"}) {
+                chitra::LightAsset a = photo(name.section('.', 0, 0), QDate(2026, 11, 15), int(assets.size()));
+                a.filename = name;
+                a.width = 320;
+                a.height = 240;
+                a.thumbChecksum = "th_" + a.assetId;
+                a.originalChecksum = "orig_" + a.assetId;
+                if (cache.storeBytes(a.thumbChecksum, chitra::CacheTier::Thumb, "png", green).isEmpty()
+                    || cache.storeBytes(a.compositeKey(), chitra::CacheTier::Display, "png", green).isEmpty())
+                    return false;
+                assets.push_back(a);
+            }
+            return fixtures::seedAssets(db, "icloud", assets);
+        }, mock, true));
+        QTRY_COMPARE(ui.backend->authState(), QString("authenticated"));
+        QTRY_VERIFY(ui.visibleTile("icloud|gif"));
+
+        auto *canvas = named(ui.root, "viewerCanvas");
+        auto *loader = named(ui.root, "viewerGif");
+        auto *still = named(ui.root, "viewerImage");
+        QVERIFY(canvas && loader && still);
+        const auto player = [&] { return qobject_cast<chitra::GifPlayer *>(loader->property("item").value<QObject *>()); };
+        const auto middle = [&] {
+            const QImage frame = grabScene(ui.window);
+            return frame.pixelColor((canvas->mapToScene({canvas->width() / 2, canvas->height() / 2})
+                                     * frame.devicePixelRatio()).toPoint());
+        };
+
+        // The original is on its way: the still.
+        doubleClick(ui.window, ui.visibleTile("icloud|gif"));
+        QTRY_VERIFY(ui.backend->viewerOriginalLoading());
+        QTRY_VERIFY(isGreenPixel(middle()));
+        QVERIFY(!player());
+
+        // It plays, with nothing but the still or a frame of it on screen at any moment.
+        QVERIFY(writeFile(ui.dir.filePath("release.flag"), "go"));
+        bool red = false, blue = false;
+        QColor other;
+        QTRY_VERIFY(([&] {
+            const QColor c = middle();
+            red |= isRedPixel(c);
+            blue |= isBluePixel(c);
+            if (!isRedPixel(c) && !isBluePixel(c) && !(isGreenPixel(c) && !red))
+                other = c;
+            return (red && blue) || other.isValid();
+        })());
+        QVERIFY2(!other.isValid(), qPrintable(other.name()));
+        QVERIFY(ui.snapshot("playing"));
+
+        // Zoomed in, it still plays, not covered by a sharp piece of its first frame.
+        pressKey(ui.window, Qt::Key_Plus);
+        auto *zoom = named(ui.root, "viewerZoom");
+        QTRY_VERIFY(zoom->property("userZoomed").toBool() && !zoom->property("zoomAnimating").toBool());
+        QTest::qWait(200); // past the wait for the piece
+        QVERIFY(!named(ui.root, "viewerDetailA")->isVisible() && !named(ui.root, "viewerDetailB")->isVisible());
+        QTRY_VERIFY(isRedPixel(middle()));
+        QTRY_VERIFY(isBluePixel(middle()));
+
+        // A hidden window keeps nothing of it in memory; shown again, it plays.
+        ui.window->hide();
+        QTRY_VERIFY(!player());
+        ui.window->show();
+        QTRY_VERIFY(player() && player()->framesShown() > 2);
+
+        // A slideshow shows the still, and the next photo asks for no original.
+        ui.backend->startSlideshow();
+        QTRY_VERIFY(!player());
+        ui.backend->stopSlideshow();
+        QTRY_VERIFY(ui.backend->viewerOpen() && player() && player()->showing());
+        pressKey(ui.window, Qt::Key_Right);
+        QTRY_COMPARE(ui.backend->viewerAsset().value("assetId").toString(), QString("photo"));
+        QTRY_VERIFY(!player());
+        QTRY_VERIFY(still->isVisible() && isGreenPixel(middle()));
+        pressKey(ui.window, Qt::Key_Left);
+        QTRY_VERIFY(player() && player()->showing());
+        ui.backend->closeViewer();
+        QTRY_VERIFY(!player());
+        QFile log(ui.dir.filePath("originals.log"));
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        QCOMPARE(log.readAll().trimmed(), QByteArray("gif")); // once: it is in the cache since
+    }
+
     void viewerCornerStatusVideoLiveAndOriginal() {
         const QString ffmpegBin = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
         QVERIFY2(!ffmpegBin.isEmpty(), "ffmpeg is required");
