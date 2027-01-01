@@ -1,6 +1,6 @@
 // The commands that read the catalog: parses the arguments and prints what catalogquery
-// returns. Output is plain English, like the rest of the command line. `export` and `show`
-// are in cliexport.cpp, `status` and `stop` in clistatus.cpp, `sync` in clisync.cpp, `index` and what `search` asks the image index in cliindex.cpp.
+// returns. Output is plain English, like the rest of the command line. `export`, `show` and
+// `import` are in cliexport.cpp, `status` and `stop` in clistatus.cpp, `sync` in clisync.cpp, `index` and what `search` asks the image index in cliindex.cpp.
 
 #pragma once
 
@@ -32,6 +32,7 @@ bool isCatalogCommand(const QString &command);
 int runCatalogCommand(const QStringList &args);
 int runExport(const QStringList &args);
 int runShow(const QStringList &args);
+int runImport(const QStringList &args);
 int runPropose(const QStringList &args); // clipropose.cpp; 3 when the user cancelled, 4 when --timeout ran out
 int runStatus(const QStringList &args); // `status` and `stop`, clistatus.cpp
 int runIndex(const QStringList &args); // returns the worker's exit code when it ran

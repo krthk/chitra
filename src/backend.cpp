@@ -487,10 +487,7 @@ void Backend::initialize(bool autoStartICloud) {
             [this](const QString &albumId) { return !findAlbum(albumId, QStringLiteral("icloud_shared")).albumId.isEmpty(); },
         });
     m_uploads->setSource(m_icloudSource.get());
-    const auto connecting = [this] {
-        return m_authState == QLatin1String("resuming")
-            || (m_authState == QLatin1String("authenticated") && m_icloudSource->librariesOpening());
-    };
+    const auto connecting = [this] { return isConnecting(); };
     m_albumProposal = std::make_unique<AlbumProposal>(
         &m_ioPool, &m_db, m_icloudSource.get(),
         AlbumProposal::Hooks{
@@ -556,6 +553,7 @@ void Backend::initialize(bool autoStartICloud) {
     for (const auto signal : {&Backend::authChanged, &Backend::capabilitiesChanged}) {
         connect(this, signal, m_albumProposal.get(), &AlbumProposal::connectionChanged);
         connect(this, signal, m_albumPicker.get(), &AlbumPicker::connectionChanged);
+        connect(this, signal, this, &Backend::importWaiting);
     }
     m_albumRemoval = std::make_unique<AlbumRemoval>(
         &m_ioPool, &m_db, m_icloudSource.get(),
@@ -1525,6 +1523,7 @@ void Backend::onLoaderMessage(CatalogLoader::Message &&msg) {
         if (m_waitingAlbumAdds > 0)
             emit albumWaitingChanged(); // the title of the album they wait for may have come or changed
         openNewAlbum();
+        importWaiting();
         // Also for the first list: when the session came before it, covers weren't checked then.
         requestMissingAlbumCovers();
         return;
@@ -3578,7 +3577,36 @@ void Backend::serve(SingleInstance *instance) {
     connect(m_albumProposal.get(), &AlbumProposal::asked, instance, &SingleInstance::activateRequested);
 }
 
+bool Backend::isConnecting() const {
+    return m_authState == QLatin1String("resuming")
+        || (m_authState == QLatin1String("authenticated") && m_icloudSource->librariesOpening());
+}
+
+// A Chitra that `chitra import` started has neither a connection nor its albums yet. Once it has, or can't have
+// them, the files go the way of a drop, which also says what is wrong.
+void Backend::importWaiting() {
+    const bool connecting = isConnecting() && m_icloudWrites; // with writes off there is nothing to wait for
+    if (!m_uploads || m_importsWaiting.isEmpty() || (!canUpload() && connecting))
+        return;
+    // Albums take files only once the libraries are open, later than the library itself does.
+    const bool albumsReady = m_albumsRead && (canAlbums() || canPostFiles() || !connecting);
+    for (const auto &[files, album] : std::exchange(m_importsWaiting, {})) {
+        if (!album.isEmpty() && !albumsReady)
+            m_importsWaiting.push_back({files, album});
+        else
+            m_uploads->addUrls(files, album);
+    }
+}
+
 void Backend::openUris(const QStringList &uris) {
+    if (const auto album = importUriAlbum(uris.value(0))) {
+        QList<QUrl> files;
+        for (const QString &uri : uris.mid(1))
+            files << QUrl(uri);
+        m_importsWaiting.push_back({files, *album});
+        importWaiting();
+        return;
+    }
     for (const QString &uri : uris) {
         const QString key = showUriKey(uri);
         // Any program can send one, so `chitra show` having checked isn't enough.

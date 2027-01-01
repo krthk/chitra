@@ -269,6 +269,8 @@ public:
     Shelf shelf(const Filters &filters, IndexReader *index, const IndexSearch &wanted, ShelfPlaces places, bool people,
                 const std::function<bool()> &stopped, QString *error);
     QJsonArray albums(QString *error);
+    // The album or Shared Album with that id, else that title; an error when there is none, or several.
+    bool findAlbum(const QString &wanted, AlbumInfo *album, QString *error);
     // {"people": [...]}: the people iCloud names, or with `unnamed` everyone, by name. One
     // merged into another isn't listed; their face crops count for the other.
     QJsonObject people(bool unnamed, QString *error);

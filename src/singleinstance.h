@@ -13,6 +13,7 @@
 #include <QVariantMap>
 
 #include <functional>
+#include <optional>
 
 namespace chitra {
 
@@ -71,6 +72,11 @@ QStringList urisFromArguments(const QStringList &args, const QString &workingDir
 QString showUri(const QString &compositeKey);
 // The key in such a URI; empty for any other.
 QString showUriKey(const QString &uri);
+
+// What asks the app to add files to iCloud: "chitra:import/<album id>" (none: the library), then a file:// URI for each.
+QStringList importUris(const QStringList &paths, const QString &albumId);
+// The album id in the first of such URIs, maybe empty; nullopt for any other.
+std::optional<QString> importUriAlbum(const QString &uri);
 
 // Platform data of the freedesktop Application interface carries the token under this key.
 QString activationTokenFrom(const QVariantMap &platformData);

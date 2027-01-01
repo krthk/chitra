@@ -409,6 +409,21 @@ $ omarchy theme bg set "$file"
 if it isn't running. `Esc` goes back to where you were. An unknown or hidden id is an
 error (exit code 1).
 
+### Add photos to iCloud
+
+`chitra import <file or folder>...` adds photos and videos to your iCloud library, as if you
+dropped them on the Chitra window. Chitra comes forward (it starts if it isn't running) and you
+can press **Undo** there for five seconds. A folder, more than 50 files or a Shared Album asks
+first. With `--album` they also go into that album, by title or id:
+
+```console
+$ chitra import ~/Pictures/export/*.jpg
+$ chitra import beach.heic waves.mov --album "Goa 2026"
+```
+
+The command ends once Chitra has the files. It doesn't wait for the upload, which the iCloud
+menu shows. If a file can't be read or there is no such album, nothing is added (exit code 1).
+
 ### Propose an album
 
 `chitra propose album "<title>" <id>...` suggests a new album, for example from a script or
@@ -423,7 +438,7 @@ $ chitra search --place Norway --json | jq -r '.assets[].id' | chitra propose al
 
 The sheet opens on the photos: the arrow keys and the wheel look through them, and `Tab`
 reaches the buttons. A new album is the only thing that can be proposed; there is no command
-that adds to an existing album, or that favorites, hides or deletes photos.
+that adds photos already in your library to an existing album, or that favorites, hides or deletes photos.
 
 - At most 500 photos and a one-line title of at most 255 characters. `-` reads ids from standard input.
 - Photos of your Personal Library and of the Shared Library can be added. Photos in a Shared

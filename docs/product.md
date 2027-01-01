@@ -352,9 +352,10 @@ in the first release.
   opens the system file picker for files or a folder. An album's context menu offers
   *Add Photos…*, *Add Folder…* and *Paste into Album*. `Ctrl+V` pastes image data
   (named "Pasted image" and dated now) or copied files.
+  `chitra import` does the same from a terminal (#238).
 - **Not offered.** Watched folders (they need a background daemon), camera import
   (F2.5) and images dragged out of a web page (for now). The file-manager entry (Q8)
-  and `chitra import` follow single instance (#8) and the CLI (#18).
+  is still open (#238).
 - **Albums.** Adding uploads to an album and creating an album from a drop come
   forward from Q15 for this feature (Q54: also for photos already in the library). Renaming albums (#33), deleting
   them (Q63) and removing photos from them (Q69) came later. Shared albums and album folders refuse drops and say why.
